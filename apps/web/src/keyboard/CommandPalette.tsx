@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { Command } from "cmdk";
+import { Command, defaultFilter } from "cmdk";
 import { type ReactNode, useDeferredValue, useState } from "react";
 import { opQuery } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
@@ -126,7 +126,16 @@ function Palette({ close }: { close: () => void }) {
       : (panelTask ?? null);
 
   return (
-    <Command label="Befehle und Suche" loop>
+    <Command
+      label="Befehle und Suche"
+      loop
+      // The server already matched and ranked search results: keep its order.
+      filter={(value, search, keywords) =>
+        /^(task|project|doc)-/.test(value)
+          ? 1
+          : defaultFilter(value, search, keywords)
+      }
+    >
       <div className="flex items-center gap-3 border-b border-line px-4">
         <IconSearch size={16} className="shrink-0 text-text-3" />
         <Command.Input
