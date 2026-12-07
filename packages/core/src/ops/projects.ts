@@ -256,7 +256,7 @@ const timelineList = defineOp({
         actorId: s.timelineEntry.actorId,
       })
       .from(s.timelineEntry)
-      .innerJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
+      .leftJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
       .where(
         and(
           parent ? eq(s.timelineEntry.projectId, parent.id) : undefined,
@@ -349,8 +349,10 @@ async function updateDoc(
   ctx: RunContext,
   doc: Doc,
   values: Partial<typeof s.doc.$inferInsert>,
+  writtenText = values.bodyMd,
 ) {
-  checkText(ctx, "doc", values.bodyMd);
+  checkText(ctx, "doc", writtenText);
+  checkText(ctx, "docTitle", values.title);
   const changed = await ctx.audit.update("doc", doc, {
     ...values,
     updatedBy: ctx.actor.id,
@@ -410,6 +412,7 @@ const docCreate = defineOp({
   input: z.strictObject({ slug, ...docFields }),
   async handler(ctx, { project, parent, ...input }) {
     checkText(ctx, "doc", input.bodyMd);
+    checkText(ctx, "docTitle", input.title);
     const placement = await docPlacement(ctx, project, parent);
     return version(
       ctx,
@@ -439,6 +442,40 @@ const docUpdate = defineOp({
       ...values,
       slug: newSlug,
     });
+  },
+});
+const docEdit = defineOp({
+  name: "doc.edit",
+  summary: "Replace one exact match in a wiki document.",
+  kind: "write",
+  positional: ["slug"],
+  input: z.strictObject({
+    slug,
+    old: z.string().min(1).describe("Exact text to replace."),
+    new: z.string().describe("Replacement text."),
+  }),
+  async handler(ctx, { slug, old, new: replacement }) {
+    const doc = await getDoc(ctx, slug);
+    const start = doc.bodyMd.indexOf(old);
+    if (start < 0)
+      conflict(
+        "old: No exact match. Read the current document and copy the text verbatim.",
+      );
+    if (doc.bodyMd.indexOf(old, start + 1) >= 0)
+      conflict(
+        "old: Multiple matches. Include surrounding text to make the match unique.",
+      );
+    return updateDoc(
+      ctx,
+      doc,
+      {
+        bodyMd:
+          doc.bodyMd.slice(0, start) +
+          replacement +
+          doc.bodyMd.slice(start + old.length),
+      },
+      replacement,
+    );
   },
 });
 const docMove = defineOp({
@@ -531,6 +568,7 @@ export const projectOps = [
   docGet,
   docCreate,
   docUpdate,
+  docEdit,
   docMove,
   docArchive,
   docHistory,

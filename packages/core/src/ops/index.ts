@@ -86,16 +86,16 @@ export async function invokeOp(
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
   try {
-    const identity = {
+    const identity = (at: string) => ({
       actorId: ctx.via === "system" ? null : ctx.actor.id,
       via: ctx.via,
       op: name,
-      at: stamp(ctx),
-    };
+      at,
+    });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
     if (operation.kind === "read") {
       return await operation.run(
-        { ...ctx, audit: new Audit(ctx.db, identity), afterCommit },
+        { ...ctx, audit: new Audit(ctx.db, identity(stamp(ctx))), afterCommit },
         input,
       );
     }
@@ -109,9 +109,10 @@ export async function invokeOp(
           "forbidden",
           "This actor is disabled or no longer exists.",
         );
-      const audit = new Audit(db, identity);
+      const now = ctx.clock?.() ?? ctx.now;
+      const audit = new Audit(db, identity(now.toISOString()));
       const data = await operation.run(
-        { ...ctx, actor: current, db, audit, afterCommit },
+        { ...ctx, actor: current, now, db, audit, afterCommit },
         input,
       );
       await audit.flush(operation.summary);

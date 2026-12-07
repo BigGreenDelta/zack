@@ -52,6 +52,7 @@ const textLimits = {
   timelineBody: [400, 300],
   status: [600, 600],
   doc: [Infinity, 8000],
+  docTitle: [Infinity, Infinity],
 };
 export function checkText(
   ctx: OpContext,
@@ -68,8 +69,35 @@ export function checkText(
     ? "Rewrite as at most 4 bullets."
     : `Shorten the text to ${cap} characters.`;
   if (length > cap) validation(`Too long: ${length}/${cap}. ${hint}`, hint);
+  const bullet = /^[ \t]*(?:[-*+•]|\d+[.)])[ \t]+/;
+  if (agent) {
+    if (field.endsWith("Title") || field === "title") {
+      if (
+        /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(value)
+      )
+        validation("Remove emoji from the title.");
+    }
+    if (
+      field === "body" &&
+      value.split(/\r?\n/).filter((line) => bullet.test(line)).length > 5
+    )
+      validation("Too many bullets. Keep the five most important bullets.");
+    const lines = value.trim().split(/\r?\n/);
+    const opener =
+      /^(?:sure(?: thing)?|absolutely|of course|great question|let[’']s dive in|gerne|sehr gerne|natürlich|klar|gute frage)(?:[.!,:—-]|$)/iu;
+    const closer =
+      /^(?:hope (?:this|that) helps|let me know|feel free to (?:ask|reach out)|ich hoffe,? (?:das|es) hilft|lass(?:en sie)? (?:es )?mich wissen|sag(?:en sie)?(?: mir)? bescheid|bei fragen melde[n]? (?:dich|sie sich)|mit freundlichen grüßen)(?:[\s.!,:—-]|$)/iu;
+    const plain = (line: string) => line.trim().replace(bullet, "");
+    const ending = plain(lines.at(-1) ?? "").split(/(?<=[.!?])\s+/);
+    if (
+      opener.test(plain(lines[0])) ||
+      ending.some((sentence) => closer.test(sentence))
+    )
+      validation(
+        "Remove the chatbot opener or closer. Start with the action and end with the facts.",
+      );
+  }
   if (shortProse) {
-    const bullet = /^\s*(?:[-*•]|\d+[.)])\s/;
     const paragraphs = value.trim().split(/\r?\n\s*\r?\n/);
     const prose = paragraphs.filter((paragraph) => !bullet.test(paragraph));
     const longLine = value.split(/\r?\n/).some(

@@ -143,7 +143,12 @@ export async function createTask(
     expiresAt: initial === "backlog" ? expiry(ctx, input.dueOn) : null,
   });
   if (initial === "draft") {
-    await notify(ctx, task, "draft", await reviewers(ctx, task));
+    await notify(
+      ctx,
+      task,
+      "draft",
+      sourceId ? ctx.actor.id : await reviewers(ctx, task),
+    );
   } else {
     await notifyAssignment(ctx, task);
   }
@@ -451,9 +456,62 @@ const setStatus = defineOp({
   summary: "Move a task to another status.",
   kind: "write",
   positional: ["id", "status"],
-  input: z.strictObject({ id, status }),
-  async handler(ctx, input) {
-    return transition(ctx, await getTask(ctx, input.id), input.status);
+  input: z.strictObject({
+    id,
+    status,
+    note: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe("One-line proof for done."),
+  }),
+  async handler(ctx, { id, status, note }) {
+    const task = await getTask(ctx, id);
+    const closing = status === "done" && task.status !== "done";
+    if (closing && ctx.actor.kind === "agent" && !note)
+      validation(
+        "note: Add one line of proof, such as a commit, URL or test result.",
+      );
+    if (note) {
+      if (!closing) validation("note: Supply proof only when closing a task.");
+      if (/[\r\n\u2028\u2029]/.test(note))
+        validation("note: Keep the proof on one line.");
+      checkText(ctx, "comment", note);
+    }
+    const result = await transition(ctx, task, status);
+    if (note) await addComment(ctx, result, { body: note });
+    return result;
+  },
+});
+const claim = defineOp({
+  name: "task.claim",
+  summary: "Claim a task and start work.",
+  kind: "write",
+  positional: ["id"],
+  input: byId,
+  async handler(ctx, { id }) {
+    const task = await getTask(ctx, id);
+    if (task.assigneeId && task.assigneeId !== ctx.actor.id)
+      conflict(
+        "Another actor holds this task. Run zack next to find other work.",
+      );
+    if (!["todo", "backlog", "doing"].includes(task.status))
+      conflict("Claim a task in todo, backlog or doing.");
+    checkAssignee(task.weight, ctx.actor);
+    if (task.status === "doing" && task.assigneeId === ctx.actor.id)
+      return task;
+    // The operation registry serializes writes before reading the assignee.
+    const assigned =
+      task.assigneeId === ctx.actor.id
+        ? task
+        : await ctx.audit.update("task", task, {
+            assigneeId: ctx.actor.id,
+            updatedAt: stamp(ctx),
+          });
+    if (assigned.options?.length && !assigned.answer && !task.assigneeId)
+      await notify(ctx, assigned, "answer", ctx.actor.id);
+    return transition(ctx, assigned, "doing");
   },
 });
 const assignTask = defineOp({
@@ -716,6 +774,7 @@ export const taskOps = [
   list,
   update,
   setStatus,
+  claim,
   assignTask,
   block,
   unblock,

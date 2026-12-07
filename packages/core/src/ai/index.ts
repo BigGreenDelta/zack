@@ -1,19 +1,41 @@
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
-import { actorRef, body, projectRef, taskRef, title } from "../ops/fields.ts";
+import { body, title } from "../ops/fields.ts";
 import { timelineFields } from "../ops/projects.ts";
+import { AnthropicExtractor, defaultModel } from "./anthropic.ts";
+
+const shortBody = body.max(400).refine((text) => {
+  const lines = text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const bullet = /^(?:[-*+•]|\d+[.)])\s/u;
+  if (lines.some((line) => bullet.test(line)))
+    return lines.length <= 3 && lines.every((line) => bullet.test(line));
+  return (
+    text
+      .trim()
+      .split(/[.!?]+(?:\s+|$)/u)
+      .filter(Boolean).length <= 2
+  );
+}, "Use at most two short sentences or three short bullets.");
 
 export const extractionResultSchema = z.strictObject({
   tasks: z.array(
     z.strictObject({
-      title,
-      body: body.nullable().optional(),
-      assignee: actorRef
+      title: title.max(80),
+      body: shortBody.nullable().optional(),
+      assignee: z
+        .string()
         .nullable()
         .optional()
         .describe("Proposed assignee handle."),
-      project: projectRef.optional().describe("Proposed project slug."),
+      project: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("Proposed project slug."),
       side: z
         .enum(s.side.enumValues)
         .nullable()
@@ -27,24 +49,41 @@ export const extractionResultSchema = z.strictObject({
         .enum(s.priority.enumValues)
         .optional()
         .describe("Proposed priority."),
+      assigneeAmbiguous: z.boolean().optional(),
+      confidence: z.number().min(0).max(1).optional(),
       evidence: z
         .string()
         .trim()
         .min(1)
         .max(500)
         .describe("A verbatim quote from the source."),
-      duplicateOf: taskRef
+      duplicateOf: z
+        .union([z.number(), z.string()])
         .nullable()
         .optional()
         .describe("Existing task covering this work."),
     }),
   ),
-  timeline: z.array(z.strictObject(timelineFields)),
+  timeline: z.array(
+    z.strictObject({
+      ...timelineFields,
+      title: title.max(100),
+      body: body.max(300).nullable().optional(),
+      project: z.string().nullable().optional(),
+      evidence: z.string().min(1).max(500).optional(),
+    }),
+  ),
   projectStatuses: z
     .array(
       z.strictObject({
-        project: projectRef,
-        text: z.string().max(600).describe("Short current status."),
+        project: z.string(),
+        evidence: z.string().min(1).max(500).optional(),
+        text: z
+          .string()
+          .trim()
+          .min(1)
+          .max(600)
+          .describe("Short current status."),
       }),
     )
     .optional(),
@@ -52,11 +91,18 @@ export const extractionResultSchema = z.strictObject({
 export type ExtractionResult = z.output<typeof extractionResultSchema>;
 export type ExtractionInput = {
   source: typeof s.source.$inferSelect;
+  uploader: string;
+  meetingDate?: string;
+  instruction?: string;
+  project?: string;
+  recentDoneTasks: { num: number; title: string }[];
   openTasks: { num: number; title: string }[];
   projects: {
     slug: string;
     name: string;
     tier: (typeof s.tier.enumValues)[number];
+    focus: (typeof s.side.enumValues)[number] | null;
+    statusText: string | null;
   }[];
   actors: {
     handle: string;
@@ -69,7 +115,7 @@ export interface Extractor {
 }
 export class FakeExtractor implements Extractor {
   constructor(private result: ExtractionResult) {}
-  async extract() {
+  async extract(_input: ExtractionInput) {
     return structuredClone(this.result);
   }
 }
@@ -79,14 +125,19 @@ export function registerExtractor(implementation: NonNullable<typeof factory>) {
   factory = implementation;
 }
 export function createExtractor(env: NodeJS.ProcessEnv): Extractor {
-  // Anthropic integration seam: register a factory here or inject an Extractor in OpContext.
-  if (factory && env.ANTHROPIC_API_KEY) return factory(env);
+  if (env.ANTHROPIC_API_KEY)
+    return (
+      factory?.(env) ??
+      new AnthropicExtractor(
+        env.ANTHROPIC_API_KEY,
+        env.ZACK_MODEL || defaultModel,
+      )
+    );
   return {
     async extract() {
       throw new OpError(
         "validation",
-        "AI not configured.",
-        "Set ANTHROPIC_API_KEY and register an extractor.",
+        "KI nicht konfiguriert. ANTHROPIC_API_KEY fehlt.",
       );
     },
   };

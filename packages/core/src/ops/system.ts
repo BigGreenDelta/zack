@@ -3,19 +3,26 @@ import {
   count,
   desc,
   eq,
+  gt,
   inArray,
   isNull,
   lt,
   lte,
+  ne,
+  notInArray,
   or,
+  sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
+import { writingRules } from "../rules.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,
+  datetime,
   daysAfter,
   getActor,
   getTask,
@@ -30,48 +37,147 @@ import {
 import { publicActor } from "./people.ts";
 import { listTasks, transition } from "./tasks.ts";
 
+const primeCheckpoint = "prime.checkpoint";
 const prime = defineOp({
   name: "prime",
   summary: "Load my work, project context and writing rules.",
   kind: "read",
-  input: z.strictObject({}),
-  async handler(ctx) {
-    const [tasks, inbox, projects] = await Promise.all([
-      listTasks(ctx, { mine: true }),
-      ctx.db
-        .select({ kind: s.inboxItem.kind, count: count() })
-        .from(s.inboxItem)
+  input: z.strictObject({
+    since: z
+      .union([z.literal("last"), datetime])
+      .optional()
+      .describe("Last briefing or ISO timestamp."),
+  }),
+  async handler(ctx, { since }) {
+    return writeTransaction(ctx.db, async (db) => {
+      const now = ctx.clock?.() ?? ctx.now;
+      const at = now.toISOString();
+      const [checkpoint] = await db
+        .select({ id: s.event.id, at: s.event.at, after: s.event.after })
+        .from(s.event)
         .where(
           and(
-            eq(s.inboxItem.actorId, ctx.actor.id),
-            isNull(s.inboxItem.clearedAt),
+            eq(s.event.entity, "actor"),
+            eq(s.event.entityId, ctx.actor.id),
+            eq(s.event.op, primeCheckpoint),
           ),
         )
-        .groupBy(s.inboxItem.kind),
-      ctx.db
+        .limit(1);
+      const from = since === "last" ? checkpoint?.at : since;
+      const seen = checkpoint?.after?.seen;
+      const recent =
+        from &&
+        or(
+          gt(s.event.at, from),
+          since === "last"
+            ? and(
+                eq(s.event.at, from),
+                Array.isArray(seen) && seen.length
+                  ? notInArray(s.event.id, seen)
+                  : undefined,
+              )
+            : undefined,
+        );
+      const taskChanges = db
         .select({
-          slug: s.project.slug,
-          name: s.project.name,
-          tier: s.project.tier,
-          focus: s.project.focus,
-          statusText: s.project.statusText,
-          statusAt: s.project.statusAt,
+          at: s.event.at,
+          op: s.event.op,
+          entity: s.event.entity,
+          ref: sql<string>`coalesce(
+          'Z-' || coalesce(${s.event.after}->>'num', ${s.event.before}->>'num'),
+          ${s.event.after}->>'slug', ${s.event.before}->>'slug', ${s.event.entityId}::text
+        )`,
         })
-        .from(s.project)
-        .where(isNull(s.project.archivedAt))
-        .orderBy(s.project.sort, s.project.name),
-    ]);
-    return {
-      actor: publicActor(ctx.actor),
-      tasks,
-      inbox: Object.fromEntries(inbox.map(({ kind, count }) => [kind, count])),
-      projects,
-      writingRules: [
-        "Start each session with prime. Start a task when you begin, mark it done when finished and record follow-ups in the backlog.",
-        "Lead with the action. Use short bullets. Agent limits: title 100, body 400, comment 500 characters.",
-        "Use confirmed only when your human dictated the exact task. Drafts and suggested edits need human review.",
-      ],
-    };
+        .from(s.event)
+        .where(
+          and(
+            recent || undefined,
+            lte(s.event.at, at),
+            ne(s.event.op, primeCheckpoint),
+          ),
+        )
+        .orderBy(desc(s.event.at), desc(s.event.createdAt))
+        .limit(21);
+      const [tasks, inbox, projects, changes, atBoundary] = await Promise.all([
+        listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
+        db
+          .select({ kind: s.inboxItem.kind, count: count() })
+          .from(s.inboxItem)
+          .where(
+            and(
+              eq(s.inboxItem.actorId, ctx.actor.id),
+              isNull(s.inboxItem.clearedAt),
+            ),
+          )
+          .groupBy(s.inboxItem.kind),
+        db
+          .select({
+            slug: s.project.slug,
+            name: s.project.name,
+            tier: s.project.tier,
+            focus: s.project.focus,
+            statusText: s.project.statusText,
+            statusAt: s.project.statusAt,
+          })
+          .from(s.project)
+          .where(isNull(s.project.archivedAt))
+          .orderBy(s.project.sort, s.project.name),
+        from ? taskChanges : [],
+        db
+          .select({ id: s.event.id })
+          .from(s.event)
+          .where(and(eq(s.event.at, at), ne(s.event.op, primeCheckpoint))),
+      ]);
+      // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
+      const after = { seen: atBoundary.map(({ id }) => id) };
+      if (checkpoint) {
+        if (new Date(checkpoint.at) <= now)
+          await db
+            .update(s.event)
+            .set({ at, after })
+            .where(eq(s.event.id, checkpoint.id));
+      } else {
+        await db.insert(s.event).values({
+          at,
+          op: primeCheckpoint,
+          via: ctx.via,
+          entity: "actor",
+          entityId: ctx.actor.id,
+          changes: [],
+          after,
+          summary: "",
+        });
+      }
+      return {
+        actor: publicActor(ctx.actor),
+        tasks: tasks
+          .slice(0, 20)
+          .map(({ num, title, status, project, priority, blocker }) => ({
+            num,
+            title,
+            status,
+            project,
+            priority,
+            blocker,
+          })),
+        ...(tasks.length > 20 ? { moreTasks: true } : {}),
+        inbox: Object.fromEntries(
+          inbox.map(({ kind, count }) => [kind, count]),
+        ),
+        projects,
+        ...(since
+          ? {
+              changes: changes.slice(0, 20).map((change) => ({
+                ...change,
+                at: new Date(change.at).toISOString(),
+              })),
+              changesSince: from ? new Date(from).toISOString() : null,
+              moreChanges: changes.length > 20,
+            }
+          : {}),
+        writingRules,
+      };
+    });
   },
 });
 
@@ -181,6 +287,7 @@ const historyList = defineOp({
       .leftJoin(s.actor, eq(s.actor.id, s.event.actorId))
       .where(
         and(
+          ne(s.event.op, primeCheckpoint),
           author ? eq(s.event.actorId, author.id) : undefined,
           entity ? eq(s.event.entity, entity) : undefined,
           entityId ? eq(s.event.entityId, entityId) : undefined,
@@ -204,8 +311,6 @@ const historyList = defineOp({
   },
 });
 
-import { sql } from "drizzle-orm";
-
 const sqlTaskId = (column: typeof s.event.before | typeof s.event.after) =>
   sql<string>`${column}->>'taskId'`;
 
@@ -220,7 +325,7 @@ const revert = defineOp({
       .select({ event: s.event, author: s.actor.kind })
       .from(s.event)
       .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
-      .where(eq(s.event.id, id));
+      .where(and(eq(s.event.id, id), ne(s.event.op, primeCheckpoint)));
     const { event, author } = found(row, "Event");
     if (
       ctx.actor.kind === "agent" &&
@@ -277,12 +382,18 @@ const sweep = defineOp({
   input: z.strictObject({}),
   async handler(ctx) {
     const result = { backlogged: 0, scheduled: 0, notified: 0, trashed: 0 };
-    const date = today(ctx);
+    const dueSoon = daysAfter(new Date(today(ctx)), 2)
+      .toISOString()
+      .slice(0, 10);
     const stale = await ctx.db
       .select()
       .from(s.task)
       .where(
-        and(eq(s.task.status, "todo"), lt(s.task.plannedOn, today(ctx, true))),
+        and(
+          eq(s.task.status, "todo"),
+          lt(s.task.plannedOn, today(ctx, true)),
+          or(isNull(s.task.dueOn), gt(s.task.dueOn, dueSoon)),
+        ),
       );
     for (const task of stale) {
       await transition(ctx, task, "backlog", "sweep");
@@ -292,7 +403,7 @@ const sweep = defineOp({
     const due = await ctx.db
       .select()
       .from(s.task)
-      .where(and(eq(s.task.status, "backlog"), lte(s.task.dueOn, date)));
+      .where(and(eq(s.task.status, "backlog"), lte(s.task.dueOn, dueSoon)));
     for (const task of due) {
       await transition(ctx, task, "todo", "sweep");
       await ctx.audit.flush(`Scheduled Z-${task.num}.`);
@@ -302,7 +413,11 @@ const sweep = defineOp({
       .select()
       .from(s.task)
       .where(
-        and(eq(s.task.status, "backlog"), lt(s.task.expiresAt, stamp(ctx))),
+        and(
+          eq(s.task.status, "backlog"),
+          isNull(s.task.dueOn),
+          lt(s.task.expiresAt, stamp(ctx)),
+        ),
       );
     for (const task of expired) {
       const [item] = await ctx.db

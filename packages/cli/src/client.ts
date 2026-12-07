@@ -59,13 +59,18 @@ export function normalizeUrl(address: string) {
   }
   return url.href.replace(/\/+$/, "");
 }
-export async function getCredentials(): Promise<Credentials | null> {
+export async function getConfig() {
   const saved = await readJson(configPath);
   const url = process.env.ZACK_URL || saved?.url;
   const token = process.env.ZACK_TOKEN || saved?.token;
-  return typeof url === "string" && typeof token === "string"
-    ? { url: normalizeUrl(url), token }
-    : null;
+  return {
+    url: typeof url === "string" && url ? url : undefined,
+    token: typeof token === "string" && token ? token : undefined,
+  };
+}
+export async function getCredentials(): Promise<Credentials | null> {
+  const { url, token } = await getConfig();
+  return url && token ? { url: normalizeUrl(url), token } : null;
 }
 export async function saveCredentials(credentials: Credentials) {
   await saveJson(configPath, credentials);
@@ -77,17 +82,44 @@ export async function request<T>(
   input?: unknown,
   via = "cli",
 ): Promise<T> {
-  const response = await fetch(`${credentials.url}${path}`, {
-    method: input === undefined ? "GET" : "POST",
-    headers: {
-      authorization: `Bearer ${credentials.token}`,
-      "content-type": "application/json",
-      "x-zack-via": via,
+  const response = await fetchApi(
+    credentials.url,
+    path,
+    {
+      method: input === undefined ? "GET" : "POST",
+      body: input === undefined ? undefined : JSON.stringify(input),
+      headers: { "content-type": "application/json", "x-zack-via": via },
     },
-    body: input === undefined ? undefined : JSON.stringify(input),
-    redirect: "error",
-    signal: AbortSignal.timeout(30_000),
-  });
+    credentials.token,
+  );
+  return responseData<T>(response);
+}
+
+export class NetworkError extends Error {}
+
+export async function fetchApi(
+  url: string,
+  path: string,
+  init?: RequestInit,
+  token?: string,
+) {
+  const headers = new Headers(init?.headers);
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  try {
+    return await fetch(`${url}${path}`, {
+      ...init,
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new NetworkError(
+      "Cannot reach Zack. Check ZACK_URL and your network, then run zack doctor.",
+    );
+  }
+}
+
+async function responseData<T>(response: Response): Promise<T> {
   const result: Envelope<T> | null = await response.json().catch(() => null);
   if (!result)
     throw new Error(`Invalid server response (HTTP ${response.status}).`);
@@ -118,11 +150,7 @@ export async function getManifest(
   credentials: Credentials,
   refresh = false,
 ): Promise<ManifestEntry[]> {
-  const key = createHash("sha256")
-    .update(credentials.url)
-    .digest("hex")
-    .slice(0, 24);
-  const path = join(directory, `ops-${key}.json`);
+  const path = manifestPath(credentials);
   const cached = await readJson(path);
   if (
     !refresh &&
@@ -130,7 +158,61 @@ export async function getManifest(
     Date.now() - cached.at < staleAfter
   )
     return cached.manifest;
-  const manifest = await request<ManifestEntry[]>(credentials, "/api/v1/ops");
-  await saveJson(path, { at: Date.now(), manifest });
-  return manifest;
+  return (await refreshManifest(credentials)).manifest;
+}
+
+function manifestPath(credentials: Credentials) {
+  const key = createHash("sha256")
+    .update(credentials.url)
+    .update(credentials.token)
+    .digest("hex")
+    .slice(0, 24);
+  return join(directory, `ops-${key}.json`);
+}
+
+export async function refreshManifest(credentials: Credentials) {
+  const path = manifestPath(credentials);
+  const cached = await readJson(path);
+  const response = await fetchApi(
+    credentials.url,
+    "/api/v1/ops",
+    undefined,
+    credentials.token,
+  );
+  const manifest = await responseData<ManifestEntry[]>(response);
+  if (!Array.isArray(manifest))
+    throw new Error("Zack returned an invalid operation catalog.");
+  const version = response.headers.get("x-zack-version");
+  const fresh =
+    cached?.version === version &&
+    Date.now() - cached.at < staleAfter &&
+    JSON.stringify(cached.manifest) === JSON.stringify(manifest);
+  await saveJson(path, { at: Date.now(), version, manifest });
+  return { manifest, version, fresh };
+}
+
+export async function offlineManifest(): Promise<ManifestEntry[]> {
+  for (const url of [
+    new URL("./ops.json", import.meta.url),
+    new URL("../dist/ops.json", import.meta.url),
+  ]) {
+    try {
+      return JSON.parse(await readFile(url, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return [];
+}
+
+export async function uploadFile(credentials: Credentials, file: File) {
+  const body = new FormData();
+  body.set("file", file);
+  const response = await fetchApi(
+    credentials.url,
+    "/api/v1/files",
+    { method: "POST", body },
+    credentials.token,
+  );
+  return responseData<{ id: string }>(response);
 }

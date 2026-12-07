@@ -3,6 +3,9 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { callOp, createDb, EventBus, resumeSources, schema } from "@zack/core";
 
+import { slackConfig } from "./slack/config";
+import { runSlackJobs } from "./slack/worker";
+
 type Runtime = ReturnType<typeof createRuntime>;
 const shared = globalThis as typeof globalThis & { zackRuntime?: Runtime };
 
@@ -21,10 +24,28 @@ function createRuntime() {
     process.env.ZACK_MIGRATIONS_DIR ??
     candidates.find((candidate) => existsSync(candidate));
   let timer: ReturnType<typeof setInterval> | undefined;
+  let sourceTimer: ReturnType<typeof setInterval> | undefined;
+  let slackTimer: ReturnType<typeof setInterval> | undefined;
   const ready = connection.migrate(folder).then(() => {
-    void resumeSources({ db, bus }).catch(() =>
-      console.error("Could not resume Zack source extraction."),
-    );
+    const resume = () => {
+      void resumeSources({ db, bus }).catch(() =>
+        console.error("Could not resume Zack source extraction."),
+      );
+    };
+    resume();
+    sourceTimer = setInterval(resume, 60_000);
+    sourceTimer.unref();
+    const config = slackConfig();
+    if (config) {
+      const drainSlack = () => {
+        void runSlackJobs({ db, bus }, config).catch(() =>
+          console.error("Zack konnte Slack-Aufträge nicht verarbeiten."),
+        );
+      };
+      drainSlack();
+      slackTimer = setInterval(drainSlack, 1_000);
+      slackTimer.unref();
+    }
     const sweep = async () => {
       const [actor] = await db.select().from(schema.actor).limit(1);
       if (actor)
@@ -45,6 +66,8 @@ function createRuntime() {
     ready,
     async close() {
       clearInterval(timer);
+      clearInterval(sourceTimer);
+      clearInterval(slackTimer);
       if (shared.zackRuntime?.db === db) shared.zackRuntime = undefined;
       await connection.close();
     },

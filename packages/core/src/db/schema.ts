@@ -436,9 +436,7 @@ export const timelineEntry = pgTable(
   {
     id: id(),
     createdAt: created(),
-    projectId: uuid("project_id")
-      .notNull()
-      .references(() => project.id),
+    projectId: uuid("project_id").references(() => project.id),
     at: time("at").notNull(),
     kind: timelineKind("kind").notNull(),
     level: integer("level").notNull().default(2),
@@ -484,4 +482,17 @@ export const file = pgTable(
       sql`${t.size} = octet_length(${t.data}) and ${t.size} <= 10485760`,
     ),
   ],
+);
+
+export const slackJob = pgTable(
+  "slack_job",
+  {
+    id: text("id").primaryKey(),
+    availableAt: time("available_at").notNull().defaultNow(),
+    createdAt: created(),
+    payload: jsonb("payload").$type<Record<string, string>>(),
+    taskNum: integer("task_num"),
+    attempts: integer("attempts").notNull().default(0),
+  },
+  (t) => [index().on(t.availableAt).where(sql`${t.payload} is not null`)],
 );

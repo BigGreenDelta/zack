@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { ManifestEntry } from "@zack/core/contract";
 
 export type Command = {
@@ -10,6 +11,8 @@ const shortcuts: Record<
   string,
   { name: string; defaults?: Record<string, unknown> }
 > = {
+  claim: { name: "task.claim" },
+  next: { name: "task.next" },
   whoami: { name: "me" },
   add: { name: "task.create" },
   ls: { name: "task.list", defaults: { mine: true } },
@@ -41,6 +44,7 @@ export function commandTree(manifest: ManifestEntry[]): Command[] {
 type Field = {
   type?: string;
   description?: string;
+  format?: string;
   enum?: string[];
   anyOf?: Field[];
   items?: Field;
@@ -81,11 +85,71 @@ function decode(schema: Field, value: string) {
   return value;
 }
 
+const fileFields = ["bodyMd", "body", "text", "new", "statusText", "note"];
+function fileField(op: ManifestEntry) {
+  return fileFields.find((key) =>
+    Object.hasOwn(op.input.properties ?? {}, key),
+  );
+}
+
+function exampleValue(key: string, field: Field): string {
+  const example: Record<string, string> = {
+    assignee: "alex",
+    body: '"Check the tests"',
+    bodyMd: '"# Notes"',
+    id: "Z-12",
+    name: '"Team wiki"',
+    new: '"updated text"',
+    note: '"bun run test passed"',
+    old: '"original text"',
+    project: "team",
+    query: '"release notes"',
+    reason: '"Still needed"',
+    slug: "team",
+    text: '"Run the checks"',
+    title: '"Run the checks"',
+    to: "Z-13",
+  };
+  const variant = field.anyOf?.find((value) => value.type !== "null") ?? field;
+  if (variant.format === "uuid") return "730c3964-72e8-47d7-af09-6d506f6e8dde";
+  if (variant.format === "date-time") return "2026-12-07T10:00:00Z";
+  if (variant.format === "date") return "2026-12-08";
+  const sample =
+    variant.enum?.[0] ??
+    (variant.type === "integer" ? "1" : example[key]) ??
+    '"value"';
+  return variant.type === "boolean" ? "true" : sample;
+}
+
+export function commandExample(command: Command) {
+  const values = flags(command.op);
+  const positionals = (command.op.cli.positional ?? []).filter(
+    (key) => !Object.hasOwn(command.defaults ?? {}, key),
+  );
+  const required = values.filter(
+    ({ key }) =>
+      !Object.hasOwn(command.defaults ?? {}, key) &&
+      command.op.input.required?.includes(key),
+  );
+  const positionValues = positionals.flatMap((key) => {
+    const position = required.find((field) => field.key === key);
+    return position ? [exampleValue(key, position.schema)] : [];
+  });
+  const flagValues = required
+    .filter(({ key }) => !positionals.includes(key))
+    .flatMap(({ key, flag, schema }) => [
+      `--${flag}`,
+      exampleValue(key, schema),
+    ]);
+  return ["zack", ...command.path, ...positionValues, ...flagValues].join(" ");
+}
+
 export function printHelp(commands: Command[], prefix: string[] = []) {
   const listing = commands.filter((cmd) =>
     prefix.every((part, index) => part === cmd.path[index]),
   );
   const exact = listing.find((cmd) => cmd.path.length === prefix.length);
+  const descendants = listing.filter((cmd) => cmd.path.length > prefix.length);
   if (exact) {
     const fields = flags(exact.op).filter(
       ({ key }) => !Object.hasOwn(exact.defaults ?? {}, key),
@@ -94,31 +158,53 @@ export function printHelp(commands: Command[], prefix: string[] = []) {
       exact.op.cli.positional?.filter((key) =>
         fields.some((field) => field.key === key),
       ) ?? [];
-    const suffix = positional.map((key) => ` [${key}]`).join("");
-    console.log(
-      `Usage: zack ${prefix.join(" ")}${suffix} [flags]\n${exact.op.summary}\n`,
-    );
-    for (const { schema, flag } of fields) {
+    const suffix = positional
+      .map((key) =>
+        exact.op.input.required?.includes(key) ? ` <${key}>` : ` [${key}]`,
+      )
+      .join("");
+    console.log(`Usage: zack ${prefix.join(" ")}${suffix} [flags]
+${exact.op.summary}
+`);
+    for (const { key, schema, flag } of fields) {
       console.log(
-        `  --${flag}${hasType(schema, "boolean") ? "" : " <value>"}  ${schema.description ?? ""}`,
+        `  --${flag}${hasType(schema, "boolean") ? "" : " <value>"}  ${schema.description ?? ""}${exact.op.input.required?.includes(key) ? " (required)" : ""}`,
       );
     }
-    console.log(
-      "  --input <json|->  Send a JSON object; - reads stdin.\n  --json  Print raw JSON.",
-    );
-  } else {
+    const field = fileField(exact.op);
+    if (field)
+      console.log(`  -F <file|->  Read ${field} from a file or stdin.`);
+    console.log(`  --input <json|->  Send a JSON object; - reads stdin.
+  --json  Print the JSON envelope.`);
+    const example =
+      exact.path.join(" ") === "done"
+        ? 'zack done Z-12 --note "bun run test passed"'
+        : commandExample(exact);
+    console.log(`
+Example: ${example}`);
+  } else
     console.log(
       `Usage: zack ${prefix.length ? `${prefix.join(" ")} ` : ""}<command> [flags]`,
     );
-    if (!prefix.length)
-      console.log(
-        "\n  login --url <url> --token <token>  Save credentials.\n  mcp  Run a stdio MCP server.",
-      );
-    for (const { path, op } of listing)
-      console.log(`  ${path.join(" ")}  ${op.summary}`);
-    if (!listing.length && !prefix.length)
-      console.log("Set up credentials to load operation-specific help.");
+  if (!prefix.length) {
+    console.log(`
+  login --url <url>  Save a token privately.
+  doctor             Check your connection.
+  commands           List commands and examples.
+  mcp [--readonly]   Serve MCP over stdio.
+  import outline     Import an Outline export.
+
+Example: zack prime --since last`);
   }
+  if (prefix.length) {
+    for (const command of descendants)
+      console.log(`  ${commandExample(command)}  ${command.op.summary}`);
+    if (!exact && !descendants.length)
+      throw new Usage("Unknown command. Run zack --help.");
+  } else if (listing.length) {
+    console.log(`
+Commands: ${[...new Set(listing.map(({ path }) => path[0]))].sort().join(", ")}`);
+  } else console.log("Connect to Zack to load operation-specific help.");
 }
 
 export function parseInput(
@@ -135,12 +221,20 @@ export function parseInput(
   const positionalValues: string[] = [];
   let outputJson = false;
   let json: string | undefined;
+  let file: string | undefined;
   let flagsEnded = false;
   let providedFlags = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!flagsEnded && arg === "--") {
       flagsEnded = true;
+      continue;
+    }
+    if (!flagsEnded && arg === "-F") {
+      file = args[++i];
+      if (!file || file.startsWith("--"))
+        throw new Usage("-F needs a file or - for stdin.");
+      providedFlags = true;
       continue;
     }
     if (flagsEnded || !arg.startsWith("--")) {
@@ -193,33 +287,40 @@ export function parseInput(
     providedFlags = true;
   }
   return (async () => {
-    if (
-      json !== undefined ||
-      (!providedFlags && !positionalValues.length && !process.stdin.isTTY)
-    ) {
+    if (json !== undefined) {
       if (providedFlags || positionalValues.length)
         throw new Usage(
           "Supply --input by itself or use flags and positionals.",
         );
-      const text = json !== undefined && json !== "-" ? json : await stdin();
-      if (text.trim() || json !== undefined) {
-        let data: unknown;
-        try {
-          data = JSON.parse(text);
-        } catch {
-          throw new Usage("Invalid JSON input.");
-        }
-        if (!data || typeof data !== "object" || Array.isArray(data))
-          throw new Usage("JSON input must be an object.");
-        return { input: { ...data, ...command.defaults }, outputJson };
+      const text = json === "-" ? await stdin() : json;
+      let data: unknown;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Usage("Invalid JSON input.");
       }
+      if (!data || typeof data !== "object" || Array.isArray(data))
+        throw new Usage("JSON input must be an object.");
+      return { input: { ...data, ...command.defaults }, outputJson };
     }
     const available = positionals.filter((key) => !Object.hasOwn(input, key));
     for (const [i, value] of positionalValues.entries()) {
-      const field = fields.find((field) => field.key === available[i]);
+      const field = fields.find(({ key }) => key === available[i]);
       if (!field) throw new Usage(`Unexpected argument "${value}".`);
       input[field.key] = decode(field.schema, value);
     }
+    const target = fileField(command.op);
+    if (file !== undefined) {
+      if (!target) throw new Usage("This command has no text field for -F.");
+      if (Object.hasOwn(input, target))
+        throw new Usage(`Use -F or supply ${target} directly.`);
+      try {
+        input[target] =
+          file === "-" ? await stdin() : await readFile(file, "utf8");
+      } catch {
+        throw new Usage("Cannot read the text file. Check its path and size.");
+      }
+    } else if (target && input[target] === "-") input[target] = await stdin();
     return { input, outputJson };
   })();
 }

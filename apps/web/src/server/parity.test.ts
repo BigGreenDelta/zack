@@ -1,6 +1,6 @@
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { type ManifestEntry, manifest, operations } from "@zack/core";
-import { createZackMcp, toolName } from "@zack/core/mcp";
+import { createZackMcp } from "@zack/core/mcp";
 import { expect, it, vi } from "vitest";
 import { commandTree } from "../../../../packages/cli/src/commands.ts";
 import { getOps } from "./http.server";
@@ -23,32 +23,156 @@ it("exposes the complete operation registry through REST, HTTP MCP and the CLI",
   expect(new Set(names).size).toBe(names.length);
   expect(data.map((op) => op.name).sort()).toEqual(names);
 
-  const handler = createMcpHandler(() =>
-    createZackMcp(manifest, async () => ({})),
-  );
-  const response = await handler.fetch(
-    new Request("http://localhost:4310/mcp", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        "mcp-protocol-version": "2025-11-25",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-    }),
-  );
-  expect(response.status).toBe(200);
-  const payload = (await response.text())
-    .replace(/^event:.*\n/m, "")
-    .replace(/^data: /m, "");
-  const rpc = JSON.parse(payload);
-  expect(
-    rpc.result.tools.map((tool: { name: string }) => tool.name).sort(),
-  ).toEqual(names.map(toolName).sort());
+  const invoked: string[] = [];
+  const rpc = mcpClient(false, invoked);
+  const list = await rpc("tools/list");
+  const order = [
+    "zack_prime",
+    "zack_search",
+    "zack_task",
+    "zack_comment",
+    "zack_inbox",
+    "zack_project",
+    "zack_doc",
+    "zack_timeline",
+    "zack_source",
+    "zack_history",
+    "zack_people",
+  ];
+  expect(list.result.tools.map((tool: Tool) => tool.name)).toEqual(order);
+
+  for (const tool of list.result.tools as Tool[]) {
+    expect(tool).not.toHaveProperty("outputSchema");
+    for (const action of tool.inputSchema.properties.action.enum) {
+      const group = tool.name.slice(5);
+      const name =
+        group === action ||
+        action.includes(".") ||
+        ["me", "sweep"].includes(action)
+          ? action
+          : `${group}.${action}`;
+      const op = data.find((op) => op.name === name);
+      expect(op, name).toBeDefined();
+      if (!op) continue;
+      const args = Object.fromEntries(
+        (op.input.required ?? []).map((key) => [
+          key,
+          sample(op.input.properties?.[key] as Field),
+        ]),
+      );
+      const called = await rpc("tools/call", {
+        name: tool.name,
+        arguments: { action, ...args },
+      });
+      expect(called.result?.structuredContent, JSON.stringify(called)).toEqual({
+        data: name,
+      });
+    }
+  }
+  expect(invoked.sort()).toEqual(names);
   expect(
     commandTree(data)
       .filter(({ path, op }) => path.join(".") === op.name)
       .map(({ op }) => op.name)
       .sort(),
   ).toEqual(names);
+});
+
+type Field = {
+  anyOf?: Field[];
+  type?: string;
+  format?: string;
+  pattern?: string;
+  const?: unknown;
+  enum?: unknown[];
+  items?: Field;
+  minItems?: number;
+};
+
+type Tool = {
+  name: string;
+  inputSchema: { properties: { action: { enum: string[] } } };
+};
+
+function sample(field: Field): unknown {
+  if (field.anyOf) return sample(field.anyOf[0]);
+  if (field.const !== undefined) return field.const;
+  if (field.enum) return field.enum[0];
+  if (field.format === "uuid") return "730c3964-72e8-47d7-af09-6d506f6e8dde";
+  if (field.type === "integer" || field.type === "number") return 1;
+  if (field.type === "boolean") return true;
+  if (field.type === "array")
+    return Array.from({ length: field.minItems ?? 1 }, () =>
+      sample(field.items ?? {}),
+    );
+  return "example";
+}
+
+function mcpClient(readonly: boolean, invoked: string[] = []) {
+  const handler = createMcpHandler(() =>
+    createZackMcp(
+      manifest,
+      async (name) => {
+        invoked.push(name);
+        return name;
+      },
+      readonly,
+    ),
+  );
+  return async (method: string, params?: unknown) => {
+    const response = await handler.fetch(
+      new Request("http://localhost:4310/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    const payload = (await response.text())
+      .replace(/^event:.*\n/m, "")
+      .replace(/^data: /m, "");
+    return JSON.parse(payload);
+  };
+}
+
+it("validates the selected action and rejects readonly writes", async () => {
+  const rpc = mcpClient(false);
+  const expectError = async (
+    call: ReturnType<typeof mcpClient>,
+    args: object,
+    message: string | RegExp,
+  ) => {
+    const { result } = await call("tools/call", {
+      name: "zack_task",
+      arguments: args,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(message);
+  };
+  await expectError(rpc, { action: "link", id: 42 }, /^Missing: to\./);
+  await expectError(rpc, { action: "get", id: "invalid" }, /id/);
+  await expectError(
+    rpc,
+    { action: "get", id: 42, title: "x" },
+    /unavailable.*title/,
+  );
+  await expectError(rpc, { action: "unknown" }, /action: Choose.*claim/);
+
+  const readonly = mcpClient(true);
+  const { result } = await readonly("tools/list");
+  expect(
+    result.tools.every(
+      (tool: { annotations: { readOnlyHint: boolean } }) =>
+        tool.annotations.readOnlyHint,
+    ),
+  ).toBe(true);
+  await expectError(
+    readonly,
+    { action: "create", title: "Write" },
+    /^action: Choose get, list, next\.$/,
+  );
 });
