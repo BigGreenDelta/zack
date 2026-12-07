@@ -159,6 +159,15 @@ function DocView({
           ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
         });
         const renamed = saved.title !== savedTitle.current;
+        // Someone else renamed the document and the title here was left
+        // alone meanwhile: take theirs, or the next save would undo it.
+        if (
+          saved.title !== nextTitle &&
+          (latestTitle.current.trim() || savedTitle.current) === nextTitle
+        ) {
+          latestTitle.current = saved.title;
+          setTitle(saved.title);
+        }
         base.current = saved;
         savedMarkdown.current = markdown;
         savedTitle.current = saved.title;

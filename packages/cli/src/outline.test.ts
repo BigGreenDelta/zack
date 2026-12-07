@@ -146,10 +146,12 @@ it("redacts generic and unlabeled text attachments, and reports binary attachmen
           createdAt: "2020-04-04",
           data: doc(
             para("API key: abc"),
-            ...["asset", "unlabeled", "binary", "invalid"].map((id) => ({
-              type: "attachment",
-              attrs: { href: `/api/attachments.redirect?id=${id}` },
-            })),
+            ...["asset", "unlabeled", "binary", "invalid", "legacy"].map(
+              (id) => ({
+                type: "attachment",
+                attrs: { href: `/api/attachments.redirect?id=${id}` },
+              }),
+            ),
           ),
         },
       },
@@ -176,6 +178,12 @@ it("redacts generic and unlabeled text attachments, and reports binary attachmen
           key: "uploads/invalid.bin",
           name: "invalid.bin",
         },
+        legacy: {
+          id: "legacy",
+          key: "uploads/legacy.txt",
+          name: "legacy.txt",
+          contentType: "text/plain",
+        },
       },
     });
     const attachment = "password: textcredential\nSafe paragraph";
@@ -184,6 +192,10 @@ it("redacts generic and unlabeled text attachments, and reports binary attachmen
       "uploads/unlabeled.txt": strToU8(attachment),
       "uploads/binary.png": new Uint8Array([0, 1, 2]),
       "uploads/invalid.bin": new Uint8Array([255]),
+      // Windows-1252 text: not valid UTF-8, but declared as text.
+      "uploads/legacy.txt": new Uint8Array(
+        Buffer.from("passwort: geheim\nGrüße", "latin1"),
+      ),
     };
     const dir = join(temp, "export");
     const zip = join(temp, "export.zip");
@@ -212,7 +224,10 @@ it("redacts generic and unlabeled text attachments, and reports binary attachmen
       depth: 1,
       bodyMd: expect.stringContaining("2020-04-04"),
     });
-    expect(plan.redactions).toHaveLength(3);
+    expect(plan.redactions).toHaveLength(4);
+    expect(Buffer.from(plan.assets[4].bytes).toString("latin1")).toBe(
+      "[entfernt: Zugangsdaten]\nGrüße",
+    );
     for (const asset of plan.assets.slice(0, 2))
       expect(new TextDecoder().decode(asset.bytes)).toBe(
         "[entfernt: Zugangsdaten]\nSafe paragraph",

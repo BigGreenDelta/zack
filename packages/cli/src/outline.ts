@@ -330,12 +330,17 @@ export async function planImport(path: string, projectMapPath?: string) {
             : "application/octet-stream";
           let bytes = original;
           let value: string | undefined;
+          let encoding: "utf8" | "latin1" = "utf8";
           // Export readers bound each attachment to MAX_FILE before decoding.
           if (!original.includes(0)) {
             try {
               value = textDecoder.decode(original);
             } catch {
-              // Invalid UTF-8 is treated as binary.
+              // Declared text in a legacy encoding: read it byte for byte.
+              if (mime.startsWith("text/")) {
+                encoding = "latin1";
+                value = Buffer.from(original).toString("latin1");
+              }
             }
           }
           if (value === undefined)
@@ -346,8 +351,7 @@ export async function planImport(path: string, projectMapPath?: string) {
               ref,
               `attachment ${assetById.size + 1}`,
             );
-            if (sanitized !== value)
-              bytes = new TextEncoder().encode(sanitized);
+            if (sanitized !== value) bytes = Buffer.from(sanitized, encoding);
           }
           const asset = { marker, name: filename, bytes, mime };
           assetById.set(attachment.id, asset);

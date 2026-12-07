@@ -400,6 +400,9 @@ const update = defineOp({
     )
       conflict("Reopen the task before changing its weight to big.");
     let suggestion: typeof s.comment.$inferSelect | null = null;
+    // Fields sent unchanged are not part of the edit (or of a suggestion).
+    if (title === task.title) title = undefined;
+    if (body === task.body) body = undefined;
     const patch = {
       ...(title === undefined ? {} : { title }),
       ...(body === undefined ? {} : { body }),

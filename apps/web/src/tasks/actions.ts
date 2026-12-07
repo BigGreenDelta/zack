@@ -92,6 +92,7 @@ export function useTaskActions() {
         ? patchTaskCache(client, task.num, patch, me.handle)
         : () => {};
       const events: string[] = [];
+      let failed = false;
       try {
         const result = await mutateAsync({ name, input });
         events.push(...result.events);
@@ -101,6 +102,7 @@ export function useTaskActions() {
         }
         return result.data;
       } catch (error) {
+        failed = true;
         restore();
         if (!inline) toast.error(errorText(error));
         throw error;
@@ -108,8 +110,9 @@ export function useTaskActions() {
         if (undoLabel && events.length) {
           const entry: UndoEntry = { num: task.num, events };
           undoStack.push(entry);
+          // A later step failed: the earlier writes stand and can be undone.
           entry.toastId = undoToast(
-            `${undoLabel} · ${taskId(task.num)}`,
+            `${failed ? "Nur teilweise · " : ""}${undoLabel} · ${taskId(task.num)}`,
             () => void undoEntry(entry),
           );
         }
