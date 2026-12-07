@@ -52,15 +52,10 @@ type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
 type Row<E extends Entity> = InferSelectModel<(typeof tables)[E]>;
 type Identifiable = AnyPgTable & { id: AnyPgColumn };
 
-const taskStatusFields = [
-  "status",
-  "plannedOn",
-  "expiresAt",
-  "doneAt",
-  "trashedAt",
-  "approvedAt",
-  "approvedBy",
-];
+const revertibleFields = {
+  task: new Set(["title", "body", "priority", "tags"]),
+  doc: new Set(["title", "bodyMd"]),
+};
 const bookkeepingFields = new Set(["updatedAt", "updatedBy"]);
 
 function snapshot(entity: Entity, row: s.Snapshot | null) {
@@ -173,7 +168,7 @@ export class Audit {
     return record;
   }
 
-  async reverse(change: s.Change) {
+  async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id, before, after } = change;
     const table: Identifiable = tables[entity];
     const [current] = await this.db
@@ -186,36 +181,32 @@ export class Audit {
         "This record changed after the event. Revert newer changes first.",
       );
     if (before && after && actual) {
-      const fields = Object.keys(before).filter(
+      const allowed =
+        actorKind === "human" && (entity === "task" || entity === "doc")
+          ? revertibleFields[entity]
+          : undefined;
+      const fields = Object.keys({ ...before, ...after }).filter(
         (key) =>
           !bookkeepingFields.has(key) && !sameSnapshot(before[key], after[key]),
       );
-      // A transition can depend on status fields it wrote with the same value.
-      const checks = new Set(fields);
-      if (entity === "task" && fields.includes("status")) {
-        for (const key of taskStatusFields) checks.add(key);
-        if (before.status === "backlog" || after.status === "backlog")
-          checks.add("dueOn");
-      }
-      for (const key of checks)
-        if (!sameSnapshot(actual[key], after[key])) changed();
-      const values = Object.fromEntries(
-        fields.map((key) => [key, before[key]]),
-      );
-      if (entity === "task") values.updatedAt = this.identity.at;
-      if (entity === "doc") {
-        values.updatedAt = new Date(
-          Math.max(
-            Date.parse(this.identity.at),
-            Date.parse(String(actual.updatedAt)) + 1,
-          ),
-        ).toISOString();
-        values.updatedBy = this.identity.actorId ?? actual.updatedBy;
-      }
-      if (!Object.keys(values).length) {
-        this.remember(entity, actual, actual);
-        return;
-      }
+      const perField = allowed && fields.every((key) => allowed.has(key));
+      const { id: _id, ...original } = before;
+      let values = original;
+      if (perField) {
+        for (const key of fields)
+          if (!sameSnapshot(actual[key], after[key])) changed();
+        values = Object.fromEntries(fields.map((key) => [key, before[key]]));
+        values.updatedAt = this.identity.at;
+        if (entity === "doc") {
+          values.updatedAt = new Date(
+            Math.max(
+              Date.parse(this.identity.at),
+              Date.parse(String(actual.updatedAt)) + 1,
+            ),
+          ).toISOString();
+          values.updatedBy = this.identity.actorId ?? actual.updatedBy;
+        }
+      } else if (!sameSnapshot(actual, after)) changed();
       const [row] = await this.db
         .update(table)
         .set(values)
@@ -225,10 +216,7 @@ export class Audit {
       return;
     }
 
-    // Compare the entire record when undoing creation or deletion. Fresh
-    // bookkeeping from a previous revert does not change the record's content.
-    if (!sameSnapshot(withoutBookkeeping(actual), withoutBookkeeping(after)))
-      changed();
+    if (!sameSnapshot(actual, after)) changed();
     if (!before) {
       if (entity === "file") {
         // Keep the bytes available to undo an upload revert without copying them into history.
@@ -250,12 +238,6 @@ export class Audit {
       .returning(getTableColumns(table));
     this.remember(entity, null, row);
   }
-}
-
-function withoutBookkeeping(row: s.Snapshot | null) {
-  if (!row) return row;
-  const { updatedAt: _updatedAt, updatedBy: _updatedBy, ...rest } = row;
-  return rest;
 }
 
 function sameSnapshot(left: unknown, right: unknown): boolean {

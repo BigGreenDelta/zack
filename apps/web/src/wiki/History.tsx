@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { errorText, op, opKey, opQuery } from "../lib/api";
+import { errorText, op, opKey, opQuery, opWithEvents } from "../lib/api";
 import { useActors } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
@@ -24,22 +24,47 @@ export function useRestoreVersion({
   onRestored,
 }: {
   slug: string;
-  beforeRestore: () => Promise<void>;
+  beforeRestore: () => Promise<boolean>;
   onRestored: (doc: DocDetail) => void;
 }) {
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const restore = async (id: string, previous?: string) => {
+  const refreshHistory = (docId: string) => {
+    void client.invalidateQueries({ queryKey: historyQuery(slug).queryKey });
+    void client.invalidateQueries({
+      queryKey: opKey("history.list", {
+        entity: "doc",
+        entityId: docId,
+        limit: 500,
+      }),
+    });
+    void client.invalidateQueries({ queryKey: opKey("doc.list") });
+  };
+  const undo = async (docId: string, events: string[]) => {
+    try {
+      for (const id of [...events].reverse())
+        await op("history.revert", { id });
+      toast("Rückgängig gemacht.");
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      void client.invalidateQueries({ queryKey: docQuery(slug).queryKey });
+      refreshHistory(docId);
+    }
+  };
+  const restore = async (id: string) => {
     setBusy(true);
     try {
-      await beforeRestore();
-      const doc = await op("doc.restore", { slug, version: id });
+      if (!(await beforeRestore())) return false;
+      const { data: doc, events } = await opWithEvents("doc.restore", {
+        slug,
+        version: id,
+      });
       client.setQueryData(docQuery(slug).queryKey, doc);
       onRestored(doc);
-      void client.invalidateQueries({ queryKey: opKey("doc.history") });
-      void client.invalidateQueries({ queryKey: opKey("doc.list") });
-      if (previous)
-        undoToast("Version wiederhergestellt", () => void restore(previous));
+      refreshHistory(doc.id);
+      if (events.length)
+        undoToast("Version wiederhergestellt", () => void undo(doc.id, events));
       return true;
     } catch (error) {
       toast.error(errorText(error));

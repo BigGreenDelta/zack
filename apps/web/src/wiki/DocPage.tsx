@@ -18,12 +18,7 @@ import {
   IconTrash,
 } from "../ui/icons";
 import { Menu } from "../ui/Menu";
-import {
-  docQuery,
-  historyQuery,
-  takeDocFocus,
-  useWikiActions,
-} from "./actions";
+import { docQuery, takeDocFocus, useWikiActions } from "./actions";
 import { useSections } from "./DocTree";
 import { serializeMarkdown } from "./editor/extensions";
 import { StaticDoc, useWikiEditor } from "./editor/useWikiEditor";
@@ -313,11 +308,24 @@ function DocView({
   }, [save, currentMarkdown]);
 
   useShortcut("wiki.save", () => void save());
-  useShortcut("close", () => setPreview(null), { enabled: preview !== null });
   const versions = useRestoreVersion({
     slug,
-    beforeRestore: save,
-    onRestored: (restored) => applyServer(restored),
+    beforeRestore: async () => {
+      await save();
+      // A save already in flight can start a queued autosave as it finishes.
+      while (inFlight.current) await inFlight.current;
+      return (
+        !blocked.current &&
+        (currentMarkdown() ?? savedMarkdown.current) ===
+          savedMarkdown.current &&
+        (latestTitle.current.trim() || savedTitle.current) ===
+          savedTitle.current
+      );
+    },
+    onRestored: applyServer,
+  });
+  useShortcut("close", () => setPreview(null), {
+    enabled: preview !== null && !versions.busy,
   });
 
   const node = findNode(sections, slug);
@@ -495,18 +503,19 @@ function DocView({
               size="sm"
               disabled={versions.busy}
               onClick={async () => {
-                const ok = await versions.restore(
-                  preview.id,
-                  client.getQueryData(historyQuery(slug).queryKey)?.[0]?.id,
-                );
-                if (ok) setPreview(null);
+                if (await versions.restore(preview.id)) setPreview(null);
               }}
             >
               {versions.busy
                 ? "Stellt her …"
                 : "Diese Fassung wiederherstellen"}
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setPreview(null)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={versions.busy}
+              onClick={() => setPreview(null)}
+            >
               Zurück
             </Button>
           </span>

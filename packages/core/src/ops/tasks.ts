@@ -633,9 +633,22 @@ const decline = defineOp({
       .select()
       .from(s.actor)
       .where(eq(s.actor.id, task.creatorId));
-    const assigneeId = creator.kind === "agent" ? creator.ownerId : creator.id;
-    if (!assigneeId)
-      conflict("This task's creator has no owner to receive it.");
+    let recipient = creator;
+    if (creator.kind === "agent") {
+      const hint = "Ask the workspace owner to reassign the task.";
+      if (!creator.ownerId)
+        conflict("This task's creator has no owner to receive it.", hint);
+      [recipient] = await ctx.db
+        .select()
+        .from(s.actor)
+        .where(eq(s.actor.id, creator.ownerId));
+    }
+    if (!recipient || recipient.disabledAt)
+      conflict(
+        "This task has no active recipient for the handoff.",
+        "Ask the workspace owner to reassign the task.",
+      );
+    const assigneeId = recipient.id;
     if (assigneeId === ctx.actor.id)
       conflict("There is nothing to hand back.", "Delete or finish the task.");
     const comment = reason ? `Zurückgegeben: ${reason}` : "Zurückgegeben.";

@@ -21,6 +21,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
+import { visibleInboxItems } from "./collaboration.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,
@@ -112,10 +113,13 @@ const prime = defineOp({
         db
           .select({ kind: s.inboxItem.kind, count: count() })
           .from(s.inboxItem)
+          .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+          .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
           .where(
             and(
               eq(s.inboxItem.actorId, ctx.actor.id),
               isNull(s.inboxItem.clearedAt),
+              visibleInboxItems(),
             ),
           )
           .groupBy(s.inboxItem.kind),
@@ -486,7 +490,7 @@ const revert = defineOp({
       .where(eq(s.event.revertsId, id));
     if (previous) conflict("This event has already been reverted.");
     for (const change of [...event.changes].reverse())
-      await ctx.audit.reverse(change);
+      await ctx.audit.reverse(change, ctx.actor.kind);
     for (const { entity, id, before, after } of event.changes) {
       if (!before) continue;
       try {
