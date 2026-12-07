@@ -1,0 +1,40 @@
+import { fileURLToPath } from "node:url";
+import { sql } from "drizzle-orm";
+import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import postgres from "postgres";
+import * as schema from "./schema.ts";
+
+export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
+export const migrationsFolder = fileURLToPath(
+  new URL("./migrations/", import.meta.url),
+);
+
+export function createDb(url: string) {
+  const client = postgres(url, { prepare: false, onnotice: () => {} });
+  const db = drizzle(client, { schema });
+  return {
+    db,
+    migrate: async (folder = migrationsFolder) => {
+      // Hold the lock on a dedicated connection while Drizzle applies the migration.
+      const connection = postgres(url, { max: 1, onnotice: () => {} });
+      const lockDb = drizzle(connection);
+      try {
+        await lockDb.execute(sql`select pg_advisory_lock(60217001)`);
+        await migrate(db, { migrationsFolder: folder });
+      } finally {
+        await connection.end();
+      }
+    },
+    close: () => client.end({ timeout: 5 }),
+  };
+}
+
+export async function writeTransaction<T>(db: Db, run: (tx: Db) => Promise<T>) {
+  return db.transaction(async (tx) => {
+    // All domain writes share the lock, including the scheduler and auth provisioning.
+    await tx.execute(sql`select pg_advisory_xact_lock(60217002)`);
+    return run(tx);
+  });
+}

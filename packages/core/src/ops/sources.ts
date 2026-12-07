@@ -1,0 +1,571 @@
+import { randomUUID } from "node:crypto";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gte,
+  inArray,
+  isNull,
+  not,
+  or,
+  sql,
+} from "drizzle-orm";
+import { z } from "zod";
+import {
+  extractBatches,
+  hasEvidence,
+  normalizeEvidence,
+} from "../ai/batches.ts";
+import { createExtractor, type ExtractionResult } from "../ai/index.ts";
+import { type Db, writeTransaction } from "../db/index.ts";
+import * as s from "../db/schema.ts";
+import { conflict, forbidden, found, OpError } from "../errors.ts";
+import { Audit } from "../events.ts";
+import { defineOp, type OpContext } from "./define.ts";
+import {
+  checkText,
+  datetime,
+  daysAfter,
+  getProject,
+  limit,
+  projectRef,
+  recordId,
+  stamp,
+  taskNo,
+  title,
+} from "./fields.ts";
+import { createTask } from "./tasks.ts";
+
+type Source = typeof s.source.$inferSelect;
+const openStates = ["draft", "backlog", "todo", "doing", "review"] as const;
+const systemHandle = "zack-ki";
+const systemName = "Zack KI";
+const aiIdentity = sql`(${s.actor.kind} = 'agent' and ${s.actor.name} = ${systemName} and ${s.actor.ownerId} is null)`;
+const activeJobs = new Set<string>();
+
+function metaString(source: Source, key: string) {
+  const value = source.meta?.[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+async function catalog(db: Db, now: Date) {
+  const [tasks, projects, actors] = await Promise.all([
+    db
+      .select({ num: s.task.num, title: s.task.title, status: s.task.status })
+      .from(s.task)
+      .where(
+        or(
+          inArray(s.task.status, openStates),
+          and(
+            eq(s.task.status, "done"),
+            gte(s.task.doneAt, daysAfter(now, -14).toISOString()),
+          ),
+        ),
+      ),
+    db
+      .select({
+        id: s.project.id,
+        slug: s.project.slug,
+        name: s.project.name,
+        tier: s.project.tier,
+        focus: s.project.focus,
+        statusText: s.project.statusText,
+      })
+      .from(s.project)
+      .where(isNull(s.project.archivedAt)),
+    db
+      .select({
+        handle: s.actor.handle,
+        name: s.actor.name,
+        kind: s.actor.kind,
+      })
+      .from(s.actor)
+      .where(and(isNull(s.actor.disabledAt), not(aiIdentity))),
+  ]);
+  const titles = (status: "open" | "done") =>
+    tasks
+      .filter((task) => (task.status === "done") === (status === "done"))
+      .map(({ num, title }) => ({ num, title }));
+  return {
+    openTasks: titles("open"),
+    recentDoneTasks: titles("done"),
+    projects,
+    actors,
+  };
+}
+
+async function processSource(ctx: OpContext, source: Source) {
+  const attempt = metaString(source, "processingAttempt");
+  const key = `${source.id}:${attempt ?? ""}`;
+  if (activeJobs.has(key)) return;
+  activeJobs.add(key);
+
+  async function finish(result?: ExtractionResult, error?: string) {
+    const events = await writeTransaction(ctx.db, async (db) => {
+      const [current] = await db
+        .select()
+        .from(s.source)
+        .where(eq(s.source.id, source.id));
+      if (
+        current?.status !== "processing" ||
+        metaString(current, "processingAttempt") !== attempt
+      )
+        return [];
+      const now = ctx.clock?.() ?? new Date();
+      const audit = new Audit(db, {
+        actorId: ctx.actor.id,
+        via: ctx.via,
+        op: "source.ingest",
+        at: now.toISOString(),
+      });
+      const run = { ...ctx, now, db, audit, afterCommit: [] };
+      const meta = { ...current.meta };
+      delete meta.processingStartedAt;
+      if (result) {
+        const { projects, actors, openTasks, recentDoneTasks } = await catalog(
+          db,
+          now,
+        );
+        const projectBySlug = new Map(
+          projects.map((project) => [project.slug, project]),
+        );
+        const defaultProject = projects.find(
+          (project) => project.id === source.projectId,
+        );
+        const actorByHandle = new Map(
+          actors.map((actor) => [actor.handle, actor]),
+        );
+        const seen = new Set(
+          [...openTasks, ...recentDoneTasks].map((task) =>
+            normalizeEvidence(task.title),
+          ),
+        );
+        const openNumbers = new Set(openTasks.map((task) => task.num));
+        const normalizedSource = normalizeEvidence(source.text);
+        const validText = (validate: () => void) => {
+          try {
+            validate();
+            return true;
+          } catch (error) {
+            if (error instanceof OpError && error.code === "validation")
+              return false;
+            throw error;
+          }
+        };
+        const drafts = [...result.tasks]
+          .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
+          .filter((draft) => {
+            const key = normalizeEvidence(draft.title);
+            if (!hasEvidence(normalizedSource, draft.evidence) || seen.has(key))
+              return false;
+            if (
+              !validText(() => {
+                checkText(run, "title", draft.title, true);
+                checkText(run, "body", draft.body, true);
+              })
+            )
+              return false;
+            seen.add(key);
+            return true;
+          });
+
+        const linkedProjects = new Set<string>();
+        const duplicates: Record<string, number> = {};
+        let aiActor: { id: string } | undefined;
+        if (drafts.length) {
+          [aiActor] = await db
+            .select({ id: s.actor.id })
+            .from(s.actor)
+            .where(aiIdentity)
+            .limit(1);
+          if (!aiActor) {
+            const [existing] = await db
+              .select({ id: s.actor.id })
+              .from(s.actor)
+              .where(eq(s.actor.handle, systemHandle));
+            aiActor = await audit.insert("actor", {
+              handle: existing
+                ? `${systemHandle}-${randomUUID()}`
+                : systemHandle,
+              name: systemName,
+              kind: "agent",
+            });
+          }
+          await audit.flush("KI-Autor eingerichtet.");
+        }
+        for (const draft of drafts.slice(0, 7)) {
+          const project =
+            draft.project === undefined
+              ? defaultProject
+              : projectBySlug.get(draft.project ?? "");
+          const assignee = draft.assigneeAmbiguous
+            ? undefined
+            : actorByHandle.get(draft.assignee ?? "");
+          const weight = draft.weight ?? "hard";
+          const task = await createTask(
+            run,
+            {
+              title: draft.title,
+              body: draft.body,
+              project: project?.slug,
+              assignee:
+                weight === "hard" && assignee?.kind === "agent"
+                  ? null
+                  : (assignee?.handle ?? null),
+              side: project?.tier === "produkt" ? draft.side : null,
+              weight,
+              priority: draft.priority,
+            },
+            source.id,
+          );
+          if (project) linkedProjects.add(project.slug);
+          if (aiActor)
+            await audit.insert("comment", {
+              taskId: task.id,
+              authorId: aiActor.id,
+              kind: "comment",
+              body: draft.evidence,
+            });
+          const duplicate =
+            draft.duplicateOf == null ? null : taskNo(draft.duplicateOf);
+          if (duplicate !== null && openNumbers.has(duplicate))
+            duplicates[task.num] = duplicate;
+          await audit.flush(`Entwurf Z-${task.num} erstellt.`);
+        }
+        if (Object.keys(duplicates).length) meta.duplicates = duplicates;
+        if (drafts.length > 7)
+          meta.furtherMentions = `${drafts.length - 7} weitere mögliche Aufgaben: ${drafts
+            .slice(7, 12)
+            .map((draft) => draft.title.replace(/\s+/gu, " "))
+            .join(", ")}`;
+
+        const kind =
+          source.kind === "transcript"
+            ? "meeting"
+            : source.kind === "manual"
+              ? "note"
+              : source.kind;
+        const recordedProjects = new Set<string>();
+        let recorded = false;
+        const timelineBase = {
+          kind,
+          actorId: ctx.actor.id,
+          sourceId: source.id,
+          at: source.occurredAt,
+        } as const;
+        for (const entry of result.timeline.slice(0, 5)) {
+          const fallback =
+            defaultProject ??
+            (linkedProjects.size === 1
+              ? projectBySlug.get([...linkedProjects][0])
+              : undefined);
+          const project =
+            entry.project == null ? fallback : projectBySlug.get(entry.project);
+          if (!hasEvidence(normalizedSource, entry.evidence)) continue;
+          if (
+            !validText(() => {
+              checkText(run, "timelineTitle", entry.title, true);
+              checkText(run, "timelineBody", entry.body, true);
+            })
+          )
+            continue;
+          await audit.insert("timeline", {
+            ...timelineBase,
+            title: entry.title,
+            body: entry.body,
+            level: entry.level,
+            projectId: project?.id,
+          });
+          recorded = true;
+          if (project) recordedProjects.add(project.slug);
+          await audit.flush("Timeline-Eintrag erstellt.");
+        }
+        const suggestions = new Map<
+          string,
+          NonNullable<ExtractionResult["projectStatuses"]>[number]
+        >();
+        for (const suggestion of (result.projectStatuses ?? []).slice(0, 5)) {
+          if (
+            !projectBySlug.has(suggestion.project) ||
+            !hasEvidence(normalizedSource, suggestion.evidence)
+          )
+            continue;
+          suggestions.set(suggestion.project, suggestion);
+          linkedProjects.add(suggestion.project);
+        }
+        if (suggestions.size)
+          meta.projectStatusSuggestions = [...suggestions.values()];
+        if (defaultProject) linkedProjects.add(defaultProject.slug);
+        const fallbackTitle = Array.from(source.title).slice(0, 100).join("");
+        for (const slug of linkedProjects) {
+          if (recordedProjects.has(slug)) continue;
+          await audit.insert("timeline", {
+            ...timelineBase,
+            title: fallbackTitle,
+            projectId: projectBySlug.get(slug)?.id,
+          });
+          recorded = true;
+        }
+        if (!recorded)
+          await audit.insert("timeline", {
+            ...timelineBase,
+            title: fallbackTitle,
+          });
+        await audit.flush("Quelle in der Timeline erfasst.");
+      }
+      await audit.update("source", current, {
+        status: result ? "ready" : "failed",
+        error: error ?? null,
+        meta,
+      });
+      await audit.flush(
+        result ? "Quelle ausgewertet." : "Auswertung fehlgeschlagen.",
+      );
+      return audit.events;
+    });
+    ctx.bus?.publish(events);
+  }
+
+  try {
+    const { projects, ...work } = await catalog(ctx.db, ctx.now);
+    const extractor = ctx.extractor ?? createExtractor(process.env);
+    const result = await extractBatches(extractor, {
+      source,
+      ...work,
+      projects: projects.map(({ id: _id, ...project }) => project),
+      project: projects.find((project) => project.id === source.projectId)
+        ?.slug,
+      uploader: ctx.actor.handle,
+      meetingDate: metaString(source, "meetingDate"),
+      instruction: metaString(source, "instruction"),
+    });
+    await finish(result);
+  } catch (error) {
+    await finish(
+      undefined,
+      error instanceof OpError &&
+        error.message.startsWith("KI nicht konfiguriert")
+        ? error.message
+        : "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
+    );
+  } finally {
+    activeJobs.delete(key);
+  }
+}
+
+const ingest = defineOp({
+  name: "source.ingest",
+  summary: "Extract draft tasks and timeline entries from source text.",
+  kind: "write",
+  positional: ["title"],
+  input: z.strictObject({
+    kind: z.enum(s.sourceKind.enumValues).describe("Source type."),
+    title,
+    text: z
+      .string()
+      .min(1)
+      .max(2_000_000)
+      .refine((text) => text.trim().length > 0, "Enter source text.")
+      .describe("Transcript or thread text."),
+    project: projectRef.optional(),
+    occurredAt: datetime.optional(),
+    instruction: z.string().trim().max(4000).optional(),
+    meta: z
+      .record(z.string(), z.json())
+      .optional()
+      .describe("Source metadata."),
+  }),
+  async handler(ctx, { project, occurredAt, instruction, meta, ...input }) {
+    const slackJobId =
+      ctx.via === "slack" && typeof meta?.slackJobId === "string"
+        ? meta.slackJobId
+        : undefined;
+    if (slackJobId) {
+      const [existing] = await ctx.db
+        .select({
+          id: s.source.id,
+          title: s.source.title,
+          status: s.source.status,
+        })
+        .from(s.source)
+        .where(
+          and(
+            eq(s.source.kind, "slack"),
+            sql`${s.source.meta}->>'slackJobId' = ${slackJobId}`,
+          ),
+        )
+        .limit(1);
+      if (existing) return existing;
+    }
+    const projectId = project ? (await getProject(ctx, project)).id : null;
+    const metadata = { ...meta };
+    for (const key of [
+      "duplicates",
+      "furtherMentions",
+      "projectStatusSuggestions",
+    ])
+      delete metadata[key];
+    const source = await ctx.audit.insert("source", {
+      ...input,
+      projectId,
+      meta: {
+        ...metadata,
+        slackJobId,
+        meetingDate: occurredAt,
+        instruction,
+        processingAttempt: randomUUID(),
+        processingStartedAt: stamp(ctx),
+      },
+      occurredAt: occurredAt ?? stamp(ctx),
+      createdBy: ctx.actor.id,
+    });
+    ctx.afterCommit.push((db) => processSource({ ...ctx, db }, source));
+    return { id: source.id, title: source.title, status: source.status };
+  },
+});
+const retry = defineOp({
+  name: "source.retry",
+  summary: "Retry a failed source extraction.",
+  kind: "write",
+  positional: ["id"],
+  input: z.strictObject({ id: recordId.describe("Source ID.") }),
+  async handler(ctx, { id }) {
+    const [row] = await ctx.db
+      .select()
+      .from(s.source)
+      .where(eq(s.source.id, id));
+    const previous = found(row, "Quelle");
+    if (previous.createdBy !== ctx.actor.id && ctx.actor.role !== "owner")
+      forbidden(
+        "Nur der Uploader oder der Workspace-Inhaber kann die Auswertung erneut starten.",
+      );
+    if (previous.status !== "failed")
+      conflict(
+        "Nur fehlgeschlagene Auswertungen können erneut gestartet werden.",
+      );
+    const [uploader] = await ctx.db
+      .select()
+      .from(s.actor)
+      .where(eq(s.actor.id, previous.createdBy));
+    const source = await ctx.audit.update("source", previous, {
+      status: "processing",
+      error: null,
+      meta: {
+        ...previous.meta,
+        processingAttempt: randomUUID(),
+        processingStartedAt: stamp(ctx),
+      },
+    });
+    ctx.afterCommit.push((db) =>
+      processSource({ ...ctx, db, actor: uploader }, source),
+    );
+    return { id: source.id, title: source.title, status: source.status };
+  },
+});
+
+export async function resumeSources(
+  ctx: Pick<OpContext, "db" | "bus" | "extractor">,
+) {
+  const cutoff = new Date(Date.now() - 60_000).toISOString();
+  const sources = await ctx.db
+    .select({ source: s.source, actor: s.actor })
+    .from(s.source)
+    .innerJoin(s.actor, eq(s.actor.id, s.source.createdBy))
+    .where(
+      and(
+        eq(s.source.status, "processing"),
+        sql`coalesce(${s.source.meta}->>'processingStartedAt', ${s.source.createdAt}::text)::timestamptz < ${cutoff}::timestamptz`,
+      ),
+    );
+  for (const { source, actor } of sources)
+    await processSource(
+      { ...ctx, actor, via: "system", now: new Date() },
+      source,
+    );
+}
+
+const draftCounts = {
+  total: count(s.task.id),
+  pending:
+    sql<number>`count(${s.task.id}) filter (where ${s.task.status} = 'draft')`.mapWith(
+      Number,
+    ),
+};
+const sourceTasks = eq(s.task.sourceId, s.source.id);
+
+const list = defineOp({
+  name: "source.list",
+  summary: "List previously ingested sources.",
+  kind: "read",
+  input: z.strictObject({
+    project: projectRef.optional(),
+    status: z
+      .enum(s.sourceStatus.enumValues)
+      .optional()
+      .describe("Processing status."),
+    limit,
+  }),
+  async handler(ctx, { project, status, limit }) {
+    const parent = project ? await getProject(ctx, project) : undefined;
+    return ctx.db
+      .select({
+        id: s.source.id,
+        kind: s.source.kind,
+        title: s.source.title,
+        project: s.project.slug,
+        occurredAt: s.source.occurredAt,
+        status: s.source.status,
+        error: s.source.error,
+        drafts: draftCounts,
+      })
+      .from(s.source)
+      .leftJoin(s.project, eq(s.project.id, s.source.projectId))
+      .leftJoin(s.task, sourceTasks)
+      .where(
+        and(
+          parent ? eq(s.source.projectId, parent.id) : undefined,
+          status ? eq(s.source.status, status) : undefined,
+        ),
+      )
+      .groupBy(s.source.id, s.project.slug)
+      .orderBy(desc(s.source.occurredAt))
+      .limit(limit ?? 100);
+  },
+});
+const get = defineOp({
+  name: "source.get",
+  summary: "Read a source and its processing status.",
+  kind: "read",
+  positional: ["id"],
+  input: z.strictObject({
+    id: recordId.describe("Source ID."),
+    text: z.boolean().optional().describe("Include source text."),
+  }),
+  async handler(ctx, { id, text }) {
+    const { text: _text, ...metadata } = getTableColumns(s.source);
+    const [row] = await ctx.db
+      .select({
+        ...metadata,
+        ...(text ? { text: s.source.text } : {}),
+        drafts: draftCounts,
+      })
+      .from(s.source)
+      .leftJoin(s.task, sourceTasks)
+      .where(eq(s.source.id, id))
+      .groupBy(s.source.id);
+    return found(row, "Source");
+  },
+});
+export const sourceOps = [ingest, list, get, retry] as const;
+
+export function startJobs(jobs: ((db: Db) => Promise<void>)[], ctx: OpContext) {
+  for (const job of jobs) {
+    const pending = new Promise<void>((resolve) => setTimeout(resolve, 0)).then(
+      () => job(ctx.db),
+    );
+    if (ctx.background) ctx.background(pending);
+    else void pending.catch(() => console.error("Zack background job failed."));
+  }
+}

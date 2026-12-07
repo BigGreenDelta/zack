@@ -1,0 +1,39 @@
+import type { z } from "zod";
+import type { Extractor } from "../ai/index.ts";
+import type { OpKind } from "../contract.ts";
+import type { Db } from "../db/index.ts";
+import type { actor, via } from "../db/schema.ts";
+import type { Audit, EventBus } from "../events.ts";
+
+export type Actor = typeof actor.$inferSelect;
+export type OpContext = {
+  db: Db;
+  actor: Actor;
+  via: (typeof via.enumValues)[number];
+  now: Date;
+  clock?: () => Date;
+  readonly?: boolean;
+  tz?: string;
+  bus?: EventBus;
+  extractor?: Extractor;
+  background?: (job: Promise<void>) => void;
+};
+
+export type RunContext = OpContext & {
+  audit: Audit;
+  afterCommit: ((db: Db) => Promise<void>)[];
+};
+export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
+  name: N;
+  summary: string;
+  kind: OpKind;
+  input: S;
+  positional?: string[];
+  handler: (ctx: RunContext, input: z.output<S>) => Promise<O>;
+}) {
+  return {
+    ...op,
+    run: (ctx: RunContext, input: unknown) =>
+      op.handler(ctx, op.input.parse(input)),
+  };
+}

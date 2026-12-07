@@ -1,0 +1,221 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useState } from "react";
+import { errorText, op, opKey, opQuery } from "../lib/api";
+import { timeAgo } from "../tasks/model";
+import { Button } from "../ui/Button";
+import { FieldMessage, Input } from "../ui/Input";
+import { IconCheck, IconCopy, IconKey, IconPlus } from "../ui/icons";
+import { toast } from "../ui/Toast";
+import { parseTime } from "../wiki/model";
+import { useCopy } from "./copy";
+
+const ago = (value: string) =>
+  timeAgo(new Date(parseTime(value)).toISOString());
+
+export const tokensQuery = (actor?: string) =>
+  opQuery("token.list", actor ? { actor } : {});
+
+/**
+ * The API tokens of one actor (an agent, or me with no `actor`): prefix,
+ * age, last use; create (the secret shows exactly once), revoke after a
+ * second click.
+ */
+export function Tokens({ actor }: { actor?: string }) {
+  const client = useQueryClient();
+  const { data: tokens } = useQuery(tokensQuery(actor));
+  const [adding, setAdding] = useState(false);
+  const [fresh, setFresh] = useState<{ id: string; token: string } | null>(
+    null,
+  );
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: opKey("token.list") });
+
+  return (
+    <div className="flex flex-col">
+      {fresh && (
+        <SecretOnce token={fresh.token} onDone={() => setFresh(null)} />
+      )}
+      <ul className="flex flex-col">
+        {tokens?.map((token) => (
+          <li
+            key={token.id}
+            className="group flex min-h-10 items-center gap-3 rounded-control px-2 py-1 transition-colors duration-150 hover-fine:bg-white/[0.025]"
+          >
+            <IconKey size={14} className="shrink-0 text-text-3" />
+            <span className="min-w-0 flex-1 truncate text-meta text-text">
+              {token.name}
+            </span>
+            <code className="font-mono text-[12px] text-text-3 max-sm:hidden">
+              {token.prefix}…
+            </code>
+            <span
+              className="shrink-0 text-right text-[12px] text-text-3 max-sm:hidden"
+              suppressHydrationWarning
+            >
+              {token.lastUsedAt
+                ? `benutzt ${ago(token.lastUsedAt)}`
+                : "noch nie benutzt"}
+            </span>
+            <Revoke
+              name={token.name}
+              onConfirm={async () => {
+                try {
+                  await op("token.revoke", { id: token.id });
+                  toast(`„${token.name}“ widerrufen.`);
+                } catch (error) {
+                  toast.error(errorText(error));
+                } finally {
+                  void refresh();
+                }
+              }}
+            />
+          </li>
+        ))}
+      </ul>
+      {adding ? (
+        <NewToken
+          onCancel={() => setAdding(false)}
+          onCreate={async (name) => {
+            const created = await op("token.create", {
+              name,
+              ...(actor ? { actor } : {}),
+            });
+            setAdding(false);
+            setFresh({ id: created.id, token: created.token });
+            void refresh();
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          className="press flex h-9 items-center gap-2.5 self-start rounded-control px-2 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.04] hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+        >
+          <IconPlus size={14} />
+          Token anlegen
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Revoke({
+  name,
+  onConfirm,
+}: {
+  name: string;
+  onConfirm: () => Promise<void>;
+}) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  return (
+    <Button
+      size="sm"
+      variant={armed ? "danger" : "ghost"}
+      disabled={busy}
+      aria-label={
+        armed ? `„${name}“ wirklich widerrufen` : `„${name}“ widerrufen`
+      }
+      onBlur={() => setArmed(false)}
+      onClick={async () => {
+        if (!armed) return setArmed(true);
+        setBusy(true);
+        await onConfirm();
+        setBusy(false);
+        setArmed(false);
+      }}
+      className={
+        armed
+          ? undefined
+          : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+      }
+    >
+      {armed ? "Wirklich widerrufen?" : "Widerrufen"}
+    </Button>
+  );
+}
+
+function NewToken({
+  onCreate,
+  onCancel,
+}: {
+  onCreate: (name: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onCreate(name.trim());
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-1 pt-1">
+      <div className="flex items-center gap-2">
+        <Input
+          autoFocus
+          value={name}
+          maxLength={120}
+          placeholder="Wofür? z. B. Laptop, CI"
+          aria-label="Name des Tokens"
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              onCancel();
+            }
+          }}
+          className="h-9 flex-1 text-meta pointer-coarse:text-base"
+        />
+        <Button type="submit" disabled={!name.trim() || busy}>
+          Anlegen
+        </Button>
+        <Button variant="ghost" onClick={onCancel}>
+          Abbrechen
+        </Button>
+      </div>
+      <FieldMessage>{error}</FieldMessage>
+    </form>
+  );
+}
+
+/** The new token, shown exactly once. */
+function SecretOnce({ token, onDone }: { token: string; onDone: () => void }) {
+  const { copied, copy } = useCopy();
+  return (
+    <div className="mb-2 flex flex-col gap-2.5 rounded-card border border-line-strong bg-white/[0.03] p-3.5">
+      <p className="text-meta text-text">
+        Der Token wird nur jetzt angezeigt. Gib ihn dem Agent über{" "}
+        <code className="font-mono text-[12px]">ZACK_TOKEN</code>, nie im Chat.
+      </p>
+      <div className="flex items-center gap-2">
+        <code className="min-w-0 flex-1 overflow-x-auto rounded-control border border-line bg-[#0d1015] px-3 py-2 font-mono text-[12.5px] whitespace-nowrap text-text select-all">
+          {token}
+        </code>
+        <Button
+          icon={copied ? <IconCheck /> : <IconCopy />}
+          onClick={() => void copy(token)}
+        >
+          {copied ? "Kopiert" : "Kopieren"}
+        </Button>
+      </div>
+      <Button size="sm" variant="ghost" onClick={onDone} className="self-end">
+        Fertig
+      </Button>
+    </div>
+  );
+}

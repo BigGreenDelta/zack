@@ -1,0 +1,90 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { callOp, createDb, EventBus, resumeSources, schema } from "@zack/core";
+
+import { slackConfig } from "./slack/config";
+import { runSlackJobs } from "./slack/worker";
+
+type Runtime = ReturnType<typeof createRuntime>;
+const shared = globalThis as typeof globalThis & { zackRuntime?: Runtime };
+
+function createRuntime() {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL is required.");
+  const connection = createDb(url);
+  const { db } = connection;
+  const bus = new EventBus();
+  const candidates = [
+    fileURLToPath(new URL("./migrations/", import.meta.url)),
+    fileURLToPath(new URL("../migrations/", import.meta.url)),
+    resolve(import.meta.dirname, "../../../../packages/core/src/db/migrations"),
+  ];
+  const folder =
+    process.env.ZACK_MIGRATIONS_DIR ??
+    candidates.find((candidate) => existsSync(candidate));
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let sourceTimer: ReturnType<typeof setInterval> | undefined;
+  let slackTimer: ReturnType<typeof setInterval> | undefined;
+  const ready = connection.migrate(folder).then(() => {
+    const resume = () => {
+      void resumeSources({ db, bus }).catch(() =>
+        console.error("Could not resume Zack source extraction."),
+      );
+    };
+    resume();
+    sourceTimer = setInterval(resume, 60_000);
+    sourceTimer.unref();
+    const config = slackConfig();
+    if (config) {
+      const drainSlack = () => {
+        void runSlackJobs({ db, bus }, config).catch(() =>
+          console.error("Zack konnte Slack-Aufträge nicht verarbeiten."),
+        );
+      };
+      drainSlack();
+      slackTimer = setInterval(drainSlack, 1_000);
+      slackTimer.unref();
+    }
+    const sweep = async () => {
+      const [actor] = await db.select().from(schema.actor).limit(1);
+      if (actor)
+        await callOp(
+          { db, bus, actor, via: "system", now: new Date() },
+          "sweep",
+          {},
+        );
+    };
+    timer = setInterval(() => {
+      void sweep().catch(() => console.error("Zack sweep failed."));
+    }, 15 * 60_000);
+    timer.unref();
+  });
+  return {
+    db,
+    bus,
+    ready,
+    async close() {
+      clearInterval(timer);
+      clearInterval(sourceTimer);
+      clearInterval(slackTimer);
+      if (shared.zackRuntime?.db === db) shared.zackRuntime = undefined;
+      await connection.close();
+    },
+  };
+}
+
+export async function getRuntime() {
+  shared.zackRuntime ??= createRuntime();
+  const runtime = shared.zackRuntime;
+  try {
+    await runtime.ready;
+  } catch (error) {
+    if (shared.zackRuntime === runtime) {
+      shared.zackRuntime = undefined;
+      await runtime.close().catch(() => undefined);
+    }
+    throw error;
+  }
+  return runtime;
+}

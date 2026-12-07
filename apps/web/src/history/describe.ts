@@ -1,0 +1,427 @@
+import type { OpOutput } from "@zack/core";
+import {
+  type Actor,
+  type Project,
+  priorityLabel,
+  sideLabel,
+  statusLabel,
+  taskId,
+  weightLabel,
+} from "../tasks/model";
+
+export type HistoryEvent = OpOutput<"history.list">[number];
+type Snapshot = Record<string, unknown>;
+
+/** Where a click on an entry leads. */
+export type Target =
+  | { to: "task"; num: number }
+  | { to: "doc"; slug: string }
+  | { to: "project"; slug: string; timeline?: boolean };
+
+export type Description = {
+  /** What happened, after the actor's name: "hat Z-12 erledigt". */
+  text: string;
+  /** One quiet line of context, e.g. the task title. */
+  detail?: string;
+  target?: Target;
+};
+
+export type Lookup = {
+  task: (id: unknown) => { num: number; title: string } | undefined;
+  project: (id: unknown) => Project | undefined;
+  actor: (id: unknown) => Actor | undefined;
+  /** An earlier event in the loaded feed, for "rückgängig gemacht". */
+  event: (id: string) => HistoryEvent | undefined;
+};
+
+const str = (value: unknown) => (typeof value === "string" ? value : "");
+const quote = (value: unknown) => `„${str(value)}“`;
+
+const statusVerb: Record<string, string> = {
+  done: "erledigt",
+  doing: "gestartet",
+  todo: "auf Offen gesetzt",
+  backlog: "in den Backlog gelegt",
+  review: "zur Freigabe geschickt",
+  trash: "in den Papierkorb gelegt",
+  draft: "zum Entwurf gemacht",
+};
+
+const entityLabel: Record<string, string> = {
+  task: "eine Aufgabe",
+  comment: "einen Kommentar",
+  project: "ein Projekt",
+  doc: "ein Dokument",
+  timeline: "einen Timeline-Eintrag",
+  actor: "ein Profil",
+  source: "eine Quelle",
+  task_link: "eine Verknüpfung",
+  inbox_item: "einen Inbox-Eintrag",
+  api_token: "einen Token",
+  file: "eine Datei",
+};
+
+function changedKeys(before: Snapshot | null, after: Snapshot | null) {
+  if (!before || !after) return [];
+  return Object.keys(after).filter(
+    (key) =>
+      key !== "updatedAt" &&
+      JSON.stringify(before[key]) !== JSON.stringify(after[key]),
+  );
+}
+
+/**
+ * A one-line German summary of an audit event. The server's summaries are
+ * English and describe the operation, not the change; this reads the event
+ * type and the before/after snapshots instead.
+ */
+export function describe(event: HistoryEvent, lookup: Lookup): Description {
+  const before = event.before as Snapshot | null;
+  const after = event.after as Snapshot | null;
+  const row = after ?? before ?? {};
+
+  const taskTarget = (): Description["target"] => {
+    const num = typeof row.num === "number" ? row.num : undefined;
+    return num ? { to: "task", num } : undefined;
+  };
+  const ref = typeof row.num === "number" ? taskId(row.num) : "eine Aufgabe";
+  const task = (text: string, detail = str(row.title)): Description => ({
+    text,
+    detail: detail || undefined,
+    target: taskTarget(),
+  });
+  const viaTask = (id: unknown, text: (ref: string) => string): Description => {
+    const linked = lookup.task(id);
+    return {
+      text: text(linked ? taskId(linked.num) : "einer Aufgabe"),
+      detail: linked?.title,
+      target: linked ? { to: "task", num: linked.num } : undefined,
+    };
+  };
+  const projectRow = (): Project | undefined =>
+    lookup.project(row.id) ??
+    (typeof row.slug === "string"
+      ? ({ slug: row.slug, name: str(row.name) } as Project)
+      : undefined);
+
+  switch (event.op) {
+    case "task.create":
+      return task(
+        str(row.status) === "draft"
+          ? `hat ${ref} als Entwurf vorgeschlagen`
+          : `hat ${ref} angelegt`,
+      );
+    case "task.status":
+      return task(`hat ${ref} ${statusVerb[str(after?.status)] ?? "geändert"}`);
+    case "task.claim":
+      return task(`hat ${ref} übernommen`);
+    case "sweep": {
+      const moved: Record<string, string> = {
+        backlog: `${ref} ist von selbst in den Backlog gerutscht`,
+        todo: `${ref} ist wieder fällig und zurück in Heute`,
+        trash: `${ref} ist von selbst im Papierkorb gelandet`,
+      };
+      return task(moved[str(after?.status)] ?? `${ref} wurde aufgeräumt`);
+    }
+    case "task.update": {
+      if (event.entity === "comment")
+        return viaTask(
+          row.taskId,
+          (r) => `hat eine Änderung an ${r} vorgeschlagen`,
+        );
+      const keys = changedKeys(before, after);
+      if (keys.includes("priority"))
+        return task(
+          `hat die Priorität von ${ref} auf ${priorityLabel[after?.priority as keyof typeof priorityLabel] ?? "–"} gesetzt`,
+        );
+      if (keys.includes("weight"))
+        return task(
+          `hat das Gewicht von ${ref} auf ${weightLabel[after?.weight as keyof typeof weightLabel] ?? "–"} gesetzt`,
+        );
+      if (keys.includes("title")) return task(`hat ${ref} umbenannt`);
+      if (keys.includes("body"))
+        return task(`hat die Beschreibung von ${ref} geändert`);
+      if (keys.includes("projectId"))
+        return task(`hat ${ref} in ein anderes Projekt verschoben`);
+      if (keys.includes("side"))
+        return task(
+          `hat ${ref} zu ${sideLabel[after?.side as keyof typeof sideLabel] ?? "keiner Seite"} verschoben`,
+        );
+      if (keys.includes("dueOn"))
+        return task(`hat die Fälligkeit von ${ref} geändert`);
+      if (keys.includes("options"))
+        return task(`hat die Antwortoptionen von ${ref} geändert`);
+      return task(`hat ${ref} bearbeitet`);
+    }
+    case "task.assign": {
+      const assignee = lookup.actor(after?.assigneeId);
+      return task(
+        assignee
+          ? `hat ${ref} an ${assignee.kind === "agent" ? assignee.handle : assignee.name} gegeben`
+          : `hat die Zuweisung von ${ref} entfernt`,
+      );
+    }
+    case "task.block":
+      return task(
+        `hat ${ref} blockiert`,
+        str(after?.blocker) || str(row.title),
+      );
+    case "task.unblock":
+      return task(`hat den Blocker von ${ref} aufgehoben`);
+    case "task.answer":
+      return task(
+        `hat ${ref} beantwortet`,
+        str(after?.answer) || str(row.title),
+      );
+    case "task.approve":
+      return task(`hat ${ref} freigegeben`);
+    case "task.reject":
+      return task(
+        str(before?.status) === "draft"
+          ? `hat den Entwurf ${ref} verworfen`
+          : `hat ${ref} zurückgegeben`,
+      );
+    case "task.decline":
+      return task(`hat ${ref} zurückgegeben`);
+    case "task.extend":
+      return task(`hat ${ref} um 7 Tage verlängert`);
+    case "task.restore":
+      return task(`hat ${ref} aus dem Papierkorb geholt`);
+    case "task.link":
+    case "task.unlink": {
+      const from = lookup.task(row.fromId);
+      const to = lookup.task(row.toId);
+      const a = from ? taskId(from.num) : "eine Aufgabe";
+      const b = to ? taskId(to.num) : "eine andere";
+      const removed = event.op === "task.unlink";
+      const text =
+        row.kind === "blocks"
+          ? removed
+            ? `hat aufgehoben, dass ${a} ${b} blockiert`
+            : `hat festgehalten, dass ${a} ${b} blockiert`
+          : removed
+            ? `hat die Verknüpfung von ${a} und ${b} entfernt`
+            : `hat ${a} mit ${b} verknüpft`;
+      return {
+        text,
+        detail: from && to ? `${from.title} · ${to.title}` : undefined,
+        target: from ? { to: "task", num: from.num } : undefined,
+      };
+    }
+    case "comment.add":
+      return {
+        ...viaTask(row.taskId, (r) => `hat ${r} kommentiert`),
+        detail: str(row.body) || undefined,
+      };
+    case "suggestion.apply":
+      return viaTask(
+        row.taskId,
+        (r) => `hat einen Vorschlag zu ${r} übernommen`,
+      );
+    case "suggestion.dismiss":
+      return viaTask(
+        row.taskId,
+        (r) => `hat einen Vorschlag zu ${r} verworfen`,
+      );
+    case "inbox.clear":
+      return viaTask(row.taskId, (r) => `hat ${r} in der Inbox erledigt`);
+    case "project.create":
+    case "project.update":
+    case "project.status":
+    case "project.archive": {
+      const project = projectRow();
+      const name = str(row.name) || project?.name || "ein Projekt";
+      const target: Target | undefined = project
+        ? { to: "project", slug: project.slug }
+        : undefined;
+      if (event.op === "project.create")
+        return { text: `hat das Projekt ${name} angelegt`, target };
+      if (event.op === "project.archive")
+        return { text: `hat das Projekt ${name} archiviert`, target };
+      if (event.op === "project.status")
+        return {
+          text: `hat den Stand von ${name} aktualisiert`,
+          detail: str(after?.statusText) || undefined,
+          target,
+        };
+      const keys = changedKeys(before, after);
+      if (keys.includes("focus"))
+        return {
+          text: after?.focus
+            ? `hat den Fokus von ${name} auf ${sideLabel[after.focus as keyof typeof sideLabel]} gesetzt`
+            : `hat den Fokus von ${name} aufgehoben`,
+          target,
+        };
+      if (keys.includes("name"))
+        return {
+          text: `hat ${str(before?.name)} in ${name} umbenannt`,
+          target,
+        };
+      return { text: `hat das Projekt ${name} geändert`, target };
+    }
+    case "timeline.add":
+    case "timeline.remove": {
+      const project = lookup.project(row.projectId);
+      return {
+        text:
+          event.op === "timeline.add"
+            ? `hat ${quote(row.title)} in die Timeline${project ? ` von ${project.name}` : ""} eingetragen`
+            : `hat ${quote(row.title)} aus der Timeline${project ? ` von ${project.name}` : ""} entfernt`,
+        target: project
+          ? { to: "project", slug: project.slug, timeline: true }
+          : undefined,
+      };
+    }
+    case "doc.create":
+    case "doc.update":
+    case "doc.edit":
+    case "doc.move":
+    case "doc.archive":
+    case "doc.restore": {
+      const title = quote(row.title);
+      const verbs: Record<string, string> = {
+        "doc.create": `hat das Dokument ${title} angelegt`,
+        "doc.update": `hat ${title} bearbeitet`,
+        "doc.edit": `hat ${title} bearbeitet`,
+        "doc.move": `hat ${title} verschoben`,
+        "doc.archive": `hat ${title} archiviert`,
+        "doc.restore": `hat eine frühere Fassung von ${title} wiederhergestellt`,
+      };
+      return {
+        text: verbs[event.op] ?? `hat ${title} geändert`,
+        target:
+          typeof row.slug === "string" && event.op !== "doc.archive"
+            ? { to: "doc", slug: row.slug }
+            : undefined,
+      };
+    }
+    case "source.ingest":
+      return { text: `hat ${quote(row.title)} als Quelle erfasst` };
+    case "source.retry":
+      return { text: `hat ${quote(row.title)} noch einmal auswerten lassen` };
+    case "actor.provision":
+      return { text: "ist dazugekommen" };
+    case "actor.update":
+      return {
+        text: `hat das Profil von ${str(row.name) || str(row.handle)} geändert`,
+      };
+    case "agent.create":
+      return { text: `hat den Agent ${str(row.handle)} angelegt` };
+    case "token.create": {
+      const owner = lookup.actor(row.actorId);
+      return {
+        text: `hat einen Token${owner ? ` für ${owner.kind === "agent" ? owner.handle : owner.name}` : ""} erstellt`,
+      };
+    }
+    case "token.revoke":
+      return { text: `hat den Token ${quote(row.name)} widerrufen` };
+    case "history.revert": {
+      const original = event.revertsId
+        ? lookup.event(event.revertsId)
+        : undefined;
+      if (!original) return { text: "hat eine Änderung rückgängig gemacht" };
+      const inner = describe(original, lookup);
+      return {
+        text: "hat eine Änderung rückgängig gemacht",
+        detail: inner.text.replace(/^hat /, ""),
+        target: inner.target,
+      };
+    }
+    default:
+      return {
+        text: `hat ${entityLabel[event.entity] ?? "etwas"} geändert`,
+        detail: statusLabel[str(row.status) as keyof typeof statusLabel],
+      };
+  }
+}
+
+/** What a change looked like before and after, for expanding an entry. */
+export type FieldChange = {
+  before: string;
+  after: string;
+  /** A body: clamp both sides to a few lines. */
+  long: boolean;
+};
+
+const dateFormat = new Intl.DateTimeFormat("de-DE", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+/** Fields of `task.update`, in the order `describe` names them. */
+const updateFields = [
+  "priority",
+  "weight",
+  "title",
+  "body",
+  "projectId",
+  "dueOn",
+] as const;
+
+/**
+ * The before/after of the one task field an event is about (title, body,
+ * assignee, project, priority, weight, due date, blocker, status). Null for
+ * creations and everything else.
+ */
+export function fieldChange(
+  event: HistoryEvent,
+  lookup: Pick<Lookup, "actor" | "project">,
+): FieldChange | null {
+  const before = event.before as Snapshot | null;
+  const after = event.after as Snapshot | null;
+  if (event.entity !== "task" || !before || !after) return null;
+  const keys = changedKeys(before, after);
+  const byOp: Record<string, string> = {
+    "task.status": "status",
+    "task.claim": "status",
+    "task.approve": "status",
+    "task.reject": "status",
+    "task.restore": "status",
+    sweep: "status",
+    "task.assign": "assigneeId",
+    "task.decline": "assigneeId",
+    "task.block": "blocker",
+    "task.unblock": "blocker",
+  };
+  const field =
+    event.op === "task.update"
+      ? updateFields.find((key) => keys.includes(key))
+      : byOp[event.op];
+  if (!field || !keys.includes(field)) return null;
+  const show = (value: unknown): string => {
+    switch (field) {
+      case "status":
+        return statusLabel[str(value) as keyof typeof statusLabel] ?? "–";
+      case "priority":
+        return priorityLabel[str(value) as keyof typeof priorityLabel] ?? "–";
+      case "weight":
+        return weightLabel[str(value) as keyof typeof weightLabel] ?? "–";
+      case "assigneeId": {
+        const actor = lookup.actor(value);
+        return actor
+          ? actor.kind === "agent"
+            ? actor.handle
+            : actor.name
+          : "Niemand";
+      }
+      case "projectId":
+        return lookup.project(value)?.name ?? "Kein Projekt";
+      case "dueOn":
+        return str(value)
+          ? dateFormat.format(new Date(`${str(value)}T12:00:00`))
+          : "Kein Datum";
+      case "body":
+        return str(value).trim() || "Keine Beschreibung";
+      case "blocker":
+        return str(value) || "Kein Blocker";
+      default:
+        return str(value) || "–";
+    }
+  };
+  return {
+    before: show(before[field]),
+    after: show(after[field]),
+    long: field === "body",
+  };
+}

@@ -1,0 +1,308 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useShortcut } from "../keyboard/registry";
+import { useActors, useMe, useProjects } from "../shell/data";
+import { useOpenTask, useShell } from "../shell/shell-state";
+import { EmptyState } from "../ui/EmptyState";
+import { useTaskActions } from "./actions";
+import type { TaskCard } from "./model";
+import { TaskRow } from "./TaskRow";
+
+export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
+
+type Item =
+  | { type: "header"; key: string; label: string }
+  | { type: "task"; key: string; task: TaskCard; leaving: boolean };
+
+/** Lists longer than this render only the visible rows. */
+const VIRTUAL_FROM = 150;
+const LEAVE_MS = 820;
+
+function flatten(sections: TaskSection[], ghosts: Map<number, Ghost>) {
+  const items: Item[] = [];
+  for (const section of sections) {
+    const rows: Item[] = section.tasks.map((task) => ({
+      type: "task",
+      key: String(task.num),
+      task,
+      leaving: false,
+    }));
+    for (const ghost of ghosts.values()) {
+      if (ghost.section !== section.id) continue;
+      if (
+        rows.some(
+          (row) => row.type === "task" && row.task.num === ghost.task.num,
+        )
+      )
+        continue;
+      rows.splice(Math.min(ghost.index, rows.length), 0, {
+        type: "task",
+        key: String(ghost.task.num),
+        task: ghost.task,
+        leaving: true,
+      });
+    }
+    if (!rows.length) continue;
+    if (section.label)
+      items.push({
+        type: "header",
+        key: `h-${section.id}`,
+        label: section.label,
+      });
+    items.push(...rows);
+  }
+  return items;
+}
+type Ghost = { task: TaskCard; section: string; index: number };
+
+/**
+ * A keyboard-driven task list: J/K or arrows select, Enter opens, and the
+ * single-key actions (X S B A P #) act on the selected row with optimistic
+ * updates. Long lists are virtualized. Only one list per page should own the
+ * keyboard (`keyboard`, default true).
+ */
+export function TaskList({
+  sections,
+  empty = "Alles erledigt.",
+  hideAssignee = false,
+  hideProject = false,
+  keyboard = true,
+  footer,
+  rowActions,
+}: {
+  sections: TaskSection[];
+  empty?: ReactNode;
+  hideAssignee?: boolean;
+  hideProject?: boolean;
+  keyboard?: boolean;
+  footer?: ReactNode;
+  /** Extra controls per row (see `TaskRow` `actions`). */
+  rowActions?: (task: TaskCard) => ReactNode;
+}) {
+  const me = useMe();
+  const actors = useActors();
+  const projects = useProjects();
+  const actions = useTaskActions();
+  const openTask = useOpenTask();
+  const shell = useShell();
+  const [ghosts, setGhosts] = useState(() => new Map<number, Ghost>());
+  const [selectedNum, setSelectedNum] = useState<number | null>(null);
+  const lastIndex = useRef(0);
+
+  const items = useMemo(() => flatten(sections, ghosts), [sections, ghosts]);
+  const taskItems = useMemo(
+    () => items.filter((item) => item.type === "task" && !item.leaving),
+    [items],
+  );
+
+  // Keep a valid selection when rows disappear (done, moved, filtered).
+  const selectedIndex = taskItems.findIndex(
+    (item) => item.type === "task" && item.task.num === selectedNum,
+  );
+  const selected =
+    selectedIndex >= 0
+      ? taskItems[selectedIndex]
+      : selectedNum !== null
+        ? taskItems[Math.min(lastIndex.current, taskItems.length - 1)]
+        : undefined;
+  const selectedTask = selected?.type === "task" ? selected.task : null;
+  // Remembers where the selection was, so it stays in place when its row leaves.
+  useEffect(() => {
+    if (selectedIndex >= 0) lastIndex.current = selectedIndex;
+  });
+
+  const { setSelected } = shell;
+  useEffect(() => {
+    if (keyboard) setSelected(selectedTask);
+  }, [keyboard, selectedTask, setSelected]);
+  useEffect(() => () => setSelected(null), [setSelected]);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  useLayoutEffect(() => {
+    setScrollMargin(listRef.current?.offsetTop ?? 0);
+  }, []);
+  const virtual = items.length > VIRTUAL_FROM;
+  const virtualizer = useVirtualizer({
+    count: virtual ? items.length : 0,
+    getScrollElement: () => document.getElementById("main"),
+    estimateSize: (index) => (items[index]?.type === "header" ? 40 : 56),
+    getItemKey: (index) => items[index]?.key ?? index,
+    overscan: 12,
+    scrollMargin,
+  });
+
+  const reveal = useCallback(
+    (num: number) => {
+      if (virtual) {
+        const index = items.findIndex(
+          (item) => item.type === "task" && item.task.num === num,
+        );
+        if (index >= 0) virtualizer.scrollToIndex(index, { align: "auto" });
+        return;
+      }
+      listRef.current
+        ?.querySelector(`[data-task="${num}"]`)
+        ?.scrollIntoView({ block: "nearest" });
+    },
+    [items, virtual, virtualizer],
+  );
+
+  const move = (delta: number) => {
+    if (!taskItems.length) return;
+    const from = selectedTask
+      ? taskItems.findIndex(
+          (item) => item.type === "task" && item.task.num === selectedTask.num,
+        )
+      : delta > 0
+        ? -1
+        : taskItems.length;
+    const next =
+      taskItems[Math.max(0, Math.min(taskItems.length - 1, from + delta))];
+    if (next?.type !== "task") return;
+    setSelectedNum(next.task.num);
+    reveal(next.task.num);
+  };
+
+  const onOpen = useCallback(
+    (task: TaskCard) => {
+      setSelectedNum(task.num);
+      openTask(task.num);
+    },
+    [openTask],
+  );
+  const onCheck = useCallback(
+    (task: TaskCard) => {
+      const section = sections.find((s) =>
+        s.tasks.some((t) => t.num === task.num),
+      );
+      if (!section) return;
+      const index = section.tasks.findIndex((t) => t.num === task.num);
+      setGhosts((current) =>
+        new Map(current).set(task.num, { task, section: section.id, index }),
+      );
+      setTimeout(() => {
+        setGhosts((current) => {
+          const next = new Map(current);
+          next.delete(task.num);
+          return next;
+        });
+      }, LEAVE_MS);
+      void actions.complete(task);
+    },
+    [actions, sections],
+  );
+
+  const on = { enabled: keyboard };
+  useShortcut("list.down", () => move(1), on);
+  useShortcut("list.up", () => move(-1), on);
+  useShortcut("list.open", () => selectedTask && onOpen(selectedTask), on);
+  const act = (run: (task: TaskCard) => void) => () => {
+    if (selectedTask) run(selectedTask);
+  };
+  // Keyboard actions do not animate: the row leaves at once, the toast offers undo.
+  useShortcut(
+    "task.done",
+    act((task) =>
+      task.status === "draft" ? actions.reject(task) : actions.complete(task),
+    ),
+    on,
+  );
+  useShortcut("task.start", act(actions.toggleStart), on);
+  useShortcut("task.backlog", act(actions.toBacklog), on);
+  useShortcut(
+    "task.assign",
+    act((task) =>
+      task.status === "draft"
+        ? actions.approve(task)
+        : shell.openPicker("assignee", task),
+    ),
+    on,
+  );
+  useShortcut(
+    "task.priority",
+    act((task) => shell.openPicker("priority", task)),
+    on,
+  );
+  useShortcut(
+    "task.project",
+    act((task) => shell.openPicker("project", task)),
+    on,
+  );
+
+  if (!items.length)
+    return (
+      <>
+        <EmptyState>{empty}</EmptyState>
+        {footer}
+      </>
+    );
+
+  const render = (item: Item) =>
+    item.type === "header" ? (
+      <h2 className="px-3.5 pt-6 pb-2 text-eyebrow font-medium uppercase text-text-3">
+        {item.label}
+      </h2>
+    ) : (
+      <TaskRow
+        task={item.task}
+        leaving={item.leaving}
+        selected={!item.leaving && item.task.num === selectedTask?.num}
+        hideAssignee={hideAssignee}
+        hideProject={hideProject}
+        assignee={
+          item.task.assignee
+            ? actors.byHandle.get(item.task.assignee)
+            : undefined
+        }
+        creator={actors.byHandle.get(item.task.creator)}
+        project={
+          item.task.project ? projects.bySlug.get(item.task.project) : undefined
+        }
+        meHandle={me.handle}
+        onOpen={onOpen}
+        onCheck={onCheck}
+        actions={item.leaving ? undefined : rowActions?.(item.task)}
+      />
+    );
+
+  return (
+    <div ref={listRef} className="flex flex-col gap-0.5">
+      {virtual ? (
+        <div
+          className="relative w-full"
+          style={{ height: virtualizer.getTotalSize() }}
+        >
+          {virtualizer.getVirtualItems().map((row) => {
+            const item = items[row.index];
+            if (!item) return null;
+            return (
+              <div
+                key={row.key}
+                data-index={row.index}
+                ref={virtualizer.measureElement}
+                className="absolute top-0 left-0 w-full pb-0.5"
+                style={{
+                  transform: `translateY(${row.start - scrollMargin}px)`,
+                }}
+              >
+                {render(item)}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        items.map((item) => <div key={item.key}>{render(item)}</div>)
+      )}
+      {footer}
+    </div>
+  );
+}

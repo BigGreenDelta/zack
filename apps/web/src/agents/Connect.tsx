@@ -1,0 +1,154 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { describe, type Lookup } from "../history/describe";
+import { opQuery } from "../lib/api";
+import { useTaskIndex } from "../projects/data";
+import { useActors, useProjects } from "../shell/data";
+import { timeAgo } from "../tasks/model";
+import { ActorName } from "../ui/Avatar";
+import { Button } from "../ui/Button";
+import { IconCheck, IconChevron, IconCopy } from "../ui/icons";
+import { parseTime } from "../wiki/model";
+import { useCopy } from "./copy";
+
+type Snippet = { label: string; value: string };
+
+/**
+ * The manual connection lines, read from what `/setup.md` serves, so this
+ * page and the agents' playbook never disagree.
+ */
+export function snippetsFrom(setup: string): Snippet[] {
+  const mcp = /(https?:\/\/[^\s)`]+\/mcp)(?![\w/])/.exec(setup)?.[1];
+  const readonly = /(https?:\/\/[^\s)`]+\/mcp\/readonly)/.exec(setup)?.[1];
+  const cli = /`(npm install -g [^`]+)`/.exec(setup)?.[1];
+  return [
+    mcp && { label: "MCP (Streamable HTTP)", value: mcp },
+    readonly && { label: "MCP nur lesen", value: readonly },
+    cli && { label: "CLI installieren", value: cli },
+  ].filter((s): s is Snippet => Boolean(s));
+}
+
+const setupQuery = {
+  queryKey: ["setup.md"] as const,
+  queryFn: async () => {
+    const response = await fetch("/setup.md");
+    if (!response.ok) throw new Error("setup");
+    return snippetsFrom(await response.text());
+  },
+  staleTime: Number.POSITIVE_INFINITY,
+};
+
+function SnippetRow({ snippet }: { snippet: Snippet }) {
+  const { copied, copy } = useCopy();
+  return (
+    <li className="flex flex-col gap-1.5 py-2">
+      <span className="text-meta text-text-2">{snippet.label}</span>
+      <div className="flex items-center gap-2">
+        <code className="min-w-0 flex-1 overflow-x-auto rounded-control border border-line bg-[#0d1015] px-3 py-2 font-mono text-[12.5px] whitespace-nowrap text-text">
+          {snippet.value}
+        </code>
+        <Button
+          square
+          aria-label={copied ? "Kopiert" : `${snippet.label} kopieren`}
+          icon={copied ? <IconCheck /> : <IconCopy />}
+          onClick={() => void copy(snippet.value)}
+        />
+      </div>
+    </li>
+  );
+}
+
+/** Remote MCP, read-only MCP and the CLI line, collapsed by default. */
+export function ConnectionSnippets() {
+  const { data: snippets } = useQuery(setupQuery);
+  return (
+    <details className="group rounded-card border border-line">
+      <summary className="press flex h-12 cursor-default list-none items-center gap-2.5 rounded-card px-4 text-meta text-text-2 outline-none transition-colors duration-150 select-none hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50 [&::-webkit-details-marker]:hidden">
+        <IconChevron
+          size={12}
+          className="transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
+        />
+        Von Hand verbinden
+        <span className="ml-auto text-text-3 max-sm:hidden">
+          MCP-Adressen und CLI
+        </span>
+      </summary>
+      <ul className="flex flex-col border-t border-line px-4 pt-1 pb-3">
+        {snippets?.map((snippet) => (
+          <SnippetRow key={snippet.label} snippet={snippet} />
+        ))}
+        <li className="pt-2 text-[12px] text-text-3">
+          Die ganze Anleitung für Agents:{" "}
+          <a
+            href="/setup.md"
+            target="_blank"
+            rel="noreferrer"
+            className="text-text-2 underline decoration-white/25 underline-offset-2 hover-fine:decoration-text-2"
+          >
+            /setup.md
+          </a>
+        </li>
+      </ul>
+    </details>
+  );
+}
+
+/** The last few things agents did, with a link to the full history. */
+export function RecentAgentWork() {
+  const { byId } = useActors();
+  const { byId: projects } = useProjects();
+  const tasks = useTaskIndex();
+  const { data: recent } = useQuery(
+    opQuery("history.list", { agentsOnly: true, limit: 6 }),
+  );
+  const lookup: Lookup = {
+    task: (id) => (typeof id === "string" ? tasks.get(id) : undefined),
+    project: (id) => (typeof id === "string" ? projects.get(id) : undefined),
+    actor: (id) => (typeof id === "string" ? byId.get(id) : undefined),
+    event: (id) => recent?.find((event) => event.id === id),
+  };
+  return (
+    <div className="flex flex-col">
+      {recent?.length === 0 && (
+        <p className="py-3 text-meta text-text-3">
+          Noch nichts. Sobald ein Agent arbeitet, steht es hier.
+        </p>
+      )}
+      <ul className="flex flex-col">
+        {recent?.map((event) => {
+          const actor = event.actorId ? byId.get(event.actorId) : undefined;
+          return (
+            <li
+              key={event.id}
+              className="flex min-h-10 items-center gap-3 border-l border-line py-1.5 pl-3"
+            >
+              <span className="min-w-0 flex-1 truncate text-meta text-text">
+                {actor ? (
+                  <ActorName actor={actor} className="mr-1.5 text-text-2" />
+                ) : (
+                  <span className="mr-1.5 font-mono text-text-2">
+                    {event.actor}
+                  </span>
+                )}
+                {describe(event, lookup).text}
+              </span>
+              <span
+                className="shrink-0 text-[12px] text-text-3"
+                suppressHydrationWarning
+              >
+                {timeAgo(new Date(parseTime(event.at)).toISOString())}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      <Link
+        to="/verlauf"
+        search={{ agents: true }}
+        className="mt-2 self-start rounded-control text-meta text-text-2 underline decoration-white/25 underline-offset-2 outline-none hover-fine:decoration-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+      >
+        Alles im Verlauf
+      </Link>
+    </div>
+  );
+}

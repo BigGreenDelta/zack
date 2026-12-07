@@ -1,0 +1,258 @@
+import { and, eq, isNull, like, type SQLWrapper, sql } from "drizzle-orm";
+import { z } from "zod";
+import * as s from "../db/schema.ts";
+import { forbidden, found, validation } from "../errors.ts";
+import type { OpContext, RunContext } from "./define.ts";
+
+export const taskRef = z
+  .union([
+    z.number().int().positive().max(2147483647),
+    z.string().regex(/^(?:Z-)?\d{1,10}$/i),
+  ])
+  .describe("Task number, e.g. Z-12.");
+export const slug = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,79}$/)
+  .describe("Lowercase slug with hyphens.");
+export const projectRef = slug.describe("Project slug.");
+export const actorRef = slug.describe("Actor handle.");
+export const recordId = z.uuid().describe("Record UUID.");
+export const date = z.iso.date().describe("Calendar date (YYYY-MM-DD).");
+export const datetime = z.iso
+  .datetime({ offset: true })
+  .describe("Timestamp with timezone (ISO 8601).");
+export const title = z
+  .string()
+  .trim()
+  .min(1)
+  .describe("Short, actionable title.");
+export const body = z.string().describe("Short body text.");
+export const limit = z
+  .number()
+  .int()
+  .min(1)
+  .max(500)
+  .optional()
+  .describe("Maximum items to return (default 100).");
+export const options = z
+  .array(z.string().trim().min(1).max(120))
+  .min(2)
+  .max(4)
+  .refine(
+    (value) => new Set(value).size === value.length,
+    "Answer options must be distinct.",
+  )
+  .describe("Two to four distinct answer choices.");
+
+const textLimits = {
+  title: [120, 100],
+  body: [800, 400],
+  comment: [1500, 500],
+  timelineTitle: [120, 100],
+  timelineBody: [400, 300],
+  status: [600, 600],
+  doc: [Infinity, 8000],
+  docTitle: [Infinity, Infinity],
+};
+export function checkText(
+  ctx: OpContext,
+  field: keyof typeof textLimits,
+  value: string | null | undefined,
+  useAgentLimits = false,
+) {
+  if (value == null) return;
+  const agent = useAgentLimits || ctx.actor.kind === "agent";
+  const cap = textLimits[field][agent ? 1 : 0];
+  const length = Array.from(value).length;
+  const shortProse = agent && (field === "body" || field === "comment");
+  const hint = shortProse
+    ? "Rewrite as at most 4 bullets."
+    : `Shorten the text to ${cap} characters.`;
+  if (length > cap) validation(`Too long: ${length}/${cap}. ${hint}`, hint);
+  const bullet = /^[ \t]*(?:[-*+•]|\d+[.)])[ \t]+/;
+  if (agent) {
+    if (field.endsWith("Title") || field === "title") {
+      if (
+        /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(value)
+      )
+        validation("Remove emoji from the title.");
+    }
+    if (
+      field === "body" &&
+      value.split(/\r?\n/).filter((line) => bullet.test(line)).length > 5
+    )
+      validation("Too many bullets. Keep the five most important bullets.");
+    const lines = value.trim().split(/\r?\n/);
+    const opener =
+      /^(?:sure(?: thing)?|absolutely|of course|great question|let[’']s dive in|gerne|sehr gerne|natürlich|klar|gute frage)(?:[.!,:—-]|$)/iu;
+    const closer =
+      /^(?:hope (?:this|that) helps|let me know|feel free to (?:ask|reach out)|ich hoffe,? (?:das|es) hilft|lass(?:en sie)? (?:es )?mich wissen|sag(?:en sie)?(?: mir)? bescheid|bei fragen melde[n]? (?:dich|sie sich)|mit freundlichen grüßen)(?:[\s.!,:—-]|$)/iu;
+    const plain = (line: string) => line.trim().replace(bullet, "");
+    const ending = plain(lines.at(-1) ?? "").split(/(?<=[.!?])\s+/);
+    if (
+      opener.test(plain(lines[0])) ||
+      ending.some((sentence) => closer.test(sentence))
+    )
+      validation(
+        "Remove the chatbot opener or closer. Start with the action and end with the facts.",
+      );
+  }
+  if (shortProse) {
+    const paragraphs = value.trim().split(/\r?\n\s*\r?\n/);
+    const prose = paragraphs.filter((paragraph) => !bullet.test(paragraph));
+    const longLine = value.split(/\r?\n/).some(
+      (line) =>
+        !bullet.test(line) &&
+        line
+          .trim()
+          .split(/[.!?]+(?:\s+|$)/)
+          .filter(Boolean).length > 2,
+    );
+    if (prose.length > 1 || longLine)
+      validation(`Too much prose. ${hint}`, hint);
+  }
+}
+
+export const stamp = (ctx: OpContext) => ctx.now.toISOString();
+export const daysAfter = (date: Date, days: number) =>
+  new Date(date.getTime() + days * 86_400_000);
+export function today(ctx: OpContext, previous = false) {
+  const format = new Intl.DateTimeFormat("en-CA", {
+    timeZone: ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const localDate = format.format(ctx.now);
+  return previous
+    ? daysAfter(new Date(localDate), -1).toISOString().slice(0, 10)
+    : localDate;
+}
+
+export const taskNo = (id: string | number) =>
+  Number(String(id).replace(/^Z-/i, ""));
+export async function getTask(ctx: OpContext, id: string | number) {
+  const num = taskNo(id);
+  if (num < 1 || num > 2147483647)
+    validation("Use a valid task number, e.g. Z-12.");
+  const [row] = await ctx.db.select().from(s.task).where(eq(s.task.num, num));
+  return found(row, "Task");
+}
+export async function getProject(ctx: OpContext, slug: string) {
+  const [row] = await ctx.db
+    .select()
+    .from(s.project)
+    .where(eq(s.project.slug, slug));
+  return found(row, "Project");
+}
+export async function getActor(ctx: OpContext, handle: string, active = true) {
+  const [row] = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(
+      and(
+        eq(s.actor.handle, handle),
+        active ? isNull(s.actor.disabledAt) : undefined,
+      ),
+    );
+  return found(row, "Actor");
+}
+export async function getDoc(ctx: OpContext, slug: string) {
+  const [row] = await ctx.db.select().from(s.doc).where(eq(s.doc.slug, slug));
+  return found(row, "Document");
+}
+export function human(ctx: OpContext) {
+  if (ctx.actor.kind !== "human")
+    forbidden("A human must perform this operation.");
+}
+export function owner(ctx: OpContext) {
+  human(ctx);
+  if (ctx.actor.role !== "owner")
+    forbidden("Only the workspace owner can perform this operation.");
+}
+export function searchLike(column: SQLWrapper, query: string, prefix = false) {
+  const escaped = query.toLowerCase().replace(/[\\%_]/g, "\\$&");
+  return like(sql`lower(${column})`, `${prefix ? "" : "%"}${escaped}%`);
+}
+
+export type Task = typeof s.task.$inferSelect;
+export async function notify(
+  ctx: RunContext,
+  task: Task,
+  kind: (typeof s.inboxKind.enumValues)[number],
+  actorId: string | null,
+  commentId?: string,
+) {
+  if (!actorId) return;
+  return ctx.audit.insert("inbox_item", {
+    actorId,
+    kind,
+    taskId: task.id,
+    commentId,
+  });
+}
+export async function clearTaskInbox(
+  ctx: RunContext,
+  task: Task,
+  kind: (typeof s.inboxKind.enumValues)[number],
+  action: string,
+  { commentId, actorId }: { commentId?: string; actorId?: string } = {},
+) {
+  const items = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
+      and(
+        eq(s.inboxItem.taskId, task.id),
+        eq(s.inboxItem.kind, kind),
+        isNull(s.inboxItem.clearedAt),
+        commentId ? eq(s.inboxItem.commentId, commentId) : undefined,
+        actorId ? eq(s.inboxItem.actorId, actorId) : undefined,
+      ),
+    );
+  for (const item of items)
+    await ctx.audit.update("inbox_item", item, {
+      clearedAt: stamp(ctx),
+      action,
+    });
+}
+export async function reviewers(ctx: RunContext, task: Task) {
+  if (task.assigneeId) {
+    const [assignee] = await ctx.db
+      .select()
+      .from(s.actor)
+      .where(eq(s.actor.id, task.assigneeId));
+    if (assignee?.kind === "human" && !assignee.disabledAt) return assignee.id;
+  }
+  const [creator] = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.id, task.creatorId));
+  return creator?.ownerId ?? creator?.id ?? ctx.actor.id;
+}
+export async function addComment(
+  ctx: RunContext,
+  task: Task,
+  values: Pick<typeof s.comment.$inferInsert, "body" | "kind" | "patch">,
+) {
+  const comment = await ctx.audit.insert("comment", {
+    taskId: task.id,
+    authorId: ctx.actor.id,
+    ...values,
+  });
+  const handles = new Set(
+    Array.from(
+      values.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)\b/gi),
+      (match) => match[1].toLowerCase(),
+    ),
+  );
+  for (const handle of handles) {
+    const [recipient] = await ctx.db
+      .select()
+      .from(s.actor)
+      .where(and(eq(s.actor.handle, handle), isNull(s.actor.disabledAt)));
+    if (recipient && recipient.id !== ctx.actor.id)
+      await notify(ctx, task, "mention", recipient.id, comment.id);
+  }
+  return comment;
+}

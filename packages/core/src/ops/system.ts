@@ -1,0 +1,622 @@
+import {
+  and,
+  count,
+  desc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { z } from "zod";
+import { writeTransaction } from "../db/index.ts";
+import * as s from "../db/schema.ts";
+import { conflict, forbidden, found, OpError } from "../errors.ts";
+import { publicSnapshot } from "../events.ts";
+import { writingRules } from "../rules.ts";
+import { visibleInboxItems } from "./collaboration.ts";
+import { defineOp } from "./define.ts";
+import {
+  actorRef,
+  datetime,
+  daysAfter,
+  getActor,
+  getProject,
+  getTask,
+  limit,
+  notify,
+  projectRef,
+  recordId,
+  searchLike,
+  stamp,
+  taskRef,
+  today,
+} from "./fields.ts";
+import { publicActor } from "./people.ts";
+import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import {
+  listTasks,
+  requireBigTaskDowngradeOwner,
+  transition,
+} from "./tasks.ts";
+
+const primeCheckpoint = "prime.checkpoint";
+const prime = defineOp({
+  name: "prime",
+  summary: "Load my work, project context and writing rules.",
+  kind: "read",
+  input: z.strictObject({
+    since: z
+      .union([z.literal("last"), datetime])
+      .optional()
+      .describe("Last briefing or ISO timestamp."),
+  }),
+  async handler(ctx, { since }) {
+    return writeTransaction(ctx.db, async (db) => {
+      const now = ctx.clock?.() ?? ctx.now;
+      const at = now.toISOString();
+      const [checkpoint] = await db
+        .select({ id: s.event.id, at: s.event.at, after: s.event.after })
+        .from(s.event)
+        .where(
+          and(
+            eq(s.event.entity, "actor"),
+            eq(s.event.entityId, ctx.actor.id),
+            eq(s.event.op, primeCheckpoint),
+          ),
+        )
+        .limit(1);
+      const from = since === "last" ? checkpoint?.at : since;
+      const seen = checkpoint?.after?.seen;
+      const recent =
+        from &&
+        or(
+          gt(s.event.at, from),
+          since === "last"
+            ? and(
+                eq(s.event.at, from),
+                Array.isArray(seen) && seen.length
+                  ? notInArray(s.event.id, seen)
+                  : undefined,
+              )
+            : undefined,
+        );
+      const taskChanges = db
+        .select({
+          at: s.event.at,
+          op: s.event.op,
+          entity: s.event.entity,
+          ref: sql<string>`coalesce(
+          'Z-' || coalesce(${s.event.after}->>'num', ${s.event.before}->>'num'),
+          ${s.event.after}->>'slug', ${s.event.before}->>'slug', ${s.event.entityId}::text
+        )`,
+        })
+        .from(s.event)
+        .where(
+          and(
+            recent || undefined,
+            lte(s.event.at, at),
+            ne(s.event.op, primeCheckpoint),
+          ),
+        )
+        .orderBy(desc(s.event.at), desc(s.event.createdAt))
+        .limit(21);
+      const [tasks, inbox, projects, changes, atBoundary] = await Promise.all([
+        listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
+        db
+          .select({ kind: s.inboxItem.kind, count: count() })
+          .from(s.inboxItem)
+          .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+          .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
+          .where(
+            and(
+              eq(s.inboxItem.actorId, ctx.actor.id),
+              isNull(s.inboxItem.clearedAt),
+              visibleInboxItems(),
+            ),
+          )
+          .groupBy(s.inboxItem.kind),
+        db
+          .select({
+            slug: s.project.slug,
+            name: s.project.name,
+            tier: s.project.tier,
+            focus: s.project.focus,
+            statusText: s.project.statusText,
+            statusAt: s.project.statusAt,
+          })
+          .from(s.project)
+          .where(isNull(s.project.archivedAt))
+          .orderBy(s.project.sort, s.project.name),
+        from ? taskChanges : [],
+        db
+          .select({ id: s.event.id })
+          .from(s.event)
+          .where(and(eq(s.event.at, at), ne(s.event.op, primeCheckpoint))),
+      ]);
+      // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
+      const after = { seen: atBoundary.map(({ id }) => id) };
+      if (!ctx.readonly && checkpoint) {
+        if (new Date(checkpoint.at) <= now)
+          await db
+            .update(s.event)
+            .set({ at, after })
+            .where(eq(s.event.id, checkpoint.id));
+      } else if (!ctx.readonly) {
+        await db.insert(s.event).values({
+          at,
+          op: primeCheckpoint,
+          via: ctx.via,
+          entity: "actor",
+          entityId: ctx.actor.id,
+          changes: [],
+          after,
+          summary: "",
+        });
+      }
+      return {
+        actor: publicActor(ctx.actor),
+        tasks: tasks
+          .slice(0, 20)
+          .map(({ num, title, status, project, priority, blocker }) => ({
+            num,
+            title,
+            status,
+            project,
+            priority,
+            blocker,
+          })),
+        ...(tasks.length > 20 ? { moreTasks: true } : {}),
+        inbox: Object.fromEntries(
+          inbox.map(({ kind, count }) => [kind, count]),
+        ),
+        projects,
+        ...(since
+          ? {
+              changes: changes.slice(0, 20).map((change) => ({
+                ...change,
+                at: new Date(change.at).toISOString(),
+              })),
+              changesSince: from ? new Date(from).toISOString() : null,
+              moreChanges: changes.length > 20,
+            }
+          : {}),
+        writingRules,
+      };
+    });
+  },
+});
+
+const search = defineOp({
+  name: "search",
+  summary: "Search tasks, projects and wiki documents.",
+  kind: "read",
+  positional: ["query"],
+  input: z.strictObject({
+    query: z.string().trim().min(1).max(200).describe("Text to find."),
+    limit,
+  }),
+  async handler(ctx, { query, limit }) {
+    const max = limit ?? 20;
+    const ref = /^(?:z-)?\d{1,10}$/i.test(query)
+      ? Number(query.replace(/^z-/i, ""))
+      : 0;
+    const taskId =
+      ref > 0 && ref <= 2147483647 ? eq(s.task.num, ref) : sql`false`;
+    const taskTitle = searchLike(s.task.title, query);
+    const projectSlug = eq(s.project.slug, query.toLowerCase());
+    const projectTitle = searchLike(s.project.name, query);
+    const docSlug = eq(s.doc.slug, query.toLowerCase());
+    const docTitle = searchLike(s.doc.title, query);
+    const latestProjectEvent = ctx.db
+      .select({ at: s.event.at })
+      .from(s.event)
+      .where(
+        and(eq(s.event.entity, "project"), eq(s.event.entityId, s.project.id)),
+      )
+      .orderBy(desc(s.event.at))
+      .limit(1);
+    const [tasks, projects, docs] = await Promise.all([
+      ctx.db
+        .select({ num: s.task.num, title: s.task.title, status: s.task.status })
+        .from(s.task)
+        .where(
+          and(
+            inArray(s.task.status, [
+              "draft",
+              "backlog",
+              "todo",
+              "doing",
+              "review",
+              "done",
+            ]),
+            or(
+              taskId,
+              taskTitle,
+              searchLike(s.task.body, query),
+              exists(
+                ctx.db
+                  .select({ id: s.comment.id })
+                  .from(s.comment)
+                  .where(
+                    and(
+                      eq(s.comment.taskId, s.task.id),
+                      searchLike(s.comment.body, query),
+                    ),
+                  ),
+              ),
+            ),
+          ),
+        )
+        .orderBy(
+          sql`case when ${taskId} then 0
+                   when ${searchLike(s.task.title, query, true)} then 1
+                   when ${taskTitle} then 2 else 3 end`,
+          desc(s.task.updatedAt),
+          s.task.num,
+        )
+        .limit(max),
+      ctx.db
+        .select({
+          slug: s.project.slug,
+          name: s.project.name,
+          tier: s.project.tier,
+        })
+        .from(s.project)
+        .where(
+          and(
+            isNull(s.project.archivedAt),
+            or(
+              projectTitle,
+              searchLike(s.project.slug, query),
+              searchLike(s.project.statusText, query),
+            ),
+          ),
+        )
+        .orderBy(
+          sql`case when ${projectSlug} then 0
+                   when ${searchLike(s.project.name, query, true)} then 1
+                   when ${projectTitle} then 2 else 3 end`,
+          desc(
+            sql`greatest(${s.project.createdAt}, ${s.project.statusAt}, (${latestProjectEvent}))`,
+          ),
+          s.project.slug,
+        )
+        .limit(max),
+      ctx.db
+        .select({ slug: s.doc.slug, title: s.doc.title })
+        .from(s.doc)
+        .where(
+          and(
+            isNull(s.doc.archivedAt),
+            or(docSlug, docTitle, searchLike(s.doc.bodyMd, query)),
+          ),
+        )
+        .orderBy(
+          sql`case when ${docSlug} then 0
+                   when ${searchLike(s.doc.title, query, true)} then 1
+                   when ${docTitle} then 2 else 3 end`,
+          desc(s.doc.updatedAt),
+          s.doc.slug,
+        )
+        .limit(max),
+    ]);
+    return { tasks, projects, docs };
+  },
+});
+
+const cursor = alias(s.event, "cursor");
+
+const historyList = defineOp({
+  name: "history.list",
+  summary: "Read the audit trail.",
+  kind: "read",
+  input: z.strictObject({
+    actor: actorRef.optional(),
+    agentsOnly: z.boolean().optional().describe("Only agent events."),
+    project: projectRef.optional(),
+    before: recordId.optional().describe("Event ID cursor."),
+    task: taskRef.optional(),
+    entity: z.enum(s.entity.enumValues).optional().describe("Entity type."),
+    entityId: recordId.optional().describe("Entity UUID."),
+    limit,
+  }),
+  async handler(
+    ctx,
+    { actor, agentsOnly, project, before, task, entity, entityId, limit },
+  ) {
+    const author = actor ? await getActor(ctx, actor, false) : undefined;
+    const affectedTask = task ? await getTask(ctx, task) : undefined;
+    const scope = project ? await getProject(ctx, project) : undefined;
+    const rows = await ctx.db
+      .select({
+        id: s.event.id,
+        at: s.event.at,
+        actor: s.actor.handle,
+        actorId: s.event.actorId,
+        actorKind: s.actor.kind,
+        via: s.event.via,
+        op: s.event.op,
+        entity: s.event.entity,
+        entityId: s.event.entityId,
+        before: s.event.before,
+        after: s.event.after,
+        revertsId: s.event.revertsId,
+        summary: s.event.summary,
+      })
+      .from(s.event)
+      .leftJoin(s.actor, eq(s.actor.id, s.event.actorId))
+      .where(
+        and(
+          ne(s.event.op, primeCheckpoint),
+          author ? eq(s.event.actorId, author.id) : undefined,
+          agentsOnly ? eq(s.actor.kind, "agent") : undefined,
+          scope ? projectEvents(scope.id) : undefined,
+          before
+            ? sql`(${s.event.at}, ${s.event.createdAt}, ${s.event.id}) <
+                (${ctx.db
+                  .select({
+                    at: cursor.at,
+                    createdAt: cursor.createdAt,
+                    id: cursor.id,
+                  })
+                  .from(cursor)
+                  .where(eq(cursor.id, before))})`
+            : undefined,
+          entity ? eq(s.event.entity, entity) : undefined,
+          entityId ? eq(s.event.entityId, entityId) : undefined,
+          affectedTask
+            ? or(
+                eq(s.event.entityId, affectedTask.id),
+                ...[s.event.before, s.event.after].map((snapshot) =>
+                  eq(sqlTaskId(snapshot), affectedTask.id),
+                ),
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
+      .limit(limit ?? 100);
+    return rows.map(({ before, after, ...row }) => ({
+      ...row,
+      before: publicSnapshot(before),
+      after: publicSnapshot(after),
+    }));
+  },
+});
+
+function projectEvents(id: string) {
+  const snapshots = [s.event.before, s.event.after];
+  return or(
+    and(eq(s.event.entity, "project"), eq(s.event.entityId, id)),
+    ...snapshots.map((snapshot) =>
+      or(
+        sql`${snapshot}->>'projectId' = ${id}`,
+        and(
+          eq(s.event.entity, "project"),
+          sql`${snapshot}->>'parentId' = ${id}`,
+        ),
+      ),
+    ),
+    sql`exists (
+      select 1 from ${s.task}
+      where ${s.task.projectId} = ${id}
+        and ${s.task.id}::text in (
+          ${s.event.before}->>'taskId', ${s.event.after}->>'taskId',
+          ${s.event.before}->>'fromId', ${s.event.after}->>'fromId',
+          ${s.event.before}->>'toId', ${s.event.after}->>'toId'
+        )
+    )`,
+  );
+}
+
+const sqlTaskId = (column: typeof s.event.before | typeof s.event.after) =>
+  sql<string>`${column}->>'taskId'`;
+
+const revert = defineOp({
+  name: "history.revert",
+  summary: "Reverse an audited change.",
+  kind: "destructive",
+  positional: ["id"],
+  input: z.strictObject({ id: recordId.describe("Event ID.") }),
+  async handler(ctx, { id }) {
+    const [row] = await ctx.db
+      .select({ event: s.event, author: s.actor.kind })
+      .from(s.event)
+      .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
+      .where(and(eq(s.event.id, id), ne(s.event.op, primeCheckpoint)));
+    const { event, author } = found(row, "Event");
+    if (
+      ctx.actor.kind === "agent" &&
+      (author !== "agent" ||
+        event.changes.some(
+          (c) => c.entity === "actor" || c.entity === "api_token",
+        ))
+    ) {
+      forbidden(
+        "Agents may only revert agent changes outside actor and token management.",
+      );
+    }
+    if (event.op === "actor.provision")
+      conflict(
+        "A signed-in human's identity cannot be removed through history.",
+      );
+    if (
+      event.changes.some(
+        (change) =>
+          change.entity === "source" &&
+          change.before &&
+          change.after &&
+          change.before.status !== change.after.status,
+      )
+    )
+      conflict(
+        "Source processing cannot be reverted. Reject the drafts individually or use source.retry for a failed source.",
+      );
+    for (const change of event.changes) {
+      if (
+        change.entity === "task" &&
+        change.before &&
+        change.after?.weight === "big" &&
+        change.before.weight !== "big"
+      )
+        requireBigTaskDowngradeOwner(ctx);
+      if (change.entity !== "actor" && change.entity !== "api_token") continue;
+      const snapshot = change.before ?? change.after;
+      const actorId =
+        change.entity === "actor" ? change.id : String(snapshot?.actorId);
+      const [person] = await ctx.db
+        .select()
+        .from(s.actor)
+        .where(eq(s.actor.id, actorId));
+      if (
+        ctx.actor.role !== "owner" &&
+        person?.id !== ctx.actor.id &&
+        person?.ownerId !== ctx.actor.id &&
+        !(change.entity === "actor" && snapshot?.ownerId === ctx.actor.id)
+      )
+        forbidden("You cannot restore or remove this actor or token.");
+    }
+    const [previous] = await ctx.db
+      .select({ id: s.event.id })
+      .from(s.event)
+      .where(eq(s.event.revertsId, id));
+    if (previous) conflict("This event has already been reverted.");
+    for (const change of [...event.changes].reverse())
+      await ctx.audit.reverse(change, ctx.actor.kind);
+    for (const { entity, id, before, after } of event.changes) {
+      if (!before) continue;
+      try {
+        if (
+          entity === "doc" &&
+          (before.parentId !== after?.parentId ||
+            before.projectId !== after?.projectId)
+        ) {
+          const [doc] = await ctx.db
+            .select()
+            .from(s.doc)
+            .where(eq(s.doc.id, id));
+          await validateDocPlacement(
+            ctx.db,
+            doc,
+            before.projectId !== after?.projectId,
+          );
+        }
+        if (
+          entity === "project" &&
+          before.parentId &&
+          before.parentId !== after?.parentId
+        ) {
+          const [parent] = await ctx.db
+            .select()
+            .from(s.project)
+            .where(eq(s.project.id, String(before.parentId)));
+          await validateProjectParent(ctx.db, parent, id);
+        }
+      } catch (error) {
+        if (error instanceof OpError && error.code === "validation")
+          conflict(error.message);
+        throw error;
+      }
+    }
+    const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
+      entity: event.entity,
+      id: event.entityId,
+    });
+    if (!result) throw new Error("Missing revert audit record.");
+    return { id: result.id, revertsId: id };
+  },
+});
+
+const sweep = defineOp({
+  name: "sweep",
+  summary: "Move stale tasks and issue expiry notices.",
+  kind: "write",
+  input: z.strictObject({}),
+  async handler(ctx) {
+    const result = { backlogged: 0, scheduled: 0, notified: 0, trashed: 0 };
+    const dueSoon = daysAfter(new Date(today(ctx)), 2)
+      .toISOString()
+      .slice(0, 10);
+    const stale = await ctx.db
+      .select()
+      .from(s.task)
+      .where(
+        and(
+          eq(s.task.status, "todo"),
+          lt(s.task.plannedOn, today(ctx, true)),
+          or(isNull(s.task.dueOn), gt(s.task.dueOn, dueSoon)),
+        ),
+      );
+    for (const task of stale) {
+      await transition(ctx, task, "backlog", { action: "sweep" });
+      await ctx.audit.flush(`Moved stale Z-${task.num} to backlog.`);
+      result.backlogged++;
+    }
+    const due = await ctx.db
+      .select()
+      .from(s.task)
+      .where(and(eq(s.task.status, "backlog"), lte(s.task.dueOn, dueSoon)));
+    for (const task of due) {
+      await transition(ctx, task, "todo", { action: "sweep" });
+      await ctx.audit.flush(`Scheduled Z-${task.num}.`);
+      result.scheduled++;
+    }
+    const expired = await ctx.db
+      .select()
+      .from(s.task)
+      .where(
+        and(
+          eq(s.task.status, "backlog"),
+          isNull(s.task.dueOn),
+          lt(s.task.expiresAt, stamp(ctx)),
+        ),
+      );
+    for (const task of expired) {
+      const [item] = await ctx.db
+        .select()
+        .from(s.inboxItem)
+        .where(
+          and(
+            eq(s.inboxItem.taskId, task.id),
+            eq(s.inboxItem.kind, "expiry"),
+            isNull(s.inboxItem.clearedAt),
+          ),
+        )
+        .orderBy(desc(s.inboxItem.createdAt))
+        .limit(1);
+      if (!item) {
+        await notify(ctx, task, "expiry", task.assigneeId ?? task.creatorId);
+        await ctx.audit.flush(`Notified about expired Z-${task.num}.`);
+        result.notified++;
+      } else if (new Date(item.createdAt) <= daysAfter(ctx.now, -7)) {
+        await transition(ctx, task, "trash", { action: "sweep" });
+        await ctx.audit.flush(`Trashed expired Z-${task.num}.`);
+        result.trashed++;
+      }
+    }
+    const drafts = await ctx.db
+      .select()
+      .from(s.task)
+      .where(
+        and(
+          eq(s.task.status, "draft"),
+          lt(s.task.createdAt, daysAfter(ctx.now, -14).toISOString()),
+        ),
+      );
+    for (const task of drafts) {
+      await transition(ctx, task, "trash", { action: "sweep" });
+      await ctx.audit.flush(`Trashed stale draft Z-${task.num}.`);
+      result.trashed++;
+    }
+    return result;
+  },
+});
+export const systemOps = [prime, search, historyList, revert, sweep] as const;

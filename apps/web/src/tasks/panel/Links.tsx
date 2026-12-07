@@ -1,0 +1,222 @@
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { Command } from "cmdk";
+import { useDeferredValue, useState } from "react";
+import { errorText, op, opKey, opQuery } from "../../lib/api";
+import { useOpenTask } from "../../shell/shell-state";
+import { Button } from "../../ui/Button";
+import { cx } from "../../ui/cx";
+import { IconClose, IconLink, IconPlus } from "../../ui/icons";
+import { toast } from "../../ui/Toast";
+import { type TaskDetail, taskId } from "../model";
+import { taskQuery } from "../queries";
+
+type Kind = "relates" | "blocks";
+
+/** Linked tasks with their direction, plus a search to add a link. */
+export function Links({ task }: { task: TaskDetail }) {
+  const openTask = useOpenTask();
+  const client = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  const others = task.links.map((link) => ({
+    ...link,
+    other: link.from === task.num ? link.to : link.from,
+    label:
+      link.kind === "relates"
+        ? "verbunden mit"
+        : link.from === task.num
+          ? "blockiert"
+          : "wird blockiert von",
+  }));
+  const linked = useQueries({
+    queries: others.map((link) => ({
+      ...taskQuery(link.other),
+      staleTime: 60_000,
+    })),
+  });
+  const change = useMutation({
+    mutationFn: ({
+      to,
+      kind,
+      remove,
+    }: {
+      to: number;
+      kind: Kind;
+      remove?: boolean;
+    }) =>
+      remove
+        ? op("task.unlink", { id: task.num, to, kind })
+        : op("task.link", { id: task.num, to, kind }),
+    onError: (error) => toast.error(errorText(error)),
+    onSettled: () =>
+      client.invalidateQueries({
+        queryKey: opKey("task.get", { id: task.num }),
+      }),
+  });
+
+  return (
+    <section aria-labelledby="links-heading" className="flex flex-col gap-1.5">
+      <div className="flex items-center">
+        <h3
+          id="links-heading"
+          className="text-eyebrow font-medium uppercase text-text-3"
+        >
+          Verknüpft
+        </h3>
+        {!adding && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto -mr-2"
+            icon={<IconPlus size={14} />}
+            onClick={() => setAdding(true)}
+          >
+            Verknüpfen
+          </Button>
+        )}
+      </div>
+      {others.length === 0 && !adding && (
+        <p className="text-meta text-text-3">Keine Verknüpfungen.</p>
+      )}
+      <ul className="flex flex-col">
+        {others.map((link, index) => {
+          const other = linked[index]?.data;
+          return (
+            <li
+              key={link.id}
+              className="group flex min-h-8 items-center gap-2 text-meta"
+            >
+              <IconLink size={14} className="shrink-0 text-text-3" />
+              <span
+                className={cx(
+                  "shrink-0",
+                  link.kind === "blocks" ? "text-warn" : "text-text-2",
+                )}
+              >
+                {link.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => openTask(link.other)}
+                className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text outline-none hover-fine:underline focus-visible:ring-2 focus-visible:ring-chrome/50"
+              >
+                <span className="mr-1.5 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
+                  {taskId(link.other)}
+                </span>
+                {other?.title ?? ""}
+              </button>
+              <Button
+                variant="ghost"
+                size="sm"
+                square
+                aria-label="Verknüpfung entfernen"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
+                icon={<IconClose size={12} />}
+                onClick={() =>
+                  change.mutate({
+                    to: link.other,
+                    kind: link.kind,
+                    remove: true,
+                  })
+                }
+              />
+            </li>
+          );
+        })}
+      </ul>
+      {adding && (
+        <LinkSearch
+          exclude={[task.num, ...others.map((l) => l.other)]}
+          onCancel={() => setAdding(false)}
+          onPick={(to, kind) => {
+            setAdding(false);
+            change.mutate({ to, kind });
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function LinkSearch({
+  exclude,
+  onPick,
+  onCancel,
+}: {
+  exclude: number[];
+  onPick: (num: number, kind: Kind) => void;
+  onCancel: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<Kind>("relates");
+  const deferred = useDeferredValue(query.trim());
+  const { data } = useQuery({
+    ...opQuery("search", { query: deferred, limit: 8 }),
+    enabled: deferred.length > 0,
+  });
+  const results = (data?.tasks ?? []).filter((t) => !exclude.includes(t.num));
+  return (
+    <Command
+      shouldFilter={false}
+      label="Aufgabe zum Verknüpfen suchen"
+      className="rounded-card border border-line-strong bg-raised"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <div className="flex items-center gap-2 border-b border-line pr-2">
+        <Command.Input
+          autoFocus
+          value={query}
+          onValueChange={setQuery}
+          placeholder="Aufgabe suchen oder Z-Nummer"
+          className="h-10 min-w-0 flex-1 bg-transparent px-3 text-meta text-text outline-none placeholder:text-text-3"
+        />
+        <fieldset className="flex rounded-control bg-white/[0.04] p-0.5 text-[12px]">
+          <legend className="sr-only">Art der Verknüpfung</legend>
+          {(["relates", "blocks"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={kind === value}
+              onClick={() => setKind(value)}
+              className={cx(
+                "rounded-[6px] px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-chrome/50",
+                kind === value ? "bg-white/[0.1] text-text" : "text-text-2",
+              )}
+            >
+              {value === "relates" ? "verbunden" : "blockiert"}
+            </button>
+          ))}
+        </fieldset>
+      </div>
+      <Command.List className="max-h-56 overflow-y-auto p-1">
+        {deferred && results.length === 0 && data && (
+          <Command.Empty className="px-3 py-3 text-meta text-text-2">
+            Nichts gefunden.
+          </Command.Empty>
+        )}
+        {results.map((result) => (
+          <Command.Item
+            key={result.num}
+            value={String(result.num)}
+            onSelect={() => onPick(result.num, kind)}
+            className="flex h-8 items-center gap-2 rounded-control px-2.5 text-meta text-text outline-none data-[selected=true]:bg-white/[0.07]"
+          >
+            <span className="shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
+              {taskId(result.num)}
+            </span>
+            <span className="truncate">{result.title}</span>
+          </Command.Item>
+        ))}
+      </Command.List>
+    </Command>
+  );
+}

@@ -1,0 +1,981 @@
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { z } from "zod";
+import * as s from "../db/schema.ts";
+import { conflict, forbidden, found, validation } from "../errors.ts";
+import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import {
+  actorRef,
+  addComment,
+  body,
+  checkText,
+  clearTaskInbox,
+  date,
+  daysAfter,
+  getActor,
+  getProject,
+  getTask,
+  human,
+  limit,
+  notify,
+  options,
+  owner,
+  projectRef,
+  reviewers,
+  stamp,
+  type Task,
+  taskRef,
+  title,
+  today,
+} from "./fields.ts";
+
+const id = taskRef;
+const byId = z.strictObject({ id });
+const details = {
+  title,
+  body: body.nullable().optional(),
+  project: projectRef.nullable().optional(),
+  side: z
+    .enum(s.side.enumValues)
+    .nullable()
+    .optional()
+    .describe("Product side: sales or produkt."),
+  weight: z
+    .enum(s.weight.enumValues)
+    .optional()
+    .describe("Work weight: big, hard or easy."),
+  priority: z
+    .enum(s.priority.enumValues)
+    .optional()
+    .describe("Priority: low, mid or high."),
+  dueOn: date.nullable().optional(),
+  options: options.nullable().optional(),
+  tags: z
+    .array(z.string().trim().min(1).max(60))
+    .max(30)
+    .optional()
+    .describe("Free tags."),
+};
+const status = z.enum(s.status.enumValues).describe("Task status.");
+const assign = {
+  assignee: actorRef
+    .nullable()
+    .optional()
+    .describe("Assignee handle; null leaves it unassigned."),
+};
+const listInput = z.strictObject({
+  ...assign,
+  mine: z.boolean().optional().describe("Only tasks assigned to me."),
+  project: projectRef.optional(),
+  subprojects: z.boolean().optional().describe("Include active subprojects."),
+  tier: z.enum(s.tier.enumValues).optional().describe("Project tier."),
+  status: status.optional(),
+  statuses: z.array(status).optional().describe("Only these statuses."),
+  weight: details.weight,
+  priority: details.priority,
+  tag: z.string().optional().describe("Only tasks with this tag."),
+  limit,
+});
+type Details = z.output<z.ZodObject<typeof details>>;
+
+function taskSide(
+  project: typeof s.project.$inferSelect | null,
+  side: Task["side"],
+) {
+  if (side && project?.tier !== "produkt")
+    validation(
+      "Only product projects have a side.",
+      "Select a product project or clear the side.",
+    );
+  return project?.tier === "produkt" ? (side ?? "produkt") : null;
+}
+
+function expiry(ctx: OpContext, dueOn: string | null | undefined) {
+  return dueOn ? null : daysAfter(ctx.now, 7).toISOString();
+}
+function checkAssignee(
+  weight: Task["weight"],
+  assignee: { kind: string } | null,
+) {
+  if (weight === "hard" && assignee?.kind === "agent")
+    validation("Hard tasks require a human assignee.");
+}
+
+export async function createTask(
+  ctx: RunContext,
+  input: Details &
+    z.output<z.ZodObject<typeof assign>> & {
+      status?: "draft" | "todo" | "backlog";
+      confirmed?: boolean;
+    },
+  sourceId?: string,
+) {
+  checkText(ctx, "title", input.title, !!sourceId);
+  checkText(ctx, "body", input.body, !!sourceId);
+  const project = input.project ? await getProject(ctx, input.project) : null;
+  const assignee =
+    input.assignee === undefined
+      ? ctx.actor
+      : input.assignee === null
+        ? null
+        : await getActor(ctx, input.assignee);
+  const weight = input.weight ?? "easy";
+  checkAssignee(weight, assignee);
+  const initial =
+    sourceId || (ctx.actor.kind === "agent" && !input.confirmed)
+      ? "draft"
+      : (input.status ?? "todo");
+  const task = await ctx.audit.insert("task", {
+    title: input.title,
+    body: input.body,
+    projectId: project?.id,
+    side: taskSide(project, input.side ?? null),
+    weight,
+    priority: input.priority,
+    dueOn: input.dueOn,
+    options: input.options,
+    tags: input.tags,
+    sourceId,
+    status: initial,
+    assigneeId: assignee?.id,
+    creatorId: ctx.actor.id,
+    updatedAt: stamp(ctx),
+    plannedOn: initial === "todo" ? today(ctx) : null,
+    expiresAt: initial === "backlog" ? expiry(ctx, input.dueOn) : null,
+  });
+  if (initial === "draft") {
+    await notify(
+      ctx,
+      task,
+      "draft",
+      sourceId ? ctx.actor.id : await reviewers(ctx, task),
+    );
+  } else {
+    await notifyAssignment(ctx, task);
+  }
+  return task;
+}
+
+async function notifyAssignment(ctx: RunContext, task: Task) {
+  if (task.assigneeId !== ctx.actor.id)
+    await notify(ctx, task, "assigned", task.assigneeId);
+  if (task.options?.length && !task.answer)
+    await notify(ctx, task, "answer", task.assigneeId);
+}
+
+const assignee = alias(s.actor, "assignee");
+const creator = alias(s.actor, "creator");
+const taskCardFields = {
+  id: s.task.id,
+  num: s.task.num,
+  title: s.task.title,
+  preview: sql<string | null>`left(${s.task.body}, 140)`,
+  status: s.task.status,
+  weight: s.task.weight,
+  priority: s.task.priority,
+  assignee: assignee.handle,
+  assigneeKind: assignee.kind,
+  creator: creator.handle,
+  creatorKind: creator.kind,
+  project: s.project.slug,
+  side: s.task.side,
+  tags: s.task.tags,
+  plannedOn: s.task.plannedOn,
+  dueOn: s.task.dueOn,
+  expiresAt: s.task.expiresAt,
+  trashedAt: s.task.trashedAt,
+  blocker: s.task.blocker,
+  updatedAt: s.task.updatedAt,
+};
+export async function listTasks(
+  ctx: OpContext,
+  input: z.output<typeof listInput>,
+  next = false,
+) {
+  const statuses =
+    input.statuses ??
+    (input.status
+      ? [input.status]
+      : (["draft", "backlog", "todo", "doing", "review"] as const));
+  const who = input.mine
+    ? ctx.actor
+    : input.assignee
+      ? await getActor(ctx, input.assignee, false)
+      : undefined;
+  const project = input.project
+    ? await getProject(ctx, input.project)
+    : undefined;
+  return ctx.db
+    .select(taskCardFields)
+    .from(s.task)
+    .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
+    .innerJoin(creator, eq(creator.id, s.task.creatorId))
+    .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+    .where(
+      and(
+        inArray(s.task.status, [...statuses]),
+        who
+          ? eq(s.task.assigneeId, who.id)
+          : input.assignee === null
+            ? isNull(s.task.assigneeId)
+            : undefined,
+        project
+          ? or(
+              eq(s.task.projectId, project.id),
+              input.subprojects
+                ? and(
+                    eq(s.project.parentId, project.id),
+                    isNull(s.project.archivedAt),
+                  )
+                : undefined,
+            )
+          : undefined,
+        input.tier ? eq(s.project.tier, input.tier) : undefined,
+        input.weight ? eq(s.task.weight, input.weight) : undefined,
+        input.priority ? eq(s.task.priority, input.priority) : undefined,
+        input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
+        next ? isNull(s.task.blocker) : undefined,
+      ),
+    )
+    .orderBy(
+      desc(s.task.priority),
+      ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
+      s.task.num,
+    )
+    .limit(input.limit ?? 100);
+}
+
+export async function transition(
+  ctx: RunContext,
+  task: Task,
+  next: Task["status"],
+  {
+    action,
+    assigneeId,
+  }: {
+    action?: "approve" | "restore" | "sweep" | "reject";
+    assigneeId?: string;
+  } = {},
+) {
+  if (task.status === next) return task;
+  if (task.status === "trash" && action !== "restore")
+    conflict("Use task.restore with a reason to restore a trashed task.");
+  if (task.status === "draft" && !action)
+    conflict("Use task.approve or task.reject to resolve the draft.");
+  if (next === "draft") validation("Draft status is set when creating a task.");
+  if (task.status === "review" && next === "done" && action !== "approve")
+    conflict("Use task.approve to finish work in review.");
+  if (next === "done" && task.weight === "big" && action !== "approve")
+    next = "review";
+  if (task.status === next) return task;
+  const changed = await ctx.audit.update("task", task, {
+    assigneeId,
+    status: next,
+    updatedAt: stamp(ctx),
+    plannedOn:
+      next === "todo" ? today(ctx) : next === "doing" ? task.plannedOn : null,
+    expiresAt: next === "backlog" ? expiry(ctx, task.dueOn) : null,
+    doneAt: next === "done" ? stamp(ctx) : null,
+    trashedAt: next === "trash" ? stamp(ctx) : null,
+    approvedAt: action === "approve" ? stamp(ctx) : null,
+    approvedBy: action === "approve" ? ctx.actor.id : null,
+  });
+  if (task.status === "draft")
+    await clearTaskInbox(ctx, task, "draft", action ?? "closed");
+  if (task.status === "backlog")
+    await clearTaskInbox(ctx, task, "expiry", next);
+  if (task.status === "review")
+    await clearTaskInbox(ctx, task, "approval", next);
+  if (next === "trash" || next === "done") {
+    for (const kind of ["assigned", "answer", "suggestion"] as const)
+      await clearTaskInbox(ctx, task, kind, next);
+  }
+  if (next === "todo" && (task.status === "draft" || task.status === "trash"))
+    await notifyAssignment(ctx, changed);
+  if (next === "review" && task.weight === "big") {
+    const [owner] = await ctx.db
+      .select()
+      .from(s.actor)
+      .where(
+        and(
+          eq(s.actor.role, "owner"),
+          eq(s.actor.kind, "human"),
+          isNull(s.actor.disabledAt),
+        ),
+      );
+    await notify(ctx, changed, "approval", owner?.id ?? null);
+  }
+  if (next === "done" && changed.projectId) {
+    await ctx.audit.insert("timeline", {
+      projectId: changed.projectId,
+      at: stamp(ctx),
+      kind: "done",
+      level: 3,
+      title: changed.title,
+      taskId: changed.id,
+      actorId: ctx.actor.id,
+    });
+  }
+  return changed;
+}
+
+async function transferExpiryCards(ctx: RunContext, task: Task) {
+  if (task.status !== "backlog") return;
+  const cards = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
+      and(
+        eq(s.inboxItem.taskId, task.id),
+        eq(s.inboxItem.kind, "expiry"),
+        isNull(s.inboxItem.clearedAt),
+      ),
+    );
+  const recipient = task.assigneeId ?? task.creatorId;
+  for (const card of cards)
+    if (card.actorId !== recipient)
+      await ctx.audit.update("inbox_item", card, { actorId: recipient });
+}
+
+const create = defineOp({
+  name: "task.create",
+  summary: "Create a task.",
+  kind: "write",
+  positional: ["title"],
+  input: z.strictObject({
+    ...details,
+    ...assign,
+    confirmed: z
+      .boolean()
+      .optional()
+      .describe("The human dictated this exact task."),
+    status: z
+      .enum(["draft", "todo", "backlog"])
+      .optional()
+      .describe("Initial status (default todo)."),
+  }),
+  handler: createTask,
+});
+const get = defineOp({
+  name: "task.get",
+  summary: "Get a task and its links.",
+  kind: "read",
+  positional: ["id"],
+  input: byId,
+  async handler(ctx, { id }) {
+    const task = await getTask(ctx, id);
+    const [card] = await ctx.db
+      .select(taskCardFields)
+      .from(s.task)
+      .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
+      .innerJoin(creator, eq(creator.id, s.task.creatorId))
+      .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+      .where(eq(s.task.id, task.id));
+    const from = alias(s.task, "link_from");
+    const to = alias(s.task, "link_to");
+    const links = await ctx.db
+      .select({
+        id: s.taskLink.id,
+        from: from.num,
+        to: to.num,
+        kind: s.taskLink.kind,
+      })
+      .from(s.taskLink)
+      .innerJoin(from, eq(from.id, s.taskLink.fromId))
+      .innerJoin(to, eq(to.id, s.taskLink.toId))
+      .where(or(eq(s.taskLink.fromId, task.id), eq(s.taskLink.toId, task.id)));
+    return { ...task, ...card, links };
+  },
+});
+const list = defineOp({
+  name: "task.list",
+  summary: "List tasks, open by default.",
+  kind: "read",
+  input: listInput,
+  handler: listTasks,
+});
+export function requireBigTaskDowngradeOwner(ctx: OpContext) {
+  if (ctx.actor.kind !== "human" || ctx.actor.role !== "owner")
+    forbidden(
+      "Only the workspace owner can lower the weight of a big task.",
+      "Ask the workspace owner to change the weight.",
+    );
+}
+
+const update = defineOp({
+  name: "task.update",
+  summary: "Edit task details or suggest text changes.",
+  kind: "write",
+  positional: ["id"],
+  input: z.strictObject({ ...details, title: title.optional(), id }),
+  async handler(ctx, { id, title, body, project, side, options, ...fields }) {
+    const task = await getTask(ctx, id);
+    checkText(ctx, "title", title);
+    checkText(ctx, "body", body);
+    if (
+      task.weight === "big" &&
+      fields.weight !== undefined &&
+      fields.weight !== "big"
+    )
+      requireBigTaskDowngradeOwner(ctx);
+    if (
+      task.status === "done" &&
+      fields.weight === "big" &&
+      task.weight !== "big"
+    )
+      conflict("Reopen the task before changing its weight to big.");
+    let suggestion: typeof s.comment.$inferSelect | null = null;
+    // Fields sent unchanged are not part of the edit (or of a suggestion).
+    if (title === task.title) title = undefined;
+    if (body === task.body) body = undefined;
+    const patch = {
+      ...(title === undefined ? {} : { title }),
+      ...(body === undefined ? {} : { body }),
+    };
+    if (
+      Object.keys(patch).length &&
+      ctx.actor.kind === "agent" &&
+      (task.creatorId !== ctx.actor.id || task.status !== "draft")
+    ) {
+      suggestion = await addComment(ctx, task, {
+        body: "Suggested task edit.",
+        kind: "suggestion",
+        patch: {
+          ...patch,
+          base: {
+            ...(title === undefined ? {} : { title: task.title }),
+            ...(body === undefined ? {} : { body: task.body }),
+          },
+        },
+      });
+      await notify(
+        ctx,
+        task,
+        "suggestion",
+        await reviewers(ctx, task),
+        suggestion.id,
+      );
+    }
+    const change: Partial<typeof s.task.$inferInsert> = {
+      ...fields,
+      ...(!suggestion ? patch : {}),
+    };
+    if (project !== undefined || side !== undefined) {
+      const current =
+        project === undefined && task.projectId
+          ? (
+              await ctx.db
+                .select()
+                .from(s.project)
+                .where(eq(s.project.id, task.projectId))
+            )[0]
+          : project
+            ? await getProject(ctx, project)
+            : null;
+      change.projectId = current?.id ?? null;
+      change.side = taskSide(
+        current,
+        side === undefined
+          ? current?.tier === "produkt"
+            ? task.side
+            : null
+          : side,
+      );
+    }
+    if (fields.weight === "hard" && task.assigneeId) {
+      const [person] = await ctx.db
+        .select()
+        .from(s.actor)
+        .where(eq(s.actor.id, task.assigneeId));
+      checkAssignee("hard", person);
+    }
+    if (options !== undefined) {
+      change.options = options;
+      change.answer = null;
+      change.answerBy = null;
+    }
+    if (
+      fields.dueOn !== undefined &&
+      task.status === "backlog" &&
+      fields.dueOn !== task.dueOn
+    ) {
+      change.expiresAt = expiry(ctx, fields.dueOn);
+    }
+    if (!Object.keys(change).length) return { ...task, suggestion };
+    const result = await ctx.audit.update("task", task, {
+      ...change,
+      updatedAt: stamp(ctx),
+    });
+    if (change.expiresAt !== undefined)
+      await clearTaskInbox(ctx, task, "expiry", "rescheduled");
+    if (options !== undefined) {
+      await clearTaskInbox(ctx, task, "answer", "options_updated");
+      if (options && !["draft", "done", "trash"].includes(task.status))
+        await notify(ctx, result, "answer", result.assigneeId);
+    }
+    return { ...result, suggestion };
+  },
+});
+const setStatus = defineOp({
+  name: "task.status",
+  summary: "Move a task to another status.",
+  kind: "write",
+  positional: ["id", "status"],
+  input: z.strictObject({
+    id,
+    status,
+    note: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe("One-line proof for done."),
+  }),
+  async handler(ctx, { id, status, note }) {
+    const task = await getTask(ctx, id);
+    const closing = status === "done" && task.status !== "done";
+    if (closing && ctx.actor.kind === "agent" && !note)
+      validation(
+        "note: Add one line of proof, such as a commit, URL or test result.",
+      );
+    if (note) {
+      if (!closing) validation("note: Supply proof only when closing a task.");
+      if (/[\r\n\u2028\u2029]/.test(note))
+        validation("note: Keep the proof on one line.");
+      checkText(ctx, "comment", note);
+    }
+    const result = await transition(ctx, task, status);
+    if (note) await addComment(ctx, result, { body: note });
+    return result;
+  },
+});
+const claim = defineOp({
+  name: "task.claim",
+  summary: "Claim a task and start work.",
+  kind: "write",
+  positional: ["id"],
+  input: byId,
+  async handler(ctx, { id }) {
+    const task = await getTask(ctx, id);
+    if (task.assigneeId && task.assigneeId !== ctx.actor.id)
+      conflict(
+        "Another actor holds this task. Run zack next to find other work.",
+      );
+    if (!["todo", "backlog", "doing"].includes(task.status))
+      conflict("Claim a task in todo, backlog or doing.");
+    checkAssignee(task.weight, ctx.actor);
+    if (task.status === "doing" && task.assigneeId === ctx.actor.id)
+      return task;
+    // The operation registry serializes writes before reading the assignee.
+    const assigned =
+      task.assigneeId === ctx.actor.id
+        ? task
+        : await ctx.audit.update("task", task, {
+            assigneeId: ctx.actor.id,
+            updatedAt: stamp(ctx),
+          });
+    if (assigned.options?.length && !assigned.answer && !task.assigneeId)
+      await notify(ctx, assigned, "answer", ctx.actor.id);
+    return transition(ctx, assigned, "doing");
+  },
+});
+const assignTask = defineOp({
+  name: "task.assign",
+  summary: "Assign or unassign a task.",
+  kind: "write",
+  positional: ["id", "assignee"],
+  input: z.strictObject({ id, assignee: actorRef.nullable() }),
+  async handler(ctx, { id, assignee }) {
+    const task = await getTask(ctx, id);
+    const person = assignee ? await getActor(ctx, assignee) : null;
+    checkAssignee(task.weight, person);
+    const assigneeId = person?.id ?? null;
+    if (task.assigneeId === assigneeId) return task;
+    const changed = await ctx.audit.update("task", task, {
+      assigneeId,
+      updatedAt: stamp(ctx),
+    });
+    for (const kind of ["assigned", "answer", "draft"] as const)
+      await clearTaskInbox(ctx, task, kind, "reassigned");
+    await transferExpiryCards(ctx, changed);
+    if (task.status === "draft")
+      await notify(ctx, changed, "draft", await reviewers(ctx, changed));
+    else if (!["done", "trash"].includes(task.status))
+      await notifyAssignment(ctx, changed);
+    return changed;
+  },
+});
+const decline = defineOp({
+  name: "task.decline",
+  summary: "Return a task to its creator.",
+  kind: "write",
+  positional: ["id"],
+  input: z.strictObject({
+    id,
+    // The limit applies after trimming, including through MCP's wire validation.
+    reason: z
+      .string()
+      .trim()
+      .pipe(z.string().max(200))
+      .optional()
+      .describe("Reason."),
+  }),
+  async handler(ctx, { id, reason }) {
+    const task = await getTask(ctx, id);
+    if (task.assigneeId !== ctx.actor.id)
+      forbidden(
+        "Only the current assignee may decline this task.",
+        "Ask the current assignee to return it.",
+      );
+    if (task.status === "draft")
+      conflict("Use task.approve or task.reject to resolve the draft.");
+    const [creator] = await ctx.db
+      .select()
+      .from(s.actor)
+      .where(eq(s.actor.id, task.creatorId));
+    let recipient = creator;
+    if (creator.kind === "agent") {
+      const hint = "Ask the workspace owner to reassign the task.";
+      if (!creator.ownerId)
+        conflict("This task's creator has no owner to receive it.", hint);
+      [recipient] = await ctx.db
+        .select()
+        .from(s.actor)
+        .where(eq(s.actor.id, creator.ownerId));
+    }
+    if (!recipient || recipient.disabledAt)
+      conflict(
+        "This task has no active recipient for the handoff.",
+        "Ask the workspace owner to reassign the task.",
+      );
+    const assigneeId = recipient.id;
+    if (assigneeId === ctx.actor.id)
+      conflict("There is nothing to hand back.", "Delete or finish the task.");
+    const comment = reason ? `Zurückgegeben: ${reason}` : "Zurückgegeben.";
+    checkText(ctx, "comment", comment);
+    const changed =
+      task.status === "doing"
+        ? await transition(ctx, task, "todo", { assigneeId })
+        : await ctx.audit.update("task", task, {
+            assigneeId,
+            updatedAt: stamp(ctx),
+          });
+    for (const kind of ["assigned", "answer"] as const)
+      await clearTaskInbox(ctx, task, kind, "declined", {
+        actorId: ctx.actor.id,
+      });
+    await transferExpiryCards(ctx, changed);
+    await notify(ctx, changed, "assigned", assigneeId);
+    await addComment(ctx, changed, { body: comment });
+    return changed;
+  },
+});
+const block = defineOp({
+  name: "task.block",
+  summary: "Record a blocker.",
+  kind: "write",
+  positional: ["id", "text"],
+  input: z.strictObject({
+    id,
+    text: z.string().trim().min(1).describe("What is blocking the task?"),
+  }),
+  async handler(ctx, { id, text }) {
+    const task = await getTask(ctx, id);
+    checkText(ctx, "comment", text);
+    const changed = await ctx.audit.update("task", task, {
+      blocker: text,
+      updatedAt: stamp(ctx),
+    });
+    await addComment(ctx, changed, { kind: "blocker", body: text });
+    return changed;
+  },
+});
+const unblock = defineOp({
+  name: "task.unblock",
+  summary: "Clear a task blocker.",
+  kind: "write",
+  positional: ["id"],
+  input: byId,
+  async handler(ctx, { id }) {
+    const task = await getTask(ctx, id);
+    return task.blocker
+      ? ctx.audit.update("task", task, { blocker: null, updatedAt: stamp(ctx) })
+      : task;
+  },
+});
+const answer = defineOp({
+  name: "task.answer",
+  summary: "Choose an answer from a task's options.",
+  kind: "write",
+  positional: ["id", "answer"],
+  input: z.strictObject({
+    id,
+    answer: z.string().min(1).describe("Exact text of the chosen answer."),
+  }),
+  async handler(ctx, { id, answer }) {
+    const task = await getTask(ctx, id);
+    if (task.assigneeId && task.assigneeId !== ctx.actor.id)
+      forbidden("Only the assignee may answer this task.");
+    if (!task.options?.includes(answer))
+      validation("Choose one of the task's answer options.");
+    const changed = await ctx.audit.update("task", task, {
+      answer,
+      answerBy: ctx.actor.id,
+      updatedAt: stamp(ctx),
+    });
+    await addComment(ctx, changed, { kind: "answer", body: answer });
+    await clearTaskInbox(ctx, changed, "answer", "answered");
+    return changed;
+  },
+});
+const approve = defineOp({
+  name: "task.approve",
+  summary: "Approve a draft or finish a task in review.",
+  kind: "write",
+  positional: ["id"],
+  input: byId,
+  async handler(ctx, { id }) {
+    human(ctx);
+    const task = await getTask(ctx, id);
+    if (task.status === "draft")
+      return transition(ctx, task, "todo", { action: "approve" });
+    if (task.status !== "review")
+      conflict("Only a draft or task in review can be approved.");
+    if (task.weight === "big") owner(ctx);
+    return transition(ctx, task, "done", { action: "approve" });
+  },
+});
+const reject = defineOp({
+  name: "task.reject",
+  summary: "Reject a draft or send reviewed work back.",
+  kind: "write",
+  positional: ["id"],
+  input: z.strictObject({
+    id,
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe("Reason for rejection."),
+  }),
+  async handler(ctx, { id, reason }) {
+    human(ctx);
+    const task = await getTask(ctx, id);
+    if (task.status !== "draft" && task.status !== "review")
+      conflict("Only drafts and tasks in review can be rejected.");
+    if (task.status === "review" && task.weight === "big") owner(ctx);
+    checkText(ctx, "comment", reason);
+    const changed = await transition(
+      ctx,
+      task,
+      task.status === "draft" ? "trash" : "todo",
+      { action: "reject" },
+    );
+    if (reason) await addComment(ctx, changed, { body: reason });
+    return changed;
+  },
+});
+const extend = defineOp({
+  name: "task.extend",
+  summary: "Extend a backlog task's expiry by seven days.",
+  kind: "write",
+  positional: ["id"],
+  input: byId,
+  async handler(ctx, { id }) {
+    const task = await getTask(ctx, id);
+    if (task.status !== "backlog" || task.dueOn)
+      conflict("Only backlog tasks without a due date can be extended.");
+    const from = new Date(
+      Math.max(
+        ctx.now.getTime(),
+        task.expiresAt ? new Date(task.expiresAt).getTime() : 0,
+      ),
+    );
+    const result = await ctx.audit.update("task", task, {
+      expiresAt: daysAfter(from, 7).toISOString(),
+      updatedAt: stamp(ctx),
+    });
+    await clearTaskInbox(ctx, task, "expiry", "extended");
+    return result;
+  },
+});
+const restore = defineOp({
+  name: "task.restore",
+  summary: "Restore a trashed task with a reason.",
+  kind: "write",
+  positional: ["id", "reason"],
+  input: z.strictObject({
+    id,
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .describe("Why the task should be restored."),
+    status: z
+      .enum(["todo", "backlog"])
+      .optional()
+      .describe("Restored status (default backlog)."),
+  }),
+  async handler(ctx, { id, reason, status }) {
+    if (ctx.actor.kind !== "human")
+      forbidden(
+        "Only humans can restore trashed tasks.",
+        "Ask your owner to restore this task.",
+      );
+    const task = await getTask(ctx, id);
+    if (task.status !== "trash")
+      conflict("Only trashed tasks can be restored.");
+    checkText(ctx, "comment", reason);
+    const changed = await transition(ctx, task, status ?? "backlog", {
+      action: "restore",
+    });
+    await addComment(ctx, changed, { body: reason });
+    return changed;
+  },
+});
+const linkInput = z.strictObject({
+  id,
+  to: taskRef.describe("Linked task number."),
+  kind: z
+    .enum(s.linkKind.enumValues)
+    .optional()
+    .describe("Link kind (default relates)."),
+});
+async function linkTarget(
+  ctx: RunContext,
+  { id, to, kind = "relates" }: z.output<typeof linkInput>,
+) {
+  const first = await getTask(ctx, id);
+  const second = await getTask(ctx, to);
+  if (first.id === second.id) validation("Link two different tasks.");
+  const [fromId, toId] =
+    kind === "relates" && first.num > second.num
+      ? [second.id, first.id]
+      : [first.id, second.id];
+  const [existing] = await ctx.db
+    .select()
+    .from(s.taskLink)
+    .where(
+      and(
+        eq(s.taskLink.fromId, fromId),
+        eq(s.taskLink.toId, toId),
+        eq(s.taskLink.kind, kind),
+      ),
+    );
+  return { fromId, toId, kind, existing };
+}
+const link = defineOp({
+  name: "task.link",
+  summary: "Link two tasks.",
+  kind: "write",
+  positional: ["id", "to"],
+  input: linkInput,
+  async handler(ctx, input) {
+    const { existing, ...values } = await linkTarget(ctx, input);
+    return (
+      existing ??
+      ctx.audit.insert("task_link", { ...values, createdBy: ctx.actor.id })
+    );
+  },
+});
+const unlink = defineOp({
+  name: "task.unlink",
+  summary: "Remove a link between tasks.",
+  kind: "destructive",
+  positional: ["id", "to"],
+  input: linkInput,
+  async handler(ctx, input) {
+    const { existing } = await linkTarget(ctx, input);
+    const link = found(existing, "Task link");
+    await ctx.audit.remove("task_link", link);
+    return { id: link.id };
+  },
+});
+const openStatuses = ["draft", "backlog", "todo", "doing", "review"] as const;
+const links = defineOp({
+  name: "task.links",
+  summary: "List links between open tasks.",
+  kind: "read",
+  input: z.strictObject({ project: projectRef.optional() }),
+  async handler(ctx, input) {
+    const project = input.project
+      ? await getProject(ctx, input.project)
+      : undefined;
+    const from = alias(s.task, "link_from");
+    const to = alias(s.task, "link_to");
+    return ctx.db
+      .select({
+        id: s.taskLink.id,
+        from: from.num,
+        to: to.num,
+        kind: s.taskLink.kind,
+      })
+      .from(s.taskLink)
+      .innerJoin(from, eq(from.id, s.taskLink.fromId))
+      .innerJoin(to, eq(to.id, s.taskLink.toId))
+      .where(
+        and(
+          inArray(from.status, [...openStatuses]),
+          inArray(to.status, [...openStatuses]),
+          project
+            ? or(eq(from.projectId, project.id), eq(to.projectId, project.id))
+            : undefined,
+        ),
+      )
+      .orderBy(from.num, to.num);
+  },
+});
+const tags = defineOp({
+  name: "task.tags",
+  summary: "List tags in use on open tasks.",
+  kind: "read",
+  input: z.strictObject({}),
+  async handler(ctx) {
+    return ctx.db
+      .select({
+        tag: sql<string>`unnest(${s.task.tags})`.as("tag"),
+        count: sql<number>`count(*)::int`.as("count"),
+      })
+      .from(s.task)
+      .where(inArray(s.task.status, [...openStatuses]))
+      .groupBy(sql`1`)
+      .orderBy(sql`2 desc, 1`);
+  },
+});
+const next = defineOp({
+  name: "task.next",
+  summary: "Find my next unblocked task.",
+  kind: "read",
+  input: z.strictObject({}),
+  async handler(ctx) {
+    const [task] = await listTasks(
+      ctx,
+      { mine: true, statuses: ["doing", "todo"], limit: 1 },
+      true,
+    );
+    return task ?? null;
+  },
+});
+export const taskOps = [
+  create,
+  get,
+  list,
+  update,
+  setStatus,
+  claim,
+  assignTask,
+  decline,
+  block,
+  unblock,
+  answer,
+  approve,
+  reject,
+  extend,
+  restore,
+  link,
+  unlink,
+  links,
+  tags,
+  next,
+] as const;

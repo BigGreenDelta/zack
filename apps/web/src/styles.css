@@ -1,0 +1,344 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/geist-mono";
+@import "tailwindcss";
+@import "./wiki/wiki.css";
+
+/* Tokens from docs/DESIGN.md. The palette is closed: only these colors exist. */
+@theme {
+  --color-*: initial;
+  --color-white: #fff;
+  --color-black: #000;
+  --color-bg: #090b0f;
+  --color-surface: #101319;
+  --color-raised: #161a22;
+  --color-line: rgb(255 255 255 / 0.07);
+  --color-line-strong: rgb(255 255 255 / 0.14);
+  --color-text: #f2f4f7;
+  --color-text-2: #a3a9b5;
+  --color-text-3: #6b7280;
+  --color-ok: #5ee0a0;
+  --color-warn: #f5b84a;
+  --color-danger: #ff6b6b;
+  /* Flat stand-ins for the four metals, for text and tiny glyphs. */
+  --color-chrome: #d9dde3;
+  --color-gold: #e8c170;
+  --color-rose: #e6a796;
+  --color-gunmetal: #7d8592;
+
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  --text-eyebrow: 11px;
+  --text-eyebrow--line-height: 16px;
+  --text-eyebrow--letter-spacing: 0.08em;
+  --text-meta: 13px;
+  --text-meta--line-height: 18px;
+  --text-body: 15px;
+  --text-body--line-height: 22px;
+  --text-panel: 20px;
+  --text-panel--line-height: 28px;
+  --text-page: 28px;
+  --text-page--line-height: 34px;
+  --text-page--letter-spacing: -0.02em;
+
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --shadow-float:
+    0 24px 64px -16px rgb(0 0 0 / 0.7), 0 2px 8px rgb(0 0 0 / 0.4);
+}
+
+@custom-variant hover-fine {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
+/* The rail collapses to icons (set on <html> before paint, see __root). */
+@custom-variant rail-collapsed {
+  :root[data-rail="collapsed"] &:not(:where([data-rail-expanded] *)) {
+    @slot;
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    min-height: 100dvh;
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    /* Landscape phones: keep content out of the notch (viewport-fit=cover). */
+    padding-inline: env(safe-area-inset-left, 0px)
+      env(safe-area-inset-right, 0px);
+  }
+  ::selection {
+    background: rgb(217 221 227 / 0.25);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-chrome);
+    outline-offset: 2px;
+  }
+  button,
+  [role="button"] {
+    cursor: default;
+  }
+  ::placeholder {
+    color: var(--color-text-3);
+  }
+  /* Scrollbars stay out of the way. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.1) transparent;
+  }
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Glass: only for things that float (palette, panel backdrop, toasts, composer). */
+@utility glass {
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0) 40%),
+    rgb(22 26 34 / 0.72);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  backdrop-filter: blur(20px) saturate(1.4);
+  border: 1px solid rgb(255 255 255 / 0.09);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.08),
+    var(--shadow-float);
+}
+
+@utility press {
+  transition: transform 140ms var(--ease-out);
+  &:active:not(:disabled, [data-disabled]) {
+    transform: scale(0.98);
+  }
+}
+
+/*
+ * Metal. Static gradients are the fallback for every surface; animated
+ * surfaces (at most three, see ui/metal-budget.ts) add motion on top.
+ */
+@property --metal-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+:root {
+  --metal-chrome-fill: linear-gradient(
+    180deg,
+    #fbfcfd 0%,
+    #dfe3e8 30%,
+    #a9afb8 50%,
+    #cfd4da 68%,
+    #f1f3f5 100%
+  );
+  --metal-gold-fill: linear-gradient(
+    180deg,
+    #fff3cf 0%,
+    #efcd7f 32%,
+    #b0812f 52%,
+    #d9ac55 70%,
+    #f6dc9c 100%
+  );
+  --metal-rose-fill: linear-gradient(
+    180deg,
+    #ffe7de 0%,
+    #efb7a6 32%,
+    #a96a5c 52%,
+    #d79a88 70%,
+    #f6cdbf 100%
+  );
+  --metal-gunmetal-fill: linear-gradient(
+    180deg,
+    #b9c0ca 0%,
+    #7b838f 32%,
+    #3a4049 52%,
+    #5d6571 70%,
+    #9aa2ad 100%
+  );
+  --metal-chrome-ring: conic-gradient(
+    from var(--metal-angle),
+    #8d9299,
+    #f6f8fa,
+    #5c6169,
+    #dde1e6,
+    #8d9299,
+    #fbfcfd,
+    #6b7078,
+    #8d9299
+  );
+  --metal-gold-ring: conic-gradient(
+    from var(--metal-angle),
+    #a77a2c,
+    #fff1c6,
+    #87601f,
+    #f0cd7c,
+    #a77a2c,
+    #ffeab0,
+    #8f6824,
+    #a77a2c
+  );
+  --metal-rose-ring: conic-gradient(
+    from var(--metal-angle),
+    #a46a5d,
+    #ffe3d9,
+    #85524a,
+    #eab3a2,
+    #a46a5d,
+    #ffd9cc,
+    #8c5a50,
+    #a46a5d
+  );
+  --metal-gunmetal-ring: conic-gradient(
+    from var(--metal-angle),
+    #3c424b,
+    #a9b0ba,
+    #2a2f36,
+    #7b838f,
+    #3c424b,
+    #9aa2ad,
+    #30353d,
+    #3c424b
+  );
+}
+
+@layer components {
+  .metal-fill-chrome {
+    background-image: var(--metal-chrome-fill);
+  }
+  .metal-fill-gold {
+    background-image: var(--metal-gold-fill);
+  }
+  .metal-fill-rose {
+    background-image: var(--metal-rose-fill);
+  }
+  .metal-fill-gunmetal {
+    background-image: var(--metal-gunmetal-fill);
+  }
+
+  /* A hairline metal ring drawn outside the content box with a masked pseudo-element. */
+  .metal-ring {
+    position: relative;
+    isolation: isolate;
+  }
+  .metal-ring::before {
+    content: "";
+    position: absolute;
+    inset: calc(var(--ring-width, 1px) * -1);
+    border-radius: inherit;
+    padding: var(--ring-width, 1px);
+    background: var(--metal-ring);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    pointer-events: none;
+    z-index: 1;
+  }
+  .metal-ring[data-metal="chrome"] {
+    --metal-ring: var(--metal-chrome-ring);
+  }
+  .metal-ring[data-metal="gold"] {
+    --metal-ring: var(--metal-gold-ring);
+  }
+  .metal-ring[data-metal="rose"] {
+    --metal-ring: var(--metal-rose-ring);
+  }
+  .metal-ring[data-metal="gunmetal"] {
+    --metal-ring: var(--metal-gunmetal-ring);
+  }
+  .metal-ring[data-animated]::before {
+    animation: metal-turn 9s linear infinite;
+  }
+  @keyframes metal-turn {
+    to {
+      --metal-angle: 360deg;
+    }
+  }
+  /* The sheen sweep used on animated metal fills. */
+  .metal-sheen {
+    position: relative;
+    overflow: hidden;
+  }
+  .metal-sheen[data-animated]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      105deg,
+      transparent 30%,
+      rgb(255 255 255 / 0.55) 45%,
+      transparent 60%
+    );
+    transform: translateX(-120%);
+    animation: metal-sweep 7s var(--ease-out) infinite;
+    pointer-events: none;
+  }
+  @keyframes metal-sweep {
+    0%,
+    70% {
+      transform: translateX(-120%);
+    }
+    100% {
+      transform: translateX(120%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .metal-ring[data-animated]::before,
+    .metal-sheen[data-animated]::after {
+      animation: none;
+    }
+  }
+}
+
+@layer components {
+  /* Done rows: the check fills, holds, then the row fades and collapses. */
+  .row-leaving {
+    display: grid;
+    grid-template-rows: 1fr;
+    animation: row-collapse 200ms var(--ease-out) 600ms forwards;
+  }
+  .row-leaving > * {
+    min-height: 0;
+    overflow: hidden;
+  }
+  @keyframes row-collapse {
+    to {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .row-leaving {
+      animation: row-fade 200ms ease 600ms forwards;
+    }
+    @keyframes row-fade {
+      to {
+        opacity: 0;
+      }
+    }
+  }
+}
