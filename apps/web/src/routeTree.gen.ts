@@ -9,20 +9,42 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
+import { Route as AppRouteImport } from './routes/_app'
+import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as SetupDotmdRouteImport } from './routes/setup[.]md'
+import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppAgentsRouteImport } from './routes/_app/agents'
+import { Route as AppAlleRouteImport } from './routes/_app/alle'
+import { Route as AppBacklogRouteImport } from './routes/_app/backlog'
+import { Route as AppInboxRouteImport } from './routes/_app/inbox'
+import { Route as AppStyleguideRouteImport } from './routes/_app/styleguide'
+import { Route as AppTeamRouteImport } from './routes/_app/team'
+import { Route as AppVerlaufRouteImport } from './routes/_app/verlauf'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
+import { Route as AppProjekteIndexRouteImport } from './routes/_app/projekte.index'
+import { Route as AppProjekteSlugRouteImport } from './routes/_app/projekte.$slug'
+import { Route as AppWikiIndexRouteImport } from './routes/_app/wiki.index'
+import { Route as AppWikiSlugRouteImport } from './routes/_app/wiki.$slug'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
+import { Route as ApiSlackCommandsRouteImport } from './routes/api/slack/commands'
+import { Route as ApiSlackEventsRouteImport } from './routes/api/slack/events'
 import { Route as ApiV1FilesRouteImport } from './routes/api/v1/files'
+import { Route as ApiV1OnboardingDotpromptRouteImport } from './routes/api.v1.onboarding[.]prompt'
 import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
 import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
 import { Route as ApiV1FilesIdRouteImport } from './routes/api/v1/files/$id'
 import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
 
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const AppRoute = AppRouteImport.update({
+  id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LlmsDottxtRoute = LlmsDottxtRouteImport.update({
+  id: '/llms.txt',
+  path: '/llms.txt',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -35,14 +57,94 @@ const McpRoute = McpRouteImport.update({
   path: '/mcp',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SetupDotmdRoute = SetupDotmdRouteImport.update({
+  id: '/setup.md',
+  path: '/setup.md',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppIndexRoute = AppIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAgentsRoute = AppAgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAlleRoute = AppAlleRouteImport.update({
+  id: '/alle',
+  path: '/alle',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppBacklogRoute = AppBacklogRouteImport.update({
+  id: '/backlog',
+  path: '/backlog',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppInboxRoute = AppInboxRouteImport.update({
+  id: '/inbox',
+  path: '/inbox',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppStyleguideRoute = AppStyleguideRouteImport.update({
+  id: '/styleguide',
+  path: '/styleguide',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppTeamRoute = AppTeamRouteImport.update({
+  id: '/team',
+  path: '/team',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppVerlaufRoute = AppVerlaufRouteImport.update({
+  id: '/verlauf',
+  path: '/verlauf',
+  getParentRoute: () => AppRoute,
+} as any)
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
+const McpReadonlyRoute = McpReadonlyRouteImport.update({
+  id: '/readonly',
+  path: '/readonly',
+  getParentRoute: () => McpRoute,
+} as any)
+const AppProjekteIndexRoute = AppProjekteIndexRouteImport.update({
+  id: '/projekte/',
+  path: '/projekte/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppProjekteSlugRoute = AppProjekteSlugRouteImport.update({
+  id: '/projekte/$slug',
+  path: '/projekte/$slug',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppWikiIndexRoute = AppWikiIndexRouteImport.update({
+  id: '/wiki/',
+  path: '/wiki/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppWikiSlugRoute = AppWikiSlugRouteImport.update({
+  id: '/wiki/$slug',
+  path: '/wiki/$slug',
+  getParentRoute: () => AppRoute,
+} as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiSlackCommandsRoute = ApiSlackCommandsRouteImport.update({
+  id: '/api/slack/commands',
+  path: '/api/slack/commands',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiSlackEventsRoute = ApiSlackEventsRouteImport.update({
+  id: '/api/slack/events',
+  path: '/api/slack/events',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiV1FilesRoute = ApiV1FilesRouteImport.update({
@@ -50,6 +152,12 @@ const ApiV1FilesRoute = ApiV1FilesRouteImport.update({
   path: '/api/v1/files',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1OnboardingDotpromptRoute =
+  ApiV1OnboardingDotpromptRouteImport.update({
+    id: '/api/v1/onboarding.prompt',
+    path: '/api/v1/onboarding.prompt',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiV1OpsRoute = ApiV1OpsRouteImport.update({
   id: '/api/v1/ops',
   path: '/api/v1/ops',
@@ -72,39 +180,91 @@ const ApiV1OpNameRoute = ApiV1OpNameRouteImport.update({
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
+  '/': typeof AppIndexRoute
+  '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
-  '/mcp': typeof McpRoute
+  '/mcp': typeof McpRouteWithChildren
+  '/setup.md': typeof SetupDotmdRoute
+  '/agents': typeof AppAgentsRoute
+  '/alle': typeof AppAlleRoute
+  '/backlog': typeof AppBacklogRoute
+  '/inbox': typeof AppInboxRoute
+  '/styleguide': typeof AppStyleguideRoute
+  '/team': typeof AppTeamRoute
+  '/verlauf': typeof AppVerlaufRoute
   '/api/health': typeof ApiHealthRoute
+  '/mcp/readonly': typeof McpReadonlyRoute
+  '/projekte/$slug': typeof AppProjekteSlugRoute
+  '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/slack/commands': typeof ApiSlackCommandsRoute
+  '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
+  '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/projekte/': typeof AppProjekteIndexRoute
+  '/wiki/': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
+  '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
-  '/mcp': typeof McpRoute
+  '/mcp': typeof McpRouteWithChildren
+  '/setup.md': typeof SetupDotmdRoute
+  '/agents': typeof AppAgentsRoute
+  '/alle': typeof AppAlleRoute
+  '/backlog': typeof AppBacklogRoute
+  '/inbox': typeof AppInboxRoute
+  '/styleguide': typeof AppStyleguideRoute
+  '/team': typeof AppTeamRoute
+  '/verlauf': typeof AppVerlaufRoute
   '/api/health': typeof ApiHealthRoute
+  '/mcp/readonly': typeof McpReadonlyRoute
+  '/': typeof AppIndexRoute
+  '/projekte/$slug': typeof AppProjekteSlugRoute
+  '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/slack/commands': typeof ApiSlackCommandsRoute
+  '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
+  '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/projekte': typeof AppProjekteIndexRoute
+  '/wiki': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
+  '/_app': typeof AppRouteWithChildren
+  '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
-  '/mcp': typeof McpRoute
+  '/mcp': typeof McpRouteWithChildren
+  '/setup.md': typeof SetupDotmdRoute
+  '/_app/agents': typeof AppAgentsRoute
+  '/_app/alle': typeof AppAlleRoute
+  '/_app/backlog': typeof AppBacklogRoute
+  '/_app/inbox': typeof AppInboxRoute
+  '/_app/styleguide': typeof AppStyleguideRoute
+  '/_app/team': typeof AppTeamRoute
+  '/_app/verlauf': typeof AppVerlaufRoute
   '/api/health': typeof ApiHealthRoute
+  '/mcp/readonly': typeof McpReadonlyRoute
+  '/_app/': typeof AppIndexRoute
+  '/_app/projekte/$slug': typeof AppProjekteSlugRoute
+  '/_app/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/slack/commands': typeof ApiSlackCommandsRoute
+  '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
+  '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/_app/projekte/': typeof AppProjekteIndexRoute
+  '/_app/wiki/': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
@@ -112,48 +272,105 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/setup.md'
+    | '/agents'
+    | '/alle'
+    | '/backlog'
+    | '/inbox'
+    | '/styleguide'
+    | '/team'
+    | '/verlauf'
     | '/api/health'
+    | '/mcp/readonly'
+    | '/projekte/$slug'
+    | '/wiki/$slug'
     | '/api/auth/$'
+    | '/api/slack/commands'
+    | '/api/slack/events'
     | '/api/v1/files'
+    | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/projekte/'
+    | '/wiki/'
     | '/api/v1/files/$id'
     | '/api/v1/op/$name'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/'
+    | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/setup.md'
+    | '/agents'
+    | '/alle'
+    | '/backlog'
+    | '/inbox'
+    | '/styleguide'
+    | '/team'
+    | '/verlauf'
     | '/api/health'
+    | '/mcp/readonly'
+    | '/'
+    | '/projekte/$slug'
+    | '/wiki/$slug'
     | '/api/auth/$'
+    | '/api/slack/commands'
+    | '/api/slack/events'
     | '/api/v1/files'
+    | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/projekte'
+    | '/wiki'
     | '/api/v1/files/$id'
     | '/api/v1/op/$name'
   id:
     | '__root__'
-    | '/'
+    | '/_app'
+    | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/setup.md'
+    | '/_app/agents'
+    | '/_app/alle'
+    | '/_app/backlog'
+    | '/_app/inbox'
+    | '/_app/styleguide'
+    | '/_app/team'
+    | '/_app/verlauf'
     | '/api/health'
+    | '/mcp/readonly'
+    | '/_app/'
+    | '/_app/projekte/$slug'
+    | '/_app/wiki/$slug'
     | '/api/auth/$'
+    | '/api/slack/commands'
+    | '/api/slack/events'
     | '/api/v1/files'
+    | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/_app/projekte/'
+    | '/_app/wiki/'
     | '/api/v1/files/$id'
     | '/api/v1/op/$name'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
+  AppRoute: typeof AppRouteWithChildren
+  LlmsDottxtRoute: typeof LlmsDottxtRoute
   LoginRoute: typeof LoginRoute
-  McpRoute: typeof McpRoute
+  McpRoute: typeof McpRouteWithChildren
+  SetupDotmdRoute: typeof SetupDotmdRoute
   ApiHealthRoute: typeof ApiHealthRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
+  ApiSlackEventsRoute: typeof ApiSlackEventsRoute
   ApiV1FilesRoute: typeof ApiV1FilesRouteWithChildren
+  ApiV1OnboardingDotpromptRoute: typeof ApiV1OnboardingDotpromptRoute
   ApiV1OpsRoute: typeof ApiV1OpsRoute
   ApiV1StreamRoute: typeof ApiV1StreamRoute
   ApiV1OpNameRoute: typeof ApiV1OpNameRoute
@@ -161,11 +378,18 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
-      path: '/'
+    '/_app': {
+      id: '/_app'
+      path: ''
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+      preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/llms.txt': {
+      id: '/llms.txt'
+      path: '/llms.txt'
+      fullPath: '/llms.txt'
+      preLoaderRoute: typeof LlmsDottxtRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -182,12 +406,110 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof McpRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/setup.md': {
+      id: '/setup.md'
+      path: '/setup.md'
+      fullPath: '/setup.md'
+      preLoaderRoute: typeof SetupDotmdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/': {
+      id: '/_app/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/agents': {
+      id: '/_app/agents'
+      path: '/agents'
+      fullPath: '/agents'
+      preLoaderRoute: typeof AppAgentsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/alle': {
+      id: '/_app/alle'
+      path: '/alle'
+      fullPath: '/alle'
+      preLoaderRoute: typeof AppAlleRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/backlog': {
+      id: '/_app/backlog'
+      path: '/backlog'
+      fullPath: '/backlog'
+      preLoaderRoute: typeof AppBacklogRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/inbox': {
+      id: '/_app/inbox'
+      path: '/inbox'
+      fullPath: '/inbox'
+      preLoaderRoute: typeof AppInboxRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/styleguide': {
+      id: '/_app/styleguide'
+      path: '/styleguide'
+      fullPath: '/styleguide'
+      preLoaderRoute: typeof AppStyleguideRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/team': {
+      id: '/_app/team'
+      path: '/team'
+      fullPath: '/team'
+      preLoaderRoute: typeof AppTeamRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/verlauf': {
+      id: '/_app/verlauf'
+      path: '/verlauf'
+      fullPath: '/verlauf'
+      preLoaderRoute: typeof AppVerlaufRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/health': {
       id: '/api/health'
       path: '/api/health'
       fullPath: '/api/health'
       preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/mcp/readonly': {
+      id: '/mcp/readonly'
+      path: '/readonly'
+      fullPath: '/mcp/readonly'
+      preLoaderRoute: typeof McpReadonlyRouteImport
+      parentRoute: typeof McpRoute
+    }
+    '/_app/projekte/': {
+      id: '/_app/projekte/'
+      path: '/projekte'
+      fullPath: '/projekte/'
+      preLoaderRoute: typeof AppProjekteIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/projekte/$slug': {
+      id: '/_app/projekte/$slug'
+      path: '/projekte/$slug'
+      fullPath: '/projekte/$slug'
+      preLoaderRoute: typeof AppProjekteSlugRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/wiki/': {
+      id: '/_app/wiki/'
+      path: '/wiki'
+      fullPath: '/wiki/'
+      preLoaderRoute: typeof AppWikiIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/wiki/$slug': {
+      id: '/_app/wiki/$slug'
+      path: '/wiki/$slug'
+      fullPath: '/wiki/$slug'
+      preLoaderRoute: typeof AppWikiSlugRouteImport
+      parentRoute: typeof AppRoute
     }
     '/api/auth/$': {
       id: '/api/auth/$'
@@ -196,11 +518,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/slack/commands': {
+      id: '/api/slack/commands'
+      path: '/api/slack/commands'
+      fullPath: '/api/slack/commands'
+      preLoaderRoute: typeof ApiSlackCommandsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/slack/events': {
+      id: '/api/slack/events'
+      path: '/api/slack/events'
+      fullPath: '/api/slack/events'
+      preLoaderRoute: typeof ApiSlackEventsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/files': {
       id: '/api/v1/files'
       path: '/api/v1/files'
       fullPath: '/api/v1/files'
       preLoaderRoute: typeof ApiV1FilesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/onboarding.prompt': {
+      id: '/api/v1/onboarding.prompt'
+      path: '/api/v1/onboarding.prompt'
+      fullPath: '/api/v1/onboarding.prompt'
+      preLoaderRoute: typeof ApiV1OnboardingDotpromptRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/ops': {
@@ -234,6 +577,48 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AppRouteChildren {
+  AppAgentsRoute: typeof AppAgentsRoute
+  AppAlleRoute: typeof AppAlleRoute
+  AppBacklogRoute: typeof AppBacklogRoute
+  AppInboxRoute: typeof AppInboxRoute
+  AppStyleguideRoute: typeof AppStyleguideRoute
+  AppTeamRoute: typeof AppTeamRoute
+  AppVerlaufRoute: typeof AppVerlaufRoute
+  AppIndexRoute: typeof AppIndexRoute
+  AppProjekteSlugRoute: typeof AppProjekteSlugRoute
+  AppWikiSlugRoute: typeof AppWikiSlugRoute
+  AppProjekteIndexRoute: typeof AppProjekteIndexRoute
+  AppWikiIndexRoute: typeof AppWikiIndexRoute
+}
+
+const AppRouteChildren: AppRouteChildren = {
+  AppAgentsRoute: AppAgentsRoute,
+  AppAlleRoute: AppAlleRoute,
+  AppBacklogRoute: AppBacklogRoute,
+  AppInboxRoute: AppInboxRoute,
+  AppStyleguideRoute: AppStyleguideRoute,
+  AppTeamRoute: AppTeamRoute,
+  AppVerlaufRoute: AppVerlaufRoute,
+  AppIndexRoute: AppIndexRoute,
+  AppProjekteSlugRoute: AppProjekteSlugRoute,
+  AppWikiSlugRoute: AppWikiSlugRoute,
+  AppProjekteIndexRoute: AppProjekteIndexRoute,
+  AppWikiIndexRoute: AppWikiIndexRoute,
+}
+
+const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
+
+interface McpRouteChildren {
+  McpReadonlyRoute: typeof McpReadonlyRoute
+}
+
+const McpRouteChildren: McpRouteChildren = {
+  McpReadonlyRoute: McpReadonlyRoute,
+}
+
+const McpRouteWithChildren = McpRoute._addFileChildren(McpRouteChildren)
+
 interface ApiV1FilesRouteChildren {
   ApiV1FilesIdRoute: typeof ApiV1FilesIdRoute
 }
@@ -247,12 +632,17 @@ const ApiV1FilesRouteWithChildren = ApiV1FilesRoute._addFileChildren(
 )
 
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
+  AppRoute: AppRouteWithChildren,
+  LlmsDottxtRoute: LlmsDottxtRoute,
   LoginRoute: LoginRoute,
-  McpRoute: McpRoute,
+  McpRoute: McpRouteWithChildren,
+  SetupDotmdRoute: SetupDotmdRoute,
   ApiHealthRoute: ApiHealthRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiSlackCommandsRoute: ApiSlackCommandsRoute,
+  ApiSlackEventsRoute: ApiSlackEventsRoute,
   ApiV1FilesRoute: ApiV1FilesRouteWithChildren,
+  ApiV1OnboardingDotpromptRoute: ApiV1OnboardingDotpromptRoute,
   ApiV1OpsRoute: ApiV1OpsRoute,
   ApiV1StreamRoute: ApiV1StreamRoute,
   ApiV1OpNameRoute: ApiV1OpNameRoute,

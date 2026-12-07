@@ -1,0 +1,92 @@
+import { type KeyboardEvent, useEffect, useState } from "react";
+import { errorText } from "../../lib/api";
+import { cx } from "../../ui/cx";
+import { FieldMessage, Textarea } from "../../ui/Input";
+
+/**
+ * Text edited in place. Saves on blur or Enter (title) / Ctrl+Enter (body),
+ * Esc restores the saved text. A server error (e.g. a text limit) stays
+ * inline under the field until the text changes.
+ */
+export function InlineText({
+  value,
+  onSave,
+  placeholder,
+  multiline = false,
+  label,
+  className,
+}: {
+  value: string;
+  onSave: (next: string) => Promise<unknown>;
+  placeholder: string;
+  multiline?: boolean;
+  label: string;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) setDraft(value);
+  }, [value, editing]);
+
+  const save = async () => {
+    setEditing(false);
+    const next = multiline ? draft.trim() : draft.replace(/\s+/g, " ").trim();
+    if (next === value.trim()) return;
+    if (!multiline && !next) {
+      setDraft(value);
+      return;
+    }
+    try {
+      await onSave(next);
+      setError(null);
+    } catch (failure) {
+      setEditing(true);
+      setError(errorText(failure));
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      setDraft(value);
+      setError(null);
+      setEditing(false);
+      event.currentTarget.blur();
+    }
+    if (
+      event.key === "Enter" &&
+      (!multiline || event.metaKey || event.ctrlKey)
+    ) {
+      event.preventDefault();
+      event.currentTarget.blur();
+    }
+  };
+
+  const id = `${label.replace(/\W/g, "")}-error`;
+  return (
+    <div>
+      <Textarea
+        bare
+        aria-label={label}
+        aria-invalid={!!error}
+        aria-describedby={error ? id : undefined}
+        placeholder={placeholder}
+        value={draft}
+        onFocus={() => setEditing(true)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setError(null);
+        }}
+        onBlur={save}
+        onKeyDown={onKeyDown}
+        className={cx(
+          "-mx-2 w-[calc(100%+16px)] rounded-control px-2 py-1 transition-colors duration-150 hover-fine:bg-white/[0.03] focus:bg-white/[0.04]",
+          className,
+        )}
+      />
+      <FieldMessage id={id}>{error}</FieldMessage>
+    </div>
+  );
+}

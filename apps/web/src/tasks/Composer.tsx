@@ -1,0 +1,623 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { useMac } from "../keyboard/registry";
+import { errorText, op, opKey } from "../lib/api";
+import { useActors, useMe, useProjects } from "../shell/data";
+import { useOpenTask, useShell } from "../shell/shell-state";
+import { Avatar } from "../ui/Avatar";
+import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
+import { Dialog } from "../ui/Dialog";
+import { FieldMessage, Textarea } from "../ui/Input";
+import { IconPlus, WeightGlyph } from "../ui/icons";
+import { Kbd } from "../ui/Kbd";
+import { MetalFill } from "../ui/Metal";
+import { toast } from "../ui/Toast";
+import { priorityLabel, sideLabel, taskId, weightLabel } from "./model";
+import {
+  type FieldKind,
+  fieldLabel,
+  NONE,
+  type PickerOption,
+  type PickerValues,
+  usePickerOptions,
+} from "./pickers";
+import {
+  activeToken,
+  cutToken,
+  extractTokens,
+  type TokenField,
+} from "./tokens";
+
+type Fields = Required<
+  Pick<PickerValues, "project" | "side" | "weight" | "priority">
+> & {
+  /** `undefined` = me (the server default), `null` = nobody. */
+  assignee: string | null | undefined;
+};
+const tabFields = [
+  "assignee",
+  "project",
+  "side",
+  "weight",
+  "priority",
+] as const;
+type TabField = (typeof tabFields)[number];
+
+function filterOptions(options: PickerOption[], query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) return options;
+  return options.filter((option) =>
+    [option.label, option.value, ...(option.keywords ?? [])].some((text) =>
+      text.toLowerCase().includes(q),
+    ),
+  );
+}
+
+/** The option list shared by tokens and field chips. */
+function OptionList({
+  id,
+  options,
+  highlight,
+  current,
+  onPick,
+}: {
+  id: string;
+  options: PickerOption[];
+  highlight: number;
+  current?: string;
+  onPick: (option: PickerOption) => void;
+}) {
+  if (!options.length)
+    return <p className="px-3 py-3 text-meta text-text-2">Nichts gefunden.</p>;
+  return (
+    <div
+      id={id}
+      role="listbox"
+      className="flex max-h-56 flex-col overflow-y-auto p-1"
+    >
+      {options.map((option, index) => (
+        <div
+          key={option.value}
+          id={`${id}-${index}`}
+          role="option"
+          tabIndex={-1}
+          aria-selected={index === highlight}
+          aria-disabled={option.disabled}
+          onPointerDown={(event) => {
+            event.preventDefault();
+            if (!option.disabled) onPick(option);
+          }}
+          className={cx(
+            "flex h-8 shrink-0 items-center gap-2.5 rounded-control px-3 text-meta text-text select-none",
+            index === highlight && "bg-white/[0.08]",
+            option.disabled && "opacity-40",
+            option.indent && "pl-7",
+          )}
+        >
+          {option.icon && (
+            <span className="flex w-5 shrink-0 items-center justify-center">
+              {option.icon}
+            </span>
+          )}
+          <span className="flex-1 truncate">{option.label}</span>
+          {option.group && (
+            <span className="text-[12px] text-text-3">{option.group}</span>
+          )}
+          {option.hint && (
+            <span className="text-[12px] text-text-2">{option.hint}</span>
+          )}
+          {option.value === current && (
+            <span className="text-[12px] text-text-2">aktuell</span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * New task: a single input over glass. Enter creates, Ctrl/⌘+Enter creates
+ * and stays open. Tab walks Wer, Projekt, Seite, Gewicht, Prio. Inline tokens
+ * `@handle #projekt !hoch /sales` autocomplete while typing.
+ */
+export function Composer() {
+  const { composer, closeComposer } = useShell();
+  return (
+    <Dialog
+      open={!!composer}
+      onOpenChange={(open) => !open && closeComposer()}
+      title="Neue Aufgabe"
+      hideTitle
+      placement="top"
+      metal
+    >
+      {composer && <ComposerForm seed={composer} onClose={closeComposer} />}
+    </Dialog>
+  );
+}
+
+function ComposerForm({
+  seed,
+  onClose,
+}: {
+  seed: { project?: string; side?: Fields["side"] };
+  onClose: () => void;
+}) {
+  const me = useMe();
+  const actors = useActors();
+  const projects = useProjects();
+  const client = useQueryClient();
+  const openTask = useOpenTask();
+  const mac = useMac();
+  const listId = useId();
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [fields, setFields] = useState<Fields>({
+    assignee: undefined,
+    project: seed.project ?? null,
+    side: seed.side ?? null,
+    weight: "easy",
+    priority: "mid",
+  });
+  const [withOptions, setWithOptions] = useState(false);
+  const [answers, setAnswers] = useState(["", ""]);
+  const [caret, setCaret] = useState(0);
+  const [active, setActive] = useState<TabField | null>(null);
+  const [query, setQuery] = useState("");
+  const [hover, setHover] = useState({ list: "", index: 0 });
+  const [error, setError] = useState<string | null>(null);
+
+  const known = {
+    handles: actors.list.map((a) => a.handle),
+    projects: projects.list.map((p) => p.slug),
+  };
+  const product = fields.project
+    ? projects.bySlug.get(fields.project)?.tier === "produkt"
+    : false;
+  const values: PickerValues = {
+    ...fields,
+    assignee: fields.assignee ?? me.handle,
+  };
+
+  const token = active ? null : activeToken(title, caret);
+  const listField: FieldKind | null = token?.field ?? active;
+  const allOptions = usePickerOptions(listField ?? "priority", values);
+  const options = listField
+    ? filterOptions(allOptions, token ? token.query : query).filter(
+        (o) => !(token && o.value === NONE),
+      )
+    : [];
+  // The highlight starts at the top whenever the list or its filter changes.
+  const list = `${listField}:${token ? token.query : query}`;
+  const highlight = hover.list === list ? hover.index : 0;
+  const setHighlight = (index: number) => setHover({ list, index });
+
+  const set = (field: TokenField | TabField, value: string | null) =>
+    setFields((current) => {
+      const next = { ...current, [field]: value } as Fields;
+      if (field === "project") {
+        const project = value ? projects.bySlug.get(value) : undefined;
+        // A product task defaults to the side the product focuses on.
+        next.side =
+          project?.tier === "produkt"
+            ? (current.side ?? project.focus ?? "produkt")
+            : null;
+      }
+      if (field === "weight" && value === "hard") {
+        const who = next.assignee
+          ? actors.byHandle.get(next.assignee)
+          : undefined;
+        if (who?.kind === "agent") next.assignee = undefined;
+      }
+      return next;
+    });
+
+  // Where the caret goes after a token is accepted; applied before paint.
+  const pendingCaret = useRef<number | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once the new title is rendered
+  useLayoutEffect(() => {
+    const position = pendingCaret.current;
+    if (position === null) return;
+    pendingCaret.current = null;
+    titleRef.current?.setSelectionRange(position, position);
+    setCaret(position);
+  }, [title]);
+
+  const acceptToken = (option: PickerOption) => {
+    if (!token) return;
+    set(token.field, option.value === NONE ? null : option.value);
+    const next = cutToken(title, token.start, token.end);
+    pendingCaret.current = next.caret;
+    setTitle(next.text);
+  };
+
+  const create = useMutation({
+    mutationFn: (input: Parameters<typeof op<"task.create">>[1]) =>
+      op("task.create", input),
+    onSuccess: (task) => {
+      void client.invalidateQueries({ queryKey: opKey("task.list") });
+      toast(`Angelegt · ${taskId(task.num)}`, {
+        description: task.title,
+        action: { label: "Öffnen", onClick: () => openTask(task.num) },
+      });
+    },
+  });
+
+  const submit = async (stay: boolean) => {
+    const parsed = extractTokens(title, known);
+    const final = { ...fields, ...parsed.values } as Fields;
+    if (!parsed.title || create.isPending) return;
+    const tier = final.project
+      ? projects.bySlug.get(final.project)?.tier
+      : undefined;
+    const optionList = answers.map((a) => a.trim()).filter(Boolean);
+    if (withOptions && optionList.length === 1) {
+      setError("Mindestens zwei Antwortoptionen, oder keine.");
+      return;
+    }
+    try {
+      await create.mutateAsync({
+        title: parsed.title,
+        body: body.trim() || undefined,
+        assignee: final.assignee,
+        project: final.project ?? undefined,
+        side: tier === "produkt" ? (final.side ?? undefined) : undefined,
+        weight: final.weight,
+        priority: final.priority,
+        options: withOptions && optionList.length >= 2 ? optionList : undefined,
+      });
+      setError(null);
+      if (!stay) return onClose();
+      setTitle("");
+      setBody("");
+      setAnswers(["", ""]);
+      setWithOptions(false);
+      titleRef.current?.focus();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const listKeys = (
+    event: KeyboardEvent,
+    pick: (option: PickerOption) => void,
+  ) => {
+    if (!options.length) return false;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      setHighlight((highlight + delta + options.length) % options.length);
+      return true;
+    }
+    if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
+      const option = options[highlight];
+      if (option && !option.disabled) {
+        event.preventDefault();
+        pick(option);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const onTitleKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      void submit(true);
+      return;
+    }
+    if (token) {
+      if (listKeys(event, acceptToken)) return;
+      if (event.key === "Tab" && options[highlight]) {
+        event.preventDefault();
+        acceptToken(options[highlight]);
+        return;
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void submit(false);
+    }
+  };
+
+  const fieldDisplay: Record<TabField, ReactNode> = {
+    assignee:
+      fields.assignee === null
+        ? null
+        : (() => {
+            const who = actors.byHandle.get(fields.assignee ?? me.handle);
+            return who ? (
+              <span className="flex items-center gap-1.5">
+                <Avatar actor={who} size="xs" className="-ml-1" />
+                {who.handle === me.handle
+                  ? "Ich"
+                  : who.kind === "agent"
+                    ? who.handle
+                    : who.name}
+              </span>
+            ) : null;
+          })(),
+    project: fields.project ? projects.bySlug.get(fields.project)?.name : null,
+    side:
+      product && fields.side ? (
+        <span className="flex items-center gap-1.5">
+          <MetalFill
+            kind={fields.side === "sales" ? "rose" : "gunmetal"}
+            className="size-2 rounded-full"
+          />
+          {sideLabel[fields.side]}
+        </span>
+      ) : null,
+    weight: (
+      <span className="flex items-center gap-1.5">
+        <WeightGlyph weight={fields.weight} className="text-text-2" />
+        {weightLabel[fields.weight]}
+      </span>
+    ),
+    priority: (
+      <span className="flex items-center gap-1.5">
+        {fields.priority === "high" && (
+          <MetalFill kind="gold" className="h-3 w-[3px] rounded-full" />
+        )}
+        {priorityLabel[fields.priority]}
+      </span>
+    ),
+  };
+
+  const ready = extractTokens(title, known).title.length > 0;
+
+  return (
+    <div className="flex flex-col">
+      <div className="px-5 pt-5">
+        <Textarea
+          ref={titleRef}
+          bare
+          autoFocus
+          aria-label="Titel der Aufgabe"
+          role="combobox"
+          aria-expanded={!!token}
+          aria-controls={token ? listId : undefined}
+          aria-activedescendant={
+            token && options.length ? `${listId}-${highlight}` : undefined
+          }
+          aria-invalid={!!error}
+          placeholder="Was steht an?"
+          value={title}
+          onChange={(event) => {
+            setTitle(event.target.value);
+            setCaret(event.target.selectionStart);
+            setError(null);
+          }}
+          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onKeyDown={onTitleKey}
+          onFocus={() => setActive(null)}
+          className="text-panel font-medium"
+        />
+        <Textarea
+          bare
+          aria-label="Beschreibung"
+          placeholder="Details (optional)"
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              void submit(true);
+            }
+          }}
+          onFocus={() => setActive(null)}
+          tabIndex={-1}
+          className="mt-1 max-h-40 overflow-y-auto text-body text-text-2"
+        />
+        <FieldMessage>{error}</FieldMessage>
+      </div>
+
+      {token && (
+        <div className="mx-3 mt-2 rounded-card border border-line bg-raised/80">
+          <OptionList
+            id={listId}
+            options={options}
+            highlight={highlight}
+            onPick={acceptToken}
+          />
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-1.5 px-5 pt-4">
+        {tabFields.map((field) => {
+          const disabled = field === "side" && !product;
+          const focused = active === field;
+          return (
+            <div key={field} className="relative">
+              <input
+                aria-label={fieldLabel[field]}
+                role="combobox"
+                aria-expanded={focused}
+                aria-controls={focused ? listId : undefined}
+                aria-activedescendant={
+                  focused && options.length
+                    ? `${listId}-${highlight}`
+                    : undefined
+                }
+                disabled={disabled}
+                value={focused ? query : ""}
+                onFocus={() => {
+                  setActive(field);
+                  setQuery("");
+                }}
+                onBlur={() =>
+                  setActive((current) => (current === field ? null : current))
+                }
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    (event.metaKey || event.ctrlKey)
+                  ) {
+                    event.preventDefault();
+                    void submit(true);
+                    return;
+                  }
+                  const advance = () => {
+                    const order = [...tabFields].filter(
+                      (f) => f !== "side" || product,
+                    );
+                    const next = order[order.indexOf(field) + 1];
+                    if (next)
+                      document
+                        .querySelector<HTMLInputElement>(
+                          `[data-composer-field="${next}"]`,
+                        )
+                        ?.focus();
+                    else titleRef.current?.focus();
+                  };
+                  if (
+                    listKeys(event, (option) => {
+                      set(field, option.value === NONE ? null : option.value);
+                      setQuery("");
+                      advance();
+                    })
+                  )
+                    return;
+                  if (
+                    event.key === "Backspace" &&
+                    !query &&
+                    field === "project"
+                  ) {
+                    set("project", null);
+                  }
+                  if (event.key === "Escape" && query) {
+                    event.stopPropagation();
+                    setQuery("");
+                  }
+                }}
+                data-composer-field={field}
+                placeholder={focused ? "Suchen …" : undefined}
+                className={cx(
+                  "peer h-7 rounded-full border bg-white/[0.02] px-2.5 text-meta outline-none transition-[border-color,background-color,width] duration-150",
+                  focused
+                    ? "w-40 border-white/30 bg-white/[0.06] text-text placeholder:text-text-3"
+                    : "absolute inset-0 w-full cursor-pointer border-transparent text-transparent caret-transparent",
+                  disabled && "cursor-not-allowed",
+                )}
+              />
+              {!focused && (
+                <span
+                  aria-hidden="true"
+                  className={cx(
+                    "pointer-events-none flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-meta whitespace-nowrap",
+                    "border-line-strong peer-hover:border-white/25",
+                    disabled && "opacity-40",
+                    fieldDisplay[field] ? "text-text" : "text-text-3",
+                  )}
+                >
+                  {fieldDisplay[field] ?? fieldLabel[field]}
+                </span>
+              )}
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setWithOptions(!withOptions)}
+          aria-pressed={withOptions}
+          className={cx(
+            "press flex h-7 items-center gap-1 rounded-full px-2.5 text-meta outline-none focus-visible:ring-2 focus-visible:ring-chrome/50",
+            withOptions ? "text-text" : "text-text-3 hover-fine:text-text-2",
+          )}
+        >
+          <IconPlus size={12} />
+          Antwortoptionen
+        </button>
+      </div>
+
+      {active && (
+        <div className="mx-3 mt-2 rounded-card border border-line bg-raised/80">
+          <OptionList
+            id={listId}
+            options={options}
+            highlight={highlight}
+            current={
+              active === "assignee"
+                ? fields.assignee === null
+                  ? NONE
+                  : (fields.assignee ?? me.handle)
+                : (fields[active] ?? NONE)
+            }
+            onPick={(option) => {
+              set(active, option.value === NONE ? null : option.value);
+              setQuery("");
+            }}
+          />
+        </div>
+      )}
+
+      {withOptions && (
+        <div className="grid gap-1.5 px-5 pt-3 sm:grid-cols-2">
+          {answers.map((answer, index) => (
+            <input
+              // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots
+              key={index}
+              aria-label={`Option ${index + 1}`}
+              placeholder={`Option ${index + 1}`}
+              maxLength={120}
+              value={answer}
+              onChange={(event) => {
+                const next = [...answers];
+                next[index] = event.target.value;
+                if (
+                  index === next.length - 1 &&
+                  next.length < 4 &&
+                  event.target.value
+                )
+                  next.push("");
+                setAnswers(next);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void submit(event.metaKey || event.ctrlKey);
+                }
+              }}
+              className="h-9 rounded-control border border-line bg-raised px-3 text-meta text-text outline-none placeholder:text-text-3 focus:border-white/25"
+            />
+          ))}
+        </div>
+      )}
+
+      <div className="mt-4 flex items-center gap-3 border-t border-line px-5 py-3 text-[12px] text-text-3">
+        <span className="hidden items-center gap-1.5 sm:flex">
+          <Kbd keys={["Tab"]} /> Felder
+        </span>
+        <span className="hidden items-center gap-1.5 sm:flex">
+          <span className="font-mono text-text-2">@ # ! /</span> Kürzel
+        </span>
+        <span className="hidden items-center gap-1.5 md:flex">
+          <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} /> und weiter
+        </span>
+        <Button
+          variant="primary"
+          size="sm"
+          className="ml-auto"
+          disabled={!ready || create.isPending}
+          onClick={() => void submit(false)}
+        >
+          Anlegen{" "}
+          <Kbd
+            keys={["↵"]}
+            className="[&_kbd]:border-black/15 [&_kbd]:bg-black/[0.06] [&_kbd]:text-[#2a2e35] [&_kbd]:shadow-none"
+          />
+        </Button>
+      </div>
+    </div>
+  );
+}
