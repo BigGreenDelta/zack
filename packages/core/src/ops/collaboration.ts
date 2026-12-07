@@ -1,4 +1,5 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, found } from "../errors.ts";
@@ -115,6 +116,8 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
     },
   });
 }
+const creator = alias(s.actor, "creator");
+const author = alias(s.actor, "author");
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
@@ -131,14 +134,31 @@ const inboxList = defineOp({
         taskId: s.inboxItem.taskId,
         task: s.task.num,
         title: s.task.title,
+        body: s.task.body,
+        status: s.task.status,
+        from: sql<string | null>`coalesce(${author.handle}, ${creator.handle})`,
+        fromKind: sql<
+          "human" | "agent" | null
+        >`coalesce(${author.kind}, ${creator.kind})`,
+        project: s.project.slug,
+        weight: s.task.weight,
+        priority: s.task.priority,
+        dueOn: s.task.dueOn,
+        expiresAt: s.task.expiresAt,
         options: s.task.options,
         commentId: s.inboxItem.commentId,
+        comment: s.comment.body,
+        patch: s.comment.patch,
         createdAt: s.inboxItem.createdAt,
         clearedAt: s.inboxItem.clearedAt,
         action: s.inboxItem.action,
       })
       .from(s.inboxItem)
       .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+      .leftJoin(creator, eq(creator.id, s.task.creatorId))
+      .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+      .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
+      .leftJoin(author, eq(author.id, s.comment.authorId))
       .where(
         and(
           eq(s.inboxItem.actorId, ctx.actor.id),

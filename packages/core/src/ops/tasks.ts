@@ -182,6 +182,7 @@ const taskCardFields = {
   plannedOn: s.task.plannedOn,
   dueOn: s.task.dueOn,
   expiresAt: s.task.expiresAt,
+  trashedAt: s.task.trashedAt,
   blocker: s.task.blocker,
   updatedAt: s.task.updatedAt,
 };
@@ -757,6 +758,7 @@ const unlink = defineOp({
     return { id: link.id };
   },
 });
+const openStatuses = ["draft", "backlog", "todo", "doing", "review"] as const;
 const links = defineOp({
   name: "task.links",
   summary: "List links between open tasks.",
@@ -768,7 +770,6 @@ const links = defineOp({
       : undefined;
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
-    const open = ["draft", "backlog", "todo", "doing", "review"] as const;
     return ctx.db
       .select({
         id: s.taskLink.id,
@@ -781,14 +782,31 @@ const links = defineOp({
       .innerJoin(to, eq(to.id, s.taskLink.toId))
       .where(
         and(
-          inArray(from.status, [...open]),
-          inArray(to.status, [...open]),
+          inArray(from.status, [...openStatuses]),
+          inArray(to.status, [...openStatuses]),
           project
             ? or(eq(from.projectId, project.id), eq(to.projectId, project.id))
             : undefined,
         ),
       )
       .orderBy(from.num, to.num);
+  },
+});
+const tags = defineOp({
+  name: "task.tags",
+  summary: "List tags in use on open tasks.",
+  kind: "read",
+  input: z.strictObject({}),
+  async handler(ctx) {
+    return ctx.db
+      .select({
+        tag: sql<string>`unnest(${s.task.tags})`.as("tag"),
+        count: sql<number>`count(*)::int`.as("count"),
+      })
+      .from(s.task)
+      .where(inArray(s.task.status, [...openStatuses]))
+      .groupBy(sql`1`)
+      .orderBy(sql`2 desc, 1`);
   },
 });
 const next = defineOp({
@@ -823,5 +841,6 @@ export const taskOps = [
   link,
   unlink,
   links,
+  tags,
   next,
 ] as const;
