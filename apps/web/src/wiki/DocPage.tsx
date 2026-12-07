@@ -18,11 +18,16 @@ import {
   IconTrash,
 } from "../ui/icons";
 import { Menu } from "../ui/Menu";
-import { docQuery, useWikiActions } from "./actions";
+import {
+  docQuery,
+  historyQuery,
+  takeDocFocus,
+  useWikiActions,
+} from "./actions";
 import { useSections } from "./DocTree";
 import { serializeMarkdown } from "./editor/extensions";
 import { StaticDoc, useWikiEditor } from "./editor/useWikiEditor";
-import { History } from "./History";
+import { History, useRestoreVersion, type VersionPreview } from "./History";
 import { ancestors, type DocDetail, editedAt, findNode } from "./model";
 
 type Status = "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
@@ -104,7 +109,7 @@ function DocView({
   const client = useQueryClient();
   const slug = initial.slug;
   const { data: doc = initial } = useQuery(docQuery(slug));
-  const { byId } = useActors();
+  const { byId, byHandle } = useActors();
   const { list: projects } = useProjects();
   const { docs, sections } = useSections();
   const actions = useWikiActions();
@@ -114,6 +119,7 @@ function DocView({
   const [uploads, setUploads] = useState(0);
   const [conflict, setConflict] = useState<DocDetail | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [preview, setPreview] = useState<VersionPreview | null>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
 
   /** The server version the editor content is based on. */
@@ -229,6 +235,17 @@ function DocView({
     savedMarkdown.current ??= currentMarkdown();
   }, [editor, currentMarkdown]);
 
+  // Just created here: keep typing in the new document.
+  useEffect(() => {
+    if (!editor) return;
+    const target = takeDocFocus(slug);
+    if (target === "body") editor.commands.focus("start");
+    if (target === "title") {
+      titleRef.current?.focus();
+      titleRef.current?.select();
+    }
+  }, [editor, slug]);
+
   const applyServer = useCallback(
     (next: DocDetail) => {
       if (!editor) return;
@@ -296,6 +313,12 @@ function DocView({
   }, [save, currentMarkdown]);
 
   useShortcut("wiki.save", () => void save());
+  useShortcut("close", () => setPreview(null), { enabled: preview !== null });
+  const versions = useRestoreVersion({
+    slug,
+    beforeRestore: save,
+    onRestored: (restored) => applyServer(restored),
+  });
 
   const node = findNode(sections, slug);
   const trail = ancestors(docs, doc);
@@ -306,6 +329,7 @@ function DocView({
   const conflictAuthor = conflict?.updatedBy
     ? byId.get(conflict.updatedBy)
     : undefined;
+  const previewAuthor = preview ? byHandle.get(preview.actor) : undefined;
 
   return (
     <article className="mx-auto w-full max-w-[760px] px-4 pb-32 sm:px-10">
@@ -386,7 +410,11 @@ function DocView({
               icon: <IconPlus size={14} />,
               onSelect: () =>
                 node &&
-                void actions.create({ title: "Neues Dokument", parent: node }),
+                void actions.create({
+                  title: "Neues Dokument",
+                  parent: node,
+                  focus: "title",
+                }),
             },
             {
               label: "Versionen",
@@ -445,7 +473,47 @@ function DocView({
         </div>
       )}
 
-      <header className="pt-6 pb-5 max-sm:pt-3">
+      {preview && (
+        <div
+          role="status"
+          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line-strong bg-white/[0.02] px-3.5 py-2.5 text-meta"
+        >
+          <span className="min-w-0 flex-1 text-text-2">
+            Fassung vom{" "}
+            <time suppressHydrationWarning className="text-text">
+              {editedAt(preview.at)}
+            </time>
+            {previewAuthor && (
+              <>
+                {" "}
+                von <ActorName actor={previewAuthor} className="text-text" />
+              </>
+            )}
+          </span>
+          <span className="flex gap-1.5">
+            <Button
+              size="sm"
+              disabled={versions.busy}
+              onClick={async () => {
+                const ok = await versions.restore(
+                  preview.id,
+                  client.getQueryData(historyQuery(slug).queryKey)?.[0]?.id,
+                );
+                if (ok) setPreview(null);
+              }}
+            >
+              {versions.busy
+                ? "Stellt her …"
+                : "Diese Fassung wiederherstellen"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setPreview(null)}>
+              Zurück
+            </Button>
+          </span>
+        </div>
+      )}
+
+      <header className={cx("pt-6 pb-5 max-sm:pt-3", preview && "hidden")}>
         <Textarea
           ref={titleRef}
           bare
@@ -488,7 +556,18 @@ function DocView({
         </p>
       </header>
 
-      <div className="min-h-[50vh]" data-file-drop="editor">
+      {preview && (
+        <section aria-label="Ältere Fassung" className="min-h-[50vh]">
+          <h1 className="pt-6 pb-5 text-page font-medium break-words text-text max-sm:pt-3">
+            {preview.title || "Ohne Titel"}
+          </h1>
+          <StaticDoc markdown={preview.bodyMd} />
+        </section>
+      )}
+      <div
+        className={cx("min-h-[50vh]", preview && "hidden")}
+        data-file-drop="editor"
+      >
         {editor ? (
           <EditorContent editor={editor} />
         ) : (
@@ -500,8 +579,8 @@ function DocView({
         open={historyOpen}
         onOpenChange={setHistoryOpen}
         slug={slug}
-        onRestored={(restored) => applyServer(restored)}
-        beforeRestore={save}
+        docId={doc.id}
+        onPreview={setPreview}
       />
     </article>
   );

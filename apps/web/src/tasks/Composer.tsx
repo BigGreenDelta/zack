@@ -50,6 +50,8 @@ const tabFields = [
   "priority",
 ] as const;
 type TabField = (typeof tabFields)[number];
+/** Tokens apply in this order, so a typed side survives a typed project. */
+const tokenOrder: TokenField[] = ["project", "side", "assignee", "priority"];
 
 function filterOptions(options: PickerOption[], query: string) {
   const q = query.trim().toLowerCase();
@@ -168,6 +170,8 @@ function ComposerForm({
     weight: "easy",
     priority: "mid",
   });
+  /** Fields set through their chip picker; a typed token does not override them. */
+  const [picked, setPicked] = useState<ReadonlySet<TabField>>(new Set());
   const [withOptions, setWithOptions] = useState(false);
   const [answers, setAnswers] = useState(["", ""]);
   const [caret, setCaret] = useState(0);
@@ -180,12 +184,46 @@ function ComposerForm({
     handles: actors.list.map((a) => a.handle),
     projects: projects.list.map((p) => p.slug),
   };
-  const product = fields.project
-    ? projects.bySlug.get(fields.project)?.tier === "produkt"
+  /** One field changed, with what follows from it (side, agents on hard tasks). */
+  const derive = (
+    current: Fields,
+    field: TokenField | TabField,
+    value: string | null,
+  ): Fields => {
+    const next = { ...current, [field]: value } as Fields;
+    if (field === "project") {
+      const project = value ? projects.bySlug.get(value) : undefined;
+      // A product task defaults to the side the product focuses on.
+      next.side =
+        project?.tier === "produkt"
+          ? (current.side ?? project.focus ?? "produkt")
+          : null;
+    }
+    if (field === "weight" && value === "hard") {
+      const who = next.assignee
+        ? actors.byHandle.get(next.assignee)
+        : undefined;
+      if (who?.kind === "agent") next.assignee = undefined;
+    }
+    return next;
+  };
+
+  // Tokens typed in the title apply live; removing one restores the field,
+  // and a field picked through its chip wins over a token.
+  const parsed = extractTokens(title, known);
+  const effective = tokenOrder
+    .filter((field) => parsed.values[field] && !picked.has(field))
+    .reduce(
+      (current, field) => derive(current, field, parsed.values[field] ?? null),
+      fields,
+    );
+
+  const product = effective.project
+    ? projects.bySlug.get(effective.project)?.tier === "produkt"
     : false;
   const values: PickerValues = {
-    ...fields,
-    assignee: fields.assignee ?? me.handle,
+    ...effective,
+    assignee: effective.assignee ?? me.handle,
   };
 
   const token = active ? null : activeToken(title, caret);
@@ -202,24 +240,12 @@ function ComposerForm({
   const setHighlight = (index: number) => setHover({ list, index });
 
   const set = (field: TokenField | TabField, value: string | null) =>
-    setFields((current) => {
-      const next = { ...current, [field]: value } as Fields;
-      if (field === "project") {
-        const project = value ? projects.bySlug.get(value) : undefined;
-        // A product task defaults to the side the product focuses on.
-        next.side =
-          project?.tier === "produkt"
-            ? (current.side ?? project.focus ?? "produkt")
-            : null;
-      }
-      if (field === "weight" && value === "hard") {
-        const who = next.assignee
-          ? actors.byHandle.get(next.assignee)
-          : undefined;
-        if (who?.kind === "agent") next.assignee = undefined;
-      }
-      return next;
-    });
+    setFields((current) => derive(current, field, value));
+  /** A value chosen through a chip picker. */
+  const pick = (field: TabField, value: string | null) => {
+    set(field, value);
+    setPicked((current) => new Set(current).add(field));
+  };
 
   // Where the caret goes after a token is accepted; applied before paint.
   const pendingCaret = useRef<number | null>(null);
@@ -253,8 +279,7 @@ function ComposerForm({
   });
 
   const submit = async (stay: boolean) => {
-    const parsed = extractTokens(title, known);
-    const final = { ...fields, ...parsed.values } as Fields;
+    const final = effective;
     if (!parsed.title || create.isPending) return;
     const tier = final.project
       ? projects.bySlug.get(final.project)?.tier
@@ -331,10 +356,10 @@ function ComposerForm({
 
   const fieldDisplay: Record<TabField, ReactNode> = {
     assignee:
-      fields.assignee === null
+      effective.assignee === null
         ? null
         : (() => {
-            const who = actors.byHandle.get(fields.assignee ?? me.handle);
+            const who = actors.byHandle.get(effective.assignee ?? me.handle);
             return who ? (
               <span className="flex items-center gap-1.5">
                 <Avatar actor={who} size="xs" className="-ml-1" />
@@ -346,34 +371,36 @@ function ComposerForm({
               </span>
             ) : null;
           })(),
-    project: fields.project ? projects.bySlug.get(fields.project)?.name : null,
+    project: effective.project
+      ? projects.bySlug.get(effective.project)?.name
+      : null,
     side:
-      product && fields.side ? (
+      product && effective.side ? (
         <span className="flex items-center gap-1.5">
           <MetalFill
-            kind={fields.side === "sales" ? "rose" : "gunmetal"}
+            kind={effective.side === "sales" ? "rose" : "gunmetal"}
             className="size-2 rounded-full"
           />
-          {sideLabel[fields.side]}
+          {sideLabel[effective.side]}
         </span>
       ) : null,
     weight: (
       <span className="flex items-center gap-1.5">
-        <WeightGlyph weight={fields.weight} className="text-text-2" />
-        {weightLabel[fields.weight]}
+        <WeightGlyph weight={effective.weight} className="text-text-2" />
+        {weightLabel[effective.weight]}
       </span>
     ),
     priority: (
       <span className="flex items-center gap-1.5">
-        {fields.priority === "high" && (
+        {effective.priority === "high" && (
           <MetalFill kind="gold" className="h-3 w-[3px] rounded-full" />
         )}
-        {priorityLabel[fields.priority]}
+        {priorityLabel[effective.priority]}
       </span>
     ),
   };
 
-  const ready = extractTokens(title, known).title.length > 0;
+  const ready = parsed.title.length > 0;
 
   return (
     <div className="flex flex-col">
@@ -482,7 +509,7 @@ function ComposerForm({
                   };
                   if (
                     listKeys(event, (option) => {
-                      set(field, option.value === NONE ? null : option.value);
+                      pick(field, option.value === NONE ? null : option.value);
                       setQuery("");
                       advance();
                     })
@@ -493,7 +520,7 @@ function ComposerForm({
                     !query &&
                     field === "project"
                   ) {
-                    set("project", null);
+                    pick("project", null);
                   }
                   if (event.key === "Escape" && query) {
                     event.stopPropagation();
@@ -548,13 +575,13 @@ function ComposerForm({
             highlight={highlight}
             current={
               active === "assignee"
-                ? fields.assignee === null
+                ? effective.assignee === null
                   ? NONE
-                  : (fields.assignee ?? me.handle)
-                : (fields[active] ?? NONE)
+                  : (effective.assignee ?? me.handle)
+                : (effective[active] ?? NONE)
             }
             onPick={(option) => {
-              set(active, option.value === NONE ? null : option.value);
+              pick(active, option.value === NONE ? null : option.value);
               setQuery("");
             }}
           />

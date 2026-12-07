@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { useGraphSize } from "../../graph/TaskGraph";
 import { type AlleView, alleViews } from "../../keyboard/shortcuts";
 import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
@@ -28,48 +29,66 @@ export const Route = createFileRoute("/_app/alle")({
   component: Alle,
 });
 
-/** The chosen view, remembered per user in this browser. */
-function useStoredView(handle: string, requested?: AlleView) {
+/**
+ * The view: from the address when it names one, else the one remembered per
+ * user in this browser. Any view but the list is put in the address, so a
+ * shared link opens the same view.
+ */
+function useView(handle: string, requested?: AlleView) {
   const key = `zack.alle.view.${handle}`;
-  const [id, setId] = useState<string>(views[0].id);
-  useEffect(() => {
+  const navigate = useNavigate({ from: Route.fullPath });
+  const [stored, setStored] = useState<AlleView | null>(null);
+  const remember = (view: AlleView) => {
     try {
-      const stored = localStorage.getItem(key);
-      if (requested) localStorage.setItem(key, requested);
-      setId(viewById(requested ?? stored).id);
+      localStorage.setItem(key, view);
     } catch {
-      // Storage may be blocked; the default view is fine.
-    }
-  }, [key, requested]);
-  const choose = (next: string) => {
-    setId(next);
-    try {
-      localStorage.setItem(key, next);
-    } catch {
-      // Not remembered this time.
+      // Storage may be blocked; not remembered this time.
     }
   };
-  return [viewById(requested ?? id), choose] as const;
+  const show = (view: AlleView | undefined) =>
+    void navigate({
+      search: (previous) => ({
+        ...previous,
+        ansicht: view === views[0].id ? undefined : view,
+      }),
+      replace: true,
+      resetScroll: false,
+    });
+  useEffect(() => {
+    try {
+      const value = localStorage.getItem(key);
+      setStored(alleViews.find((view) => view === value) ?? views[0].id);
+    } catch {
+      setStored(views[0].id);
+    }
+  }, [key]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: remember what the address shows
+  useEffect(() => {
+    if (requested) remember(requested);
+  }, [requested]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the address names no view
+  useEffect(() => {
+    if (!requested && stored && stored !== views[0].id) show(stored);
+  }, [requested, stored]);
+  const choose = (next: AlleView) => {
+    remember(next);
+    setStored(next);
+    show(next);
+  };
+  return [viewById(requested ?? stored), choose] as const;
 }
 
 function Alle() {
   const { ansicht, ...search } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const me = useMe();
-  const [view, setView] = useStoredView(me.handle, ansicht);
-  const chooseView = (id: string) => {
-    setView(id);
-    if (ansicht)
-      void navigate({
-        search: (previous) => ({ ...previous, ansicht: undefined }),
-        replace: true,
-        resetScroll: false,
-      });
-  };
+  const [view, chooseView] = useView(me.handle, ansicht);
   const filter = toTaskFilter(
     view.ownsStatus ? { ...search, status: undefined } : search,
   );
-  const count = useTasks(filter).tasks.length;
+  const listed = useTasks(filter).tasks.length;
+  const graphed = useGraphSize(filter.project, view.id === "graph");
+  const count = view.id === "graph" ? graphed : listed;
   const filtered = Object.keys(search).length > 0;
 
   const update = (patch: Partial<AlleSearch>) =>
@@ -90,6 +109,7 @@ function Alle() {
         meta={
           <span className="tabular">
             {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
+            {view.id === "graph" && " im Graph"}
           </span>
         }
         actions={<ViewSwitch current={view} onChange={chooseView} />}
@@ -114,7 +134,7 @@ function ViewSwitch({
   onChange,
 }: {
   current: ViewDef;
-  onChange: (id: string) => void;
+  onChange: (id: AlleView) => void;
 }) {
   return (
     <fieldset className="flex h-8 min-w-0 items-center rounded-control border border-line p-0.5">

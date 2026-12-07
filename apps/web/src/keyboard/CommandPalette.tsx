@@ -3,7 +3,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Command } from "cmdk";
 import { type ReactNode, useDeferredValue, useState } from "react";
 import { opQuery } from "../lib/api";
-import { authClient } from "../lib/auth-client";
+import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
 import { allNav } from "../shell/nav";
 import { toggleRail } from "../shell/Rail";
@@ -12,15 +12,18 @@ import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { statusLabel, type TaskCard, taskId, tierLabel } from "../tasks/model";
 import { useTask } from "../tasks/queries";
+import { requestBlocker } from "../tasks/TaskPanel";
 import { Dialog } from "../ui/Dialog";
 import {
   IconAll,
   IconBacklog,
+  IconBlock,
   IconCheck,
   IconFlag,
   IconFolder,
   IconKeyboard,
   IconLogout,
+  IconPause,
   IconPlay,
   IconPlus,
   IconSearch,
@@ -95,6 +98,7 @@ export function CommandPalette() {
 function Palette({ close }: { close: () => void }) {
   const shell = useShell();
   const navigate = useNavigate();
+  const signOut = useSignOut();
   const openTask = useOpenTask();
   const actions = useTaskActions();
   const { t } = useSearch({ strict: false });
@@ -115,10 +119,11 @@ function Palette({ close }: { close: () => void }) {
     close();
     action();
   };
+  // The pickers need the whole row: the list's, or the open panel's task.
   const card =
     shell.selected && task && shell.selected.num === task.num
       ? shell.selected
-      : null;
+      : (panelTask ?? null);
 
   return (
     <Command label="Befehle und Suche" loop>
@@ -148,6 +153,7 @@ function Palette({ close }: { close: () => void }) {
                 <Item
                   value="Freigeben"
                   icon={<IconCheck size={14} />}
+                  shortcut="task.assign"
                   onSelect={run(() => actions.approve(task))}
                 >
                   Entwurf freigeben
@@ -155,6 +161,7 @@ function Palette({ close }: { close: () => void }) {
                 <Item
                   value="Verwerfen"
                   icon={<IconTrash size={14} />}
+                  shortcut="task.done"
                   onSelect={run(() => actions.reject(task))}
                 >
                   Entwurf verwerfen
@@ -172,7 +179,13 @@ function Palette({ close }: { close: () => void }) {
                 </Item>
                 <Item
                   value={task.status === "doing" ? "Pausieren" : "Starten"}
-                  icon={<IconPlay size={14} />}
+                  icon={
+                    task.status === "doing" ? (
+                      <IconPause size={14} />
+                    ) : (
+                      <IconPlay size={14} />
+                    )
+                  }
                   shortcut="task.start"
                   onSelect={run(() => actions.toggleStart(task))}
                 >
@@ -214,6 +227,26 @@ function Palette({ close }: { close: () => void }) {
                 >
                   In anderes Projekt …
                 </Item>
+                {card.blocker ? (
+                  <Item
+                    value="Blocker aufheben"
+                    icon={<IconBlock size={14} />}
+                    onSelect={run(() => actions.unblock(card))}
+                  >
+                    Blocker aufheben
+                  </Item>
+                ) : (
+                  <Item
+                    value="Blocker setzen Blockiert"
+                    icon={<IconBlock size={14} />}
+                    onSelect={run(() => {
+                      openTask(card.num);
+                      requestBlocker(card.num);
+                    })}
+                  >
+                    Blocker setzen …
+                  </Item>
+                )}
               </>
             )}
             {t !== task.num && (
@@ -248,7 +281,7 @@ function Palette({ close }: { close: () => void }) {
                     hint={statusLabel[result.status]}
                     onSelect={run(() => openTask(result.num))}
                   >
-                    <span className="mr-2 font-mono text-[12px] text-text-3">
+                    <span className="mr-2 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
                       {taskId(result.num)}
                     </span>
                     {result.title}
@@ -419,10 +452,7 @@ function Palette({ close }: { close: () => void }) {
             value="Abmelden"
             keywords={["logout"]}
             icon={<IconLogout size={14} />}
-            onSelect={run(async () => {
-              await authClient.signOut();
-              await navigate({ to: "/login" });
-            })}
+            onSelect={run(signOut)}
           >
             Abmelden
           </Item>

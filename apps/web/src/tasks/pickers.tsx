@@ -211,20 +211,40 @@ export function PickerCommand({
   kind,
   values,
   onSelect,
+  forward = false,
   className,
 }: {
   kind: FieldKind;
   values: PickerValues;
   onSelect: (value: string | null) => void;
+  /** Passing a task on: nobody is no option, and it starts on someone else. */
+  forward?: boolean;
   className?: string;
 }) {
-  const options = usePickerOptions(kind, values);
+  const me = useMe();
+  const all = usePickerOptions(kind, values);
+  const options = forward ? all.filter((o) => o.value !== NONE) : all;
   const current = currentValue(kind, values);
   const groups = [...new Set(options.map((o) => o.group))];
+  // Assigning starts on the current assignee (or me), forwarding on the
+  // first other human; "Niemand" is never where Enter lands by itself.
+  const start =
+    kind !== "assignee"
+      ? undefined
+      : forward
+        ? options.find(
+            (o) =>
+              o.group === "Menschen" &&
+              o.value !== current &&
+              o.value !== me.handle,
+          )
+        : (options.find((o) => o.value === current && o.value !== NONE) ??
+          options.find((o) => o.value === me.handle));
   return (
     <Command
       label={pickerTitle[kind]}
       loop
+      defaultValue={start ? `${start.value} ${start.label}` : undefined}
       className={cx("flex flex-col", className)}
     >
       <Command.Input
@@ -372,7 +392,9 @@ export function QuickPicker() {
       {picker && task && (
         <>
           <div className="flex items-center gap-2 px-4 pt-3 text-[12px] text-text-2">
-            <span className="shrink-0 font-mono text-text-3">Z-{task.num}</span>
+            <span className="shrink-0 font-mono whitespace-nowrap text-text-3">
+              Z-{task.num}
+            </span>
             <span className="truncate">{task.title}</span>
             <button
               type="button"

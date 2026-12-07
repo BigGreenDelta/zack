@@ -91,7 +91,11 @@ export const shortcuts = {
   "inbox.accept": { keys: ["ArrowRight"], label: "Annehmen", group: "Inbox" },
   "inbox.later": { keys: ["ArrowLeft"], label: "Später", group: "Inbox" },
   "inbox.pass": { keys: ["ArrowUp"], label: "Weitergeben", group: "Inbox" },
-  "inbox.drop": { keys: ["ArrowDown"], label: "Ablehnen", group: "Inbox" },
+  "inbox.drop": {
+    keys: ["ArrowDown"],
+    label: "Zurückgeben, verwerfen oder weg",
+    group: "Inbox",
+  },
 
   "alle.list": { keys: ["g l"], label: "Alle: Liste", group: "Navigation" },
   "alle.board": { keys: ["g o"], label: "Alle: Board", group: "Navigation" },

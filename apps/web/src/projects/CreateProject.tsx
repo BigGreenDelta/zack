@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { errorText } from "../lib/api";
 import { type Project, type Tier, tierLabel } from "../tasks/model";
 import { FieldMessage } from "../ui/Input";
@@ -26,6 +26,7 @@ export function CreateProject({
   const actions = useProjectActions();
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
   const label = parent
     ? `Unterprojekt von ${parent.name}`
     : `Projekt in ${tierLabel[tier]}`;
@@ -33,6 +34,7 @@ export function CreateProject({
   if (!open)
     return parent ? null : (
       <button
+        ref={opener}
         type="button"
         onClick={() => onOpenChange(true)}
         className="press group flex h-11 w-full items-center gap-3 rounded-card px-3.5 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.025] hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
@@ -95,6 +97,8 @@ export function CreateProject({
               event.preventDefault();
               event.stopPropagation();
               close();
+              // Back to the button that opened it, once the input is gone.
+              requestAnimationFrame(() => opener.current?.focus());
             }
           }}
           onBlur={() => !name.trim() && close()}

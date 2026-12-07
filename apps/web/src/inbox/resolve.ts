@@ -101,13 +101,24 @@ export function useResolveCard() {
               undoLabel: "In den Backlog",
             });
           else await clearOnly(steps, "Später");
-        } else if ((own || card.kind === "expiry") && dir === "drop") {
+        } else if (own && dir === "drop") {
+          // Not mine to throw away: it goes back to whoever created it.
+          const creator =
+            card.row.fromKind === "human" ? card.row.from : undefined;
+          await actions.run({
+            task,
+            name: "task.decline",
+            input: { id },
+            patch: creator ? { assignee: creator } : undefined,
+            undoLabel: "Zurückgegeben",
+          });
+        } else if (card.kind === "expiry" && dir === "drop") {
           await actions.run({
             task,
             name: "task.status",
             input: { id, status: "trash" },
             patch: { status: "trash" },
-            undoLabel: own ? "Abgelehnt" : "Weg damit",
+            undoLabel: "Weg damit",
           });
         } else if (card.kind === "draft" || card.kind === "approval") {
           const draft = card.kind === "draft";

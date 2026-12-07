@@ -1,5 +1,5 @@
 import { useSearch } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -17,6 +17,7 @@ import {
   IconClose,
   IconFolder,
   IconMore,
+  IconPause,
   IconPlay,
   IconTrash,
   IconUser,
@@ -96,7 +97,9 @@ function PanelHeader({
   return (
     <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-5">
       {children ?? (
-        <span className="font-mono text-meta text-text-3">{taskId(num)}</span>
+        <span className="shrink-0 font-mono whitespace-nowrap text-meta text-text-3">
+          {taskId(num)}
+        </span>
       )}
       <div className="ml-auto flex items-center gap-1">
         {actions}
@@ -139,6 +142,14 @@ function Banner({
   );
 }
 
+/** A task whose panel should open on the blocker form (from the palette). */
+let blockerRequest: number | null = null;
+const blockerListeners = new Set<() => void>();
+export function requestBlocker(num: number) {
+  blockerRequest = num;
+  for (const listener of blockerListeners) listener();
+}
+
 function PanelContent({ task }: { task: TaskDetail }) {
   const me = useMe();
   const actors = useActors();
@@ -148,6 +159,18 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const [field, setField] = useState<FieldKind | null>(null);
   const [blocking, setBlocking] = useState(false);
   const [editingOptions, setEditingOptions] = useState(false);
+  useEffect(() => {
+    const check = () => {
+      if (blockerRequest !== task.num) return;
+      blockerRequest = null;
+      setBlocking(true);
+    };
+    check();
+    blockerListeners.add(check);
+    return () => {
+      blockerListeners.delete(check);
+    };
+  }, [task.num]);
 
   const creator = actors.byHandle.get(task.creator);
   const assignee = task.assignee
@@ -230,7 +253,12 @@ function PanelContent({ task }: { task: TaskDetail }) {
             items={[
               {
                 label: task.status === "doing" ? "Pausieren" : "Starten",
-                icon: <IconPlay size={14} />,
+                icon:
+                  task.status === "doing" ? (
+                    <IconPause size={14} />
+                  ) : (
+                    <IconPlay size={14} />
+                  ),
                 shortcut: "task.start",
                 disabled: draft || closed,
                 onSelect: () => actions.toggleStart(task),
@@ -281,7 +309,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 : actions.complete(task)
           }
         />
-        <span className="ml-1 font-mono text-meta text-text-3">
+        <span className="ml-1 shrink-0 font-mono whitespace-nowrap text-meta text-text-3">
           {taskId(task.num)}
         </span>
         <span className="text-meta text-text-2">

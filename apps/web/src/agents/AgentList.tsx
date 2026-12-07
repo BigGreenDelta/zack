@@ -1,8 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useId, useState } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey } from "../lib/api";
+import { slugify } from "../projects/data";
 import { handlePattern, handleRule } from "../settings/Settings";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
@@ -20,6 +28,12 @@ export function AgentList({ requested }: { requested: boolean }) {
   const me = useMe();
   const { agents, byId } = useActors();
   const [adding, setAdding] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  /** The form is gone: keep the keyboard on the page, not on <body>. */
+  const doneAdding = () => {
+    setAdding(false);
+    requestAnimationFrame(() => addButton.current?.focus());
+  };
   const navigate = useNavigate({ from: "/agents" });
   useShortcut("agent.new", () => setAdding(true));
   useEffect(() => {
@@ -83,10 +97,11 @@ export function AgentList({ requested }: { requested: boolean }) {
         );
       })}
       {adding ? (
-        <NewAgent onDone={() => setAdding(false)} />
+        <NewAgent onDone={doneAdding} />
       ) : (
         visible.length > 0 && (
           <Button
+            ref={addButton}
             variant="ghost"
             icon={<IconPlus />}
             shortcut="agent.new"
@@ -103,9 +118,14 @@ export function AgentList({ requested }: { requested: boolean }) {
 
 function NewAgent({ onDone }: { onDone: () => void }) {
   const me = useMe();
+  const actors = useActors();
   const client = useQueryClient();
-  const [handle, setHandle] = useState(`claude-${me.handle}`);
   const [name, setName] = useState("");
+  /** Typed by the user; until then the handle follows the name. */
+  const [typedHandle, setTypedHandle] = useState<string | null>(null);
+  const taken = new Set(actors.list.map((actor) => actor.handle));
+  const handle =
+    typedHandle ?? slugify(name.trim() || `claude-${me.handle}`, taken);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const handleId = useId();
@@ -129,6 +149,12 @@ function NewAgent({ onDone }: { onDone: () => void }) {
       setBusy(false);
     }
   };
+  const cancelOnEscape = (event: KeyboardEvent) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      onDone();
+    }
+  };
   return (
     <form
       onSubmit={submit}
@@ -136,38 +162,36 @@ function NewAgent({ onDone }: { onDone: () => void }) {
     >
       <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
         <div className="flex flex-col gap-1.5">
+          <label htmlFor={nameId} className="text-meta text-text-2">
+            Name
+          </label>
+          <Input
+            id={nameId}
+            autoFocus
+            value={name}
+            maxLength={120}
+            placeholder="Claude Code auf dem Laptop"
+            onChange={(event) => setName(event.target.value)}
+            onKeyDown={cancelOnEscape}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
           <label htmlFor={handleId} className="text-meta text-text-2">
             Kürzel
           </label>
           <Input
             id={handleId}
-            autoFocus
             value={handle}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
             onChange={(event) =>
-              setHandle(event.target.value.toLowerCase().replace(/\s/g, "-"))
+              setTypedHandle(
+                event.target.value.toLowerCase().replace(/\s/g, "-"),
+              )
             }
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                onDone();
-              }
-            }}
+            onKeyDown={cancelOnEscape}
             className="font-mono text-[14px]"
-          />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor={nameId} className="text-meta text-text-2">
-            Name <span className="text-text-3">(optional)</span>
-          </label>
-          <Input
-            id={nameId}
-            value={name}
-            maxLength={120}
-            placeholder="Claude Code auf dem Laptop"
-            onChange={(event) => setName(event.target.value)}
           />
         </div>
       </div>

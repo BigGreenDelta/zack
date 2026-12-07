@@ -161,6 +161,11 @@ export const IconPlay = (p: IconProps) => (
     <path d="M5 3.4v9.2L12.4 8z" />
   </Icon>
 );
+export const IconPause = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M5.6 3.6v8.8M10.4 3.6v8.8" />
+  </Icon>
+);
 export const IconComment = (p: IconProps) => (
   <Icon {...p}>
     <path d="M2.6 4a1.4 1.4 0 0 1 1.4-1.4h8A1.4 1.4 0 0 1 13.4 4v5.6A1.4 1.4 0 0 1 12 11H6.4l-3 2.4V11H4" />

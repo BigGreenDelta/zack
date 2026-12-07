@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { describe, type Lookup } from "../history/describe";
 import { opQuery } from "../lib/api";
-import { useActors } from "../shell/data";
+import { useTaskIndex } from "../projects/data";
+import { useActors, useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -94,9 +96,17 @@ export function ConnectionSnippets() {
 /** The last few things agents did, with a link to the full history. */
 export function RecentAgentWork() {
   const { byId } = useActors();
+  const { byId: projects } = useProjects();
+  const tasks = useTaskIndex();
   const { data: recent } = useQuery(
     opQuery("history.list", { agentsOnly: true, limit: 6 }),
   );
+  const lookup: Lookup = {
+    task: (id) => (typeof id === "string" ? tasks.get(id) : undefined),
+    project: (id) => (typeof id === "string" ? projects.get(id) : undefined),
+    actor: (id) => (typeof id === "string" ? byId.get(id) : undefined),
+    event: (id) => recent?.find((event) => event.id === id),
+  };
   return (
     <div className="flex flex-col">
       {recent?.length === 0 && (
@@ -120,7 +130,7 @@ export function RecentAgentWork() {
                     {event.actor}
                   </span>
                 )}
-                {event.summary ?? event.op}
+                {describe(event, lookup).text}
               </span>
               <span
                 className="shrink-0 text-[12px] text-text-3"

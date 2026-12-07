@@ -23,6 +23,16 @@ export type Target =
   | { kind: "before" | "after"; sibling: TreeNode; parent: TreeNode | null }
   | { kind: "section"; project: string | null };
 
+/** Where focus goes once a document created here has opened. */
+let pendingFocus: { slug: string; target: "title" | "body" } | null = null;
+/** For the document page: whether to focus its title or body on open. */
+export function takeDocFocus(slug: string) {
+  if (pendingFocus?.slug !== slug) return null;
+  const { target } = pendingFocus;
+  pendingFocus = null;
+  return target;
+}
+
 let pendingUndo: (() => void) | null = null;
 /** The wiki's last undoable action, for the `Z` key while its toast shows. */
 export function takeWikiUndo() {
@@ -69,10 +79,13 @@ export function useWikiActions() {
       title,
       parent,
       project,
+      focus = "body",
     }: {
       title: string;
       parent?: TreeNode | null;
       project?: string | null;
+      /** Body: the title was typed already. Title: it is a placeholder. */
+      focus?: "title" | "body";
     }) => {
       const docs = client.getQueryData(docsQuery.queryKey) ?? [];
       const taken = new Set(docs.map((doc) => doc.slug));
@@ -96,6 +109,7 @@ export function useWikiActions() {
           });
           client.setQueryData(docQuery(doc.slug).queryKey, doc);
           await refresh();
+          pendingFocus = { slug: doc.slug, target: focus };
           await navigate({ to: "/wiki/$slug", params: { slug: doc.slug } });
           return doc;
         } catch (error) {

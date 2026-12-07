@@ -82,13 +82,13 @@ export const directionLabels: Record<
     later: { label: "Später", hint: "Backlog" },
     accept: { label: "Annehmen", hint: "Heute" },
     pass: { label: "Weitergeben …" },
-    drop: { label: "Ablehnen", hint: "Weg" },
+    drop: { label: "Zurückgeben", hint: "an Absender" },
   },
   answer: {
     later: { label: "Später", hint: "Backlog" },
     accept: { label: "Annehmen", hint: "Heute" },
     pass: { label: "Weitergeben …" },
-    drop: { label: "Ablehnen", hint: "Weg" },
+    drop: { label: "Zurückgeben", hint: "an Absender" },
   },
   draft: {
     later: { label: "Später", hint: "Überspringen" },

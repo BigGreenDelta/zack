@@ -12,7 +12,7 @@ import type { TaskCard } from "../tasks/model";
 import { useTasks } from "../tasks/queries";
 import { Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
-import { WeightGlyph } from "../ui/icons";
+import { IconCheck, WeightGlyph } from "../ui/icons";
 import { MetalFill } from "../ui/Metal";
 import type { ViewProps } from "./registry";
 import { useTaskKeys } from "./useTaskKeys";
@@ -47,6 +47,7 @@ export function BoardView({ filter }: ViewProps) {
     [tasks],
   );
   const selected = tasks.find((task) => task.num === selectedNum) ?? null;
+  const [dragging, setDragging] = useState(false);
 
   const move = (task: TaskCard, status: Column) => {
     if (task.status === status) return;
@@ -58,6 +59,8 @@ export function BoardView({ filter }: ViewProps) {
   };
   const moveRef = useRef(move);
   moveRef.current = move;
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
 
   // One monitor for the whole board: the drop decides the new status.
   const tasksRef = useRef(tasks);
@@ -66,10 +69,14 @@ export function BoardView({ filter }: ViewProps) {
     () =>
       monitorForElements({
         canMonitor: ({ source }) => typeof source.data.num === "number",
+        onDragStart: () => setDragging(true),
         onDrop: ({ source, location }) => {
-          const status = location.current.dropTargets[0]?.data.status;
+          setDragging(false);
+          const target = location.current.dropTargets[0]?.data;
+          const status = target?.status;
           const task = tasksRef.current.find((t) => t.num === source.data.num);
-          if (task && isColumn(status)) {
+          if (task && target?.done) actionsRef.current.complete(task);
+          else if (task && isColumn(status)) {
             setSelectedNum(task.num);
             moveRef.current(task, status);
           }
@@ -143,6 +150,41 @@ export function BoardView({ filter }: ViewProps) {
           />
         ))}
       </div>
+      {dragging && <DoneTarget />}
+    </div>
+  );
+}
+
+/** Appears at the right edge while a card is dragged: drop to finish it. */
+function DoneTarget() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    return dropTargetForElements({
+      element,
+      getData: () => ({ done: true }),
+      canDrop: ({ source }) => typeof source.data.num === "number",
+      onDragEnter: () => setOver(true),
+      onDragLeave: () => setOver(false),
+      onDrop: () => setOver(false),
+    });
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className={cx(
+        "fixed top-24 right-3 bottom-6 z-20 flex w-14 items-center justify-center rounded-panel border border-dashed transition-[opacity,background-color,border-color] duration-150 ease-[var(--ease-out)] starting:opacity-0",
+        over
+          ? "border-ok/60 bg-ok/[0.08] text-ok"
+          : "glass border-line-strong text-text-2",
+      )}
+    >
+      <span className="flex rotate-180 items-center gap-2 text-meta font-medium [writing-mode:vertical-rl]">
+        <IconCheck size={14} className="rotate-90" />
+        Erledigt
+      </span>
     </div>
   );
 }
@@ -281,7 +323,9 @@ const BoardCard = memo(function BoardCard({
         </span>
       )}
       <span className="flex min-w-0 items-center gap-2 text-meta text-text-3">
-        <span className="font-mono text-[12px]">Z-{task.num}</span>
+        <span className="shrink-0 font-mono whitespace-nowrap text-[12px]">
+          Z-{task.num}
+        </span>
         {project && (
           <span className="truncate text-text-2">{project.name}</span>
         )}

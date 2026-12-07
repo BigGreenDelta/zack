@@ -181,6 +181,8 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
           ? `hat den Entwurf ${ref} verworfen`
           : `hat ${ref} zurückgegeben`,
       );
+    case "task.decline":
+      return task(`hat ${ref} zurückgegeben`);
     case "task.extend":
       return task(`hat ${ref} um 7 Tage verlängert`);
     case "task.restore":
@@ -331,4 +333,95 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         detail: statusLabel[str(row.status) as keyof typeof statusLabel],
       };
   }
+}
+
+/** What a change looked like before and after, for expanding an entry. */
+export type FieldChange = {
+  before: string;
+  after: string;
+  /** A body: clamp both sides to a few lines. */
+  long: boolean;
+};
+
+const dateFormat = new Intl.DateTimeFormat("de-DE", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+/** Fields of `task.update`, in the order `describe` names them. */
+const updateFields = [
+  "priority",
+  "weight",
+  "title",
+  "body",
+  "projectId",
+  "dueOn",
+] as const;
+
+/**
+ * The before/after of the one task field an event is about (title, body,
+ * assignee, project, priority, weight, due date, blocker, status). Null for
+ * creations and everything else.
+ */
+export function fieldChange(
+  event: HistoryEvent,
+  lookup: Pick<Lookup, "actor" | "project">,
+): FieldChange | null {
+  const before = event.before as Snapshot | null;
+  const after = event.after as Snapshot | null;
+  if (event.entity !== "task" || !before || !after) return null;
+  const keys = changedKeys(before, after);
+  const byOp: Record<string, string> = {
+    "task.status": "status",
+    "task.claim": "status",
+    "task.approve": "status",
+    "task.reject": "status",
+    "task.restore": "status",
+    sweep: "status",
+    "task.assign": "assigneeId",
+    "task.decline": "assigneeId",
+    "task.block": "blocker",
+    "task.unblock": "blocker",
+  };
+  const field =
+    event.op === "task.update"
+      ? updateFields.find((key) => keys.includes(key))
+      : byOp[event.op];
+  if (!field || !keys.includes(field)) return null;
+  const show = (value: unknown): string => {
+    switch (field) {
+      case "status":
+        return statusLabel[str(value) as keyof typeof statusLabel] ?? "–";
+      case "priority":
+        return priorityLabel[str(value) as keyof typeof priorityLabel] ?? "–";
+      case "weight":
+        return weightLabel[str(value) as keyof typeof weightLabel] ?? "–";
+      case "assigneeId": {
+        const actor = lookup.actor(value);
+        return actor
+          ? actor.kind === "agent"
+            ? actor.handle
+            : actor.name
+          : "Niemand";
+      }
+      case "projectId":
+        return lookup.project(value)?.name ?? "Kein Projekt";
+      case "dueOn":
+        return str(value)
+          ? dateFormat.format(new Date(`${str(value)}T12:00:00`))
+          : "Kein Datum";
+      case "body":
+        return str(value).trim() || "Keine Beschreibung";
+      case "blocker":
+        return str(value) || "Kein Blocker";
+      default:
+        return str(value) || "–";
+    }
+  };
+  return {
+    before: show(before[field]),
+    after: show(after[field]),
+    long: field === "body",
+  };
 }

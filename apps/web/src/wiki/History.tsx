@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { errorText, op, opKey } from "../lib/api";
+import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useActors } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
@@ -9,32 +9,28 @@ import { Sheet, SheetClose } from "../ui/Dialog";
 import { IconClose } from "../ui/icons";
 import { toast, undoToast } from "../ui/Toast";
 import { docQuery, historyQuery } from "./actions";
-import { type DocDetail, editedAt, parseTime } from "./model";
+import { type DocDetail, type DocVersion, editedAt, parseTime } from "./model";
+
+/** An older version shown read-only in place of the editor. */
+export type VersionPreview = DocVersion & { bodyMd: string };
 
 /**
- * Every saved version of a document, newest first. Restoring writes the old
- * text as a new version, so it can be undone like any other edit.
+ * Restores a version: saves pending edits first, writes the old text as a new
+ * version (so it can be undone like any other edit), offers undo.
  */
-export function History({
-  open,
-  onOpenChange,
+export function useRestoreVersion({
   slug,
   beforeRestore,
   onRestored,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   slug: string;
   beforeRestore: () => Promise<void>;
   onRestored: (doc: DocDetail) => void;
 }) {
   const client = useQueryClient();
-  const { byHandle } = useActors();
-  const { data: versions } = useQuery({ ...historyQuery(slug), enabled: open });
-  const [busy, setBusy] = useState<string | null>(null);
-
+  const [busy, setBusy] = useState(false);
   const restore = async (id: string, previous?: string) => {
-    setBusy(id);
+    setBusy(true);
     try {
       await beforeRestore();
       const doc = await op("doc.restore", { slug, version: id });
@@ -42,13 +38,70 @@ export function History({
       onRestored(doc);
       void client.invalidateQueries({ queryKey: opKey("doc.history") });
       void client.invalidateQueries({ queryKey: opKey("doc.list") });
-      onOpenChange(false);
       if (previous)
         undoToast("Version wiederhergestellt", () => void restore(previous));
+      return true;
+    } catch (error) {
+      toast.error(errorText(error));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { restore, busy };
+}
+
+/**
+ * Every saved version of a document, newest first. Choosing an older one
+ * shows its text in the reading column, where it can be restored.
+ */
+export function History({
+  open,
+  onOpenChange,
+  slug,
+  docId,
+  onPreview,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  slug: string;
+  docId: string;
+  onPreview: (version: VersionPreview) => void;
+}) {
+  const client = useQueryClient();
+  const { byHandle } = useActors();
+  const { data: versions } = useQuery({ ...historyQuery(slug), enabled: open });
+  // Each save is an audit event carrying the document as it was then.
+  const events = opQuery("history.list", {
+    entity: "doc",
+    entityId: docId,
+    limit: 500,
+  });
+  useQuery({ ...events, enabled: open });
+  const [loading, setLoading] = useState<string | null>(null);
+
+  const preview = async (version: DocVersion) => {
+    setLoading(version.id);
+    try {
+      const list = await client.query(events);
+      const at = parseTime(version.at);
+      const saved = list.find(
+        (event) =>
+          parseTime(event.at) === at &&
+          typeof (event.after as { bodyMd?: unknown } | null)?.bodyMd ===
+            "string",
+      );
+      const bodyMd = (saved?.after as { bodyMd?: string } | null)?.bodyMd;
+      if (bodyMd === undefined) {
+        toast.error("Diese Fassung lässt sich nicht anzeigen.");
+        return;
+      }
+      onPreview({ ...version, bodyMd });
+      onOpenChange(false);
     } catch (error) {
       toast.error(errorText(error));
     } finally {
-      setBusy(null);
+      setLoading(null);
     }
   };
 
@@ -71,11 +124,8 @@ export function History({
         {versions?.map((version, index) => {
           const actor = byHandle.get(version.actor);
           const current = index === 0;
-          return (
-            <li
-              key={version.id}
-              className="group flex min-h-14 items-center gap-3 rounded-card px-3 py-2 transition-colors duration-150 hover-fine:bg-white/[0.03]"
-            >
+          const content = (
+            <>
               <span
                 aria-hidden="true"
                 className={
@@ -84,8 +134,8 @@ export function History({
                     : "size-2 shrink-0 rounded-full border border-line-strong"
                 }
               />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-meta text-text">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-meta text-text">
                   <time
                     dateTime={new Date(parseTime(version.at)).toISOString()}
                     title={editedAt(version.at)}
@@ -94,22 +144,32 @@ export function History({
                     {timeAgo(new Date(parseTime(version.at)).toISOString())}
                   </time>
                   {current && <span className="text-text-3"> · aktuell</span>}
-                </p>
-                <p className="truncate text-[12px] text-text-3">
+                </span>
+                <span className="block truncate text-[12px] text-text-3">
                   {actor ? <ActorName actor={actor} /> : `@${version.actor}`}
                   {version.title && <span> · {version.title}</span>}
-                </p>
-              </div>
-              {!current && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy !== null}
-                  onClick={() => void restore(version.id, versions[0]?.id)}
-                  className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+                </span>
+              </span>
+              {loading === version.id && (
+                <span className="shrink-0 text-[12px] text-text-3">Lädt …</span>
+              )}
+            </>
+          );
+          return (
+            <li key={version.id}>
+              {current ? (
+                <div className="flex min-h-14 items-center gap-3 rounded-card px-3 py-2">
+                  {content}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={loading !== null}
+                  onClick={() => void preview(version)}
+                  className="flex min-h-14 w-full items-center gap-3 rounded-card px-3 py-2 text-left outline-none transition-colors duration-150 hover-fine:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-chrome/50"
                 >
-                  {busy === version.id ? "Stellt her …" : "Wiederherstellen"}
-                </Button>
+                  {content}
+                </button>
               )}
             </li>
           );

@@ -1,8 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
 import { useState } from "react";
-import { errorText, op, opQuery } from "../../lib/api";
-import { useActors } from "../../shell/data";
+import { ChangeDetail } from "../../history/ChangeDetail";
+import { fieldChange } from "../../history/describe";
+import { revertError } from "../../history/undo";
+import { op, opQuery } from "../../lib/api";
+import { useActors, useProjects } from "../../shell/data";
 import { ActorName } from "../../ui/Avatar";
 import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
@@ -39,6 +42,8 @@ function describe(event: Event, byId: Map<string, Actor>) {
       return "hat freigegeben";
     case "task.reject":
       return "hat abgelehnt";
+    case "task.decline":
+      return "hat zurückgegeben";
     case "task.assign": {
       const who = byId.get(String(after.assigneeId));
       return who
@@ -102,11 +107,25 @@ export function History({ num }: { num: number }) {
     enabled: open,
   });
   const actors = useActors();
+  const projects = useProjects();
+  const lookup = {
+    actor: (id: unknown) =>
+      typeof id === "string" ? actors.byId.get(id) : undefined,
+    project: (id: unknown) =>
+      typeof id === "string" ? projects.byId.get(id) : undefined,
+  };
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (id: string) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const client = useQueryClient();
   const revert = useMutation({
     mutationFn: (id: string) => op("history.revert", { id }),
     onSuccess: () => toast("Rückgängig gemacht."),
-    onError: (error) => toast.error(errorText(error)),
+    onError: (error) => toast.error(revertError(error)),
     onSettled: () => client.invalidateQueries({ queryKey: ["op"] }),
   });
   const events = data ?? [];
@@ -141,42 +160,62 @@ export function History({ num }: { num: number }) {
               : undefined;
             const canRevert =
               event.op !== "history.revert" && !reverted.has(event.id);
+            const change = fieldChange(event, lookup);
+            const isOpen = expanded.has(event.id);
+            const line = (
+              <>
+                {actor ? (
+                  <ActorName actor={actor} className="mr-1 text-text" />
+                ) : (
+                  <span className="mr-1 text-text">System</span>
+                )}
+                {describe(event, actors.byId)}
+                {viaLabel[event.via] && (
+                  <span className="ml-1.5 rounded-[4px] border border-line px-1 font-mono text-[10px] text-text-3">
+                    {viaLabel[event.via]}
+                  </span>
+                )}
+              </>
+            );
             return (
-              <li
-                key={event.id}
-                className="group flex min-h-8 items-center gap-2 rounded-control text-meta"
-              >
-                <span className="min-w-0 flex-1 truncate text-text-2">
-                  {actor ? (
-                    <ActorName actor={actor} className="mr-1 text-text" />
+              <li key={event.id} className="group rounded-control text-meta">
+                <div className="flex min-h-8 items-center gap-2">
+                  {change ? (
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={() => toggle(event.id)}
+                      className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50"
+                    >
+                      {line}
+                    </button>
                   ) : (
-                    <span className="mr-1 text-text">System</span>
-                  )}
-                  {describe(event, actors.byId)}
-                  {viaLabel[event.via] && (
-                    <span className="ml-1.5 rounded-[4px] border border-line px-1 font-mono text-[10px] text-text-3">
-                      {viaLabel[event.via]}
+                    <span className="min-w-0 flex-1 truncate text-text-2">
+                      {line}
                     </span>
                   )}
-                </span>
-                <time
-                  dateTime={event.at}
-                  className="shrink-0 text-[12px] text-text-3"
-                >
-                  {timeAgo(event.at)}
-                </time>
-                {canRevert && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    square
-                    aria-label="Rückgängig machen"
-                    title="Rückgängig machen"
-                    disabled={revert.isPending}
-                    onClick={() => revert.mutate(event.id)}
-                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
-                    icon={<IconUndo size={14} />}
-                  />
+                  <time
+                    dateTime={event.at}
+                    className="shrink-0 text-[12px] text-text-3"
+                  >
+                    {timeAgo(event.at)}
+                  </time>
+                  {canRevert && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      square
+                      aria-label="Rückgängig machen"
+                      title="Rückgängig machen"
+                      disabled={revert.isPending}
+                      onClick={() => revert.mutate(event.id)}
+                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
+                      icon={<IconUndo size={14} />}
+                    />
+                  )}
+                </div>
+                {change && isOpen && (
+                  <ChangeDetail change={change} className="pb-2" />
                 )}
               </li>
             );

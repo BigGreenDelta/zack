@@ -271,7 +271,11 @@ export function DocTree({
   const creatingRow = (depth: number) => (
     <NewDocInput
       depth={depth}
-      onCancel={() => setCreating(null)}
+      onCancel={(escaped) => {
+        setCreating(null);
+        // Esc: back to the tree row, once the input is gone.
+        if (escaped) requestAnimationFrame(() => focusRow(focused ?? current));
+      }}
       onSubmit={(title) => {
         const target = creating;
         setCreating(null);
@@ -564,7 +568,7 @@ function NewDocInput({
 }: {
   depth: number;
   onSubmit: (title: string) => void;
-  onCancel: () => void;
+  onCancel: (escaped?: boolean) => void;
 }) {
   const [title, setTitle] = useState("");
   return (
@@ -588,7 +592,7 @@ function NewDocInput({
             event.preventDefault();
             onSubmit(title.trim());
           }
-          if (event.key === "Escape") onCancel();
+          if (event.key === "Escape") onCancel(true);
         }}
         placeholder="Titel"
         aria-label="Titel des neuen Dokuments"

@@ -97,7 +97,7 @@ const TaskNodeView = memo(function TaskNodeView({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <span className="font-mono text-[11px] text-text-3">
+          <span className="shrink-0 font-mono whitespace-nowrap text-[11px] text-text-3">
             {taskId(num)}
           </span>
           {task?.blocker && (

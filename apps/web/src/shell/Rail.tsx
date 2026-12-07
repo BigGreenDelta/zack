@@ -1,5 +1,5 @@
-import { Link, useNavigate } from "@tanstack/react-router";
-import { authClient } from "../lib/auth-client";
+import { Link } from "@tanstack/react-router";
+import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
 import { type Project, tierLabel, tiers } from "../tasks/model";
 import { ActorName, Avatar } from "../ui/Avatar";
@@ -140,7 +140,7 @@ function ProjectTree() {
 
 function CurrentUser() {
   const me = useMe();
-  const navigate = useNavigate();
+  const signOut = useSignOut();
   const { setHelpOpen } = useShell();
   return (
     <Menu
@@ -178,10 +178,7 @@ function CurrentUser() {
         {
           label: "Abmelden",
           icon: <IconLogout />,
-          onSelect: async () => {
-            await authClient.signOut();
-            await navigate({ to: "/login" });
-          },
+          onSelect: signOut,
         },
       ]}
     />

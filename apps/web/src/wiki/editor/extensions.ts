@@ -1,9 +1,10 @@
-import type { AnyExtension, JSONContent } from "@tiptap/core";
+import { type AnyExtension, InputRule, type JSONContent } from "@tiptap/core";
 import CodeBlock from "@tiptap/extension-code-block";
 import Image from "@tiptap/extension-image";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
 import { Markdown, MarkdownManager } from "@tiptap/markdown";
+import { Plugin, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import { tidyMarkdown } from "../model";
 
@@ -36,6 +37,73 @@ export const WikiCodeBlock = CodeBlock.extend({
     const fence = fenceFor(code);
     return `${fence}${node.attrs?.language ?? ""}\n${code}\n${fence}`;
   },
+  addProseMirrorPlugins() {
+    const name = this.name;
+    return [
+      ...(this.parent?.() ?? []),
+      // A closing ``` typed on the last line of a diagram or artifact ends
+      // the block, as in Markdown, instead of becoming part of it.
+      new Plugin({
+        props: {
+          handleTextInput(view, from, to, text) {
+            const { $from } = view.state.selection;
+            const block = $from.parent;
+            if (text !== "`" || from !== to || block.type.name !== name)
+              return false;
+            if (blockKind(block.attrs.language) === "code") return false;
+            const code = block.textContent;
+            const offset = $from.parentOffset;
+            const lineStart = code.lastIndexOf("\n", offset - 1) + 1;
+            if (code.slice(lineStart, offset) !== "``") return false;
+            if (code.slice(offset).trim()) return false;
+            const start = $from.start();
+            const tr = view.state.tr.delete(
+              start + Math.max(0, lineStart - 1),
+              start + code.length,
+            );
+            const after = tr.mapping.map($from.after());
+            tr.insert(after, view.state.schema.nodes.paragraph.create());
+            tr.setSelection(TextSelection.create(tr.doc, after + 1));
+            view.dispatch(tr.scrollIntoView());
+            return true;
+          },
+        },
+      }),
+    ];
+  },
+});
+
+/** Task items with German checkbox labels; `[ ] ` also works in a bullet. */
+const WikiTaskItem = TaskItem.extend({
+  addInputRules() {
+    return [
+      // In a bullet item, `- [ ] ` would otherwise stay text: turn the item
+      // into a task item instead.
+      new InputRule({
+        find: /^\s*\[([( |x])?\]\s$/,
+        handler: ({ state, range, match, chain }) => {
+          const $from = state.doc.resolve(range.from);
+          if (
+            $from.node(-1)?.type.name !== "listItem" ||
+            $from.node(-2)?.type.name !== "bulletList"
+          )
+            return null;
+          chain()
+            .deleteRange(range)
+            .liftListItem("listItem")
+            .toggleTaskList()
+            .updateAttributes("taskItem", { checked: match[1] === "x" })
+            .run();
+        },
+      }),
+      ...(this.parent?.() ?? []),
+    ];
+  },
+}).configure({
+  nested: true,
+  a11y: {
+    checkboxLabel: (node) => `Erledigt: ${node.textContent || "leerer Punkt"}`,
+  },
 });
 
 /**
@@ -59,7 +127,7 @@ export function documentExtensions(
     }),
     codeBlock,
     TaskList,
-    TaskItem.configure({ nested: true }),
+    WikiTaskItem,
     TableKit.configure({ table: { resizable: false } }),
     Image,
     Markdown,

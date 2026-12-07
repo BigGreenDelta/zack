@@ -76,7 +76,7 @@ export function TableView({ filter, empty }: ViewProps) {
       task.assignee
         ? (actors.byHandle.get(task.assignee)?.name ?? task.assignee)
         : "";
-    return (task: TaskCard, key: Key): string | number => {
+    return (task: TaskCard, key: Key): string | number | null => {
       switch (key) {
         case "num":
           return task.num;
@@ -85,15 +85,15 @@ export function TableView({ filter, empty }: ViewProps) {
         case "status":
           return statusOrder.indexOf(task.status);
         case "assignee":
-          return person(task).toLocaleLowerCase("de") || "￿";
+          return person(task).toLocaleLowerCase("de") || null;
         case "project":
-          return name(task).toLocaleLowerCase("de") || "￿";
+          return name(task).toLocaleLowerCase("de") || null;
         case "weight":
           return rank[task.weight];
         case "priority":
           return rank[task.priority];
         case "due":
-          return task.dueOn ?? "￿";
+          return task.dueOn ?? null;
         case "updated":
           return task.updatedAt;
       }
@@ -105,6 +105,9 @@ export function TableView({ filter, empty }: ViewProps) {
     return [...tasks].sort((a, b) => {
       const x = value(a, sort.key);
       const y = value(b, sort.key);
+      // Empty cells (no date, nobody, no project) go last in both directions.
+      if (x === null || y === null)
+        return (x === null ? 1 : 0) - (y === null ? 1 : 0) || a.num - b.num;
       return (x < y ? -1 : x > y ? 1 : 0) * sort.dir || a.num - b.num;
     });
   }, [tasks, sort, value]);
@@ -234,7 +237,7 @@ export function TableView({ filter, empty }: ViewProps) {
                 <td
                   className={cx(
                     cell,
-                    "relative font-mono text-[12px] text-text-3",
+                    "relative font-mono text-[12px] whitespace-nowrap text-text-3",
                   )}
                 >
                   {task.priority === "high" && task.status !== "done" && (

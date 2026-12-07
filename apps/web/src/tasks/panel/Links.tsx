@@ -104,7 +104,7 @@ export function Links({ task }: { task: TaskDetail }) {
                 onClick={() => openTask(link.other)}
                 className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text outline-none hover-fine:underline focus-visible:ring-2 focus-visible:ring-chrome/50"
               >
-                <span className="mr-1.5 font-mono text-[12px] text-text-3">
+                <span className="mr-1.5 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
                   {taskId(link.other)}
                 </span>
                 {other?.title ?? ""}
@@ -210,7 +210,7 @@ function LinkSearch({
             onSelect={() => onPick(result.num, kind)}
             className="flex h-8 items-center gap-2 rounded-control px-2.5 text-meta text-text outline-none data-[selected=true]:bg-white/[0.07]"
           >
-            <span className="font-mono text-[12px] text-text-3">
+            <span className="shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
               {taskId(result.num)}
             </span>
             <span className="truncate">{result.title}</span>

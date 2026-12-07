@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useMemo, useState } from "react";
-import { ApiError, errorText, op } from "../lib/api";
+import { errorText, op } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { clockTime, toDate } from "../projects/time";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -16,17 +16,20 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
-import { IconHistory, IconSpark, IconUndo } from "../ui/icons";
+import { IconChevron, IconHistory, IconSpark, IconUndo } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { ChangeDetail } from "./ChangeDetail";
 import {
   type Description,
   describe,
+  fieldChange,
   type HistoryEvent,
   type Lookup,
   type Target,
 } from "./describe";
 
 import { type HistoryFilters, historyQuery } from "./queries";
+import { revertError } from "./undo";
 
 const viaLabel: Record<string, string> = {
   cli: "über die CLI",
@@ -35,19 +38,6 @@ const viaLabel: Record<string, string> = {
   slack: "über Slack",
   system: "automatisch",
 };
-
-/** The server's revert conflicts, in German. */
-function revertError(error: unknown) {
-  if (error instanceof ApiError) {
-    if (error.message.startsWith("This record changed after the event"))
-      return "Das wurde danach noch einmal geändert. Erst die neueren Änderungen rückgängig machen.";
-    if (error.message.startsWith("This event has already been reverted"))
-      return "Das ist schon rückgängig gemacht.";
-    if (error.message.startsWith("Agents may only revert"))
-      return "Agents dürfen nur Änderungen von Agents rückgängig machen.";
-  }
-  return errorText(error);
-}
 
 const dayFormat = new Intl.DateTimeFormat("de-DE", {
   weekday: "long",
@@ -88,7 +78,14 @@ const Entry = memo(function Entry({
 }: EntryProps) {
   const actors = useActors();
   const me = useMe();
+  const projects = useProjects();
+  const [open, setOpen] = useState(false);
   const actor = event.actorId ? actors.byId.get(event.actorId) : undefined;
+  const change = fieldChange(event, {
+    actor: (id) => (typeof id === "string" ? actors.byId.get(id) : undefined),
+    project: (id) =>
+      typeof id === "string" ? projects.byId.get(id) : undefined,
+  });
   const agent = event.actorKind === "agent";
   const automatic = event.op === "sweep";
   const { target } = description;
@@ -138,16 +135,37 @@ const Entry = memo(function Entry({
           <Avatar actor={actor} size="sm" me={actor.id === me.id} />
         )}
       </span>
-      {target ? (
+      <div className="min-w-0 flex-1">
+        {target ? (
+          <button
+            type="button"
+            onClick={() => onOpen(target)}
+            className="w-full text-left text-body outline-none after:absolute after:inset-0 after:rounded-card focus-visible:after:ring-2 focus-visible:after:ring-chrome/50"
+          >
+            {line}
+          </button>
+        ) : (
+          <div className="text-body">{line}</div>
+        )}
+        {change && open && <ChangeDetail change={change} className="mt-1.5" />}
+      </div>
+      {change && (
         <button
           type="button"
-          onClick={() => onOpen(target)}
-          className="min-w-0 flex-1 text-left text-body outline-none after:absolute after:inset-0 after:rounded-card focus-visible:after:ring-2 focus-visible:after:ring-chrome/50"
+          aria-expanded={open}
+          aria-label={open ? "Änderung ausblenden" : "Änderung zeigen"}
+          title={open ? "Änderung ausblenden" : "Änderung zeigen"}
+          onClick={() => setOpen(!open)}
+          className="press relative z-10 -my-0.5 flex size-7 shrink-0 items-center justify-center rounded-control text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.06] hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
         >
-          {line}
+          <IconChevron
+            size={12}
+            className={cx(
+              "transition-transform duration-150",
+              open && "rotate-90",
+            )}
+          />
         </button>
-      ) : (
-        <div className="min-w-0 flex-1 text-body">{line}</div>
       )}
       <time
         dateTime={toDate(event.at).toISOString()}

@@ -33,11 +33,56 @@ function typingIn(target: EventTarget | null) {
   );
 }
 
+/**
+ * Typing guard: when a field that had focus goes away (submitted and
+ * unmounted, or blurred by a route change), plain letter keys stay quiet for
+ * a moment, so the rest of a typing burst never turns into commands. Every
+ * key swallowed this way extends the quiet time.
+ */
+const QUIET_MS = 400;
+let quietUntil = 0;
+let lastField: Element | null = null;
+let lastFieldKeyAt = 0;
+
+function quietLetter(event: KeyboardEvent) {
+  if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey)
+    return false;
+  const now = performance.now();
+  // A field typed into a moment ago is gone or no longer focused.
+  const lost =
+    lastField !== null &&
+    lastField !== document.activeElement &&
+    now - lastFieldKeyAt < QUIET_MS;
+  if (!lost && now >= quietUntil) return false;
+  quietUntil = now + QUIET_MS;
+  return true;
+}
+
+function watchTyping() {
+  const onKey = (event: KeyboardEvent) => {
+    if (!typingIn(event.target)) return;
+    lastField = event.target as Element;
+    lastFieldKeyAt = performance.now();
+  };
+  const onFocusOut = (event: FocusEvent) => {
+    // Focus left a field for nothing (route change, field hidden).
+    if (typingIn(event.target) && event.relatedTarget === null)
+      quietUntil = performance.now() + QUIET_MS;
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("focusout", onFocusOut, true);
+  return () => {
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("focusout", onFocusOut, true);
+  };
+}
+
 /** Runs the active handler of a shortcut; false when none took the event. */
 function dispatch(id: ShortcutId, event: KeyboardEvent) {
   const def: ShortcutDef = shortcuts[id];
   if (event.repeat && !def.repeat) return false;
   if (!def.inInputs && typingIn(event.target)) return false;
+  if (!def.inInputs && quietLetter(event)) return false;
   const scope = activeScope();
   const handler = handlers
     .get(id)
@@ -67,7 +112,14 @@ export function useKeyboardRoot() {
         (event: KeyboardEvent) => ids.some((id) => dispatch(id, event)),
       ]),
     );
-    return tinykeys(window, map, { ignore: (event) => event.isComposing });
+    const unwatch = watchTyping();
+    const unbind = tinykeys(window, map, {
+      ignore: (event) => event.isComposing,
+    });
+    return () => {
+      unwatch();
+      unbind();
+    };
   }, []);
 }
 

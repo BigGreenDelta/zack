@@ -1,8 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useId, useState, useSyncExternalStore } from "react";
 import { errorText, op, opKey } from "../lib/api";
-import { authClient } from "../lib/auth-client";
+import { useSignOut } from "../lib/auth-client";
 import { shellQueries, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -56,7 +55,7 @@ export function SettingsDialog() {
 function SettingsForm({ close }: { close: () => void }) {
   const me = useMe();
   const client = useQueryClient();
-  const navigate = useNavigate();
+  const signOut = useSignOut();
   const prefs = usePrefs();
   const [name, setName] = useState(me.name);
   const [handle, setHandle] = useState(me.handle);
@@ -177,9 +176,7 @@ function SettingsForm({ close }: { close: () => void }) {
           icon={<IconLogout />}
           onClick={async () => {
             close();
-            await authClient.signOut();
-            client.clear();
-            await navigate({ to: "/login" });
+            await signOut();
           }}
         >
           Abmelden

@@ -19,6 +19,19 @@ export async function revertLatest(
   return op("history.revert", { id: event.id });
 }
 
+/** The server's revert conflicts, in German. */
+export function revertError(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.message.startsWith("This record changed after the event"))
+      return "Das wurde danach noch einmal geändert. Erst die neueren Änderungen rückgängig machen.";
+    if (error.message.startsWith("This event has already been reverted"))
+      return "Das ist schon rückgängig gemacht.";
+    if (error.message.startsWith("Agents may only revert"))
+      return "Agents dürfen nur Änderungen von Agents rückgängig machen.";
+  }
+  return errorText(error);
+}
+
 const UNDO_MS = 6000;
 
 /**

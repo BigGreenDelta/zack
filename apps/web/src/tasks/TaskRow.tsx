@@ -192,12 +192,18 @@ export const TaskRow = memo(function TaskRow({
           {expiring !== null && (
             <span
               className={cx(
-                "tabular text-meta",
+                "tabular text-meta whitespace-nowrap",
                 expiring <= 1 ? "text-danger" : "text-text-2",
               )}
-              title={`Läuft in ${expiring} ${expiring === 1 ? "Tag" : "Tagen"} ab`}
             >
-              {expiring} T
+              {expiring === 0 ? (
+                "läuft heute ab"
+              ) : (
+                <>
+                  <span className="max-sm:hidden">noch </span>
+                  {expiring} {expiring === 1 ? "Tag" : "Tage"}
+                </>
+              )}
             </span>
           )}
           {task.side && (

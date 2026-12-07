@@ -1,4 +1,12 @@
-import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  createFileRoute,
+  notFound,
+  Outlet,
+  redirect,
+  useRouter,
+} from "@tanstack/react-router";
+import { useEffect } from "react";
 import { ApiError } from "../lib/api";
 import { AppShell } from "../shell/AppShell";
 import { shellQueries } from "../shell/data";
@@ -12,16 +20,23 @@ export const Route = createFileRoute("/_app")({
     const t = Number(String(search.t ?? "").replace(/^Z-/i, ""));
     return Number.isInteger(t) && t > 0 ? { t } : {};
   },
+  // Signed-in pages are never served from the HTTP cache (Back after
+  // signing out would show them again).
+  headers: () => ({ "Cache-Control": "no-store" }),
   loaderDeps: ({ search }) => ({ t: search.t }),
-  beforeLoad: async ({ context, location }) => {
+  beforeLoad: async ({ context, location, matches }) => {
     try {
       await context.queryClient.query({
         ...shellQueries.me,
         staleTime: Infinity,
       });
     } catch (error) {
-      if (error instanceof ApiError && error.code === "unauthorized")
+      if (error instanceof ApiError && error.code === "unauthorized") {
+        // An unknown address is not worth signing in for.
+        if (matches.some((match) => match.routeId === "/_app/$"))
+          throw notFound();
         throw redirect({ to: "/login", search: { next: location.href } });
+      }
       throw error;
     }
   },
@@ -34,9 +49,29 @@ export const Route = createFileRoute("/_app")({
       deps.t ? queryClient.query(taskQuery(deps.t)).catch(() => null) : null,
     ]);
   },
-  component: () => (
+  component: AppRoute,
+});
+
+function AppRoute() {
+  const router = useRouter();
+  const client = useQueryClient();
+  // A page restored from the back/forward cache may belong to a session that
+  // has ended since: check it again, which sends a signed-out visitor to /login.
+  useEffect(() => {
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      void client.invalidateQueries({
+        queryKey: shellQueries.me.queryKey,
+        refetchType: "none",
+      });
+      void router.invalidate();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [client, router]);
+  return (
     <AppShell>
       <Outlet />
     </AppShell>
-  ),
-});
+  );
+}

@@ -272,7 +272,7 @@ const Row = memo(function Row({
             </span>
           )}
           {taskNum !== undefined && (
-            <span className="shrink-0 font-mono text-[12px] text-text-3 max-sm:hidden">
+            <span className="shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3 max-sm:hidden">
               {taskId(taskNum)}
             </span>
           )}
@@ -395,6 +395,7 @@ export function Timeline({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [extra, setExtra] = useState(() => new Map<string, number>());
   const [adding, setAdding] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
   const [now] = useState(() => new Date());
   const canvas = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -589,7 +590,11 @@ export function Timeline({
     <div ref={root} className="max-w-[760px]">
       <div className="mb-5 flex flex-wrap items-center gap-3">
         {!adding && (
-          <Button icon={<IconPlus size={14} />} onClick={() => setAdding(true)}>
+          <Button
+            ref={addButton}
+            icon={<IconPlus size={14} />}
+            onClick={() => setAdding(true)}
+          >
             Eintrag
           </Button>
         )}
@@ -602,7 +607,10 @@ export function Timeline({
       {adding && (
         <AddEntry
           onAdd={(entry) => add.mutateAsync(entry)}
-          onClose={() => setAdding(false)}
+          onClose={() => {
+            setAdding(false);
+            requestAnimationFrame(() => addButton.current?.focus());
+          }}
         />
       )}
       {loading ? (
