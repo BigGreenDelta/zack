@@ -4,7 +4,11 @@ import { type ReactNode, useState } from "react";
 import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
 import { useScope, useShortcut } from "../keyboard/registry";
-import type { ShortcutId } from "../keyboard/shortcuts";
+import {
+  type AlleView,
+  alleViews,
+  type ShortcutId,
+} from "../keyboard/shortcuts";
 import { useLiveInvalidation } from "../lib/api";
 import { SettingsDialog } from "../settings/Settings";
 import { TranscriptDrop } from "../sources/TranscriptDrop";
@@ -40,6 +44,9 @@ function GlobalShortcuts() {
   useShortcut("undo", actions.undo, { scope: ["app", "panel"] });
   return (
     <>
+      {alleViews.map((view) => (
+        <AlleShortcut key={view} view={view} />
+      ))}
       {allNav.map((item) =>
         item.shortcut ? (
           <NavShortcut key={item.to} id={item.shortcut} to={item.to} />
@@ -52,6 +59,21 @@ function GlobalShortcuts() {
 function NavShortcut({ id, to }: { id: ShortcutId; to: NavItem["to"] }) {
   const navigate = useNavigate();
   useShortcut(id, () => void navigate({ to }), { scope: ["app", "panel"] });
+  return null;
+}
+
+function AlleShortcut({ view }: { view: AlleView }) {
+  const navigate = useNavigate();
+  useShortcut(
+    `alle.${view}`,
+    () =>
+      void navigate({
+        to: "/alle",
+        search: (previous) => ({ ...previous, ansicht: view }),
+        resetScroll: false,
+      }),
+    { scope: ["app", "panel"] },
+  );
   return null;
 }
 

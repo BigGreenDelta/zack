@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { opQuery } from "../lib/api";
 import { useActors } from "../shell/data";
@@ -93,27 +93,19 @@ export function ConnectionSnippets() {
 
 /** The last few things agents did, with a link to the full history. */
 export function RecentAgentWork() {
-  const { agents, byId } = useActors();
-  // One small query per agent: the audit trail has no "agents only" filter.
-  const results = useQueries({
-    queries: agents.map((agent) =>
-      opQuery("history.list", { actor: agent.handle, limit: 6 }),
-    ),
-  });
-  const loaded = results.every((result) => result.data);
-  const events = results.flatMap((result) => result.data ?? []);
-  const recent = events
-    .sort((a, b) => parseTime(b.at) - parseTime(a.at))
-    .slice(0, 6);
+  const { byId } = useActors();
+  const { data: recent } = useQuery(
+    opQuery("history.list", { agentsOnly: true, limit: 6 }),
+  );
   return (
     <div className="flex flex-col">
-      {loaded && recent.length === 0 && (
+      {recent?.length === 0 && (
         <p className="py-3 text-meta text-text-3">
           Noch nichts. Sobald ein Agent arbeitet, steht es hier.
         </p>
       )}
       <ul className="flex flex-col">
-        {recent.map((event) => {
+        {recent?.map((event) => {
           const actor = event.actorId ? byId.get(event.actorId) : undefined;
           return (
             <li
@@ -142,6 +134,7 @@ export function RecentAgentWork() {
       </ul>
       <Link
         to="/verlauf"
+        search={{ agents: true }}
         className="mt-2 self-start rounded-control text-meta text-text-2 underline decoration-white/25 underline-offset-2 outline-none hover-fine:decoration-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
       >
         Alles im Verlauf

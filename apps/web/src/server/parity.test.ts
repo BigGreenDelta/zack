@@ -176,3 +176,22 @@ it("validates the selected action and rejects readonly writes", async () => {
     /^action: Choose get, list, links, tags, next\.$/,
   );
 });
+
+it("advertises and accepts both forms of the source text field", async () => {
+  const rpc = mcpClient(false);
+  const { result } = await rpc("tools/list");
+  const source = result.tools.find((tool: Tool) => tool.name === "zack_source");
+  expect(source.inputSchema.properties.text.anyOf).toEqual([
+    expect.objectContaining({ type: "string" }),
+    expect.objectContaining({ type: "boolean" }),
+  ]);
+  const { result: called } = await rpc("tools/call", {
+    name: "zack_source",
+    arguments: {
+      action: "get",
+      id: "730c3964-72e8-47d7-af09-6d506f6e8dde",
+      text: true,
+    },
+  });
+  expect(called.structuredContent).toEqual({ data: "source.get" });
+});

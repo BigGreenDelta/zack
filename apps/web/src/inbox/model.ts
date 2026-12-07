@@ -14,8 +14,8 @@ export type InboxCard = {
   kind: InboxKind;
   num: number;
   title: string;
+  row: InboxItem;
   options: string[] | null;
-  commentId: string | null;
   createdAt: string;
   items: InboxItem[];
 };
@@ -49,8 +49,11 @@ export function buildCards(items: InboxItem[]): InboxCard[] {
       kind: lead.kind,
       num: lead.task as number,
       title: lead.title ?? "",
-      options: group.find((item) => item.options?.length)?.options ?? null,
-      commentId: lead.commentId,
+      row: lead,
+      options:
+        (lead.kind === "answer" || lead.kind === "assigned") && !lead.answer
+          ? lead.options
+          : null,
       createdAt: oldest.createdAt,
       items: group,
     };

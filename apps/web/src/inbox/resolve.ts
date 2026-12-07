@@ -4,7 +4,6 @@ import { useCallback } from "react";
 import { shellQueries } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
-import { taskQuery } from "../tasks/queries";
 import type { Direction, InboxCard, InboxItem, InboxKind } from "./model";
 
 type ClearStep = { name: "inbox.clear"; input: OpInput<"inbox.clear"> };
@@ -34,7 +33,6 @@ export function useInboxCache() {
  * even when it takes several ops. Resolves to false when the server refused.
  */
 export function useResolveCard() {
-  const client = useQueryClient();
   const actions = useTaskActions();
   const openTask = useOpenTask();
   const cache = useInboxCache();
@@ -50,9 +48,6 @@ export function useResolveCard() {
             name: "inbox.clear",
             input: { id: item.id, action },
           }));
-      const status = async () =>
-        (await client.query({ ...taskQuery(card.num), staleTime: 5_000 }))
-          .status;
       /** Only inbox items change: the first clear leads, the rest follow. */
       const clearOnly = (steps: ClearStep[], undoLabel: string) => {
         const [first, ...chain] = steps;
@@ -84,7 +79,7 @@ export function useResolveCard() {
           });
         } else if (own && dir === "accept") {
           const steps = clears(["assigned", "answer"], "accepted");
-          if ((await status()) === "backlog")
+          if (card.row.status === "backlog")
             await actions.run({
               task,
               name: "task.status",
@@ -96,7 +91,7 @@ export function useResolveCard() {
           else await clearOnly(steps, "Angenommen");
         } else if (own && dir === "later") {
           const steps = clears(["assigned", "answer"], "later");
-          if ((await status()) !== "backlog")
+          if (card.row.status !== "backlog")
             await actions.run({
               task,
               name: "task.status",
@@ -139,11 +134,11 @@ export function useResolveCard() {
             input: { id },
             undoLabel: "Verlängert",
           });
-        } else if (card.kind === "suggestion" && card.commentId) {
+        } else if (card.kind === "suggestion" && card.row.commentId) {
           await actions.run({
             task,
             name: dir === "accept" ? "suggestion.apply" : "suggestion.dismiss",
-            input: { id: card.commentId },
+            input: { id: card.row.commentId },
             undoLabel:
               dir === "accept" ? "Vorschlag übernommen" : "Vorschlag verworfen",
           });
@@ -160,6 +155,6 @@ export function useResolveCard() {
         return false;
       }
     },
-    [actions, cache, client, openTask],
+    [actions, cache, openTask],
   );
 }

@@ -13,6 +13,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -25,9 +26,11 @@ import {
   datetime,
   daysAfter,
   getActor,
+  getProject,
   getTask,
   limit,
   notify,
+  projectRef,
   recordId,
   searchLike,
   stamp,
@@ -253,20 +256,29 @@ const search = defineOp({
   },
 });
 
+const cursor = alias(s.event, "cursor");
+
 const historyList = defineOp({
   name: "history.list",
   summary: "Read the audit trail.",
   kind: "read",
   input: z.strictObject({
     actor: actorRef.optional(),
+    agentsOnly: z.boolean().optional().describe("Only agent events."),
+    project: projectRef.optional(),
+    before: recordId.optional().describe("Event ID cursor."),
     task: taskRef.optional(),
     entity: z.enum(s.entity.enumValues).optional().describe("Entity type."),
     entityId: recordId.optional().describe("Entity UUID."),
     limit,
   }),
-  async handler(ctx, { actor, task, entity, entityId, limit }) {
+  async handler(
+    ctx,
+    { actor, agentsOnly, project, before, task, entity, entityId, limit },
+  ) {
     const author = actor ? await getActor(ctx, actor, false) : undefined;
     const affectedTask = task ? await getTask(ctx, task) : undefined;
+    const scope = project ? await getProject(ctx, project) : undefined;
     const rows = await ctx.db
       .select({
         id: s.event.id,
@@ -289,6 +301,19 @@ const historyList = defineOp({
         and(
           ne(s.event.op, primeCheckpoint),
           author ? eq(s.event.actorId, author.id) : undefined,
+          agentsOnly ? eq(s.actor.kind, "agent") : undefined,
+          scope ? projectEvents(scope.id) : undefined,
+          before
+            ? sql`(${s.event.at}, ${s.event.createdAt}, ${s.event.id}) <
+                (${ctx.db
+                  .select({
+                    at: cursor.at,
+                    createdAt: cursor.createdAt,
+                    id: cursor.id,
+                  })
+                  .from(cursor)
+                  .where(eq(cursor.id, before))})`
+            : undefined,
           entity ? eq(s.event.entity, entity) : undefined,
           entityId ? eq(s.event.entityId, entityId) : undefined,
           affectedTask
@@ -301,7 +326,7 @@ const historyList = defineOp({
             : undefined,
         ),
       )
-      .orderBy(desc(s.event.at), desc(s.event.createdAt))
+      .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
       .limit(limit ?? 100);
     return rows.map(({ before, after, ...row }) => ({
       ...row,
@@ -310,6 +335,31 @@ const historyList = defineOp({
     }));
   },
 });
+
+function projectEvents(id: string) {
+  const snapshots = [s.event.before, s.event.after];
+  return or(
+    and(eq(s.event.entity, "project"), eq(s.event.entityId, id)),
+    ...snapshots.map((snapshot) =>
+      or(
+        sql`${snapshot}->>'projectId' = ${id}`,
+        and(
+          eq(s.event.entity, "project"),
+          sql`${snapshot}->>'parentId' = ${id}`,
+        ),
+      ),
+    ),
+    sql`exists (
+      select 1 from ${s.task}
+      where ${s.task.projectId} = ${id}
+        and ${s.task.id}::text in (
+          ${s.event.before}->>'taskId', ${s.event.after}->>'taskId',
+          ${s.event.before}->>'fromId', ${s.event.after}->>'fromId',
+          ${s.event.before}->>'toId', ${s.event.after}->>'toId'
+        )
+    )`,
+  );
+}
 
 const sqlTaskId = (column: typeof s.event.before | typeof s.event.after) =>
   sql<string>`${column}->>'taskId'`;

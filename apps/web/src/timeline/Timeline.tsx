@@ -16,7 +16,6 @@ import {
 import { revertLatest, useUndo } from "../history/undo";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../lib/api";
-import { useTaskIndex } from "../projects/data";
 import { shortDate, sinceLabel, spanLabel, toDate } from "../projects/time";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -400,7 +399,6 @@ export function Timeline({
   const canvas = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ id: string; y: number } | null>(null);
-  const tasks = useTaskIndex(entries.some((e) => e.taskId));
 
   const layout = useMemo(
     () => layoutTimeline(entries, zoom, now, extra),
@@ -526,6 +524,7 @@ export function Timeline({
           body: null,
           project: project.slug,
           taskId: null,
+          task: null,
           sourceId: null,
           actorId: me.id,
         },
@@ -648,7 +647,7 @@ export function Timeline({
               visible={layout.visible.has(entry.id)}
               showDate={showDate.get(entry.id) ?? false}
               expanded={expanded === entry.id}
-              taskNum={entry.taskId ? tasks.get(entry.taskId)?.num : undefined}
+              taskNum={entry.task ?? undefined}
               onToggle={onToggle}
               onRemove={onRemove}
               onMeasure={onMeasure}

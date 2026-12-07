@@ -36,7 +36,13 @@ function matches(
   if (filter.mine && row.assignee !== me) return false;
   if (filter.assignee !== undefined && row.assignee !== filter.assignee)
     return false;
-  if (filter.project && row.project !== filter.project) return false;
+  if (filter.project && row.project !== filter.project) {
+    if (!filter.subprojects) return false;
+    const project = projects.find((p) => p.slug === filter.project);
+    const child = projects.find((p) => p.slug === row.project);
+    if (!project || child?.parentId !== project.id || child.archivedAt)
+      return false;
+  }
   if (filter.tier) {
     const project = projects.find((p) => p.slug === row.project);
     if (project?.tier !== filter.tier) return false;
@@ -73,6 +79,7 @@ export function patchTaskCache(
   patch: TaskPatch,
   me: string,
 ) {
+  const trashedAt = patch.status === "trash" ? new Date().toISOString() : null;
   const projects =
     client.getQueryData<Project[]>(opKey("project.list", {})) ?? [];
   const lists = client.getQueriesData<TaskCard[]>({
@@ -87,13 +94,21 @@ export function patchTaskCache(
       key,
       rows.flatMap((row) => {
         if (row.num !== num) return [row];
-        const next = { ...row, ...patch };
+        const next = {
+          ...row,
+          ...patch,
+          trashedAt: patch.status ? trashedAt : row.trashedAt,
+        };
         return matches(next, filter, me, projects) ? [next] : [];
       }),
     );
   }
   if (detail)
-    client.setQueryData<TaskDetail>(detailKey, { ...detail, ...patch });
+    client.setQueryData<TaskDetail>(detailKey, {
+      ...detail,
+      ...patch,
+      trashedAt: patch.status ? trashedAt : detail.trashedAt,
+    });
   return () => {
     for (const [key, rows] of lists) client.setQueryData(key, rows);
     if (detail) client.setQueryData(detailKey, detail);

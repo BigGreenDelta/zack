@@ -1,12 +1,8 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Fragment, useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useShortcut } from "../../keyboard/registry";
 import { CreateProject } from "../../projects/CreateProject";
-import {
-  openTasksQuery,
-  useOpenCounts,
-  useProjectActions,
-} from "../../projects/data";
+import { useProjectActions } from "../../projects/data";
 import { ProjectRow } from "../../projects/ProjectRow";
 import { freshness } from "../../projects/time";
 import { useProjects } from "../../shell/data";
@@ -16,9 +12,8 @@ import { Button } from "../../ui/Button";
 import { IconPlus } from "../../ui/icons";
 
 export const Route = createFileRoute("/_app/projekte/")({
-  loader: async ({ context }) => {
-    await context.queryClient.query(openTasksQuery).catch(() => null);
-  },
+  validateSearch: (search: Record<string, unknown>): { neu?: true } =>
+    search.neu === true ? { neu: true } : {},
   head: () => ({ meta: [{ title: "Projekte · Zack" }] }),
   component: Projects,
 });
@@ -46,9 +41,9 @@ function needsStand(project: Project) {
 
 function Projects() {
   const { list } = useProjects();
-  const counts = useOpenCounts();
   const actions = useProjectActions();
-  const navigate = useNavigate();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const { neu } = Route.useSearch();
   const tree = useMemo(() => buildTree(list), [list]);
   const [selected, setSelected] = useState<string | null>(null);
   /** Which create row is open: a tier, or a parent project's id. */
@@ -62,6 +57,16 @@ function Projects() {
     [tree],
   );
   const current = order.find((p) => p.slug === selected);
+  const createTier = current?.tier ?? "firma";
+  useEffect(() => {
+    if (!neu) return;
+    setCreating(createTier);
+    void navigate({
+      search: (previous) => ({ ...previous, neu: undefined }),
+      replace: true,
+      resetScroll: false,
+    });
+  }, [neu, createTier, navigate]);
   const onSelect = useCallback(
     (project: Project) => setSelected(project.slug),
     [],
@@ -101,7 +106,7 @@ function Projects() {
     if (current)
       void navigate({ to: "/projekte/$slug", params: { slug: current.slug } });
   });
-  useShortcut("project.new", () => setCreating(current?.tier ?? "firma"));
+  useShortcut("project.new", () => setCreating(createTier));
 
   const missing = list.filter(needsStand).length;
   return (
@@ -125,7 +130,7 @@ function Projects() {
           <Button
             icon={<IconPlus size={14} />}
             shortcut="project.new"
-            onClick={() => setCreating(current?.tier ?? "firma")}
+            onClick={() => setCreating(createTier)}
           >
             Neues Projekt
           </Button>
@@ -153,7 +158,6 @@ function Projects() {
                   <Fragment key={project.id}>
                     <ProjectRow
                       project={project}
-                      count={counts.get(project.slug)}
                       selected={project.slug === selected}
                       canNest={!project.parentId}
                       onSelect={onSelect}
@@ -167,7 +171,6 @@ function Projects() {
                           <ProjectRow
                             key={child.id}
                             project={child}
-                            count={counts.get(child.slug)}
                             nested
                             selected={child.slug === selected}
                             canNest={false}

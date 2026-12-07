@@ -112,6 +112,10 @@ export function createZackMcp(
         const fieldKey = wireKey(key);
         const previous = fields[fieldKey];
         if (!previous) fields[fieldKey] = field;
+        else if (previous.type !== field.type)
+          fields[fieldKey] = {
+            anyOf: [...(previous.anyOf ?? [previous]), field],
+          };
         else if (previous.enum && field.enum)
           previous.enum = [...new Set([...previous.enum, ...field.enum])];
         else if (!field.enum) delete previous.enum;

@@ -1,12 +1,11 @@
 import {
-  keepPreviousData,
+  useInfiniteQuery,
   useMutation,
-  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useMemo, useState } from "react";
-import { ApiError, errorText, op, opQuery } from "../lib/api";
+import { ApiError, errorText, op } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { clockTime, toDate } from "../projects/time";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -27,9 +26,7 @@ import {
   type Target,
 } from "./describe";
 
-const PAGE = 100;
-/** `history.list` returns at most 500 events and has no cursor. */
-const MAX = 500;
+import { type HistoryFilters, historyQuery } from "./queries";
 
 const viaLabel: Record<string, string> = {
   cli: "über die CLI",
@@ -245,18 +242,16 @@ function RevertDialog({
  * The audit trail, newest first, grouped by day. Humans and agents look
  * different; every entry can be opened and reverted.
  */
-export function HistoryFeed({
-  actor,
-  agentsOnly,
-}: {
-  actor?: string;
-  agentsOnly: boolean;
-}) {
-  const [limit, setLimit] = useState(PAGE);
-  const { data, isPending, isFetching } = useQuery({
-    ...opQuery("history.list", { actor, limit }),
-    placeholderData: keepPreviousData,
-  });
+export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
+  const {
+    data,
+    isPending,
+    isError,
+    error,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery(historyQuery({ actor, project, agentsOnly }));
   const actors = useActors();
   const { byId: projects } = useProjects();
   const tasks = useTaskIndex();
@@ -265,7 +260,7 @@ export function HistoryFeed({
   const [reverting, setReverting] = useState<HistoryEvent | null>(null);
   const [now] = useState(() => new Date());
 
-  const events = data ?? [];
+  const events = useMemo(() => data?.pages.flat() ?? [], [data]);
   const lookup = useMemo<Lookup>(() => {
     const byId = new Map(events.map((e) => [e.id, e]));
     return {
@@ -280,16 +275,13 @@ export function HistoryFeed({
     [events],
   );
   const days = useMemo(() => {
-    const shown = agentsOnly
-      ? events.filter((e) => e.actorKind === "agent")
-      : events;
     const groups = new Map<string, HistoryEvent[]>();
-    for (const event of shown) {
+    for (const event of events) {
       const day = isoDate(toDate(event.at));
       groups.set(day, [...(groups.get(day) ?? []), event]);
     }
     return [...groups];
-  }, [events, agentsOnly]);
+  }, [events]);
 
   const onOpen = (target: Target) => {
     if (target.to === "task") openTask(target.num);
@@ -304,6 +296,7 @@ export function HistoryFeed({
   };
 
   if (isPending) return <div className="min-h-48" />;
+  if (isError && !data) return <EmptyState>{errorText(error)}</EmptyState>;
   if (!days.length)
     return (
       <EmptyState>
@@ -350,20 +343,14 @@ export function HistoryFeed({
         ))}
       </div>
       <div className="mt-6 flex justify-center">
-        {events.length >= limit && limit < MAX ? (
+        {hasNextPage && (
           <Button
             variant="ghost"
-            disabled={isFetching}
-            onClick={() => setLimit((n) => Math.min(MAX, n + PAGE))}
+            disabled={isFetchingNextPage}
+            onClick={() => void fetchNextPage()}
           >
-            {isFetching ? "Lädt …" : "Ältere laden"}
+            {isFetchingNextPage ? "Lädt …" : "Ältere laden"}
           </Button>
-        ) : (
-          events.length >= MAX && (
-            <p className="text-meta text-text-3">
-              Hier stehen die letzten {MAX} Änderungen.
-            </p>
-          )
         )}
       </div>
       <RevertDialog

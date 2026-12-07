@@ -6,7 +6,6 @@ import { cx } from "../ui/cx";
 import { IconMore, IconPlus, IconTrash } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
-import type { OpenCount } from "./data";
 import { StandSnippet } from "./Stand";
 
 /** Rose gold dot for Sales, gunmetal for Produkt, a quiet dot otherwise. */
@@ -32,7 +31,7 @@ function SideSplit({
   count,
   focus,
 }: {
-  count?: OpenCount;
+  count: Project["open"];
   focus: Project["focus"];
 }) {
   return (
@@ -54,7 +53,7 @@ function SideSplit({
           />
           <span className="max-sm:sr-only">{sideLabel[side]}</span>
           <span className={focus === side ? "text-text" : undefined}>
-            {count?.[side] ?? 0}
+            {count[side]}
           </span>
         </span>
       ))}
@@ -64,7 +63,6 @@ function SideSplit({
 
 export type ProjectRowProps = {
   project: Project;
-  count?: OpenCount;
   nested?: boolean;
   selected: boolean;
   /** Sub-projects nest one level; a child cannot get children. */
@@ -80,7 +78,6 @@ export type ProjectRowProps = {
  */
 export const ProjectRow = memo(function ProjectRow({
   project,
-  count,
   nested = false,
   selected,
   canNest,
@@ -88,6 +85,7 @@ export const ProjectRow = memo(function ProjectRow({
   onAddChild,
   onArchive,
 }: ProjectRowProps) {
+  const count = project.open;
   const product = project.tier === "produkt";
   const pending = project.id.startsWith("temp-");
   return (
@@ -133,10 +131,10 @@ export const ProjectRow = memo(function ProjectRow({
           <span
             className={cx(
               "text-meta tabular whitespace-nowrap",
-              count?.total ? "text-text-2" : "text-text-3",
+              count.total ? "text-text-2" : "text-text-3",
             )}
           >
-            {count?.total ? `${count.total} offen` : "nichts offen"}
+            {count.total ? `${count.total} offen` : "nichts offen"}
           </span>
         )}
         <Menu

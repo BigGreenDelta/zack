@@ -7,6 +7,8 @@ import { Tokens, tokensQuery } from "../../agents/Tokens";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/agents")({
+  validateSearch: (search: Record<string, unknown>): { neu?: true } =>
+    search.neu === true ? { neu: true } : {},
   loader: ({ context }) => context.queryClient.query(tokensQuery()),
   head: () => ({ meta: [{ title: "Agents · Zack" }] }),
   component: Agents,
@@ -38,6 +40,7 @@ function Section({
 
 /** `/agents`: the onboarding handshake, agents and their tokens, recent agent work. */
 function Agents() {
+  const { neu } = Route.useSearch();
   return (
     <PageColumn>
       <PageHeader
@@ -51,7 +54,7 @@ function Agents() {
           title="Agents"
           hint="Jeder Agent hat ein eigenes Kürzel und eigene Tokens. So siehst du im Verlauf, wer was getan hat."
         >
-          <AgentList />
+          <AgentList requested={neu === true} />
         </Section>
         <Section
           id="my-tokens"

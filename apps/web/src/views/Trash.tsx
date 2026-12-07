@@ -22,7 +22,7 @@ export function Trash() {
   const [open, setOpen] = useState(false);
   const { data = [] } = useQuery(opQuery("task.list", trashFilter));
   const tasks = [...data].sort((a, b) =>
-    b.updatedAt.localeCompare(a.updatedAt),
+    (b.trashedAt ?? "").localeCompare(a.trashedAt ?? ""),
   );
   const listId = useId();
   const count =
@@ -101,7 +101,9 @@ function TrashRow({ task }: { task: TaskCard }) {
           </span>
           <span className="block truncate text-meta text-text-3">
             {project ? `${project.name} · ` : ""}
-            {timeAgo(task.updatedAt)} weggeworfen
+            {task.trashedAt
+              ? `${timeAgo(task.trashedAt)} weggeworfen`
+              : "Weggeworfen"}
           </span>
         </button>
         {!asking && (

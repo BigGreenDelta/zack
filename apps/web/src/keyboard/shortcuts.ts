@@ -93,6 +93,12 @@ export const shortcuts = {
   "inbox.pass": { keys: ["ArrowUp"], label: "Weitergeben", group: "Inbox" },
   "inbox.drop": { keys: ["ArrowDown"], label: "Ablehnen", group: "Inbox" },
 
+  "alle.list": { keys: ["g l"], label: "Alle: Liste", group: "Navigation" },
+  "alle.board": { keys: ["g o"], label: "Alle: Board", group: "Navigation" },
+  "alle.table": { keys: ["g e"], label: "Alle: Tabelle", group: "Navigation" },
+  "alle.graph": { keys: ["g r"], label: "Alle: Graph", group: "Navigation" },
+  "agent.new": { keys: ["n"], label: "Neuer Agent", group: "Allgemein" },
+
   "project.new": {
     keys: ["Shift+N"],
     label: "Neues Projekt",
@@ -133,6 +139,9 @@ export const shortcuts = {
     group: "Wiki",
   },
 } as const satisfies Record<string, ShortcutDef>;
+
+export const alleViews = ["list", "board", "table", "graph"] as const;
+export type AlleView = (typeof alleViews)[number];
 
 export type ShortcutId = keyof typeof shortcuts;
 

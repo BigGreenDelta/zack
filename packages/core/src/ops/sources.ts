@@ -1,5 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, not, or, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gte,
+  inArray,
+  isNull,
+  not,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import { extractBatches, normalizeEvidence } from "../ai/batches.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
@@ -479,6 +491,15 @@ export async function resumeSources(
     );
 }
 
+const draftCounts = {
+  total: count(s.task.id),
+  pending:
+    sql<number>`count(${s.task.id}) filter (where ${s.task.status} = 'draft')`.mapWith(
+      Number,
+    ),
+};
+const sourceTasks = eq(s.task.sourceId, s.source.id);
+
 const list = defineOp({
   name: "source.list",
   summary: "List previously ingested sources.",
@@ -502,15 +523,18 @@ const list = defineOp({
         occurredAt: s.source.occurredAt,
         status: s.source.status,
         error: s.source.error,
+        drafts: draftCounts,
       })
       .from(s.source)
       .leftJoin(s.project, eq(s.project.id, s.source.projectId))
+      .leftJoin(s.task, sourceTasks)
       .where(
         and(
           parent ? eq(s.source.projectId, parent.id) : undefined,
           status ? eq(s.source.status, status) : undefined,
         ),
       )
+      .groupBy(s.source.id, s.project.slug)
       .orderBy(desc(s.source.occurredAt))
       .limit(limit ?? 100);
   },
@@ -520,12 +544,22 @@ const get = defineOp({
   summary: "Read a source and its processing status.",
   kind: "read",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Source ID.") }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({
+    id: recordId.describe("Source ID."),
+    text: z.boolean().optional().describe("Include source text."),
+  }),
+  async handler(ctx, { id, text }) {
+    const { text: _text, ...metadata } = getTableColumns(s.source);
     const [row] = await ctx.db
-      .select()
+      .select({
+        ...metadata,
+        ...(text ? { text: s.source.text } : {}),
+        drafts: draftCounts,
+      })
       .from(s.source)
-      .where(eq(s.source.id, id));
+      .leftJoin(s.task, sourceTasks)
+      .where(eq(s.source.id, id))
+      .groupBy(s.source.id);
     return found(row, "Source");
   },
 });

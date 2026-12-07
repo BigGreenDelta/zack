@@ -67,6 +67,7 @@ const listInput = z.strictObject({
   ...assign,
   mine: z.boolean().optional().describe("Only tasks assigned to me."),
   project: projectRef.optional(),
+  subprojects: z.boolean().optional().describe("Include active subprojects."),
   tier: z.enum(s.tier.enumValues).optional().describe("Project tier."),
   status: status.optional(),
   statuses: z.array(status).optional().describe("Only these statuses."),
@@ -218,7 +219,17 @@ export async function listTasks(
           : input.assignee === null
             ? isNull(s.task.assigneeId)
             : undefined,
-        project ? eq(s.task.projectId, project.id) : undefined,
+        project
+          ? or(
+              eq(s.task.projectId, project.id),
+              input.subprojects
+                ? and(
+                    eq(s.project.parentId, project.id),
+                    isNull(s.project.archivedAt),
+                  )
+                : undefined,
+            )
+          : undefined,
         input.tier ? eq(s.project.tier, input.tier) : undefined,
         input.weight ? eq(s.task.weight, input.weight) : undefined,
         input.priority ? eq(s.task.priority, input.priority) : undefined,

@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { type AlleView, alleViews } from "../../keyboard/shortcuts";
 import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -14,7 +15,12 @@ import {
 import { type ViewDef, viewById, views } from "../../views/registry";
 
 export const Route = createFileRoute("/_app/alle")({
-  validateSearch: parseAlleSearch,
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): AlleSearch & { ansicht?: AlleView } => ({
+    ...parseAlleSearch(search),
+    ansicht: alleViews.find((view) => view === search.ansicht),
+  }),
   loaderDeps: ({ search }) => parseAlleSearch(search),
   loader: ({ context: { queryClient }, deps }) =>
     queryClient.query(opQuery("task.list", toTaskFilter(deps))),
@@ -23,17 +29,18 @@ export const Route = createFileRoute("/_app/alle")({
 });
 
 /** The chosen view, remembered per user in this browser. */
-function useStoredView(handle: string) {
+function useStoredView(handle: string, requested?: AlleView) {
   const key = `zack.alle.view.${handle}`;
   const [id, setId] = useState<string>(views[0].id);
   useEffect(() => {
     try {
       const stored = localStorage.getItem(key);
-      if (stored) setId(viewById(stored).id);
+      if (requested) localStorage.setItem(key, requested);
+      setId(viewById(requested ?? stored).id);
     } catch {
       // Storage may be blocked; the default view is fine.
     }
-  }, [key]);
+  }, [key, requested]);
   const choose = (next: string) => {
     setId(next);
     try {
@@ -42,14 +49,23 @@ function useStoredView(handle: string) {
       // Not remembered this time.
     }
   };
-  return [viewById(id), choose] as const;
+  return [viewById(requested ?? id), choose] as const;
 }
 
 function Alle() {
-  const search = Route.useSearch();
+  const { ansicht, ...search } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const me = useMe();
-  const [view, setView] = useStoredView(me.handle);
+  const [view, setView] = useStoredView(me.handle, ansicht);
+  const chooseView = (id: string) => {
+    setView(id);
+    if (ansicht)
+      void navigate({
+        search: (previous) => ({ ...previous, ansicht: undefined }),
+        replace: true,
+        resetScroll: false,
+      });
+  };
   const filter = toTaskFilter(
     view.ownsStatus ? { ...search, status: undefined } : search,
   );
@@ -58,7 +74,10 @@ function Alle() {
 
   const update = (patch: Partial<AlleSearch>) =>
     void navigate({
-      search: (previous) => parseAlleSearch({ ...previous, ...patch }),
+      search: (previous) => ({
+        ...parseAlleSearch({ ...previous, ...patch }),
+        ansicht,
+      }),
       replace: true,
       resetScroll: false,
     });
@@ -73,7 +92,7 @@ function Alle() {
             {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
           </span>
         }
-        actions={<ViewSwitch current={view} onChange={setView} />}
+        actions={<ViewSwitch current={view} onChange={chooseView} />}
       />
       <div className="pb-5">
         <FilterBar

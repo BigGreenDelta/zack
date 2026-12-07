@@ -55,6 +55,7 @@ export function useTaskActions() {
   return useMemo(() => {
     const refresh = (num: number) => {
       void client.invalidateQueries({ queryKey: opKey("task.list") });
+      void client.invalidateQueries({ queryKey: opKey("project.list") });
       void client.invalidateQueries({
         queryKey: opKey("task.get", { id: num }),
       });

@@ -6,30 +6,8 @@ import { shellQueries } from "../shell/data";
 import type { Project, Side, Status, TaskCard, Tier } from "../tasks/model";
 import { toast } from "../ui/Toast";
 
-/** Every open task (drafts included); shared by the counts and the graph. */
+/** Every open task (drafts included); used by the graph. */
 export const openTasksQuery = opQuery("task.list", { limit: 500 });
-
-export type OpenCount = { total: number; sales: number; produkt: number };
-
-/** Open, non-draft tasks per project slug, split by side. */
-export function useOpenCounts() {
-  const { data } = useQuery(openTasksQuery);
-  return useMemo(() => {
-    const counts = new Map<string, OpenCount>();
-    for (const task of data ?? []) {
-      if (!task.project || task.status === "draft") continue;
-      const count = counts.get(task.project) ?? {
-        total: 0,
-        sales: 0,
-        produkt: 0,
-      };
-      count.total += 1;
-      if (task.side) count[task.side] += 1;
-      counts.set(task.project, count);
-    }
-    return counts;
-  }, [data]);
-}
 
 const allStatuses: Status[] = [
   "draft",
@@ -43,14 +21,14 @@ const allStatuses: Status[] = [
 
 /**
  * Task numbers and titles by id, for records that point at a task by its
- * UUID (timeline entries, comments and links in the history).
+ * UUID (comments and links in the history).
  */
 export const taskIndexQuery = opQuery("task.list", {
   statuses: allStatuses,
   limit: 500,
 });
-export function useTaskIndex(enabled = true) {
-  const { data } = useQuery({ ...taskIndexQuery, enabled });
+export function useTaskIndex() {
+  const { data } = useQuery(taskIndexQuery);
   return useMemo(
     () =>
       new Map<string, Pick<TaskCard, "num" | "title">>(
@@ -133,6 +111,7 @@ export function useProjectActions() {
           color: null,
           sort: 0,
           archivedAt: null,
+          open: { total: 0, sales: 0, produkt: 0 },
         };
         return optimistic(
           (current) => [...current, temp],

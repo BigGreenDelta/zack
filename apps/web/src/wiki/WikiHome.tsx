@@ -1,5 +1,5 @@
-import { Link } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useMemo } from "react";
 import { useProjects } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
 import { timeAgo } from "../tasks/model";
@@ -11,7 +11,17 @@ import { requestNewDoc, useWide } from "./layout-state";
 import { parseTime } from "./model";
 
 /** `/wiki`: recently changed documents next to the tree; the tree itself on phones. */
-export function WikiHome() {
+export function WikiHome({ requested }: { requested: boolean }) {
+  const navigate = useNavigate({ from: "/wiki/" });
+  useEffect(() => {
+    if (!requested) return;
+    requestNewDoc();
+    void navigate({
+      search: (previous) => ({ ...previous, neu: undefined }),
+      replace: true,
+      resetScroll: false,
+    });
+  }, [requested, navigate]);
   const { docs } = useSections();
   const { bySlug } = useProjects();
   const wide = useWide();

@@ -1,5 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { type FormEvent, useEffect, useId, useState } from "react";
+import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey } from "../lib/api";
 import { handlePattern, handleRule } from "../settings/Settings";
 import { useActors, useMe } from "../shell/data";
@@ -14,10 +16,21 @@ import { Tokens } from "./Tokens";
  * My agents (the owner sees every agent), each with its tokens, plus an
  * inline form to create one.
  */
-export function AgentList() {
+export function AgentList({ requested }: { requested: boolean }) {
   const me = useMe();
   const { agents, byId } = useActors();
   const [adding, setAdding] = useState(false);
+  const navigate = useNavigate({ from: "/agents" });
+  useShortcut("agent.new", () => setAdding(true));
+  useEffect(() => {
+    if (!requested) return;
+    setAdding(true);
+    void navigate({
+      search: (previous) => ({ ...previous, neu: undefined }),
+      replace: true,
+      resetScroll: false,
+    });
+  }, [requested, navigate]);
   const visible = agents.filter(
     (agent) => agent.ownerId === me.id || me.role === "owner",
   );
@@ -30,7 +43,11 @@ export function AgentList() {
         <EmptyState
           className="min-h-32 rounded-card border border-dashed border-line"
           action={
-            <Button icon={<IconPlus />} onClick={() => setAdding(true)}>
+            <Button
+              icon={<IconPlus />}
+              shortcut="agent.new"
+              onClick={() => setAdding(true)}
+            >
               Agent anlegen
             </Button>
           }
@@ -72,6 +89,7 @@ export function AgentList() {
           <Button
             variant="ghost"
             icon={<IconPlus />}
+            shortcut="agent.new"
             onClick={() => setAdding(true)}
             className="self-start"
           >

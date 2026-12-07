@@ -1,5 +1,5 @@
-import { useQueries } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { useShortcut } from "../keyboard/registry";
 import { opQuery } from "../lib/api";
 import { useShell } from "../shell/shell-state";
@@ -16,7 +16,7 @@ import { Kbd } from "../ui/Kbd";
 import { MetalFill } from "../ui/Metal";
 
 export const projectTasksQuery = (slug: string) =>
-  opQuery("task.list", { project: slug, limit: 500 });
+  opQuery("task.list", { project: slug, subprojects: true, limit: 500 });
 
 /** Own tasks first, then one section per sub-project. */
 function sections(
@@ -63,18 +63,11 @@ export function ProjectTasks({
   project: Project;
   subprojects: Project[];
 }) {
-  const family = useMemo(
-    () => [project, ...subprojects],
-    [project, subprojects],
-  );
-  const results = useQueries({
-    queries: family.map((p) => projectTasksQuery(p.slug)),
-  });
-  const groups = family.map((p, index) => ({
+  const { data, isPending } = useQuery(projectTasksQuery(project.slug));
+  const groups = [project, ...subprojects].map((p) => ({
     project: p,
-    tasks: results[index]?.data ?? [],
+    tasks: data?.filter((task) => task.project === p.slug) ?? [],
   }));
-  const loading = results.some((r) => r.isPending);
   const focus = project.focus;
   const [active, setActive] = useState<Side>(focus ?? "sales");
   const product = project.tier === "produkt";
@@ -82,7 +75,7 @@ export function ProjectTasks({
   useShortcut("list.right", () => setActive("produkt"), { enabled: product });
 
   // Nothing yet: keep the space so the page does not jump when tasks arrive.
-  if (loading) return <div className="min-h-48" />;
+  if (isPending) return <div className="min-h-48" />;
 
   if (!product)
     return (
@@ -99,10 +92,7 @@ export function ProjectTasks({
   return (
     <div className="grid gap-x-8 gap-y-10 lg:grid-cols-2">
       {sides.map((side) => {
-        const count = groups.reduce(
-          (n, g) => n + g.tasks.filter((t) => t.side === side).length,
-          0,
-        );
+        const count = groups.reduce((n, g) => n + g.project.open[side], 0);
         const emphasized = !focus || focus === side;
         return (
           <section

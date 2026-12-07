@@ -118,6 +118,7 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
 }
 const creator = alias(s.actor, "creator");
 const author = alias(s.actor, "author");
+const assignee = alias(s.actor, "assignee");
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
@@ -146,6 +147,9 @@ const inboxList = defineOp({
         dueOn: s.task.dueOn,
         expiresAt: s.task.expiresAt,
         options: s.task.options,
+        answer: s.task.answer,
+        assignee: assignee.handle,
+        sourceId: s.task.sourceId,
         commentId: s.inboxItem.commentId,
         comment: s.comment.body,
         patch: s.comment.patch,
@@ -156,6 +160,7 @@ const inboxList = defineOp({
       .from(s.inboxItem)
       .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
       .leftJoin(creator, eq(creator.id, s.task.creatorId))
+      .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
       .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
       .leftJoin(author, eq(author.id, s.comment.authorId))

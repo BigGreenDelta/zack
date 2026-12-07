@@ -1,4 +1,14 @@
-import { and, desc, eq, isNull, lte } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  lte,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
@@ -43,14 +53,35 @@ const list = defineOp({
   }),
   async handler(ctx, { archived, tier, limit }) {
     return ctx.db
-      .select()
+      .select({
+        ...getTableColumns(s.project),
+        open: {
+          total: count(s.task.id),
+          sales:
+            sql<number>`count(${s.task.id}) filter (where ${s.task.side} = 'sales')`.mapWith(
+              Number,
+            ),
+          produkt:
+            sql<number>`count(${s.task.id}) filter (where ${s.task.side} = 'produkt')`.mapWith(
+              Number,
+            ),
+        },
+      })
       .from(s.project)
+      .leftJoin(
+        s.task,
+        and(
+          eq(s.task.projectId, s.project.id),
+          inArray(s.task.status, ["backlog", "todo", "doing", "review"]),
+        ),
+      )
       .where(
         and(
           archived ? undefined : isNull(s.project.archivedAt),
           tier ? eq(s.project.tier, tier) : undefined,
         ),
       )
+      .groupBy(s.project.id)
       .orderBy(s.project.sort, s.project.name)
       .limit(limit ?? 100);
   },
@@ -252,11 +283,13 @@ const timelineList = defineOp({
         body: s.timelineEntry.body,
         project: s.project.slug,
         taskId: s.timelineEntry.taskId,
+        task: s.task.num,
         sourceId: s.timelineEntry.sourceId,
         actorId: s.timelineEntry.actorId,
       })
       .from(s.timelineEntry)
       .leftJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
+      .leftJoin(s.task, eq(s.task.id, s.timelineEntry.taskId))
       .where(
         and(
           parent ? eq(s.timelineEntry.projectId, parent.id) : undefined,

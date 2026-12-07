@@ -1,4 +1,3 @@
-import { useQueries } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { TaskGraph } from "../../graph/TaskGraph";
@@ -27,16 +26,11 @@ export const Route = createFileRoute("/_app/projekte/$slug")({
       : {},
   loader: async ({ context, params }) => {
     const { queryClient } = context;
-    const projects = queryClient.getQueryData(shellQueries.projects.queryKey);
-    const project = projects?.find((p) => p.slug === params.slug);
-    const family = projects?.filter(
-      (p) => p.slug === params.slug || (project && p.parentId === project.id),
-    );
-    await Promise.all(
-      (family ?? []).map((p) =>
-        queryClient.query(projectTasksQuery(p.slug)).catch(() => null),
-      ),
-    );
+    const [projects] = await Promise.all([
+      queryClient.query(shellQueries.projects),
+      queryClient.query(projectTasksQuery(params.slug)).catch(() => null),
+    ]);
+    const project = projects.find((p) => p.slug === params.slug);
     return { name: project?.name };
   },
   head: ({ loaderData }) => ({
@@ -57,16 +51,6 @@ function ProjectPage() {
     [list, project],
   );
   const parent = project?.parentId ? byId.get(project.parentId) : undefined;
-  const counts = useQueries({
-    queries: [project, ...children]
-      .filter((p) => p !== undefined)
-      .map((p) => projectTasksQuery(p.slug)),
-  });
-  const open = counts.reduce(
-    (n, q) => n + (q.data?.filter((t) => t.status !== "draft").length ?? 0),
-    0,
-  );
-
   const show = (next: Tab) =>
     void navigate({
       search: (previous) => ({
@@ -108,7 +92,14 @@ function ProjectPage() {
   const index = tabs.findIndex((t) => t.id === tab);
   return (
     <PageColumn wide={project.tier === "produkt"}>
-      <ProjectHeader project={project} parent={parent} open={open} />
+      <ProjectHeader
+        project={project}
+        parent={parent}
+        open={
+          project.open.total +
+          children.reduce((n, child) => n + child.open.total, 0)
+        }
+      />
       <StandCard project={project} />
       <div
         role="tablist"

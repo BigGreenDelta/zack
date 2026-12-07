@@ -14,6 +14,7 @@ import { statusLabel, type TaskCard, taskId, tierLabel } from "../tasks/model";
 import { useTask } from "../tasks/queries";
 import { Dialog } from "../ui/Dialog";
 import {
+  IconAll,
   IconBacklog,
   IconCheck,
   IconFlag,
@@ -31,7 +32,7 @@ import {
   IconWiki,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
-import type { ShortcutId } from "./shortcuts";
+import { alleViews, type ShortcutId, shortcuts } from "./shortcuts";
 
 const group =
   "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:text-text-3";
@@ -312,6 +313,36 @@ function Palette({ close }: { close: () => void }) {
             Neue Aufgabe
           </Item>
           <Item
+            value={shortcuts["project.new"].label}
+            icon={<IconFolder size={14} />}
+            shortcut="project.new"
+            onSelect={run(
+              () => void navigate({ to: "/projekte", search: { neu: true } }),
+            )}
+          >
+            {shortcuts["project.new"].label}
+          </Item>
+          <Item
+            value={shortcuts["wiki.new"].label}
+            icon={<IconWiki size={14} />}
+            shortcut="wiki.new"
+            onSelect={run(
+              () => void navigate({ to: "/wiki", search: { neu: true } }),
+            )}
+          >
+            {shortcuts["wiki.new"].label}
+          </Item>
+          <Item
+            value={shortcuts["agent.new"].label}
+            icon={<IconUser size={14} />}
+            shortcut="agent.new"
+            onSelect={run(
+              () => void navigate({ to: "/agents", search: { neu: true } }),
+            )}
+          >
+            {shortcuts["agent.new"].label}
+          </Item>
+          <Item
             value="Transkript hier ablegen"
             keywords={["meeting", "treffen", "protokoll", "datei"]}
             icon={<IconTranscript size={14} />}
@@ -352,6 +383,27 @@ function Palette({ close }: { close: () => void }) {
               {item.label}
             </Item>
           ))}
+          {alleViews.map((view) => {
+            const id = `alle.${view}` as const;
+            return (
+              <Item
+                key={id}
+                value={shortcuts[id].label}
+                icon={<IconAll size={14} />}
+                shortcut={id}
+                onSelect={run(
+                  () =>
+                    void navigate({
+                      to: "/alle",
+                      search: (previous) => ({ ...previous, ansicht: view }),
+                      resetScroll: false,
+                    }),
+                )}
+              >
+                {shortcuts[id].label}
+              </Item>
+            );
+          })}
         </Command.Group>
 
         <Command.Group heading="Konto" className={group}>
