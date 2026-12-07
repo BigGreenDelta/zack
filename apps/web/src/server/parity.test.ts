@@ -161,6 +161,15 @@ it("validates the selected action and rejects readonly writes", async () => {
     /unavailable.*title/,
   );
   await expectError(rpc, { action: "unknown" }, /action: Choose.*claim/);
+  const declined = await rpc("tools/call", {
+    name: "zack_task",
+    arguments: {
+      action: "decline",
+      id: "Z-42",
+      reason: `  ${"x".repeat(200)}  `,
+    },
+  });
+  expect(declined.result.structuredContent).toEqual({ data: "task.decline" });
 
   const readonly = mcpClient(true);
   const { result } = await readonly("tools/list");

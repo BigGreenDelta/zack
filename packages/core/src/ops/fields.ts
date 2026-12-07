@@ -170,9 +170,9 @@ export function owner(ctx: OpContext) {
   if (ctx.actor.role !== "owner")
     forbidden("Only the workspace owner can perform this operation.");
 }
-export function searchLike(column: SQLWrapper, query: string) {
+export function searchLike(column: SQLWrapper, query: string, prefix = false) {
   const escaped = query.toLowerCase().replace(/[\\%_]/g, "\\$&");
-  return like(sql`lower(${column})`, `%${escaped}%`);
+  return like(sql`lower(${column})`, `${prefix ? "" : "%"}${escaped}%`);
 }
 
 export type Task = typeof s.task.$inferSelect;
@@ -196,7 +196,7 @@ export async function clearTaskInbox(
   task: Task,
   kind: (typeof s.inboxKind.enumValues)[number],
   action: string,
-  commentId?: string,
+  { commentId, actorId }: { commentId?: string; actorId?: string } = {},
 ) {
   const items = await ctx.db
     .select()
@@ -207,6 +207,7 @@ export async function clearTaskInbox(
         eq(s.inboxItem.kind, kind),
         isNull(s.inboxItem.clearedAt),
         commentId ? eq(s.inboxItem.commentId, commentId) : undefined,
+        actorId ? eq(s.inboxItem.actorId, actorId) : undefined,
       ),
     );
   for (const item of items)

@@ -249,7 +249,13 @@ export async function transition(
   ctx: RunContext,
   task: Task,
   next: Task["status"],
-  action?: "approve" | "restore" | "sweep" | "reject",
+  {
+    action,
+    assigneeId,
+  }: {
+    action?: "approve" | "restore" | "sweep" | "reject";
+    assigneeId?: string;
+  } = {},
 ) {
   if (task.status === next) return task;
   if (task.status === "trash" && action !== "restore")
@@ -263,6 +269,7 @@ export async function transition(
     next = "review";
   if (task.status === next) return task;
   const changed = await ctx.audit.update("task", task, {
+    assigneeId,
     status: next,
     updatedAt: stamp(ctx),
     plannedOn:
@@ -310,6 +317,24 @@ export async function transition(
     });
   }
   return changed;
+}
+
+async function transferExpiryCards(ctx: RunContext, task: Task) {
+  if (task.status !== "backlog") return;
+  const cards = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
+      and(
+        eq(s.inboxItem.taskId, task.id),
+        eq(s.inboxItem.kind, "expiry"),
+        isNull(s.inboxItem.clearedAt),
+      ),
+    );
+  const recipient = task.assigneeId ?? task.creatorId;
+  for (const card of cards)
+    if (card.actorId !== recipient)
+      await ctx.audit.update("inbox_item", card, { actorId: recipient });
 }
 
 const create = defineOp({
@@ -572,26 +597,63 @@ const assignTask = defineOp({
     });
     for (const kind of ["assigned", "answer", "draft"] as const)
       await clearTaskInbox(ctx, task, kind, "reassigned");
-    if (task.status === "backlog") {
-      const cards = await ctx.db
-        .select()
-        .from(s.inboxItem)
-        .where(
-          and(
-            eq(s.inboxItem.taskId, task.id),
-            eq(s.inboxItem.kind, "expiry"),
-            isNull(s.inboxItem.clearedAt),
-          ),
-        );
-      const recipient = assigneeId ?? task.creatorId;
-      for (const card of cards)
-        if (card.actorId !== recipient)
-          await ctx.audit.update("inbox_item", card, { actorId: recipient });
-    }
+    await transferExpiryCards(ctx, changed);
     if (task.status === "draft")
       await notify(ctx, changed, "draft", await reviewers(ctx, changed));
     else if (!["done", "trash"].includes(task.status))
       await notifyAssignment(ctx, changed);
+    return changed;
+  },
+});
+const decline = defineOp({
+  name: "task.decline",
+  summary: "Return a task to its creator.",
+  kind: "write",
+  positional: ["id"],
+  input: z.strictObject({
+    id,
+    // The limit applies after trimming, including through MCP's wire validation.
+    reason: z
+      .string()
+      .trim()
+      .pipe(z.string().max(200))
+      .optional()
+      .describe("Reason."),
+  }),
+  async handler(ctx, { id, reason }) {
+    const task = await getTask(ctx, id);
+    if (task.assigneeId !== ctx.actor.id)
+      forbidden(
+        "Only the current assignee may decline this task.",
+        "Ask the current assignee to return it.",
+      );
+    if (task.status === "draft")
+      conflict("Use task.approve or task.reject to resolve the draft.");
+    const [creator] = await ctx.db
+      .select()
+      .from(s.actor)
+      .where(eq(s.actor.id, task.creatorId));
+    const assigneeId = creator.kind === "agent" ? creator.ownerId : creator.id;
+    if (!assigneeId)
+      conflict("This task's creator has no owner to receive it.");
+    if (assigneeId === ctx.actor.id)
+      conflict("There is nothing to hand back.", "Delete or finish the task.");
+    const comment = reason ? `Zurückgegeben: ${reason}` : "Zurückgegeben.";
+    checkText(ctx, "comment", comment);
+    const changed =
+      task.status === "doing"
+        ? await transition(ctx, task, "todo", { assigneeId })
+        : await ctx.audit.update("task", task, {
+            assigneeId,
+            updatedAt: stamp(ctx),
+          });
+    for (const kind of ["assigned", "answer"] as const)
+      await clearTaskInbox(ctx, task, kind, "declined", {
+        actorId: ctx.actor.id,
+      });
+    await transferExpiryCards(ctx, changed);
+    await notify(ctx, changed, "assigned", assigneeId);
+    await addComment(ctx, changed, { body: comment });
     return changed;
   },
 });
@@ -663,11 +725,11 @@ const approve = defineOp({
     human(ctx);
     const task = await getTask(ctx, id);
     if (task.status === "draft")
-      return transition(ctx, task, "todo", "approve");
+      return transition(ctx, task, "todo", { action: "approve" });
     if (task.status !== "review")
       conflict("Only a draft or task in review can be approved.");
     if (task.weight === "big") owner(ctx);
-    return transition(ctx, task, "done", "approve");
+    return transition(ctx, task, "done", { action: "approve" });
   },
 });
 const reject = defineOp({
@@ -695,7 +757,7 @@ const reject = defineOp({
       ctx,
       task,
       task.status === "draft" ? "trash" : "todo",
-      "reject",
+      { action: "reject" },
     );
     if (reason) await addComment(ctx, changed, { body: reason });
     return changed;
@@ -752,7 +814,9 @@ const restore = defineOp({
     if (task.status !== "trash")
       conflict("Only trashed tasks can be restored.");
     checkText(ctx, "comment", reason);
-    const changed = await transition(ctx, task, status ?? "backlog", "restore");
+    const changed = await transition(ctx, task, status ?? "backlog", {
+      action: "restore",
+    });
     await addComment(ctx, changed, { body: reason });
     return changed;
   },
@@ -888,6 +952,7 @@ export const taskOps = [
   setStatus,
   claim,
   assignTask,
+  decline,
   block,
   unblock,
   answer,

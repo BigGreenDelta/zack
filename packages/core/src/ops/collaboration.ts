@@ -119,7 +119,7 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
         task,
         "suggestion",
         apply ? "applied" : "dismissed",
-        id,
+        { commentId: id },
       );
       return result;
     },

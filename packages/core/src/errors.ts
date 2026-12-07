@@ -15,8 +15,8 @@ export function validation(message: string, hint?: string): never {
 export function forbidden(message: string, hint?: string): never {
   throw new OpError("forbidden", message, hint);
 }
-export function conflict(message: string): never {
-  throw new OpError("conflict", message);
+export function conflict(message: string, hint?: string): never {
+  throw new OpError("conflict", message, hint);
 }
 export function found<T>(value: T | undefined, what: string): T {
   if (value === undefined) throw new OpError("not_found", `${what} not found.`);

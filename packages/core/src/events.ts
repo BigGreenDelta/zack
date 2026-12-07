@@ -52,6 +52,17 @@ type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
 type Row<E extends Entity> = InferSelectModel<(typeof tables)[E]>;
 type Identifiable = AnyPgTable & { id: AnyPgColumn };
 
+const taskStatusFields = [
+  "status",
+  "plannedOn",
+  "expiresAt",
+  "doneAt",
+  "trashedAt",
+  "approvedAt",
+  "approvedBy",
+];
+const bookkeepingFields = new Set(["updatedAt", "updatedBy"]);
+
 function snapshot(entity: Entity, row: s.Snapshot | null) {
   if (!row) return null;
   if (entity === "api_token") {
@@ -170,10 +181,54 @@ export class Audit {
       .from(table)
       .where(eq(table.id, id));
     const actual = snapshot(entity, current ?? null);
-    if (!sameSnapshot(actual, after))
+    const changed = () =>
       conflict(
         "This record changed after the event. Revert newer changes first.",
       );
+    if (before && after && actual) {
+      const fields = Object.keys(before).filter(
+        (key) =>
+          !bookkeepingFields.has(key) && !sameSnapshot(before[key], after[key]),
+      );
+      // A transition can depend on status fields it wrote with the same value.
+      const checks = new Set(fields);
+      if (entity === "task" && fields.includes("status")) {
+        for (const key of taskStatusFields) checks.add(key);
+        if (before.status === "backlog" || after.status === "backlog")
+          checks.add("dueOn");
+      }
+      for (const key of checks)
+        if (!sameSnapshot(actual[key], after[key])) changed();
+      const values = Object.fromEntries(
+        fields.map((key) => [key, before[key]]),
+      );
+      if (entity === "task") values.updatedAt = this.identity.at;
+      if (entity === "doc") {
+        values.updatedAt = new Date(
+          Math.max(
+            Date.parse(this.identity.at),
+            Date.parse(String(actual.updatedAt)) + 1,
+          ),
+        ).toISOString();
+        values.updatedBy = this.identity.actorId ?? actual.updatedBy;
+      }
+      if (!Object.keys(values).length) {
+        this.remember(entity, actual, actual);
+        return;
+      }
+      const [row] = await this.db
+        .update(table)
+        .set(values)
+        .where(eq(table.id, id))
+        .returning();
+      this.remember(entity, actual, row);
+      return;
+    }
+
+    // Compare the entire record when undoing creation or deletion. Fresh
+    // bookkeeping from a previous revert does not change the record's content.
+    if (!sameSnapshot(withoutBookkeeping(actual), withoutBookkeeping(after)))
+      changed();
     if (!before) {
       if (entity === "file") {
         // Keep the bytes available to undo an upload revert without copying them into history.
@@ -189,22 +244,18 @@ export class Audit {
       }
       return;
     }
-    if (current) {
-      const { id: _id, ...values } = before;
-      const [row] = await this.db
-        .update(table)
-        .set(values)
-        .where(eq(table.id, id))
-        .returning();
-      this.remember(entity, actual, row);
-    } else {
-      const [row] = await this.db
-        .insert(table)
-        .values(before)
-        .returning(getTableColumns(table));
-      this.remember(entity, null, row);
-    }
+    const [row] = await this.db
+      .insert(table)
+      .values(before)
+      .returning(getTableColumns(table));
+    this.remember(entity, null, row);
   }
+}
+
+function withoutBookkeeping(row: s.Snapshot | null) {
+  if (!row) return row;
+  const { updatedAt: _updatedAt, updatedBy: _updatedBy, ...rest } = row;
+  return rest;
 }
 
 function sameSnapshot(left: unknown, right: unknown): boolean {

@@ -3,6 +3,7 @@ import {
   count,
   desc,
   eq,
+  exists,
   gt,
   inArray,
   isNull,
@@ -203,6 +204,21 @@ const search = defineOp({
     const ref = /^(?:z-)?\d{1,10}$/i.test(query)
       ? Number(query.replace(/^z-/i, ""))
       : 0;
+    const taskId =
+      ref > 0 && ref <= 2147483647 ? eq(s.task.num, ref) : sql`false`;
+    const taskTitle = searchLike(s.task.title, query);
+    const projectSlug = eq(s.project.slug, query.toLowerCase());
+    const projectTitle = searchLike(s.project.name, query);
+    const docSlug = eq(s.doc.slug, query.toLowerCase());
+    const docTitle = searchLike(s.doc.title, query);
+    const latestProjectEvent = ctx.db
+      .select({ at: s.event.at })
+      .from(s.event)
+      .where(
+        and(eq(s.event.entity, "project"), eq(s.event.entityId, s.project.id)),
+      )
+      .orderBy(desc(s.event.at))
+      .limit(1);
     const [tasks, projects, docs] = await Promise.all([
       ctx.db
         .select({ num: s.task.num, title: s.task.title, status: s.task.status })
@@ -218,13 +234,30 @@ const search = defineOp({
               "done",
             ]),
             or(
-              ref > 0 && ref <= 2147483647 ? eq(s.task.num, ref) : undefined,
-              searchLike(s.task.title, query),
+              taskId,
+              taskTitle,
               searchLike(s.task.body, query),
+              exists(
+                ctx.db
+                  .select({ id: s.comment.id })
+                  .from(s.comment)
+                  .where(
+                    and(
+                      eq(s.comment.taskId, s.task.id),
+                      searchLike(s.comment.body, query),
+                    ),
+                  ),
+              ),
             ),
           ),
         )
-        .orderBy(desc(s.task.updatedAt))
+        .orderBy(
+          sql`case when ${taskId} then 0
+                   when ${searchLike(s.task.title, query, true)} then 1
+                   when ${taskTitle} then 2 else 3 end`,
+          desc(s.task.updatedAt),
+          s.task.num,
+        )
         .limit(max),
       ctx.db
         .select({
@@ -237,13 +270,21 @@ const search = defineOp({
           and(
             isNull(s.project.archivedAt),
             or(
-              searchLike(s.project.name, query),
+              projectTitle,
               searchLike(s.project.slug, query),
               searchLike(s.project.statusText, query),
             ),
           ),
         )
-        .orderBy(s.project.name)
+        .orderBy(
+          sql`case when ${projectSlug} then 0
+                   when ${searchLike(s.project.name, query, true)} then 1
+                   when ${projectTitle} then 2 else 3 end`,
+          desc(
+            sql`greatest(${s.project.createdAt}, ${s.project.statusAt}, (${latestProjectEvent}))`,
+          ),
+          s.project.slug,
+        )
         .limit(max),
       ctx.db
         .select({ slug: s.doc.slug, title: s.doc.title })
@@ -251,10 +292,16 @@ const search = defineOp({
         .where(
           and(
             isNull(s.doc.archivedAt),
-            or(searchLike(s.doc.title, query), searchLike(s.doc.bodyMd, query)),
+            or(docSlug, docTitle, searchLike(s.doc.bodyMd, query)),
           ),
         )
-        .orderBy(desc(s.doc.updatedAt))
+        .orderBy(
+          sql`case when ${docSlug} then 0
+                   when ${searchLike(s.doc.title, query, true)} then 1
+                   when ${docTitle} then 2 else 3 end`,
+          desc(s.doc.updatedAt),
+          s.doc.slug,
+        )
         .limit(max),
     ]);
     return { tasks, projects, docs };
@@ -401,9 +448,9 @@ const revert = defineOp({
       event.changes.some(
         (change) =>
           change.entity === "source" &&
-          change.before?.status === "processing" &&
-          (change.after?.status === "ready" ||
-            change.after?.status === "failed"),
+          change.before &&
+          change.after &&
+          change.before.status !== change.after.status,
       )
     )
       conflict(
@@ -505,7 +552,7 @@ const sweep = defineOp({
         ),
       );
     for (const task of stale) {
-      await transition(ctx, task, "backlog", "sweep");
+      await transition(ctx, task, "backlog", { action: "sweep" });
       await ctx.audit.flush(`Moved stale Z-${task.num} to backlog.`);
       result.backlogged++;
     }
@@ -514,7 +561,7 @@ const sweep = defineOp({
       .from(s.task)
       .where(and(eq(s.task.status, "backlog"), lte(s.task.dueOn, dueSoon)));
     for (const task of due) {
-      await transition(ctx, task, "todo", "sweep");
+      await transition(ctx, task, "todo", { action: "sweep" });
       await ctx.audit.flush(`Scheduled Z-${task.num}.`);
       result.scheduled++;
     }
@@ -546,7 +593,7 @@ const sweep = defineOp({
         await ctx.audit.flush(`Notified about expired Z-${task.num}.`);
         result.notified++;
       } else if (new Date(item.createdAt) <= daysAfter(ctx.now, -7)) {
-        await transition(ctx, task, "trash", "sweep");
+        await transition(ctx, task, "trash", { action: "sweep" });
         await ctx.audit.flush(`Trashed expired Z-${task.num}.`);
         result.trashed++;
       }
@@ -561,7 +608,7 @@ const sweep = defineOp({
         ),
       );
     for (const task of drafts) {
-      await transition(ctx, task, "trash", "sweep");
+      await transition(ctx, task, "trash", { action: "sweep" });
       await ctx.audit.flush(`Trashed stale draft Z-${task.num}.`);
       result.trashed++;
     }
