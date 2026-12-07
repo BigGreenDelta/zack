@@ -1,0 +1,487 @@
+import { sql } from "drizzle-orm";
+import {
+  type AnyPgColumn,
+  boolean,
+  check,
+  customType,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+const time = (name: string) =>
+  timestamp(name, { withTimezone: true, mode: "string" });
+const created = () => time("created_at").notNull().defaultNow();
+const id = () => uuid("id").defaultRandom().primaryKey();
+
+export const user = pgTable("user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  image: text("image"),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+export const session = pgTable(
+  "session",
+  {
+    id: text("id").primaryKey(),
+    token: text("token").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+  },
+  (t) => [index().on(t.userId)],
+);
+export const account = pgTable(
+  "account",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at", {
+      withTimezone: true,
+    }),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at", {
+      withTimezone: true,
+    }),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index().on(t.userId)],
+);
+export const verification = pgTable(
+  "verification",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index().on(t.identifier)],
+);
+
+export const actorKind = pgEnum("actor_kind", ["human", "agent"]);
+export const role = pgEnum("role", ["owner", "member"]);
+export const tier = pgEnum("project_tier", ["firma", "produkt", "beratung"]);
+export const side = pgEnum("project_side", ["sales", "produkt"]);
+export const weight = pgEnum("task_weight", ["big", "hard", "easy"]);
+export const priority = pgEnum("task_priority", ["low", "mid", "high"]);
+export const status = pgEnum("task_status", [
+  "draft",
+  "backlog",
+  "todo",
+  "doing",
+  "review",
+  "done",
+  "trash",
+]);
+export const linkKind = pgEnum("link_kind", ["blocks", "relates"]);
+export const commentKind = pgEnum("comment_kind", [
+  "comment",
+  "blocker",
+  "suggestion",
+  "answer",
+]);
+export const inboxKind = pgEnum("inbox_kind", [
+  "assigned",
+  "draft",
+  "expiry",
+  "answer",
+  "approval",
+  "suggestion",
+  "mention",
+]);
+export const via = pgEnum("event_via", [
+  "ui",
+  "cli",
+  "mcp",
+  "api",
+  "slack",
+  "system",
+]);
+export const entity = pgEnum("event_entity", [
+  "task",
+  "comment",
+  "project",
+  "doc",
+  "timeline",
+  "actor",
+  "source",
+  "task_link",
+  "inbox_item",
+  "api_token",
+  "file",
+]);
+export const timelineKind = pgEnum("timeline_kind", [
+  "meeting",
+  "call",
+  "mail",
+  "slack",
+  "commit",
+  "milestone",
+  "decision",
+  "note",
+  "done",
+]);
+export const sourceKind = pgEnum("source_kind", [
+  "transcript",
+  "slack",
+  "mail",
+  "manual",
+]);
+export const sourceStatus = pgEnum("source_status", [
+  "processing",
+  "ready",
+  "failed",
+]);
+
+export const actor = pgTable(
+  "actor",
+  {
+    id: id(),
+    createdAt: created(),
+    kind: actorKind("kind").notNull(),
+    handle: text("handle").notNull().unique(),
+    name: text("name").notNull(),
+    userId: text("user_id")
+      .unique()
+      .references(() => user.id),
+    ownerId: uuid("owner_id").references((): AnyPgColumn => actor.id),
+    role: role("role").notNull().default("member"),
+    color: text("color"),
+    slackUserId: text("slack_user_id").unique(),
+    disabledAt: time("disabled_at"),
+  },
+  (t) => [index().on(t.ownerId)],
+);
+export const apiToken = pgTable(
+  "api_token",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    name: text("name").notNull(),
+    prefix: text("prefix").notNull().unique(),
+    tokenHash: text("token_hash").notNull(),
+    lastUsedAt: time("last_used_at"),
+    revokedAt: time("revoked_at"),
+  },
+  (t) => [index().on(t.actorId)],
+);
+export const project = pgTable(
+  "project",
+  {
+    id: id(),
+    createdAt: created(),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    tier: tier("tier").notNull(),
+    parentId: uuid("parent_id").references((): AnyPgColumn => project.id),
+    focus: side("focus"),
+    statusText: text("status_text"),
+    statusAt: time("status_at"),
+    statusBy: uuid("status_by").references(() => actor.id),
+    color: text("color"),
+    sort: integer("sort").notNull().default(0),
+    archivedAt: time("archived_at"),
+  },
+  (t) => [
+    index().on(t.parentId),
+    check("project_status_length", sql`length(${t.statusText}) <= 600`),
+  ],
+);
+export const source = pgTable(
+  "source",
+  {
+    id: id(),
+    createdAt: created(),
+    kind: sourceKind("kind").notNull(),
+    title: text("title").notNull(),
+    text: text("text").notNull(),
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
+    occurredAt: time("occurred_at").notNull(),
+    projectId: uuid("project_id").references(() => project.id),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+    status: sourceStatus("status").notNull().default("processing"),
+    error: text("error"),
+  },
+  (t) => [index().on(t.projectId)],
+);
+export const task = pgTable(
+  "task",
+  {
+    id: id(),
+    createdAt: created(),
+    num: integer("num").generatedByDefaultAsIdentity().unique().notNull(),
+    title: text("title").notNull(),
+    body: text("body"),
+    projectId: uuid("project_id").references(() => project.id),
+    side: side("side"),
+    weight: weight("weight").notNull().default("easy"),
+    priority: priority("priority").notNull().default("mid"),
+    status: status("status").notNull(),
+    assigneeId: uuid("assignee_id").references(() => actor.id),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => actor.id),
+    plannedOn: date("planned_on"),
+    dueOn: date("due_on"),
+    expiresAt: time("expires_at"),
+    options: text("options").array(),
+    answer: text("answer"),
+    answerBy: uuid("answer_by").references(() => actor.id),
+    blocker: text("blocker"),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    sourceId: uuid("source_id").references(() => source.id),
+    approvedBy: uuid("approved_by").references(() => actor.id),
+    approvedAt: time("approved_at"),
+    doneAt: time("done_at"),
+    trashedAt: time("trashed_at"),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index().on(t.assigneeId, t.status),
+    index().on(t.projectId),
+    index().on(t.status, t.plannedOn),
+    index().on(t.status, t.dueOn),
+    index().on(t.status, t.expiresAt),
+    index().on(t.sourceId),
+    check(
+      "task_text_length",
+      sql`length(${t.title}) <= 120 and length(${t.body}) <= 800`,
+    ),
+  ],
+);
+export const taskLink = pgTable(
+  "task_link",
+  {
+    id: id(),
+    createdAt: created(),
+    fromId: uuid("from_id")
+      .notNull()
+      .references(() => task.id),
+    toId: uuid("to_id")
+      .notNull()
+      .references(() => task.id),
+    kind: linkKind("kind").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    uniqueIndex().on(t.fromId, t.toId, t.kind),
+    index().on(t.toId),
+    check("link_distinct_tasks", sql`${t.fromId} <> ${t.toId}`),
+  ],
+);
+export const comment = pgTable(
+  "comment",
+  {
+    id: id(),
+    createdAt: created(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => task.id),
+    authorId: uuid("author_id")
+      .notNull()
+      .references(() => actor.id),
+    kind: commentKind("kind").notNull().default("comment"),
+    body: text("body").notNull(),
+    patch: jsonb("patch").$type<{ title?: string; body?: string | null }>(),
+    resolvedAt: time("resolved_at"),
+    resolvedBy: uuid("resolved_by").references(() => actor.id),
+  },
+  (t) => [
+    index().on(t.taskId, t.createdAt),
+    check("comment_length", sql`length(${t.body}) <= 1500`),
+  ],
+);
+export const inboxItem = pgTable(
+  "inbox_item",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    kind: inboxKind("kind").notNull(),
+    taskId: uuid("task_id").references(() => task.id),
+    commentId: uuid("comment_id").references(() => comment.id),
+    clearedAt: time("cleared_at"),
+    action: text("action"),
+  },
+  (t) => [
+    index().on(t.actorId, t.clearedAt),
+    index().on(t.taskId, t.kind, t.clearedAt),
+  ],
+);
+export type Snapshot = Record<string, unknown>;
+export type ChangeEntity = (typeof entity.enumValues)[number] | "doc_version";
+export type Change = {
+  entity: ChangeEntity;
+  id: string;
+  before: Snapshot | null;
+  after: Snapshot | null;
+};
+export const event = pgTable(
+  "event",
+  {
+    id: id(),
+    createdAt: created(),
+    at: time("at").notNull(),
+    actorId: uuid("actor_id").references(() => actor.id),
+    via: via("via").notNull(),
+    op: text("op").notNull(),
+    entity: entity("entity").notNull(),
+    entityId: uuid("entity_id").notNull(),
+    before: jsonb("before").$type<Snapshot>(),
+    after: jsonb("after").$type<Snapshot>(),
+    changes: jsonb("changes").$type<Change[]>().notNull(),
+    revertsId: uuid("reverts_id")
+      .references((): AnyPgColumn => event.id)
+      .unique(),
+    summary: text("summary").notNull(),
+  },
+  (t) => [
+    index().on(t.entity, t.entityId, t.at),
+    index().on(t.actorId, t.at),
+    index().on(t.at),
+  ],
+);
+export const doc = pgTable(
+  "doc",
+  {
+    id: id(),
+    createdAt: created(),
+    slug: text("slug").notNull().unique(),
+    title: text("title").notNull(),
+    bodyMd: text("body_md").notNull().default(""),
+    projectId: uuid("project_id").references(() => project.id),
+    parentId: uuid("parent_id").references((): AnyPgColumn => doc.id),
+    sort: integer("sort").notNull().default(0),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+    updatedBy: uuid("updated_by")
+      .notNull()
+      .references(() => actor.id),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    archivedAt: time("archived_at"),
+  },
+  (t) => [index().on(t.parentId), index().on(t.projectId)],
+);
+export const docVersion = pgTable(
+  "doc_version",
+  {
+    id: id(),
+    createdAt: created(),
+    docId: uuid("doc_id")
+      .notNull()
+      .references(() => doc.id),
+    title: text("title").notNull(),
+    bodyMd: text("body_md").notNull(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    at: time("at").notNull(),
+  },
+  (t) => [index().on(t.docId, t.at)],
+);
+export const timelineEntry = pgTable(
+  "timeline_entry",
+  {
+    id: id(),
+    createdAt: created(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id),
+    at: time("at").notNull(),
+    kind: timelineKind("kind").notNull(),
+    level: integer("level").notNull().default(2),
+    title: text("title").notNull(),
+    body: text("body"),
+    sourceId: uuid("source_id").references(() => source.id),
+    taskId: uuid("task_id").references(() => task.id),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    index().on(t.projectId, t.at),
+    index().on(t.taskId),
+    check("timeline_level", sql`${t.level} between 1 and 3`),
+    check(
+      "timeline_text_length",
+      sql`length(${t.title}) <= 120 and length(${t.body}) <= 400`,
+    ),
+  ],
+);
+const bytes = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType: () => "bytea",
+  fromDriver: (value) => Buffer.from(value),
+});
+export const file = pgTable(
+  "file",
+  {
+    id: id(),
+    createdAt: created(),
+    name: text("name").notNull(),
+    mime: text("mime").notNull(),
+    size: integer("size").notNull(),
+    data: bytes("data").notNull(),
+    deletedAt: time("deleted_at"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    check(
+      "file_size",
+      sql`${t.size} = octet_length(${t.data}) and ${t.size} <= 10485760`,
+    ),
+  ],
+);

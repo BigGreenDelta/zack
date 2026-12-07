@@ -1,0 +1,128 @@
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import type { ManifestEntry } from "../contract.ts";
+import { writeTransaction } from "../db/index.ts";
+import { actor } from "../db/schema.ts";
+import { OpError } from "../errors.ts";
+import { Audit } from "../events.ts";
+import { collaborationOps } from "./collaboration.ts";
+import type { OpContext } from "./define.ts";
+import { stamp } from "./fields.ts";
+import { peopleOps } from "./people.ts";
+import { projectOps } from "./projects.ts";
+import { sourceOps, startJobs } from "./sources.ts";
+import { systemOps } from "./system.ts";
+import { taskOps } from "./tasks.ts";
+
+export const operations = [
+  ...taskOps,
+  ...collaborationOps,
+  ...projectOps,
+  ...sourceOps,
+  ...peopleOps,
+  ...systemOps,
+] as const;
+type Operation = (typeof operations)[number];
+export type OpName = Operation["name"];
+type Op<N extends OpName> = Extract<Operation, { name: N }>;
+export type OpInput<N extends OpName> = z.input<Op<N>["input"]>;
+export type OpOutput<N extends OpName> = Awaited<ReturnType<Op<N>["handler"]>>;
+
+const byName = new Map<string, Operation>(
+  operations.map((op) => [op.name, op]),
+);
+export const manifest: ManifestEntry[] = operations.map((op) => ({
+  name: op.name,
+  summary: op.summary,
+  kind: op.kind,
+  input: z.toJSONSchema(op.input, { io: "input" }),
+  cli: { positional: op.positional },
+}));
+
+export function normalizeOpError(error: unknown): OpError {
+  if (error instanceof OpError) return error;
+  if (error instanceof z.ZodError) {
+    const issue = error.issues[0];
+    return new OpError(
+      "validation",
+      `${issue.path.join(".") || "Input"}: ${issue.message}`,
+      "Check the operation's input schema.",
+    );
+  }
+  const cause =
+    error && typeof error === "object" && "cause" in error
+      ? error.cause
+      : error;
+  if (
+    cause &&
+    typeof cause === "object" &&
+    "code" in cause &&
+    (cause.code === "23505" || cause.code === "23503")
+  ) {
+    return new OpError(
+      "conflict",
+      cause.code === "23505"
+        ? "A record already uses that identifier."
+        : "Other records depend on this change.",
+    );
+  }
+  return new OpError("internal", "An internal error occurred.");
+}
+
+export function callOp<N extends OpName>(
+  ctx: OpContext,
+  name: N,
+  input: OpInput<N>,
+): Promise<OpOutput<N>> {
+  return invokeOp(ctx, name, input) as Promise<OpOutput<N>>;
+}
+export async function invokeOp(
+  ctx: OpContext,
+  name: string,
+  input: unknown,
+): Promise<unknown> {
+  const operation = byName.get(name);
+  if (!operation) throw new OpError("not_found", "Operation not found.");
+  if (ctx.actor.disabledAt)
+    throw new OpError("forbidden", "This actor is disabled.");
+  try {
+    const identity = {
+      actorId: ctx.via === "system" ? null : ctx.actor.id,
+      via: ctx.via,
+      op: name,
+      at: stamp(ctx),
+    };
+    const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
+    if (operation.kind === "read") {
+      return await operation.run(
+        { ...ctx, audit: new Audit(ctx.db, identity), afterCommit },
+        input,
+      );
+    }
+    const result = await writeTransaction(ctx.db, async (db) => {
+      const [current] = await db
+        .select()
+        .from(actor)
+        .where(eq(actor.id, ctx.actor.id));
+      if (!current || current.disabledAt)
+        throw new OpError(
+          "forbidden",
+          "This actor is disabled or no longer exists.",
+        );
+      const audit = new Audit(db, identity);
+      const data = await operation.run(
+        { ...ctx, actor: current, db, audit, afterCommit },
+        input,
+      );
+      await audit.flush(operation.summary);
+      return { data, events: audit.events };
+    });
+    ctx.bus?.publish(result.events);
+    startJobs(afterCommit, ctx);
+    return result.data;
+  } catch (error) {
+    const normalized = normalizeOpError(error);
+    if (normalized.code === "internal") throw error;
+    throw normalized;
+  }
+}

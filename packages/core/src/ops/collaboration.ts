@@ -1,0 +1,193 @@
+import { and, desc, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
+import * as s from "../db/schema.ts";
+import { conflict, found } from "../errors.ts";
+import { defineOp } from "./define.ts";
+import {
+  actorRef,
+  addComment,
+  checkText,
+  clearTaskInbox,
+  getActor,
+  getTask,
+  human,
+  limit,
+  recordId,
+  stamp,
+  taskRef,
+} from "./fields.ts";
+
+const commentAdd = defineOp({
+  name: "comment.add",
+  summary: "Comment on a task.",
+  kind: "write",
+  positional: ["id", "text"],
+  input: z.strictObject({
+    id: taskRef,
+    text: z.string().trim().min(1).describe("Comment text."),
+  }),
+  async handler(ctx, { id, text }) {
+    checkText(ctx, "comment", text);
+    return addComment(ctx, await getTask(ctx, id), { body: text });
+  },
+});
+const commentList = defineOp({
+  name: "comment.list",
+  summary: "List task comments, optionally by author.",
+  kind: "read",
+  positional: ["id"],
+  input: z.strictObject({ id: taskRef, author: actorRef.optional(), limit }),
+  async handler(ctx, { id, author, limit }) {
+    const task = await getTask(ctx, id);
+    const person = author ? await getActor(ctx, author, false) : undefined;
+    return ctx.db
+      .select({
+        ...commentFields,
+        author: s.actor.handle,
+        actorKind: s.actor.kind,
+      })
+      .from(s.comment)
+      .innerJoin(s.actor, eq(s.actor.id, s.comment.authorId))
+      .where(
+        and(
+          eq(s.comment.taskId, task.id),
+          person ? eq(s.comment.authorId, person.id) : undefined,
+        ),
+      )
+      .orderBy(desc(s.comment.createdAt))
+      .limit(limit ?? 100);
+  },
+});
+const commentFields = {
+  id: s.comment.id,
+  kind: s.comment.kind,
+  body: s.comment.body,
+  patch: s.comment.patch,
+  createdAt: s.comment.createdAt,
+  resolvedAt: s.comment.resolvedAt,
+  resolvedBy: s.comment.resolvedBy,
+};
+function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
+  name: N,
+  apply: boolean,
+) {
+  return defineOp({
+    name,
+    summary: apply
+      ? "Apply a suggested task edit."
+      : "Dismiss a suggested task edit.",
+    kind: "write",
+    positional: ["id"],
+    input: z.strictObject({ id: recordId.describe("Suggestion comment ID.") }),
+    async handler(ctx, { id }) {
+      human(ctx);
+      const [row] = await ctx.db
+        .select()
+        .from(s.comment)
+        .where(and(eq(s.comment.id, id), eq(s.comment.kind, "suggestion")));
+      const suggestion = found(row, "Suggestion");
+      if (suggestion.resolvedAt)
+        conflict("This suggestion has already been resolved.");
+      const [task] = await ctx.db
+        .select()
+        .from(s.task)
+        .where(eq(s.task.id, suggestion.taskId));
+      if (apply) {
+        if (task.status === "trash")
+          conflict("Restore the task before applying this suggestion.");
+        await ctx.audit.update("task", task, {
+          ...suggestion.patch,
+          updatedAt: stamp(ctx),
+        });
+      }
+      const result = await ctx.audit.update("comment", suggestion, {
+        resolvedAt: stamp(ctx),
+        resolvedBy: ctx.actor.id,
+      });
+      await clearTaskInbox(
+        ctx,
+        task,
+        "suggestion",
+        apply ? "applied" : "dismissed",
+        id,
+      );
+      return result;
+    },
+  });
+}
+const inboxList = defineOp({
+  name: "inbox.list",
+  summary: "List my unread inbox items.",
+  kind: "read",
+  input: z.strictObject({
+    cleared: z.boolean().optional().describe("Include cleared items."),
+    limit,
+  }),
+  async handler(ctx, { cleared, limit }) {
+    return ctx.db
+      .select({
+        id: s.inboxItem.id,
+        kind: s.inboxItem.kind,
+        taskId: s.inboxItem.taskId,
+        task: s.task.num,
+        title: s.task.title,
+        options: s.task.options,
+        commentId: s.inboxItem.commentId,
+        createdAt: s.inboxItem.createdAt,
+        clearedAt: s.inboxItem.clearedAt,
+        action: s.inboxItem.action,
+      })
+      .from(s.inboxItem)
+      .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+      .where(
+        and(
+          eq(s.inboxItem.actorId, ctx.actor.id),
+          cleared ? undefined : isNull(s.inboxItem.clearedAt),
+        ),
+      )
+      .orderBy(desc(s.inboxItem.createdAt))
+      .limit(limit ?? 100);
+  },
+});
+const inboxClear = defineOp({
+  name: "inbox.clear",
+  summary: "Clear one of my inbox items.",
+  kind: "write",
+  positional: ["id"],
+  input: z.strictObject({
+    id: recordId.describe("Inbox item ID."),
+    action: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("Action recorded for this item."),
+  }),
+  async handler(ctx, { id, action }) {
+    const [row] = await ctx.db
+      .select()
+      .from(s.inboxItem)
+      .where(
+        and(eq(s.inboxItem.id, id), eq(s.inboxItem.actorId, ctx.actor.id)),
+      );
+    const item = found(row, "Inbox item");
+    if (item.kind === "expiry" && !item.clearedAt)
+      conflict(
+        "Use task.extend or task.status trash to answer an expiry notice.",
+      );
+    return item.clearedAt
+      ? item
+      : ctx.audit.update("inbox_item", item, {
+          clearedAt: stamp(ctx),
+          action: action ?? "cleared",
+        });
+  },
+});
+
+export const collaborationOps = [
+  commentAdd,
+  commentList,
+  resolveSuggestion("suggestion.apply", true),
+  resolveSuggestion("suggestion.dismiss", false),
+  inboxList,
+  inboxClear,
+] as const;
