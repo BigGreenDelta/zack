@@ -12,6 +12,7 @@ export type OpContext = {
   via: (typeof via.enumValues)[number];
   now: Date;
   clock?: () => Date;
+  readonly?: boolean;
   tz?: string;
   bus?: EventBus;
   extractor?: Extractor;

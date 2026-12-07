@@ -4,7 +4,7 @@ import type { Editor } from "@tiptap/core";
 import { EditorContent } from "@tiptap/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
-import { op, opKey } from "../lib/api";
+import { ApiError, op, opKey } from "../lib/api";
 import { useActors, useProjects } from "../shell/data";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -132,72 +132,66 @@ function DocView({
     return json ? serializeMarkdown(json) : null;
   }, []);
 
-  const save = useCallback(
-    (force = false): Promise<void> => {
-      clearTimeout(timer.current);
-      if (blocked.current && !force) return Promise.resolve();
-      if (inFlight.current) {
-        again.current = true;
-        return inFlight.current;
-      }
-      const markdown = currentMarkdown() ?? savedMarkdown.current;
-      const nextTitle = latestTitle.current.trim() || savedTitle.current;
-      if (markdown === null) return Promise.resolve();
-      if (
-        markdown === savedMarkdown.current &&
-        nextTitle === savedTitle.current
-      ) {
-        setStatus((s) => (s === "dirty" || s === "saving" ? "saved" : s));
-        return Promise.resolve();
-      }
-      setStatus("saving");
-      const run = (async () => {
-        try {
-          if (!force) {
-            const fresh = await op("doc.get", { slug });
-            const changed =
-              fresh.bodyMd !== base.current.bodyMd ||
-              fresh.title !== base.current.title;
-            if (changed) {
-              blocked.current = true;
-              setConflict(fresh);
-              setStatus("conflict");
-              return;
-            }
-            base.current = fresh;
-          }
-          const saved = await op("doc.update", {
-            slug,
-            bodyMd: markdown,
-            ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
-          });
-          const renamed = saved.title !== savedTitle.current;
-          base.current = saved;
-          savedMarkdown.current = markdown;
-          savedTitle.current = saved.title;
-          blocked.current = false;
-          client.setQueryData(docQuery(slug).queryKey, saved);
-          if (renamed)
-            void client.invalidateQueries({ queryKey: opKey("doc.list") });
-          void client.invalidateQueries({
-            queryKey: opKey("doc.history", { slug, limit: 50 }),
-          });
-          setStatus("saved");
-        } catch {
-          setStatus("error");
-        } finally {
-          inFlight.current = null;
-          if (again.current) {
-            again.current = false;
-            void save();
+  const save = useCallback((): Promise<void> => {
+    clearTimeout(timer.current);
+    if (blocked.current) return Promise.resolve();
+    if (inFlight.current) {
+      again.current = true;
+      return inFlight.current;
+    }
+    const markdown = currentMarkdown() ?? savedMarkdown.current;
+    const nextTitle = latestTitle.current.trim() || savedTitle.current;
+    if (markdown === null) return Promise.resolve();
+    if (
+      markdown === savedMarkdown.current &&
+      nextTitle === savedTitle.current
+    ) {
+      setStatus((s) => (s === "dirty" || s === "saving" ? "saved" : s));
+      return Promise.resolve();
+    }
+    setStatus("saving");
+    const run = (async () => {
+      try {
+        const saved = await op("doc.update", {
+          slug,
+          bodyMd: markdown,
+          expectedUpdatedAt: base.current.updatedAt,
+          ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
+        });
+        const renamed = saved.title !== savedTitle.current;
+        base.current = saved;
+        savedMarkdown.current = markdown;
+        savedTitle.current = saved.title;
+        blocked.current = false;
+        client.setQueryData(docQuery(slug).queryKey, saved);
+        if (renamed)
+          void client.invalidateQueries({ queryKey: opKey("doc.list") });
+        void client.invalidateQueries({
+          queryKey: opKey("doc.history", { slug, limit: 50 }),
+        });
+        setStatus("saved");
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "conflict") {
+          const fresh = await op("doc.get", { slug }).catch(() => null);
+          if (fresh) {
+            blocked.current = true;
+            setConflict(fresh);
+            setStatus("conflict");
+            return;
           }
         }
-      })();
-      inFlight.current = run;
-      return run;
-    },
-    [client, slug, currentMarkdown],
-  );
+        setStatus("error");
+      } finally {
+        inFlight.current = null;
+        if (again.current) {
+          again.current = false;
+          void save();
+        }
+      }
+    })();
+    inFlight.current = run;
+    return run;
+  }, [client, slug, currentMarkdown]);
 
   const schedule = useCallback(() => {
     if (blocked.current) return;
@@ -435,7 +429,7 @@ function DocView({
                 base.current = conflict;
                 blocked.current = false;
                 setConflict(null);
-                void save(true);
+                void save();
               }}
             >
               Meine behalten

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { strToU8, zipSync } from "fflate";
 import { expect, it } from "vitest";
-import { planImport } from "./outline.ts";
+import { importOutline, planImport } from "./outline.ts";
 import { type Node, redact, toMarkdown } from "./outline-markdown.ts";
 
 const value = (text: string): Node => ({ type: "text", text });
@@ -130,7 +130,7 @@ it("recognizes Markdown credential rows and values after a blank line", () => {
   expect(values.text).not.toContain("shortkey");
 });
 
-it("plans ZIP and directory equivalently and skips empty parents", async () => {
+it("redacts generic and unlabeled text attachments, and reports binary attachments in dry runs", async () => {
   const temp = await mkdtemp(join(tmpdir(), "zack-outline-test-"));
   try {
     const input = JSON.stringify({
@@ -144,10 +144,13 @@ it("plans ZIP and directory equivalently and skips empty parents", async () => {
           id: "child",
           title: "Child",
           createdAt: "2020-04-04",
-          data: doc(para("API key: abc"), {
-            type: "attachment",
-            attrs: { href: "/api/attachments.redirect?id=asset" },
-          }),
+          data: doc(
+            para("API key: abc"),
+            ...["asset", "unlabeled", "binary", "invalid"].map((id) => ({
+              type: "attachment",
+              attrs: { href: `/api/attachments.redirect?id=${id}` },
+            })),
+          ),
         },
       },
       attachments: {
@@ -155,21 +158,49 @@ it("plans ZIP and directory equivalently and skips empty parents", async () => {
           id: "asset",
           key: "uploads/readme.txt",
           name: "readme.txt",
-          contentType: "text/plain",
+          contentType: "application/octet-stream",
+        },
+        unlabeled: {
+          id: "unlabeled",
+          key: "uploads/unlabeled.txt",
+          name: "unlabeled.txt",
+        },
+        binary: {
+          id: "binary",
+          key: "uploads/binary.png",
+          name: "binary.png",
+          contentType: "image/png",
+        },
+        invalid: {
+          id: "invalid",
+          key: "uploads/invalid.bin",
+          name: "invalid.bin",
         },
       },
     });
     const attachment = "password: textcredential\nSafe paragraph";
+    const files = {
+      "uploads/readme.txt": strToU8(attachment),
+      "uploads/unlabeled.txt": strToU8(attachment),
+      "uploads/binary.png": new Uint8Array([0, 1, 2]),
+      "uploads/invalid.bin": new Uint8Array([255]),
+    };
     const dir = join(temp, "export");
     const zip = join(temp, "export.zip");
     await mkdir(join(dir, "uploads"), { recursive: true });
     await writeFile(join(dir, "handbook.json"), input);
-    await writeFile(join(dir, "uploads/readme.txt"), attachment);
+    for (const [name, bytes] of Object.entries(files))
+      await writeFile(join(dir, name), bytes);
     await writeFile(
       zip,
       zipSync({
         "export/handbook.json": strToU8(input),
-        "export/uploads/readme.txt": strToU8(attachment),
+        ...Object.fromEntries(
+          Object.entries(files).map(([name, bytes]) => [
+            `export/${name}`,
+            bytes,
+          ]),
+        ),
       }),
     );
     const plan = await planImport(zip);
@@ -181,10 +212,16 @@ it("plans ZIP and directory equivalently and skips empty parents", async () => {
       depth: 1,
       bodyMd: expect.stringContaining("2020-04-04"),
     });
-    expect(plan.redactions).toHaveLength(2);
-    expect(new TextDecoder().decode(plan.assets[0].bytes)).toBe(
-      "[entfernt: Zugangsdaten]\nSafe paragraph",
-    );
+    expect(plan.redactions).toHaveLength(3);
+    for (const asset of plan.assets.slice(0, 2))
+      expect(new TextDecoder().decode(asset.bytes)).toBe(
+        "[entfernt: Zugangsdaten]\nSafe paragraph",
+      );
+    const report = await importOutline([zip, "--dry-run"], async () => null);
+    expect(report.uninspected).toEqual([
+      { name: "binary.png", status: "nicht geprüft" },
+      { name: "invalid.bin", status: "nicht geprüft" },
+    ]);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

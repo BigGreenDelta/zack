@@ -10,6 +10,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -103,18 +104,26 @@ async function validParent(
   child?: typeof s.project.$inferSelect,
 ) {
   const project = await getProject(ctx, parent);
-  if (project.parentId || project.id === child?.id)
+  await validateProjectParent(ctx.db, project, child?.id);
+  return project.id;
+}
+
+export async function validateProjectParent(
+  db: Db,
+  project: Pick<typeof s.project.$inferSelect, "id" | "parentId">,
+  childId?: string,
+) {
+  if (project.parentId || project.id === childId)
     validation("Projects can nest one level.");
-  if (child) {
-    const [descendant] = await ctx.db
+  if (childId) {
+    const [descendant] = await db
       .select({ id: s.project.id })
       .from(s.project)
-      .where(eq(s.project.parentId, child.id))
+      .where(eq(s.project.parentId, childId))
       .limit(1);
     if (descendant)
       validation("Move the subprojects before nesting this project.");
   }
-  return project.id;
 }
 const create = defineOp({
   name: "project.create",
@@ -332,15 +341,6 @@ async function docPlacement(
   child?: Doc,
 ) {
   const parentDoc = parent ? await getDoc(ctx, parent) : undefined;
-  let ancestor = parentDoc;
-  while (ancestor) {
-    if (ancestor.id === child?.id)
-      validation("A document cannot be moved under itself.");
-    const parentId = ancestor.parentId;
-    ancestor = parentId
-      ? (await ctx.db.select().from(s.doc).where(eq(s.doc.id, parentId)))[0]
-      : undefined;
-  }
   const projectId =
     project === undefined
       ? (parentDoc?.projectId ?? child?.projectId ?? null)
@@ -349,24 +349,50 @@ async function docPlacement(
         : null;
   const parentId =
     parent === undefined ? (child?.parentId ?? null) : (parentDoc?.id ?? null);
-  if (parentId) {
-    const [resolvedParent] = await ctx.db
-      .select()
+  await validateDocPlacement(
+    ctx.db,
+    { id: child?.id, parentId, projectId },
+    child?.projectId !== projectId,
+  );
+  return { parentId, projectId };
+}
+
+export async function validateDocPlacement(
+  db: Db,
+  {
+    id,
+    parentId,
+    projectId,
+  }: { id?: string; parentId: string | null; projectId: string | null },
+  checkChildren: boolean,
+) {
+  const seen = new Set([id]);
+  for (let ancestorId = parentId; ancestorId; ) {
+    if (seen.has(ancestorId))
+      validation("A document cannot be placed in a parent cycle.");
+    seen.add(ancestorId);
+    const [ancestor] = await db
+      .select({ parentId: s.doc.parentId, projectId: s.doc.projectId })
       .from(s.doc)
-      .where(eq(s.doc.id, parentId));
-    if (resolvedParent.projectId !== projectId)
+      .where(eq(s.doc.id, ancestorId));
+    if (ancestorId === parentId && ancestor.projectId !== projectId)
       validation("A document and its parent must belong to the same project.");
+    ancestorId = ancestor.parentId;
   }
-  if (child && child.projectId !== projectId) {
-    const [descendant] = await ctx.db
+  if (id && checkChildren) {
+    const [descendant] = await db
       .select({ id: s.doc.id })
       .from(s.doc)
-      .where(eq(s.doc.parentId, child.id))
+      .where(
+        and(
+          eq(s.doc.parentId, id),
+          sql`${s.doc.projectId} is distinct from ${projectId}`,
+        ),
+      )
       .limit(1);
     if (descendant)
       validation("Move child documents before changing the project.");
   }
-  return { parentId, projectId };
 }
 async function version(ctx: RunContext, doc: Doc) {
   await ctx.audit.insert("doc_version", {
@@ -389,7 +415,9 @@ async function updateDoc(
   const changed = await ctx.audit.update("doc", doc, {
     ...values,
     updatedBy: ctx.actor.id,
-    updatedAt: stamp(ctx),
+    updatedAt: new Date(
+      Math.max(ctx.now.getTime(), Date.parse(doc.updatedAt) + 1),
+    ).toISOString(),
   });
   return version(ctx, changed);
 }
@@ -469,9 +497,18 @@ const docUpdate = defineOp({
     title: title.optional(),
     bodyMd: docFields.bodyMd,
     newSlug: slug.optional().describe("New URL slug."),
+    expectedUpdatedAt: z
+      .string()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe("Current updatedAt from doc.get."),
   }),
-  async handler(ctx, { slug, newSlug, ...values }) {
-    return updateDoc(ctx, await getDoc(ctx, slug), {
+  async handler(ctx, { slug, newSlug, expectedUpdatedAt, ...values }) {
+    const doc = await getDoc(ctx, slug);
+    if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== doc.updatedAt)
+      conflict("The document changed since it was read.");
+    return updateDoc(ctx, doc, {
       ...values,
       slug: newSlug,
     });

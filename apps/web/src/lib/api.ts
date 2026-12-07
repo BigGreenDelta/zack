@@ -67,6 +67,13 @@ export async function op<N extends OpName>(
   name: N,
   input: OpInput<N>,
 ): Promise<OpOutput<N>> {
+  return (await opWithEvents(name, input)).data;
+}
+
+export async function opWithEvents<N extends OpName>(
+  name: N,
+  input: OpInput<N>,
+) {
   const result = await transport(name, input);
   if (!result.ok)
     throw new ApiError(
@@ -74,7 +81,7 @@ export async function op<N extends OpName>(
       result.error.message,
       result.error.hint,
     );
-  return result.data as OpOutput<N>;
+  return { data: result.data as OpOutput<N>, events: result.events ?? [] };
 }
 
 export const opKey = <N extends OpName>(name: N, input?: OpInput<N>) =>

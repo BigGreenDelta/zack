@@ -289,7 +289,9 @@ export function DocTree({
     const sectionRows = rows.filter((row) => {
       let top = row.node;
       let parent = row.parent;
-      while (parent) {
+      const seen = new Set([top.id]);
+      while (parent && !seen.has(parent.id)) {
+        seen.add(parent.id);
         top = parent;
         parent = bySlug.get(parent.slug)?.parent;
       }

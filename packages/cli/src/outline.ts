@@ -45,6 +45,7 @@ type Asset = {
 type Location = { entry: number; field: string; lines: number[] };
 
 const decoder = new TextDecoder();
+const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const MAX_FILE = 10 * 1024 * 1024;
 const MAX_ZIP = 256 * 1024 * 1024;
 
@@ -199,6 +200,7 @@ export async function planImport(path: string, projectMapPath?: string) {
   const entries: Entry[] = [];
   const assets: Asset[] = [];
   const redactions: Location[] = [];
+  const uninspected: { name: string; status: "nicht geprüft" }[] = [];
   let skipped = 0;
   let collectionCount = 0;
   const clean = (value: string, entry: number, field: string) => {
@@ -327,10 +329,18 @@ export async function planImport(path: string, projectMapPath?: string) {
             ? (attachment.contentType ?? "application/octet-stream")
             : "application/octet-stream";
           let bytes = original;
-          if (
-            /^text\/|^application\/(?:[^/]+\+)?(?:json|xml|yaml)$/i.test(mime)
-          ) {
-            const value = decoder.decode(original);
+          let value: string | undefined;
+          // Export readers bound each attachment to MAX_FILE before decoding.
+          if (!original.includes(0)) {
+            try {
+              value = textDecoder.decode(original);
+            } catch {
+              // Invalid UTF-8 is treated as binary.
+            }
+          }
+          if (value === undefined)
+            uninspected.push({ name: filename, status: "nicht geprüft" });
+          else {
             const sanitized = clean(
               value,
               ref,
@@ -357,7 +367,7 @@ export async function planImport(path: string, projectMapPath?: string) {
     throw new Usage(
       "No Outline collections found. Select the JSON export ZIP or directory.",
     );
-  return { entries, assets, redactions, skipped };
+  return { entries, assets, redactions, skipped, uninspected };
 }
 
 export async function importOutline(
@@ -384,10 +394,8 @@ export async function importOutline(
     throw new Usage(
       "Pass the export ZIP or directory. Run zack import outline --help.",
     );
-  const { entries, assets, skipped, redactions } = await planImport(
-    path,
-    projectMap,
-  );
+  const { entries, assets, skipped, redactions, uninspected } =
+    await planImport(path, projectMap);
   const data = {
     documents: entries.filter((entry) => !entry.section).length,
     collections: entries.filter((entry) => entry.section).length,
@@ -395,6 +403,7 @@ export async function importOutline(
     redactions: redactions.reduce((sum, item) => sum + item.lines.length, 0),
     skippedEmpty: skipped,
     locations: redactions,
+    uninspected,
     attachmentBytes: assets.reduce(
       (sum, asset) => sum + asset.bytes.byteLength,
       0,

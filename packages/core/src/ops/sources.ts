@@ -13,7 +13,11 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { extractBatches, normalizeEvidence } from "../ai/batches.ts";
+import {
+  extractBatches,
+  hasEvidence,
+  normalizeEvidence,
+} from "../ai/batches.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -109,19 +113,20 @@ async function processSource(ctx: OpContext, source: Source) {
         metaString(current, "processingAttempt") !== attempt
       )
         return [];
+      const now = ctx.clock?.() ?? new Date();
       const audit = new Audit(db, {
         actorId: ctx.actor.id,
         via: ctx.via,
         op: "source.ingest",
-        at: stamp(ctx),
+        at: now.toISOString(),
       });
-      const run = { ...ctx, db, audit, afterCommit: [] };
+      const run = { ...ctx, now, db, audit, afterCommit: [] };
       const meta = { ...current.meta };
       delete meta.processingStartedAt;
       if (result) {
         const { projects, actors, openTasks, recentDoneTasks } = await catalog(
           db,
-          ctx.now,
+          now,
         );
         const projectBySlug = new Map(
           projects.map((project) => [project.slug, project]),
@@ -139,13 +144,6 @@ async function processSource(ctx: OpContext, source: Source) {
         );
         const openNumbers = new Set(openTasks.map((task) => task.num));
         const normalizedSource = normalizeEvidence(source.text);
-        const hasEvidence = (quote: string) => {
-          const normalizedQuote = normalizeEvidence(quote);
-          return (
-            normalizedQuote.length > 0 &&
-            normalizedSource.includes(normalizedQuote)
-          );
-        };
         const validText = (validate: () => void) => {
           try {
             validate();
@@ -160,7 +158,8 @@ async function processSource(ctx: OpContext, source: Source) {
           .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
           .filter((draft) => {
             const key = normalizeEvidence(draft.title);
-            if (!hasEvidence(draft.evidence) || seen.has(key)) return false;
+            if (!hasEvidence(normalizedSource, draft.evidence) || seen.has(key))
+              return false;
             if (
               !validText(() => {
                 checkText(run, "title", draft.title, true);
@@ -264,11 +263,7 @@ async function processSource(ctx: OpContext, source: Source) {
               : undefined);
           const project =
             entry.project == null ? fallback : projectBySlug.get(entry.project);
-          if (
-            (!project && !entry.evidence) ||
-            (entry.evidence && !hasEvidence(entry.evidence))
-          )
-            continue;
+          if (!hasEvidence(normalizedSource, entry.evidence)) continue;
           if (
             !validText(() => {
               checkText(run, "timelineTitle", entry.title, true);
@@ -294,7 +289,7 @@ async function processSource(ctx: OpContext, source: Source) {
         for (const suggestion of (result.projectStatuses ?? []).slice(0, 5)) {
           if (
             !projectBySlug.has(suggestion.project) ||
-            (suggestion.evidence && !hasEvidence(suggestion.evidence))
+            !hasEvidence(normalizedSource, suggestion.evidence)
           )
             continue;
           suggestions.set(suggestion.project, suggestion);

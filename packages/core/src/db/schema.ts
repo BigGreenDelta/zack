@@ -331,7 +331,11 @@ export const comment = pgTable(
       .references(() => actor.id),
     kind: commentKind("kind").notNull().default("comment"),
     body: text("body").notNull(),
-    patch: jsonb("patch").$type<{ title?: string; body?: string | null }>(),
+    patch: jsonb("patch").$type<{
+      title?: string;
+      body?: string | null;
+      base?: { title?: string; body?: string | null };
+    }>(),
     resolvedAt: time("resolved_at"),
     resolvedBy: uuid("resolved_by").references(() => actor.id),
   },

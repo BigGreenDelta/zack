@@ -68,6 +68,7 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
 export class Audit {
   private changes: s.Change[] = [];
   readonly events: LiveEvent[] = [];
+  readonly eventIds: string[] = [];
 
   constructor(
     private db: Db,
@@ -150,6 +151,7 @@ export class Audit {
         revertsId,
       })
       .returning();
+    this.eventIds.push(record.id);
     this.events.push({
       entity: record.entity,
       id: record.entityId,

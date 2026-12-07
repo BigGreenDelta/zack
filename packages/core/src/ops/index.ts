@@ -81,10 +81,20 @@ export async function invokeOp(
   name: string,
   input: unknown,
 ): Promise<unknown> {
+  return (await invokeOpWithEvents(ctx, name, input)).data;
+}
+
+export async function invokeOpWithEvents(
+  ctx: OpContext,
+  name: string,
+  input: unknown,
+) {
   const operation = byName.get(name);
   if (!operation) throw new OpError("not_found", "Operation not found.");
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
+  if (ctx.readonly && operation.kind !== "read")
+    throw new OpError("forbidden", "Only read operations are available.");
   try {
     const identity = (at: string) => ({
       actorId: ctx.via === "system" ? null : ctx.actor.id,
@@ -94,10 +104,11 @@ export async function invokeOp(
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
     if (operation.kind === "read") {
-      return await operation.run(
+      const data = await operation.run(
         { ...ctx, audit: new Audit(ctx.db, identity(stamp(ctx))), afterCommit },
         input,
       );
+      return { data };
     }
     const result = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
@@ -116,11 +127,11 @@ export async function invokeOp(
         input,
       );
       await audit.flush(operation.summary);
-      return { data, events: audit.events };
+      return { data, events: audit.eventIds, liveEvents: audit.events };
     });
-    ctx.bus?.publish(result.events);
+    ctx.bus?.publish(result.liveEvents);
     startJobs(afterCommit, ctx);
-    return result.data;
+    return { data: result.data, events: result.events };
   } catch (error) {
     const normalized = normalizeOpError(error);
     if (normalized.code === "internal") throw error;

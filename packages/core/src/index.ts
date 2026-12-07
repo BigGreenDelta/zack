@@ -28,6 +28,7 @@ export type { OpInput, OpName, OpOutput } from "./ops/index.ts";
 export {
   callOp,
   invokeOp,
+  invokeOpWithEvents,
   manifest,
   normalizeOpError,
   operations,

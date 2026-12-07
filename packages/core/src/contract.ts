@@ -16,7 +16,7 @@ export type ErrorCode =
   | "validation"
   | "internal";
 export type Envelope<T> =
-  | { ok: true; data: T }
+  | { ok: true; data: T; events?: string[] }
   | { ok: false; error: { code: ErrorCode; message: string; hint?: string } };
 export type LiveEvent = {
   entity: string;

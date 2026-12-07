@@ -128,9 +128,14 @@ export async function getAuth() {
   auth ??= createAuth(runtime);
   return auth;
 }
-export async function sessionActor(headers: Headers) {
+export async function sessionActor(headers: Headers, revalidate = false) {
   const auth = await getAuth();
-  const session = await auth.api.getSession({ headers });
+  const session = await auth.api.getSession({
+    headers,
+    query: revalidate
+      ? { disableCookieCache: true, disableRefresh: true }
+      : undefined,
+  });
   if (!session) return null;
   const { db, bus } = await getRuntime();
   return provisionActor(db, session.user, bus);

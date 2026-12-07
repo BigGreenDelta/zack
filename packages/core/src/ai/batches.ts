@@ -12,6 +12,11 @@ export function normalizeEvidence(text: string) {
   return text.toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
+export function hasEvidence(normalizedSource: string, quote?: string) {
+  const normalized = normalizeEvidence(quote ?? "");
+  return normalized.length > 0 && normalizedSource.includes(normalized);
+}
+
 function safeBoundary(text: string, index: number) {
   return /[\udc00-\udfff]/u.test(text.charAt(index)) ? index - 1 : index;
 }
@@ -46,26 +51,18 @@ export async function extractBatches(
     );
     tasks.push(
       ...result.tasks.filter((draft) =>
-        normalized.includes(normalizeEvidence(draft.evidence)),
+        hasEvidence(normalized, draft.evidence),
       ),
     );
     for (const entry of result.timeline) {
-      if (
-        entry.evidence &&
-        !normalized.includes(normalizeEvidence(entry.evidence))
-      )
-        continue;
+      if (!hasEvidence(normalized, entry.evidence)) continue;
       timeline.set(
         JSON.stringify([entry.project, normalizeEvidence(entry.title)]),
         entry,
       );
     }
     for (const status of result.projectStatuses ?? []) {
-      if (
-        status.evidence &&
-        !normalized.includes(normalizeEvidence(status.evidence))
-      )
-        continue;
+      if (!hasEvidence(normalized, status.evidence)) continue;
       statuses.set(status.project, status);
     }
     if (end === text.length) break;

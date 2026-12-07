@@ -257,6 +257,8 @@ export async function transition(
   if (task.status === "draft" && !action)
     conflict("Use task.approve or task.reject to resolve the draft.");
   if (next === "draft") validation("Draft status is set when creating a task.");
+  if (task.status === "review" && next === "done" && action !== "approve")
+    conflict("Use task.approve to finish work in review.");
   if (next === "done" && task.weight === "big" && action !== "approve")
     next = "review";
   if (task.status === next) return task;
@@ -367,6 +369,14 @@ const list = defineOp({
   input: listInput,
   handler: listTasks,
 });
+export function requireBigTaskDowngradeOwner(ctx: OpContext) {
+  if (ctx.actor.kind !== "human" || ctx.actor.role !== "owner")
+    forbidden(
+      "Only the workspace owner can lower the weight of a big task.",
+      "Ask the workspace owner to change the weight.",
+    );
+}
+
 const update = defineOp({
   name: "task.update",
   summary: "Edit task details or suggest text changes.",
@@ -377,6 +387,12 @@ const update = defineOp({
     const task = await getTask(ctx, id);
     checkText(ctx, "title", title);
     checkText(ctx, "body", body);
+    if (
+      task.weight === "big" &&
+      fields.weight !== undefined &&
+      fields.weight !== "big"
+    )
+      requireBigTaskDowngradeOwner(ctx);
     if (
       task.status === "done" &&
       fields.weight === "big" &&
@@ -396,7 +412,13 @@ const update = defineOp({
       suggestion = await addComment(ctx, task, {
         body: "Suggested task edit.",
         kind: "suggestion",
-        patch,
+        patch: {
+          ...patch,
+          base: {
+            ...(title === undefined ? {} : { title: task.title }),
+            ...(body === undefined ? {} : { body: task.body }),
+          },
+        },
       });
       await notify(
         ctx,
@@ -547,6 +569,22 @@ const assignTask = defineOp({
     });
     for (const kind of ["assigned", "answer", "draft"] as const)
       await clearTaskInbox(ctx, task, kind, "reassigned");
+    if (task.status === "backlog") {
+      const cards = await ctx.db
+        .select()
+        .from(s.inboxItem)
+        .where(
+          and(
+            eq(s.inboxItem.taskId, task.id),
+            eq(s.inboxItem.kind, "expiry"),
+            isNull(s.inboxItem.clearedAt),
+          ),
+        );
+      const recipient = assigneeId ?? task.creatorId;
+      for (const card of cards)
+        if (card.actorId !== recipient)
+          await ctx.audit.update("inbox_item", card, { actorId: recipient });
+    }
     if (task.status === "draft")
       await notify(ctx, changed, "draft", await reviewers(ctx, changed));
     else if (!["done", "trash"].includes(task.status))
@@ -702,6 +740,11 @@ const restore = defineOp({
       .describe("Restored status (default backlog)."),
   }),
   async handler(ctx, { id, reason, status }) {
+    if (ctx.actor.kind !== "human")
+      forbidden(
+        "Only humans can restore trashed tasks.",
+        "Ask your owner to restore this task.",
+      );
     const task = await getTask(ctx, id);
     if (task.status !== "trash")
       conflict("Only trashed tasks can be restored.");

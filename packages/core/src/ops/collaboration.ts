@@ -96,8 +96,17 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       if (apply) {
         if (task.status === "trash")
           conflict("Restore the task before applying this suggestion.");
+        const { base, title, body } = suggestion.patch ?? {};
+        if (
+          (base?.title !== undefined && task.title !== base.title) ||
+          (base?.body !== undefined && task.body !== base.body)
+        )
+          conflict(
+            "The suggested fields changed after this suggestion was filed.",
+          );
         await ctx.audit.update("task", task, {
-          ...suggestion.patch,
+          title,
+          body,
           updatedAt: stamp(ctx),
         });
       }

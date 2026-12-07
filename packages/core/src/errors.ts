@@ -12,8 +12,8 @@ export class OpError extends Error {
 export function validation(message: string, hint?: string): never {
   throw new OpError("validation", message, hint);
 }
-export function forbidden(message: string): never {
-  throw new OpError("forbidden", message);
+export function forbidden(message: string, hint?: string): never {
+  throw new OpError("forbidden", message, hint);
 }
 export function conflict(message: string): never {
   throw new OpError("conflict", message);

@@ -17,7 +17,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found } from "../errors.ts";
+import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { defineOp } from "./define.ts";
@@ -38,7 +38,12 @@ import {
   today,
 } from "./fields.ts";
 import { publicActor } from "./people.ts";
-import { listTasks, transition } from "./tasks.ts";
+import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import {
+  listTasks,
+  requireBigTaskDowngradeOwner,
+  transition,
+} from "./tasks.ts";
 
 const primeCheckpoint = "prime.checkpoint";
 const prime = defineOp({
@@ -133,13 +138,13 @@ const prime = defineOp({
       ]);
       // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
       const after = { seen: atBoundary.map(({ id }) => id) };
-      if (checkpoint) {
+      if (!ctx.readonly && checkpoint) {
         if (new Date(checkpoint.at) <= now)
           await db
             .update(s.event)
             .set({ at, after })
             .where(eq(s.event.id, checkpoint.id));
-      } else {
+      } else if (!ctx.readonly) {
         await db.insert(s.event).values({
           at,
           op: primeCheckpoint,
@@ -392,7 +397,26 @@ const revert = defineOp({
       conflict(
         "A signed-in human's identity cannot be removed through history.",
       );
+    if (
+      event.changes.some(
+        (change) =>
+          change.entity === "source" &&
+          change.before?.status === "processing" &&
+          (change.after?.status === "ready" ||
+            change.after?.status === "failed"),
+      )
+    )
+      conflict(
+        "Source processing cannot be reverted. Reject the drafts individually or use source.retry for a failed source.",
+      );
     for (const change of event.changes) {
+      if (
+        change.entity === "task" &&
+        change.before &&
+        change.after?.weight === "big" &&
+        change.before.weight !== "big"
+      )
+        requireBigTaskDowngradeOwner(ctx);
       if (change.entity !== "actor" && change.entity !== "api_token") continue;
       const snapshot = change.before ?? change.after;
       const actorId =
@@ -416,6 +440,41 @@ const revert = defineOp({
     if (previous) conflict("This event has already been reverted.");
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change);
+    for (const { entity, id, before, after } of event.changes) {
+      if (!before) continue;
+      try {
+        if (
+          entity === "doc" &&
+          (before.parentId !== after?.parentId ||
+            before.projectId !== after?.projectId)
+        ) {
+          const [doc] = await ctx.db
+            .select()
+            .from(s.doc)
+            .where(eq(s.doc.id, id));
+          await validateDocPlacement(
+            ctx.db,
+            doc,
+            before.projectId !== after?.projectId,
+          );
+        }
+        if (
+          entity === "project" &&
+          before.parentId &&
+          before.parentId !== after?.parentId
+        ) {
+          const [parent] = await ctx.db
+            .select()
+            .from(s.project)
+            .where(eq(s.project.id, String(before.parentId)));
+          await validateProjectParent(ctx.db, parent, id);
+        }
+      } catch (error) {
+        if (error instanceof OpError && error.code === "validation")
+          conflict(error.message);
+        throw error;
+      }
+    }
     const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
       entity: event.entity,
       id: event.entityId,
