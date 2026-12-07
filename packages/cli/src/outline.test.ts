@@ -182,7 +182,7 @@ it("redacts generic and unlabeled text attachments, and reports binary attachmen
           id: "legacy",
           key: "uploads/legacy.txt",
           name: "legacy.txt",
-          contentType: "text/plain",
+          contentType: "Text/Plain; charset=windows-1252",
         },
       },
     });

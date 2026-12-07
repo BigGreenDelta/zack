@@ -140,7 +140,8 @@ function DocView({
       return inFlight.current;
     }
     const markdown = currentMarkdown() ?? savedMarkdown.current;
-    const nextTitle = latestTitle.current.trim() || savedTitle.current;
+    const typedTitle = latestTitle.current;
+    const nextTitle = typedTitle.trim() || savedTitle.current;
     if (markdown === null) return Promise.resolve();
     if (
       markdown === savedMarkdown.current &&
@@ -161,10 +162,7 @@ function DocView({
         const renamed = saved.title !== savedTitle.current;
         // Someone else renamed the document and the title here was left
         // alone meanwhile: take theirs, or the next save would undo it.
-        if (
-          saved.title !== nextTitle &&
-          (latestTitle.current.trim() || savedTitle.current) === nextTitle
-        ) {
+        if (saved.title !== nextTitle && latestTitle.current === typedTitle) {
           latestTitle.current = saved.title;
           setTitle(saved.title);
         }

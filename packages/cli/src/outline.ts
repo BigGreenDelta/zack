@@ -337,7 +337,7 @@ export async function planImport(path: string, projectMapPath?: string) {
               value = textDecoder.decode(original);
             } catch {
               // Declared text in a legacy encoding: read it byte for byte.
-              if (mime.startsWith("text/")) {
+              if (/^\s*text\//i.test(attachment.contentType ?? "")) {
                 encoding = "latin1";
                 value = Buffer.from(original).toString("latin1");
               }
