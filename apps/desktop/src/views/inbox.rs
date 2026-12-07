@@ -44,7 +44,7 @@ pub fn view(state: &State, reduced: bool) -> El {
             );
         }
     }
-    let mut card = card_face(state, item, true)
+    let mut card = card_face(state, item, true, reduced)
         .key(format!("card-{}", item.id))
         .live_offset(state.drag.smooth(Spring::new(0.24, 0.0)))
         .on_drag(move |state: &mut State, drag, tx| drag_card(state, drag, tx, reduced));
@@ -82,23 +82,25 @@ pub fn view(state: &State, reduced: bool) -> El {
     )
 }
 
-fn card_face(state: &State, item: &InboxItem, interactive: bool) -> El {
+fn card_face(state: &State, item: &InboxItem, interactive: bool, reduced: bool) -> El {
     let mut card = col()
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .h(CARD_HEIGHT)
         .radius(12.0)
         .fill(surface())
-        .border(1.0, tone("#69717f"))
         .padding(24.0)
         .gap(12.0);
     if item.kind == InboxKind::Draft {
-        card = card.border_dash(3.0, 4.0);
-    } else if !state.plain {
-        card = card.child(
-            rune::effect(metal::CARD_EDGE)
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(12.0),
-        );
+        card = card.border(1.0, tone("#69717f")).border_dash(3.0, 4.0);
+    } else {
+        let mut bezel = el()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .radius(12.0)
+            .border_gradient(1.0, tone("#a3acb9"), tone("#565e6c"));
+        if interactive && !state.plain && !reduced {
+            bezel = bezel.shader(metal::sheen(0.26, true));
+        }
+        card = card.child(bezel);
     }
     let purpose = match item.kind {
         InboxKind::Assigned => "Neue Aufgabe",
@@ -117,11 +119,10 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool) -> El {
         task.creator_id.as_deref(),
         task.creator.as_deref(),
     );
-    let sender = if agent {
-        format!("* {sender}")
-    } else {
-        sender.into()
-    };
+    let agent = task
+        .creator_kind
+        .as_deref()
+        .map_or(agent, |kind| kind == "agent");
     let heading = row()
         .w_full()
         .gap(6.0)
@@ -136,7 +137,7 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool) -> El {
             },
         ))
         .child(label("·", META, muted()))
-        .child(label(sender, META, muted()).grow(1.0).min_w(0.0).truncate())
+        .child(actor_label(sender, META, muted(), agent).grow(1.0))
         .child(label(task.reference(), MONO, quiet()));
     let mut content = col()
         .w_full()
@@ -170,7 +171,7 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool) -> El {
 }
 
 fn outgoing(state: &State, flight: &Flight) -> El {
-    card_face(state, &flight.item, false)
+    card_face(state, &flight.item, false, true)
         .key(format!("flight-{}", flight.item.id))
         .live_offset(flight.offset.smooth(Spring::new(0.28, 0.0)))
 }

@@ -20,7 +20,6 @@ pub fn view(state: &State) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .gap(5.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
@@ -79,42 +78,49 @@ fn task_row(task: &Task, index: usize, state: &State, backlog: bool) -> El {
         .role("listitem")
         .label(&task.title)
         .a11y_selected(selected)
-        .min_h(62.0)
-        .h(62.0)
+        .min_h(60.0)
+        .h(60.0)
         .w_full()
         .px(16.0)
         .center_y()
         .gap(12.0)
         .radius(8.0)
-        .fill(if selected { raised() } else { bg() })
+        .fill(if selected { surface() } else { bg() })
         .hover_fill(surface())
-        .border(1.0, if selected || draft { strong() } else { line() });
+        .border(
+            1.0,
+            if selected || draft {
+                strong()
+            } else {
+                Color::TRANSPARENT
+            },
+        );
     if draft {
         item = item.border_dash(3.0, 4.0);
     }
     if blocked || task.priority == Priority::High {
-        let marker = el()
-            .absolute(0.0, 13.0)
-            .size(3.0, 36.0)
-            .radius(2.0)
-            .fill(if blocked { tone("#f5b84a") } else { gold() });
+        let mut marker = el().absolute(2.0, 12.0).size(3.0, 36.0).radius(1.5);
+        marker = if blocked {
+            marker.fill(tone("#f5b84a"))
+        } else {
+            marker.gradient(tone("#fff0bd"), tone("#c69342"))
+        };
         item = item.child(marker);
-        if !blocked && !state.plain {
-            item = item.child(
-                rune::effect(metal::PRIORITY)
-                    .absolute(0.0, 13.0)
-                    .size(3.0, 36.0)
-                    .radius(2.0),
-            );
-        }
     }
     let marker_task = task.clone();
     let mut check = el()
         .key(format!("check-{}", task.id))
-        .size(19.0, 19.0)
+        .size(18.0, 18.0)
         .radius(999.0)
         .center()
-        .border(1.0, if doing { tone("#8294ab") } else { strong() });
+        .border(
+            1.0,
+            if doing {
+                tone("#8294ab")
+            } else {
+                tone("#616a77")
+            },
+        );
     if doing {
         check = check.child(el().size(7.0, 7.0).radius(999.0).fill(tone("#8294ab")));
     }
@@ -130,14 +136,19 @@ fn task_row(task: &Task, index: usize, state: &State, backlog: bool) -> El {
             });
     }
     item = item.child(check);
-    let mut titles = col().gap(3.0).grow(1.0).min_w(0.0).child(
-        label(&task.title, TITLE, if draft { muted() } else { ink() })
-            .w_full()
-            .truncate(),
+    let mut titles = col().gap(2.0).grow(1.0).min_w(0.0).child(
+        actor_label(
+            &task.title,
+            TITLE,
+            if draft { muted() } else { ink() },
+            task.creator_kind.as_deref() == Some("agent"),
+        )
+        .w_full(),
     );
     if let Some(body) = task
         .blocker
         .as_ref()
+        .or(task.preview.as_ref())
         .or(task.body.as_ref())
         .filter(|body| !body.trim().is_empty())
     {
@@ -158,7 +169,14 @@ fn task_row(task: &Task, index: usize, state: &State, backlog: bool) -> El {
         } else {
             tone("#74879d")
         };
-        item = item.child(el().size(6.0, 6.0).radius(999.0).fill(color));
+        item = item.child(el().size(6.0, 6.0).radius(999.0).gradient(
+            if side == "sales" {
+                tone("#f2c5b7")
+            } else {
+                tone("#b1bbc8")
+            },
+            color,
+        ));
     }
     if draft {
         item = item.child(
