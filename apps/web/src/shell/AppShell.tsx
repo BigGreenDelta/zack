@@ -6,6 +6,8 @@ import { HelpOverlay } from "../keyboard/HelpOverlay";
 import { useScope, useShortcut } from "../keyboard/registry";
 import type { ShortcutId } from "../keyboard/shortcuts";
 import { useLiveInvalidation } from "../lib/api";
+import { SettingsDialog } from "../settings/Settings";
+import { TranscriptDrop } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { Composer } from "../tasks/Composer";
 import { QuickPicker } from "../tasks/pickers";
@@ -166,6 +168,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       <CommandPalette />
       <HelpOverlay />
       <QuickPicker />
+      <TranscriptDrop />
+      <SettingsDialog />
     </ShellProvider>
   );
 }

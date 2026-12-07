@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
@@ -82,6 +82,8 @@ export type TaskRowProps = {
   onOpen: (task: TaskCard) => void;
   onCheck: (task: TaskCard) => void;
   onHover?: (task: TaskCard) => void;
+  /** Extra controls at the far right, shown on hover, selection and touch. */
+  actions?: ReactNode;
 };
 
 /**
@@ -101,6 +103,7 @@ export const TaskRow = memo(function TaskRow({
   onOpen,
   onCheck,
   onHover,
+  actions,
 }: TaskRowProps) {
   const draft = task.status === "draft";
   const high = task.priority === "high" && !draft;
@@ -142,7 +145,7 @@ export const TaskRow = memo(function TaskRow({
         )}
         <TaskCheck
           status={task.status}
-          done={leaving}
+          done={leaving || task.status === "done"}
           label={draft ? "Entwurf öffnen" : "Als erledigt markieren"}
           onClick={() => (draft ? onOpen(task) : onCheck(task))}
         />
@@ -181,7 +184,7 @@ export const TaskRow = memo(function TaskRow({
         <div className="flex shrink-0 items-center gap-2.5">
           {draft && <Chip tone="draft">Entwurf</Chip>}
           {task.status === "review" && <Chip tone="gold">Freigabe</Chip>}
-          {task.dueOn && task.status !== "backlog" && (
+          {task.dueOn && expiring === null && (
             <span className="tabular text-meta whitespace-nowrap text-text-2">
               {dueLabel(task.dueOn)}
             </span>
@@ -194,7 +197,7 @@ export const TaskRow = memo(function TaskRow({
               )}
               title={`Läuft in ${expiring} ${expiring === 1 ? "Tag" : "Tagen"} ab`}
             >
-              {expiring}d
+              {expiring} T
             </span>
           )}
           {task.side && (
@@ -221,6 +224,16 @@ export const TaskRow = memo(function TaskRow({
             <WeightGlyph weight={task.weight} />
             <span className="sr-only">Gewicht {weightLabel[task.weight]}</span>
           </span>
+          {actions && (
+            <div
+              className={cx(
+                "relative z-10 -my-1 flex items-center transition-opacity duration-150 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100 pointer-fine:has-[[data-popup-open]]:opacity-100",
+                selected && "pointer-fine:opacity-100",
+              )}
+            >
+              {actions}
+            </div>
+          )}
         </div>
       </div>
     </div>

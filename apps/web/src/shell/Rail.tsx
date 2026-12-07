@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { authClient } from "../lib/auth-client";
+import { openSettings } from "../settings/Settings";
 import { type Project, tierLabel, tiers } from "../tasks/model";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -9,6 +10,7 @@ import {
   IconLogout,
   IconPlus,
   IconSearch,
+  IconSettings,
   IconSidebar,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
@@ -161,6 +163,11 @@ function CurrentUser() {
         </button>
       }
       items={[
+        {
+          label: "Einstellungen",
+          icon: <IconSettings />,
+          onSelect: openSettings,
+        },
         {
           label: "Tastenkürzel",
           icon: <IconKeyboard />,

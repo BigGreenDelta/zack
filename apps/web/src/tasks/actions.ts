@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName } from "@zack/core";
 import { useMemo } from "react";
 import { errorText, op, opKey } from "../lib/api";
+import { completeTick } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { toast, undoToast } from "../ui/Toast";
 import { type Status, type TaskCard, taskId } from "./model";
@@ -12,12 +13,18 @@ type TaskRef = Pick<TaskCard, "num" | "title"> &
 
 type UndoEntry = {
   num: number;
-  op: OpName;
+  /** The ops of one action, in the order they ran; undone newest first. */
+  ops: OpName[];
   done: Promise<unknown>;
   toastId?: string | number;
 };
 /** Most recent undoable action last. Shared by every list, the panel and `Z`. */
 const undoStack: UndoEntry[] = [];
+
+/** One more op that belongs to the same action. */
+export type ChainStep = {
+  [N in OpName]: { name: N; input: OpInput<N> };
+}[OpName];
 
 type Run = <N extends OpName>(args: {
   task: TaskRef;
@@ -28,6 +35,8 @@ type Run = <N extends OpName>(args: {
   undoLabel?: string;
   /** The caller shows the error next to its field; no error toast. */
   inline?: boolean;
+  /** Ops that run after the first and are undone together with it. */
+  chain?: ChainStep[];
 }) => Promise<unknown>;
 
 /**
@@ -65,12 +74,21 @@ export function useTaskActions() {
           actor: me.handle,
           limit: 20,
         });
-        const event = events.find((e) => e.op === entry.op);
-        if (!event) {
+        // Newest first: match each op of the action to its own event.
+        const targets: string[] = [];
+        let from = 0;
+        for (const name of [...entry.ops].reverse()) {
+          const index = events.findIndex((e, i) => i >= from && e.op === name);
+          if (index < 0) continue;
+          targets.push(events[index].id);
+          from = index + 1;
+        }
+        if (!targets.length) {
           toast("Nichts mehr rückgängig zu machen.");
           return;
         }
-        await mutateAsync({ name: "history.revert", input: { id: event.id } });
+        for (const id of targets)
+          await mutateAsync({ name: "history.revert", input: { id } });
         toast("Rückgängig gemacht.");
       } catch (error) {
         toast.error(errorText(error));
@@ -86,14 +104,22 @@ export function useTaskActions() {
       patch,
       undoLabel,
       inline,
+      chain = [],
     }) => {
       await client.cancelQueries({ queryKey: opKey("task.list") });
       const restore = patch
         ? patchTaskCache(client, task.num, patch, me.handle)
         : () => {};
-      const done = mutateAsync({ name, input });
+      const done = mutateAsync({ name, input }).then(async (result) => {
+        for (const step of chain) await mutateAsync(step);
+        return result;
+      });
       if (undoLabel) {
-        const entry: UndoEntry = { num: task.num, op: name, done };
+        const entry: UndoEntry = {
+          num: task.num,
+          ops: [name, ...chain.map((step) => step.name)],
+          done,
+        };
         undoStack.push(entry);
         entry.toastId = undoToast(
           `${undoLabel} · ${taskId(task.num)}`,
@@ -129,7 +155,10 @@ export function useTaskActions() {
     return {
       run,
       setStatus,
-      complete: (task: TaskRef) => setStatus(task, "done", "Erledigt"),
+      complete: (task: TaskRef) => {
+        completeTick();
+        return setStatus(task, "done", "Erledigt");
+      },
       /** Starts a task, or puts a started one back to open. */
       toggleStart: (task: TaskRef) =>
         task.status === "doing"

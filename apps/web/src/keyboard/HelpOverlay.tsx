@@ -3,7 +3,14 @@ import { Dialog } from "../ui/Dialog";
 import { Kbd } from "../ui/Kbd";
 import { type ShortcutId, shortcuts } from "./shortcuts";
 
-const groups = ["Allgemein", "Navigation", "Liste", "Aufgabe"] as const;
+const groups = [
+  "Allgemein",
+  "Navigation",
+  "Liste",
+  "Aufgabe",
+  "Inbox",
+  "Wiki",
+] as const;
 const ids = Object.keys(shortcuts) as ShortcutId[];
 
 /** `?`: every shortcut, read from the registry, grouped. */

@@ -177,6 +177,31 @@ export const IconKeyboard = (p: IconProps) => (
     <path d="M4.4 6.4h.01M6.8 6.4h.01M9.2 6.4h.01M11.6 6.4h.01M5 9.6h6" />
   </Icon>
 );
+export const IconCopy = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="5.4" y="5.4" width="8" height="8" rx="1.6" />
+    <path d="M10.6 5.4V4a1.4 1.4 0 0 0-1.4-1.4H4A1.4 1.4 0 0 0 2.6 4v5.2A1.4 1.4 0 0 0 4 10.6h1.4" />
+  </Icon>
+);
+export const IconTranscript = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M9.4 2.6H4.6A1.4 1.4 0 0 0 3.2 4v8a1.4 1.4 0 0 0 1.4 1.4h6.8a1.4 1.4 0 0 0 1.4-1.4V5.8z" />
+    <path d="M9.2 2.8v3.2h3.2M5.8 8.4h4.4M5.8 10.8h2.8" />
+  </Icon>
+);
+export const IconSettings = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M2.6 4.6h6.6M12.2 4.6h1.2M2.6 11.4h1.2M6.8 11.4h6.6" />
+    <circle cx="10.7" cy="4.6" r="1.5" />
+    <circle cx="5.3" cy="11.4" r="1.5" />
+  </Icon>
+);
+export const IconKey = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="5.4" cy="10.6" r="2.8" />
+    <path d="M7.4 8.6l5.4-5.4M10.8 5.2l1.6 1.6M9.2 6.8l1.2 1.2" />
+  </Icon>
+);
 
 /** Weight glyph: three bars, filled up to the weight (easy 1, hard 2, big 3). */
 export function WeightGlyph({

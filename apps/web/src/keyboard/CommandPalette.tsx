@@ -4,9 +4,11 @@ import { Command } from "cmdk";
 import { type ReactNode, useDeferredValue, useState } from "react";
 import { opQuery } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { openSettings } from "../settings/Settings";
 import { allNav } from "../shell/nav";
 import { toggleRail } from "../shell/Rail";
 import { useOpenTask, useShell } from "../shell/shell-state";
+import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { statusLabel, type TaskCard, taskId, tierLabel } from "../tasks/model";
 import { useTask } from "../tasks/queries";
@@ -21,7 +23,9 @@ import {
   IconPlay,
   IconPlus,
   IconSearch,
+  IconSettings,
   IconSidebar,
+  IconTranscript,
   IconTrash,
   IconUser,
   IconWiki,
@@ -308,6 +312,15 @@ function Palette({ close }: { close: () => void }) {
             Neue Aufgabe
           </Item>
           <Item
+            value="Transkript hier ablegen"
+            keywords={["meeting", "treffen", "protokoll", "datei"]}
+            icon={<IconTranscript size={14} />}
+            shortcut="transcript"
+            onSelect={run(openTranscript)}
+          >
+            Transkript hier ablegen
+          </Item>
+          <Item
             value="Tastenkürzel"
             keywords={["hilfe", "shortcuts"]}
             icon={<IconKeyboard size={14} />}
@@ -342,6 +355,14 @@ function Palette({ close }: { close: () => void }) {
         </Command.Group>
 
         <Command.Group heading="Konto" className={group}>
+          <Item
+            value="Einstellungen"
+            keywords={["name", "kürzel", "ton", "sound"]}
+            icon={<IconSettings size={14} />}
+            onSelect={run(openSettings)}
+          >
+            Einstellungen
+          </Item>
           <Item
             value="Abmelden"
             keywords={["logout"]}

@@ -76,6 +76,7 @@ export function TaskList({
   hideProject = false,
   keyboard = true,
   footer,
+  rowActions,
 }: {
   sections: TaskSection[];
   empty?: ReactNode;
@@ -83,6 +84,8 @@ export function TaskList({
   hideProject?: boolean;
   keyboard?: boolean;
   footer?: ReactNode;
+  /** Extra controls per row (see `TaskRow` `actions`). */
+  rowActions?: (task: TaskCard) => ReactNode;
 }) {
   const me = useMe();
   const actors = useActors();
@@ -267,6 +270,7 @@ export function TaskList({
         meHandle={me.handle}
         onOpen={onOpen}
         onCheck={onCheck}
+        actions={item.leaving ? undefined : rowActions?.(item.task)}
       />
     );
 

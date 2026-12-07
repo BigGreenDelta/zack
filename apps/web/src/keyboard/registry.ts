@@ -33,17 +33,19 @@ function typingIn(target: EventTarget | null) {
   );
 }
 
+/** Runs the active handler of a shortcut; false when none took the event. */
 function dispatch(id: ShortcutId, event: KeyboardEvent) {
   const def: ShortcutDef = shortcuts[id];
-  if (event.repeat && !def.repeat) return;
-  if (!def.inInputs && typingIn(event.target)) return;
+  if (event.repeat && !def.repeat) return false;
+  if (!def.inInputs && typingIn(event.target)) return false;
   const scope = activeScope();
   const handler = handlers
     .get(id)
     ?.findLast((entry) => entry.scope === "*" || entry.scope.includes(scope));
-  if (!handler) return;
+  if (!handler) return false;
   event.preventDefault();
   handler.run(event);
+  return true;
 }
 
 /** Installs the single global key listener. Mount once, at the root. */
@@ -54,10 +56,15 @@ export function useKeyboardRoot() {
     );
     // Sequences first, so "g b" wins over "b" (tinykeys fires the first match).
     entries.sort((a, b) => b[0].split(" ").length - a[0].split(" ").length);
+    // Several shortcuts may share a key (↑ moves in a list, passes on in the
+    // inbox); the first one with an active handler takes the event.
+    const byKeys = new Map<string, ShortcutId[]>();
+    for (const [keys, id] of entries)
+      byKeys.set(keys, [...(byKeys.get(keys) ?? []), id]);
     const map = Object.fromEntries(
-      entries.map(([keys, id]) => [
+      [...byKeys].map(([keys, ids]) => [
         keys,
-        (event: KeyboardEvent) => dispatch(id, event),
+        (event: KeyboardEvent) => ids.some((id) => dispatch(id, event)),
       ]),
     );
     return tinykeys(window, map, { ignore: (event) => event.isComposing });

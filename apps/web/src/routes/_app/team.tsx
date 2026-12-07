@@ -1,6 +1,328 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { PlaceholderPage } from "../../shell/PageHeader";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useMemo } from "react";
+import { opQuery } from "../../lib/api";
+import { useActors, useMe, useProjects } from "../../shell/data";
+import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { useOpenTask } from "../../shell/shell-state";
+import type { Actor, TaskCard, TaskFilter } from "../../tasks/model";
+import { useTasks } from "../../tasks/queries";
+import { Avatar } from "../../ui/Avatar";
+import { cx } from "../../ui/cx";
+import { MetalFill } from "../../ui/Metal";
+
+const open: TaskFilter = {
+  statuses: ["backlog", "todo", "doing", "review"],
+  limit: 500,
+};
+/** "Als Nächstes" shows this many; the rest is a link to Alle. */
+const NEXT = 3;
 
 export const Route = createFileRoute("/_app/team")({
-  component: () => <PlaceholderPage title="Team" />,
+  loader: ({ context: { queryClient } }) =>
+    queryClient.query(opQuery("task.list", open)),
+  head: () => ({ meta: [{ title: "Team · Zack" }] }),
+  component: Team,
 });
+
+type Work = {
+  doing: TaskCard[];
+  next: TaskCard[];
+  blocked: TaskCard[];
+  review: TaskCard[];
+  open: number;
+  backlog: number;
+};
+
+function workOf(tasks: TaskCard[]): Work {
+  const active = tasks.filter((t) => t.status !== "backlog");
+  return {
+    doing: active.filter((t) => t.status === "doing" && !t.blocker),
+    next: active.filter((t) => t.status === "todo" && !t.blocker),
+    blocked: active.filter((t) => t.blocker),
+    review: active.filter((t) => t.status === "review" && !t.blocker),
+    open: active.length,
+    backlog: tasks.length - active.length,
+  };
+}
+
+/** Who is doing what right now: one block per person, their agents inside. */
+function Team() {
+  const { tasks } = useTasks(open);
+  const actors = useActors();
+  const me = useMe();
+  const byActor = useMemo(() => {
+    const map = new Map<string, TaskCard[]>();
+    for (const task of tasks)
+      if (task.assignee)
+        map.set(task.assignee, [...(map.get(task.assignee) ?? []), task]);
+    return map;
+  }, [tasks]);
+  const people = [...actors.humans].sort(
+    (a, b) =>
+      Number(b.role === "owner") - Number(a.role === "owner") ||
+      a.name.localeCompare(b.name, "de"),
+  );
+  const ownerless = actors.agents.filter(
+    (agent) => !people.some((person) => person.id === agent.ownerId),
+  );
+  const unassigned = tasks.filter((t) => !t.assignee && t.status !== "backlog");
+  const doingCount = tasks.filter((t) => t.status === "doing").length;
+  const reviewCount = tasks.filter((t) => t.status === "review").length;
+
+  return (
+    <PageColumn wide>
+      <PageHeader
+        title="Team"
+        meta={
+          <span className="tabular">
+            {doingCount} in Arbeit
+            {reviewCount > 0 && (
+              <>
+                <span className="px-1.5 text-text-3">·</span>
+                {reviewCount} {reviewCount === 1 ? "wartet" : "warten"} auf
+                Freigabe
+              </>
+            )}
+            {unassigned.length > 0 && (
+              <>
+                <span className="px-1.5 text-text-3">·</span>
+                {unassigned.length} ohne Zuständige
+              </>
+            )}
+          </span>
+        }
+      />
+      <div className="gap-4 lg:columns-2">
+        {people.map((person) => (
+          <PersonBlock
+            key={person.id}
+            person={person}
+            me={person.handle === me.handle}
+            work={workOf(byActor.get(person.handle) ?? [])}
+            agents={actors.agents
+              .filter((agent) => agent.ownerId === person.id)
+              .map((agent) => ({
+                agent,
+                work: workOf(byActor.get(agent.handle) ?? []),
+              }))}
+          />
+        ))}
+        {ownerless.map((agent) => (
+          <PersonBlock
+            key={agent.id}
+            person={agent}
+            me={false}
+            work={workOf(byActor.get(agent.handle) ?? [])}
+            agents={[]}
+          />
+        ))}
+      </div>
+    </PageColumn>
+  );
+}
+
+function Counts({ work, handle }: { work: Work; handle: string }) {
+  return (
+    <Link
+      to="/alle"
+      search={{ wer: handle }}
+      className="tabular shrink-0 rounded-control px-1.5 py-0.5 text-meta text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50"
+    >
+      {work.open} offen
+      {work.backlog > 0 && (
+        <span className="text-text-3"> · {work.backlog} im Backlog</span>
+      )}
+    </Link>
+  );
+}
+
+function PersonBlock({
+  person,
+  me,
+  work,
+  agents,
+}: {
+  person: Actor;
+  me: boolean;
+  work: Work;
+  agents: { agent: Actor; work: Work }[];
+}) {
+  const agent = person.kind === "agent";
+  const more = work.next.length - NEXT;
+  return (
+    <section
+      aria-label={agent ? person.handle : person.name}
+      className="mb-4 break-inside-avoid rounded-panel border border-line bg-white/[0.012] p-5 max-sm:p-4"
+    >
+      <header className="flex items-center gap-3 pb-4">
+        <Avatar actor={person} size="lg" me={me} />
+        <div className="min-w-0 flex-1">
+          <h2
+            className={cx(
+              "truncate text-body font-medium",
+              agent && "font-mono text-[14px]",
+            )}
+          >
+            {agent ? person.handle : person.name}
+          </h2>
+          <p className="truncate text-meta text-text-3">
+            {work.doing.length
+              ? agent
+                ? "Agent"
+                : `@${person.handle}`
+              : work.open
+                ? "Gerade nichts in Arbeit"
+                : "Nichts offen"}
+          </p>
+        </div>
+        <Counts work={work} handle={person.handle} />
+      </header>
+
+      <div className="flex flex-col gap-4">
+        <Group label="Jetzt" tasks={work.doing} />
+        <Group
+          label="Als Nächstes"
+          tasks={work.next.slice(0, NEXT)}
+          more={more > 0 ? { count: more, handle: person.handle } : undefined}
+        />
+        <Group label="Blockiert" tasks={work.blocked} tone="warn" />
+        <Group label="Wartet auf Freigabe" tasks={work.review} tone="gold" />
+        {!work.open && (
+          <p className="text-meta text-text-3">Keine offenen Aufgaben.</p>
+        )}
+      </div>
+
+      {agents.length > 0 && (
+        <div className="mt-5 flex flex-col gap-3 border-t border-line pt-4">
+          {agents.map(({ agent: bot, work: botWork }) => (
+            <AgentLine key={bot.id} agent={bot} work={botWork} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** An agent under its owner: what it works on now, or what comes next. */
+function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
+  const now = work.doing[0] ?? work.blocked[0] ?? work.next[0];
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2.5">
+        <Avatar actor={agent} size="sm" />
+        <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-text">
+          {agent.handle}
+        </span>
+        <Counts work={work} handle={agent.handle} />
+      </div>
+      {now ? (
+        <div className="pl-[34px]">
+          <TaskLine
+            task={now}
+            prefix={
+              work.doing[0] === now
+                ? "Jetzt"
+                : work.blocked[0] === now
+                  ? "Blockiert"
+                  : "Als Nächstes"
+            }
+            tone={now.blocker ? "warn" : undefined}
+          />
+        </div>
+      ) : (
+        <p className="pl-[34px] text-meta text-text-3">Wartet auf Arbeit.</p>
+      )}
+    </div>
+  );
+}
+
+function Group({
+  label,
+  tasks,
+  tone,
+  more,
+}: {
+  label: string;
+  tasks: TaskCard[];
+  tone?: "warn" | "gold";
+  more?: { count: number; handle: string };
+}) {
+  if (!tasks.length) return null;
+  return (
+    <div>
+      <h3
+        className={cx(
+          "pb-1 text-eyebrow font-medium uppercase",
+          tone === "warn"
+            ? "text-warn"
+            : tone === "gold"
+              ? "text-gold"
+              : "text-text-3",
+        )}
+      >
+        {label}
+      </h3>
+      <ul className="flex flex-col">
+        {tasks.map((task) => (
+          <li key={task.num}>
+            <TaskLine task={task} tone={tone} />
+          </li>
+        ))}
+      </ul>
+      {more && (
+        <Link
+          to="/alle"
+          search={{ wer: more.handle, status: "todo" }}
+          className="mt-0.5 inline-block rounded-control px-2 py-1 text-meta text-text-3 outline-none hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+        >
+          {more.count} weitere
+        </Link>
+      )}
+    </div>
+  );
+}
+
+function TaskLine({
+  task,
+  tone,
+  prefix,
+}: {
+  task: TaskCard;
+  tone?: "warn" | "gold";
+  prefix?: string;
+}) {
+  const openTask = useOpenTask();
+  const projects = useProjects();
+  const project = task.project ? projects.bySlug.get(task.project) : undefined;
+  return (
+    <button
+      type="button"
+      onClick={() => openTask(task.num)}
+      className="press group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-control px-2 py-1.5 text-left outline-none transition-colors duration-150 hover-fine:bg-white/[0.035] focus-visible:ring-2 focus-visible:ring-chrome/50"
+    >
+      <span className="flex w-full min-w-0 items-center gap-2">
+        {task.priority === "high" && !task.blocker && (
+          <MetalFill
+            kind="gold"
+            label="Hohe Priorität"
+            className="h-3 w-[3px] shrink-0 rounded-full"
+          />
+        )}
+        {prefix && (
+          <span className="shrink-0 text-meta text-text-3">{prefix}</span>
+        )}
+        <span className="min-w-0 flex-1 truncate text-body text-text">
+          {task.title}
+        </span>
+        {project && (
+          <span className="max-w-[40%] shrink-0 truncate text-meta text-text-3 max-sm:hidden">
+            {project.name}
+          </span>
+        )}
+      </span>
+      {task.blocker && tone === "warn" && (
+        <span className="truncate text-meta text-warn">{task.blocker}</span>
+      )}
+    </button>
+  );
+}

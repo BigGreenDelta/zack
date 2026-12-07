@@ -8,7 +8,7 @@
 export type ShortcutDef = {
   keys: readonly string[];
   label: string;
-  group: "Allgemein" | "Navigation" | "Liste" | "Aufgabe";
+  group: "Allgemein" | "Navigation" | "Liste" | "Aufgabe" | "Inbox" | "Wiki";
   /** Also fires while typing in an input. */
   inInputs?: boolean;
   /** Fires repeatedly while the key is held. */
@@ -56,6 +56,12 @@ export const shortcuts = {
     repeat: true,
   },
   "list.open": { keys: ["Enter"], label: "Öffnen", group: "Liste" },
+  "list.left": { keys: ["ArrowLeft"], label: "Vorige Spalte", group: "Liste" },
+  "list.right": {
+    keys: ["ArrowRight"],
+    label: "Nächste Spalte",
+    group: "Liste",
+  },
 
   "task.done": { keys: ["x"], label: "Erledigt", group: "Aufgabe" },
   "task.start": { keys: ["s"], label: "Starten", group: "Aufgabe" },
@@ -63,10 +69,68 @@ export const shortcuts = {
   "task.assign": { keys: ["a"], label: "Zuweisen", group: "Aufgabe" },
   "task.priority": { keys: ["p"], label: "Priorität", group: "Aufgabe" },
   "task.project": { keys: ["[Shift]+#"], label: "Projekt", group: "Aufgabe" },
+  "task.today": { keys: ["h"], label: "In Heute holen", group: "Aufgabe" },
+  "task.extend": { keys: ["v"], label: "Verlängern", group: "Aufgabe" },
+  "task.drop": { keys: ["w"], label: "Weg damit", group: "Aufgabe" },
+  "task.moveLeft": {
+    keys: ["Shift+ArrowLeft"],
+    label: "In vorige Spalte",
+    group: "Aufgabe",
+  },
+  "task.moveRight": {
+    keys: ["Shift+ArrowRight"],
+    label: "In nächste Spalte",
+    group: "Aufgabe",
+  },
   "task.answer": {
     keys: ["1", "2", "3", "4"],
     label: "Antwortoption wählen",
     group: "Aufgabe",
+  },
+
+  "inbox.accept": { keys: ["ArrowRight"], label: "Annehmen", group: "Inbox" },
+  "inbox.later": { keys: ["ArrowLeft"], label: "Später", group: "Inbox" },
+  "inbox.pass": { keys: ["ArrowUp"], label: "Weitergeben", group: "Inbox" },
+  "inbox.drop": { keys: ["ArrowDown"], label: "Ablehnen", group: "Inbox" },
+
+  "project.new": {
+    keys: ["Shift+N"],
+    label: "Neues Projekt",
+    group: "Allgemein",
+  },
+  "project.tab": {
+    keys: ["1", "2", "3"],
+    label: "Aufgaben, Timeline, Graph",
+    group: "Liste",
+  },
+  "timeline.zoomIn": {
+    keys: ["[Shift]++", "="],
+    label: "Timeline genauer",
+    group: "Liste",
+  },
+  "timeline.zoomOut": { keys: ["-"], label: "Timeline gröber", group: "Liste" },
+
+  transcript: {
+    keys: ["t"],
+    label: "Transkript ablegen",
+    group: "Allgemein",
+  },
+  "wiki.new": { keys: ["n"], label: "Neues Dokument", group: "Wiki" },
+  "wiki.save": {
+    keys: ["$mod+s"],
+    label: "Jetzt speichern",
+    group: "Wiki",
+    inInputs: true,
+  },
+  "wiki.move": {
+    keys: [
+      "$mod+Shift+ArrowUp",
+      "$mod+Shift+ArrowDown",
+      "$mod+Shift+ArrowRight",
+      "$mod+Shift+ArrowLeft",
+    ],
+    label: "Dokument verschieben, ein- oder ausrücken",
+    group: "Wiki",
   },
 } as const satisfies Record<string, ShortcutDef>;
 
@@ -75,6 +139,8 @@ export type ShortcutId = keyof typeof shortcuts;
 const names: Record<string, string> = {
   ArrowDown: "↓",
   ArrowUp: "↑",
+  ArrowLeft: "←",
+  ArrowRight: "→",
   Enter: "Enter",
   Escape: "Esc",
 };

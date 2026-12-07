@@ -1,6 +1,7 @@
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/geist-mono";
 @import "tailwindcss";
+@import "./wiki/wiki.css";
 
 /* Tokens from docs/DESIGN.md. The palette is closed: only these colors exist. */
 @theme {
@@ -82,6 +83,9 @@
     min-height: 100dvh;
     font-size: var(--text-body);
     line-height: var(--text-body--line-height);
+    /* Landscape phones: keep content out of the notch (viewport-fit=cover). */
+    padding-inline: env(safe-area-inset-left, 0px)
+      env(safe-area-inset-right, 0px);
   }
   ::selection {
     background: rgb(217 221 227 / 0.25);

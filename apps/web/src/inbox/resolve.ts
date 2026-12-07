@@ -1,0 +1,165 @@
+import { useQueryClient } from "@tanstack/react-query";
+import type { OpInput } from "@zack/core";
+import { useCallback } from "react";
+import { shellQueries } from "../shell/data";
+import { useOpenTask } from "../shell/shell-state";
+import { useTaskActions } from "../tasks/actions";
+import { taskQuery } from "../tasks/queries";
+import type { Direction, InboxCard, InboxItem, InboxKind } from "./model";
+
+type ClearStep = { name: "inbox.clear"; input: OpInput<"inbox.clear"> };
+export type ResolveExtra = { assignee?: string | null; answer?: string };
+
+const inboxKey = shellQueries.inbox.queryKey;
+
+/** Hides a card's items in the inbox cache (and the rail count), or shows them again. */
+export function useInboxCache() {
+  const client = useQueryClient();
+  return useCallback(
+    (items: InboxItem[], mode: "hide" | "show") => {
+      const ids = new Set(items.map((item) => item.id));
+      void client.cancelQueries({ queryKey: inboxKey });
+      client.setQueryData<InboxItem[]>(inboxKey, (rows = []) => {
+        const rest = rows.filter((row) => !ids.has(row.id));
+        return mode === "hide" ? rest : [...rest, ...items];
+      });
+    },
+    [client],
+  );
+}
+
+/**
+ * Carries out what a direction means for a card, through the shared task
+ * actions: optimistic, with an undo toast, and undoable with Z as one step
+ * even when it takes several ops. Resolves to false when the server refused.
+ */
+export function useResolveCard() {
+  const client = useQueryClient();
+  const actions = useTaskActions();
+  const openTask = useOpenTask();
+  const cache = useInboxCache();
+
+  return useCallback(
+    async (card: InboxCard, dir: Direction | "answer", extra: ResolveExtra) => {
+      const task = { num: card.num, title: card.title };
+      const id = card.num;
+      const clears = (kinds: InboxKind[], action: string): ClearStep[] =>
+        card.items
+          .filter((item) => kinds.includes(item.kind))
+          .map((item) => ({
+            name: "inbox.clear",
+            input: { id: item.id, action },
+          }));
+      const status = async () =>
+        (await client.query({ ...taskQuery(card.num), staleTime: 5_000 }))
+          .status;
+      /** Only inbox items change: the first clear leads, the rest follow. */
+      const clearOnly = (steps: ClearStep[], undoLabel: string) => {
+        const [first, ...chain] = steps;
+        return actions.run({ task, ...first, chain, undoLabel });
+      };
+
+      cache(card.items, "hide");
+      try {
+        const own = card.kind === "assigned" || card.kind === "answer";
+        if (dir === "answer" && extra.answer) {
+          await actions.run({
+            task,
+            name: "task.answer",
+            input: { id, answer: extra.answer },
+            patch: { answer: extra.answer },
+            chain: clears(["assigned"], "answered"),
+            undoLabel: "Beantwortet",
+          });
+        } else if (dir === "pass") {
+          const assignee = extra.assignee ?? null;
+          await actions.run({
+            task,
+            name: "task.assign",
+            input: { id, assignee },
+            patch: { assignee },
+            undoLabel: assignee
+              ? `Weitergegeben an @${assignee}`
+              : "Zuweisung entfernt",
+          });
+        } else if (own && dir === "accept") {
+          const steps = clears(["assigned", "answer"], "accepted");
+          if ((await status()) === "backlog")
+            await actions.run({
+              task,
+              name: "task.status",
+              input: { id, status: "todo" },
+              patch: { status: "todo" },
+              chain: steps,
+              undoLabel: "In Heute",
+            });
+          else await clearOnly(steps, "Angenommen");
+        } else if (own && dir === "later") {
+          const steps = clears(["assigned", "answer"], "later");
+          if ((await status()) !== "backlog")
+            await actions.run({
+              task,
+              name: "task.status",
+              input: { id, status: "backlog" },
+              patch: { status: "backlog" },
+              chain: steps,
+              undoLabel: "In den Backlog",
+            });
+          else await clearOnly(steps, "Später");
+        } else if ((own || card.kind === "expiry") && dir === "drop") {
+          await actions.run({
+            task,
+            name: "task.status",
+            input: { id, status: "trash" },
+            patch: { status: "trash" },
+            undoLabel: own ? "Abgelehnt" : "Weg damit",
+          });
+        } else if (card.kind === "draft" || card.kind === "approval") {
+          const draft = card.kind === "draft";
+          if (dir === "accept")
+            await actions.run({
+              task,
+              name: "task.approve",
+              input: { id },
+              patch: { status: draft ? "todo" : "done" },
+              undoLabel: "Freigegeben",
+            });
+          else
+            await actions.run({
+              task,
+              name: "task.reject",
+              input: { id },
+              patch: { status: draft ? "trash" : "todo" },
+              undoLabel: draft ? "Verworfen" : "Zurückgegeben",
+            });
+        } else if (card.kind === "expiry") {
+          await actions.run({
+            task,
+            name: "task.extend",
+            input: { id },
+            undoLabel: "Verlängert",
+          });
+        } else if (card.kind === "suggestion" && card.commentId) {
+          await actions.run({
+            task,
+            name: dir === "accept" ? "suggestion.apply" : "suggestion.dismiss",
+            input: { id: card.commentId },
+            undoLabel:
+              dir === "accept" ? "Vorschlag übernommen" : "Vorschlag verworfen",
+          });
+        } else if (card.kind === "mention") {
+          if (dir === "accept") openTask(card.num);
+          await clearOnly(
+            clears(["mention"], dir === "accept" ? "opened" : "read"),
+            "Gelesen",
+          );
+        }
+        return true;
+      } catch {
+        cache(card.items, "show");
+        return false;
+      }
+    },
+    [actions, cache, client, openTask],
+  );
+}
