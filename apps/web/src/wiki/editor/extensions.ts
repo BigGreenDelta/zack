@@ -72,9 +72,33 @@ function markdown() {
   return manager;
 }
 
+const lineBreak = /<br\s*\/?>/i;
+
+/**
+ * Inline `<br>` (line breaks inside table cells) becomes a hard break in the
+ * browser but stays literal text where there is no DOM. Split it by hand so
+ * the server render and the first client render agree.
+ */
+function splitLineBreaks(node: JSONContent): JSONContent {
+  if (!node.content) return node;
+  return {
+    ...node,
+    content: node.content.flatMap((child): JSONContent[] => {
+      if (child.type !== "text" || !child.text || !lineBreak.test(child.text))
+        return [splitLineBreaks(child)];
+      return child.text
+        .split(new RegExp(lineBreak, "gi"))
+        .flatMap((text, index) => [
+          ...(index ? [{ type: "hardBreak" }] : []),
+          ...(text ? [{ ...child, text }] : []),
+        ]);
+    }),
+  };
+}
+
 /** Markdown to editor JSON, without an editor (static render, tests). */
 export function parseMarkdown(source: string): JSONContent {
-  return markdown().parse(source);
+  return splitLineBreaks(markdown().parse(source));
 }
 
 /** Editor JSON to the Markdown that is stored. */
