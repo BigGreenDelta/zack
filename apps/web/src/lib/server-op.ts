@@ -1,4 +1,4 @@
-import { createServerFn } from "@tanstack/react-start";
+import { createServerOnlyFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
 import {
   type Envelope,
@@ -15,14 +15,10 @@ const readOps = new Set<string>(
 
 /**
  * Runs a read op for server-side rendering with the session of the incoming
- * request. Writes always go through REST from the browser. Returns the
- * envelope as JSON text, so SSR sees exactly what REST would send.
+ * request. Writes always go through REST from the browser. Returns the same
+ * envelope REST would send.
  */
-export const serverOp = createServerFn({ method: "GET" })
-  .validator((data: { name: string; input: unknown }) => data)
-  .handler(async ({ data }) =>
-    JSON.stringify(await run(data.name, data.input)),
-  );
+export const serverOp = createServerOnlyFn(run);
 
 async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
   try {

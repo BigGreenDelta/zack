@@ -34,8 +34,8 @@ export class ApiError extends Error {
 
 const transport = createIsomorphicFn()
   .server(
-    async (name: string, input: unknown): Promise<Envelope<unknown>> =>
-      JSON.parse(await serverOp({ data: { name, input } })),
+    (name: string, input: unknown): Promise<Envelope<unknown>> =>
+      serverOp(name, input),
   )
   .client(async (name: string, input: unknown) => {
     const response = await fetch(`/api/v1/op/${encodeURIComponent(name)}`, {

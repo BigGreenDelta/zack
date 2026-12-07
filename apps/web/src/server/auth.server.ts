@@ -37,6 +37,10 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
     (development ? "http://localhost:4310" : undefined);
   if (!secret || !baseURL)
     throw new Error("BETTER_AUTH_SECRET and BETTER_AUTH_URL are required.");
+  if (!development && !(process.env.RESEND_API_KEY && process.env.RESEND_FROM))
+    console.warn(
+      "Zack cannot send login codes: set RESEND_API_KEY and RESEND_FROM.",
+    );
   return betterAuth({
     appName: "Zack",
     secret,
