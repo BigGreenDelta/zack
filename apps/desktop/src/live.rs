@@ -1,0 +1,182 @@
+use crate::{
+    api::{self, Api, Comment, Edit, Http, Outcome, Snapshot, Task},
+    config::Config,
+};
+use std::{
+    collections::HashSet,
+    io::{BufRead, BufReader},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_secs(20);
+
+pub enum Request {
+    Refresh,
+    Detail(Task),
+    Edit(Edit, Option<Task>),
+}
+
+pub enum Response {
+    Snapshot(api::Result<Snapshot>),
+    Detail(String, api::Result<(Task, Vec<Comment>)>),
+    Edited(api::Result<Outcome>, api::Result<Snapshot>),
+}
+
+pub struct Worker {
+    commands: Sender<Request>,
+    pub responses: Receiver<Response>,
+    active: Arc<AtomicBool>,
+}
+
+impl Worker {
+    pub fn start(config: Config, waker: rune::Waker) -> Self {
+        let (commands, requests) = mpsc::channel();
+        let (responses, replies) = mpsc::channel();
+        let (notifications, notify_rx) = mpsc::channel::<(String, String)>();
+        let _ = rune::task::spawn("zack-notifications", move || {
+            for (id, title) in notify_rx {
+                let _ = rune_notify::post(
+                    &rune_notify::Notification::new(id, "Zack")
+                        .body(format!("Neu in deiner Inbox · {title}")),
+                );
+            }
+        });
+
+        let refresh_queued = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicBool::new(true));
+        let stream_active = Arc::clone(&active);
+        let stream_commands = commands.clone();
+        let stream_refresh_queued = Arc::clone(&refresh_queued);
+        let stream_config = config.clone();
+        let _ = rune::task::spawn("zack-sse", move || {
+            stream_loop(&stream_config, &stream_active, || {
+                if !stream_refresh_queued.swap(true, Ordering::Relaxed) {
+                    let _ = stream_commands.send(Request::Refresh);
+                }
+            });
+        });
+
+        let work_active = Arc::clone(&active);
+        let _ = rune::task::spawn("zack-rest", move || {
+            let publish = |result| {
+                let _ = responses.send(result);
+                waker();
+            };
+            let mut http = match Http::new(config) {
+                Ok(http) => http,
+                Err(error) => {
+                    publish(Response::Snapshot(Err(error)));
+                    return;
+                }
+            };
+            let mut seen: Option<HashSet<String>> = None;
+            let mut snapshot = |api: &mut Http| {
+                let result = api.snapshot();
+                if let Ok(data) = &result {
+                    if let Some(seen) = &mut seen {
+                        for item in &data.inbox {
+                            if seen.insert(item.id.clone()) {
+                                let title = item
+                                    .task
+                                    .as_ref()
+                                    .map(|t| t.title.as_str())
+                                    .unwrap_or("Neuer Eintrag");
+                                let _ = notifications.send((item.id.clone(), title.into()));
+                            }
+                        }
+                    } else {
+                        seen = Some(data.inbox.iter().map(|item| item.id.clone()).collect());
+                    }
+                }
+                result
+            };
+            let mut due = Instant::now();
+            while work_active.load(Ordering::Relaxed) {
+                match requests.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok(Request::Detail(task)) => {
+                        publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
+                    }
+                    Ok(Request::Edit(edit, panel)) => {
+                        let outcome = http.edit(edit);
+                        let data = snapshot(&mut http);
+                        due = Instant::now() + POLL;
+                        publish(Response::Edited(outcome, data));
+                        if let Some(task) = panel {
+                            publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
+                        }
+                    }
+                    Ok(Request::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                        refresh_queued.store(false, Ordering::Relaxed);
+                        publish(Response::Snapshot(snapshot(&mut http)));
+                        due = Instant::now() + POLL;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+        Self {
+            commands,
+            responses: replies,
+            active,
+        }
+    }
+
+    pub fn send(&self, request: Request) -> bool {
+        self.commands.send(request).is_ok()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Relaxed);
+    }
+}
+
+pub fn detail(api: &mut impl Api, task: &Task) -> api::Result<(Task, Vec<Comment>)> {
+    Ok((api.task(task)?, api.comments(task)?))
+}
+
+fn stream_loop(config: &Config, active: &AtomicBool, mut refresh: impl FnMut()) {
+    let Ok(client) = api::client_builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+    else {
+        return;
+    };
+    let mut delay = Duration::from_secs(1);
+    while active.load(Ordering::Relaxed) {
+        let response = client
+            .get(format!("{}/api/v1/stream", config.url))
+            .header("Accept", "text/event-stream")
+            .bearer_auth(&config.token)
+            .send();
+        if let Ok(response) = response.and_then(reqwest::blocking::Response::error_for_status) {
+            let connected_at = Instant::now();
+            refresh();
+            let mut saw_data = false;
+            for line in BufReader::new(response).lines() {
+                if !active.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Ok(line) = line else { break };
+                if line.starts_with("data:") {
+                    saw_data = true;
+                } else if line.is_empty() && saw_data {
+                    saw_data = false;
+                    refresh();
+                }
+            }
+            if connected_at.elapsed() >= POLL {
+                delay = Duration::from_secs(1);
+            }
+        }
+        thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}
