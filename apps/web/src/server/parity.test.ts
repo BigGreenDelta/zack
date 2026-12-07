@@ -173,6 +173,6 @@ it("validates the selected action and rejects readonly writes", async () => {
   await expectError(
     readonly,
     { action: "create", title: "Write" },
-    /^action: Choose get, list, next\.$/,
+    /^action: Choose get, list, links, next\.$/,
   );
 });

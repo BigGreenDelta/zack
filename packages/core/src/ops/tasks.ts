@@ -168,11 +168,14 @@ const taskCardFields = {
   id: s.task.id,
   num: s.task.num,
   title: s.task.title,
+  preview: sql<string | null>`left(${s.task.body}, 140)`,
   status: s.task.status,
   weight: s.task.weight,
   priority: s.task.priority,
   assignee: assignee.handle,
+  assigneeKind: assignee.kind,
   creator: creator.handle,
+  creatorKind: creator.kind,
   project: s.project.slug,
   side: s.task.side,
   tags: s.task.tags,
@@ -754,6 +757,40 @@ const unlink = defineOp({
     return { id: link.id };
   },
 });
+const links = defineOp({
+  name: "task.links",
+  summary: "List links between open tasks.",
+  kind: "read",
+  input: z.strictObject({ project: projectRef.optional() }),
+  async handler(ctx, input) {
+    const project = input.project
+      ? await getProject(ctx, input.project)
+      : undefined;
+    const from = alias(s.task, "link_from");
+    const to = alias(s.task, "link_to");
+    const open = ["draft", "backlog", "todo", "doing", "review"] as const;
+    return ctx.db
+      .select({
+        id: s.taskLink.id,
+        from: from.num,
+        to: to.num,
+        kind: s.taskLink.kind,
+      })
+      .from(s.taskLink)
+      .innerJoin(from, eq(from.id, s.taskLink.fromId))
+      .innerJoin(to, eq(to.id, s.taskLink.toId))
+      .where(
+        and(
+          inArray(from.status, [...open]),
+          inArray(to.status, [...open]),
+          project
+            ? or(eq(from.projectId, project.id), eq(to.projectId, project.id))
+            : undefined,
+        ),
+      )
+      .orderBy(from.num, to.num);
+  },
+});
 const next = defineOp({
   name: "task.next",
   summary: "Find my next unblocked task.",
@@ -785,5 +822,6 @@ export const taskOps = [
   restore,
   link,
   unlink,
+  links,
   next,
 ] as const;
