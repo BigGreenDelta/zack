@@ -1,10 +1,23 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { resolveCheckout } from "./executor.ts";
 import { dispatch } from "./work.ts";
 
 const checkout = { repo: "/repo", baseCommit: "a".repeat(40) };
 
 it("dispatches mapped eligible work once, then reattaches to an existing worker without relaunching", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "zack-broken-mappings-"));
+  const unborn = join(folder, "unborn");
+  execFileSync("git", ["init", "-q", unborn]);
+  onTestFinished(() => rm(folder, { recursive: true, force: true }));
+  const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => {
+    diagnostic.mockRestore();
+  });
   const files = new Map<string, unknown>();
   const candidate = {
     num: 13,
@@ -53,8 +66,13 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
         return { kind: "agent" };
       case "run.list":
         return files.size ? [lease] : [];
-      case "task.list":
-        return [candidate];
+      case "task.list": {
+        const { project } = input as { project: string };
+        if (project === "notes") return [candidate];
+        return [{ ...candidate, num: project === "moved" ? 11 : 12, project }];
+      }
+      case "run.preview":
+        return { kind: "run-task" };
       case "run.start":
         return lease;
       case "run.heartbeat":
@@ -74,24 +92,31 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
     dryRun: false,
   } as const;
   const state = { root: "/state", url: "http://localhost", runner: "laptop" };
-  const start = () =>
+  const start = (dryRun = false) =>
     dispatch(
       api,
-      options,
-      { notes: "/repo" },
+      { ...options, dryRun },
+      { notes: "/repo", moved: join(folder, "missing"), unborn },
       state,
       new AbortController().signal,
       async () => {},
       {
         launch,
-        checkout: async () => checkout,
+        checkout: async (path) => {
+          return path === checkout.repo ? checkout : resolveCheckout(path);
+        },
         read: async (path) => files.get(path) ?? null,
         save: async (path, data) => {
           files.set(path, data);
         },
       },
     );
+  expect(await start(true)).toMatchObject({
+    candidates: [{ task: 13, ...checkout }],
+  });
   expect(await start()).toMatchObject({ results: [completed] });
+  expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("Z-11"));
+  expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("Z-12"));
   expect(launch).toHaveBeenCalledWith(
     expect.objectContaining({
       repo: "/repo",

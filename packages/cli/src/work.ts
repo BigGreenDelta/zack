@@ -161,6 +161,16 @@ export async function dispatch(
     throw new RemoteError("forbidden", "zack work requires an agent token.");
   const results: OpOutput<"run.finish">[] = [];
   async function dispatchInput(task: Candidate, project: string, repo: string) {
+    const checkout = await (execution.checkout ?? resolveCheckout)(repo).catch(
+      () => {
+        if (!signal.aborted)
+          console.error(
+            `Z-${task.num}: Cannot resolve the Git checkout for ${project}. Check the repository mapping and its HEAD commit.`,
+          );
+        return null;
+      },
+    );
+    if (!checkout || signal.aborted) return null;
     return {
       task: task.num,
       project,
@@ -168,7 +178,7 @@ export async function dispatch(
       runner: state.runner,
       minutes: options.minutes,
       broaderPermissions: options.allowBroaderPermissions,
-      ...(await (execution.checkout ?? resolveCheckout)(repo)),
+      ...checkout,
     };
   }
   if (options.dryRun) {
@@ -180,20 +190,23 @@ export async function dispatch(
     return {
       executor: options.executor,
       runner: state.runner,
-      candidates: await Promise.all(
-        candidates
-          .filter(({ task }) => task.project && !claimed.has(task.num))
-          .map(async ({ task, repo }) => {
-            const input = await dispatchInput(task, task.project ?? "", repo);
-            return {
-              task: task.num,
-              title: task.title,
-              repo: input.repo,
-              baseCommit: input.baseCommit,
-              payload: await api("run.preview", input),
-            };
-          }),
-      ),
+      candidates: (
+        await Promise.all(
+          candidates
+            .filter(({ task }) => task.project && !claimed.has(task.num))
+            .map(async ({ task, repo }) => {
+              const input = await dispatchInput(task, task.project ?? "", repo);
+              if (!input) return null;
+              return {
+                task: task.num,
+                title: task.title,
+                repo: input.repo,
+                baseCommit: input.baseCommit,
+                payload: await api("run.preview", input),
+              };
+            }),
+        )
+      ).filter((candidate) => candidate !== null),
     };
   }
 
@@ -339,6 +352,7 @@ export async function dispatch(
       if (claimed.has(task.num) || running.has(task.num)) continue;
       if (!task.project) continue;
       const input = await dispatchInput(task, task.project, repo);
+      if (!input) continue;
       const run = await api("run.start", input).catch((error) => {
         if (
           error instanceof RemoteError &&
