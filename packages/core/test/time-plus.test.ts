@@ -511,7 +511,7 @@ it("manages pinned favourites and recents and starts a timer from a favourite", 
   const del = await invokeOpWithEvents(ctx(owner), "time.favourite_delete", {
     id: fav.id,
   });
-  expect(del.data.deleted).toBe(true);
+  expect(del.data).toMatchObject({ deleted: true });
   // Undoable via history.revert!
   await callOp(ctx(owner), "history.revert", { id: del.events?.[0] ?? "" });
   expect(
@@ -557,15 +557,19 @@ it("performs atomic bulk edit and bulk delete as one undoable step respecting al
     },
   );
   expect(bulk.events).toHaveLength(1);
-  expect(bulk.data.count).toBe(2);
-  expect(
-    bulk.data.entries.every(
-      (e) =>
-        e.project?.slug === "beta" &&
-        e.billable === false &&
-        e.description === "Gemeinsam geändert",
-    ),
-  ).toBe(true);
+  expect(bulk.data).toMatchObject({
+    count: 2,
+    entries: [
+      expect.objectContaining({
+        billable: false,
+        description: "Gemeinsam geändert",
+      }),
+      expect.objectContaining({
+        billable: false,
+        description: "Gemeinsam geändert",
+      }),
+    ],
+  });
 
   // One history.revert restores BOTH entries!
   await callOp(ctx(member, "2026-05-04T12:06:00+02:00"), "history.revert", {

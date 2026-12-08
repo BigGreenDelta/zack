@@ -11,8 +11,12 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconMore, IconPlay, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
+import { AbsencesPanel } from "./Absences";
 import { useTimeSettings, useTimeWrite } from "./actions";
+import { BulkEditSection } from "./BulkEdit";
+import { DaySuggestions } from "./DaySuggestions";
 import { EntryForm } from "./EntryForm";
+import { FavouritesStrip } from "./Favourites";
 import {
   clockTime,
   dateTime,
@@ -119,6 +123,9 @@ export function DayView({
         </div>
         <CapacityBar seconds={grid?.totalSeconds ?? 0} capacity={capacity} />
       </TimeSection>
+      <FavouritesStrip />
+      <BulkEditSection week={week} />
+      <DaySuggestions week={week} today={today} />
       {adding && (
         <TimeSection title="Zeit nachtragen">
           <EntryForm
@@ -187,6 +194,7 @@ export function DayView({
           <Quiet>In dieser Woche ist keine Zeit erfasst.</Quiet>
         </TimeSection>
       )}
+      <AbsencesPanel today={today} />
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { useActors } from "../shell/data";
 import type { TaskDetail } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { useTimeSettings } from "./actions";
+import { PinTaskButton } from "./Favourites";
 import { dayLabel, duration, entryLabel, localDate } from "./model";
 import { TaskTimerButton, useTimer } from "./Timer";
 
@@ -60,19 +61,22 @@ export function TaskTime({ task }: { task: TaskDetail }) {
           ))}
         </ul>
       )}
-      <Button
-        size="sm"
-        variant="secondary"
-        onClick={() =>
-          timer?.log({
-            task: task.num,
-            project: task.project ?? undefined,
-            taskTitle: task.title,
-          })
-        }
-      >
-        Zeit nachtragen
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() =>
+            timer?.log({
+              task: task.num,
+              project: task.project ?? undefined,
+              taskTitle: task.title,
+            })
+          }
+        >
+          Zeit nachtragen
+        </Button>
+        <PinTaskButton task={task} />
+      </div>
     </section>
   );
 }
