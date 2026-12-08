@@ -4,6 +4,7 @@ import {
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError, operationHint } from "./errors.ts";
+import { agentBodyRule, agentCommentRule } from "./rules.ts";
 
 // The grouped tool surface shared by MCP and the agent loop: one tool per
 // namespace with an `action` enum, generated from the operation registry.
@@ -193,6 +194,45 @@ function mergeFields(previous: Field, next: Field): Field {
   };
 }
 
+// Keep field guidance at the tool level. The operation guide has the full
+// nested descriptions; preserve their types, enum values and constraints here.
+function withoutDescriptions(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutDescriptions);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(
+        ([key, item]) => key !== "description" || typeof item !== "string",
+      )
+      .map(([key, item]) => [key, withoutDescriptions(item)]),
+  );
+}
+const sharedFieldHelp = [
+  "Maximum items to return (default 100).",
+  "Nullable fields to reset.",
+  "Short, actionable title. Agents: at most 100 characters and no emoji.",
+  agentBodyRule,
+  agentCommentRule,
+] as const;
+const sharedDescriptions = new Set<string>(sharedFieldHelp);
+
+export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule}`;
+
+function advertisedFields(fields: Fields) {
+  return Object.fromEntries(
+    Object.entries(fields).map(([key, field]) => [
+      key,
+      {
+        ...(withoutDescriptions(field) as Field),
+        description:
+          field.description && !sharedDescriptions.has(field.description)
+            ? field.description
+            : undefined,
+      },
+    ]),
+  );
+}
+
 export type GroupedTool = {
   name: string;
   description: string;
@@ -254,7 +294,7 @@ export function groupedTools(
         : `${description}.`,
       inputSchema: {
         type: "object",
-        properties: fields,
+        properties: advertisedFields(fields),
         required: ["action"],
       } as JsonSchemaType,
       readOnly: [...actions.values()].every((op) => op.kind === "read"),

@@ -45,6 +45,20 @@ export async function identifierCollision(
         "Use doc.edit on the existing page or choose a different slug.",
       );
   }
+  if (constraint === "playbook_slug_unique") {
+    const slug = fields.newSlug ?? fields.slug;
+    if (typeof slug !== "string") return;
+    const playbook = await ctx.db.query.playbook.findFirst({
+      columns: { name: true },
+      where: eq(s.playbook.slug, slug),
+    });
+    if (playbook)
+      return new OpError(
+        "conflict",
+        `Playbook slug "${slug}" belongs to "${playbook.name}".`,
+        "Use playbook.get to inspect it or choose a different slug.",
+      );
+  }
   if (constraint === "project_slug_unique") {
     const slug =
       fields.newSlug ?? (name === "project.create" ? fields.slug : undefined);

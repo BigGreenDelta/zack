@@ -743,6 +743,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                 {idea.assumptions.map((a) => (
                   <li
                     key={a.id}
+                    id={`assumption-${a.id}`}
                     className={cx(
                       "relative flex flex-col gap-2 rounded-card bg-fill-1 p-3 shadow-[inset_0_0_0_1px_var(--color-line)]",
                       a.isRiskiest &&
@@ -897,6 +898,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   return (
                     <div
                       key={exp.id}
+                      id={`experiment-${exp.id}`}
                       className={cx(
                         "relative flex flex-col gap-2.5 rounded-card bg-fill-1 p-3.5 shadow-[inset_0_0_0_1px_var(--color-line)]",
                         exp.isOverdue &&
@@ -1203,6 +1205,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   return (
                     <li
                       key={ev.id}
+                      id={`evidence-${ev.id}`}
                       className={cx(
                         "relative flex flex-col gap-1.5 rounded-card p-3.5",
                         strong

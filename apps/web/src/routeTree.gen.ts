@@ -299,8 +299,8 @@ export interface FileRoutesByFullPath {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
-  '/ideen/': typeof AppIdeenIndexRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
+  '/ideen/': typeof AppIdeenIndexRoute
   '/projekte/': typeof AppProjekteIndexRoute
   '/wiki/': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -342,8 +342,8 @@ export interface FileRoutesByTo {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
-  '/ideen': typeof AppIdeenIndexRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
+  '/ideen': typeof AppIdeenIndexRoute
   '/projekte': typeof AppProjekteIndexRoute
   '/wiki': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -387,8 +387,8 @@ export interface FileRoutesById {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
-  '/_app/ideen/': typeof AppIdeenIndexRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
+  '/_app/ideen/': typeof AppIdeenIndexRoute
   '/_app/projekte/': typeof AppProjekteIndexRoute
   '/_app/wiki/': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -432,8 +432,8 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
-    | '/ideen/'
     | '/skills/zack/$'
+    | '/ideen/'
     | '/projekte/'
     | '/wiki/'
     | '/api/v1/files/$id'
@@ -475,8 +475,8 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
-    | '/ideen'
     | '/skills/zack/$'
+    | '/ideen'
     | '/projekte'
     | '/wiki'
     | '/api/v1/files/$id'
@@ -519,8 +519,8 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
-    | '/_app/ideen/'
     | '/skills/zack/$'
+    | '/_app/ideen/'
     | '/_app/projekte/'
     | '/_app/wiki/'
     | '/api/v1/files/$id'

@@ -2,7 +2,7 @@ import { type JsonSchemaType, McpServer } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { formatResult } from "./output.ts";
-import { errorText, groupedTools } from "./tools.ts";
+import { errorText, groupedTools, mcpFieldInstructions } from "./tools.ts";
 
 export const zackVersion = "1.0.0";
 
@@ -15,8 +15,7 @@ export function createZackMcp(
   const server = new McpServer(
     { name: "zack", version },
     {
-      instructions:
-        'Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits.',
+      instructions: `Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits. ${mcpFieldInstructions}`,
     },
   );
   for (const tool of groupedTools(

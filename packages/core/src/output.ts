@@ -19,7 +19,7 @@ function render(value: unknown, compact: boolean, depth = 0): string {
   }
   if (!isRecord(value)) return clip(String(value), compact ? 360 : 100_000);
   if (depth && typeof value.num === "number")
-    return `Z-${value.num} [${value.status ?? ""}] ${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}`;
+    return `${"stage" in value ? "I" : "Z"}-${value.num} [${value.stage ?? value.status ?? ""}] ${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}`;
   if (
     depth &&
     ("slug" in value || "id" in value) &&
@@ -66,6 +66,52 @@ export function formatResult(
       ]
         .filter(Boolean)
         .join("\n");
+    }
+    if (name === "idea.get" && typeof data.num === "number") {
+      const idea = `I-${data.num} [${data.stage}] ${data.title}${data.draft ? " (draft)" : ""}`;
+      const {
+        num: _,
+        title: _title,
+        stage: _stage,
+        draft: _draft,
+        creatorId: _creatorId,
+        ownerId: _ownerId,
+        assumptions,
+        experiments,
+        evidence,
+        comments,
+        suggestedNextStep,
+        ...rest
+      } = data;
+      const text = render(
+        {
+          summary: data.summary,
+          owner: data.owner,
+          suggestedNextStep,
+          assumptions,
+          experiments: Array.isArray(experiments)
+            ? experiments.map((item) => {
+                const exp = item as RecordValue;
+                return {
+                  experiment: exp.title,
+                  id: exp.id,
+                  state: exp.state,
+                  hypothesis: exp.hypothesis,
+                  threshold: exp.threshold,
+                  dueOn: exp.dueOn,
+                  result: exp.result,
+                  outcome: exp.outcome,
+                  learning: exp.learning,
+                };
+              })
+            : experiments,
+          evidence,
+          comments,
+          ...rest,
+        },
+        compact,
+      );
+      return `${idea}\n${compact ? clip(text, 4800) : text}`;
     }
     if (name === "prime") {
       const actor = isRecord(data.actor) ? data.actor : {};
