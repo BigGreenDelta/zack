@@ -5,6 +5,7 @@ import { ProjectArchive, useArchivedProjects } from "../../projects/Archive";
 import { CreateProject } from "../../projects/CreateProject";
 import { useProjectActions } from "../../projects/data";
 import { ProjectRow } from "../../projects/ProjectRow";
+import { ProjectSettings } from "../../projects/ProjectSettings";
 import { freshness } from "../../projects/time";
 import { useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -76,6 +77,8 @@ function Projects() {
     (project: Project) => setCreating(project.id),
     [],
   );
+  const [editing, setEditing] = useState<Project | null>(null);
+  const onEdit = useCallback((project: Project) => setEditing(project), []);
   const onArchive = useCallback(
     (project: Project) => void actions.archive(project),
     [actions],
@@ -184,6 +187,7 @@ function Projects() {
                       onSelect={onSelect}
                       onAddChild={onAddChild}
                       onArchive={onArchive}
+                      onEdit={onEdit}
                     />
                     {(project.children.length > 0 ||
                       creating === project.id) && (
@@ -198,6 +202,7 @@ function Projects() {
                             onSelect={onSelect}
                             onAddChild={onAddChild}
                             onArchive={onArchive}
+                            onEdit={onEdit}
                           />
                         ))}
                         <CreateProject
@@ -225,6 +230,13 @@ function Projects() {
         })}
       </div>
       <ProjectArchive open={archiveOpen} onOpenChange={setArchiveOpen} />
+      {editing && (
+        <ProjectSettings
+          project={editing}
+          open
+          onOpenChange={(open) => !open && setEditing(null)}
+        />
+      )}
     </PageColumn>
   );
 }

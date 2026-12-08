@@ -135,6 +135,14 @@ export function useProjectActions() {
             }),
         );
       },
+      /** Rejects with the server error so the dialog can show it inline. */
+      update: (
+        project: Project,
+        values: Partial<Pick<Project, "name" | "tier" | "color" | "focus">>,
+      ) =>
+        optimistic(patch(project.slug, values), () =>
+          op("project.update", { slug: project.slug, ...values }),
+        ),
       setFocus: (project: Project, focus: Side | null) =>
         optimistic(patch(project.slug, { focus }), () =>
           op("project.update", { slug: project.slug, focus }),

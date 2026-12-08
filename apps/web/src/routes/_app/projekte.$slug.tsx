@@ -13,6 +13,7 @@ import { useShell } from "../../shell/shell-state";
 import { ProjectTime } from "../../time/TimeSettings";
 import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
+import { PageTabs } from "../../ui/PageTabs";
 
 const tabs = [
   { id: "aufgaben", label: "Aufgaben" },
@@ -93,7 +94,6 @@ function ProjectPage() {
       </PageColumn>
     );
 
-  const index = tabs.findIndex((t) => t.id === tab);
   return (
     <PageColumn wide={project.tier === "produkt"}>
       <ProjectHeader
@@ -104,9 +104,13 @@ function ProjectPage() {
           children.reduce((n, child) => n + child.open.total, 0)
         }
         hue={hue(project.slug)}
+        tabs={
+          <PageTabs label="Ansicht" tabs={tabs} value={tab} onChange={show} />
+        }
       />
-      <StandCard project={project} hue={hue(project.slug)} />
-      <ProjectTime project={project} />
+      <div className="mb-6">
+        <StandCard project={project} hue={hue(project.slug)} />
+        <ProjectTime project={project} />
       {linkedIdeas.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
           <span className="text-text-3">Herkunft aus Ideenbörse:</span>
@@ -131,39 +135,8 @@ function ProjectPage() {
         </div>
       )}
       <ProjectAssets slug={slug} />
-      <div
-        role="tablist"
-        aria-label="Ansicht"
-        className="segmented mt-7 mb-5"
-        onKeyDown={(event) => {
-          const step =
-            event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-          if (!step) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const next = tabs[(index + step + tabs.length) % tabs.length];
-          show(next.id);
-          document.getElementById(`tab-${next.id}`)?.focus();
-        }}
-      >
-        {tabs.map((t, i) => (
-          <button
-            key={t.id}
-            id={`tab-${t.id}`}
-            type="button"
-            role="tab"
-            aria-selected={t.id === tab}
-            aria-controls="project-tabpanel"
-            tabIndex={t.id === tab ? 0 : -1}
-            title={`${t.label} (${i + 1})`}
-            onClick={() => show(t.id)}
-            className="segment outline-none focus-visible:outline-solid"
-          >
-            {t.label}
-          </button>
-        ))}
       </div>
-      <div id="project-tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+      <div role="tabpanel" aria-label={tabs.find((t) => t.id === tab)?.label}>
         {tab === "aufgaben" && (
           <ProjectTasks project={project} subprojects={children} />
         )}

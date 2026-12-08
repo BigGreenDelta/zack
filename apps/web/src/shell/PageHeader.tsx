@@ -3,20 +3,24 @@ import { cx } from "../ui/cx";
 
 /**
  * Page title (46 px, lit from above) with an optional quiet meta line, an
- * `aside` at the right end of that line (the day blocks on Heute) and actions
- * at the top right. Sits at the top of the centred column.
+ * `aside` at the right end of that line (the day blocks on Heute), actions
+ * at the top right and an optional `tabs` row (`ui/PageTabs`) below. Sits at
+ * the top of the page column; every destination uses it, so the title's
+ * left edge and baseline never move.
  */
 export function PageHeader({
   title,
   meta,
   aside,
   actions,
+  tabs,
   className,
 }: {
   title: ReactNode;
   meta?: ReactNode;
   aside?: ReactNode;
   actions?: ReactNode;
+  tabs?: ReactNode;
   className?: string;
 }) {
   return (
@@ -37,6 +41,7 @@ export function PageHeader({
           {aside}
         </div>
       )}
+      {tabs && <div className="mt-4">{tabs}</div>}
     </header>
   );
 }

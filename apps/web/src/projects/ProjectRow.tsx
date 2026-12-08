@@ -5,7 +5,7 @@ import { type Project, sideLabel } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
-import { IconArchive, IconMore, IconPlus } from "../ui/icons";
+import { IconArchive, IconMore, IconPencil, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { StandSnippet } from "./Stand";
 
@@ -56,6 +56,7 @@ export type ProjectRowProps = {
   onSelect: (project: Project) => void;
   onAddChild: (project: Project) => void;
   onArchive: (project: Project) => void;
+  onEdit: (project: Project) => void;
 };
 
 /**
@@ -70,6 +71,7 @@ export const ProjectRow = memo(function ProjectRow({
   onSelect,
   onAddChild,
   onArchive,
+  onEdit,
 }: ProjectRowProps) {
   const count = project.open;
   const product = project.tier === "produkt";
@@ -136,6 +138,11 @@ export const ProjectRow = memo(function ProjectRow({
             />
           }
           items={[
+            {
+              label: "Bearbeiten",
+              icon: <IconPencil size={14} />,
+              onSelect: () => onEdit(project),
+            },
             ...(canNest
               ? [
                   {
