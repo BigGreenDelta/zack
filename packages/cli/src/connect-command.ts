@@ -167,7 +167,11 @@ Never ask your human for a password, API key or code.`);
     report.bridge.ok
       ? `Check: zack mcp answers with ${report.bridge.tools} tools.`
       : `Check FAILED: zack mcp · ${report.bridge.detail}`,
-    `Runner: ${report.runner.state} · ${report.runner.detail}`,
+    `Runner: ${report.runner.state} · ${report.runner.detail}${
+      report.runner.state === "skipped" || report.runner.state === "failed"
+        ? " Leave it: do not set up a runner or service by hand; your human can run zack runner install later."
+        : ""
+    }`,
     `Can: ${report.capabilities.join(", ") || "nothing declared"} (add with --can "<text>"; your human edits it under Agents).`,
     "",
     `Tell your human: ${tell}`,
