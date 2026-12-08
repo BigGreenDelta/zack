@@ -1,14 +1,28 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Envelope, ErrorCode, ManifestEntry } from "@zack/core/contract";
+import { embeddedVersion } from "./embedded.ts";
 
-const directory = join(
+export const directory = join(
   process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
   "zack",
 );
-const configPath = join(directory, "config.json");
+export function profile() {
+  const name = process.env.ZACK_PROFILE || "default";
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name))
+    throw new Error(
+      "Profile names use letters, numbers, hyphens and underscores.",
+    );
+  return name;
+}
+const configPath = () =>
+  join(
+    directory,
+    profile() === "default" ? "config.json" : `profile-${profile()}.json`,
+  );
+export const logout = () => rm(configPath(), { force: true });
 const staleAfter = 5 * 60_000;
 export type Credentials = { url: string; token: string };
 
@@ -22,7 +36,7 @@ export class RemoteError extends Error {
   }
 }
 
-async function readJson(path: string) {
+export async function readJson(path: string) {
   try {
     return JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
@@ -34,8 +48,8 @@ async function readJson(path: string) {
     throw error;
   }
 }
-async function saveJson(path: string, data: unknown) {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+export async function saveJson(path: string, data: unknown) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
@@ -60,9 +74,14 @@ export function normalizeUrl(address: string) {
   return url.href.replace(/\/+$/, "");
 }
 export async function getConfig() {
-  const saved = await readJson(configPath);
+  const saved = await readJson(configPath());
   const url = process.env.ZACK_URL || saved?.url;
-  const token = process.env.ZACK_TOKEN || saved?.token;
+  const sameOrigin =
+    !process.env.ZACK_URL ||
+    (!!saved?.url &&
+      URL.parse(process.env.ZACK_URL)?.href === URL.parse(saved.url)?.href);
+  const token =
+    process.env.ZACK_TOKEN || (sameOrigin ? saved?.token : undefined);
   return {
     url: typeof url === "string" && url ? url : undefined,
     token: typeof token === "string" && token ? token : undefined,
@@ -73,7 +92,7 @@ export async function getCredentials(): Promise<Credentials | null> {
   return url && token ? { url: normalizeUrl(url), token } : null;
 }
 export async function saveCredentials(credentials: Credentials) {
-  await saveJson(configPath, credentials);
+  await saveJson(configPath(), credentials);
 }
 
 export async function request<T>(
@@ -92,7 +111,29 @@ export async function request<T>(
     },
     credentials.token,
   );
+  void warnVersion(
+    credentials.url,
+    response.headers.get("x-zack-version"),
+  ).catch(() => undefined);
   return responseData<T>(response);
+}
+
+const checkedVersions = new Set<string>();
+async function warnVersion(url: string, version: string | null) {
+  if (!version || version === embeddedVersion || checkedVersions.has(url))
+    return;
+  checkedVersions.add(url);
+  const key = createHash("sha256").update(url).digest("hex").slice(0, 24);
+  const day = Math.floor(Date.now() / 86_400_000);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeFile(join(directory, `version-${key}-${day}`), "", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  console.error(
+    `Zack CLI ${embeddedVersion} differs from the server. Run zack update.`,
+  );
+  await rm(join(directory, `version-${key}-${day - 1}`), { force: true });
 }
 
 export class NetworkError extends Error {}
@@ -119,7 +160,7 @@ export async function fetchApi(
   }
 }
 
-async function responseData<T>(response: Response): Promise<T> {
+export async function responseData<T>(response: Response): Promise<T> {
   const result: Envelope<T> | null = await response.json().catch(() => null);
   if (!result)
     throw new Error(`Invalid server response (HTTP ${response.status}).`);
@@ -189,20 +230,6 @@ export async function refreshManifest(credentials: Credentials) {
     JSON.stringify(cached.manifest) === JSON.stringify(manifest);
   await saveJson(path, { at: Date.now(), version, manifest });
   return { manifest, version, fresh };
-}
-
-export async function offlineManifest(): Promise<ManifestEntry[]> {
-  for (const url of [
-    new URL("./ops.json", import.meta.url),
-    new URL("../dist/ops.json", import.meta.url),
-  ]) {
-    try {
-      return JSON.parse(await readFile(url, "utf8"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
-  return [];
 }
 
 export async function uploadFile(credentials: Credentials, file: File) {

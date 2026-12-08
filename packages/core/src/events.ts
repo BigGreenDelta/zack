@@ -47,6 +47,7 @@ const tables = {
   source: s.source,
   file: s.file,
   push_subscription: s.pushSubscription,
+  agent_run: s.agentRun,
 };
 type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -160,11 +161,13 @@ export class Audit {
       })
       .returning();
     this.eventIds.push(record.id);
+    const taskId = (change.after ?? change.before)?.taskId;
     this.events.push({
       entity: record.entity,
       id: record.entityId,
       op: record.op,
       actorId: record.actorId,
+      ...(typeof taskId === "string" ? { taskId } : {}),
     });
     this.changes = [];
     return record;

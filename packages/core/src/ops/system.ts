@@ -42,6 +42,7 @@ import {
 } from "./fields.ts";
 import { publicActor } from "./people.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { expireRuns } from "./runs.ts";
 import {
   listTasks,
   requireBigTaskDowngradeOwner,
@@ -445,6 +446,10 @@ const revert = defineOp({
         "Agents may only revert agent changes outside actor and token management.",
       );
     }
+    if (event.changes.some((change) => change.entity === "agent_run"))
+      conflict(
+        "Use run.cancel to stop active execution. Run history is kept for audit.",
+      );
     if (event.op === "actor.provision")
       conflict(
         "A signed-in human's identity cannot be removed through history.",
@@ -552,6 +557,7 @@ const sweep = defineOp({
   input: z.strictObject({}),
   async handler(ctx) {
     const result = { backlogged: 0, scheduled: 0, notified: 0, trashed: 0 };
+    await expireRuns(ctx);
     const dueSoon = daysAfter(new Date(today(ctx)), 2)
       .toISOString()
       .slice(0, 10);
