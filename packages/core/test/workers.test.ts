@@ -803,7 +803,12 @@ it("dispatches only the released same-owner handoff with its frozen instructions
     actionKind: "run-task",
     mode: "self",
   });
+  await callOp(ctx(owner, 2), "task.update", {
+    id: child,
+    body: "Nachträglich bearbeitet.",
+  });
   const run = await start();
+  expect(run.instructions.body).not.toContain("Nachträglich bearbeitet.");
   expect(run.instructions.title).toBe(input.need);
   expect(run.instructions.body).toContain(input.done);
   const turn = {
@@ -846,5 +851,17 @@ it("dispatches only the released same-owner handoff with its frozen instructions
   await callOp(ctx(owner, 10), "agent.autonomy", { preset: "approval" });
   const held = await callOp(ctx(other, 11), "request.handoff", input);
   expect(held.handoff?.workTaskNumber).toBeUndefined();
-  await callOp(ctx(owner, 12), "agent.autonomy", { preset: "safe" });
+  const once = await callOp(ctx(owner, 12), "request.decide", {
+    id: held.id,
+    decision: "once",
+  });
+  expect(once.handoff?.workTaskNumber).toBeTypeOf("number");
+  expect((await queue()).tasks.map((item) => item.num)).not.toContain(
+    once.handoff?.workTaskNumber,
+  );
+  await callOp(ctx(owner, 13), "agent.autonomy", { preset: "self" });
+  expect((await queue()).tasks.map((item) => item.num)).toContain(
+    once.handoff?.workTaskNumber,
+  );
+  await callOp(ctx(owner, 14), "agent.autonomy", { preset: "safe" });
 });

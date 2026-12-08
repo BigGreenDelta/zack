@@ -69,7 +69,7 @@ export function selfHandoff(now: Date) {
     left join ${s.task} origin on origin.id=r.task_id
     where r.handoff->>'workTaskId'=${s.task.id}::text and r.target_id=${s.task.assigneeId}
       and r.requester_id=${s.task.creatorId} and owner.disabled_at is null and owner.kind='human'
-      and coalesce(owner.autonomy_preset,'safe') in ('safe','self') and r.decision in ('preset','standing')
+      and coalesce(owner.autonomy_preset,'safe') in ('safe','self') and r.decision in ('preset','standing','once')
       and (r.handoff->>'capability' is null or recipient.capability_profile->'tags' ? (r.handoff->>'capability'))
       and (r.decision <> 'standing' or recipient.capability_profile->'allowed' ? (r.handoff->>'capability'))
       and r.answered_at is null and r.stopped_at is null and r.closed_at is null and r.fallback_at is null and r.deadline > ${now.toISOString()}

@@ -260,15 +260,6 @@ function ConfirmReply({
 function QuestionReply({ row }: { row: Request }) {
   const answer = useReply(row.id);
   const question = row.question;
-  if (question.multiple)
-    return (
-      <MultipleChoice
-        key={row.id}
-        options={question.options}
-        disabled={answer.isPending}
-        onSave={(selections) => answer.mutate({ selections })}
-      />
-    );
   if (row.prompt && (!row.prompt.interactive || row.state === "fallback")) {
     return (
       <>
@@ -286,44 +277,63 @@ function QuestionReply({ row }: { row: Request }) {
           ? `Ersatz angewendet · ${question.fallback} Du kannst noch antworten.`
           : `Ohne Antwort bis ${fullDate(row.deadline)} · ${question.fallback}`}
       </p>
-      <div className="grid gap-2">
-        {question.options.map((option) => (
-          <Button
-            key={option}
-            variant={option === question.recommended ? "primary" : "secondary"}
-            className="h-auto min-h-10 justify-start whitespace-normal py-2 text-left"
-            disabled={answer.isPending}
-            onClick={() => answer.mutate({ reply: option })}
-          >
-            {option}
-            {option === question.recommended && " · Empfohlen"}
-          </Button>
-        ))}
-      </div>
+      {question.multiple ? (
+        <MultipleChoice
+          key={row.id}
+          options={question.options}
+          disabled={answer.isPending}
+          onSave={(selections) => answer.mutate({ selections })}
+        />
+      ) : (
+        <div className="grid gap-2">
+          {question.options.map((option) => (
+            <Button
+              key={option}
+              variant={
+                option === question.recommended ? "primary" : "secondary"
+              }
+              className="h-auto min-h-10 justify-start whitespace-normal py-2 text-left"
+              disabled={answer.isPending}
+              onClick={() => answer.mutate({ reply: option })}
+            >
+              {option}
+              {option === question.recommended && " · Empfohlen"}
+            </Button>
+          ))}
+        </div>
+      )}
       {question.reason && (
         <p className="text-meta text-text-2">{question.reason}</p>
       )}
-      <form
-        className="flex flex-wrap gap-2"
-        action={(fields) => {
-          const reply = String(fields.get("reply") ?? "").trim();
-          if (reply) answer.mutate({ reply });
-        }}
-      >
-        <Input
-          name="reply"
-          aria-label="Eigene Antwort"
-          placeholder="Eigene Antwort"
-          required
-          maxLength={240}
-          className="min-w-0 flex-1 text-base"
-        />
-        <Button type="submit" className="min-h-10" disabled={answer.isPending}>
-          Senden
-        </Button>
-      </form>
-      {!row.prompt && (
-        <CredentialReply id={row.id} disabled={answer.isPending} />
+      {!question.multiple && (
+        <>
+          <form
+            className="flex flex-wrap gap-2"
+            action={(fields) => {
+              const reply = String(fields.get("reply") ?? "").trim();
+              if (reply) answer.mutate({ reply });
+            }}
+          >
+            <Input
+              name="reply"
+              aria-label="Eigene Antwort"
+              placeholder="Eigene Antwort"
+              required
+              maxLength={240}
+              className="min-w-0 flex-1 text-base"
+            />
+            <Button
+              type="submit"
+              className="min-h-10"
+              disabled={answer.isPending}
+            >
+              Senden
+            </Button>
+          </form>
+          {!row.prompt && (
+            <CredentialReply id={row.id} disabled={answer.isPending} />
+          )}
+        </>
       )}
       {answer.isError && (
         <p role="alert" className="text-glut">

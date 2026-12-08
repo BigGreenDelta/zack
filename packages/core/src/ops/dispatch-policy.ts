@@ -58,7 +58,7 @@ function originalHandoff(now: Date) {
     latestChange(
       s.task.id,
       ["assigneeId", "projectId", "runPreference"],
-      sql`c.change->'before'->>'id' is null and e.op in ('request.handoff','request.claim','worker.pulse','agent.autonomy')`,
+      sql`c.change->'before'->>'id' is null and e.op in ('request.handoff','request.claim','request.decide','worker.pulse','agent.autonomy')`,
     ),
   );
 }
