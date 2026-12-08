@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { AgentList, allAgentsQuery } from "../../agents/AgentList";
 import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
-import { PromptHero } from "../../agents/PromptHero";
+import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
@@ -13,6 +13,7 @@ export const Route = createFileRoute("/_app/agents")({
     Promise.all([
       context.queryClient.query(tokensQuery()),
       context.queryClient.query(allAgentsQuery),
+      context.queryClient.query(promptQuery).catch(() => null),
     ]),
   head: () => ({ meta: [{ title: "Agents · Zack" }] }),
   component: Agents,

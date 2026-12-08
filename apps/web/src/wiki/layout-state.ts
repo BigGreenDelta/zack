@@ -17,7 +17,7 @@ export function onNewDocRequest(listener: () => void) {
  * is room for both: 240 px rail, 824 px column centred, 264 px tree.
  */
 const wideQuery = "(min-width: 1600px)";
-/** True when the tree sits next to the page (≥ 1600 px). Assumed on the server. */
+/** True when the tree sits next to the page (≥ 1600 px). The server assumes not: most screens are narrower, so first paint matches. */
 export function useWide() {
   return useSyncExternalStore(
     (notify) => {
@@ -26,6 +26,6 @@ export function useWide() {
       return () => query.removeEventListener("change", notify);
     },
     () => window.matchMedia(wideQuery).matches,
-    () => true,
+    () => false,
   );
 }
