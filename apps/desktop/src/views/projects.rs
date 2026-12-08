@@ -39,7 +39,6 @@ pub struct Projects {
     selected: Option<String>,
     stand: Option<TextEdit>,
     error: Option<String>,
-    pub task_side: Option<&'static str>,
 }
 
 pub enum Action {
@@ -54,7 +53,6 @@ pub enum Action {
 impl State {
     pub fn reset_project_view(&mut self) {
         self.projects.tab = Tab::Tasks;
-        self.projects.task_side = None;
         self.timeline.reset_view();
     }
 
@@ -826,10 +824,7 @@ fn project_task_groups(
             &format!("project-add-{side}"),
             &format!("Aufgabe für {caption}"),
             Some(&icons::PLUS),
-            move |s, tx| {
-                s.open_composer(tx);
-                s.projects.task_side = Some(side);
-            },
+            move |s, tx| s.open_composer_with_side(Some(side), tx),
         )));
     }
     content
