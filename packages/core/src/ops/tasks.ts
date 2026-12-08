@@ -18,7 +18,7 @@ import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
-import { humanAssignment } from "./dispatch-policy.ts";
+import { dispatchableTask } from "./dispatch-policy.ts";
 import {
   actorRef,
   addComment,
@@ -356,11 +356,9 @@ export async function listTasks(
         next || input.dispatchable ? isNull(s.task.blocker) : undefined,
         input.dispatchable
           ? and(
-              eq(s.task.weight, "easy"),
-              humanAssignment(s.task.id),
+              dispatchableTask(ctx.actor.id),
               sql`${s.project.id} is not null`,
-              isNull(s.project.archivedAt),
-              sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,
+              isNull(s.task.runPreference),
             )
           : undefined,
       ),
@@ -444,6 +442,10 @@ export async function transition(
   if (next === "done") await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
+    runPreference:
+      assigneeId !== undefined && assigneeId !== task.assigneeId
+        ? null
+        : undefined,
     stand:
       assigneeId !== undefined && assigneeId !== task.assigneeId
         ? inheritedStand(task)
@@ -559,6 +561,9 @@ const get = defineOp({
         assigneeRemovedAt: assignee.removedAt,
         creatorName: creator.name,
         creatorRemovedAt: creator.removedAt,
+        agentDelivery: sql<
+          "webhook" | "slack" | null
+        >`${assignee.workerDelivery}->>'mode'`,
       })
       .from(s.task)
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
@@ -869,7 +874,7 @@ const release = defineOp({
     return released;
   },
 });
-const assignTask = defineOp({
+export const assignTask = defineOp({
   name: "task.assign",
   summary: "Assign or unassign a task.",
   kind: "write",
@@ -892,6 +897,7 @@ const assignTask = defineOp({
     if (task.assigneeId || assigneeId !== ctx.actor.id) requireStand(ctx, task);
     const changed = await ctx.audit.update("task", task, {
       assigneeId,
+      runPreference: null,
       stand: inheritedStand(task),
       plannedOn:
         task.status !== "todo"
@@ -967,6 +973,7 @@ const decline = defineOp({
         ? await transition(ctx, task, "todo", { assigneeId })
         : await ctx.audit.update("task", task, {
             assigneeId,
+            runPreference: null,
             stand: inheritedStand(task),
             updatedAt: stamp(ctx),
           });

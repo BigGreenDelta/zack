@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
+import { useState } from "react";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
+import { Input } from "../ui/Input";
 import { toast } from "../ui/Toast";
 import { taskId, timeAgo } from "./model";
 
@@ -53,10 +55,12 @@ function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
     <div className="relative z-10 flex min-h-[30px] min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-text-2">
       {run.cancelRequestedAt ? (
         <span className="min-w-0 break-words text-bernstein">
-          {run.executor === "t3"
+          {run.executor === "t3" && !run.workerId
             ? "Abbruch angefordert – in T3 stoppen"
             : "Abbruch angefragt"}
         </span>
+      ) : run.state === "needs_input" ? (
+        <span className="text-glut">Wartet auf Antwort</span>
       ) : bare ? (
         "Gestartet"
       ) : (
@@ -100,6 +104,42 @@ export function TaskRunStatus({ task }: { task: number }) {
 }
 
 /** In the task panel: every run of this task, newest first. */
+export function RunAcknowledgement({
+  task,
+  uncertain,
+}: {
+  task: number;
+  uncertain: string | null;
+}) {
+  const me = useMe();
+  const client = useQueryClient();
+  const confirm = useMutation({
+    mutationFn: (uncertainRunId: string) =>
+      op("run.acknowledge", { task, uncertainRunId }),
+    onSuccess: () => client.invalidateQueries({ queryKey: opKey("task.get") }),
+    onError: (error) => toast.error(errorText(error)),
+  });
+  if (!uncertain) return null;
+  return (
+    <section className="text-meta text-bernstein">
+      <p>
+        Der vorige Lauf könnte Änderungen hinterlassen haben. Prüfe den letzten
+        Stand.
+      </p>
+      {me.kind === "human" && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={confirm.isPending}
+          onClick={() => confirm.mutate(uncertain)}
+        >
+          Geprüft – weitere Läufe erlauben
+        </Button>
+      )}
+    </section>
+  );
+}
+
 export function TaskRunHistory({ task }: { task: number }) {
   const { data } = useQuery({
     ...opQuery("run.list", { task }),
@@ -139,9 +179,17 @@ export function TaskRunHistory({ task }: { task: number }) {
                 </span>
               </p>
             )}
+            <p className="break-words">
+              {run.machine && `${run.machine} · `}
+              {run.executor}
+            </p>
+            {run.finalMessage && run.finalMessage !== run.evidence && (
+              <p className="break-words text-text">{run.finalMessage}</p>
+            )}
             {run.evidence && (
               <p className="break-words text-text">{run.evidence}</p>
             )}
+            <RunDetails run={run} />
             {run.url && (
               <a
                 className="mt-1 inline-block rounded-[4px] text-text underline decoration-white/35 underline-offset-2 outline-none hover-fine:decoration-text focus-visible:outline-solid"
@@ -154,6 +202,57 @@ export function TaskRunHistory({ task }: { task: number }) {
         ))}
       </ul>
     </section>
+  );
+}
+
+function RunDetails({ run }: { run: AgentRun }) {
+  const me = useMe();
+  const client = useQueryClient();
+  const [opened, setOpened] = useState(false);
+  const activity = useQuery({
+    ...opQuery("run.output", { id: run.id }),
+    enabled: opened,
+    refetchInterval: opened && run.active ? 5000 : false,
+  });
+  const respond = useMutation({
+    mutationFn: (answer: string) => op("run.resume", { id: run.id, answer }),
+    onSuccess: () => client.invalidateQueries({ queryKey: opKey("run.list") }),
+    onError: (error) => toast.error(errorText(error)),
+  });
+  return (
+    <>
+      {run.awaitingAnswer && me.kind === "human" && (
+        <form
+          className="my-2 flex flex-wrap gap-2"
+          action={(data) => {
+            respond.mutate(String(data.get("answer") ?? ""));
+          }}
+        >
+          <Input
+            name="answer"
+            aria-label="Antwort für diese Sitzung"
+            placeholder="Antwort ohne Zugangsdaten"
+            maxLength={500}
+            required
+          />
+          <Button size="sm" type="submit" disabled={respond.isPending}>
+            Sitzung fortsetzen
+          </Button>
+        </form>
+      )}
+      {run.hasOutput && (
+        <details
+          className="mt-1"
+          onToggle={(event) => setOpened(event.currentTarget.open)}
+        >
+          <summary className="cursor-pointer">Letzte Ausgaben</summary>
+          <pre className="mt-1 whitespace-pre-wrap break-words">
+            {activity.data?.output ??
+              (activity.isError ? errorText(activity.error) : "Lädt …")}
+          </pre>
+        </details>
+      )}
+    </>
   );
 }
 
