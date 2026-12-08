@@ -7,6 +7,7 @@ import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { IconPlus } from "../ui/icons";
+import { useWikiActions } from "./actions";
 import { DocTree, useSections } from "./DocTree";
 import { requestNewDoc, useWide } from "./layout-state";
 import { parseTime } from "./model";
@@ -14,6 +15,11 @@ import { parseTime } from "./model";
 /** `/wiki`: recently changed documents next to the tree; the tree itself on phones. */
 export function WikiHome({ requested }: { requested: boolean }) {
   const navigate = useNavigate({ from: "/wiki/" });
+  const wide = useWide();
+  const actions = useWikiActions();
+  /** A new page right away, its title ready to type over. */
+  const createNow = () =>
+    void actions.create({ title: "Neues Dokument", focus: "title" });
   useEffect(() => {
     if (!requested) return;
     requestNewDoc();
@@ -25,7 +31,6 @@ export function WikiHome({ requested }: { requested: boolean }) {
   }, [requested, navigate]);
   const { docs } = useSections();
   const { bySlug, hue } = useProjects();
-  const wide = useWide();
   const recent = useMemo(
     () =>
       [...docs]
@@ -56,11 +61,7 @@ export function WikiHome({ requested }: { requested: boolean }) {
       ) : docs.length === 0 ? (
         <EmptyState
           action={
-            <Button
-              variant="primary"
-              icon={<IconPlus />}
-              onClick={requestNewDoc}
-            >
+            <Button variant="primary" icon={<IconPlus />} onClick={createNow}>
               Erstes Dokument anlegen
             </Button>
           }
