@@ -269,6 +269,7 @@ const list = defineOp({
 });
 const update = defineOp({
   name: "actor.update",
+  mcp: "code-only",
   summary: "Edit an actor's profile.",
   kind: "write",
   positional: ["handle"],
@@ -337,6 +338,7 @@ const update = defineOp({
 });
 const agent = defineOp({
   name: "agent.create",
+  mcp: "code-only",
   summary: "Create an agent owned by a human.",
   kind: "write",
   positional: ["handle"],
@@ -379,6 +381,7 @@ const tokenFields = {
 };
 const tokenCreate = defineOp({
   name: "token.create",
+  mcp: "code-only",
   summary: "Mint a token and show it once.",
   kind: "write",
   positional: ["name"],
@@ -403,6 +406,7 @@ const tokenCreate = defineOp({
 });
 const tokenList = defineOp({
   name: "token.list",
+  mcp: "code-only",
   summary: "List token metadata.",
   kind: "read",
   input: z.strictObject({
@@ -430,6 +434,7 @@ const tokenList = defineOp({
 });
 const tokenRevoke = defineOp({
   name: "token.revoke",
+  mcp: "code-only",
   summary: "Revoke a token.",
   kind: "destructive",
   positional: ["id"],

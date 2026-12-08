@@ -1019,6 +1019,7 @@ const continueRun = defineOp({
 
 const acknowledge = defineOp({
   name: "run.acknowledge",
+  mcp: "code-only",
   summary:
     "After checking the previous run's effects, allow its task to be dispatched again.",
   kind: "write",

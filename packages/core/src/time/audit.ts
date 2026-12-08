@@ -512,6 +512,7 @@ export const audit = defineOp({
 });
 export const overview = defineOp({
   name: "time.overview",
+  mcp: "code-only",
   kind: "read",
   summary: "Get the owner dashboard's time, capacity, billing and approvals.",
   input: z.strictObject(periodFields),

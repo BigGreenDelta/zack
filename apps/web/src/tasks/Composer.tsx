@@ -51,14 +51,14 @@ type Fields = Required<
   /** `undefined` = me (the server default), `null` = nobody. */
   assignee: string | null | undefined;
 };
-const tabFields = [
+export const primaryComposerFields = [
   "assignee",
   "project",
   "side",
   "weight",
   "priority",
 ] as const;
-type TabField = (typeof tabFields)[number];
+type TabField = (typeof primaryComposerFields)[number];
 /** Tokens apply in this order, so a typed side survives a typed project. */
 const tokenOrder: TokenField[] = ["project", "side", "assignee", "priority"];
 
@@ -581,7 +581,7 @@ function ComposerForm({
 
         <div className="flex flex-wrap items-center gap-1.5 px-6 pt-3.5 max-sm:px-5">
           {/* "Seite" (Sales or Produkt) exists only for a product. */}
-          {tabFields
+          {primaryComposerFields
             .filter((field) => field !== "side" || product)
             .map((field) => {
               const focused = active === field;
@@ -618,7 +618,7 @@ function ComposerForm({
                         return;
                       }
                       const advance = () => {
-                        const order = [...tabFields].filter(
+                        const order = [...primaryComposerFields].filter(
                           (f) => f !== "side" || product,
                         );
                         const next = order[order.indexOf(field) + 1];

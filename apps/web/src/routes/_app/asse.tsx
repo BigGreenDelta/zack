@@ -14,7 +14,7 @@ import { Button } from "../../ui/Button";
 import { IconPlus } from "../../ui/icons";
 import { PageTabs } from "../../ui/PageTabs";
 
-const tabs = [
+export const asseTabs = [
   ["ueberblick", "Überblick"],
   ["produkte", "Produkte"],
   ["kontakte", "Kontakte"],
@@ -22,13 +22,13 @@ const tabs = [
   ["erfolge", "Erfolge"],
   ["karte", "Karte"],
 ] as const;
-type Tab = (typeof tabs)[number][0] | "routinen";
+type Tab = (typeof asseTabs)[number][0] | "routinen";
 type Search = { tab?: Tab; ass?: string; erfolg?: string };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 export const Route = createFileRoute("/_app/asse")({
   validateSearch: ({ tab, ass, erfolg }: Record<string, unknown>): Search => ({
-    tab: tab === "routinen" ? tab : tabs.find(([key]) => key === tab)?.[0],
+    tab: tab === "routinen" ? tab : asseTabs.find(([key]) => key === tab)?.[0],
     ass: typeof ass === "string" && uuid.test(ass) ? ass : undefined,
     erfolg:
       typeof erfolg === "string" && uuid.test(erfolg) ? erfolg : undefined,
@@ -75,7 +75,7 @@ function PortfolioPage() {
           tabs={
             <PageTabs
               label="Asse"
-              tabs={tabs.map(([id, label]) => ({
+              tabs={asseTabs.map(([id, label]) => ({
                 id,
                 label,
                 hint: asseTabHint[id],
