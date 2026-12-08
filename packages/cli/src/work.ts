@@ -23,6 +23,7 @@ import {
   launchWorker,
   type RunResult,
   repoRoot,
+  resolveCheckout,
   t3Blocked,
   waitForT3,
 } from "./executor.ts";
@@ -126,6 +127,7 @@ function promptFor(
 
 type LocalExecution = {
   launch: typeof launchWorker;
+  checkout?: typeof resolveCheckout;
   read: typeof readJson;
   save: typeof saveJson;
 };
@@ -158,6 +160,17 @@ export async function dispatch(
   if (actor.kind !== "agent")
     throw new RemoteError("forbidden", "zack work requires an agent token.");
   const results: OpOutput<"run.finish">[] = [];
+  async function dispatchInput(task: Candidate, project: string, repo: string) {
+    return {
+      task: task.num,
+      project,
+      executor: options.executor,
+      runner: state.runner,
+      minutes: options.minutes,
+      broaderPermissions: options.allowBroaderPermissions,
+      ...(await (execution.checkout ?? resolveCheckout)(repo)),
+    };
+  }
   if (options.dryRun) {
     const [active, candidates] = await Promise.all([
       api("run.list", { active: true, mine: true, limit: 500 }),
@@ -167,9 +180,20 @@ export async function dispatch(
     return {
       executor: options.executor,
       runner: state.runner,
-      candidates: candidates
-        .filter(({ task }) => !claimed.has(task.num))
-        .map(({ task, repo }) => ({ task: task.num, title: task.title, repo })),
+      candidates: await Promise.all(
+        candidates
+          .filter(({ task }) => task.project && !claimed.has(task.num))
+          .map(async ({ task, repo }) => {
+            const input = await dispatchInput(task, task.project ?? "", repo);
+            return {
+              task: task.num,
+              title: task.title,
+              repo: input.repo,
+              baseCommit: input.baseCommit,
+              payload: await api("run.preview", input),
+            };
+          }),
+      ),
     };
   }
 
@@ -314,14 +338,8 @@ export async function dispatch(
       if (signal.aborted || running.size >= capacity) return;
       if (claimed.has(task.num) || running.has(task.num)) continue;
       if (!task.project) continue;
-      const run = await api("run.start", {
-        task: task.num,
-        project: task.project,
-        executor: options.executor,
-        runner: state.runner,
-        minutes: options.minutes,
-        broaderPermissions: options.allowBroaderPermissions,
-      }).catch((error) => {
+      const input = await dispatchInput(task, task.project, repo);
+      const run = await api("run.start", input).catch((error) => {
         if (
           error instanceof RemoteError &&
           ["conflict", "forbidden"].includes(error.code)
@@ -331,9 +349,23 @@ export async function dispatch(
       });
       if (!run) continue;
       const folder = join(state.root, run.id);
+      const checkout = run.checkout;
+      if (
+        checkout?.repo !== input.repo ||
+        checkout.baseCommit !== input.baseCommit
+      ) {
+        await execution.save(join(folder, "result.json"), {
+          ...blocked(
+            "The runner did not receive the requested repository and commit.",
+          ),
+          infrastructureFailure: "launch",
+        });
+        track(task.num, monitor({ ...run, task: task.num }, folder));
+        continue;
+      }
       const job: Job = {
         id: run.id,
-        repo,
+        ...checkout,
         task: task.num,
         executor: options.executor,
         prompt: promptFor(task, run.instructions, state.url),

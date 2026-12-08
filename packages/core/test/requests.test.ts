@@ -516,6 +516,8 @@ it("enforces owner action policy on the actual run dispatch inputs", async () =>
     project,
     executor: "claude",
     runner: "fixture",
+    repo: "/fixture/approved",
+    baseCommit: "a".repeat(40),
     minutes: 5,
   } as const;
   const policy = { agent: requester.handle, actionKind: "run-task" } as const;
@@ -543,12 +545,21 @@ it("enforces owner action policy on the actual run dispatch inputs", async () =>
     id: approval.id,
     verdict: "yes",
   });
-  await expect(
-    callOp(ctx(requester, hour), "run.start", { ...dispatch, minutes: 6 }),
-  ).rejects.toMatchObject({ code: "conflict" });
+  for (const change of [
+    { minutes: 6 },
+    { repo: "/fixture/remapped" },
+    { baseCommit: "b".repeat(40) },
+  ]) {
+    await expect(
+      callOp(ctx(requester, hour), "run.start", { ...dispatch, ...change }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  }
   await expect(
     callOp(ctx(requester, hour), "run.start", dispatch),
-  ).resolves.toMatchObject({ state: "running" });
+  ).resolves.toMatchObject({
+    state: "running",
+    checkout: { repo: dispatch.repo, baseCommit: dispatch.baseCommit },
+  });
   expect(
     (
       await callOp(ctx(requester, hour), "request.wait", {

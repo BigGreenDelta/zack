@@ -2,6 +2,8 @@ import type { OpInput, OpName, OpOutput } from "@zack/core";
 import { expect, it, vi } from "vitest";
 import { dispatch } from "./work.ts";
 
+const checkout = { repo: "/repo", baseCommit: "a".repeat(40) };
+
 it("dispatches mapped eligible work once, then reattaches to an existing worker without relaunching", async () => {
   const files = new Map<string, unknown>();
   const candidate = {
@@ -15,6 +17,7 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
     runner: "laptop",
     task: 13,
     executor: "codex",
+    checkout,
     instructions: {
       title: "Write the note",
       body: "One line",
@@ -81,6 +84,7 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
       async () => {},
       {
         launch,
+        checkout: async () => checkout,
         read: async (path) => files.get(path) ?? null,
         save: async (path, data) => {
           files.set(path, data);
@@ -109,7 +113,7 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
   expect(data).toContain('"answeredBy":"human-b"');
   expect(result).toHaveBeenCalledWith(
     "run.start",
-    expect.objectContaining({ project: "notes" }),
+    expect.objectContaining({ project: "notes", ...checkout }),
   );
   expect(result).toHaveBeenCalledWith("task.list", {
     project: "notes",
@@ -186,6 +190,7 @@ it("reconciles a launch failure through the real run operation without a worker 
       new AbortController().signal,
       async () => {},
       {
+        checkout: async () => checkout,
         launch: async () => {
           throw new Error("Cannot spawn");
         },

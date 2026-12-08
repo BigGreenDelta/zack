@@ -1,3 +1,4 @@
+import { posix, win32 } from "node:path";
 import { and, desc, eq, gt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
@@ -17,6 +18,7 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { effectiveActionMode } from "./request-policy.ts";
 import { authorizeActionDispatch } from "./requests.ts";
 import { requireStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
@@ -136,6 +138,17 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
   }
 }
 
+const checkout = {
+  repo: z
+    .string()
+    .max(4096)
+    .refine(
+      (path) => posix.isAbsolute(path) || win32.isAbsolute(path),
+      "Use the absolute repository path.",
+    ),
+  baseCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+};
+
 const runInput = z.strictObject({
   task: taskRef,
   project: projectRef.describe("Expected mapped project slug."),
@@ -143,6 +156,8 @@ const runInput = z.strictObject({
   runner: runnerName,
   minutes: z.number().int().min(1).max(45).default(45),
   broaderPermissions: z.boolean().default(false),
+  repo: checkout.repo.optional(),
+  baseCommit: checkout.baseCommit.optional(),
 });
 
 async function prepareDispatch(
@@ -187,6 +202,12 @@ async function prepareDispatch(
       { name: "runner", value: input.runner },
       { name: "minutes", value: input.minutes },
       { name: "broader-permissions", value: input.broaderPermissions },
+      ...(input.repo && input.baseCommit
+        ? [
+            { name: "repo", value: input.repo },
+            { name: "base-commit", value: input.baseCommit },
+          ]
+        : []),
       { name: "instructions", value: JSON.stringify(instructions) },
     ],
   };
@@ -198,7 +219,7 @@ const preview = defineOp({
   summary: "Read the exact action for a runner approval.",
   kind: "read",
   positional: ["task", "executor", "runner"],
-  input: runInput,
+  input: runInput.extend(checkout),
   async handler(ctx, input) {
     return (await prepareDispatch(ctx, await getTask(ctx, input.task), input))
       .payload;
@@ -228,6 +249,14 @@ const start = defineOp({
       task,
       input,
     );
+    const { repo, baseCommit } = input;
+    if (
+      Boolean(repo) !== Boolean(baseCommit) ||
+      (!repo && (await effectiveActionMode(ctx, "run-task")) === "approval")
+    )
+      conflict(
+        "Runner approval requires the repository and base commit. Use run.preview.",
+      );
     await authorizeActionDispatch(ctx, payload, {
       taskId: task.id,
     });
@@ -247,6 +276,7 @@ const start = defineOp({
     await transition(ctx, task, "doing");
     return {
       ...run,
+      checkout: repo && baseCommit ? { repo, baseCommit } : null,
       instructions,
       broaderPermissions: input.broaderPermissions,
     };
