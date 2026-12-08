@@ -318,7 +318,16 @@ export async function decideAction(
           actor = delegate;
         }
         await invokeOpWithEvents(
-          { db: tx, bus: runtime.bus, actor, via, now: new Date(), deferred },
+          {
+            db: tx,
+            bus: runtime.bus,
+            actor,
+            via,
+            now: new Date(),
+            deferred,
+            // Only a command verified against the person's own message is theirs.
+            proposed: claimed.meta?.verified !== true,
+          },
           op,
           input ?? {},
         );

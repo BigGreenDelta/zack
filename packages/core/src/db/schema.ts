@@ -448,6 +448,8 @@ export const event = pgTable(
     actorId: uuid("actor_id").references(() => actor.id),
     via: via("via").notNull(),
     op: text("op").notNull(),
+    // The actor approved what an agent prepared: the content is not their own words.
+    proposed: boolean("proposed").notNull().default(false),
     entity: entity("entity").notNull(),
     entityId: uuid("entity_id").notNull(),
     before: jsonb("before").$type<Snapshot>(),

@@ -44,7 +44,8 @@ export type TurnFacts = {
 
 export const maxWritesPerTurn = 3;
 
-// Operations the agent never gets: identity, tokens, maintenance, raw ingest.
+// Operations the agent never gets: identity, tokens, maintenance, raw ingest,
+// a browser's push devices, a runner's leases.
 const refused = new Set([
   "actor.update",
   "agent.create",
@@ -54,6 +55,14 @@ const refused = new Set([
   "sweep",
   "source.ingest",
   "source.retry",
+  "source.voice",
+  "push.list",
+  "push.subscribe",
+  "push.unsubscribe",
+  "push.test",
+  "run.start",
+  "run.heartbeat",
+  "run.finish",
 ]);
 // Far-reaching even when asked for explicitly: one click to confirm. Operations
 // the registry marks destructive are confirmed anyway.

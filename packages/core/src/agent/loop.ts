@@ -686,6 +686,10 @@ export async function runAgentTurn(options: {
       label,
       meta: {
         ...(delegate ? { runAs: delegate.id } : {}),
+        // The input is the verified command, built from the person's own words.
+        ...(decision.mode === "confirm" && decision.entry !== undefined
+          ? { verified: true }
+          : {}),
         ...(current
           ? { expect: { num: current.num, status: current.status } }
           : {}),

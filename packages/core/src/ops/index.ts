@@ -104,6 +104,7 @@ export async function invokeOpWithEvents(
       actorId: ctx.via === "system" ? null : ctx.actor.id,
       via: ctx.via,
       op: name,
+      proposed: !!ctx.proposed,
       at,
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];

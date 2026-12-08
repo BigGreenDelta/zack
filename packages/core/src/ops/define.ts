@@ -16,6 +16,11 @@ export type OpContext = {
   now: Date;
   clock?: () => Date;
   readonly?: boolean;
+  /**
+   * Set when a person approves a change an agent prepared. The event records
+   * it, so the content never counts as the person's own words.
+   */
+  proposed?: boolean;
   tz?: string;
   bus?: EventBus;
   extractor?: Extractor;
