@@ -17,32 +17,30 @@ const text = { label: "Karten", open: "Öffnen" };
 export function List({
   cards,
   selected,
-  onSelect,
   onOpen,
 }: {
   cards: Card[];
-  selected: number;
-  onSelect: (index: number) => void;
-  onOpen: () => void;
+  /** The key of the selected card. */
+  selected: string | undefined;
+  onOpen: (key: string) => void;
 }) {
-  const refs = useRef<(HTMLLIElement | null)[]>([]);
+  const refs = useRef(new Map<string, HTMLLIElement>());
   useEffect(() => {
-    refs.current[selected]?.scrollIntoView({ block: "nearest" });
+    if (selected)
+      refs.current.get(selected)?.scrollIntoView({ block: "nearest" });
   }, [selected]);
   return (
     <ul aria-label={text.label} className="flex w-full flex-col gap-1.5">
-      {cards.map((card, index) => (
+      {cards.map((card) => (
         <Row
           key={card.key}
           card={card}
-          selected={index === selected}
+          selected={card.key === selected}
           liRef={(element) => {
-            refs.current[index] = element;
+            if (element) refs.current.set(card.key, element);
+            else refs.current.delete(card.key);
           }}
-          onClick={() => {
-            onSelect(index);
-            onOpen();
-          }}
+          onClick={() => onOpen(card.key)}
         />
       ))}
     </ul>
@@ -95,13 +93,13 @@ function Row({
           <span className="hidden shrink-0 items-center gap-3 text-meta text-text-2 sm:flex">
             {left && (
               <span className="flex items-center gap-1.5">
-                <Kbd shortcut="inbox.left" />
+                <Kbd keys={["←"]} />
                 {left.label.replace(" …", "")}
               </span>
             )}
             {right && (
               <span className="flex items-center gap-1.5">
-                <Kbd shortcut="inbox.right" />
+                <Kbd keys={["→"]} />
                 {right.label.replace(" …", "")}
               </span>
             )}

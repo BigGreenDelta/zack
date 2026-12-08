@@ -1,7 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
-import type { ShortcutId } from "../keyboard/shortcuts";
 import { ApiError } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
@@ -19,7 +18,7 @@ import { CardFrame } from "./CardFrame";
 import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
 import type { InboxItem } from "./model";
-import { Noted } from "./Noted";
+import { keepOf, Noted } from "./Noted";
 import { reconcile } from "./order";
 import { useAllCards } from "./registry";
 import { useInboxCache } from "./resolve";
@@ -49,7 +48,14 @@ const VISIBLE = 3;
 /** How fast a card leaves when a key, not a hand, sends it (px/s). */
 const KEY_SPEED = 1800;
 
-type Step = { card: Card; undoable: boolean };
+type Step = {
+  card: Card;
+  undoable: boolean;
+  /** Names exactly the writes this decision made, so Z undoes those and no others. */
+  tag: object;
+  /** Settles when the write has: true if it went through. */
+  settled: Promise<boolean>;
+};
 type View = "stack" | "list";
 type Armed = { key: string; label: string };
 
@@ -115,7 +121,19 @@ export function Stack({
 
   const everything = useAllCards(items, env);
   // Blockers are the pile; records and notes sit under it and never block.
-  const all = everything.filter((card) => card.group !== "noted");
+  // A card whose write is still in flight stays hidden, whatever a refetch says.
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const pendingRef = useRef(pending);
+  const setPendingKey = (key: string, on: boolean) => {
+    const next = new Set(pendingRef.current);
+    if (on) next.add(key);
+    else next.delete(key);
+    pendingRef.current = next;
+    setPending(next);
+  };
+  const all = everything.filter(
+    (card) => card.group !== "noted" && !pending.has(card.key),
+  );
   const noted = everything.filter((card) => card.group === "noted");
   // The order a person is working in: new cards join the end.
   const [order, setOrder] = useState<string[]>(() =>
@@ -130,22 +148,51 @@ export function Stack({
     setOrder(next.map((card) => card.key));
   };
 
-  const [leaving, setLeaving] = useState<{ card: Card; leave: Leave }[]>([]);
+  const [leaving, setLeavingState] = useState<{ card: Card; leave: Leave }[]>(
+    [],
+  );
+  /** The cards on their way out, known at once to the next key press. */
+  const awayRef = useRef(new Set<string>());
+  const setLeaving = (
+    update: (
+      entries: { card: Card; leave: Leave }[],
+    ) => { card: Card; leave: Leave }[],
+  ) =>
+    setLeavingState((entries) => {
+      const next = update(entries);
+      awayRef.current = new Set(next.map((entry) => entry.card.key));
+      return next;
+    });
+  const leave = (card: Card, dir: Swipe, velocity?: Velocity) => {
+    const speed = velocity ?? {
+      x: dir === "right" ? KEY_SPEED : -KEY_SPEED,
+      y: 0,
+    };
+    awayRef.current = new Set(awayRef.current).add(card.key);
+    setLeaving((l) => [
+      ...l.filter((entry) => entry.card.key !== card.key),
+      { card, leave: { dir, velocity: speed } },
+    ]);
+  };
   const history = useRef<Step[]>([]);
 
   // List view: which row is selected, and whether its card is open.
-  const [selected, setSelected] = useState(0);
+  const [selectedKey, setSelectedKey] = useState<string | undefined>();
   const [opened, setOpened] = useState<string | null>(null);
   const inList = view === "list" && !opened;
-  const selectedCard = queue[Math.min(selected, Math.max(0, queue.length - 1))];
+  const selectedCard =
+    queue.find((card) => card.key === selectedKey) ?? queue[0];
   const openedCard = opened
     ? queue.find((card) => card.key === opened)
     : undefined;
+  /** The card the person sees and acts on: never one that is leaving. */
   const current = () => {
-    const live = queueRef.current;
-    if (view === "stack") return live[0];
+    const live = queueRef.current.filter(
+      (card) => !awayRef.current.has(card.key),
+    );
     if (opened) return live.find((card) => card.key === opened);
-    return live[Math.min(selected, Math.max(0, live.length - 1))];
+    if (view === "stack") return live[0];
+    return live.find((card) => card.key === selectedKey) ?? live[0];
   };
 
   const away = new Set(leaving.map((entry) => entry.card.key));
@@ -186,39 +233,44 @@ export function Stack({
     run: () => Promise<unknown>,
     velocity?: Velocity,
   ) => {
-    const dir = option.swipe;
-    if (dir) {
-      // A decision leaves in its own direction, by hand or by key.
-      const speed = velocity ?? {
-        x: dir === "right" ? KEY_SPEED : -KEY_SPEED,
-        y: 0,
-      };
-      setLeaving((l) => [
-        ...l.filter((entry) => entry.card.key !== card.key),
-        { card, leave: { dir, velocity: speed } },
-      ]);
-    }
+    // One decision per card until its write has settled.
+    if (pendingRef.current.has(card.key)) return;
+    if (option.swipe) leave(card, option.swipe, velocity);
     const rest = queueRef.current.filter((c) => c.key !== card.key);
     // If it ever comes back (undo, error), it comes back on top.
     setOrder([card.key, ...rest.map((c) => c.key)]);
     queueRef.current = rest;
-    const step: Step = { card, undoable: option.undo !== "none" };
-    history.current.push(step);
+    const tag = {};
+    setPendingKey(card.key, true);
     cache(card.items, "hide");
     setArmed(null);
     setOpened(null);
-    void run().catch((error) => {
-      history.current = history.current.filter((entry) => entry !== step);
-      // Already decided elsewhere (a second window, an agent): it is gone, not back.
-      if (error instanceof ApiError && error.code === "conflict") {
-        void client.invalidateQueries({
-          queryKey: shellQueries.inbox.queryKey,
-        });
-        return;
-      }
-      cache(card.items, "show");
-      setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
-    });
+    const write = actions.tagged(tag, run);
+    const settled = write.then(
+      () => true,
+      () => false,
+    );
+    const step: Step = {
+      card,
+      undoable: option.undo !== "none",
+      tag,
+      settled,
+    };
+    history.current.push(step);
+    void write
+      .catch((error) => {
+        history.current = history.current.filter((entry) => entry !== step);
+        // Already decided elsewhere (a second window, an agent): it is gone, not back.
+        if (error instanceof ApiError && error.code === "conflict") {
+          void client.invalidateQueries({
+            queryKey: shellQueries.inbox.queryKey,
+          });
+          return;
+        }
+        cache(card.items, "show");
+        setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
+      })
+      .finally(() => setPendingKey(card.key, false));
   };
 
   /** Chooses an option for a card; false when the card stays. */
@@ -239,24 +291,19 @@ export function Stack({
   };
 
   const skip = (dir: Swipe, velocity?: Velocity) => {
-    const card = queueRef.current[0];
+    const card = current();
     if (!card || queueRef.current.length < 2) return false;
-    const speed = velocity ?? {
-      x: dir === "right" ? KEY_SPEED : -KEY_SPEED,
-      y: 0,
-    };
-    setLeaving((l) => [
-      ...l.filter((entry) => entry.card.key !== card.key),
-      { card, leave: { dir, velocity: speed } },
-    ]);
-    keep([...queueRef.current.slice(1), card]);
+    leave(card, dir, velocity);
+    keep([...queueRef.current.filter((c) => c.key !== card.key), card]);
     return true;
   };
 
   /** A swipe or an arrow key: right is yes, left is no or not now. */
-  const direct = (dir: Swipe, velocity?: Velocity) => {
+  const direct = (dir: Swipe, velocity?: Velocity, target?: Card) => {
     const card = current();
-    if (!card) return false;
+    // A swipe belongs to the card it was made on; if that card is no longer
+    // the one in front (it is leaving, or another came up), it springs back.
+    if (!card || (target && target.key !== card.key)) return false;
     const option = card.options.find((entry) => entry.swipe === dir);
     if (!option)
       return view === "stack" && dir === "left" ? skip(dir, velocity) : false;
@@ -272,18 +319,27 @@ export function Stack({
 
   const goBack = () => {
     if (view === "list" && !opened) {
-      setSelected((index) => Math.max(0, index - 1));
+      const index = queueRef.current.findIndex(
+        (c) => c.key === selectedCard?.key,
+      );
+      setSelectedKey(queueRef.current[Math.max(0, index - 1)]?.key);
       return;
     }
     const card = current();
     if (card?.back?.()) return;
-    const last = queueRef.current.at(-1);
-    if (!last || queueRef.current.length < 2 || opened) return;
-    keep([last, ...queueRef.current.slice(0, -1)]);
+    const live = queueRef.current.filter((c) => !awayRef.current.has(c.key));
+    const last = live.at(-1);
+    if (!last || live.length < 2 || opened) return;
+    keep([last, ...queueRef.current.filter((c) => c.key !== last.key)]);
   };
   const goNext = () => {
     if (view === "list" && !opened) {
-      setSelected((index) => Math.min(queueRef.current.length - 1, index + 1));
+      const index = queueRef.current.findIndex(
+        (c) => c.key === selectedCard?.key,
+      );
+      setSelectedKey(
+        queueRef.current[Math.min(queueRef.current.length - 1, index + 1)]?.key,
+      );
       return;
     }
     if (!opened) skip("left");
@@ -302,17 +358,26 @@ export function Stack({
       history.current = [];
       return;
     }
-    setOrder([step.card.key, ...queueRef.current.map((c) => c.key)]);
-    cache(step.card.items, "show");
-    actions.undo();
+    // Exactly this card's own write, waited for if it is still on its way;
+    // the card comes back only once the server has taken it back.
+    void step.settled.then(async (written) => {
+      if (!written) return;
+      if (!(await actions.undoTag(step.tag))) {
+        toast(text.noUndo);
+        return;
+      }
+      setOrder([step.card.key, ...queueRef.current.map((c) => c.key)]);
+      cache(step.card.items, "show");
+    });
   };
 
   /** A row of the Notiert list: one click, optimistic, Z takes it back. */
   const takeNote = (card: Card, option: CardOption) =>
     decide(card, { undo: option.undo }, () => option.run());
   const keepAll = () => {
-    for (const card of noted) {
-      const option = card.options.find((entry) => entry.swipe === "right");
+    // A harvest is reviewed first; "alle" never reaches it blind.
+    for (const card of noted.filter((entry) => !entry.batch)) {
+      const option = keepOf(card);
       if (option) takeNote(card, option);
     }
   };
@@ -328,27 +393,39 @@ export function Stack({
     const option = card.options[Number(event.key) - 1];
     if (option) choose(card, option);
   });
-  useShortcut("inbox.right", () => void direct("right"));
-  useShortcut("inbox.left", () => void direct("left"));
-  useShortcut("inbox.next", goNext);
-  useShortcut("inbox.prev", goBack);
+  useShortcut(
+    "inbox.decide",
+    (event) => void direct(event.key === "ArrowRight" ? "right" : "left"),
+  );
+  useShortcut("inbox.move", (event) =>
+    event.key === "ArrowDown" || event.key === "j" ? goNext() : goBack(),
+  );
   useShortcut("undo", undo);
-  useShortcut("inbox.reply", () => {
+  useShortcut("inbox.card", (event) => {
     const card = current();
-    if (card?.replies?.length) replyEls.current.get(0)?.focus();
-  });
-  useShortcut("inbox.detail", (event) => {
+    if (event.key === "r") {
+      if (card?.replies?.length) replyEls.current.get(0)?.focus();
+      return;
+    }
+    if (event.key === "o") {
+      card?.open?.();
+      return;
+    }
+    // Enter, D: details; in the list, open the row.
     if (inList) {
       if (selectedCard) setOpened(selectedCard.key);
       return;
     }
-    const card = current();
     if (!card) return;
-    // On a question Enter is the recommended answer, like → ; D opens details.
-    if (event.key === "Enter" && card.question) void direct("right");
+    // On a question Enter is the recommended answer, like → (D opens details).
+    if (
+      event.key === "Enter" &&
+      card.question &&
+      card.options.some((option) => option.swipe === "right")
+    )
+      void direct("right");
     else toggleDetail(card);
   });
-  useShortcut("inbox.open", () => current()?.open?.());
   useShortcut(
     "close",
     () => {
@@ -436,6 +513,7 @@ export function Stack({
   return (
     <div
       ref={root}
+      data-inbox
       tabIndex={-1}
       className="flex w-full flex-col items-center outline-none"
     >
@@ -462,12 +540,10 @@ export function Stack({
       {inList ? (
         <List
           cards={queue}
-          selected={Math.min(selected, Math.max(0, queue.length - 1))}
-          onSelect={setSelected}
-          onOpen={() => {
-            const card =
-              queueRef.current[Math.min(selected, queueRef.current.length - 1)];
-            if (card) setOpened(card.key);
+          selected={selectedCard?.key}
+          onOpen={(key) => {
+            setSelectedKey(key);
+            setOpened(key);
           }}
         />
       ) : (
@@ -497,7 +573,7 @@ export function Stack({
               }}
               reduced={reduced}
               settling={leaving.length > 0}
-              onSwipe={(dir, velocity) => direct(dir, velocity)}
+              onSwipe={(dir, velocity) => direct(dir, velocity, card)}
               onTap={() => toggleDetail(card)}
               onGone={() =>
                 setLeaving((l) =>
@@ -533,14 +609,14 @@ export function Stack({
       >
         <FooterButton
           label={opened ? text.toList : text.back}
-          shortcut={opened ? "close" : "inbox.prev"}
+          keys={opened ? ["Esc"] : ["↑"]}
           disabled={!opened && queue.length < 2}
           onClick={() => (opened ? setOpened(null) : goBack())}
         />
-        <FooterButton label={text.undo} shortcut="undo" onClick={undo} />
+        <FooterButton label={text.undo} keys={["Z"]} onClick={undo} />
         <FooterButton
           label={text.open}
-          shortcut={active?.detail || inList ? "inbox.detail" : "inbox.open"}
+          keys={active?.detail || inList ? ["D"] : ["O"]}
           disabled={!active || (!active.open && !active.detail && !inList)}
           onClick={() => {
             if (!active) return;
@@ -550,7 +626,7 @@ export function Stack({
         />
         <FooterButton
           label={text.next}
-          shortcut="inbox.next"
+          keys={["↓"]}
           disabled={opened ? true : queue.length < 2}
           onClick={goNext}
         />
@@ -619,12 +695,12 @@ function ViewSwitch({
 
 function FooterButton({
   label,
-  shortcut,
+  keys,
   disabled,
   onClick,
 }: {
   label: string;
-  shortcut: ShortcutId;
+  keys: string[];
   disabled?: boolean;
   onClick: () => void;
 }) {
@@ -635,7 +711,7 @@ function FooterButton({
       onClick={onClick}
       className="press flex min-h-11 min-w-11 flex-1 items-center justify-center gap-2 rounded-control px-2 font-medium text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-30"
     >
-      <Kbd shortcut={shortcut} />
+      <Kbd keys={keys} />
       {label}
     </button>
   );

@@ -90,8 +90,9 @@ function watchTyping() {
 }
 
 /**
- * Enter on a focused control inside a task row belongs to that control: it
- * cancels the run, ticks the ring or opens the row's menu. Only the row's own
+ * Enter on a focused control inside the Inbox or a task row belongs to that
+ * control (it presses the focused button): it cancels the run, ticks the ring,
+ * opens the row's menu, sends the answer. Only the row's own
  * button (`data-row-open`) leaves Enter to the list, which opens the selected
  * row.
  */
@@ -100,7 +101,7 @@ function rowControl(event: KeyboardEvent) {
     event.key === "Enter" &&
     event.target instanceof Element &&
     event.target.matches(
-      "[data-task] :is(button, a[href]):not([data-row-open])",
+      "[data-task] :is(button, a[href]):not([data-row-open]), [data-inbox] :is(button, a[href], summary)",
     )
   );
 }

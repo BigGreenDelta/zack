@@ -108,40 +108,24 @@ export const shortcuts = {
 
   "inbox.option": {
     keys: ["1", "2", "3", "4"],
-    label: "Option wählen",
+    label: "Option der Karte wählen",
     group: "Inbox",
   },
-  "inbox.right": {
-    keys: ["ArrowRight"],
-    label: "Ja: die zustimmende oder empfohlene Option",
+  "inbox.decide": {
+    keys: ["ArrowRight", "ArrowLeft"],
+    label: "Ja (→) oder Nein / nicht jetzt (←)",
     group: "Inbox",
   },
-  "inbox.left": {
-    keys: ["ArrowLeft"],
-    label: "Nein oder nicht jetzt",
+  "inbox.move": {
+    keys: ["ArrowDown", "j", "ArrowUp", "k"],
+    label: "Nächste / vorige Karte",
     group: "Inbox",
   },
-  "inbox.next": {
-    keys: ["ArrowDown", "j"],
-    label: "Weiter: Karte nach hinten",
+  "inbox.card": {
+    keys: ["Enter", "d", "r", "o"],
+    label: "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)",
     group: "Inbox",
   },
-  "inbox.prev": {
-    keys: ["ArrowUp", "k"],
-    label: "Zurück zur vorigen Karte",
-    group: "Inbox",
-  },
-  "inbox.reply": {
-    keys: ["r"],
-    label: "Mit eigenem Text antworten",
-    group: "Inbox",
-  },
-  "inbox.detail": {
-    keys: ["Enter", "d"],
-    label: "Empfohlene Antwort · sonst Details in der Karte",
-    group: "Inbox",
-  },
-  "inbox.open": { keys: ["o"], label: "Aufgabe öffnen", group: "Inbox" },
 
   "alle.list": { keys: ["g l"], label: "Alle: Liste", group: "Navigation" },
   "alle.board": { keys: ["g o"], label: "Alle: Board", group: "Navigation" },
