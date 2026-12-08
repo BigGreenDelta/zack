@@ -237,6 +237,11 @@ function CurrentUser() {
       }
       items={[
         {
+          label: "Desktop-App herunterladen",
+          icon: <IconDownload />,
+          onSelect: () => void navigate({ to: "/desktop-app" }),
+        },
+        {
           label: "Einstellungen",
           icon: <IconSettings />,
           onSelect: openSettings,
@@ -246,11 +251,6 @@ function CurrentUser() {
           icon: <IconKeyboard />,
           shortcut: "help",
           onSelect: () => setHelpOpen(true),
-        },
-        {
-          label: "Desktop-App",
-          icon: <IconDownload />,
-          onSelect: () => void navigate({ to: "/desktop-app" }),
         },
         "separator",
         {

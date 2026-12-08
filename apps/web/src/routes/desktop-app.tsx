@@ -195,7 +195,7 @@ function Downloads() {
     noPlatform,
   );
   const preferred = detected ?? "macos-universal";
-  const primary = release?.platforms[preferred];
+  const primary = detected ? release?.platforms[detected] : undefined;
   const mac = release?.platforms["macos-universal"];
   const origin = release?.origin;
   const installer = primary && origin ? installers[preferred] : null;
@@ -208,7 +208,7 @@ function Downloads() {
   const { name, detail, archive } = platforms[preferred];
   const macHelp = mac && (
     <MacDownloadHelp
-      preferred={preferred === "macos-universal"}
+      preferred={Boolean(primary && preferred === "macos-universal")}
       command={origin && macCommand(origin)}
     />
   );
@@ -256,12 +256,6 @@ function Downloads() {
             <h1 className="mt-3.5 text-[26px] leading-[30px] font-semibold tracking-[-0.025em] max-sm:mt-2.5 max-sm:text-[22px] max-sm:leading-[26px]">
               Desktop-App
             </h1>
-            {release && (
-              <p className="tabular mt-0.5 text-body text-text-2 max-sm:text-meta">
-                Version {release.version} ·{" "}
-                {releaseDate.format(new Date(release.date))}
-              </p>
-            )}
           </div>
         </header>
         {/* Phones cannot be told apart from an unknown computer; say it once. */}
@@ -289,6 +283,10 @@ function Downloads() {
                 >
                   {installer ? installer.title : `Zack für ${name}`}
                 </h2>
+                <p className="tabular mt-1 text-meta text-text-2">
+                  Version {primary.version} ·{" "}
+                  {releaseDate.format(new Date(primary.date))}
+                </p>
                 {installer && origin ? (
                   <>
                     <InstallerCommand
@@ -341,7 +339,7 @@ function Downloads() {
                   {primary ? "Andere Systeme" : "Downloads"}
                 </h2>
                 <ul className="grid gap-2.5 sm:grid-cols-2">
-                  {otherBuilds.map(({ platform, url, size }) => (
+                  {otherBuilds.map(({ platform, url, size, version, date }) => (
                     <li key={platform}>
                       <a
                         href={url}
@@ -354,6 +352,10 @@ function Downloads() {
                           <span className="tabular block text-meta text-text-2">
                             {platforms[platform].detail} · {megabytes(size)}
                           </span>
+                          <span className="tabular block text-meta text-text-2">
+                            Version {version} ·{" "}
+                            {releaseDate.format(new Date(date))}
+                          </span>
                         </span>
                         <span className="grid size-9 shrink-0 place-items-center rounded-full bg-fill-2 text-text">
                           <IconDownload size={17} />
@@ -362,7 +364,7 @@ function Downloads() {
                     </li>
                   ))}
                 </ul>
-                {preferred !== "macos-universal" && macHelp && (
+                {(!primary || preferred !== "macos-universal") && macHelp && (
                   <div className="glass-tile mt-2.5 rounded-[18px] px-[18px] py-2.5">
                     {macHelp}
                   </div>
