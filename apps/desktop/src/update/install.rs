@@ -37,6 +37,13 @@ pub(super) struct Staged {
     target: PathBuf,
 }
 
+#[cfg(test)]
+pub(super) fn missing_archive_fixture() -> Staged {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join(EXE);
+    Staged { version: "999.0.0".into(), target: executable.clone(), executable, dir }
+}
+
 fn bundle() -> bool {
     cfg!(target_os = "macos")
 }
