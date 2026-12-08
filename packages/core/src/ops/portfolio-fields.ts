@@ -140,6 +140,54 @@ export function changedText(
   );
 }
 
+const changeLabels: Record<string, string> = {
+  title: "Titel",
+  summary: "Kurzbeschreibung",
+  notes: "Notizen",
+  tags: "Tags",
+  status: "Zustand",
+  project: "Projekt",
+  relationship: "Beziehung",
+  useFor: "Wofür",
+  lastContact: "Zuletzt gesprochen",
+  expectedEffect: "Erwarteter Effekt",
+  value: "Wert",
+  effort: "Aufwand",
+  confidence: "Sicherheit",
+  sentence: "Erfolg",
+  kind: "Art",
+  at: "Datum",
+  contactId: "Kontakt",
+  of: "Zuordnung",
+  pinned: "Angeheftet",
+  body: "Beschreibung",
+  assignee: "Zuständig",
+  weight: "Gewicht",
+  time: "Uhrzeit",
+  weekdays: "Wochentage",
+  everyWeeks: "Abstand in Wochen",
+  assetId: "Hebel",
+};
+
+export function portfolioChangePreview(input: s.Snapshot) {
+  return Object.entries(input)
+    .filter(([key, value]) => key !== "id" && value !== undefined)
+    .map(([key, value]) => {
+      const proposed =
+        value === true
+          ? "Ja"
+          : value === false
+            ? "Nein"
+            : value === null ||
+                value === "" ||
+                (Array.isArray(value) && !value.length)
+              ? "Leeren"
+              : String(value);
+      return `${changeLabels[key] ?? key}: ${proposed}`;
+    })
+    .join("\n\n");
+}
+
 export async function protectPortfolioText(
   ctx: RunContext,
   op: "asset.update" | "win.update" | "routine.update",
@@ -147,26 +195,29 @@ export async function protectPortfolioText(
   input: s.Snapshot,
   title: string,
   fields: string[],
+  normalized = input,
 ) {
-  const changed = changedText(row, input, fields);
+  const changed = changedText(row, normalized, Object.keys(normalized));
   if (
     ctx.actor.kind !== "agent" ||
     row.textBy === ctx.actor.id ||
-    !changed.length
+    !changed.some((key) => fields.includes(key))
   )
     return;
+  const patch = Object.fromEntries([
+    ["id", input.id],
+    ...changed.map((key) =>
+      key === "projectId" ? ["project", input.project] : [key, input[key]],
+    ),
+  ]);
   return proposePortfolio(ctx, {
     op,
-    input,
+    input: patch,
     title,
     base: Object.fromEntries(
-      Object.keys(input)
-        .filter((key) => input[key] !== undefined)
-        .map((key) => (key === "project" ? "projectId" : key))
-        .concat("textBy")
-        .map((key) => [key, row[key]]),
+      [...changed, "textBy"].map((key) => [key, row[key]]),
     ),
-    preview: changed.map((key) => String(input[key] ?? "∅")).join("\n\n"),
+    preview: portfolioChangePreview(patch),
   });
 }
 

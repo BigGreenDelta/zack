@@ -19,6 +19,7 @@ import {
   changedText,
   getAsset,
   line,
+  portfolioChangePreview,
   proposePortfolio,
   requireProtectedRemoval,
 } from "./portfolio-fields.ts";
@@ -172,10 +173,7 @@ export const routineUpdate = defineOp({
           ]),
         ),
         title: row.title,
-        preview: Object.entries(patch)
-          .filter(([key]) => key !== "id")
-          .map(([, value]) => String(value ?? "∅"))
-          .join("\n"),
+        preview: portfolioChangePreview(patch),
       });
     }
     const titleChanged = keys.includes("title");

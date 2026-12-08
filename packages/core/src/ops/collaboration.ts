@@ -20,7 +20,11 @@ import {
   taskRef,
 } from "./fields.ts";
 import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
-import { closePortfolioSuggestion, getAsset } from "./portfolio-fields.ts";
+import {
+  closePortfolioSuggestion,
+  getAsset,
+  portfolioChangePreview,
+} from "./portfolio-fields.ts";
 
 import {
   getRoutine,
@@ -78,6 +82,22 @@ const commentFields = {
   resolvedAt: s.comment.resolvedAt,
   resolvedBy: s.comment.resolvedBy,
 };
+function portfolioProposalInput(
+  proposal: Pick<
+    typeof s.portfolioSuggestion.$inferSelect,
+    "op" | "input" | "base"
+  >,
+) {
+  return proposal.op === "routine.update"
+    ? routineSuggestionInput(
+        proposal.input,
+        Object.keys(proposal.base).filter(
+          (key) => key !== "textBy" && key !== "scheduledBy",
+        ),
+      )
+    : proposal.input;
+}
+
 function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
   name: N,
   apply: boolean,
@@ -127,15 +147,7 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
             conflict(
               "The suggested fields changed after this suggestion was filed.",
             );
-          const input =
-            portfolio.op === "routine.update"
-              ? routineSuggestionInput(
-                  portfolio.input,
-                  Object.keys(portfolio.base).filter(
-                    (key) => key !== "textBy" && key !== "scheduledBy",
-                  ),
-                )
-              : portfolio.input;
+          const input = portfolioProposalInput(portfolio);
           await operation.run({ ...ctx, proposed: true }, input);
         }
         return closePortfolioSuggestion(ctx, portfolio, apply);
@@ -199,7 +211,7 @@ const inboxList = defineOp({
     limit,
   }),
   async handler(ctx, { cleared, limit }) {
-    return ctx.db
+    const rows = await ctx.db
       .select({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
@@ -234,7 +246,8 @@ const inboxList = defineOp({
         commentId: s.inboxItem.commentId,
         portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
         portfolioTitle: s.portfolioSuggestion.title,
-        portfolioPreview: s.portfolioSuggestion.preview,
+        portfolioInput: s.portfolioSuggestion.input,
+        portfolioBase: s.portfolioSuggestion.base,
         portfolioEvidence: s.portfolioSuggestion.evidence,
         portfolioOp: s.portfolioSuggestion.op,
         comment: s.comment.body,
@@ -291,6 +304,22 @@ const inboxList = defineOp({
       )
       .orderBy(desc(s.inboxItem.createdAt))
       .limit(limit ?? 100);
+    return rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
+      ...row,
+      portfolioPreview:
+        portfolioInput &&
+        portfolioBase &&
+        row.portfolioOp &&
+        row.portfolioOp !== "win.add"
+          ? portfolioChangePreview(
+              portfolioProposalInput({
+                op: row.portfolioOp,
+                input: portfolioInput,
+                base: portfolioBase,
+              }),
+            )
+          : null,
+    }));
   },
 });
 const inboxClear = defineOp({

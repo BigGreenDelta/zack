@@ -150,6 +150,7 @@ export const assetUpdate = defineOp({
       { id, project, ...input },
       row.title,
       editableText,
+      patch,
     );
     if (suggestion) return suggestion;
     const authors = changedText(row, input, editableText).length

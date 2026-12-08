@@ -541,6 +541,44 @@ it.each(["link", "win"])(
   },
 );
 
+it("shows every proposed asset value in the inbox before approval", async () => {
+  const ctx = context();
+  const project = await callOp(ctx, "project.create", {
+    slug: "vorschauplan",
+    name: "Vorschauplan",
+    tier: "firma",
+  });
+  const asset = await callOp(ctx, "asset.create", {
+    kind: "produkt",
+    title: "Altname",
+  });
+  const proposal = await callOp(context(agent), "asset.update", {
+    id: asset.id,
+    title: "Neuname",
+    project: project.slug,
+    status: "geparkt",
+    value: 5,
+  });
+  const id = "suggestionId" in proposal ? proposal.suggestionId : "";
+  const card = (await callOp(ctx, "inbox.list", {})).find(
+    (item) => item.portfolioSuggestionId === id,
+  );
+  for (const change of [
+    "Titel: Neuname",
+    "Projekt: vorschauplan",
+    "Zustand: geparkt",
+    "Wert: 5",
+  ])
+    expect(card?.portfolioPreview).toContain(change);
+  await callOp(ctx, "suggestion.apply", { id });
+  expect(await callOp(ctx, "asset.get", { id: asset.id })).toMatchObject({
+    title: "Neuname",
+    project: { slug: "vorschauplan" },
+    status: "geparkt",
+    value: 5,
+  });
+});
+
 it("includes idea nodes and connects to them when the optional table is installed", async () => {
   const id = crypto.randomUUID();
   await database.db.execute(
