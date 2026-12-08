@@ -82,7 +82,7 @@ pub fn fragen(mock: &mut Mock) {
         ..Task::default()
     };
     let mine = Some(me_id.as_str());
-    let tasks = vec![
+    let mut tasks = vec![
         task(71, "Startseite für Lichtpunkt neu aufbauen", "Die Startseite bekommt ein neues Raster. Die Navigation ist fertig, das Raster hängt an einer Entscheidung.", Status::Doing, &me_id, Some("claude-robin"), "lichtpunkt"),
         task(72, "Angebot Lichtpunkt 2027 an Hafenblick", "Das Angebot ist fertig formuliert und wartet nur noch auf den Versand.", Status::Doing, &me_id, Some("claude-robin"), "hafenblick"),
         task(74, "Texte für den Hafenblick-Workshop gegenlesen", "Drei Seiten Einladung und Ablauf. Mir geht es vor allem um den Ton im zweiten Absatz.", Status::Todo, "mara", mine, "hafenblick"),
@@ -93,6 +93,12 @@ pub fn fragen(mock: &mut Mock) {
         task(79, "Notizen aus dem Hafenblick-Gespräch ordnen", "Für das Angebot: was zugesagt wurde.", Status::Draft, "claude-robin", None, "hafenblick"),
         task(80, "Testkonto für Lantern Chat anlegen", "Für den Abgleich der Nachrichten.", Status::Draft, "scout-robin", Some("claude-robin"), "werkstatt"),
     ];
+    // A harvest: two drafts claude-robin pulled from a workshop transcript, naming nobody.
+    for (num, title) in [(81, "Raumplan für den Workshop festlegen"), (82, "Teilnehmerliste an Hafenblick schicken")] {
+        let mut draft = task(num, title, "Aus dem Gespräch vom Montag.", Status::Draft, "claude-robin", None, "hafenblick");
+        draft.source_id = Some("transkript-workshop".into());
+        tasks.push(draft);
+    }
     let request = |id: &str, from: &str, task: Option<u32>, created: String, value: serde_json::Value| {
         let mut request: Request = serde_json::from_value(value).unwrap_or_default();
         request.id = id.into();
@@ -170,6 +176,18 @@ pub fn fragen(mock: &mut Mock) {
             "fallback": "Ich teste nur mit Beispieldaten."
         }
     }))));
+    let mut slot = item("in-r5", InboxKind::Request, None, "scout-robin", ago(25));
+    slot.request = Some(Box::new(request("r5", "scout-robin", None, ago(25), json!({
+        "state": "pending",
+        "deadline": hence(40),
+        "question": {
+            "question": "Zugang für den Lantern-Testversand",
+            "activity": "Ich bereite den Versand vor.",
+            "blocker": "Wartet auf einen passenden Agent.",
+            "options": []
+        },
+        "handoff": { "form": "credential", "slot": "lantern-test", "evidenceNeeded": "Der Testversand läuft durch." }
+    }))));
     let inbox = vec![
         item("in-74", InboxKind::Assigned, find(74), "mara", ago(90)),
         asked,
@@ -182,6 +200,9 @@ pub fn fragen(mock: &mut Mock) {
         item("in-78", InboxKind::Draft, find(78), "claude-robin", ago(7)),
         item("in-79", InboxKind::Draft, find(79), "claude-robin", ago(6)),
         item("in-80", InboxKind::Draft, find(80), "scout-robin", ago(5)),
+        slot,
+        item("in-81", InboxKind::Draft, find(81), "claude-robin", ago(4)),
+        item("in-82", InboxKind::Draft, find(82), "claude-robin", ago(4)),
         {
             let mut mention = item("in-m1", InboxKind::Mention, find(74), "jonas", ago(15));
             mention.comment = Some("@robin der zweite Absatz ist von mir, frag gern nach.".into());

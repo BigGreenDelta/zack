@@ -121,14 +121,16 @@ pub struct Request {
 #[serde(default)]
 pub struct RequestPage {
     pub requests: Vec<Value>,
+    /// The cursor for the next (older) page, if there is one.
+    pub before: Option<String>,
 }
 
 impl RequestPage {
     /// The readable requests; one the desktop cannot read costs that one request.
-    pub fn readable(self) -> Vec<Request> {
+    pub fn readable(&self) -> Vec<Request> {
         self.requests
-            .into_iter()
-            .filter_map(|row| serde_json::from_value(row).ok())
+            .iter()
+            .filter_map(|row| serde_json::from_value(row.clone()).ok())
             .collect()
     }
 }
@@ -159,6 +161,22 @@ impl Request {
         } else {
             Form::Ask
         }
+    }
+
+    /// A handoff no agent took, delivered by the person: `Some(slot)` for a credential (the
+    /// slot is the registered destination, if any), `None` when it is not such a delivery.
+    pub fn credential_delivery(&self) -> Option<Option<&str>> {
+        let handoff = self.handoff.as_ref().filter(|_| self.to.is_none())?;
+        (handoff.form == "credential").then(|| handoff.slot.as_deref().filter(|s| !s.is_empty()))
+    }
+
+    /// The bound action of an approval, only when every part of it was read: a yes is never
+    /// offered for a payload that decoded with a default kind, target or values.
+    pub fn complete_payload(&self) -> Option<&ApprovalPayload> {
+        self.approval
+            .as_ref()
+            .and_then(|a| a.payload.as_ref())
+            .filter(|p| !p.kind.trim().is_empty() && !p.target.trim().is_empty() && !p.values.is_empty())
     }
 
     pub fn expired(&self) -> bool {
@@ -352,7 +370,10 @@ impl RequestEdit {
             Reply::Verdict("no", _) => "Abgelehnt".into(),
             Reply::Verdict(..) => "Änderung erbeten".into(),
             Reply::Selections(picked) => picked.iter().map(|p| format!("„{p}“")).collect::<Vec<_>>().join(", "),
-            Reply::Credential(_) => "Zugangsdaten übergeben".into(),
+            Reply::Credential(_) => match self.item.request.as_ref().and_then(|r| r.credential_delivery()) {
+                Some(Some(slot)) => format!("Zugangsdaten an „{slot}“ übergeben"),
+                _ => "Zugangsdaten übergeben".into(),
+            },
             Reply::Decide("once") => "Erlaubt".into(),
             Reply::Decide(_) => "Abgelehnt".into(),
             Reply::Seen => return "Gesehen".into(),
@@ -455,7 +476,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String]) -> (Vec<Choice>, 
     let expired = request.expired();
     match request.form() {
         Form::Approval => {
-            let payload = request.approval.as_ref().and_then(|a| a.payload.as_ref());
+            let payload = request.complete_payload();
             if expired {
                 return (vec![seen()], vec![]);
             }
@@ -525,6 +546,11 @@ pub fn choices(request: &Request, me: &str, picked: &[String]) -> (Vec<Choice>, 
                 only.side = Some(Side::Right);
                 return (vec![only], vec![]);
             }
+            // A delivery the person makes for a handoff: only what the server takes for it.
+            if let Some(handoff) = request.handoff.as_ref().filter(|_| request.to.is_none()) {
+                let field = if handoff.form == "credential" { Field::Credential } else { Field::Reply };
+                return (vec![], vec![field]);
+            }
             let q = &request.question;
             let out = q
                 .options
@@ -548,16 +574,14 @@ pub fn choices(request: &Request, me: &str, picked: &[String]) -> (Vec<Choice>, 
     }
 }
 
-/// The choices of an inbox item that points at a request. A request this version could not
-/// load can only be taken note of.
+/// The choices of an inbox item that points at a request. A request this version has not
+/// read offers none.
 pub fn item_choices(item: &InboxItem, me: &str, picked: &[String]) -> (Vec<Choice>, Vec<Field>) {
     match &item.request {
         Some(request) => choices(request, me, picked),
-        None => {
-            let mut seen = Choice::new("Gesehen", Reply::Seen);
-            seen.side = Some(Side::Right);
-            (vec![seen], vec![])
-        }
+        // Not read yet (a failed or still missing lookup): the next refresh tries again, and
+        // nothing on the card lets a person clear a question that may still be waiting.
+        None => (vec![], vec![]),
     }
 }
 
@@ -570,15 +594,17 @@ pub fn is_record(item: &InboxItem, data: &Snapshot) -> bool {
     match item.kind {
         // Hearing that someone mentioned you needs nothing from you.
         InboxKind::Mention => true,
+        // A harvest (drafts an agent pulled from a transcript for a person to go through) is
+        // listed under Notiert as one row to review, never as the agent's own record.
+        InboxKind::Draft if harvest(item).is_some() => true,
         InboxKind::Draft if item.from_kind.as_deref() == Some("agent") => {
             let maker = data.actor(None, item.from.as_deref());
-            let target = item.task.as_ref().and_then(|task| {
-                data.actor(task.assignee_id.as_deref(), task.assignee.as_deref())
-            });
-            // Nobody named: the agent's own bookkeeping. A person named: "may I put this on
-            // your plan", which is a blocker.
-            match target {
-                None => true,
+            let Some(task) = &item.task else { return false };
+            let named = task.assignee_id.is_some() || task.assignee.is_some();
+            // Nobody named: the agent's own bookkeeping. A person named, or someone this
+            // version cannot place: "may I put this on your plan", which is a blocker.
+            match data.actor(task.assignee_id.as_deref(), task.assignee.as_deref()) {
+                None => !named,
                 Some(target) => {
                     target.agent()
                         && maker.is_some_and(|m| m.owner_id.is_some() && m.owner_id == target.owner_id)
@@ -592,6 +618,14 @@ pub fn is_record(item: &InboxItem, data: &Snapshot) -> bool {
         }
         _ => false,
     }
+}
+
+/// The source of a harvested draft: an agent's draft taken from a transcript that names
+/// nobody. A harvested draft that names someone is a card like any other.
+pub fn harvest(item: &InboxItem) -> Option<&str> {
+    let task = item.task.as_ref()?;
+    (item.kind == InboxKind::Draft && task.assignee_id.is_none() && task.assignee.is_none())
+        .then_some(task.source_id.as_deref()?)
 }
 
 /// The deadline or due date a card is ordered by (ISO date or time).
@@ -730,6 +764,31 @@ pub fn notification(item: &InboxItem) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_partial_approval_payload_offers_no_yes() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "approval": { "payload": { "kind": "send-external", "target": "", "values": [] } }
+        }))
+        .unwrap();
+        let (choices, fields) = choices(&request, "me", &[]);
+        assert!(choices.iter().all(|c| c.label != "Freigeben"));
+        assert!(fields.is_empty());
+    }
+
+    #[test]
+    fn an_unread_request_cannot_be_cleared_and_stays_in_the_pile() {
+        let item = item("r", InboxKind::Request, "helper", None);
+        let (options, fields) = item_choices(&item, "me", &[]);
+        assert!(options.is_empty() && fields.is_empty());
+        assert!(!is_record(&item, &data()));
+    }
+
+    #[test]
+    fn a_draft_for_someone_this_version_cannot_place_is_a_blocker() {
+        let item = item("d", InboxKind::Draft, "helper", Some("unbekannt"));
+        assert!(!is_record(&item, &data()));
+    }
+
     use super::*;
     use crate::api::{Actor, Task};
     use serde_json::json;
@@ -859,7 +918,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_values_and_an_expired_prompt_become_records() {
+    fn unknown_values_and_a_finished_prompt_become_records() {
         let prompt = request(json!({
             "id": "r3", "state": "somethingelse",
             "prompt": {"harness": "codex", "machine": "m", "cwd": "/", "session": "s", "interactive": false}
@@ -867,8 +926,6 @@ mod tests {
         assert_eq!(prompt.state, RequestState::Unknown);
         let mut row = item("p", InboxKind::Request, "bot", None);
         row.request = Some(Box::new(prompt));
-        assert!(is_record(&row, &data()));
-        row.request = None;
         assert!(is_record(&row, &data()));
     }
 

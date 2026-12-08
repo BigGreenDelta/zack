@@ -113,7 +113,9 @@ pub fn view(state: &State, look: Look) -> El {
     if let Some(flight) = &state.flight {
         stack = stack.child(outgoing(state, flight));
     }
+    // Keyed by the card: a press that began on one card's action never lands on the next's.
     let actions = row()
+        .key(format!("inbox-actions-{}", item.id))
         .w_full()
         .pt(18.0)
         .gap(30.0)
@@ -137,7 +139,11 @@ pub fn view(state: &State, look: Look) -> El {
         hints = hints.child(shortcut(&format!("1 – {options}"), "Antwort wählen"));
     }
     let open = state.inbox_ui.open.as_deref() == Some(item.id.as_str());
-    hints = hints.child(shortcut("↵", if open { "Schließen" } else { "Öffnen" }));
+    let recommended = item.kind == InboxKind::Request && state.request_choices(item).0.iter().any(|c| c.recommended);
+    hints = hints.child(shortcut("↵", if recommended { "Empfohlen" } else if open { "Schließen" } else { "Öffnen" }));
+    if recommended || open {
+        hints = hints.child(shortcut("D", if open { "Schließen" } else { "Details" }));
+    }
     if item.kind == InboxKind::Request && state.request_choices(item).1.contains(&requests::Field::Reply) {
         hints = hints.child(shortcut("R", "Antworten"));
     }
@@ -330,8 +336,15 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
                             .press_on_return()
                             .hover_fill(fill_2())
                             .press_scale(0.985)
-                            .on_press_tx(move |state: &mut State, tx| {
-                                state.inbox_action(InboxAction::Answer(index), tx);
+                            .on_press_tx({
+                                let (id, shown) = (item.id.clone(), option.clone());
+                                move |state: &mut State, tx| {
+                                    let same = state.card().filter(|card| card.id == id)
+                                        .and_then(|card| card.task.as_ref()?.options.as_ref()?.get(index).cloned());
+                                    if same.as_ref() == Some(&shown) {
+                                        state.inbox_action_for(Some(&id), InboxAction::Answer(index), tx);
+                                    }
+                                }
                             });
                     }
                     content = content.child(choice);
@@ -488,12 +501,19 @@ fn action(state: &State, item: &InboxItem, action: InboxAction, arrow: &str, loo
             .focusable(true)
             .press_on_return()
             .focus_ring(2.0, 4.0, strom().alpha(0.7))
-            .on_press_tx(move |state: &mut State, tx| {
-                // A click is deliberate: it answers at once, without arming.
-                if let Some(side) = side {
-                    state.request_side(side, false, tx);
-                } else {
-                    state.inbox_action(action.clone(), tx);
+            .on_press_tx({
+                let id = item.id.clone();
+                move |state: &mut State, tx| {
+                    // Only on the card it was drawn for. A click is deliberate: it answers at
+                    // once, without arming.
+                    if !state.on_card(&id) {
+                        return;
+                    }
+                    if let Some(side) = side {
+                        state.request_side(side, false, tx);
+                    } else {
+                        state.inbox_action_for(Some(&id), action.clone(), tx);
+                    }
                 }
             });
     }

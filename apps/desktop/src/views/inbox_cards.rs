@@ -110,7 +110,7 @@ pub fn ask_line(item: &InboxItem) -> Option<String> {
             InboxKind::Approval => "Als fertig gemeldet. Freigeben?",
             InboxKind::Expiry => "Noch relevant?",
             InboxKind::Suggestion => "Änderung übernehmen?",
-            InboxKind::Request => "Diese Anfrage kann diese Version nicht zeigen. Du kannst sie als gesehen markieren.",
+            InboxKind::Request => "Die Anfrage wird geladen. Antworten geht, sobald sie da ist.",
             InboxKind::Mention | InboxKind::Unknown => return None,
         }
         .into(),
@@ -158,6 +158,7 @@ fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::
         row = row.child(keycap("→"));
     }
     if interactive {
+        let (id, shown) = (item.id.clone(), choice.label.clone());
         row = row
             .role("button")
             .label(choice.label.clone())
@@ -166,7 +167,7 @@ fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::
             .hover_fill(fill_2())
             .press_scale(0.985)
             .on_press_tx(move |state: &mut State, tx| {
-                state.request_choose(index, false, tx);
+                state.request_press(&id, index, &shown, tx);
             });
     }
     row
@@ -196,6 +197,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
             quiet = quiet.child(keycap("R"));
         }
         if interactive {
+            let id = item.id.clone();
             quiet = quiet
                 .role("button")
                 .label(caption)
@@ -203,7 +205,9 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
                 .press_on_return()
                 .hover_fill(fill_1())
                 .on_press_tx(move |state: &mut State, tx| {
-                    state.request_field(Some(field), tx);
+                    if state.on_card(&id) {
+                        state.request_field(Some(field), tx);
+                    }
                 });
         }
         return quiet;
@@ -213,18 +217,25 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
         Field::Change => &state.inbox_ui.change,
         Field::Credential => &state.inbox_ui.credential,
     };
+    let id = item.id.clone();
     let mut input = input(value, field.key(), field.caption(), field.hint())
         .max_len(if field == Field::Credential { 8192 } else { 240 })
-        .on_submit(move |state: &mut State, tx| state.request_send(field, tx));
+        .on_submit(move |state: &mut State, tx| {
+            if state.on_card(&id) {
+                state.request_send(field, tx);
+            }
+        });
     input = match field {
         Field::Reply => input.on_edit(|state: &mut State| &mut state.inbox_ui.reply),
         Field::Change => input.on_edit(|state: &mut State| &mut state.inbox_ui.change),
         Field::Credential => input.secure().on_edit(|state: &mut State| &mut state.inbox_ui.credential),
     };
     let mut column = col().w_full().gap(6.0).child(input);
-    let note = match field {
-        Field::Credential => "Wird nicht gespeichert, nur übergeben. Enter sendet.",
-        _ => "Enter sendet · Esc schließt",
+    let slot = item.request.as_ref().and_then(|r| r.credential_delivery()).flatten();
+    let note = match (field, slot) {
+        (Field::Credential, Some(slot)) => format!("Geht nur an „{slot}“, Zack behält nichts davon. Enter sendet · Esc verwirft."),
+        (Field::Credential, None) => "Wird nicht gespeichert, nur übergeben. Enter sendet · Esc verwirft.".into(),
+        _ => "Enter sendet · Esc schließt".into(),
     };
     column = column.child(label(note, META, text_3()));
     column
@@ -246,17 +257,18 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
         match request.form() {
             Form::Approval => {
                 let facts = requests::facts(request);
-                if facts.is_empty() {
+                if request.complete_payload().is_none() {
                     content = content.child(label("Bitte lass die Freigabe erneut anfragen.", LEDE, text_2()).wrap());
                 } else {
                     let mut list = col().key("approval-facts").w_full().gap(6.0).px(14.0).py(10.0).radius(14.0)
                         .fill(shade(0.25)).border(1.0, line())
                         .child(label("Genau das wird freigegeben", META_STRONG, text_2()));
                     for (name, value) in facts {
+                        // Never cut: two bound parameters must never read the same.
                         list = list.child(
-                            row().w_full().gap(12.0).items_start()
-                                .child(label(name, META, text_2()).w(124.0).shrink().truncate())
-                                .child(label(value, TextStyle::new(13.0, 450.0).lh(18.0).mono(), text_1()).grow(1.0).min_w(0.0).wrap()),
+                            col().w_full().gap(1.0)
+                                .child(label(name, META, text_2()).w_full().wrap())
+                                .child(label(value, TextStyle::new(13.0, 450.0).lh(18.0).mono(), text_1()).w_full().wrap()),
                         );
                     }
                     content = content.child(list);
@@ -286,6 +298,18 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
                 // the answers in view.
                 if let Some(handoff) = &request.handoff {
                     content = content.child(label(format!("Fertig, wenn · {}", handoff.evidence_needed), BODY, text_2()).wrap());
+                }
+                // Where a credential goes, said before it is typed.
+                if let Some(slot) = request.credential_delivery() {
+                    let to = slot.map_or_else(
+                        || format!("verschlüsselt an {}, eine Stunde lang abrufbar", request.who()),
+                        |slot| format!("nur in „{slot}“"),
+                    );
+                    content = content.child(
+                        row().key("credential-destination").gap(8.0).center_y()
+                            .child(icon(&icons::EXTERNAL, 14.0, text_2()))
+                            .child(label(format!("Zugangsdaten gehen {to}"), BODY, text_1()).wrap()),
+                    );
                 }
             }
         }
@@ -389,7 +413,7 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
 /// "Für dich" and "Notiert": the pile and the records list, never mistaken for each other.
 pub fn switch(state: &State) -> El {
     let waiting = state.model.waiting();
-    let noted = state.model.records().len();
+    let noted = state.model.records().len() + state.model.harvests().len();
     let pill = |key: &'static str, caption: String, active: bool, agents: bool| {
         let mut pill = row()
             .key(key)
@@ -465,10 +489,31 @@ pub fn records(state: &State, look: Look) -> El {
         }));
     }
     column = column.child(top.pb(6.0));
-    if records.is_empty() {
+    let harvests = state.model.harvests();
+    if records.is_empty() && harvests.is_empty() {
         return column.child(super::empty("Nichts notiert.", "records-empty"));
     }
     let mut list = col().w_full().gap(14.0).scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).min_h(0.0).shrink();
+    // A harvest is drafts for a person to go through, never an agent's own record: one row,
+    // one action, and "Alle festschreiben" leaves it alone.
+    for (source, items) in &harvests {
+        let count = items.len();
+        let caption = if count == 1 { "1 Vorschlag aus der Ernte".to_string() } else { format!("{count} Vorschläge aus der Ernte") };
+        let from = items.first().map(|item| who(item, data)).unwrap_or_default();
+        let source = source.clone();
+        list = list.child(
+            tile(row().key(format!("harvest-{source}")).w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0))
+                .child(icon(&icons::SPARK, 14.0, hex(theme::SCHIMMER[0])))
+                .child(
+                    col().grow(1.0).min_w(0.0).gap(1.0)
+                        .child(label(caption, BODY, text_1()).truncate())
+                        .child(label(format!("{from} hat sie aus einem Transkript gezogen"), META, text_2()).truncate()),
+                )
+                .child(super::ghost(&format!("harvest-review-{source}"), "Durchsehen", Some(&icons::CHEVRON), move |s, tx| {
+                    s.review_harvest(&source, tx)
+                })),
+        );
+    }
     let mut current: Option<String> = None;
     let mut group = col().w_full().gap(6.0);
     for item in records {
@@ -490,7 +535,9 @@ pub fn records(state: &State, look: Look) -> El {
         }
         group = group.child(record_row(state, item, look));
     }
-    list = list.child(group);
+    if current.is_some() {
+        list = list.child(group);
+    }
     column.child(list).grow(1.0).min_h(0.0)
 }
 

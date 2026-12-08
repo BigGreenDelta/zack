@@ -16,6 +16,8 @@ const ARMED: f64 = 6.0;
 /// What the card says after an answer went: where it went and what happens next.
 #[derive(Clone, Debug)]
 pub struct Receipt {
+    /// The request it answered: when that comes back (undo), the receipt is no longer true.
+    pub request: Option<String>,
     pub title: String,
     pub text: String,
     /// Still on its way to the server.
@@ -59,13 +61,19 @@ impl InboxUi {
 
     /// Forget everything typed or chosen on a card that is no longer on top.
     pub fn leave_card(&mut self) {
-        self.field = None;
+        self.close_field();
         self.armed = None;
+        self.open = None;
+        self.detail = None;
+    }
+
+    /// Close the card's free-text field and wipe what was typed: a cancelled credential is
+    /// gone, not waiting to be sent when the field opens again. Whether one was open.
+    pub fn close_field(&mut self) -> bool {
         self.reply.replace_text("");
         self.change.replace_text("");
         self.credential.replace_text("");
-        self.open = None;
-        self.detail = None;
+        self.field.take().is_some()
     }
 
     pub fn field_text(&mut self, field: Field) -> &mut TextEdit {
@@ -78,6 +86,55 @@ impl InboxUi {
 }
 
 impl State {
+    /// Whether `id` is still the card on top. Every press on a card's control checks it, so a
+    /// press that began on one card never acts on the card that replaced it.
+    pub fn on_card(&self, id: &str) -> bool {
+        self.card().is_some_and(|card| card.id == id)
+    }
+
+    /// A click on answer `index` of card `id`, which showed `label`: done only when both still
+    /// hold, and at once (a click is deliberate, nothing to arm).
+    pub fn request_press(&mut self, id: &str, index: usize, label: &str, tx: &mut Tx) -> bool {
+        let Some(item) = self.card().filter(|card| card.id == id).cloned() else { return false };
+        let (choices, _) = self.request_choices(&item);
+        match choices.get(index).filter(|choice| choice.label == label).cloned() {
+            Some(choice) => self.run_choice(item, choice, tx),
+            None => false,
+        }
+    }
+
+    /// Enter on the pile: a question's recommended answer; on any other card, its details.
+    pub fn inbox_enter(&mut self, tx: &mut Tx) -> bool {
+        if let Some(item) = self.card().filter(|card| card.kind == InboxKind::Request).cloned() {
+            let (choices, _) = self.request_choices(&item);
+            if let Some(choice) = choices.into_iter().find(|choice| choice.recommended) {
+                return self.run_choice(item, choice, tx);
+            }
+        }
+        self.toggle_card(tx)
+    }
+
+    /// A notification's card on top of the pile, if it still waits there.
+    pub fn bring_card(&mut self, id: &str) {
+        self.inbox_ui.notiert = false;
+        if self.model.inbox().iter().any(|card| card.id == id) {
+            self.model.pile_order.retain(|other| other != id);
+            self.model.pile_order.insert(0, id.to_string());
+            self.model.unskip(id);
+            self.inbox_top_changed();
+        }
+    }
+
+    /// "Durchsehen": the drafts of one harvest become cards in the pile.
+    pub fn review_harvest(&mut self, source: &str, tx: &mut Tx) {
+        if !self.model.reviewing.iter().any(|s| s == source) {
+            self.model.reviewing.push(source.to_string());
+        }
+        self.inbox_ui.notiert = false;
+        self.inbox_top_changed();
+        tx.blur();
+    }
+
     fn me_id(&self) -> String {
         self.model.data.as_ref().map(|d| d.me.id.clone()).unwrap_or_default()
     }
@@ -137,7 +194,10 @@ impl State {
         let Some(item) = self.card().cloned().filter(|item| item.kind == InboxKind::Request) else {
             return;
         };
-        if self.pending.is_some() {
+        // Only the field that is open on this card sends, and only to this card.
+        if self.pending.is_some()
+            || self.inbox_ui.field.as_ref().is_none_or(|(id, open)| *id != item.id || *open != field)
+        {
             return;
         }
         let edit = self.inbox_ui.field_text(field);
@@ -178,7 +238,8 @@ impl State {
             .unwrap_or_else(|| "Anfrage".into());
         let edit = RequestEdit { item, reply };
         let text = edit.caption();
-        self.inbox_ui.receipt = Some(Receipt { title, text: text.clone(), sending: true });
+        let request = edit.request_id().map(str::to_string);
+        self.inbox_ui.receipt = Some(Receipt { request, title, text: text.clone(), sending: true });
         self.inbox_ui.leave_card();
         if let Some(request) = edit.request_id() {
             self.inbox_ui.picked.remove(request);
@@ -195,6 +256,9 @@ impl State {
         let Some(field) = field.or_else(|| fields.first().copied()).filter(|f| fields.contains(f)) else {
             return false;
         };
+        if self.inbox_ui.field.as_ref().is_some_and(|(id, open)| *id != item.id || *open != field) {
+            self.inbox_ui.close_field();
+        }
         self.inbox_ui.field = Some((item.id.clone(), field));
         tx.focus_when_shown(field.key(), true);
         true
@@ -291,6 +355,13 @@ impl State {
 
     /// The pile changed under the top card: drop what belonged to the card that left.
     pub fn inbox_top_changed(&mut self) {
+        // An answer taken back: its request waits again, so the receipt no longer holds.
+        let back = self.inbox_ui.receipt.as_ref().filter(|r| !r.sending).and_then(|r| r.request.as_deref()).is_some_and(|request| {
+            self.model.inbox().iter().any(|card| card.request.as_ref().is_some_and(|r| r.id == request))
+        });
+        if back {
+            self.inbox_ui.receipt = None;
+        }
         let top = self.card().map(|item| item.id.clone());
         let stale = |id: &Option<String>| id.is_some() && *id != top;
         if stale(&self.inbox_ui.open)
@@ -334,6 +405,104 @@ mod tests {
         assert!(receipt.text.contains("arbeitet weiter"), "{}", receipt.text);
     }
 
+    fn to_question(state: &mut State) {
+        let id = state.card().unwrap().id.clone();
+        state.model.skip(&id);
+        assert_eq!(state.card().unwrap().id, "in-r1");
+    }
+
+    #[test]
+    fn a_press_drawn_for_one_card_never_acts_on_the_next() {
+        let (mut state, mut tx) = state();
+        // Mara's card is on top; a press that began on the question (now behind it) or that
+        // shows another label does nothing.
+        assert!(!state.request_press("in-r1", 1, "Breit mit Seitenleiste", &mut tx));
+        to_question(&mut state);
+        assert!(!state.request_press("in-r1", 1, "Schmal, eine Spalte", &mut tx));
+        assert_eq!(state.card().unwrap().id, "in-r1");
+        // A field opened on another card sends nothing to this one.
+        state.inbox_ui.field = Some(("in-74".into(), Field::Reply));
+        state.inbox_ui.reply.replace_text("Falsche Karte");
+        state.request_send(Field::Reply, &mut tx);
+        assert_eq!(state.card().unwrap().id, "in-r1");
+        assert!(state.request_press("in-r1", 1, "Breit mit Seitenleiste", &mut tx));
+        assert_ne!(state.card().unwrap().id, "in-r1");
+    }
+
+    #[test]
+    fn enter_sends_the_recommended_answer_and_opens_other_cards() {
+        let (mut state, mut tx) = state();
+        // Mara's assignment has no recommended answer: Enter opens it.
+        assert!(state.inbox_enter(&mut tx));
+        assert_eq!(state.inbox_ui.open.as_deref(), Some("in-74"));
+        state.inbox_ui.leave_card();
+        to_question(&mut state);
+        assert!(state.inbox_enter(&mut tx));
+        let receipt = state.inbox_ui.receipt.as_ref().unwrap();
+        assert!(receipt.text.starts_with("„Breit mit Seitenleiste“"), "{}", receipt.text);
+    }
+
+    #[test]
+    fn a_cancelled_or_left_credential_is_wiped() {
+        let (mut state, mut tx) = state();
+        while state.card().is_some_and(|c| c.id != "in-r4") {
+            let id = state.card().unwrap().id.clone();
+            state.model.skip(&id);
+        }
+        assert!(state.request_field(Some(Field::Credential), &mut tx));
+        state.inbox_ui.credential.replace_text("s3cret-value");
+        assert!(state.back(&mut tx), "Esc closes the field");
+        assert!(state.inbox_ui.credential.text.is_empty());
+        assert!(state.request_field(Some(Field::Credential), &mut tx));
+        state.inbox_ui.credential.replace_text("s3cret-value");
+        state.show(crate::state::Screen::Today, &mut tx);
+        assert!(state.inbox_ui.credential.text.is_empty());
+    }
+
+    #[test]
+    fn a_slot_delivery_takes_only_the_private_field_and_names_it() {
+        let (state, _) = state();
+        let card = state.model.inbox().into_iter().find(|c| c.id == "in-r5").cloned().unwrap();
+        let (choices, fields) = state.request_choices(&card);
+        assert!(choices.is_empty());
+        assert_eq!(fields, vec![Field::Credential]);
+        let edit = RequestEdit { item: card, reply: Reply::Credential(Secret::new("x".into())) };
+        assert!(edit.caption().contains("„lantern-test“"), "{}", edit.caption());
+    }
+
+    #[test]
+    fn taking_an_answer_back_drops_its_receipt() {
+        let (mut state, mut tx) = state();
+        to_question(&mut state);
+        assert!(state.request_choose(1, true, &mut tx));
+        assert!(state.inbox_ui.receipt.as_ref().is_some_and(|r| !r.sending));
+        state.undo_last(&mut tx);
+        assert!(state.model.inbox().iter().any(|c| c.id == "in-r1"));
+        assert!(state.inbox_ui.receipt.is_none());
+    }
+
+    #[test]
+    fn a_harvest_is_one_row_to_go_through_not_a_record_to_keep() {
+        let (mut state, mut tx) = state();
+        let harvests = state.model.harvests();
+        assert_eq!(harvests.len(), 1);
+        assert_eq!(harvests[0].1.len(), 2);
+        assert!(state.model.records().iter().all(|r| r.id != "in-81" && r.id != "in-82"));
+        let waiting = state.model.waiting();
+        state.review_harvest("transkript-workshop", &mut tx);
+        assert_eq!(state.model.waiting(), waiting + 2);
+        assert!(state.model.harvests().is_empty());
+    }
+
+    #[test]
+    fn a_notification_brings_its_card_to_the_top() {
+        let (mut state, mut tx) = state();
+        state.inbox_ui.notiert = true;
+        state.go_to(crate::desktop::notification_target(None, None).or_card(Some("in-r3")), &mut tx);
+        assert!(!state.inbox_ui.notiert);
+        assert_eq!(state.card().unwrap().id, "in-r3");
+    }
+
     #[test]
     fn records_are_not_in_the_pile_and_not_counted() {
         let (state, _) = state();
@@ -352,6 +521,7 @@ mod tests {
             let id = state.card().unwrap().id.clone();
             state.model.skip(&id);
         }
+        assert!(state.request_field(Some(Field::Credential), &mut tx));
         state.inbox_ui.credential.replace_text("s3cret-value");
         state.request_send(Field::Credential, &mut tx);
         assert!(state.inbox_ui.credential.text.is_empty());
