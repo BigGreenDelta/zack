@@ -62,6 +62,7 @@ const refused = new Set([
   "source.ingest",
   "source.retry",
   "source.voice",
+  "source.transcribe",
   "push.list",
   "push.subscribe",
   "push.unsubscribe",

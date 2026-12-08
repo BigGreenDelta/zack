@@ -172,6 +172,19 @@ const known: Known[] = [
   ],
   [/^This actor is disabled/, "Dein Zugang ist deaktiviert. Frag den Inhaber."],
   [
+    /^Transcription is not configured/,
+    "Diktieren ist hier noch nicht eingerichtet. Der Inhaber hinterlegt dafür einen Schlüssel für die Transkription.",
+  ],
+  [/^Transcription failed/, "Nicht verstanden. Sprich es noch mal ein."],
+  [
+    /^Only your own recording/,
+    "Nur deine eigenen Aufnahmen lassen sich abschreiben.",
+  ],
+  [
+    /^Choose an audio file in WebM/,
+    "Das ist keine Audiodatei, die Zack lesen kann (WebM, MP4, M4A, MP3, WAV, Ogg oder FLAC).",
+  ],
+  [
     /^Answer options must be distinct/,
     "Antwortoptionen müssen unterschiedlich sein.",
   ],
