@@ -1,0 +1,457 @@
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useId, useState } from "react";
+import { errorText, op, opKey, opQuery } from "../lib/api";
+import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { FieldMessage, Input } from "../ui/Input";
+import { IconDownload } from "../ui/icons";
+import { Menu } from "../ui/Menu";
+import { toast } from "../ui/Toast";
+import { useTimeSettings, useTimeWrite } from "./actions";
+import { EntryLine } from "./Day";
+import {
+  dayLabel,
+  decimal,
+  type Entry,
+  freezeReason,
+  localDate,
+  money,
+} from "./model";
+import { ChoiceField, RangePicker, useDownload, useRange } from "./Report";
+import { Quiet, TimeSection } from "./ui";
+
+type Group = { key: string; label: string; customer: string; entries: Entry[] };
+export function BillingView({ today }: { today: string }) {
+  const { config, zone } = useTimeSettings();
+  const range = useRange(today, "month");
+  const [customer, setCustomer] = useState("");
+  const [selection, setSelection] = useState<string[]>([]);
+  const [checked, setChecked] = useState<string>();
+  const [amounts, setAmounts] = useState(true);
+  const [ref, setRef] = useState("");
+  const [message, setMessage] = useState("");
+  const { write, busy } = useTimeWrite();
+  const download = useDownload();
+  const id = useId();
+  const clients =
+    useQuery(opQuery("client.list", { archived: true })).data ?? [];
+  const query = useQuery({
+    ...opQuery("time.list", {
+      ...range.range,
+      billable: true,
+      invoiced: false,
+      client: customer || undefined,
+      limit: 500,
+    }),
+    enabled: range.valid,
+  });
+  const pending = query.data?.entries.filter((entry) => entry.endedAt) ?? [];
+  const wanted = new Set(selection);
+  const selected = pending.filter((entry) => wanted.has(entry.id));
+  const groups = new Map<string, Group>();
+  for (const entry of pending) {
+    const key = `${entry.client?.id ?? "none"}:${entry.project?.id ?? "none"}`;
+    const group: Group = groups.get(key) ?? {
+      key,
+      label: entry.project?.name ?? "Ohne Projekt",
+      customer: entry.client?.name ?? "Ohne Kunde",
+      entries: [],
+    };
+    group.entries.push(entry);
+    groups.set(key, group);
+  }
+  const currency = config?.currency ?? "EUR";
+  const active = pending.find((entry) => entry.id === checked);
+  const select = (entries: Entry[], checked: boolean) => {
+    const ids = new Set(entries.map(({ id }) => id));
+    setSelection((prior) =>
+      checked
+        ? [...new Set([...prior, ...ids])]
+        : prior.filter((id) => !ids.has(id)),
+    );
+  };
+  const makeAttachment = (format: "pdf" | "xlsx") => {
+    void download.prepare({
+      kind: "leistungsnachweis",
+      format,
+      ids: selected.map(({ id }) => id),
+      showAmounts: amounts,
+      ref: ref.trim() || undefined,
+    });
+  };
+  const mark = async () => {
+    if (!ref.trim()) {
+      setMessage("Gib die Rechnungsnummer ein.");
+      return;
+    }
+    setMessage("");
+    try {
+      await write(
+        "time.invoice",
+        { ref, ids: selected.map(({ id }) => id) },
+        "Als abgerechnet markiert",
+      );
+      setSelection([]);
+      setRef("");
+    } catch (error) {
+      setMessage(errorText(error));
+    }
+  };
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <RangePicker model={range} />
+        <ChoiceField
+          label="Kunde"
+          value={customer}
+          onChange={(value) => {
+            setCustomer(value);
+            setSelection([]);
+          }}
+          options={[
+            ["", "Alle Kunden"],
+            ...clients.map((client): [string, string] => [
+              client.id,
+              client.name,
+            ]),
+          ]}
+        />
+      </div>
+      {!range.valid && (
+        <FieldMessage>Wähle ein Enddatum nach dem Startdatum.</FieldMessage>
+      )}
+      {query.isError && <FieldMessage>{errorText(query.error)}</FieldMessage>}
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(290px,1fr)]">
+        <TimeSection
+          title="Offene Leistungen"
+          action={
+            pending.length > 0 ? (
+              <label className="time-toggle !min-h-8">
+                <input
+                  type="checkbox"
+                  checked={selected.length === pending.length}
+                  onChange={(event) => select(pending, event.target.checked)}
+                />{" "}
+                Alle auswählen
+              </label>
+            ) : undefined
+          }
+        >
+          {!pending.length && !query.isError && (
+            <Quiet>
+              {query.isPending
+                ? "Leistungen werden geladen …"
+                : "Keine offenen Leistungen im Zeitraum."}
+            </Quiet>
+          )}
+          <div className="space-y-3">
+            {[...groups.values()]
+              .sort(
+                (a, b) =>
+                  a.customer.localeCompare(b.customer, "de") ||
+                  a.label.localeCompare(b.label, "de"),
+              )
+              .map((group) => {
+                const total = group.entries.reduce(
+                  (sum, item) => sum + (item.amountCents ?? 0),
+                  0,
+                );
+                const seconds = group.entries.reduce(
+                  (sum, item) => sum + item.roundedSeconds,
+                  0,
+                );
+                const rounding =
+                  clients.find(
+                    (client) => client.id === group.entries[0].client?.id,
+                  )?.roundingMinutes ??
+                  config?.roundingMinutes ??
+                  0;
+                return (
+                  <details
+                    key={group.key}
+                    className="rounded-card border border-line p-3"
+                    open
+                  >
+                    <summary className="cursor-pointer">
+                      <span className="font-semibold">{group.label}</span>
+                      <span className="ml-1.5 text-meta text-text-3">
+                        {group.customer}
+                      </span>
+                    </summary>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-meta text-text-2">
+                      <span className="font-mono">
+                        {decimal(seconds)} Std. · {money(total, currency)}
+                      </span>
+                      <span>
+                        {rounding
+                          ? `${rounding} Min. · ${config?.roundingMode === "nearest" ? "Nächster Schritt" : "Aufrunden"}`
+                          : "Ohne Rundung"}
+                      </span>
+                    </div>
+                    <div className="mt-2 border-t border-line">
+                      <label className="time-toggle !min-h-9">
+                        <input
+                          type="checkbox"
+                          checked={group.entries.every(({ id }) =>
+                            wanted.has(id),
+                          )}
+                          onChange={(event) =>
+                            select(group.entries, event.target.checked)
+                          }
+                        />
+                        Projekt auswählen
+                      </label>
+                      {group.entries.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex items-center gap-2 border-t border-line py-1"
+                        >
+                          <label className="time-toggle shrink-0 px-1">
+                            <span className="sr-only">Eintrag auswählen</span>
+                            <input
+                              type="checkbox"
+                              checked={wanted.has(entry.id)}
+                              onChange={(event) =>
+                                select([entry], event.target.checked)
+                              }
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="min-w-0 flex-1 truncate text-left text-meta hover-fine:text-strom"
+                            onClick={() => setChecked(entry.id)}
+                          >
+                            {entry.description ||
+                              entry.task?.title ||
+                              entry.person.name}
+                            <span className="block truncate text-[12px] text-text-3">
+                              {dayLabel(localDate(entry.startedAt, zone))} ·{" "}
+                              {entry.person.name}
+                            </span>
+                          </button>
+                          <span className="shrink-0 text-right font-mono text-meta">
+                            {decimal(entry.roundedSeconds)}
+                            <span className="block text-[12px] text-text-3">
+                              {money(entry.amountCents ?? 0, currency)}
+                            </span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                );
+              })}
+          </div>
+        </TimeSection>
+        <TimeSection title="Leistungsnachweis">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 border-b border-line pb-3 text-meta">
+              <span className="text-text-2">{selected.length} ausgewählt</span>
+              <span className="text-right font-mono font-semibold">
+                {money(
+                  selected.reduce(
+                    (sum, entry) => sum + (entry.amountCents ?? 0),
+                    0,
+                  ),
+                  currency,
+                )}
+              </span>
+            </div>
+            <label htmlFor={id} className="time-field">
+              Rechnungsnummer
+              <Input
+                id={id}
+                value={ref}
+                maxLength={120}
+                placeholder="z. B. RE-2026-042"
+                onChange={(event) => {
+                  setRef(event.target.value);
+                  setMessage("");
+                }}
+              />
+            </label>
+            <label className="time-toggle">
+              <input
+                type="checkbox"
+                checked={amounts}
+                onChange={(event) => setAmounts(event.target.checked)}
+              />{" "}
+              Beträge im Nachweis zeigen
+            </label>
+            <Menu
+              label="Leistungsnachweis herunterladen"
+              trigger={
+                <Button
+                  variant="primary"
+                  icon={<IconDownload size={16} />}
+                  disabled={!selected.length || download.busy}
+                >
+                  Leistungsnachweis
+                </Button>
+              }
+              items={[
+                { label: "PDF", onSelect: () => makeAttachment("pdf") },
+                { label: "Excel", onSelect: () => makeAttachment("xlsx") },
+              ]}
+            />
+            <div className="border-t border-line pt-3">
+              <Button
+                className="!whitespace-normal"
+                variant="secondary"
+                disabled={!selected.length || busy}
+                onClick={() => void mark()}
+              >
+                Als abgerechnet markieren
+              </Button>
+            </div>
+            <FieldMessage>{message}</FieldMessage>
+          </div>
+        </TimeSection>
+      </div>
+      <PastInvoices amounts={amounts} />
+      <Dialog
+        open={Boolean(active)}
+        onOpenChange={(open) => {
+          if (!open) setChecked(undefined);
+        }}
+        title="Leistung prüfen"
+        className="max-h-[80vh] overflow-y-auto"
+      >
+        {active && (
+          <div className="p-5">
+            <EntryLine
+              entry={active}
+              lock={freezeReason(active, config, true, zone)}
+            />
+          </div>
+        )}
+      </Dialog>
+    </div>
+  );
+}
+
+function PastInvoices({ amounts }: { amounts: boolean }) {
+  const { zone, config } = useTimeSettings();
+  const params = { invoiced: true, limit: 200 };
+  const query = useInfiniteQuery({
+    queryKey: opKey("time.list", params),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      op("time.list", { ...params, before: pageParam }),
+    getNextPageParam: (page) => page.before ?? undefined,
+  });
+  const refs = new Map<string, Entry[]>();
+  for (const page of query.data?.pages ?? [])
+    for (const entry of page.entries) {
+      if (!entry.invoiceRef) continue;
+      const rows = refs.get(entry.invoiceRef) ?? [];
+      rows.push(entry);
+      refs.set(entry.invoiceRef, rows);
+    }
+  const { write, busy } = useTimeWrite();
+  const download = useDownload();
+  const [undo, setUndo] = useState<string>();
+  return (
+    <TimeSection title="Abgerechnete Zeiten">
+      {query.isError && <FieldMessage>{errorText(query.error)}</FieldMessage>}
+      {query.isSuccess && !refs.size && (
+        <Quiet>Noch keine Zeiten abgerechnet.</Quiet>
+      )}
+      {[...refs].map(([ref, rows]) => (
+        <div
+          key={ref}
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2.5 last:border-0"
+        >
+          <div className="min-w-0">
+            <p className="font-semibold">{ref}</p>
+            <p className="text-meta text-text-3">
+              {rows[0].invoicedAt
+                ? dayLabel(localDate(rows[0].invoicedAt, zone))
+                : ""}{" "}
+              ·{" "}
+              {money(
+                rows.reduce((sum, row) => sum + (row.amountCents ?? 0), 0),
+                config?.currency,
+              )}
+            </p>
+          </div>
+          <Menu
+            label={`Rechnung ${ref}`}
+            trigger={
+              <Button size="sm" variant="secondary">
+                Aktionen
+              </Button>
+            }
+            items={[
+              {
+                label: "Leistungsnachweis als PDF",
+                disabled: download.busy,
+                onSelect: () =>
+                  void download.prepare({
+                    kind: "leistungsnachweis",
+                    invoiceRef: ref,
+                    format: "pdf",
+                    showAmounts: amounts,
+                  }),
+              },
+              {
+                label: "Leistungsnachweis als Excel",
+                disabled: download.busy,
+                onSelect: () =>
+                  void download.prepare({
+                    kind: "leistungsnachweis",
+                    invoiceRef: ref,
+                    format: "xlsx",
+                    showAmounts: amounts,
+                  }),
+              },
+              {
+                label: "Abrechnung aufheben",
+                disabled: busy,
+                onSelect: () => setUndo(ref),
+              },
+            ]}
+          />
+        </div>
+      ))}
+      {query.hasNextPage && (
+        <Button
+          variant="ghost"
+          disabled={query.isFetchingNextPage}
+          onClick={() => void query.fetchNextPage()}
+        >
+          Ältere Abrechnungen laden
+        </Button>
+      )}
+      <Dialog
+        open={Boolean(undo)}
+        onOpenChange={(open) => {
+          if (!open) setUndo(undefined);
+        }}
+        title="Abrechnung aufheben"
+      >
+        <div className="space-y-3 p-5">
+          <p className="text-body text-text-2">
+            Die Zeiten für {undo} werden wieder als offen angezeigt.
+          </p>
+          <Button
+            variant="primary"
+            disabled={!undo || busy}
+            onClick={() => {
+              if (undo)
+                void write(
+                  "time.uninvoice",
+                  { ref: undo },
+                  "Abrechnung aufgehoben",
+                )
+                  .then(() => setUndo(undefined))
+                  .catch((error) => toast.error(errorText(error)));
+            }}
+          >
+            Abrechnung aufheben
+          </Button>
+        </div>
+      </Dialog>
+    </TimeSection>
+  );
+}

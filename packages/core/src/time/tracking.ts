@@ -390,6 +390,12 @@ const list = defineOp({
     client: clientRef.optional(),
     task: taskRef.optional(),
     billable: placementFields.billable,
+    ids: z
+      .array(id)
+      .min(1)
+      .max(500)
+      .optional()
+      .describe("Only these entry UUIDs."),
     invoiceRef: z
       .string()
       .trim()
@@ -404,10 +410,11 @@ const list = defineOp({
   }),
   async handler(
     ctx,
-    { actor, from, to, project, client, task, limit = 100, ...filters },
+    { actor, from, to, project, client, task, ids, limit = 100, ...filters },
   ) {
     const rows = await queryEntries(ctx, {
       ...filters,
+      entryIds: ids,
       ...range(timezone(ctx), from, to),
       limit: limit + 1,
       actors: actor ? [actor] : undefined,

@@ -595,6 +595,16 @@ export const overview = defineOp({
       })),
       openFindings: findings.length,
       weeksAwaitingApproval: pending.length,
+      pendingWeeks: pending
+        .map((week) => ({
+          id: week.id,
+          week: week.week,
+          submittedAt: week.submittedAt,
+          person: people.find(({ id }) => id === week.actorId)?.handle ?? null,
+        }))
+        .sort((a, b) =>
+          (a.submittedAt ?? "").localeCompare(b.submittedAt ?? ""),
+        ),
     };
   },
 });

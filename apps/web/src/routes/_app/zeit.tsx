@@ -2,9 +2,11 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useTimeSettings } from "../../time/actions";
+import { BillingView } from "../../time/Billing";
 import { DayView } from "../../time/Day";
 import { localDate, monday } from "../../time/model";
 import { ReportView } from "../../time/Report";
+import { TeamTime } from "../../time/TeamTime";
 import { useTimer } from "../../time/Timer";
 import { WeekView } from "../../time/Week";
 import { Button } from "../../ui/Button";
@@ -14,6 +16,8 @@ const tabs = [
   { id: "tag", label: "Tag" },
   { id: "woche", label: "Woche" },
   { id: "auswertung", label: "Auswertung" },
+  { id: "team", label: "Team", owner: true },
+  { id: "abrechnung", label: "Abrechnung", owner: true },
 ] as const;
 export type TimeTab = (typeof tabs)[number]["id"];
 type TimeSearch = { tab?: TimeTab; week?: string; person?: string };
@@ -41,7 +45,9 @@ function Zeit() {
   const navigate = Route.useNavigate();
   const today = localDate(new Date(), zone);
   const week = search.week ?? monday(today);
-  const tab = search.tab ?? "tag";
+  const owner = me.role === "owner";
+  const visible = tabs.filter((item) => !("owner" in item) || owner);
+  const tab = visible.find(({ id }) => id === search.tab)?.id ?? "tag";
   const setWeek = (next: string) => {
     void navigate({
       search: (previous) => ({ ...previous, week: next }),
@@ -66,11 +72,11 @@ function Zeit() {
         aria-label="Zeitansichten"
         className="mb-5 flex gap-1 overflow-x-auto border-b border-line"
       >
-        {tabs.map(({ id, label }) => (
+        {visible.map(({ id, label }) => (
           <Link
             key={id}
             to="/zeit"
-            search={{ tab: id, week: search.week, person: search.person }}
+            search={{ tab: id, week: search.week }}
             aria-current={tab === id ? "page" : undefined}
             className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-[15px] font-medium ${tab === id ? "border-strom text-text" : "border-transparent text-text-2"}`}
           >
@@ -78,6 +84,17 @@ function Zeit() {
           </Link>
         ))}
       </nav>
+      {tab === "team" && (
+        <TeamTime
+          today={today}
+          openReview={
+            search.person && search.week
+              ? { actor: search.person, week: search.week }
+              : undefined
+          }
+        />
+      )}
+      {tab === "abrechnung" && <BillingView today={today} />}
       {tab === "auswertung" && <ReportView today={today} />}
       {tab === "tag" && (
         <DayView key={week} week={week} setWeek={setWeek} today={today} />

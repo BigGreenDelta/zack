@@ -129,6 +129,7 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
 const creator = alias(s.actor, "creator");
 const author = alias(s.actor, "author");
 const assignee = alias(s.actor, "assignee");
+const weekPerson = alias(s.actor, "week_person");
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
@@ -150,6 +151,7 @@ const inboxList = defineOp({
         timeWeekId: s.inboxItem.timeWeekId,
         week: s.timeWeek.week,
         weekNote: s.timeWeek.note,
+        weekActor: weekPerson.handle,
         body: s.task.body,
         status: s.task.status,
         from: sql<string | null>`coalesce(${author.handle}, ${creator.handle})`,
@@ -174,6 +176,7 @@ const inboxList = defineOp({
       })
       .from(s.inboxItem)
       .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
+      .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
       .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
       .leftJoin(creator, eq(creator.id, s.task.creatorId))
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))

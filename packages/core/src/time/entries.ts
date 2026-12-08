@@ -235,7 +235,9 @@ export function entryView(
     config,
     row,
   );
-  const { roundingMinutes: __, ...client } = row.client ?? {};
+  const client = row.client
+    ? { id: row.client.id, name: row.client.name, address: row.client.address }
+    : null;
   return {
     ...entry,
     weekId: row.week?.id ?? null,
@@ -243,7 +245,7 @@ export function entryView(
     endedAt: entry.endedAt ? iso(entry.endedAt) : null,
     person: row.person,
     project: row.project,
-    client: row.client ? client : null,
+    client,
     task: row.task,
     week: row.week,
     seconds,
@@ -254,6 +256,7 @@ export function entryView(
           costRateCents,
           amountCents,
           costCents,
+          invoiceAmountCents,
           currency: config.currency,
         }
       : {}),
