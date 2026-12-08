@@ -20,6 +20,8 @@ const groups = {
   people: "People and API tokens",
   push: "Web Push devices",
   run: "Agent execution leases and results",
+  client: "Time tracking clients",
+  time: "Timers, timesheets, reports and billing",
 };
 
 function address(name: string) {

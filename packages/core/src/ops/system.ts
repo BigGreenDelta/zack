@@ -23,6 +23,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
+import { checkEditable, isTimeOwner, settings } from "../time/access.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,
@@ -164,7 +165,7 @@ const prime = defineOp({
         });
       }
       return {
-        actor: publicActor(ctx.actor),
+        actor: publicActor(ctx.actor, await isTimeOwner(ctx)),
         tasks: tasks
           .slice(0, 20)
           .map(({ num, title, status, project, priority, blocker }) => ({
@@ -386,10 +387,11 @@ const historyList = defineOp({
       )
       .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
       .limit(limit ?? 100);
+    const money = await isTimeOwner(ctx);
     return rows.map(({ before, after, ...row }) => ({
       ...row,
-      before: publicSnapshot(before),
-      after: publicSnapshot(after),
+      before: publicSnapshot(before, money),
+      after: publicSnapshot(after, money),
     }));
   },
 });
@@ -468,7 +470,42 @@ const revert = defineOp({
       conflict(
         "Source processing cannot be reverted. Reject the drafts individually or use source.retry for a failed source.",
       );
+    const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
+      if (!money && change.entity === "time_entry") {
+        const config = await settings(ctx);
+        for (const snapshot of [change.before, change.after]) {
+          if (!snapshot) continue;
+          await checkEditable(
+            ctx,
+            {
+              actorId: String(snapshot.actorId),
+              startedAt: String(snapshot.startedAt),
+              endedAt: snapshot.endedAt ? String(snapshot.endedAt) : null,
+              invoiceRef: snapshot.invoiceRef
+                ? String(snapshot.invoiceRef)
+                : null,
+            },
+            config,
+          );
+        }
+      }
+      if (
+        !money &&
+        (["client", "time_settings"].includes(change.entity) ||
+          (change.entity === "time_week" &&
+            ((event.op !== "time.submit" && event.op !== "time.copy_week") ||
+              (change.before ?? change.after)?.actorId !==
+                (ctx.actor.ownerId ?? ctx.actor.id))) ||
+          (["actor", "project"].includes(change.entity) &&
+            ["hourlyRateCents", "costRateCents", "dailyCapacityMinutes"].some(
+              (field) =>
+                (change.before?.[field] ?? null) !==
+                (change.after?.[field] ?? null),
+            )))
+      )
+        forbidden("Ask the workspace owner to reverse this change.");
+
       if (change.entity === "file" && !change.before) {
         const [memo] = await ctx.db
           .select({ id: s.source.id })

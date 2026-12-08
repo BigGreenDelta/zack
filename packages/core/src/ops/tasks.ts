@@ -3,6 +3,9 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { elapsed, iso, spanEnd } from "../time/calendar.ts";
+import { queryEntries } from "../time/entries.ts";
+import { stopTaskTimer } from "../time/mutations.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { humanAssignment } from "./dispatch-policy.ts";
 import {
@@ -226,7 +229,7 @@ export async function listTasks(
   const project = input.project
     ? await getProject(ctx, input.project)
     : undefined;
-  return ctx.db
+  const cards = await ctx.db
     .select(taskCardFields)
     .from(s.task)
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
@@ -274,6 +277,25 @@ export async function listTasks(
       s.task.num,
     )
     .limit(input.limit ?? 100);
+  const entries = await queryEntries(ctx, {
+    taskIds: cards.map((card) => card.id),
+  });
+  const time = new Map<string, { trackedSeconds: number; timing: string[] }>();
+  for (const { entry, person } of entries) {
+    if (!entry.taskId) continue;
+    const total = time.get(entry.taskId) ?? { trackedSeconds: 0, timing: [] };
+    if (entry.endedAt)
+      total.trackedSeconds += elapsed(
+        Date.parse(entry.startedAt),
+        Date.parse(entry.endedAt),
+      );
+    else total.timing.push(person.handle);
+    time.set(entry.taskId, total);
+  }
+  return cards.map((card) => ({
+    ...card,
+    ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
+  }));
 }
 
 export async function transition(
@@ -315,6 +337,7 @@ export async function transition(
     (assigneeId === undefined || assigneeId === task.assigneeId)
   )
     return task;
+  if (next === "done") await stopTaskTimer(ctx, task.id);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
     status: next,
@@ -437,7 +460,30 @@ const get = defineOp({
       .innerJoin(from, eq(from.id, s.taskLink.fromId))
       .innerJoin(to, eq(to.id, s.taskLink.toId))
       .where(or(eq(s.taskLink.fromId, task.id), eq(s.taskLink.toId, task.id)));
-    return { ...task, ...card, links };
+    const entries = await queryEntries(ctx, { taskIds: [task.id] });
+    const byActor: Record<string, number> = Object.create(null);
+    const running = [];
+    let seconds = 0;
+    for (const { entry, person } of entries) {
+      if (!entry.endedAt) {
+        running.push({ actor: person.handle, since: iso(entry.startedAt) });
+        continue;
+      }
+      const tracked = elapsed(
+        Date.parse(entry.startedAt),
+        spanEnd(entry, ctx.now),
+      );
+      seconds += tracked;
+      byActor[person.handle] = (byActor[person.handle] ?? 0) + tracked;
+    }
+    return {
+      ...task,
+      ...card,
+      links,
+      trackedSeconds: seconds,
+      timing: running.map(({ actor }) => actor),
+      time: { seconds, running, byActor },
+    };
   },
 });
 const list = defineOp({

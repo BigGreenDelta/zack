@@ -1,0 +1,409 @@
+import { z } from "zod";
+import { conflict, validation } from "../errors.ts";
+import { defineOp } from "../ops/define.ts";
+import {
+  actorRef,
+  date,
+  datetime,
+  limit,
+  projectRef,
+  recordId,
+  stamp,
+  taskRef,
+} from "../ops/fields.ts";
+import { transition } from "../ops/tasks.ts";
+import {
+  checkEditable,
+  isTimeOwner,
+  linkedWeek,
+  settings,
+  subject,
+} from "./access.ts";
+import {
+  duration,
+  iso,
+  midnight,
+  parseDuration,
+  range,
+  timeBound,
+  timezone,
+} from "./calendar.ts";
+import {
+  entryView,
+  getEntry,
+  queryEntries,
+  validateInterval,
+  viewEntries,
+} from "./entries.ts";
+import { clientRef } from "./master.ts";
+import {
+  activeEntry,
+  createEntry,
+  placement,
+  requirement,
+  stopEntry,
+} from "./mutations.ts";
+
+export const description = z
+  .string()
+  .trim()
+  .max(600)
+  .describe("Short description of the work.");
+const tags = z
+  .array(z.string().trim().min(1).max(120))
+  .max(50)
+  .optional()
+  .describe("Time entry tags.");
+const placementFields = {
+  task: taskRef.nullable().optional(),
+  project: projectRef.nullable().optional(),
+  description: description.optional(),
+  billable: z.boolean().optional().describe("Whether the time is billable."),
+  tags,
+};
+const actorField = actorRef
+  .optional()
+  .describe("Person handle. Defaults to your human identity.");
+const id = recordId.describe("Time entry UUID.");
+const at = datetime
+  .optional()
+  .describe("Timestamp with offset. Defaults to now.");
+
+const startTimer = defineOp({
+  name: "time.start",
+  kind: "write",
+  summary: "Start a timer and stop the previous timer for that person.",
+  positional: ["task"],
+  input: z.strictObject({
+    ...placementFields,
+    actor: actorField,
+    at,
+    from: id.optional().describe("Copy fields from this earlier entry."),
+  }),
+  async handler(
+    ctx,
+    { actor, task, project, description, billable, tags, at, from },
+  ) {
+    const person = await subject(ctx, actor, true);
+    const config = await settings(ctx);
+    const money = await isTimeOwner(ctx);
+    const base = from ? await getEntry(ctx, from) : undefined;
+    const target = await placement(ctx, project, task, base);
+    const startedAt = at ? iso(at) : stamp(ctx);
+    const previous = await activeEntry(ctx, person.id);
+    const stopped =
+      previous && (await stopEntry(ctx, config, previous, startedAt));
+    const entry = await createEntry(ctx, config, person, target.project, {
+      taskId: target.task?.id ?? null,
+      description: description ?? base?.description ?? "",
+      billable:
+        billable ??
+        (base?.projectId === target.project?.id ||
+        (!target.project && !base?.projectId)
+          ? base?.billable
+          : undefined),
+      tags: [...new Set(tags ?? base?.tags ?? [])],
+      startedAt,
+      endedAt: null,
+      source: ctx.actor.kind === "agent" ? "agent" : "timer",
+    });
+    if (
+      target.task?.status === "todo" &&
+      [person.id, ctx.actor.id].includes(target.task.assigneeId ?? "")
+    )
+      await transition(ctx, target.task, "doing");
+    const [running, prior] = await viewEntries(
+      ctx,
+      stopped ? [entry, stopped] : [entry],
+      config,
+      money,
+    );
+    return { entry: running, stopped: prior ?? null };
+  },
+});
+const stopTimer = defineOp({
+  name: "time.stop",
+  kind: "write",
+  summary: "Stop a person's running timer.",
+  input: z.strictObject({
+    actor: actorField,
+    at,
+    description: description.optional(),
+  }),
+  async handler(ctx, { actor, at, description }) {
+    const person = await subject(ctx, actor, true);
+    const running = await activeEntry(ctx, person.id);
+    if (!running)
+      conflict("No timer is running. Start a timer with time.start.");
+    const config = await settings(ctx);
+    const entry = await stopEntry(
+      ctx,
+      config,
+      running,
+      at ? iso(at) : stamp(ctx),
+      description,
+    );
+    return (await viewEntries(ctx, [entry], config, await isTimeOwner(ctx)))[0];
+  },
+});
+const status = defineOp({
+  name: "time.status",
+  kind: "read",
+  summary: "Get a person's running timer.",
+  positional: ["actor"],
+  input: z.strictObject({ actor: actorField }),
+  async handler(ctx, { actor }) {
+    const person = await subject(ctx, actor);
+    const [entry] = await queryEntries(ctx, {
+      actorIds: [person.id],
+      onlyRunning: true,
+    });
+    return {
+      entry: entry
+        ? entryView(ctx, await settings(ctx), entry, await isTimeOwner(ctx))
+        : null,
+    };
+  },
+});
+const active = defineOp({
+  name: "time.active",
+  kind: "read",
+  summary: "List all running timers.",
+  input: z.strictObject({}),
+  async handler(ctx) {
+    const config = await settings(ctx);
+    const money = await isTimeOwner(ctx);
+    return (await queryEntries(ctx, { onlyRunning: true })).map((row) =>
+      entryView(ctx, config, row, money),
+    );
+  },
+});
+const add = defineOp({
+  name: "time.add",
+  kind: "write",
+  summary: "Add a completed manual time entry.",
+  input: z.strictObject({
+    ...placementFields,
+    actor: actorField,
+    date: date.optional().describe("Local day, starting at midnight."),
+    start: datetime.optional(),
+    end: datetime.optional(),
+    duration: duration.optional(),
+  }),
+  async handler(
+    ctx,
+    {
+      actor,
+      task,
+      project,
+      date,
+      start,
+      end,
+      duration,
+      description,
+      billable,
+      tags,
+    },
+  ) {
+    if (Boolean(date) === Boolean(start))
+      validation("Pass either date or start.");
+    if (Boolean(end) === (duration !== undefined))
+      validation("Pass either end or duration.");
+    const person = await subject(ctx, actor, true);
+    const config = await settings(ctx);
+    const target = await placement(ctx, project, task);
+    const startedAt = start
+      ? iso(start)
+      : iso(midnight(date as string, timezone(ctx)));
+    const endedAt = end
+      ? iso(end)
+      : iso(
+          Date.parse(startedAt) +
+            1000 * parseDuration(duration as string | number),
+        );
+    const entry = await createEntry(ctx, config, person, target.project, {
+      taskId: target.task?.id ?? null,
+      description: description ?? "",
+      billable,
+      tags: [...new Set(tags ?? [])],
+      startedAt,
+      endedAt,
+      source: ctx.actor.kind === "agent" ? "agent" : "manual",
+    });
+    return (await viewEntries(ctx, [entry], config, await isTimeOwner(ctx)))[0];
+  },
+});
+const update = defineOp({
+  name: "time.update",
+  kind: "write",
+  summary: "Edit an existing time entry.",
+  positional: ["id"],
+  input: z.strictObject({
+    id,
+    ...placementFields,
+    start: datetime.optional(),
+    end: datetime.optional(),
+    duration: duration.optional(),
+  }),
+  async handler(
+    ctx,
+    { id, task, project, start, end, duration, description, billable, tags },
+  ) {
+    if (end && duration !== undefined)
+      validation("Pass either end or duration.");
+    const entry = await getEntry(ctx, id);
+    const config = await settings(ctx);
+    await checkEditable(ctx, entry, config);
+    if (!entry.endedAt && (end || duration !== undefined))
+      validation("Use time.stop to finish a running entry.");
+    const target = await placement(ctx, project, task, entry);
+    const startedAt = start ? iso(start) : entry.startedAt;
+    const endedAt =
+      duration !== undefined
+        ? iso(Date.parse(startedAt) + 1000 * parseDuration(duration))
+        : end
+          ? iso(end)
+          : entry.endedAt;
+    const projectId = target.project?.id ?? null;
+    const taskId = target.task?.id ?? null;
+    const text = description ?? entry.description;
+    validateInterval(ctx, startedAt, endedAt);
+    requirement(config, projectId, text, !!endedAt);
+    await checkEditable(ctx, { ...entry, startedAt, endedAt }, config);
+    const changed = await ctx.audit.update("time_entry", entry, {
+      startedAt,
+      endedAt,
+      projectId,
+      taskId,
+      description: text,
+      tags: tags && [...new Set(tags)],
+      billable:
+        billable ??
+        (projectId !== entry.projectId
+          ? (target.project?.billable ?? false)
+          : entry.billable),
+      cellDate:
+        start ||
+        end ||
+        duration !== undefined ||
+        projectId !== entry.projectId ||
+        taskId !== entry.taskId
+          ? null
+          : entry.cellDate,
+      weekId: await linkedWeek(ctx, entry.actorId, startedAt),
+      updatedAt: stamp(ctx),
+    });
+    return (
+      await viewEntries(ctx, [changed], config, await isTimeOwner(ctx))
+    )[0];
+  },
+});
+const remove = defineOp({
+  name: "time.delete",
+  kind: "destructive",
+  summary: "Delete a time entry.",
+  positional: ["id"],
+  input: z.strictObject({ id }),
+  async handler(ctx, { id }) {
+    const entry = await getEntry(ctx, id);
+    await checkEditable(ctx, entry, await settings(ctx));
+    await ctx.audit.remove("time_entry", entry);
+    return { id };
+  },
+});
+const split = defineOp({
+  name: "time.split",
+  kind: "write",
+  summary: "Split a completed time entry into two.",
+  positional: ["id", "at"],
+  input: z.strictObject({ id, at: datetime }),
+  async handler(ctx, { id, at }) {
+    const entry = await getEntry(ctx, id);
+    const config = await settings(ctx);
+    await checkEditable(ctx, entry, config);
+    if (!entry.endedAt) conflict("Stop the timer before splitting it.");
+    const middle = Date.parse(at);
+    if (
+      middle <= Date.parse(entry.startedAt) ||
+      middle >= Date.parse(entry.endedAt)
+    )
+      validation("Choose a split time strictly inside the entry.");
+    const {
+      id: _,
+      createdAt: __,
+      externalRef: ___,
+      importFingerprint: ____,
+      ...values
+    } = entry;
+    const first = await ctx.audit.update("time_entry", entry, {
+      endedAt: iso(at),
+      cellDate: null,
+      updatedAt: stamp(ctx),
+    });
+    const second = await ctx.audit.insert("time_entry", {
+      ...values,
+      startedAt: iso(at),
+      cellDate: null,
+      updatedAt: stamp(ctx),
+      weekId: await linkedWeek(ctx, entry.actorId, iso(at)),
+    });
+    const [left, right] = await viewEntries(
+      ctx,
+      [first, second],
+      config,
+      await isTimeOwner(ctx),
+    );
+    return { first: left, second: right };
+  },
+});
+const list = defineOp({
+  name: "time.list",
+  kind: "read",
+  summary: "List time entries, newest first.",
+  input: z.strictObject({
+    actor: actorField,
+    from: timeBound.optional(),
+    to: timeBound.optional(),
+    project: projectRef.optional(),
+    client: clientRef.optional(),
+    task: taskRef.optional(),
+    billable: placementFields.billable,
+    invoiced: z.boolean().optional().describe("Filter by invoiced status."),
+    tag: z.string().optional().describe("Filter by exact tag."),
+    limit,
+    before: id.optional().describe("Continue after this entry UUID."),
+  }),
+  async handler(
+    ctx,
+    { actor, from, to, project, client, task, limit = 100, ...filters },
+  ) {
+    const rows = await queryEntries(ctx, {
+      ...filters,
+      ...range(timezone(ctx), from, to),
+      limit: limit + 1,
+      actors: actor ? [actor] : undefined,
+      projects: project ? [project] : undefined,
+      clients: client ? [client] : undefined,
+      tasks: task ? [task] : undefined,
+    });
+    const config = await settings(ctx);
+    const money = await isTimeOwner(ctx);
+    return {
+      entries: rows
+        .slice(0, limit)
+        .map((row) => entryView(ctx, config, row, money)),
+      before: rows.length > limit ? rows[limit - 1].entry.id : null,
+    };
+  },
+});
+export const trackingOps = [
+  startTimer,
+  stopTimer,
+  status,
+  active,
+  add,
+  update,
+  remove,
+  split,
+  list,
+] as const;

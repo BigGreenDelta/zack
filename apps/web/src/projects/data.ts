@@ -111,6 +111,12 @@ export function useProjectActions() {
           color: null,
           sort: 0,
           archivedAt: null,
+          clientId: null,
+          client: null,
+          billable: false,
+          note: null,
+          externalRef: null,
+          budgetMinutes: null,
           open: { total: 0, sales: 0, produkt: 0 },
         };
         return optimistic(

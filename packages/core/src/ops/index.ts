@@ -5,6 +5,9 @@ import { writeTransaction } from "../db/index.ts";
 import { actor } from "../db/schema.ts";
 import { OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { gridOps } from "../time/grid.ts";
+import { masterOps } from "../time/master.ts";
+import { trackingOps } from "../time/tracking.ts";
 import { collaborationOps } from "./collaboration.ts";
 import type { OpContext } from "./define.ts";
 import { stamp } from "./fields.ts";
@@ -25,6 +28,9 @@ export const operations = [
   ...pushOps,
   ...systemOps,
   ...runOps,
+  ...masterOps,
+  ...trackingOps,
+  ...gridOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

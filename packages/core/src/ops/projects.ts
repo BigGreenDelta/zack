@@ -13,6 +13,8 @@ import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
+import { isTimeOwner, timeOwner } from "../time/access.ts";
+import { cents, clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
   body,
@@ -30,7 +32,39 @@ import {
   title,
 } from "./fields.ts";
 
+type Project = typeof s.project.$inferSelect;
+function publicProject<T extends Project>(project: T, money: boolean) {
+  const { hourlyRateCents, ...values } = project;
+  return { ...values, ...(money ? { hourlyRateCents } : {}) };
+}
+async function projectView(ctx: RunContext, project: Project) {
+  const client = project.clientId
+    ? await getClient(ctx, project.clientId)
+    : null;
+  return {
+    ...publicProject(project, await isTimeOwner(ctx)),
+    client: client && { id: client.id, name: client.name },
+  };
+}
 const fields = {
+  client: clientRef.nullable().optional(),
+  billable: z
+    .boolean()
+    .optional()
+    .describe("Default billable status for new time."),
+  hourlyRateCents: cents
+    .nullable()
+    .optional()
+    .describe("Project hourly billing rate in cents."),
+  budgetMinutes: z
+    .number()
+    .int()
+    .min(0)
+    .max(2147483647)
+    .nullable()
+    .optional()
+    .describe("Project time budget in minutes."),
+  note: z.string().max(2000).nullable().optional().describe("Project note."),
   name: z.string().trim().min(1).max(120).describe("Project name."),
   tier: z.enum(s.tier.enumValues).describe("Project tier."),
   parent: projectRef.nullable().optional().describe("Parent project slug."),
@@ -53,9 +87,10 @@ const list = defineOp({
     limit,
   }),
   async handler(ctx, { archived, tier, limit }) {
-    return ctx.db
+    const rows = await ctx.db
       .select({
         ...getTableColumns(s.project),
+        client: { id: s.client.id, name: s.client.name },
         open: {
           total: count(s.task.id),
           sales:
@@ -69,6 +104,7 @@ const list = defineOp({
         },
       })
       .from(s.project)
+      .leftJoin(s.client, eq(s.client.id, s.project.clientId))
       .leftJoin(
         s.task,
         and(
@@ -82,9 +118,11 @@ const list = defineOp({
           tier ? eq(s.project.tier, tier) : undefined,
         ),
       )
-      .groupBy(s.project.id)
+      .groupBy(s.project.id, s.client.id)
       .orderBy(s.project.sort, s.project.name)
       .limit(limit ?? 100);
+    const money = await isTimeOwner(ctx);
+    return rows.map((row) => publicProject(row, money));
   },
 });
 const get = defineOp({
@@ -94,7 +132,7 @@ const get = defineOp({
   positional: ["slug"],
   input: z.strictObject({ slug: projectRef }),
   async handler(ctx, { slug }) {
-    return getProject(ctx, slug);
+    return projectView(ctx, await getProject(ctx, slug));
   },
 });
 
@@ -131,11 +169,16 @@ const create = defineOp({
   kind: "write",
   positional: ["slug", "name"],
   input: z.strictObject({ slug, ...fields }),
-  async handler(ctx, { parent, ...values }) {
+  async handler(ctx, { parent, client, ...values }) {
+    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
     const parentId = parent ? await validParent(ctx, parent) : null;
-    return ctx.audit.insert("project", { ...values, parentId });
+    const clientId = client ? (await getClient(ctx, client)).id : null;
+    return projectView(
+      ctx,
+      await ctx.audit.insert("project", { ...values, parentId, clientId }),
+    );
   },
 });
 const update = defineOp({
@@ -150,7 +193,8 @@ const update = defineOp({
     slug: projectRef,
     newSlug: slug.optional().describe("New project slug."),
   }),
-  async handler(ctx, { slug, newSlug, parent, ...values }) {
+  async handler(ctx, { slug, newSlug, parent, client, ...values }) {
+    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     const project = await getProject(ctx, slug);
     const tier = values.tier ?? project.tier;
     const focus = values.focus === undefined ? project.focus : values.focus;
@@ -176,12 +220,22 @@ const update = defineOp({
         : parent
           ? await validParent(ctx, parent, project)
           : null;
-    return ctx.audit.update("project", project, {
-      ...values,
-      slug: newSlug,
-      parentId,
-      focus,
-    });
+    const clientId =
+      client === undefined
+        ? undefined
+        : client
+          ? (await getClient(ctx, client)).id
+          : null;
+    return projectView(
+      ctx,
+      await ctx.audit.update("project", project, {
+        ...values,
+        clientId,
+        slug: newSlug,
+        parentId,
+        focus,
+      }),
+    );
   },
 });
 export async function setProjectStatus(
@@ -206,7 +260,7 @@ const status = defineOp({
     text: body.describe("Current project status."),
   }),
   async handler(ctx, { slug, text }) {
-    return setProjectStatus(ctx, slug, text);
+    return projectView(ctx, await setProjectStatus(ctx, slug, text));
   },
 });
 const archive = defineOp({
@@ -217,9 +271,14 @@ const archive = defineOp({
   input: z.strictObject({ slug: projectRef }),
   async handler(ctx, { slug }) {
     const project = await getProject(ctx, slug);
-    return project.archivedAt
-      ? project
-      : ctx.audit.update("project", project, { archivedAt: stamp(ctx) });
+    return projectView(
+      ctx,
+      project.archivedAt
+        ? project
+        : await ctx.audit.update("project", project, {
+            archivedAt: stamp(ctx),
+          }),
+    );
   },
 });
 

@@ -50,6 +50,10 @@ const tables = {
   file: s.file,
   push_subscription: s.pushSubscription,
   agent_run: s.agentRun,
+  client: s.client,
+  time_settings: s.timeSettings,
+  time_entry: s.timeEntry,
+  time_week: s.timeWeek,
 };
 type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -294,8 +298,18 @@ function sameSnapshot(left: unknown, right: unknown): boolean {
   );
 }
 
-export function publicSnapshot(value: s.Snapshot | null) {
+export function publicSnapshot(value: s.Snapshot | null, money = false) {
   if (!value) return null;
   const { tokenHash: _tokenHash, text: _sourceText, ...data } = value;
-  return data;
+  if (money) return data;
+  const {
+    hourlyRateCents: _hourly,
+    rateCents: _rate,
+    costRateCents: _cost,
+    defaultRateCents: _default,
+    inviteEmail: _email,
+    importFingerprint: _fingerprint,
+    ...visible
+  } = data;
+  return visible;
 }

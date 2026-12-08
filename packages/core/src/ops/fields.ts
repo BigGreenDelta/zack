@@ -192,7 +192,10 @@ export async function notify(
   ctx: RunContext,
   task: Task,
   kind:
-    | (typeof s.inboxKind.enumValues)[number]
+    | Exclude<
+        (typeof s.inboxKind.enumValues)[number],
+        "time_submitted" | "time_rejected"
+      >
     | "declined"
     | "unblocked"
     | "answered",

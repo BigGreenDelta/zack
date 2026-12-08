@@ -3,14 +3,21 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found } from "../errors.ts";
+import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { EventBus } from "../events.ts";
+import { isTimeOwner, timeOwner } from "../time/access.ts";
+import { capacity, cents } from "../time/master.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, human, owner, recordId, stamp } from "./fields.ts";
 
-export function publicActor(actor: Actor) {
-  const { userId: _userId, ...profile } = actor;
-  return profile;
+export function publicActor(actor: Actor, money: boolean) {
+  const { userId, hourlyRateCents, costRateCents, inviteEmail, ...profile } =
+    actor;
+  return {
+    ...profile,
+    signedIn: userId !== null,
+    ...(money ? { hourlyRateCents, costRateCents, inviteEmail } : {}),
+  };
 }
 
 async function actorForUser(db: Db, userId: string) {
@@ -137,7 +144,7 @@ const me = defineOp({
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    return publicActor(ctx.actor);
+    return publicActor(ctx.actor, await isTimeOwner(ctx));
   },
 });
 const list = defineOp({
@@ -159,7 +166,8 @@ const list = defineOp({
         ),
       )
       .orderBy(s.actor.handle);
-    return actors.map(publicActor);
+    const money = await isTimeOwner(ctx);
+    return actors.map((actor) => publicActor(actor, money));
   },
 });
 const update = defineOp({
@@ -173,6 +181,18 @@ const update = defineOp({
     name: name.optional(),
     color,
     disabled: z.boolean().optional().describe("Disable or reenable the actor."),
+    hourlyRateCents: cents
+      .nullable()
+      .optional()
+      .describe("Person hourly billing rate in cents."),
+    costRateCents: cents
+      .nullable()
+      .optional()
+      .describe("Person hourly cost rate in cents."),
+    dailyCapacityMinutes: capacity
+      .nullable()
+      .optional()
+      .describe("Capacity per workday, or null for the workspace default."),
     slackUserId: z
       .string()
       .max(100)
@@ -181,9 +201,28 @@ const update = defineOp({
       .describe("Linked Slack user ID."),
   }),
   async handler(ctx, { handle, newHandle, disabled, ...values }) {
-    human(ctx);
+    const timeFields =
+      values.hourlyRateCents !== undefined ||
+      values.costRateCents !== undefined ||
+      values.dailyCapacityMinutes !== undefined;
+    if (timeFields) await timeOwner(ctx);
+    const timeOnly =
+      timeFields &&
+      newHandle === undefined &&
+      disabled === undefined &&
+      values.name === undefined &&
+      values.color === undefined &&
+      values.slackUserId === undefined;
+    if (!timeOnly) human(ctx);
     const actor = await getActor(ctx, handle, false);
-    if (actor.id !== ctx.actor.id && actor.ownerId !== ctx.actor.id) owner(ctx);
+    if (timeFields && actor.kind !== "human")
+      validation("Choose a human actor for time rates and capacity.");
+    if (
+      !timeOnly &&
+      actor.id !== ctx.actor.id &&
+      actor.ownerId !== ctx.actor.id
+    )
+      owner(ctx);
     if (disabled && actor.role === "owner")
       conflict("The workspace owner cannot be disabled.");
     if (disabled !== undefined && actor.kind === "human") owner(ctx);
@@ -194,6 +233,7 @@ const update = defineOp({
         disabledAt:
           disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
       }),
+      await isTimeOwner(ctx),
     );
   },
 });
@@ -221,6 +261,7 @@ const agent = defineOp({
         ownerId: person.id,
         kind: "agent",
       }),
+      await isTimeOwner(ctx),
     );
   },
 });
