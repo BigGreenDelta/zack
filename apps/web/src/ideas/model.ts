@@ -5,7 +5,6 @@ export type IdeaListItem = OpOutput<"idea.list">[number];
 export type IdeaDetail = OpOutput<"idea.get">;
 export type ExperimentItem = OpOutput<"experiment.list">[number];
 export type PlaybookItem = OpOutput<"playbook.list">[number];
-export type RoundStatus = OpOutput<"idea.round.status">;
 
 export type IdeaStage = IdeaListItem["stage"];
 export type IdeaDecision = "bauen" | "geparkt" | "verworfen";

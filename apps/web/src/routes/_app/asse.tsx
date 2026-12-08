@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { AssetDetailSheet } from "../../asse/AssetDetail";
 import { AssetsList } from "../../asse/AssetsList";
-import { PortfolioMap } from "../../asse/Map";
 import { Overview } from "../../asse/Overview";
 import { RoutinesPage } from "../../asse/Routines";
 import { WinWall } from "../../asse/Wins";
@@ -21,7 +20,6 @@ const tabLabel = {
   kontakte: "Kontakte",
   hebel: "Hebel",
   erfolge: "Erfolge",
-  karte: "Karte",
 } as const;
 type View = keyof typeof tabLabel;
 const views: readonly View[] = [...areaViews.asse.tabs, ...areaViews.asse.more];
@@ -43,7 +41,7 @@ export const Route = createFileRoute("/_app/asse")({
 function PortfolioPage() {
   const { tab = "ueberblick", ass, erfolg, t } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const { data: map, isError: mapError } = useQuery(opQuery("asset.map", {}));
+  const { data: map } = useQuery(opQuery("asset.map", {}));
   const select = (ass?: string) =>
     void navigate({
       search: (previous) => ({ ...previous, ass, t: undefined }),
@@ -108,9 +106,6 @@ function PortfolioPage() {
           )}
           {tab === "erfolge" && (
             <WinWall focus={erfolg} map={map} capture={capture} />
-          )}
-          {tab === "karte" && (
-            <PortfolioMap map={map} isError={mapError} open={select} />
           )}
           {tab === "routinen" && <RoutinesPage openTask={openTask} />}
         </div>

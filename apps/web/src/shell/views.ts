@@ -28,9 +28,9 @@ export const ideaMoreViews = [
   "vorlagen",
 ] as const;
 
-/** Asse: overview, contacts and proof; products, levers and the map are in the menu. */
+/** Asse: overview, contacts and proof; products and levers are in the menu. */
 export const asseTabs = ["ueberblick", "kontakte", "erfolge"] as const;
-export const asseMoreViews = ["produkte", "hebel", "karte"] as const;
+export const asseMoreViews = ["produkte", "hebel"] as const;
 
 /** Every area's views in one place; a budget test counts `tabs` per area. */
 export const areaViews = {
