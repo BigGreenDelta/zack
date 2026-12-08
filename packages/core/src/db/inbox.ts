@@ -4,7 +4,11 @@ import * as s from "./schema.ts";
 // A revert can reopen the inbox row without changing its task or suggestion.
 export function visibleInboxItems(includeIdeas = false) {
   return and(
-    or(isNull(s.task.id), notInArray(s.task.status, ["trash", "done"])),
+    or(
+      eq(s.inboxItem.kind, "request"),
+      isNull(s.task.id),
+      notInArray(s.task.status, ["trash", "done"]),
+    ),
     or(ne(s.inboxItem.kind, "suggestion"), isNull(s.comment.resolvedAt)),
     ...(includeIdeas
       ? [

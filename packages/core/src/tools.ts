@@ -34,6 +34,7 @@ const groups = {
   asset: "Portfolio products, contacts and levers",
   link: "Portfolio connections",
   win: "Portfolio proof points",
+  request: "Questions and replies. See docs.get requests",
   routine: "Recurring tasks and run evidence",
 };
 
@@ -45,6 +46,7 @@ const ownerSurfaces = new Set(["ai"]);
 
 function address(name: string) {
   const [namespace, ...parts] = name.split(".");
+  if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
   if (["actor", "agent", "token", "person"].includes(namespace))
     return ["people", name];
@@ -115,7 +117,9 @@ export function errorText(error: unknown) {
 }
 
 function properties(op: ManifestEntry) {
-  return (op.input.properties ?? {}) as Fields;
+  const { credential: _credential, ...fields } = (op.input.properties ??
+    {}) as Fields;
+  return fields;
 }
 
 function publicField(field: Field): Field {
