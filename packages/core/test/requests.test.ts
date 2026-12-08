@@ -678,7 +678,6 @@ it("routes only recently connected agents and returns unreachable handoffs to th
     description: "Browser",
     tags: ["browser"],
   });
-  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "approval" });
   const input = {
     ...handoff(hour, "text"),
     deadline: at(hour + 2).toISOString(),
@@ -708,10 +707,6 @@ it("routes only recently connected agents and returns unreachable handoffs to th
   ]);
   const live = await callOp(ctx(requester, hour), "request.handoff", input);
   expect(live.targetId).toBe(receiver.id);
-  await callOp(ctx(owner, hour), "request.decide", {
-    id: live.id,
-    decision: "once",
-  });
 
   await callOp(ctx(owner, hour + 0.1), "actor.update", {
     handle: receiver.handle,
@@ -752,16 +747,25 @@ it("routes only recently connected agents and returns unreachable handoffs to th
     input,
   );
 
-  await callOp(ctx(owner, hour + 1), "request.decide", {
-    id: delayed.id,
-    decision: "once",
-  });
   await callOp(ctx(owner, hour + 1.6), "sweep", {});
   expect(
     (await callOp(ctx(owner, hour + 1.6), "request.list", { id: delayed.id }))
       .requests[0],
   ).toMatchObject({ targetId: null, decision: null, state: "pending" });
-  await callOp(ctx(owner, hour + 1.6), "agent.autonomy", { preset: "safe" });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour + 1.6).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  const recovered = await callOp(ctx(connected, hour + 1.6), "prime", {});
+  expect(recovered.availableNeeds?.map(({ id }) => id)).toContain(delayed.id);
+  expect(
+    await callOp(ctx(connected, hour + 1.6), "request.claim", {
+      id: delayed.id,
+    }),
+  ).toMatchObject({ targetId: receiver.id, decision: "preset" });
+  expect(
+    await callOp(ctx(owner, hour + 1.6), "inbox.list", {}),
+  ).not.toContainEqual(expect.objectContaining({ requestId: delayed.id }));
 });
 
 it("takes a late capability need, resumes after hands needed, and revokes an unread credential", async () => {

@@ -854,7 +854,7 @@ export async function rerouteUnavailableHandoffs(
     const rerouted = await ctx.audit.update("request", row, {
       targetId: null,
       reviewerId: null,
-      routedAt: row.routedAt ?? row.createdAt,
+      routedAt: null,
       decision: null,
       autonomy: null,
       decidedAt: null,
@@ -866,7 +866,6 @@ export async function rerouteUnavailableHandoffs(
     });
     if (
       !recipient.disabledAt &&
-      !row.autonomy &&
       (await canSeeRequestTask({ ...ctx, actor: recipient }, row.taskId))
     )
       await notifyOwner(ctx, rerouted, true);
