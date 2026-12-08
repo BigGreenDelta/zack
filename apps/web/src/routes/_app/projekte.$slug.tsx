@@ -14,6 +14,7 @@ import { ProjectTime } from "../../time/TimeSettings";
 import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
 import { PageTabs } from "../../ui/PageTabs";
+import { docsQuery } from "../../wiki/actions";
 
 const tabs = [
   { id: "aufgaben", label: "Aufgaben" },
@@ -33,6 +34,8 @@ export const Route = createFileRoute("/_app/projekte/$slug")({
     const [projects] = await Promise.all([
       queryClient.query(shellQueries.projects),
       queryClient.query(projectTasksQuery(params.slug)).catch(() => null),
+      // The header links the project's documents; no line growing later.
+      queryClient.query(docsQuery).catch(() => null),
     ]);
     const project = projects.find((p) => p.slug === params.slug);
     return { name: project?.name };

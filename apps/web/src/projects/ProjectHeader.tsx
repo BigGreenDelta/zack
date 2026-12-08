@@ -1,4 +1,5 @@
-import { Link } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useState } from "react";
 import { errorText } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
@@ -11,7 +12,9 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { FieldMessage, Textarea } from "../ui/Input";
 import { IconChevron, IconPencil } from "../ui/icons";
+import { Menu } from "../ui/Menu";
 import { Tooltip } from "../ui/Tooltip";
+import { docsQuery } from "../wiki/actions";
 import { useProjectActions } from "./data";
 import { ProjectSettings } from "./ProjectSettings";
 import { fade } from "./Stand";
@@ -262,6 +265,7 @@ export function ProjectHeader({
             <span className="tabular">
               {open === 0 ? "Nichts offen" : `${open} offen`}
             </span>
+            <ProjectDocs project={project} />
           </span>
         }
         actions={
@@ -284,6 +288,43 @@ export function ProjectHeader({
         open={editing}
         onOpenChange={setEditing}
       />
+    </>
+  );
+}
+
+/** The project's wiki documents, one click from its page. */
+function ProjectDocs({ project }: { project: Project }) {
+  const navigate = useNavigate();
+  const docs = (useQuery(docsQuery).data ?? []).filter(
+    (doc) => doc.project === project.slug && !doc.archivedAt,
+  );
+  if (docs.length === 0) return null;
+  const link =
+    "rounded-[4px] outline-none hover-fine:text-text hover-fine:underline underline-offset-4 focus-visible:outline-solid";
+  const [first] = docs;
+  return (
+    <>
+      <span className="px-1 text-text-3">·</span>
+      {docs.length === 1 && first ? (
+        <Link to="/wiki/$slug" params={{ slug: first.slug }} className={link}>
+          Dokument: {first.title}
+        </Link>
+      ) : (
+        <Menu
+          align="start"
+          label={`Dokumente zu ${project.name}`}
+          trigger={
+            <button type="button" className={cx("tabular", link)}>
+              {docs.length} Dokumente
+            </button>
+          }
+          items={docs.map((doc) => ({
+            label: doc.title,
+            onSelect: () =>
+              void navigate({ to: "/wiki/$slug", params: { slug: doc.slug } }),
+          }))}
+        />
+      )}
     </>
   );
 }
