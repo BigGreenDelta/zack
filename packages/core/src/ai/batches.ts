@@ -30,6 +30,7 @@ export async function extractBatches(
     return extractionResultSchema.parse(await extractor.extract(input));
 
   const tasks: ExtractionResult["tasks"] = [];
+  const ideas: NonNullable<ExtractionResult["ideas"]> = [];
   const timeline = new Map<string, ExtractionResult["timeline"][number]>();
   const statuses = new Map<
     string,
@@ -54,6 +55,11 @@ export async function extractBatches(
         hasEvidence(normalized, draft.evidence),
       ),
     );
+    ideas.push(
+      ...(result.ideas ?? []).filter((draft) =>
+        hasEvidence(normalized, draft.evidence),
+      ),
+    );
     for (const entry of result.timeline) {
       if (!hasEvidence(normalized, entry.evidence)) continue;
       timeline.set(
@@ -69,12 +75,20 @@ export async function extractBatches(
     start = safeBoundary(text, end - overlap);
   }
   tasks.sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0));
+  ideas.sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0));
   const seen = new Set<string>();
+  const seenIdeas = new Set<string>();
   return {
     tasks: tasks.filter((task) => {
       const key = normalizeEvidence(task.title);
       if (seen.has(key)) return false;
       seen.add(key);
+      return true;
+    }),
+    ideas: ideas.filter((idea) => {
+      const key = normalizeEvidence(idea.title);
+      if (seenIdeas.has(key)) return false;
+      seenIdeas.add(key);
       return true;
     }),
     timeline: [...timeline.values()],

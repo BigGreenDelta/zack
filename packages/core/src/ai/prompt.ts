@@ -12,7 +12,9 @@ Use exact slugs and handles from the catalog. A source project is context for un
 
 Use up to five timeline entries for concrete developments, decisions or milestones, even if there are no tasks. Use at most 100 characters for titles and 300 for bodies. Leave at and task empty, and use the provided source date as context. Suggest a project status only when the evidence shows a material change. Suggest at most one concise update per project, with at most five suggestions in total. Skip routine progress, conjecture, and information already in the current status.
 
-For each task, timeline entry and status suggestion, copy one short contiguous quote from the source that directly supports the item. Use at most 180 characters for a quote. Copy the underlying evidence, including original language and punctuation. If there is no supporting passage, omit the item. Do not cite the user instruction or the work catalogs as evidence.`;
+Return up to five distinct new product or service ideas voiced in the source under ideas (stage Funke suggestions). Give each idea a concise German title (max 120 characters) and an optional 1–2 sentence summary of who has which problem. Skip minor feature tweaks to existing tasks or vague remarks.
+
+For each task, idea, timeline entry and status suggestion, copy one short contiguous quote from the source that directly supports the item. Use at most 180 characters for a quote. Copy the underlying evidence, including original language and punctuation. If there is no supporting passage, omit the item. Do not cite the user instruction or the work catalogs as evidence.`;
 
 const voicePrompt = `Turn a dictated voice memo into one task if it contains actionable work.
 Use the speaker's language and phrasing. Remove hesitations, greetings, and filler. Keep names and technical terms. Put the action first in a title of at most 80 characters. Add at most two short prose sentences and 400 characters for details, leaving the body empty if the title suffices. Do not invent details, dates, deadlines, or assignments.

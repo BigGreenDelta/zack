@@ -12,6 +12,7 @@ export type Direction = "accept" | "later" | "pass" | "drop";
 export type InboxCard = {
   key: string;
   kind: InboxKind;
+  isIdea: boolean;
   num: number;
   title: string;
   row: InboxItem;
@@ -40,20 +41,30 @@ const rank: Record<InboxKind, number> = {
 export function buildCards(items: InboxItem[]): InboxCard[] {
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
-    if (item.task == null) continue;
+    if (item.task == null && item.idea == null) continue;
     const key =
       item.kind === "suggestion" || item.kind === "mention"
         ? `${item.kind}:${item.commentId}`
-        : `task:${item.taskId}`;
+        : item.kind === "experiment_due"
+          ? `experiment_due:${item.experimentId}`
+          : item.kind === "idea_revisit"
+            ? `idea_revisit:${item.ideaId}`
+            : item.kind === "idea_draft"
+              ? `idea_draft:${item.ideaId}`
+              : item.kind === "idea_suggestion"
+                ? `idea_suggestion:${item.ideaCommentId}`
+                : `task:${item.taskId}`;
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
   const cards = [...groups].map(([key, group]): InboxCard => {
     const lead = [...group].sort((a, b) => rank[a.kind] - rank[b.kind])[0];
     const oldest = group.reduce((a, b) => (a.createdAt < b.createdAt ? a : b));
+    const isIdea = lead.task == null && lead.idea != null;
     return {
       key,
       kind: lead.kind,
-      num: lead.task as number,
+      isIdea,
+      num: (isIdea ? lead.idea : lead.task) as number,
       title: lead.title ?? "",
       row: lead,
       options:

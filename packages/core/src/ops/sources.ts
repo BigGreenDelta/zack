@@ -39,6 +39,7 @@ import {
   taskNo,
   title,
 } from "./fields.ts";
+import { notifyIdeaInbox } from "./ideas.ts";
 import { createTask, taskAssignment, taskPlacement } from "./tasks.ts";
 import {
   processVoice,
@@ -236,10 +237,20 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             return true;
           });
 
+        const ideaDrafts = [...(result.ideas ?? [])]
+          .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
+          .filter((draft) => {
+            if (!hasEvidence(normalizedSource, draft.evidence)) return false;
+            return validText(() => {
+              checkText(run, "ideaTitle", draft.title, true);
+              checkText(run, "ideaShort", draft.summary, true);
+            });
+          });
+
         const linkedProjects = new Set<string>();
         const duplicates: Record<string, number> = {};
         let aiActor: { id: string } | undefined;
-        if (drafts.length) {
+        if (drafts.length || ideaDrafts.length) {
           [aiActor] = await db
             .select({ id: s.actor.id })
             .from(s.actor)
@@ -299,6 +310,49 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           if (duplicate !== null && openNumbers.has(duplicate))
             duplicates[task.num] = duplicate;
           await audit.flush(`Entwurf Z-${task.num} erstellt.`);
+        }
+        if (ideaDrafts.length) {
+          const existingIdeas = await db
+            .select({ title: s.idea.title })
+            .from(s.idea)
+            .where(isNull(s.idea.archivedAt));
+          const seenIdeaTitles = new Set(
+            existingIdeas.map((i) => normalizeEvidence(i.title)),
+          );
+          const recipient =
+            ctx.actor.kind === "agent" && ctx.actor.ownerId
+              ? ctx.actor.ownerId
+              : ctx.actor.id;
+          let addedIdeas = 0;
+          for (const draft of ideaDrafts) {
+            if (addedIdeas >= 5) break;
+            const key = normalizeEvidence(draft.title);
+            if (seenIdeaTitles.has(key)) continue;
+            seenIdeaTitles.add(key);
+            const proposedIdea = await audit.insert("idea", {
+              title: draft.title,
+              summary: draft.summary ?? null,
+              stage: "funke",
+              draft: true,
+              ownerId: recipient,
+              creatorId: aiActor?.id ?? ctx.actor.id,
+              sourceId: source.id,
+              sourceQuote: draft.evidence,
+              updatedAt: now.toISOString(),
+            });
+            await notifyIdeaInbox(run, {
+              kind: "idea_draft",
+              actorId: recipient,
+              ideaId: proposedIdea.id,
+              ideaNum: proposedIdea.num,
+              ideaTitle: proposedIdea.title,
+              initiatorId: aiActor?.id,
+            });
+            await audit.flush(
+              `Ideen-Vorschlag I-${proposedIdea.num} erstellt.`,
+            );
+            addedIdeas++;
+          }
         }
         if (Object.keys(duplicates).length) meta.duplicates = duplicates;
         if (drafts.length > 7)
