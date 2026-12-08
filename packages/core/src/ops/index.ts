@@ -22,7 +22,7 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
-import { remember, replay, requestedKey } from "./idempotency.ts";
+import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -162,9 +162,12 @@ export async function invokeOpWithEvents(
       at,
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
-    const key = idempotent(operation)
+    const requested = idempotent(operation)
       ? requestedKey(input, ctx.idempotencyKey)
       : undefined;
+    const print = requested ? fingerprint(operation.input, input) : undefined;
+    // An invalid input fails validation below rather than replaying.
+    const key = print ? requested : undefined;
     if (operation.kind === "read") {
       const data = await operation.run(
         { ...ctx, audit: new Audit(ctx.db, identity(stamp(ctx))), afterCommit },
@@ -185,7 +188,7 @@ export async function invokeOpWithEvents(
         // A retry with the same key gets the first result; the shared write
         // lock makes parallel retries wait for the first one's commit.
         const first = key
-          ? await replay(db, current.id, name, key, now)
+          ? await replay(db, current.id, name, key, print ?? "", now)
           : undefined;
         if (first) return { ...first, events: [], liveEvents: [] };
         const prepared = new Audit(db, identity(now.toISOString()));
@@ -200,7 +203,8 @@ export async function invokeOpWithEvents(
             input,
           );
           await audit.flush(operation.summary);
-          if (key) await remember(tx, current.id, name, key, data, now);
+          if (key)
+            await remember(tx, current.id, name, key, print ?? "", data, now);
           return { data, events: audit.eventIds, liveEvents: audit.events };
         };
         if (!prepared.eventIds.length) return run(db);

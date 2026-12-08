@@ -23,7 +23,10 @@ const manifest = [
 const credentials = { url: "https://zack.example.test", token: "zk_test" };
 let dir = "";
 
-async function client(failures: Record<string, number>) {
+async function client(
+  failures: Record<string, number>,
+  brokenBodies: Record<string, number> = {},
+) {
   dir = await mkdtemp(join(tmpdir(), "zack-retry-test-"));
   vi.stubEnv("XDG_CONFIG_HOME", dir);
   vi.resetModules();
@@ -38,6 +41,17 @@ async function client(failures: Record<string, number>) {
       if ((failures[name] ?? 0) > 0) {
         failures[name] -= 1;
         throw new TypeError("socket hang up");
+      }
+      if ((brokenBodies[name] ?? 0) > 0) {
+        brokenBodies[name] -= 1;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("terminated"));
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        );
       }
       return Response.json({ ok: true, data: { num: 7 } });
     }),
@@ -69,4 +83,13 @@ it("does not repeat a write the server cannot recognise as a retry", async () =>
     invoke(credentials, "task.status", { id: 7, status: "done" }),
   ).rejects.toBeInstanceOf(NetworkError);
   expect(keys).toHaveLength(1);
+}, 30_000);
+
+it("repeats a create whose answer broke off while streaming, with the same key", async () => {
+  const { invoke, keys } = await client({}, { "task.create": 1 });
+  await expect(
+    invoke(credentials, "task.create", { title: "Retry" }),
+  ).resolves.toEqual({ num: 7 });
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
 }, 30_000);

@@ -1737,6 +1737,9 @@ export const idempotencyKey = pgTable(
       .references(() => actor.id, { onDelete: "cascade" }),
     key: text("key").notNull(),
     op: text("op").notNull(),
+    // Hash of the validated input without the key; a different input with
+    // the same key is a conflict, not a replay.
+    fingerprint: text("fingerprint").notNull(),
     result: jsonb("result").notNull(),
     createdAt: created(),
   },
