@@ -71,6 +71,7 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             ("Mod+Enter", "Weitere Aufgabe / Kommentar senden"),
         ],
     ),
+    ("Wiki", crate::wiki::SHORTCUTS),
     (
         "Inbox",
         &[
@@ -93,6 +94,11 @@ pub struct Shell {
 impl Shell {
     pub fn cancel_navigation(&mut self) {
         self.navigate_until = None;
+    }
+
+    /// A G sequence was started and waits for its second key.
+    pub fn navigating(&self) -> bool {
+        self.navigate_until.is_some_and(|until| self.clock <= until)
     }
 }
 

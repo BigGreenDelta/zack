@@ -217,6 +217,15 @@ impl State {
     }
 
     pub fn sign_out(&mut self, _: &mut Tx) {
+        if self.wiki.revoked {
+            self.end_revoked_session(true);
+            return;
+        }
+        // Wiki text still on its way is saved (or kept on disk) while the token still works;
+        // the wiki takes no new edits until the session ends or stays.
+        if !self.wiki_sign_out() {
+            return;
+        }
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
                 if revoke(&config).is_err() {
@@ -225,26 +234,51 @@ impl State {
                 Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
             });
         }
+        if self.sign_in.job.is_none() {
+            self.wiki_unlock();
+        }
     }
 
     pub fn finish_device_revocation(&mut self) {
+        self.end_revoked_session(false);
+    }
+
+    /// The token is gone: wiki text the server can no longer take is kept on disk first.
+    /// Text that can be kept nowhere holds the session until the user signs out again.
+    fn end_revoked_session(&mut self, confirmed: bool) {
+        if !self.wiki_revoked(confirmed) {
+            return;
+        }
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
                 Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
             });
         }
+        if self.sign_in.job.is_none() {
+            self.wiki_unlock();
+        }
     }
 
     pub fn sign_out_locally(&mut self, _: &mut Tx) {
+        if self.wiki.revoked {
+            self.end_revoked_session(true);
+            return;
+        }
         if let Some(config) = self
             .config
             .clone()
             .filter(|_| self.sign_in.local_sign_out_available)
         {
+            if !self.wiki_sign_out() {
+                return;
+            }
             self.auth_job(move || {
                 config.remove()?;
                 Ok(Outcome::SignedOut { local_only: true, cleanup_error: None })
             });
+            if self.sign_in.job.is_none() {
+                self.wiki_unlock();
+            }
         }
     }
 
@@ -272,6 +306,7 @@ impl State {
                 tx.focus("login-code", true);
             }
             Ok(Outcome::RevocationUnconfirmed) => {
+                self.wiki_unlock();
                 self.sign_in.local_sign_out_available = true;
                 self.error = Some("Zum Abmelden braucht Zack eine Verbindung zum Server.".into());
             }
@@ -296,14 +331,13 @@ impl State {
                 self.palette = None;
                 self.picker = None;
                 self.history = crate::views::history::History::default();
-                self.docs = None;
-                self.doc = None;
                 tx.clear_secret_clipboard();
                 self.agents = crate::views::agents::Agents::default();
                 self.settings = None;
                 self.projects = crate::views::projects::Projects::default();
                 self.timeline = crate::views::timeline::Timeline::default();
                 self.graph = crate::views::graph::Graph::default();
+                self.wiki = crate::wiki::Wiki::default();
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);
@@ -313,6 +347,7 @@ impl State {
             }
             Ok(Outcome::Loaded(None)) => self.focus_login(tx),
             Err(error) => {
+                self.wiki_unlock();
                 self.error = Some(error);
                 if self.onboarding() && self.sign_in.sent_to.is_none() {
                     self.focus_login(tx);

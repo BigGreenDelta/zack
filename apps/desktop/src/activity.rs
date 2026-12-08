@@ -7,7 +7,12 @@ use rune::Tx;
 
 #[derive(Default)]
 pub struct Activity {
-    undo: Vec<Undo>,
+    /// Undo receipts, oldest first, each with an id so a finished undo settles the receipt
+    /// it was started for even when newer ones were added meanwhile.
+    undo: Vec<(u64, Undo)>,
+    next: u64,
+    /// The receipt whose undo is on its way.
+    running: Option<u64>,
     pub notice: Option<(String, bool)>,
     notice_until: Option<f64>,
     error: Option<(String, f64)>,
@@ -123,7 +128,8 @@ impl State {
     }
 
     pub fn record_undo(&mut self, undo: Undo, caption: Option<String>) {
-        self.activity.undo.push(undo.clone());
+        self.activity.next += 1;
+        self.activity.undo.push((self.activity.next, undo.clone()));
         self.undo = Some(undo);
         if let Some(caption) = caption {
             self.notice(caption, true);
@@ -131,33 +137,69 @@ impl State {
     }
 
     pub fn undo_last(&mut self, tx: &mut Tx) {
+        if self.activity.running.is_some() {
+            self.notice("Rückgängig läuft noch.", false);
+            return;
+        }
         if self.pending.is_some() {
             return;
         }
-        if let Some(undo) = self.undo.clone() {
-            self.submit(Edit::Undo(undo), Submitted::Undo, tx);
-        } else {
+        let Some((id, undo)) = self.activity.undo.last().cloned() else {
             self.notice("Nichts zum Rückgängigmachen.", false);
+            return;
+        };
+        self.activity.running = Some(id);
+        let started = match undo {
+            Undo::Wiki(action) => self.wiki_undo(action, tx),
+            undo => {
+                self.submit(Edit::Undo(undo), Submitted::Undo, tx);
+                true
+            }
+        };
+        if !started {
+            self.activity.running = None;
         }
     }
 
+    fn sync_undo(&mut self) {
+        self.undo = self.activity.undo.last().map(|(_, undo)| undo.clone());
+    }
+
     pub fn forget_reverted_event(&mut self, id: &str) {
-        self.activity.undo.retain_mut(|receipt| match receipt {
+        self.activity.undo.retain_mut(|(_, receipt)| match receipt {
             Undo::Remote { events, inverse } => {
                 events.retain(|event| event != id);
                 !events.is_empty() || inverse.is_some()
             }
+            Undo::Wiki(action) => action.forget_event(id),
             Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) => true,
         });
-        self.undo = self.activity.undo.last().cloned();
+        self.sync_undo();
+    }
+
+    /// The receipt the running undo was started for (the newest one when none runs).
+    fn settle_undo(&mut self, remaining: Option<Undo>, done: bool) {
+        let remaining_was_some = remaining.is_some();
+        let id = self.activity.running.take().or_else(|| self.activity.undo.last().map(|(id, _)| *id));
+        if let Some(at) = self.activity.undo.iter().position(|(receipt, _)| Some(*receipt) == id) {
+            match remaining.and_then(|undo| still_open(undo, &self.activity.undo[at].1)) {
+                Some(undo) => self.activity.undo[at].1 = undo,
+                None if remaining_was_some || done => {
+                    self.activity.undo.remove(at);
+                }
+                None => {}
+            }
+        }
+        self.sync_undo();
+    }
+
+    /// An undo failed: its receipt stays, cut down to `remaining` when part of it went through.
+    pub fn abandon_undo(&mut self, remaining: Option<Undo>) {
+        self.settle_undo(remaining, false);
     }
 
     pub fn finish_undo(&mut self, remaining: Option<Undo>) {
-        self.activity.undo.pop();
-        if let Some(undo) = remaining {
-            self.activity.undo.push(undo);
-        }
-        self.undo = self.activity.undo.last().cloned();
+        self.settle_undo(remaining, true);
         if self.error.is_none() {
             self.notice("Rückgängig gemacht.", false);
         } else {
@@ -198,6 +240,20 @@ impl State {
         }
         changed
     }
+}
+
+/// What an undo left to do, without the events pruned from its receipt meanwhile (reverted in
+/// Verlauf while the undo ran); `None` when nothing is left.
+fn still_open(mut remaining: Undo, receipt: &Undo) -> Option<Undo> {
+    let left = match (&mut remaining, receipt) {
+        (Undo::Wiki(action), Undo::Wiki(current)) => action.keep_events_of(current),
+        (Undo::Remote { events, inverse }, Undo::Remote { events: current, .. }) => {
+            events.retain(|event| current.contains(event));
+            !events.is_empty() || inverse.is_some()
+        }
+        _ => true,
+    };
+    left.then_some(remaining)
 }
 
 #[cfg(test)]
