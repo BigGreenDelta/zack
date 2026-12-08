@@ -396,7 +396,11 @@ const search = defineOp({
           )
           .limit(max),
         ctx.db
-          .select({ slug: s.doc.slug, title: s.doc.title })
+          .select({
+            slug: s.doc.slug,
+            title: s.doc.title,
+            snippet: docSnippet(query),
+          })
           .from(s.doc)
           .where(
             and(
@@ -467,9 +471,33 @@ const search = defineOp({
           .limit(max),
       ],
     );
-    return { tasks, projects, docs, ideas, ...portfolio, actors };
+    return {
+      tasks,
+      projects,
+      docs: docs.map((doc) => ({ ...doc, snippet: snippetText(doc.snippet) })),
+      ideas,
+      ...portfolio,
+      actors,
+    };
   },
 });
+
+/** Up to 200 characters of a page body around the first match, or null. */
+function docSnippet(query: string) {
+  const at = sql`strpos(lower(${s.doc.bodyMd}), ${query.toLowerCase()})`;
+  return sql<string | null>`case when ${at} > 0 then
+    substring(${s.doc.bodyMd} from greatest(1, ${at} - 60) for 200) end`;
+}
+/** The snippet as plain text: Markdown syntax and line breaks removed. */
+function snippetText(snippet: string | null) {
+  if (!snippet) return null;
+  return snippet
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)?/g, "$1")
+    .replace(/^\s*(?:[#>]+|[-*+]|\d+[.)]|- \[[ xX]\])\s+/gm, "")
+    .replace(/[*_`~=]{1,3}|<\/?[A-Za-z][^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 const cursor = alias(s.event, "cursor");
 

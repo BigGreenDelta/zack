@@ -362,6 +362,14 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         };
       return { text: `hat das Projekt ${name} geändert`, target };
     }
+    case "doc.pin":
+    case "doc.unpin":
+      return {
+        text:
+          event.op === "doc.pin"
+            ? "hat eine Wiki-Seite angeheftet"
+            : "hat eine Wiki-Seite vom Anheften gelöst",
+      };
     case "timeline.add":
     case "timeline.remove": {
       const project = lookup.project(row.projectId);

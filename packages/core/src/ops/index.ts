@@ -32,11 +32,13 @@ import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { wikiOps } from "./wiki.ts";
 
 export const operations = [
   ...taskOps,
   ...collaborationOps,
   ...projectOps,
+  ...wikiOps,
   ...sourceOps,
   ...peopleOps,
   ...removeActorOps,

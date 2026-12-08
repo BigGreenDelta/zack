@@ -642,16 +642,36 @@ export async function validateDocPlacement(
       validation("Move child documents before changing the project.");
   }
 }
-async function docView(ctx: Pick<RunContext, "db" | "origin">, doc: Doc) {
-  const project = doc.projectId
-    ? await ctx.db.query.project.findFirst({
-        columns: { slug: true },
-        where: eq(s.project.id, doc.projectId),
-      })
-    : undefined;
+async function docView(
+  ctx: Pick<RunContext, "db" | "origin" | "actor">,
+  doc: Doc,
+) {
+  const [project, editor, pin] = await Promise.all([
+    doc.projectId
+      ? ctx.db.query.project.findFirst({
+          columns: { slug: true },
+          where: eq(s.project.id, doc.projectId),
+        })
+      : undefined,
+    ctx.db.query.actor.findFirst({
+      columns: { handle: true },
+      where: eq(s.actor.id, doc.updatedBy),
+    }),
+    ctx.db.query.docPin.findFirst({
+      columns: { createdAt: true },
+      where: and(
+        eq(s.docPin.docId, doc.id),
+        eq(s.docPin.actorId, ctx.actor.id),
+      ),
+    }),
+  ]);
   return {
     ...doc,
     project: project?.slug ?? null,
+    /** Handle of whoever changed the page last. */
+    editor: editor?.handle ?? null,
+    /** When the caller pinned the page, or null. */
+    pinnedAt: pin?.createdAt ?? null,
     url: workspaceUrl(ctx, `/wiki/${doc.slug}`),
   };
 }
@@ -689,10 +709,14 @@ const docList = defineOp({
   input: z.strictObject({
     project: projectRef.optional(),
     archived: z.boolean().optional().describe("Include archived documents."),
+    pinned: z
+      .boolean()
+      .optional()
+      .describe("Only documents you pinned, in the order you pinned them."),
     limit,
     offset,
   }),
-  async handler(ctx, { project, archived, limit, offset }) {
+  async handler(ctx, { project, archived, pinned, limit, offset }) {
     const parent = project ? await getProject(ctx, project) : undefined;
     return ctx.db
       .select({
@@ -703,17 +727,30 @@ const docList = defineOp({
         project: s.project.slug,
         sort: s.doc.sort,
         updatedAt: s.doc.updatedAt,
+        editor: s.actor.handle,
+        pinnedAt: s.docPin.createdAt,
         archivedAt: s.doc.archivedAt,
       })
       .from(s.doc)
       .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
+      .leftJoin(s.actor, eq(s.actor.id, s.doc.updatedBy))
+      .leftJoin(
+        s.docPin,
+        and(eq(s.docPin.docId, s.doc.id), eq(s.docPin.actorId, ctx.actor.id)),
+      )
       .where(
         and(
           parent ? eq(s.doc.projectId, parent.id) : undefined,
           archived ? undefined : isNull(s.doc.archivedAt),
+          pinned ? isNotNull(s.docPin.id) : undefined,
         ),
       )
-      .orderBy(s.doc.sort, s.doc.title, s.doc.slug)
+      .orderBy(
+        ...(pinned ? [s.docPin.createdAt] : []),
+        s.doc.sort,
+        s.doc.title,
+        s.doc.slug,
+      )
       .limit(limit ?? 100)
       .offset(offset ?? 0);
   },
@@ -812,6 +849,29 @@ const docEdit = defineOp({
     );
   },
 });
+/** Pages under one parent (or at the top of one project), in tree order. */
+function siblingDocs(
+  ctx: RunContext,
+  parentId: string | null,
+  projectId: string | null,
+) {
+  return ctx.db
+    .select()
+    .from(s.doc)
+    .where(
+      and(
+        parentId
+          ? eq(s.doc.parentId, parentId)
+          : and(
+              isNull(s.doc.parentId),
+              sql`${s.doc.projectId} is not distinct from ${projectId}`,
+            ),
+        isNull(s.doc.archivedAt),
+      ),
+    )
+    .orderBy(s.doc.sort, s.doc.title, s.doc.slug);
+}
+
 const docMove = defineOp({
   name: "doc.move",
   summary: "Move or reorder a wiki document.",
@@ -822,13 +882,70 @@ const docMove = defineOp({
     parent: docFields.parent,
     project: docFields.project,
     sort: docFields.sort,
+    before: slug
+      .optional()
+      .describe("Place directly before this page, under its parent."),
+    after: slug
+      .optional()
+      .describe("Place directly after this page, under its parent."),
   }),
-  async handler(ctx, { slug, project, parent, sort }) {
+  async handler(ctx, { slug, project, parent, sort, before, after }) {
     const doc = await getDoc(ctx, slug);
-    return updateDoc(ctx, doc, {
-      ...(await docPlacement(ctx, project, parent, doc)),
-      sort,
+    const anchorSlug = before ?? after;
+    if (before && after) validation("Use before or after, not both.");
+    if (anchorSlug && sort !== undefined)
+      validation("Use sort or before/after, not both.");
+    let placement: { parentId: string | null; projectId: string | null };
+    let order: Doc[] | undefined;
+    if (anchorSlug) {
+      const anchor = await getDoc(ctx, anchorSlug);
+      if (anchor.id === doc.id)
+        validation("A page cannot be placed next to itself.");
+      placement = { parentId: anchor.parentId, projectId: anchor.projectId };
+      const asked = await docPlacement(ctx, project, parent, doc);
+      if (
+        (parent !== undefined && asked.parentId !== placement.parentId) ||
+        (project !== undefined && asked.projectId !== placement.projectId)
+      )
+        validation(
+          "before/after: The page you place next to has a different parent or project.",
+        );
+      await validateDocPlacement(
+        ctx.db,
+        { id: doc.id, ...placement },
+        doc.projectId !== placement.projectId,
+      );
+      const siblings = (
+        await siblingDocs(ctx, placement.parentId, placement.projectId)
+      ).filter((row) => row.id !== doc.id);
+      const index = siblings.findIndex((row) => row.id === anchor.id);
+      siblings.splice(before ? index : index + 1, 0, doc);
+      order = siblings;
+    } else {
+      placement = await docPlacement(ctx, project, parent, doc);
+      const moved =
+        placement.parentId !== doc.parentId ||
+        placement.projectId !== doc.projectId;
+      if (sort === undefined && moved) {
+        // A page moved into a new parent goes to the end of its siblings.
+        const siblings = await siblingDocs(
+          ctx,
+          placement.parentId,
+          placement.projectId,
+        );
+        const last = siblings.filter((row) => row.id !== doc.id).at(-1);
+        sort = last ? last.sort + 10 : 0;
+      }
+    }
+    // Moving changes no text: no version, and an open editor keeps its base.
+    const changed = await ctx.audit.update("doc", doc, {
+      ...placement,
+      sort: order ? order.indexOf(doc) * 10 + 10 : (sort ?? doc.sort),
     });
+    for (const [index, sibling] of (order ?? []).entries())
+      if (sibling !== doc && sibling.sort !== index * 10 + 10)
+        await ctx.audit.update("doc", sibling, { sort: index * 10 + 10 });
+    return docView(ctx, changed);
   },
 });
 const docArchive = defineOp({
