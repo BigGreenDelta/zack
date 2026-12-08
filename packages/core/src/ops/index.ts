@@ -1,8 +1,7 @@
-import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
-import { actor } from "../db/schema.ts";
+import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { audit, overview } from "../time/audit.ts";
@@ -23,11 +22,13 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
-import { peopleOps } from "./people.ts";
+import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
 import { removeActorOps } from "./remove-actors.ts";
+import { getSecret, revokeSecret } from "./request-secrets.ts";
+import { requestOps } from "./requests.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
@@ -61,6 +62,9 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...requestOps,
+  getSecret,
+  revokeSecret,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
@@ -145,6 +149,7 @@ export async function invokeOpWithEvents(
   if (ctx.readonly && operation.kind !== "read")
     throw new OpError("forbidden", "Only read operations are available.");
   try {
+    if (ctx.deadline) remainingTime(ctx.deadline);
     const identity = (at: string) => ({
       actorId: ctx.via === "system" ? null : ctx.actor.id,
       via: ctx.via,
@@ -160,25 +165,25 @@ export async function invokeOpWithEvents(
       );
       return { data };
     }
-    const result = await writeTransaction(ctx.db, async (db) => {
-      const [current] = await db
-        .select()
-        .from(actor)
-        .where(eq(actor.id, ctx.actor.id));
-      if (!current || current.disabledAt)
-        throw new OpError(
-          "forbidden",
-          "This actor is disabled or no longer exists.",
+    const result = await writeTransaction(
+      ctx.db,
+      async (db) => {
+        const current = await currentWriteActor(ctx, db);
+        const now = ctx.clock?.() ?? ctx.now;
+        const audit = new Audit(db, identity(now.toISOString()));
+        if (ctx.deadline) {
+          remainingTime(ctx.deadline);
+          ctx.deadline.onWriteStart?.();
+        }
+        const data = await operation.run(
+          { ...ctx, actor: current, now, db, audit, afterCommit },
+          input,
         );
-      const now = ctx.clock?.() ?? ctx.now;
-      const audit = new Audit(db, identity(now.toISOString()));
-      const data = await operation.run(
-        { ...ctx, actor: current, now, db, audit, afterCommit },
-        input,
-      );
-      await audit.flush(operation.summary);
-      return { data, events: audit.eventIds, liveEvents: audit.events };
-    });
+        await audit.flush(operation.summary);
+        return { data, events: audit.eventIds, liveEvents: audit.events };
+      },
+      ctx.deadline,
+    );
     const settle = (db: OpContext["db"]) => {
       ctx.bus?.publish(result.liveEvents);
       startJobs(afterCommit, { ...ctx, db });

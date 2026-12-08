@@ -22,6 +22,7 @@ export type InboxCard = {
 };
 
 const rank: Record<InboxKind, number> = {
+  request: 0,
   draft: 0,
   idea_draft: 0,
   approval: 1,
@@ -41,6 +42,7 @@ const rank: Record<InboxKind, number> = {
 export function buildCards(items: InboxItem[]): InboxCard[] {
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
+    if (item.kind === "request") continue;
     if (item.task == null && item.idea == null && !item.portfolioSuggestionId)
       continue;
     const key = item.portfolioSuggestionId
@@ -81,6 +83,7 @@ export function buildCards(items: InboxItem[]): InboxCard[] {
 }
 
 export const eyebrow: Record<InboxKind, string> = {
+  request: "Frage an dich",
   assigned: "Neu für dich",
   answer: "Frage an dich",
   draft: "Entwurf",
@@ -103,6 +106,7 @@ export const directionLabels: Record<
   InboxKind,
   Record<Direction, DirectionLabel>
 > = {
+  request: { later: null, accept: null, pass: null, drop: null },
   time_submitted: { later: null, accept: null, pass: null, drop: null },
   time_rejected: { later: null, accept: null, pass: null, drop: null },
   assigned: {
