@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useMe } from "../shell/data";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { Button } from "../ui/Button";
@@ -15,6 +15,8 @@ import {
   bundleLabel,
   grantee,
   type KeyRow,
+  liveBundles,
+  nextGrantEnd,
   overviewQuery,
   until,
 } from "./model";
@@ -34,7 +36,15 @@ export function KeysPage() {
   const { data, isError } = useQuery(overviewQuery);
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<Open>(null);
-  const bundles = (data?.bundles ?? [])
+  // A grant stops showing as running the moment it ends.
+  const [now, setNow] = useState(() => new Date());
+  const wait = nextGrantEnd(data?.bundles ?? [], now);
+  useEffect(() => {
+    if (wait === null) return;
+    const timer = setTimeout(() => setNow(new Date()), wait + 250);
+    return () => clearTimeout(timer);
+  }, [wait]);
+  const bundles = liveBundles(data?.bundles ?? [], now)
     .filter((b) => b.keys.length || (b.mine && !b.personal))
     // Shared bundles first, then the person's own keys.
     .toSorted(

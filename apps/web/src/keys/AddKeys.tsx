@@ -22,6 +22,7 @@ import {
   parseEnvBlock,
 } from "./env";
 import { bundleLabel, listNames, type Overview, storedNote } from "./model";
+import { type Saved, saveSteps } from "./save";
 
 const NEW = "\u0000new";
 
@@ -83,6 +84,8 @@ function Form({
   const ids = useId();
   // Values of a pasted block wait here for the one save; never in state.
   const pasted = useRef<Map<string, string>>(new Map());
+  // What a failed save already did, so the retry continues from there.
+  const saved = useRef<Saved>(new Map());
   useEffect(() => () => pasted.current.clear(), []);
 
   // Where each name lives already, among the bundles I can see.
@@ -142,20 +145,47 @@ function Form({
           }));
         if (!fresh.length && !replaced.length)
           throw new Error("Es gibt nichts Neues zu speichern.");
-        if (bundle && target === NEW && fresh.length)
-          await createBundle(
-            bundle,
-            fresh.map((e) => e.name),
-          );
-        if (fresh.length)
-          await op("key.import", { entries: entries(fresh), bundle });
-        // Existing names stay where they are; only their value changes.
-        if (replaced.length)
-          await op("key.import", {
-            entries: entries(replaced),
-            overwrite: true,
-          });
+        const names = (list: { name: string }[]) => list.map((e) => e.name);
+        await saveSteps(
+          [
+            ...(bundle && target === NEW && fresh.length
+              ? [
+                  {
+                    id: `create:${bundle}`,
+                    done: `Sammlung „${bundle}“ angelegt`,
+                    run: () => createBundle(bundle, names(fresh)),
+                  },
+                ]
+              : []),
+            ...(fresh.length
+              ? [
+                  {
+                    id: `import:${bundle ?? ""}:${names(fresh)}`,
+                    done: `${listNames(names(fresh))} gespeichert`,
+                    run: () =>
+                      op("key.import", { entries: entries(fresh), bundle }),
+                  },
+                ]
+              : []),
+            // Existing names stay where they are; only their value changes.
+            ...(replaced.length
+              ? [
+                  {
+                    id: `replace:${names(replaced)}`,
+                    done: `${listNames(names(replaced))} ersetzt`,
+                    run: () =>
+                      op("key.import", {
+                        entries: entries(replaced),
+                        overwrite: true,
+                      }),
+                  },
+                ]
+              : []),
+          ],
+          saved.current,
+        );
         pasted.current.clear();
+        saved.current.clear();
         toast(
           `${listNames([...fresh, ...replaced].map((e) => e.name))} gespeichert.`,
         );
@@ -174,9 +204,28 @@ function Form({
         throw new Error(
           `${key} gibt es schon in ${bundleLabel(holderOf)}. Öffne ihn dort, um den Wert zu wechseln.`,
         );
-      if (bundle && target === NEW) await createBundle(bundle, [key]);
-      // Straight from the masked field to the server, never into React state.
-      await op("key.set", { name: key, bundle, credential: input.value });
+      const credential = input.value;
+      await saveSteps(
+        [
+          ...(bundle && target === NEW
+            ? [
+                {
+                  id: `create:${bundle}`,
+                  done: `Sammlung „${bundle}“ angelegt`,
+                  run: () => createBundle(bundle, [key]),
+                },
+              ]
+            : []),
+          {
+            id: `set:${bundle ?? ""}:${key}`,
+            done: `${key} gespeichert`,
+            // Straight from the masked field to the server, never into React state.
+            run: () => op("key.set", { name: key, bundle, credential }),
+          },
+        ],
+        saved.current,
+      );
+      saved.current.clear();
       input.value = "";
       toast(`${key} gespeichert.`);
       await client.invalidateQueries({ queryKey: ["op"] });

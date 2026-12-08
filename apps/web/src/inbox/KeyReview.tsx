@@ -64,13 +64,39 @@ export async function outcome(batch: string, agent: string, next?: string) {
   return parts.join(" ");
 }
 
-/** When the time starts and who decides after this person. */
-export function keyTiming(card: Card) {
-  const next = card.items.find((i) => i.next)?.next;
+/**
+ * When each key's time starts: at this approval for keys this person
+ * decides alone, after the bundle owner's for the others. `ticked` limits
+ * it to the keys still chosen on the card.
+ */
+export function keyTiming(card: Card, ticked?: string[]) {
   const time = minutesText(card.minutes);
-  if (next)
-    return `Gilt ${time}, sobald auch ${next.name} freigibt, denn es ist die Sammlung von ${next.name}.`;
-  return `Gilt ${time} ab deiner Freigabe.`;
+  const chosen = (keys: string[]) =>
+    ticked ? keys.filter((k) => ticked.includes(k)) : keys;
+  const now = card.items.filter((i) => !i.next).flatMap((i) => chosen(i.keys));
+  const later = new Map<string, string[]>();
+  for (const i of card.items)
+    if (i.next && chosen(i.keys).length)
+      later.set(i.next.name, [
+        ...(later.get(i.next.name) ?? []),
+        ...chosen(i.keys),
+      ]);
+  if (!later.size) return `Gilt ${time} ab deiner Freigabe.`;
+  if (!now.length && later.size === 1) {
+    const [name] = later.keys();
+    return `Gilt ${time}, sobald auch ${name} freigibt, denn es ist die Sammlung von ${name}.`;
+  }
+  const parts = [
+    ...(now.length
+      ? [
+          `${listNames(now)} ${now.length > 1 ? "gelten" : "gilt"} ab deiner Freigabe`,
+        ]
+      : []),
+    ...[...later].map(
+      ([name, keys]) => `${listNames(keys)} erst, wenn auch ${name} freigibt`,
+    ),
+  ];
+  return `Je ${time}: ${parts.join(", ")}.`;
 }
 
 /** What the person decides on, in full: who decided before, which collection, which machine and task. */
@@ -153,7 +179,7 @@ export function keyReviewCard({
     title: keySentence(card, review.stage, me, true),
     why: `Wofür: ${card.reason}`,
     ask: values.length
-      ? keyTiming(card)
+      ? keyTiming(card, values)
       : "Kein Schlüssel ausgewählt. Wähle mindestens einen oder lehne ab.",
     facts: keyFacts(card),
     selection: {
