@@ -1525,3 +1525,61 @@ it("delivers a directed question only to the named active person", async () => {
     }),
   ).rejects.toMatchObject({ code: "validation" });
 });
+
+it("shows request and linked inbox history only to participants", async () => {
+  const hour = 32;
+  const signedIn = (actor: Actor) => ({
+    ...ctx(actor, hour),
+    via: "ui" as const,
+  });
+  const preview = "Vertraulicher Freigabewert.";
+  const approval = await callOp(ctx(requester, hour), "request.approval", {
+    deadline: question(hour).deadline,
+    payload: {
+      kind: "run-task",
+      target: "Geplante Aktion",
+      values: [{ name: "hinweis", value: preview }],
+    },
+  });
+  const item = (
+    await callOp(signedIn(owner), "inbox.list", { includeAllKinds: true })
+  ).find((row) => row.requestId === approval.id);
+  if (!item) throw new Error("Missing approval inbox item");
+  await callOp(signedIn(owner), "inbox.clear", {
+    id: item.id,
+    action: preview,
+  });
+
+  const events = (actor: Actor) =>
+    Promise.all([
+      callOp(signedIn(actor), "history.list", {
+        entity: "request",
+        entityId: approval.id,
+      }),
+      callOp(signedIn(actor), "history.list", {
+        entity: "inbox_item",
+        entityId: item.id,
+      }),
+    ]);
+  const owned = await events(owner);
+  expect(owned[0]).toContainEqual(
+    expect.objectContaining({
+      after: expect.objectContaining({
+        approval: expect.objectContaining({
+          payload: expect.objectContaining({
+            values: [{ name: "hinweis", value: preview }],
+          }),
+        }),
+      }),
+    }),
+  );
+  expect(owned[1]).toContainEqual(
+    expect.objectContaining({
+      after: expect.objectContaining({ action: preview }),
+    }),
+  );
+  expect(await events(outsider)).toEqual([[], []]);
+  await expect(
+    callOp(signedIn(outsider), "history.revert", { id: owned[1][0].id }),
+  ).rejects.toMatchObject({ code: "not_found" });
+});
