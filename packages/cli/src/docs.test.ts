@@ -181,9 +181,11 @@ describe.each([...docs.values()])(
           async () => "",
         );
         const op = ops.get(command.op.name);
+        const idSchema = command.op.input.properties?.id;
         const values =
           input.id === "<id>" &&
-          command.op.input.properties?.id?.format === "uuid"
+          typeof idSchema === "object" &&
+          idSchema.format === "uuid"
             ? { ...input, id: "00000000-0000-4000-8000-000000000001" }
             : input;
         const parsed = op?.input.safeParse(values);
