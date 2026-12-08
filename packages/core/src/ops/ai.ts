@@ -85,14 +85,17 @@ const aiUsage = defineOp({
   handler: (ctx) => usage(ctx),
 });
 
-const modelId = z
-  .string()
-  .trim()
-  .regex(
-    /^[a-z0-9][a-z0-9.-]{2,80}$/u,
-    "Use a model id such as claude-haiku-5-5.",
-  )
-  .nullable();
+// A function, not a shared schema: a reused schema becomes a $defs
+// reference in the advertised JSON schema, which MCP clients cannot resolve.
+const modelId = () =>
+  z
+    .string()
+    .trim()
+    .regex(
+      /^[a-z0-9][a-z0-9.-]{2,80}$/u,
+      "Use a model id such as claude-haiku-5-5.",
+    )
+    .nullable();
 
 const aiConfigure = defineOp({
   name: "ai.configure",
@@ -108,9 +111,9 @@ const aiConfigure = defineOp({
       .describe("Monthly budget in US dollars; 0 turns background AI off."),
     tiers: z
       .strictObject({
-        fast: modelId.optional(),
-        balanced: modelId.optional(),
-        deep: modelId.optional(),
+        fast: modelId().optional(),
+        balanced: modelId().optional(),
+        deep: modelId().optional(),
       })
       .optional()
       .describe(
