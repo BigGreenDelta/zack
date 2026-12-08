@@ -1,7 +1,7 @@
 import { schema } from "@zack/core";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
-import { openActionView, openTaskModal } from "./actions";
+import { fingerprint, openActionView, openTaskModal } from "./actions";
 import { slackClient } from "./client";
 import { type SlackConfig, slackConfig } from "./config";
 import { hasSession, sessionKey, stopSession } from "./conversation";
@@ -350,7 +350,11 @@ function interactionPlan(
   }
 
   if (body.type === "message_action" && body.callback_id === "zack_task") {
-    const message = (body.message ?? {}) as { text?: string; ts?: string };
+    const message = (body.message ?? {}) as {
+      text?: string;
+      ts?: string;
+      user?: string;
+    };
     const channel = (body.channel as { id?: string } | undefined)?.id;
     const trigger = body.trigger_id;
     if (typeof trigger !== "string") return invalid();
@@ -369,6 +373,7 @@ function interactionPlan(
         channel,
         ts: message.ts,
         text: message.text ?? "",
+        own: message.user === user,
       });
       return ack();
     };
@@ -431,12 +436,18 @@ function interactionPlan(
         response_action: "errors",
         errors: { title: "Ein Titel fehlt." },
       });
-    let meta: { channel?: string; ts?: string } = {};
+    let meta: { channel?: string; ts?: string; pre?: string[] } = {};
     try {
       meta = JSON.parse(view.private_metadata ?? "{}");
     } catch {
       meta = {};
     }
+    const text = field("body")?.trim();
+    // Text kept as it came from someone else's message is not the person's own.
+    const kept = Array.isArray(meta.pre) ? meta.pre : [];
+    const imported =
+      kept.includes(fingerprint(title)) ||
+      (!!text && kept.includes(fingerprint(text)));
     return {
       id: `${team}:submit:${view.id}`,
       payload: {
@@ -446,9 +457,10 @@ function interactionPlan(
         channel: slackId(meta.channel) ? meta.channel : undefined,
         messageTs: timestamp(meta.ts) ? meta.ts : undefined,
         title,
-        body: field("body")?.trim(),
+        body: text,
         assignee: field("assignee"),
         project: field("project"),
+        imported,
       },
     };
   }

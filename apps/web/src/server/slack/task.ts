@@ -25,6 +25,8 @@ export async function slackTask(
     project?: string;
   },
   link?: string,
+  /** Text taken over from someone else's message: recorded as approved, not written. */
+  imported = false,
 ) {
   const byName = (name: string) => {
     const op = operations.find((operation) => operation.name === name);
@@ -52,6 +54,7 @@ export async function slackTask(
       actorId: person.id,
       via: "slack",
       op: "task.create",
+      proposed: imported,
       at: now.toISOString(),
     });
     const run = {

@@ -607,13 +607,17 @@ async function requestText(lookup: Lookup, payload: TurnPayload) {
     if (handles.has(id) || id === payload.botUser) continue;
     const { actor } = await lookup(id).catch(() => ({ actor: undefined }));
     // Someone outside Zack stays unresolved; the marker never matches a handle.
-    handles.set(id, actor ? `@${actor.handle}` : unresolvedMention);
+    // Blanks around it: a mention glued to a word ("für<@U1>") stays a mention.
+    handles.set(id, actor ? ` @${actor.handle} ` : ` ${unresolvedMention} `);
   }
   const text = readable(
-    payload.text.replace(/<#[A-Z0-9]+(?:\|[^>]*)?>/g, "#kanal"),
+    payload.text
+      .replace(/<#[A-Z0-9]+(?:\|[^>]*)?>/g, "#kanal")
+      // A link names a task by where it leads, never by its label.
+      .replace(/<(https?:[^>|]+)\|[^>]*z-\d[^>]*>/gi, "<$1>"),
     handles,
     payload.botUser,
-  );
+  ).replace(/[ \t]{2,}/g, " ");
   if (text) return text;
   return payload.files?.length
     ? "Mach aus dem Anhang Aufgaben."
