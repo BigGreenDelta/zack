@@ -66,11 +66,14 @@ export type OpContext = {
 export type GrantService = {
   /** Claim a pending device request for the signed-in person and describe it. */
   deviceRequest(userCode: string): Promise<DeviceRequest>;
-  /** Approve (with the chosen scope) or deny a device request. */
+  /**
+   * Approve (with the chosen scope) or deny a device request. Approving
+   * returns its device code, the exact grant the approval is bound to.
+   */
   decideDevice(
     userCode: string,
     decision: { approve: true; scope: string } | { approve: false },
-  ): Promise<void>;
+  ): Promise<string | null>;
   /** Describe the OAuth client behind a signed authorization query. */
   authorizationRequest(query: string): Promise<DeviceRequest>;
   /** Finish or refuse a browser authorization; returns where to go next. */

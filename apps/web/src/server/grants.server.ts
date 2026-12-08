@@ -103,10 +103,12 @@ export async function createGrants(headers: Headers): Promise<GrantService> {
         await auth.api
           .deviceApprove({ body: { userCode: row.userCode }, headers })
           .catch(authError);
-      } else
-        await auth.api
-          .deviceDeny({ body: { userCode: row.userCode }, headers })
-          .catch(authError);
+        return row.deviceCode;
+      }
+      await auth.api
+        .deviceDeny({ body: { userCode: row.userCode }, headers })
+        .catch(authError);
+      return null;
     },
     async authorizationRequest(query) {
       const raw = query.replace(/^\?/, "");

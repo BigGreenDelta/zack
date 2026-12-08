@@ -5,7 +5,7 @@ import {
   requestToResourceInput,
   verifyAccessTokenRequest,
 } from "better-auth/oauth2";
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   connectionClaim,
@@ -91,6 +91,8 @@ export async function oauthActor(
         eq(owner.userId, userId),
         isNull(owner.disabledAt),
         isNull(s.agentConnection.revokedAt),
+        // Pending until its exchange finished: its tokens are not out yet.
+        isNotNull(s.agentConnection.issuedAt),
         or(
           isNull(s.agentConnection.expiresAt),
           gt(s.agentConnection.expiresAt, now.toISOString()),
@@ -146,6 +148,8 @@ export async function connectedAgent(db: Db, connectionId: string) {
         eq(s.agentConnection.id, connectionId),
         isNull(owner.disabledAt),
         isNull(s.agentConnection.revokedAt),
+        // Pending until its exchange finished: its tokens are not out yet.
+        isNotNull(s.agentConnection.issuedAt),
         or(
           isNull(s.agentConnection.expiresAt),
           gt(s.agentConnection.expiresAt, sql`clock_timestamp()`),

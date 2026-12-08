@@ -12,6 +12,7 @@ import { setResponseHeaders } from "@tanstack/react-start/server";
 import {
   actorForUser,
   type Db,
+  grantDigest,
   invited,
   loginRemoved,
   OpError,
@@ -29,7 +30,7 @@ import { jwt } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
-import { and, eq, gt, isNull, like, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, like, lt, lte, sql } from "drizzle-orm";
 import { MailError, sendSignIn } from "./mail.server";
 import { getRuntime } from "./runtime.server";
 
@@ -308,10 +309,29 @@ function createAuth(
             // Every access token names the one approval it was minted for;
             // see oauthActor.
             claims: {
-              accessToken: async ({ client, user, scopes, grantType }) => {
-                const id =
-                  user && (await liveConnection(db, client.clientId, user.id));
-                if (!id) return {};
+              accessToken: async ({
+                ctx: endpoint,
+                client,
+                user,
+                scopes,
+                grantType,
+              }) => {
+                // Re-derived at introspection: no grant is presented there.
+                if (!user || !grantType) return {};
+                const id = await boundConnection(
+                  db,
+                  endpoint.body as Record<string, unknown> | undefined,
+                  client.clientId,
+                  user.id,
+                );
+                // Its approval was replaced or ended after the grant was
+                // made: no tokens at all, rather than tokens for another.
+                if (!id)
+                  throw new APIError("BAD_REQUEST", {
+                    error: "invalid_grant",
+                    error_description:
+                      "This approval was replaced or ended. Connect again.",
+                  });
                 // Minted from or with a refresh family: lives only as long
                 // as that family, whatever scope it was narrowed to.
                 const family =
@@ -351,27 +371,85 @@ export const connectionClaim = "zcn";
 /** Set on access tokens that belong to a refresh family. */
 export const familyClaim = "zfam";
 
-/** The approval currently live for this client and person, if any. */
-async function liveConnection(
+/**
+ * The one connection a token request may be minted for. A device code or an
+ * authorization code names its approval exactly (bound when approved); a
+ * refresh token belongs to the approval that was current when it was made.
+ * That connection must still be live: a replacement approval never inherits
+ * an older grant. A connection whose first tokens these are becomes issued,
+ * except a pairing, which its exchange finishes itself.
+ */
+export async function boundConnection(
   db: Awaited<ReturnType<typeof getRuntime>>["db"],
+  body: Record<string, unknown> | undefined,
   clientId: string,
   userId: string,
 ) {
-  const [row] = await db
-    .select({ id: schema.agentConnection.id })
-    .from(schema.agentConnection)
-    .innerJoin(
-      schema.actor,
-      eq(schema.actor.id, schema.agentConnection.ownerId),
-    )
-    .where(
-      and(
-        eq(schema.agentConnection.clientId, clientId),
-        eq(schema.actor.userId, userId),
-        isNull(schema.agentConnection.revokedAt),
-      ),
-    );
-  return row?.id;
+  const value = (key: string) =>
+    typeof body?.[key] === "string" ? (body[key] as string) : null;
+  const grant = value("device_code") ?? value("code");
+  const refresh = value("refresh_token");
+  const owned = and(
+    eq(schema.agentConnection.clientId, clientId),
+    eq(schema.actor.userId, userId),
+  );
+  let row: typeof schema.agentConnection.$inferSelect | undefined;
+  if (value("grant_type") === "refresh_token" && refresh) {
+    const [family] = await db
+      .select({ createdAt: schema.oauthRefreshToken.createdAt })
+      .from(schema.oauthRefreshToken)
+      .where(eq(schema.oauthRefreshToken.token, grantDigest(refresh)));
+    if (!family?.createdAt) return null;
+    [{ connection: row } = { connection: undefined }] = await db
+      .select({ connection: schema.agentConnection })
+      .from(schema.agentConnection)
+      .innerJoin(
+        schema.actor,
+        eq(schema.actor.id, schema.agentConnection.ownerId),
+      )
+      .where(
+        and(
+          owned,
+          lte(
+            schema.agentConnection.createdAt,
+            // Better Auth stores whole seconds: the family's first second.
+            new Date(family.createdAt.getTime() + 1000).toISOString(),
+          ),
+        ),
+      )
+      .orderBy(desc(schema.agentConnection.createdAt))
+      .limit(1);
+    if (!row?.issuedAt) return null;
+  } else if (grant) {
+    [{ connection: row } = { connection: undefined }] = await db
+      .select({ connection: schema.agentConnection })
+      .from(schema.agentConnection)
+      .innerJoin(
+        schema.actor,
+        eq(schema.actor.id, schema.agentConnection.ownerId),
+      )
+      .where(
+        and(owned, eq(schema.agentConnection.grantHash, grantDigest(grant))),
+      );
+  }
+  if (!row || row.revokedAt) return null;
+  if (!row.issuedAt) {
+    const [pairing] = await db
+      .select({ id: schema.pairingCode.id })
+      .from(schema.pairingCode)
+      .where(eq(schema.pairingCode.connectionId, row.id));
+    if (!pairing)
+      await db
+        .update(schema.agentConnection)
+        .set({ issuedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(schema.agentConnection.id, row.id),
+            isNull(schema.agentConnection.revokedAt),
+          ),
+        );
+  }
+  return row.id;
 }
 
 let auth: ReturnType<typeof createAuth> | undefined;

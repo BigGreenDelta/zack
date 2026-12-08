@@ -76,6 +76,7 @@ export { languages, recipientLanguage } from "./language.ts";
 export type { InvitationMail, Mailer } from "./mail.ts";
 export { registerMailer } from "./mail.ts";
 export {
+  grantDigest,
   type PairingResult,
   pairingState,
   redeemPairing,
