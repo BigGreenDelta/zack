@@ -126,9 +126,10 @@ pub fn view(state: &State, look: Look) -> El {
     if let Some(flight) = &state.flight {
         stack = stack.child(outgoing(state, flight));
     }
-    // Keyed by the card: a press that began on one card's action never lands on the next's.
+    // Keyed by the card and its question: a press that began on one card's action, or on one
+    // step of a clarification, never lands on the next.
     let actions = row()
-        .key(format!("inbox-actions-{}", item.id))
+        .key(format!("inbox-actions-{}-{}", item.id, state.inbox_ui.step(item)))
         .w_full()
         .pt(18.0)
         .gap(30.0)
@@ -515,11 +516,11 @@ fn action(state: &State, item: &InboxItem, action: InboxAction, arrow: &str, loo
             .press_on_return()
             .focus_ring(2.0, 4.0, strom().alpha(0.7))
             .on_press_tx({
-                let id = item.id.clone();
+                let (id, step) = (item.id.clone(), state.inbox_ui.step(item));
                 move |state: &mut State, tx| {
-                    // Only on the card it was drawn for. A click is deliberate: it answers at
-                    // once, without arming.
-                    if !state.on_card(&id) {
+                    // Only on the card and question it was drawn for. A click is deliberate:
+                    // it answers at once, without arming.
+                    if !state.on_step(&id, step) {
                         return;
                     }
                     if let Some(side) = side {
@@ -553,6 +554,8 @@ fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {
     let delta = [drag.dx, drag.dy];
     match drag.phase {
         Phase::Down => {
+            // The card and question the drag began on: a release after either changed does nothing.
+            state.drag_face = state.card().map(|card| (card.id.clone(), state.inbox_ui.step(card)));
             state.drag_sample = (tx.clock(), [0.0, 0.0]);
             state.velocity = [0.0, 0.0];
         }
@@ -566,6 +569,11 @@ fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {
             }
         }
         Phase::Up => {
+            let face = state.drag_face.take();
+            if !face.is_some_and(|(id, step)| state.on_step(&id, step)) {
+                state.drag.set([0.0, 0.0]);
+                return;
+            }
             let speed = if tx.clock() - state.drag_sample.0 < 0.1 {
                 state.velocity
             } else {

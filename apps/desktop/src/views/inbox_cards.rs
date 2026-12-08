@@ -158,7 +158,7 @@ fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::
         row = row.child(keycap("→"));
     }
     if interactive {
-        let (id, shown) = (item.id.clone(), choice.label.clone());
+        let (id, step, shown) = (item.id.clone(), state.inbox_ui.step(item), choice.label.clone());
         row = row
             .role("button")
             .label(choice.label.clone())
@@ -167,7 +167,7 @@ fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::
             .hover_fill(fill_2())
             .press_scale(0.985)
             .on_press_tx(move |state: &mut State, tx| {
-                state.request_press(&id, index, &shown, tx);
+                state.request_press(&id, step, index, &shown, tx);
             });
     }
     row
@@ -258,7 +258,11 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
             Form::Approval => {
                 let facts = requests::facts(request);
                 if request.complete_payload().is_none() {
-                    content = content.child(label("Bitte lass die Freigabe erneut anfragen.", LEDE, text_2()).wrap());
+                    content = content.child(
+                        label("Die Anfrage ist unvollständig und kann nicht freigegeben werden. Bitte lass sie erneut anfragen.", LEDE, text_2())
+                            .key("approval-incomplete")
+                            .wrap(),
+                    );
                 } else {
                     let mut list = col().key("approval-facts").w_full().gap(6.0).px(14.0).py(10.0).radius(14.0)
                         .fill(shade(0.25)).border(1.0, line())
@@ -319,9 +323,13 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
         matches!(r.form(), Form::Ask | Form::Clarify | Form::Prompt)
     });
     if several {
+        // Keyed by the question: a press or release that began on one clarification step
+        // finds nothing to land on once the next is shown.
+        let mut rows = col().key(format!("answers-{}", state.inbox_ui.step(item))).w_full().gap(10.0);
         for (index, choice) in choices.iter().enumerate() {
-            content = content.child(choice_row(state, item, index, choice, interactive));
+            rows = rows.child(choice_row(state, item, index, choice, interactive));
         }
+        content = content.child(rows);
     }
     for field in fields {
         content = content.child(field_row(state, item, field, interactive));
@@ -494,25 +502,44 @@ pub fn records(state: &State, look: Look) -> El {
         return column.child(super::empty("Nichts notiert.", "records-empty"));
     }
     let mut list = col().w_full().gap(14.0).scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).min_h(0.0).shrink();
-    // A harvest is drafts for a person to go through, never an agent's own record: one row,
-    // one action, and "Alle festschreiben" leaves it alone.
+    // A harvest is one row with one action, as on the web: "Durchsehen" shows its drafts here,
+    // and only then is "Alle übernehmen" offered. "Alle festschreiben" leaves it alone.
     for (source, items) in &harvests {
         let count = items.len();
         let caption = if count == 1 { "1 Vorschlag aus der Ernte".to_string() } else { format!("{count} Vorschläge aus der Ernte") };
         let from = items.first().map(|item| who(item, data)).unwrap_or_default();
-        let source = source.clone();
-        list = list.child(
-            tile(row().key(format!("harvest-{source}")).w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0))
+        let open = state.inbox_ui.harvests.iter().any(|s| s == source);
+        let toggle = source.clone();
+        let mut batch = col().key(format!("harvest-{source}")).w_full().gap(6.0).child(
+            tile(row().w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0))
                 .child(icon(&icons::SPARK, 14.0, hex(theme::SCHIMMER[0])))
                 .child(
                     col().grow(1.0).min_w(0.0).gap(1.0)
                         .child(label(caption, BODY, text_1()).truncate())
                         .child(label(format!("{from} hat sie aus einem Transkript gezogen"), META, text_2()).truncate()),
                 )
-                .child(super::ghost(&format!("harvest-review-{source}"), "Durchsehen", Some(&icons::CHEVRON), move |s, tx| {
-                    s.review_harvest(&source, tx)
-                })),
+                .child(super::ghost(
+                    &format!("harvest-review-{source}"),
+                    if open { "Zuklappen" } else { "Durchsehen" },
+                    Some(&icons::CHEVRON),
+                    move |s, _| s.review_harvest(&toggle),
+                )),
         );
+        if open {
+            for item in items {
+                batch = batch.child(record_row(state, item, look));
+            }
+            let accept = source.clone();
+            batch = batch.child(
+                row().w_full().justify_end().child(super::ghost(
+                    &format!("harvest-accept-{source}"),
+                    "Alle übernehmen",
+                    Some(&icons::CHECK),
+                    move |s, tx| s.accept_harvest(&accept, tx),
+                )),
+            );
+        }
+        list = list.child(batch);
     }
     let mut current: Option<String> = None;
     let mut group = col().w_full().gap(6.0);
@@ -634,6 +661,38 @@ pub mod scenes {
     pub fn answered(state: &mut State) {
         question(state);
         state.request_choose(1, true, &mut Tx::default());
+    }
+
+    /// The question as a two-step clarification (`request.clarify`).
+    pub fn clarify(state: &mut State) {
+        question(state);
+        if let Some(request) = state.model.data.as_mut().and_then(|d| d.inbox.iter_mut().find(|c| c.id == "in-r1"))
+            .and_then(|card| card.request.as_mut())
+        {
+            request.clarify = Some(vec![
+                crate::requests::Clarify { question: "Welche Breite soll die Startseite haben?".into(), options: vec!["Schmal".into(), "Breit".into()], recommended: "Breit".into() },
+                crate::requests::Clarify { question: "Mit Seitenleiste?".into(), options: vec!["Ja".into(), "Nein".into()], recommended: "Nein".into() },
+            ]);
+        }
+    }
+
+    /// The approval on top, one of its bound values arrived without a value.
+    pub fn incomplete(state: &mut State) {
+        team(state);
+        if let Some(data) = state.model.data.as_mut()
+            && let Some(payload) = data.inbox.iter_mut().find(|c| c.id == "in-r2")
+                .and_then(|card| card.request.as_mut()?.approval.as_mut()?.payload.as_mut())
+        {
+            payload.values[1].value = serde_json::Value::Null;
+        }
+        state.bring_card("in-r2");
+    }
+
+    /// The key request on top with its private field open.
+    pub fn credential(state: &mut State) {
+        team(state);
+        state.bring_card("in-r4");
+        state.request_field(Some(crate::requests::Field::Credential), &mut Tx::default());
     }
 
     pub fn notiert(state: &mut State) {

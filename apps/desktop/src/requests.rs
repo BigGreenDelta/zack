@@ -40,6 +40,14 @@ pub struct Fact {
     pub value: Value,
 }
 
+impl Fact {
+    /// As the server binds it: a name, and a text, a number or a yes/no. A parameter missing
+    /// either was not read, and an approval with one cannot be granted.
+    pub fn complete(&self) -> bool {
+        !self.name.trim().is_empty() && matches!(self.value, Value::String(_) | Value::Number(_) | Value::Bool(_))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ApprovalPayload {
@@ -177,6 +185,7 @@ impl Request {
             .as_ref()
             .and_then(|a| a.payload.as_ref())
             .filter(|p| !p.kind.trim().is_empty() && !p.target.trim().is_empty() && !p.values.is_empty())
+            .filter(|p| p.values.iter().all(Fact::complete))
     }
 
     pub fn expired(&self) -> bool {
@@ -594,14 +603,12 @@ pub fn is_record(item: &InboxItem, data: &Snapshot) -> bool {
     match item.kind {
         // Hearing that someone mentioned you needs nothing from you.
         InboxKind::Mention => true,
-        // A harvest (drafts an agent pulled from a transcript for a person to go through) is
-        // listed under Notiert as one row to review, never as the agent's own record.
-        InboxKind::Draft if harvest(item).is_some() => true,
         InboxKind::Draft if item.from_kind.as_deref() == Some("agent") => {
             let maker = data.actor(None, item.from.as_deref());
             let Some(task) = &item.task else { return false };
             let named = task.assignee_id.is_some() || task.assignee.is_some();
-            // Nobody named: the agent's own bookkeeping. A person named, or someone this
+            // Nobody named: the agent's own bookkeeping, or a harvested proposal (those are
+            // one line in Notiert, gone through together). A person named, or someone this
             // version cannot place: "may I put this on your plan", which is a blocker.
             match data.actor(task.assignee_id.as_deref(), task.assignee.as_deref()) {
                 None => !named,
@@ -620,12 +627,10 @@ pub fn is_record(item: &InboxItem, data: &Snapshot) -> bool {
     }
 }
 
-/// The source of a harvested draft: an agent's draft taken from a transcript that names
-/// nobody. A harvested draft that names someone is a card like any other.
+/// The harvest a draft belongs to: the source it was taken from, as the web's `batch`. Only
+/// records are grouped by it; a harvested draft that names a person is a card like any other.
 pub fn harvest(item: &InboxItem) -> Option<&str> {
-    let task = item.task.as_ref()?;
-    (item.kind == InboxKind::Draft && task.assignee_id.is_none() && task.assignee.is_none())
-        .then_some(task.source_id.as_deref()?)
+    (item.kind == InboxKind::Draft).then_some(item.task.as_ref()?.source_id.as_deref()?)
 }
 
 /// The deadline or due date a card is ordered by (ISO date or time).
@@ -773,6 +778,30 @@ mod tests {
         let (choices, fields) = choices(&request, "me", &[]);
         assert!(choices.iter().all(|c| c.label != "Freigeben"));
         assert!(fields.is_empty());
+    }
+
+    #[test]
+    fn an_approval_with_a_parameter_missing_its_name_or_value_cannot_be_granted() {
+        let approval = |values: serde_json::Value| -> Request {
+            serde_json::from_value(serde_json::json!({
+                "approval": { "payload": { "kind": "send-external", "target": "Angebot senden", "values": values } }
+            }))
+            .unwrap()
+        };
+        let yes = |request: &Request| choices(request, "me", &[]).0.iter().any(|c| c.label == "Freigeben");
+        assert!(yes(&approval(serde_json::json!([{ "name": "Betrag", "value": 12 }, { "name": "An", "value": "a@b.example" }]))));
+        for broken in [
+            serde_json::json!([{ "name": "Betrag", "value": 12 }, { "value": "a@b.example" }]),
+            serde_json::json!([{ "name": "Betrag", "value": 12 }, { "name": "  ", "value": "x" }]),
+            serde_json::json!([{ "name": "Betrag" }]),
+            serde_json::json!([{ "name": "Betrag", "value": null }]),
+            serde_json::json!([{ "name": "Betrag", "value": { "cent": 12 } }]),
+            serde_json::json!([{ "name": "Betrag", "value": [12] }]),
+        ] {
+            let request = approval(broken.clone());
+            assert!(request.complete_payload().is_none(), "{broken}");
+            assert!(!yes(&request), "{broken}");
+        }
     }
 
     #[test]

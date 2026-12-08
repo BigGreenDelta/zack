@@ -118,8 +118,6 @@ pub struct Model {
     pub skipped: Vec<String>,
     /// The pile's order as last shown, so a refresh never reorders the cards a person sees.
     pub pile_order: Vec<String>,
-    /// Harvests a person chose to go through ("Durchsehen"), by source: their drafts are cards.
-    pub reviewing: Vec<String>,
     pub table: bool,
     pub sort: Option<(crate::list_tools::Column, bool)>,
     pub all_done: Vec<Task>,
@@ -261,7 +259,7 @@ impl Model {
         let mut cards: Vec<_> = data
             .inbox
             .iter()
-            .filter(|item| !self.skipped.contains(&item.id) && self.in_pile(item, data))
+            .filter(|item| !self.skipped.contains(&item.id) && !crate::requests::is_record(item, data))
             .collect();
         cards.sort_by(|a, b| {
             place(a).cmp(&place(b)).then_with(|| crate::requests::compare(a, b, data))
@@ -269,26 +267,18 @@ impl Model {
         cards.extend(self.skipped.iter().filter_map(|id| {
             data.inbox
                 .iter()
-                .find(|item| &item.id == id && self.in_pile(item, data))
+                .find(|item| &item.id == id && !crate::requests::is_record(item, data))
         }));
         cards
     }
 
-    /// A blocker, or a draft of a harvest the person is going through.
-    fn in_pile(&self, item: &InboxItem, data: &Snapshot) -> bool {
-        !crate::requests::is_record(item, data) || self.reviewed(item)
-    }
-
-    fn reviewed(&self, item: &InboxItem) -> bool {
-        crate::requests::harvest(item).is_some_and(|source| self.reviewing.iter().any(|s| s == source))
-    }
-
-    /// Harvests still to go through, one row each under Notiert: the source and its drafts.
+    /// Harvests, one row each under Notiert ("N Vorschläge aus der Ernte"): the source and its
+    /// drafts. Records, never in the pile or the count, opened or not.
     pub fn harvests(&self) -> Vec<(String, Vec<&InboxItem>)> {
         let Some(data) = &self.data else { return Vec::new() };
         let mut rows: Vec<(String, Vec<&InboxItem>)> = Vec::new();
-        for item in &data.inbox {
-            let Some(source) = crate::requests::harvest(item).filter(|_| !self.reviewed(item)) else { continue };
+        for item in data.inbox.iter().filter(|item| crate::requests::is_record(item, data)) {
+            let Some(source) = crate::requests::harvest(item) else { continue };
             match rows.iter_mut().find(|(s, _)| s == source) {
                 Some((_, items)) => items.push(item),
                 None => rows.push((source.to_string(), vec![item])),

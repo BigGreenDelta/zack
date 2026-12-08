@@ -22,6 +22,8 @@ pub struct Receipt {
     pub text: String,
     /// Still on its way to the server.
     pub sending: bool,
+    /// The undo entry the answer left: when that undo goes through, the receipt goes too.
+    pub undo: Option<u64>,
 }
 
 #[derive(Default)]
@@ -37,6 +39,11 @@ pub struct InboxUi {
     pub notiert: bool,
     /// Clarifications chosen so far, by request id.
     pub picked: HashMap<String, Vec<String>>,
+    /// A clarification that just moved on, until its next question has been on screen: no
+    /// key, click or release answers a question nobody has seen yet.
+    pub settling: bool,
+    /// Harvests opened under Notiert ("Durchsehen"), by source.
+    pub harvests: Vec<String>,
     /// The expanded free-text field of the top card.
     pub field: Option<(String, Field)>,
     pub reply: TextEdit,
@@ -59,6 +66,12 @@ impl InboxUi {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Which of a card's questions it shows: 0, or the clarification step. Every control on a
+    /// card is keyed and checked by it, so nothing drawn for one step acts on the next.
+    pub fn step(&self, item: &InboxItem) -> usize {
+        self.picked(item).len()
+    }
+
     /// Forget everything typed or chosen on a card that is no longer on top.
     pub fn leave_card(&mut self) {
         self.close_field();
@@ -68,7 +81,8 @@ impl InboxUi {
     }
 
     /// Close the card's free-text field and wipe what was typed: a cancelled credential is
-    /// gone, not waiting to be sent when the field opens again. Whether one was open.
+    /// gone, not waiting to be sent when the field opens again. Whether one was open. The one
+    /// wipe: every way out of a field ends here (see `State::inbox_check`).
     pub fn close_field(&mut self) -> bool {
         self.reply.replace_text("");
         self.change.replace_text("");
@@ -92,10 +106,20 @@ impl State {
         self.card().is_some_and(|card| card.id == id)
     }
 
-    /// A click on answer `index` of card `id`, which showed `label`: done only when both still
-    /// hold, and at once (a click is deliberate, nothing to arm).
-    pub fn request_press(&mut self, id: &str, index: usize, label: &str, tx: &mut Tx) -> bool {
-        let Some(item) = self.card().filter(|card| card.id == id).cloned() else { return false };
+    /// Whether card `id` is on top and still shows question `step`, and that question has been
+    /// on screen. A press or release drawn for an earlier step of a clarification never answers
+    /// the next one.
+    pub fn on_step(&self, id: &str, step: usize) -> bool {
+        !self.inbox_ui.settling && self.card().is_some_and(|card| card.id == id && self.inbox_ui.step(card) == step)
+    }
+
+    /// A click on answer `index` of question `step` on card `id`, which showed `label`: done
+    /// only when all of that still holds, and at once (a click is deliberate, nothing to arm).
+    pub fn request_press(&mut self, id: &str, step: usize, index: usize, label: &str, tx: &mut Tx) -> bool {
+        if !self.on_step(id, step) {
+            return false;
+        }
+        let Some(item) = self.card().cloned() else { return false };
         let (choices, _) = self.request_choices(&item);
         match choices.get(index).filter(|choice| choice.label == label).cloned() {
             Some(choice) => self.run_choice(item, choice, tx),
@@ -104,11 +128,17 @@ impl State {
     }
 
     /// Enter on the pile: a question's recommended answer; on any other card, its details.
+    /// Always taken: an Enter that moved a clarification on, or that came before the next
+    /// question was on screen, ends here and reaches nothing else.
     pub fn inbox_enter(&mut self, tx: &mut Tx) -> bool {
+        if self.inbox_ui.settling {
+            return true;
+        }
         if let Some(item) = self.card().filter(|card| card.kind == InboxKind::Request).cloned() {
             let (choices, _) = self.request_choices(&item);
             if let Some(choice) = choices.into_iter().find(|choice| choice.recommended) {
-                return self.run_choice(item, choice, tx);
+                self.run_choice(item, choice, tx);
+                return true;
             }
         }
         self.toggle_card(tx)
@@ -121,18 +151,37 @@ impl State {
             self.model.pile_order.retain(|other| other != id);
             self.model.pile_order.insert(0, id.to_string());
             self.model.unskip(id);
-            self.inbox_top_changed();
+            self.inbox_check();
         }
     }
 
-    /// "Durchsehen": the drafts of one harvest become cards in the pile.
-    pub fn review_harvest(&mut self, source: &str, tx: &mut Tx) {
-        if !self.model.reviewing.iter().any(|s| s == source) {
-            self.model.reviewing.push(source.to_string());
+    /// "Durchsehen" (and "Zuklappen"): a harvest's drafts shown in place under Notiert, as on
+    /// the web. They stay out of the pile and out of the count.
+    pub fn review_harvest(&mut self, source: &str) {
+        let open = &mut self.inbox_ui.harvests;
+        if let Some(at) = open.iter().position(|s| s == source) {
+            open.remove(at);
+        } else {
+            open.push(source.to_string());
         }
-        self.inbox_ui.notiert = false;
-        self.inbox_top_changed();
-        tx.blur();
+    }
+
+    /// "Alle übernehmen", offered only once a harvest's drafts are on screen: all of them on
+    /// the person's plan, as one undoable step.
+    pub fn accept_harvest(&mut self, source: &str, tx: &mut Tx) {
+        if self.pending.is_some() || !self.inbox_ui.harvests.iter().any(|s| s == source) {
+            return;
+        }
+        let items: Vec<InboxItem> = self
+            .model
+            .harvests()
+            .into_iter()
+            .find(|(s, _)| s == source)
+            .map(|(_, items)| items.into_iter().cloned().collect())
+            .unwrap_or_default();
+        if !items.is_empty() {
+            self.submit(Edit::Records(items), Submitted::None, tx);
+        }
     }
 
     fn me_id(&self) -> String {
@@ -152,6 +201,9 @@ impl State {
         };
         let (choices, _) = self.request_choices(&item);
         let Some(choice) = choices.get(index).cloned() else { return false };
+        if self.inbox_ui.settling {
+            return false;
+        }
         if by_key && choice.arm && !self.inbox_ui.armed(&item.id, index, tx.clock()) {
             self.inbox_ui.armed = Some((item.id.clone(), index, tx.clock() + ARMED));
             tx.wake_at(tx.clock() + ARMED + 0.05);
@@ -174,8 +226,9 @@ impl State {
         self.request_choose(index, true, tx)
     }
 
+    /// Whether the card left the pile (a step of a clarification keeps it).
     fn run_choice(&mut self, item: InboxItem, choice: Choice, tx: &mut Tx) -> bool {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.inbox_ui.settling {
             return false;
         }
         if choice.step {
@@ -183,6 +236,9 @@ impl State {
                 self.inbox_ui.picked.insert(request.id.clone(), picked.clone());
             }
             self.inbox_ui.armed = None;
+            // Nothing answers the next question until a frame has shown it.
+            self.inbox_ui.settling = true;
+            tx.after_presented(|state: &mut State, _, _| state.inbox_ui.settling = false);
             return false;
         }
         self.send_reply(item, choice.reply, tx);
@@ -239,7 +295,7 @@ impl State {
         let edit = RequestEdit { item, reply };
         let text = edit.caption();
         let request = edit.request_id().map(str::to_string);
-        self.inbox_ui.receipt = Some(Receipt { request, title, text: text.clone(), sending: true });
+        self.inbox_ui.receipt = Some(Receipt { request, title, text: text.clone(), sending: true, undo: None });
         self.inbox_ui.leave_card();
         if let Some(request) = edit.request_id() {
             self.inbox_ui.picked.remove(request);
@@ -353,8 +409,11 @@ impl State {
         }
     }
 
-    /// The pile changed under the top card: drop what belonged to the card that left.
-    pub fn inbox_top_changed(&mut self) {
+    /// The one guard over what the Inbox keeps for its top card. Rune runs it after every
+    /// handler, before the view commits (`State::poll`), so every way off a card ends here: a
+    /// refresh, the rail, another screen or project, Notiert. What no longer belongs to the
+    /// card on screen is dropped, a typed credential first of all.
+    pub fn inbox_check(&mut self) {
         // An answer taken back: its request waits again, so the receipt no longer holds.
         let back = self.inbox_ui.receipt.as_ref().filter(|r| !r.sending).and_then(|r| r.request.as_deref()).is_some_and(|request| {
             self.model.inbox().iter().any(|card| card.request.as_ref().is_some_and(|r| r.id == request))
@@ -362,12 +421,19 @@ impl State {
         if back {
             self.inbox_ui.receipt = None;
         }
-        let top = self.card().map(|item| item.id.clone());
+        let shown = self.model.screen == crate::state::Screen::Inbox && !self.inbox_ui.notiert;
+        let top = self.card().filter(|_| shown).cloned();
+        // The field stays only on the card on screen, and only while that card still offers it
+        // (a refresh that lost the request's payload takes the field away, and its text).
+        let field_kept = self.inbox_ui.field.as_ref().is_none_or(|(id, field)| {
+            top.as_ref().is_some_and(|item| item.id == *id && self.request_choices(item).1.contains(field))
+        });
+        if !field_kept {
+            self.inbox_ui.close_field();
+        }
+        let top = top.map(|item| item.id);
         let stale = |id: &Option<String>| id.is_some() && *id != top;
-        if stale(&self.inbox_ui.open)
-            || self.inbox_ui.field.as_ref().is_some_and(|(id, _)| Some(id) != top.as_ref())
-            || self.inbox_ui.armed.as_ref().is_some_and(|(id, ..)| Some(id) != top.as_ref())
-        {
+        if stale(&self.inbox_ui.open) || self.inbox_ui.armed.as_ref().is_some_and(|(id, ..)| Some(id) != top.as_ref()) {
             self.inbox_ui.leave_card();
         }
     }
@@ -416,16 +482,16 @@ mod tests {
         let (mut state, mut tx) = state();
         // Mara's card is on top; a press that began on the question (now behind it) or that
         // shows another label does nothing.
-        assert!(!state.request_press("in-r1", 1, "Breit mit Seitenleiste", &mut tx));
+        assert!(!state.request_press("in-r1", 0, 1, "Breit mit Seitenleiste", &mut tx));
         to_question(&mut state);
-        assert!(!state.request_press("in-r1", 1, "Schmal, eine Spalte", &mut tx));
+        assert!(!state.request_press("in-r1", 0, 1, "Schmal, eine Spalte", &mut tx));
         assert_eq!(state.card().unwrap().id, "in-r1");
         // A field opened on another card sends nothing to this one.
         state.inbox_ui.field = Some(("in-74".into(), Field::Reply));
         state.inbox_ui.reply.replace_text("Falsche Karte");
         state.request_send(Field::Reply, &mut tx);
         assert_eq!(state.card().unwrap().id, "in-r1");
-        assert!(state.request_press("in-r1", 1, "Breit mit Seitenleiste", &mut tx));
+        assert!(state.request_press("in-r1", 0, 1, "Breit mit Seitenleiste", &mut tx));
         assert_ne!(state.card().unwrap().id, "in-r1");
     }
 
@@ -482,16 +548,129 @@ mod tests {
     }
 
     #[test]
-    fn a_harvest_is_one_row_to_go_through_not_a_record_to_keep() {
+    fn a_harvest_is_one_row_under_notiert_opened_in_place_and_never_counted() {
         let (mut state, mut tx) = state();
         let harvests = state.model.harvests();
         assert_eq!(harvests.len(), 1);
         assert_eq!(harvests[0].1.len(), 2);
         assert!(state.model.records().iter().all(|r| r.id != "in-81" && r.id != "in-82"));
         let waiting = state.model.waiting();
-        state.review_harvest("transkript-workshop", &mut tx);
-        assert_eq!(state.model.waiting(), waiting + 2);
+        // "Durchsehen" shows the drafts where they are, as on the web: not in the pile, not counted.
+        state.inbox_ui.notiert = true;
+        state.review_harvest("transkript-workshop");
+        assert_eq!(state.inbox_ui.harvests, ["transkript-workshop"]);
+        assert_eq!(state.model.waiting(), waiting);
+        assert!(state.model.inbox().iter().all(|c| c.id != "in-81" && c.id != "in-82"));
+        // "Alle übernehmen" puts them on the plan, once they were shown.
+        state.accept_harvest("transkript-workshop", &mut tx);
         assert!(state.model.harvests().is_empty());
+        assert_eq!(state.model.waiting(), waiting);
+    }
+
+    #[test]
+    fn a_harvested_draft_that_names_a_person_waits_in_the_pile() {
+        let (mut state, _) = state();
+        let data = state.model.data.as_mut().unwrap();
+        let draft = data.inbox.iter_mut().find(|c| c.id == "in-81").unwrap();
+        let task = draft.task.as_mut().unwrap();
+        task.assignee = Some("mara".into());
+        task.assignee_id = data.actors.iter().find(|a| a.handle == "mara").map(|a| a.id.clone());
+        assert!(state.model.inbox().iter().any(|c| c.id == "in-81"));
+        assert_eq!(state.model.harvests()[0].1.len(), 1);
+    }
+
+    /// A two-step clarification on top of the pile, as `request.clarify` makes it.
+    fn clarification(state: &mut State) -> String {
+        to_question(state);
+        let data = state.model.data.as_mut().unwrap();
+        let card = data.inbox.iter_mut().find(|c| c.id == "in-r1").unwrap();
+        let request = card.request.as_mut().unwrap();
+        request.clarify = Some(vec![
+            requests::Clarify { question: "Welche Breite?".into(), options: vec!["Schmal".into(), "Breit".into()], recommended: "Breit".into() },
+            requests::Clarify { question: "Mit Seitenleiste?".into(), options: vec!["Ja".into(), "Nein".into()], recommended: "Nein".into() },
+        ]);
+        "in-r1".into()
+    }
+
+    #[test]
+    fn enter_on_a_clarification_moves_on_and_the_next_question_shows_before_anything_answers_it() {
+        let (mut state, mut tx) = state();
+        let id = clarification(&mut state);
+        // Enter takes the first step's recommended answer and is consumed.
+        assert!(state.inbox_enter(&mut tx));
+        assert_eq!(state.inbox_ui.picked.get("r1").map(Vec::as_slice), Some(&["Breit".to_string()][..]));
+        // Until a frame has shown the second question, nothing answers it: not Enter, not a
+        // number key, not a press or a release.
+        assert!(state.inbox_enter(&mut tx));
+        assert!(!state.request_choose(0, true, &mut tx));
+        assert!(!state.request_side(requests::Side::Right, false, &mut tx));
+        assert!(!state.request_press(&id, 1, 1, "Nein", &mut tx));
+        assert!(state.inbox_ui.receipt.is_none() && state.on_card(&id));
+        // The frame with the second question was presented.
+        state.inbox_ui.settling = false;
+        // A press drawn for the first step (its key path, its label) does nothing on the second.
+        assert!(!state.request_press(&id, 0, 1, "Breit", &mut tx));
+        assert!(!state.request_press(&id, 0, 1, "Nein", &mut tx));
+        assert!(state.on_card(&id) && state.inbox_ui.receipt.is_none());
+        assert!(state.request_press(&id, 1, 1, "Nein", &mut tx));
+        assert!(!state.on_card(&id));
+        let receipt = state.inbox_ui.receipt.as_ref().unwrap();
+        assert!(receipt.text.contains("Nein"), "{}", receipt.text);
+    }
+
+    #[test]
+    fn a_typed_credential_is_wiped_on_every_way_off_its_card() {
+        let (mut state, mut tx) = state();
+        let open = |state: &mut State, tx: &mut Tx| {
+            state.show(crate::state::Screen::Inbox, tx);
+            while state.card().is_some_and(|c| c.id != "in-r4") {
+                let id = state.card().unwrap().id.clone();
+                state.model.skip(&id);
+            }
+            assert!(state.request_field(Some(Field::Credential), tx));
+            state.inbox_ui.credential.replace_text("s3cret-value");
+        };
+        let wiped = |state: &State| state.inbox_ui.credential.text.is_empty() && state.inbox_ui.field.is_none();
+        // A project in the rail.
+        open(&mut state, &mut tx);
+        let slug = state.model.data.as_ref().unwrap().projects[0].slug.clone();
+        state.show_project(&slug, &mut tx);
+        assert!(wiped(&state));
+        // A screen changed without `show` (the wiki opens itself this way): the guard that runs
+        // after every handler catches it.
+        open(&mut state, &mut tx);
+        state.model.show(crate::state::Screen::Wiki);
+        state.inbox_check();
+        assert!(wiped(&state));
+        // Esc on an opened card: the field goes first, with its text.
+        open(&mut state, &mut tx);
+        state.toggle_card(&mut tx);
+        assert!(state.back(&mut tx));
+        assert!(wiped(&state));
+        assert_eq!(state.inbox_ui.open.as_deref(), Some("in-r4"));
+        // A refresh that comes back without the request's payload.
+        open(&mut state, &mut tx);
+        let data = state.model.data.as_mut().unwrap();
+        data.inbox.iter_mut().find(|c| c.id == "in-r4").unwrap().request = None;
+        state.inbox_check();
+        assert!(wiped(&state));
+        // The window closing.
+        let (mut state, mut tx) = self::state();
+        open(&mut state, &mut tx);
+        let _ = State::close_requested(&mut state, &mut tx);
+        assert!(wiped(&state));
+    }
+
+    #[test]
+    fn a_successful_undo_drops_its_receipt_whatever_the_refresh_brings() {
+        let (mut state, mut tx) = state();
+        to_question(&mut state);
+        assert!(state.request_choose(1, true, &mut tx));
+        let receipt = state.inbox_ui.receipt.clone().unwrap();
+        assert!(!receipt.sending && receipt.undo.is_some());
+        // The undo went through; no refresh followed (or it failed).
+        state.finish_undo(None);
+        assert!(state.inbox_ui.receipt.is_none());
     }
 
     #[test]
