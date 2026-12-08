@@ -115,7 +115,13 @@ export function useWikiActions() {
           await navigate({ to: "/wiki/$slug", params: { slug: doc.slug } });
           return doc;
         } catch (error) {
-          if (error instanceof ApiError && error.code === "conflict") {
+          // Only a taken slug is worth another try; any other refusal is shown.
+          if (
+            error instanceof ApiError &&
+            error.code === "conflict" &&
+            (error.message.startsWith("Wiki slug") ||
+              error.message.startsWith("A record already uses"))
+          ) {
             taken.add(slug);
             continue;
           }

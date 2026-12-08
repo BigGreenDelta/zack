@@ -402,7 +402,7 @@ export function ImportReview() {
           <ul className="mt-2 divide-y divide-line">
             {activeBatch.tasks.map((t) => (
               <li
-                key={t.id}
+                key={t.num}
                 className="flex flex-wrap items-center justify-between gap-2 py-2 text-meta"
               >
                 <span className="text-text">

@@ -20,6 +20,16 @@ const lineBadge: Record<
   stale_doc: { label: "Stimmt das noch?", tone: "warn" },
   dormant_project: { label: "Ruhend", tone: "default" },
   lint: { label: "Hinweis", tone: "default" },
+  more: { label: "Später", tone: "default" },
+};
+
+const resolutionLabel: Record<string, string> = {
+  applied: "Übernommen",
+  dismissed: "Verworfen",
+  approved: "Freigegeben",
+  rejected: "Verworfen",
+  verified: "Bestätigt",
+  woken: "Aufgeweckt",
 };
 
 function formatBerlinDay(day: string | null) {
@@ -95,7 +105,9 @@ export function InboxDigest({ items }: { items: InboxItem[] }) {
                   <h2 className="text-title font-semibold text-text">
                     Gedächtnis · {formatBerlinDay(item.digestDay)}
                   </h2>
-                  <Chip>{lines.length} Punkte</Chip>
+                  <Chip>
+                    {lines.filter((line) => line.kind !== "more").length} Punkte
+                  </Chip>
                 </div>
                 {item.digestSummary && lines.length === 0 && (
                   <p className="mt-1 text-meta text-text-2">
@@ -116,6 +128,12 @@ export function InboxDigest({ items }: { items: InboxItem[] }) {
             {lines.length > 0 && (
               <ul className="mt-3 divide-y divide-line border-t border-line">
                 {lines.map((line) => {
+                  if (line.kind === "more")
+                    return (
+                      <li key={line.id} className="py-3 text-meta text-text-2">
+                        {line.label}
+                      </li>
+                    );
                   const resolved = line.resolved || Boolean(doneIds[line.id]);
                   const badge = lineBadge[line.kind];
                   const isBusy = busyId === line.id;
@@ -152,7 +170,9 @@ export function InboxDigest({ items }: { items: InboxItem[] }) {
                       {resolved ? (
                         <span className="inline-flex items-center gap-1 text-meta text-minze">
                           <IconCheck size={14} />
-                          {doneIds[line.id] ?? line.resolution ?? "Erledigt"}
+                          {doneIds[line.id] ??
+                            resolutionLabel[line.resolution ?? ""] ??
+                            "Erledigt"}
                         </span>
                       ) : (
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
