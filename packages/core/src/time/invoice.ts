@@ -14,6 +14,9 @@ const deDate = (day: string) =>
     month: "numeric",
     year: "numeric",
   }).format(new Date(day));
+/** Characters the brief keeps under, so a task body (800) has room for a file link. */
+export const briefLimit = 600;
+
 const hours = (seconds: number) =>
   new Intl.NumberFormat("de-DE", {
     minimumFractionDigits: 2,
@@ -142,30 +145,28 @@ const draft = defineOp({
             to: toDay,
           };
     const title = `Rechnung für ${client.name} · ${range}`;
-    const brief = [
-      `Erstelle im Rechnungstool eine Rechnung für **${client.name}**.`,
-      "",
-      `- Rechnungsadresse: ${client.address?.trim() ? client.address.trim().replace(/\n+/g, ", ") : "fehlt, bitte beim Owner nachfragen"}`,
-      `- Leistungszeitraum: ${range}`,
-      ...(config.companyName
-        ? [
-            `- Absender: ${config.companyName}${config.companyAddress ? `, ${config.companyAddress.replace(/\n+/g, ", ")}` : ""}`,
-          ]
-        : []),
-      "",
-      "| Position | Stunden | Satz | Betrag |",
-      "| --- | ---: | ---: | ---: |",
-      ...list.map(
-        (item) =>
-          `| ${item.project?.name ?? "Ohne Projekt"} | ${hours(item.roundedSeconds)} | ${item.rateCents === null ? "fehlt" : money(item.rateCents)} | ${money(item.amountCents)} |`,
-      ),
-      `| **Summe netto** | **${hours(totals.roundedSeconds)}** | | **${money(totals.amountCents)}** |`,
-      "",
-      "Leg den Leistungsnachweis (PDF) der Rechnung bei.",
-      `Danach: Trag die Rechnungsnummer in Zack ein (\`zack time invoice <Nummer> --ids …\` oder \`time.invoice\` mit \`ref\` und den \`entryIds\` aus \`time.invoice_draft\`). Damit sind diese ${entryIds.length} Einträge abgerechnet.`,
-      "",
-      `Alle Daten: \`zack time invoice_draft "${client.name}" --from ${fromDay} --to ${toDay}\`.`,
-    ].join("\n");
+    // A task body holds 800 characters; the brief stays well under it so the
+    // web can add the Leistungsnachweis link. Everything else is one
+    // time.invoice_draft call away.
+    const position = (item: (typeof list)[number]) =>
+      `- ${item.project?.name ?? "Ohne Projekt"}: ${hours(item.roundedSeconds)} Std. × ${item.rateCents === null ? "Satz fehlt" : money(item.rateCents)} = ${money(item.amountCents)}`;
+    const compose = (shown: number) =>
+      [
+        `Rechnung für **${client.name}** schreiben, Leistungszeitraum ${range}.`,
+        `Adresse: ${client.address?.trim() ? client.address.trim().replace(/\n+/g, ", ") : "fehlt, bitte beim Owner nachfragen"}`,
+        "",
+        ...list.slice(0, shown).map(position),
+        ...(list.length > shown
+          ? [`- und ${list.length - shown} weitere Positionen`]
+          : []),
+        `Summe netto: ${hours(totals.roundedSeconds)} Std. = ${money(totals.amountCents)}`,
+        "",
+        `Leistungsnachweis anhängen. Danach die Rechnungsnummer mit \`time.invoice\` eintragen; alle Daten und die ${entryIds.length} \`entryIds\` liefert \`time.invoice_draft\` mit \`client\` "${client.id}".`,
+      ].join("\n");
+    let shown = Math.min(list.length, 4);
+    let brief = compose(shown);
+    while (Array.from(brief).length > briefLimit && shown > 0)
+      brief = compose(--shown);
     return {
       client: {
         id: client.id,
