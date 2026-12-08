@@ -53,6 +53,7 @@ import {
   findDuplicateDoc,
   getMemorySettings,
   isDocStale,
+  markDigestLineResolved,
   memoryWriteRoute,
   resolveDocBySlugOrAlias,
   resolvePendingLinks,
@@ -478,18 +479,27 @@ const archive = defineOp({
 });
 const restore = defineOp({
   name: "project.restore",
-  summary: "Restore an archived project.",
+  summary: "Restore an archived project, or wake a dormant one.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({ slug: projectRef }),
   async handler(ctx, { slug }) {
     const project = await getProject(ctx, slug);
-    return projectView(
-      ctx,
-      project.archivedAt
-        ? await ctx.audit.update("project", project, { archivedAt: null })
-        : project,
-    );
+    const restored =
+      project.archivedAt || project.dormantAt
+        ? await ctx.audit.update("project", project, {
+            archivedAt: null,
+            dormantAt: null,
+          })
+        : project;
+    if (project.dormantAt)
+      await markDigestLineResolved(
+        ctx,
+        "dormant_project",
+        project.slug,
+        "woken",
+      );
+    return projectView(ctx, restored);
   },
 });
 
@@ -1199,15 +1209,18 @@ const docMove = defineOp({
 });
 const docArchive = defineOp({
   name: "doc.archive",
-  summary: "Archive a wiki document.",
+  summary: "Archive a wiki document; this rejects an agent's draft.",
   kind: "destructive",
   positional: ["slug"],
   input: z.strictObject({ slug }),
   async handler(ctx, { slug }) {
     const doc = await getDoc(ctx, slug);
-    return doc.archivedAt
-      ? docView(ctx, doc)
-      : updateDoc(ctx, doc, { archivedAt: stamp(ctx) });
+    if (doc.archivedAt) return docView(ctx, doc);
+    const archived = await updateDoc(ctx, doc, { archivedAt: stamp(ctx) });
+    // Archiving an agent's draft is how a person rejects it.
+    if (doc.draft && ctx.actor.kind === "human")
+      await markDigestLineResolved(ctx, "doc_draft", doc.slug, "rejected");
+    return archived;
   },
 });
 const docHistory = defineOp({

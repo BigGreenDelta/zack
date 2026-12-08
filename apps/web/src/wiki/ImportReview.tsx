@@ -102,11 +102,11 @@ export function ImportReview() {
           <Button
             size="sm"
             variant="danger"
-            disabled={busy !== null}
+            disabled={busy !== null || !activeBatch.eventId}
             onClick={() =>
               void run(
                 `revert:${activeBatch.id}`,
-                () => op("doc.import_revert", { importId: activeBatch.id }),
+                () => op("history.revert", { id: activeBatch.eventId ?? "" }),
                 "Ganzen Import rückgängig gemacht.",
               )
             }

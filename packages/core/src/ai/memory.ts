@@ -81,12 +81,20 @@ function anthropicModel(apiKey: string): MemoryModel {
   };
 }
 
+/** Whether memory can ask a model at all: a test double, or a configured key. */
+export function memoryModelAvailable(model: MemoryModel | null | undefined) {
+  return model === undefined
+    ? Boolean(process.env.ANTHROPIC_API_KEY)
+    : model !== null;
+}
+
 /**
  * The one entry point for memory's model jobs. Returns null when no model is
  * configured, so upkeep hands the work to a connected agent instead. The
  * reply is validated before anyone writes it.
  */
 export async function runMemoryJob<J extends MemoryJob>(
+  _db: unknown,
   job: J,
   input: MemoryJobInput[J],
   model: MemoryModel | null | undefined = process.env.ANTHROPIC_API_KEY

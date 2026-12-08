@@ -125,7 +125,7 @@ export function MemoryArchive() {
                     onClick={() =>
                       void run(
                         `wake:${project.slug}`,
-                        () => op("project.wake", { slug: project.slug }),
+                        () => op("project.restore", { slug: project.slug }),
                         `${project.name} wieder aufgeweckt.`,
                       )
                     }
@@ -199,7 +199,7 @@ export function MemoryArchive() {
                         onClick={() =>
                           void run(
                             `approve:${doc.slug}`,
-                            () => op("doc.approve", { slug: doc.slug }),
+                            () => op("doc.verify", { slug: doc.slug }),
                             "Seite freigegeben.",
                           )
                         }
@@ -213,7 +213,7 @@ export function MemoryArchive() {
                         onClick={() =>
                           void run(
                             `reject:${doc.slug}`,
-                            () => op("doc.reject", { slug: doc.slug }),
+                            () => op("doc.archive", { slug: doc.slug }),
                             "Entwurf verworfen.",
                           )
                         }

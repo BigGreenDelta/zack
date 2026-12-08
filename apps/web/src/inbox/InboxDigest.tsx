@@ -153,7 +153,8 @@ export function DigestBody({ item }: { item: InboxItem }) {
                         onClick={() =>
                           void runLine(
                             line.id,
-                            () => op("project.wake", { slug: line.actionId }),
+                            () =>
+                              op("project.restore", { slug: line.actionId }),
                             "Aufgeweckt",
                           )
                         }

@@ -18,6 +18,7 @@ import {
   type MemoryJob,
   type MemoryJobInput,
   type MemoryModel,
+  memoryModelAvailable,
   runMemoryJob,
 } from "../ai/memory.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
@@ -55,6 +56,7 @@ import {
   getMemorySettings,
   guardMemoryText,
   type MemoryConfig,
+  markDigestLineResolved,
   memoryWriteRoute,
   resolveDocBySlugOrAlias,
   resolveDocSuggestion,
@@ -68,44 +70,6 @@ import { createTask } from "./tasks.ts";
 export { docPlaybookSchema, docPlaybookStepSchema } from "./memory-core.ts";
 
 type Doc = typeof s.doc.$inferSelect;
-
-export async function markDigestLineResolved(
-  ctx: RunContext,
-  kind: s.MemoryDigestLine["kind"],
-  actionId: string,
-  resolution: string,
-) {
-  const open = await ctx.db
-    .select({ inbox: s.inboxItem, digest: s.memoryDigest })
-    .from(s.inboxItem)
-    .innerJoin(
-      s.memoryDigest,
-      eq(s.memoryDigest.id, s.inboxItem.memoryDigestId),
-    )
-    .where(
-      and(
-        eq(s.inboxItem.kind, "memory_digest"),
-        isNull(s.inboxItem.clearedAt),
-        sql`${s.memoryDigest.lines} @> ${JSON.stringify([{ kind, actionId }])}::jsonb`,
-      ),
-    );
-  for (const { inbox, digest } of open) {
-    const lines = digest.lines.map((line) =>
-      line.kind === kind && line.actionId === actionId && !line.resolved
-        ? { ...line, resolved: true, resolution }
-        : line,
-    );
-    await ctx.db
-      .update(s.memoryDigest)
-      .set({ lines })
-      .where(eq(s.memoryDigest.id, digest.id));
-    if (lines.every((line) => line.resolved || line.kind === "more"))
-      await ctx.audit.update("inbox_item", inbox, {
-        clearedAt: stamp(ctx),
-        action: "resolved",
-      });
-  }
-}
 
 /** A closing note on a playbook task becomes a learning in the playbook's Verlauf. */
 export async function recordPlaybookLearning(
@@ -384,7 +348,7 @@ const docRemember = defineOp({
 
 const docVerify = defineOp({
   name: "doc.verify",
-  summary: "Confirm a page is current.",
+  summary: "Confirm a page is current; this publishes an agent's draft.",
   kind: "write",
   mcp: "code-only",
   positional: ["slug"],
@@ -395,58 +359,22 @@ const docVerify = defineOp({
   async handler(ctx, { slug, verifyEveryDays }) {
     human(ctx);
     const doc = await getDoc(ctx, slug);
-    if (doc.draft) conflict("Approve the draft with doc.approve first.");
+    if (doc.draft && doc.archivedAt)
+      conflict("Restore the page before publishing it.");
+    // Confirming an agent's draft is what publishes it.
     const updated = await ctx.audit.update("doc", doc, {
+      ...(doc.draft
+        ? { draft: false, ownerId: doc.ownerId ?? ctx.actor.id }
+        : {}),
       verifiedAt: stamp(ctx),
       verifiedBy: ctx.actor.id,
       staleFlaggedAt: null,
       fadedAt: null,
       ...(verifyEveryDays !== undefined ? { verifyEveryDays } : {}),
     });
+    if (doc.draft)
+      await markDigestLineResolved(ctx, "doc_draft", doc.slug, "approved");
     await markDigestLineResolved(ctx, "stale_doc", doc.slug, "verified");
-    return updated;
-  },
-});
-
-const docApprove = defineOp({
-  name: "doc.approve",
-  summary: "Publish an agent's draft page.",
-  kind: "write",
-  mcp: "code-only",
-  positional: ["slug"],
-  input: z.strictObject({ slug }),
-  async handler(ctx, { slug }) {
-    human(ctx);
-    const doc = await getDoc(ctx, slug);
-    if (!doc.draft) return doc;
-    if (doc.archivedAt) conflict("Restore the page before approving it.");
-    const updated = await ctx.audit.update("doc", doc, {
-      draft: false,
-      ownerId: doc.ownerId ?? ctx.actor.id,
-      verifiedAt: stamp(ctx),
-      verifiedBy: ctx.actor.id,
-    });
-    await markDigestLineResolved(ctx, "doc_draft", doc.slug, "approved");
-    return updated;
-  },
-});
-
-const docReject = defineOp({
-  name: "doc.reject",
-  summary: "Reject (archive) an agent's draft page.",
-  kind: "destructive",
-  mcp: "code-only",
-  positional: ["slug"],
-  input: z.strictObject({ slug }),
-  async handler(ctx, { slug }) {
-    human(ctx);
-    const doc = await getDoc(ctx, slug);
-    if (!doc.draft)
-      conflict("Only draft pages can be rejected. Use doc.archive instead.");
-    const updated = await ctx.audit.update("doc", doc, {
-      archivedAt: stamp(ctx),
-    });
-    await markDigestLineResolved(ctx, "doc_draft", doc.slug, "rejected");
     return updated;
   },
 });
@@ -537,24 +465,6 @@ const docRunPlaybook = defineOp({
   },
 });
 
-const projectWake = defineOp({
-  name: "project.wake",
-  summary: "Wake a dormant project.",
-  kind: "write",
-  mcp: "code-only",
-  positional: ["slug"],
-  input: z.strictObject({ slug: projectRef }),
-  async handler(ctx, { slug }) {
-    const project = await getProject(ctx, slug);
-    // Any real write to a project wakes it; this one exists to wake on purpose.
-    const updated = project.dormantAt
-      ? await ctx.audit.update("project", project, { dormantAt: null })
-      : project;
-    await markDigestLineResolved(ctx, "dormant_project", project.slug, "woken");
-    return updated;
-  },
-});
-
 const settingFields = {
   projectDormantDays: z.number().int().min(1).max(365),
   pageVerifyDays: z.number().int().min(7).max(730),
@@ -571,20 +481,12 @@ const settingFields = {
   digestHourBerlin: z.number().int().min(0).max(23),
 };
 
-const docSettingsGet = defineOp({
-  name: "doc.settings_get",
-  summary: "Read memory settings.",
-  kind: "read",
+const docSettings = defineOp({
+  name: "doc.settings",
   mcp: "code-only",
-  input: z.strictObject({}),
-  handler: (ctx) => getMemorySettings(ctx),
-});
-
-const docSettingsSet = defineOp({
-  name: "doc.settings_set",
-  summary: "Change memory settings.",
+  summary:
+    "Owner only. Show the memory settings (fade and sleep periods, agent limits, upkeep hours); pass fields to change them.",
   kind: "write",
-  mcp: "code-only",
   input: z.strictObject(settingFields).partial(),
   async handler(ctx, input) {
     owner(ctx);
@@ -705,6 +607,7 @@ type ModelWork = {
 function queueModelWork(ctx: RunContext, work: ModelWork) {
   ctx.afterCommit.push(async (db: Db) => {
     const result = await runMemoryJob(
+      db,
       work.job,
       work.input,
       memoryModel(ctx),
@@ -1014,12 +917,7 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
 
   // 6. Reading and writing work: a model proposal after commit, or a task for an agent.
   const byId = new Map(pages.map((doc) => [doc.id, doc]));
-  const model =
-    memoryModel(ctx) === undefined
-      ? process.env.ANTHROPIC_API_KEY
-        ? "env"
-        : null
-      : memoryModel(ctx);
+  const model = memoryModelAvailable(memoryModel(ctx));
   let modelJobs = 0;
   let upkeepTasks = 0;
   const work = async (item: ModelWork) => {
@@ -1650,6 +1548,8 @@ const docImportList = defineOp({
         createdAt: s.memoryImport.createdAt,
         label: s.memoryImport.label,
         sourceId: s.memoryImport.sourceId,
+        // Revert the whole batch with history.revert on this event.
+        eventId: s.memoryImport.eventId,
         actor: s.actor.handle,
         stats: s.memoryImport.stats,
         sidecar: s.memoryImport.sidecar,
@@ -1980,28 +1880,13 @@ export async function revertImportBatch(ctx: RunContext, importId: string) {
   };
 }
 
-const docImportRevert = defineOp({
-  name: "doc.import_revert",
-  summary: "Revert an import batch.",
-  kind: "destructive",
-  mcp: "code-only",
-  positional: ["importId"],
-  input: z.strictObject({ importId: recordId }),
-  handler: (ctx, { importId }) => revertImportBatch(ctx, importId),
-});
-
 export const memoryOps = [
   docRemember,
   docVerify,
-  docApprove,
-  docReject,
   docRunPlaybook,
   docUpkeep,
-  docSettingsGet,
-  docSettingsSet,
+  docSettings,
   docImport,
   docImportList,
   docImportReview,
-  docImportRevert,
-  projectWake,
 ] as const;

@@ -161,7 +161,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               onClick={() =>
                 void runAction(
                   "approve",
-                  () => op("doc.approve", { slug: doc.slug }),
+                  () => op("doc.verify", { slug: doc.slug }),
                   "Seite freigegeben.",
                 )
               }
@@ -175,7 +175,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               onClick={() =>
                 void runAction(
                   "reject",
-                  () => op("doc.reject", { slug: doc.slug }),
+                  () => op("doc.archive", { slug: doc.slug }),
                   "Entwurf verworfen.",
                   () => void navigate({ to: "/wiki" }),
                 )

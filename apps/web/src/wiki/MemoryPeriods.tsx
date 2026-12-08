@@ -14,7 +14,7 @@ export function MemoryPeriods() {
 
 function PeriodsForm() {
   const client = useQueryClient();
-  const { data } = useQuery(opQuery("doc.settings_get", {}));
+  const { data } = useQuery(opQuery("doc.settings", {}));
 
   const [dormantDays, setDormantDays] = useState("14");
   const [pageDays, setPageDays] = useState("180");
@@ -35,12 +35,12 @@ function PeriodsForm() {
     if (busy) return;
     setBusy(true);
     try {
-      await op("doc.settings_set", {
+      await op("doc.settings", {
         projectDormantDays: Math.max(1, Number(dormantDays) || 14),
         pageVerifyDays: Math.max(7, Number(pageDays) || 180),
         playbookVerifyDays: Math.max(7, Number(playbookDays) || 90),
       });
-      void client.invalidateQueries({ queryKey: opKey("doc.settings_get") });
+      void client.invalidateQueries({ queryKey: opKey("doc.settings") });
       toast("Gedächtnis-Einstellungen gespeichert.");
     } catch (error) {
       toast.error(errorText(error));

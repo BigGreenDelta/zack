@@ -20,8 +20,7 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
-import { markDigestLineResolved } from "./memory.ts";
-import { resolveDocSuggestion } from "./memory-core.ts";
+import { markDigestLineResolved, resolveDocSuggestion } from "./memory-core.ts";
 import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
 import {
   closePortfolioSuggestion,
