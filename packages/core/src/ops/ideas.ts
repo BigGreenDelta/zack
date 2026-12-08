@@ -266,7 +266,7 @@ export async function notifyIdeaInbox(
     const titles: Record<typeof params.kind, string> = {
       experiment_due: "Experiment auswerten",
       idea_revisit: "Wieder ansehen?",
-      idea_draft: "Idee aus Transkript",
+      idea_draft: "Neue Idee zur Prüfung",
       idea_suggestion: "Änderungsvorschlag zu Idee",
     };
     ctx.afterCommit.push((db) =>
@@ -370,6 +370,29 @@ async function resolveDefaultAgentHandle(
   return anyAgent?.handle ?? null;
 }
 
+async function resolveHumanRecipient(
+  ctx: OpContext,
+  ...candidates: Array<string | null | undefined>
+): Promise<string | null> {
+  const ids = candidates.filter((id): id is string => Boolean(id));
+  if (ids.length > 0) {
+    const rows = await ctx.db
+      .select({ id: s.actor.id, kind: s.actor.kind })
+      .from(s.actor)
+      .where(and(inArray(s.actor.id, ids), isNull(s.actor.disabledAt)));
+    for (const id of ids) {
+      if (rows.some((r) => r.id === id && r.kind === "human")) return id;
+    }
+  }
+  const [fallback] = await ctx.db
+    .select({ id: s.actor.id })
+    .from(s.actor)
+    .where(and(eq(s.actor.kind, "human"), isNull(s.actor.disabledAt)))
+    .orderBy(asc(s.actor.createdAt))
+    .limit(1);
+  return fallback?.id ?? null;
+}
+
 const shortText = z.string().trim().max(600).nullable().optional();
 const tagsSchema = z
   .array(z.string().trim().min(1).max(60))
@@ -420,6 +443,7 @@ const ideaCreate = defineOp({
     checkText(ctx, "ideaNotes", input.notesMd);
     const ownerId = await resolveOwnerId(ctx, input.owner);
     const project = input.project ? await getProject(ctx, input.project) : null;
+    const isAgent = ctx.actor.kind === "agent";
     const row = await ctx.audit.insert("idea", {
       title: input.title,
       summary: input.summary ?? null,
@@ -429,13 +453,28 @@ const ideaCreate = defineOp({
       briefSolution: input.briefSolution ?? null,
       briefWhyNow: input.briefWhyNow ?? null,
       notesMd: input.notesMd ?? null,
-      stage: input.stage ?? "funke",
+      stage: isAgent ? "funke" : (input.stage ?? "funke"),
+      draft: isAgent,
       ownerId,
       creatorId: ctx.actor.id,
       projectId: project?.id ?? null,
       tags: input.tags ?? [],
       updatedAt: stamp(ctx),
     });
+    if (isAgent) {
+      const recipientId = await resolveHumanRecipient(
+        ctx,
+        ownerId,
+        ctx.actor.ownerId,
+      );
+      await notifyIdeaInbox(ctx, {
+        kind: "idea_draft",
+        actorId: recipientId,
+        ideaId: row.id,
+        ideaNum: row.num,
+        ideaTitle: row.title,
+      });
+    }
     return row;
   },
 });
@@ -489,8 +528,9 @@ const ideaUpdate = defineOp({
     const hasTextChanges = ideaTextFields.some(
       (key) => fields[key] !== undefined && fields[key] !== existing[key],
     );
-    const humanWritten = existing.creatorId !== ctx.actor.id;
-    if (ctx.actor.kind === "agent" && hasTextChanges && humanWritten) {
+    const canDirectEditText =
+      existing.draft && existing.creatorId === ctx.actor.id;
+    if (ctx.actor.kind === "agent" && hasTextChanges && !canDirectEditText) {
       const patch: s.IdeaPatch = { base: {} };
       const changedLabels: string[] = [];
       for (const key of ideaTextFields) {
@@ -508,9 +548,15 @@ const ideaUpdate = defineOp({
         body: `Änderungsvorschlag für ${changedLabels.join(", ")}`,
         patch,
       });
+      const recipientId = await resolveHumanRecipient(
+        ctx,
+        existing.ownerId,
+        existing.creatorId,
+        ctx.actor.ownerId,
+      );
       await notifyIdeaInbox(ctx, {
         kind: "idea_suggestion",
-        actorId: existing.ownerId ?? existing.creatorId,
+        actorId: recipientId,
         ideaId: existing.id,
         ideaNum: existing.num,
         ideaTitle: existing.title,
