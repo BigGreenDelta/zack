@@ -26,6 +26,7 @@ import { Kbd } from "../ui/Kbd";
 import { Menu } from "../ui/Menu";
 import { docsQuery, type Target, useWikiActions } from "./actions";
 import { onNewDocRequest } from "./layout-state";
+import { MemoryViewLinks } from "./MemoryViews";
 import {
   ancestors,
   buildSections,
@@ -555,6 +556,7 @@ export function DocTree({
               Noch keine Dokumente.
             </p>
           )}
+          <MemoryViewLinks />
         </div>
       )}
     </div>

@@ -1,31 +1,25 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo } from "react";
-import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
 import { timeAgo } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
-import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
 import { IconPlus } from "../ui/icons";
 import { DocTree, useSections } from "./DocTree";
-import { ImportReview } from "./ImportReview";
 import { requestNewDoc, useWide } from "./layout-state";
-import { MemoryArchive } from "./MemoryArchive";
+import { type MemoryView, MemoryViewPage } from "./MemoryViews";
 import { parseTime } from "./model";
 
-export type WikiTab = "seiten" | "archiv" | "import";
-
-/** `/wiki`: recently changed documents, archive/dormant wake-up, and batch import review. */
+/** `/wiki`: recently changed documents, or one of the quiet views behind the tree. */
 export function WikiHome({
   requested,
-  tab = "seiten",
+  view,
 }: {
   requested: boolean;
-  tab?: WikiTab;
+  view?: MemoryView;
 }) {
   const navigate = useNavigate({ from: "/wiki/" });
   useEffect(() => {
@@ -41,12 +35,6 @@ export function WikiHome({
   const { docs } = useSections();
   const { bySlug, hue } = useProjects();
   const wide = useWide();
-  const importsQuery = useQuery(opQuery("doc.import_list", { limit: 10 }));
-  const pendingImports = (importsQuery.data ?? []).reduce(
-    (sum, b) => sum + b.pendingTotal,
-    0,
-  );
-
   const recent = useMemo(
     () =>
       [...docs]
@@ -54,16 +42,6 @@ export function WikiHome({
         .slice(0, 12),
     [docs],
   );
-
-  const setTab = (next: WikiTab) => {
-    void navigate({
-      search: (previous) => ({
-        ...previous,
-        tab: next === "seiten" ? undefined : next,
-      }),
-      replace: true,
-    });
-  };
 
   return (
     <div className="mx-auto w-full max-w-[824px] px-[22px] pb-32 sm:px-8">
@@ -82,44 +60,8 @@ export function WikiHome({
         }
       />
 
-      <nav
-        aria-label="Wiki-Bereiche"
-        className="mb-5 flex flex-wrap items-center gap-1.5 border-b border-line pb-3"
-      >
-        {(
-          [
-            { id: "seiten", label: "Seiten" },
-            { id: "archiv", label: "Archiv & Ruhend" },
-            {
-              id: "import",
-              label:
-                pendingImports > 0
-                  ? `Import-Prüfung (${pendingImports})`
-                  : "Import-Prüfung",
-            },
-          ] as const
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id)}
-            aria-current={tab === item.id ? "page" : undefined}
-            className={cx(
-              "press h-9 rounded-full px-3.5 text-meta font-medium transition-colors outline-none focus-visible:outline-solid",
-              tab === item.id
-                ? "bg-fill-3 text-text shadow-[inset_0_0_0_1px_var(--color-line)]"
-                : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
-            )}
-          >
-            {item.label}
-          </button>
-        ))}
-      </nav>
-
-      {tab === "archiv" ? (
-        <MemoryArchive />
-      ) : tab === "import" ? (
-        <ImportReview />
+      {view ? (
+        <MemoryViewPage view={view} />
       ) : !wide ? (
         <div className="-mx-3 flex min-h-[60vh] flex-col">
           <DocTree />

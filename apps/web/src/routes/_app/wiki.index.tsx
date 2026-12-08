@@ -1,17 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { docsQuery } from "../../wiki/actions";
+import { type MemoryView, memoryViews } from "../../wiki/MemoryViews";
 import { WikiHome } from "../../wiki/WikiHome";
 import { WikiLayout } from "../../wiki/WikiLayout";
-
-export type WikiTab = "seiten" | "archiv" | "import";
 
 export const Route = createFileRoute("/_app/wiki/")({
   validateSearch: (
     search: Record<string, unknown>,
-  ): { neu?: true; tab?: WikiTab } => ({
+  ): { neu?: true; ansicht?: MemoryView } => ({
     ...(search.neu === true ? { neu: true } : {}),
-    ...(search.tab === "archiv" || search.tab === "import"
-      ? { tab: search.tab }
+    ...(memoryViews.includes(search.ansicht as MemoryView)
+      ? { ansicht: search.ansicht as MemoryView }
       : {}),
   }),
   loader: ({ context }) => context.queryClient.query(docsQuery),
@@ -20,10 +19,10 @@ export const Route = createFileRoute("/_app/wiki/")({
 });
 
 function WikiIndex() {
-  const { neu, tab } = Route.useSearch();
+  const { neu, ansicht } = Route.useSearch();
   return (
     <WikiLayout>
-      {() => <WikiHome requested={neu === true} tab={tab ?? "seiten"} />}
+      {() => <WikiHome requested={neu === true} view={ansicht} />}
     </WikiLayout>
   );
 }

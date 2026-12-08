@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { CardStack } from "../../inbox/CardStack";
-import { InboxDigest } from "../../inbox/InboxDigest";
+import { DigestCard, latestDigest } from "../../inbox/InboxDigest";
 import { buildCards } from "../../inbox/model";
 import { PushHint } from "../../inbox/PushHint";
 import { shellQueries } from "../../shell/data";
@@ -29,12 +29,13 @@ export const Route = createFileRoute("/_app/inbox")({
 
 function Inbox() {
   const items = useQuery(shellQueries.inbox).data ?? [];
+  const digest = latestDigest(items);
   return (
     <div className="mx-auto flex min-h-full w-full max-w-[604px] flex-col overflow-x-clip px-[22px] pb-10">
       <PageHeader title="Inbox" className="pb-1 max-md:pb-1" />
       <PushHint unread={items.length} />
       <InboxTime items={items} />
-      <InboxDigest items={items} />
+      {digest && <DigestCard item={digest} />}
       <CardStack items={items} />
     </div>
   );

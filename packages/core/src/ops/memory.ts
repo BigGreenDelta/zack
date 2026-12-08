@@ -1272,6 +1272,17 @@ async function deliverDigests(
       lines,
       summaryText: lines.map((line) => `• ${line.label}`).join("\n"),
     });
+    // Each digest lists what is open now, so it replaces the older cards.
+    for (const older of await ctx.db
+      .select()
+      .from(s.inboxItem)
+      .where(
+        and(
+          eq(s.inboxItem.actorId, person.id),
+          eq(s.inboxItem.kind, "memory_digest"),
+        ),
+      ))
+      await ctx.audit.remove("inbox_item", older);
     await ctx.audit.insert("inbox_item", {
       actorId: person.id,
       kind: "memory_digest",
