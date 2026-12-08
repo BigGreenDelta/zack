@@ -17,6 +17,8 @@ pub enum RequestState {
     Pending,
     Answered,
     Fallback,
+    /// The asker took it back: a notice, nothing to answer.
+    Withdrawn,
     #[serde(other)]
     Unknown,
 }
@@ -484,6 +486,11 @@ pub fn choices(request: &Request, me: &str, picked: &[String]) -> (Vec<Choice>, 
         seen.side = Some(Side::Right);
         seen
     };
+    // Withdrawn by the asker: the server takes no answer, so it is only taken note of (a
+    // record under Notiert, not counted), as on the web.
+    if request.state == RequestState::Withdrawn {
+        return (vec![seen()], vec![]);
+    }
     let expired = request.expired();
     match request.form() {
         Form::Approval => {
@@ -821,6 +828,19 @@ mod tests {
         let (choices, fields) = choices(&request, "me", &[]);
         assert!(matches!(&choices[1].reply, Reply::Selections(s) if s == &["Preise".to_string()]));
         assert!(fields.is_empty());
+    }
+
+    #[test]
+    fn a_withdrawn_request_is_a_notice_to_take_note_of() {
+        let mut item = item("r", InboxKind::Request, "helper", None);
+        item.request = Some(Box::new(serde_json::from_value(serde_json::json!({
+            "state": "withdrawn",
+            "question": { "question": "Welche Variante?", "options": ["A", "B"], "recommended": "A" }
+        })).unwrap()));
+        let (options, fields) = item_choices(&item, "me", &[]);
+        assert_eq!(options.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Gesehen"]);
+        assert!(fields.is_empty());
+        assert!(is_record(&item, &data()));
     }
 
     #[test]
