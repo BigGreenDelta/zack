@@ -149,7 +149,9 @@ describe.each([...docs.values()])(
         ) {
           const { usage } = builtins[parts[0]];
           const flags = new Set(usage.match(/--[a-z][a-z-]*/g));
-          for (const flag of parts.filter((part) => part.startsWith("--")))
+          for (const flag of parts
+            .slice(0, parts.includes("--") ? parts.indexOf("--") : parts.length)
+            .filter((part) => part.startsWith("--")))
             expect(
               flags.has(flag),
               `${name}: Unknown CLI flag in zack ${example}.`,
@@ -175,6 +177,11 @@ describe.each([...docs.values()])(
           async () => "",
         );
         const op = ops.get(command.op.name);
+        // The CLI fills these two fields from its local device before dispatch.
+        if (command.op.name === "key.request") {
+          input.device ??= "A".repeat(43);
+          input.machine ??= "fixture-device";
+        }
         const parsed = op?.input.safeParse(input);
         checkGuideName(command.op.name, input);
         if (parsed && !parsed.success)
