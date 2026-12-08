@@ -4,6 +4,7 @@ import * as s from "../db/schema.ts";
 import { forbidden, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef } from "../ops/fields.ts";
+import { effectiveDayCapacity, loadCalendarContexts } from "./absences.ts";
 import {
   humanActor,
   type Settings,
@@ -96,8 +97,6 @@ function dates(ctx: RunContext, bounds: Bounds) {
   for (let day = start; day <= end; day = plusDays(day, 1)) days.push(day);
   return days;
 }
-const capacity = (config: Settings, person: Person) =>
-  (person.dailyCapacityMinutes ?? config.dailyCapacityMinutes) * 60;
 
 function daySlices(ctx: RunContext, bounds: Bounds, entries: EntryRow[]) {
   const days = new Map<string, Slice[]>();
@@ -181,6 +180,15 @@ async function inspect(
     saved.map((row) => [`${row.actorId}:${row.week}`, row]),
   );
   const firstTime = await activity(ctx, people);
+  const calendarContexts = days.length
+    ? await loadCalendarContexts(
+        ctx,
+        config,
+        scopedActors,
+        days[0],
+        days[days.length - 1],
+      )
+    : new Map();
   const slices = daySlices(ctx, bounds, entries);
   const add = (
     kind: FindingKind,
@@ -351,11 +359,19 @@ async function inspect(
       active.push(next);
     }
     const first = firstTime.get(person.id)?.first;
+    const personContext = calendarContexts.get(person.id);
     for (const day of days) {
       const dayRows = slices.get(`${person.id}:${day}`) ?? [];
       const seconds = unionSeconds(dayRows);
       const rows = dayRows.map(({ row }) => row);
-      const capacitySeconds = capacity(config, person);
+      const dayCap = effectiveDayCapacity(
+        config,
+        person,
+        day,
+        zone,
+        personContext,
+      );
+      const capacitySeconds = dayCap.seconds;
       if (seconds > thresholds.daySeconds)
         add(
           "long_day",
@@ -537,6 +553,16 @@ export const overview = defineOp({
       people.some(({ id, removedAt }) => id === week.actorId && !removedAt),
     );
     const days = dates(ctx, bounds);
+    const zone = timezone(ctx);
+    const calendarContexts = days.length
+      ? await loadCalendarContexts(
+          ctx,
+          config,
+          people.map(({ id }) => id),
+          days[0],
+          days[days.length - 1],
+        )
+      : new Map();
     const totals = (select: EntryRow[]) =>
       select.reduce(
         (total, row) => {
@@ -568,19 +594,22 @@ export const overview = defineOp({
           );
           const active = running.find((row) => row.person.id === person.id);
           const last = firstAndLast.get(person.id)?.last;
+          const personContext = calendarContexts.get(person.id);
+          const capacitySeconds = days.reduce(
+            (sum, day) =>
+              sum +
+              effectiveDayCapacity(config, person, day, zone, personContext)
+                .seconds,
+            0,
+          );
           return {
             ...person,
             ...values,
             billableShare: values.seconds
               ? values.billableSeconds / values.seconds
               : 0,
-            capacitySeconds:
-              days.filter(
-                (day) =>
-                  config.workdays.includes(weekday(day)) &&
-                  (!person.disabledAt ||
-                    day < dayAt(person.disabledAt, timezone(ctx))),
-              ).length * capacity(config, person),
+            capacitySeconds,
+            balanceSeconds: values.seconds - capacitySeconds,
             daysWithoutTime: findings
               .filter(
                 (finding) =>
@@ -598,13 +627,17 @@ export const overview = defineOp({
             (row) => [row.id, row],
           ),
         ).values(),
-      ].map(({ id, slug, name, budgetMinutes }) => ({
-        id,
-        slug,
-        name,
-        budgetMinutes,
-        ...totals(entries.filter((row) => row.project?.id === id)),
-      })),
+      ].map(
+        ({ id, slug, name, budgetMinutes, budgetCents, budgetMonthly }) => ({
+          id,
+          slug,
+          name,
+          budgetMinutes,
+          budgetCents,
+          budgetMonthly,
+          ...totals(entries.filter((row) => row.project?.id === id)),
+        }),
+      ),
       clients: [
         ...new Map(
           [...clients, ...entries.flatMap((row) => row.client ?? [])].map(

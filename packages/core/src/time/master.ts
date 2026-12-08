@@ -12,6 +12,7 @@ import {
   timeOwner,
 } from "./access.ts";
 import { timezone } from "./calendar.ts";
+import { germanState } from "./holidays.ts";
 
 export const cents = z.number().int().min(0).max(2147483647);
 export const capacity = z.number().int().min(0).max(1440);
@@ -196,6 +197,9 @@ const settingsUpdate = defineOp({
     companyAddress: note.describe(
       "Company billing address for invoice attachments.",
     ),
+    holidayState: germanState
+      .optional()
+      .describe("Default German federal state for public holidays."),
   }),
   async handler(ctx, input): Promise<Settings> {
     await timeOwner(ctx);

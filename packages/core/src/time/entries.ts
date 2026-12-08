@@ -25,6 +25,12 @@ import { type Entry, type Settings, subject } from "./access.ts";
 import { elapsed, iso, spanEnd, timezone } from "./calendar.ts";
 import { clientRef, getClient } from "./master.ts";
 
+export const description = z
+  .string()
+  .trim()
+  .max(600)
+  .describe("Short description of the work.");
+
 const array = <T extends z.ZodType>(item: T, description: string) =>
   z
     .union([z.array(item).min(1).max(500), item])
@@ -91,6 +97,8 @@ export async function queryEntries(ctx: OpContext, f: Filters = {}) {
         name: s.project.name,
         archivedAt: s.project.archivedAt,
         budgetMinutes: s.project.budgetMinutes,
+        budgetCents: s.project.budgetCents,
+        budgetMonthly: s.project.budgetMonthly,
       },
       client: {
         id: s.client.id,

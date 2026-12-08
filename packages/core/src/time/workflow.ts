@@ -14,6 +14,7 @@ import {
   subject,
   timeOwner,
 } from "./access.ts";
+import { checkProjectBudgets } from "./budgets.ts";
 import {
   dayAt,
   iso,
@@ -330,7 +331,7 @@ const rerate = defineOp({
       invoiced: false,
       onlyFinished: true,
     });
-    const ids = [];
+    const ids: string[] = [];
     for (const { entry } of rows) {
       const current = rates(
         config,
@@ -348,6 +349,16 @@ const rerate = defineOp({
         updatedAt: stamp(ctx),
       });
       ids.push(entry.id);
+    }
+    const affectedProjects = [
+      ...new Set(
+        rows
+          .filter(({ entry }) => ids.includes(entry.id) && entry.projectId)
+          .map(({ entry }) => entry.projectId as string),
+      ),
+    ];
+    if (affectedProjects.length) {
+      await checkProjectBudgets(ctx, affectedProjects);
     }
     return { ids, count: ids.length };
   },
