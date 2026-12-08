@@ -9,7 +9,10 @@ import { useTaskActions } from "../tasks/actions";
 import type { Direction, InboxCard, InboxItem, InboxKind } from "./model";
 
 type ClearStep = { name: "inbox.clear"; input: OpInput<"inbox.clear"> };
-export type ResolveExtra = { assignee?: string | null; answer?: string };
+export type ResolveExtra = {
+  assignee?: string | null;
+  answer?: string | string[];
+};
 
 const inboxKey = shellQueries.inbox.queryKey;
 
@@ -81,8 +84,14 @@ export function useResolveCard() {
           await actions.run({
             task,
             name: "task.answer",
-            input: { id, answer: extra.answer },
-            patch: { answer: extra.answer },
+            input: Array.isArray(extra.answer)
+              ? { id, selections: extra.answer }
+              : { id, answer: extra.answer },
+            patch: {
+              answer: Array.isArray(extra.answer)
+                ? extra.answer.join(" · ")
+                : extra.answer,
+            },
             chain: clears(["assigned"], "answered"),
             undoLabel: "Beantwortet",
           });

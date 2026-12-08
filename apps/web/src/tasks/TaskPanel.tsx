@@ -32,6 +32,7 @@ import {
 import { Kbd } from "../ui/Kbd";
 import { Menu, Popover } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
+import { MultipleChoice } from "../ui/MultipleChoice";
 import { ringState, StateRing } from "../ui/StateRing";
 import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
@@ -223,7 +224,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
     "task.answer",
     (event) => {
       const option = task.options?.[Number(event.key) - 1];
-      if (option && canAnswer && !closed) actions.answer(task, option);
+      if (option && !task.multiple && canAnswer && !closed)
+        actions.answer(task, option);
     },
     on,
   );
@@ -626,11 +628,12 @@ function PanelContent({ task }: { task: TaskDetail }) {
         {editingOptions ? (
           <OptionsForm
             initial={task.options ?? []}
+            initialMultiple={task.multiple}
             onCancel={() => setEditingOptions(false)}
-            onSave={async (options) => {
+            onSave={async (options, multiple) => {
               await actions.update(
                 task,
-                { options },
+                { options, multiple },
                 { undoLabel: "Antwortoptionen geändert", inline: true },
               );
               setEditingOptions(false);
@@ -648,30 +651,40 @@ function PanelContent({ task }: { task: TaskDetail }) {
               {task.answer ? "Antwort" : "Antwort wählen"}
             </h3>
             <div className="grid gap-2">
-              {task.options.map((option, index) => {
-                const chosen = task.answer === option;
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    disabled={!canAnswer || closed}
-                    aria-pressed={chosen}
-                    onClick={() => actions.answer(task, option)}
-                    className={cx(
-                      "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
-                      chosen
-                        ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
-                        : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
-                    )}
-                  >
-                    <Kbd keys={[String(index + 1)]} />
-                    <span className="flex-1">{option}</span>
-                    {chosen && (
-                      <span className="text-meta text-text-2">gewählt</span>
-                    )}
-                  </button>
-                );
-              })}
+              {task.multiple ? (
+                <MultipleChoice
+                  key={JSON.stringify([task.id, task.options, task.selections])}
+                  options={task.options}
+                  initial={task.selections}
+                  disabled={!canAnswer || closed}
+                  onSave={(values) => actions.answer(task, values)}
+                />
+              ) : (
+                task.options.map((option, index) => {
+                  const chosen = task.answer === option;
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      disabled={!canAnswer || closed}
+                      aria-pressed={chosen}
+                      onClick={() => actions.answer(task, option)}
+                      className={cx(
+                        "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
+                        chosen
+                          ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
+                          : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
+                      )}
+                    >
+                      <Kbd keys={[String(index + 1)]} />
+                      <span className="flex-1">{option}</span>
+                      {chosen && (
+                        <span className="text-meta text-text-2">gewählt</span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
             </div>
           </section>
         ) : null}
@@ -751,13 +764,16 @@ function BlockerForm({
 
 function OptionsForm({
   initial,
+  initialMultiple,
   onSave,
   onCancel,
 }: {
   initial: string[];
-  onSave: (options: string[] | null) => Promise<void>;
+  initialMultiple: boolean;
+  onSave: (options: string[] | null, multiple: boolean) => Promise<void>;
   onCancel: () => void;
 }) {
+  const [multiple, setMultiple] = useState(initialMultiple);
   const [options, setOptions] = useState(() =>
     [...initial, "", "", "", ""].slice(
       0,
@@ -772,13 +788,24 @@ function OptionsForm({
       onSubmit={async (event) => {
         event.preventDefault();
         try {
-          await onSave(filled.length ? filled : null);
+          await onSave(
+            filled.length ? filled : null,
+            !!filled.length && multiple,
+          );
         } catch (failure) {
           setError(errorText(failure));
         }
       }}
     >
       <h3 className="text-meta font-semibold text-text-2">Antwortoptionen</h3>
+      <label>
+        <input
+          type="checkbox"
+          checked={multiple}
+          onChange={(event) => setMultiple(event.target.checked)}
+        />{" "}
+        Mehrfachauswahl
+      </label>
       {options.map((option, index) => (
         <Input
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed slots

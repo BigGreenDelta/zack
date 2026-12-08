@@ -32,7 +32,9 @@ export function TaskStand({ task }: { task: TaskDetail }) {
   const stand = task.stand;
   return (
     <section className="glass-tile grid gap-2 rounded-[18px] p-3 wrap-anywhere">
-      <h3 className="font-semibold">Stand</h3>
+      <h3 className="font-semibold">
+        Stand{stand?.current && stand.takenOverAt && " · übernommen"}
+      </h3>
       {stand && (
         <dl className="grid gap-1">
           {keys.map((key) => (

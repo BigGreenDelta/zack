@@ -223,6 +223,7 @@ function ComposerForm({
   const [picked, setPicked] = useState<ReadonlySet<TabField>>(new Set());
   const [withOptions, setWithOptions] = useState(false);
   const [later, setLater] = useState(!!seed.backlog);
+  const [multiple, setMultiple] = useState(false);
   const [answers, setAnswers] = useState(["", ""]);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState<TabField | null>(null);
@@ -381,6 +382,8 @@ function ComposerForm({
           weight: final.weight,
           priority: final.priority,
           status: later ? "backlog" : undefined,
+          multiple:
+            (withOptions && optionList.length >= 2 && multiple) || undefined,
           options:
             withOptions && optionList.length >= 2 ? optionList : undefined,
         },
@@ -393,6 +396,7 @@ function ComposerForm({
       upload.current = null;
       setAnswers(["", ""]);
       setWithOptions(false);
+      setMultiple(false);
       titleRef.current?.focus();
     } catch (failure) {
       setError(errorText(failure));
@@ -730,6 +734,14 @@ function ComposerForm({
 
         {withOptions && (
           <div className="grid gap-1.5 px-6 pt-3 max-sm:px-5 sm:grid-cols-2">
+            <label className="sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={multiple}
+                onChange={(event) => setMultiple(event.target.checked)}
+              />{" "}
+              Mehrfachauswahl
+            </label>
             {answers.map((answer, index) => (
               <input
                 // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots

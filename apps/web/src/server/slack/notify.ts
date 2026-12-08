@@ -183,7 +183,8 @@ export async function runNotify(
           deny: "Ablehnen",
         };
         options = handoffDecisions.map((decision) => labels[decision]);
-      } else options = q.options;
+      } else if (q.multiple) lines.push("Mehrfachauswahl in Zack öffnen.");
+      else options = q.options;
     } else {
       [task] = item.taskId
         ? await db
@@ -310,7 +311,8 @@ export async function runNotify(
         case "answer":
           if (task.answer || !task.options?.length) return true;
           lines = [`*Frage an dich*${from}: ${ref}`];
-          options = task.options.slice(0, 4);
+          if (task.multiple) lines.push("Mehrfachauswahl in Zack öffnen.");
+          else options = task.options.slice(0, 4);
           break;
         case "expiry":
           lines = [`*Läuft ab*: ${ref} liegt seit einer Woche im Backlog.`];

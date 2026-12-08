@@ -8,6 +8,7 @@ import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
+import { MultipleChoice } from "../ui/MultipleChoice";
 import type { InboxItem } from "./model";
 
 type Request = OpOutput<"request.list">["requests"][number];
@@ -137,7 +138,7 @@ function HandoffReview({ row }: { row: Request }) {
   const me = useMe();
   const client = useQueryClient();
   const review = useMutation({
-    mutationFn: (decision: "once" | "deny") =>
+    mutationFn: (decision: "once" | "always" | "deny") =>
       op("request.decide", { id: row.id, decision }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["op"] }),
   });
@@ -156,6 +157,18 @@ function HandoffReview({ row }: { row: Request }) {
       >
         Einmal erlauben
       </Button>
+      {row.handoff?.shared &&
+        row.handoff.form === "text" &&
+        row.handoff.capability &&
+        me.autonomyPreset !== "approval" && (
+          <Button
+            className="min-h-10"
+            disabled={review.isPending}
+            onClick={() => review.mutate("always")}
+          >
+            {row.handoff.capability} für diese Ansprechperson immer erlauben
+          </Button>
+        )}
       <Button
         className="min-h-10"
         variant="danger"
@@ -247,6 +260,15 @@ function ConfirmReply({
 function QuestionReply({ row }: { row: Request }) {
   const answer = useReply(row.id);
   const question = row.question;
+  if (question.multiple)
+    return (
+      <MultipleChoice
+        key={row.id}
+        options={question.options}
+        disabled={answer.isPending}
+        onSave={(selections) => answer.mutate({ selections })}
+      />
+    );
   if (row.prompt && (!row.prompt.interactive || row.state === "fallback")) {
     return (
       <>
@@ -325,6 +347,9 @@ function RequestResponse({ row }: { row: Request }) {
         {row.closedAt && <p>Geschlossen · Aufgabe im Papierkorb</p>}
         {row.stoppedAt && <p>Übergabe gestoppt oder Lieferung gesperrt.</p>}
         {row.verdict && <p>{verdictLabels[row.verdict]}</p>}
+        {row.question.multiple && (
+          <p>Antwort · {row.selections?.join(" · ")}</p>
+        )}
         {row.answer && <p>Antwort · {row.answer}</p>}
         {row.clarify?.map((item, index) => (
           <p key={item.question}>
@@ -531,15 +556,15 @@ export function HandoffLog() {
                 (row.secretRef || row.handoff?.slot) &&
                 row.decision !== "denied" &&
                 !row.closedAt));
-          const status = row.stoppedAt
-            ? "Gestoppt"
-            : row.state === "fallback"
-              ? "Frist abgelaufen"
-              : row.state === "answered"
-                ? "Abgeschlossen"
-                : row.to
-                  ? "In Übergabe"
-                  : "Wartet auf passenden Agent";
+          const status = {
+            submitted: "Wartet auf passenden Agent",
+            working: "In Übergabe",
+            input_required: "Braucht eine Entscheidung",
+            completed: "Abgeschlossen",
+            rejected: "Abgelehnt",
+            canceled: "Gestoppt",
+            failed: "Frist abgelaufen",
+          }[row.status];
           return (
             <li
               key={row.id}

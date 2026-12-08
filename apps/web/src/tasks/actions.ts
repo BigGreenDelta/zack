@@ -262,13 +262,17 @@ export function useTaskActions() {
             undoLabel: "Blocker aufgehoben",
           }),
         ),
-      answer: (task: TaskRef, answer: string) =>
+      answer: (task: TaskRef, answer: string | string[]) =>
         quiet(
           run({
             task,
             name: "task.answer",
-            input: { id: task.num, answer },
-            patch: { answer },
+            input: Array.isArray(answer)
+              ? { id: task.num, selections: answer }
+              : { id: task.num, answer },
+            patch: {
+              answer: Array.isArray(answer) ? answer.join(" · ") : answer,
+            },
             undoLabel: "Beantwortet",
           }),
         ),
