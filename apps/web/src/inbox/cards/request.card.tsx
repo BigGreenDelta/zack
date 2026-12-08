@@ -125,7 +125,7 @@ const date = new Intl.DateTimeFormat("de-DE", {
 const fullDate = (at: string) => date.format(new Date(at));
 
 function groupKey(item: InboxItem) {
-  return item.requestId ? `request:${item.requestId}` : null;
+  return item.requestId ? item.card : null;
 }
 
 function handoffLines(row: Request) {
@@ -296,12 +296,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   for (const item of rows) {
     if (!item.requestId) continue;
     const row = byId.get(item.requestId);
-    const key = `request:${item.requestId}`;
+    const key = item.card;
     if (item.action === "withdrawn" || row?.question.withdrawal) {
       cards.push({
         key,
         type: "request",
-        group: "noted",
         at: item.createdAt,
         eyebrow: "Zurückgezogen",
         title: row?.question.withdrawal
@@ -344,7 +343,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           key,
           type: "request",
           at: item.createdAt,
-          group: "noted",
           eyebrow: "Zurückgegeben",
           from: sender && { handle: sender.handle, kind: sender.kind },
           title: `Zurückgegeben · ${row.question.question} · ${row.answer ?? row.question.blocker}`,
@@ -722,16 +720,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       });
     }
   }
-
-  // A card whose only option is to take note of it is a record, not a blocker.
-  for (const card of cards)
-    if (
-      card.options.length === 1 &&
-      !card.replies?.length &&
-      !card.facts &&
-      card.options[0].label === text.seen
-    )
-      card.group = "noted";
 
   // A request opened from a link that is no longer in the inbox: shown as it ended.
   const settled = focusId && !focusInStack ? byId.get(focusId) : undefined;

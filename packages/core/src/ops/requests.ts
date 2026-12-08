@@ -37,7 +37,7 @@ import { Audit } from "../events.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import type { OpContext, RunContext } from "./define.ts";
-import { defineOp } from "./define.ts";
+import { defineOp, idempotencyKey } from "./define.ts";
 import {
   actorRef,
   datetime,
@@ -57,6 +57,7 @@ import {
   workRequestFor,
 } from "./handoff-work.ts";
 import { applyKeyReview } from "./key-reviews.ts";
+import { samePerson } from "./records.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -448,6 +449,7 @@ const ask = defineOp({
   summary:
     "Ask your person one Inbox question with options and a recommendation.",
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     ...questionFields,
     to: actorRef.optional(),
     multiple: z.boolean().optional().describe("Allow several listed answers."),
@@ -1383,7 +1385,8 @@ async function handoffRoute(
   sharedText = false,
 ) {
   if (!target.ownerId) forbidden("This agent needs an active owner.");
-  const cross = owner.id !== target.ownerId;
+  // The circle rule from records.ts: across people, the receiver's person reviews.
+  const cross = !samePerson(owner, target);
   const [recipient] = cross
     ? await ctx.db
         .select()

@@ -26,7 +26,6 @@ import {
   operationNamespaces,
 } from "../area-definitions.ts";
 import { assertAreaCanChange, readAreas, requireEnabled } from "../areas.ts";
-import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
   requireRecordChange,
@@ -40,6 +39,7 @@ import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
+import { waitingCards } from "../inbox-cards.ts";
 import { writingRules } from "../rules.ts";
 import {
   checkTimeChange,
@@ -54,6 +54,7 @@ import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { searchPortfolio } from "./assets.ts";
+import { listInbox } from "./collaboration.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import {
@@ -80,6 +81,7 @@ import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { recordDays, recordSql } from "./records.ts";
 import { visibleRequestEvent } from "./request-access.ts";
 import { effectiveActionPolicy } from "./request-policy.ts";
 import { expireCredentials } from "./request-secrets.ts";
@@ -93,9 +95,14 @@ import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
   listTasks,
+  moveDraft,
   requireBigTaskDowngradeOwner,
+  settleDraft,
   transition,
 } from "./tasks.ts";
+
+const recordCreator = alias(s.actor, "record_creator");
+const recordAssignee = alias(s.actor, "record_assignee");
 
 function visibleAreaEvents(areas: AreaState) {
   const hidden = areaIds.filter((area) => !areas[area]);
@@ -245,26 +252,8 @@ const prime = defineOp({
         runningExps,
       ] = await Promise.all([
         listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
-        db
-          .select({ kind: s.inboxItem.kind, count: count() })
-          .from(s.inboxItem)
-          .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
-          .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
-          .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
-          .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
-          .leftJoin(
-            s.ideaComment,
-            eq(s.ideaComment.id, s.inboxItem.ideaCommentId),
-          )
-          .where(
-            and(
-              eq(s.inboxItem.actorId, ctx.actor.id),
-              isNull(s.inboxItem.clearedAt),
-              visibleInboxItems(true),
-              visibleInboxAreas(areas),
-            ),
-          )
-          .groupBy(s.inboxItem.kind),
+        // The same cards the person's pile shows; records never count.
+        listInbox({ ...ctx, db }, { includeAllKinds: true }).then(waitingCards),
         db
           .select({
             slug: s.project.slug,
@@ -411,9 +400,11 @@ const prime = defineOp({
             }),
           ),
         ...(tasks.length > 20 ? { moreTasks: true } : {}),
-        inbox: Object.fromEntries(
-          inbox.map(({ kind, count }) => [kind, count]),
-        ),
+        inbox: inbox.reduce<Record<string, number>>((counts, card) => {
+          const { kind } = card.rows[0];
+          counts[kind] = (counts[kind] ?? 0) + 1;
+          return counts;
+        }, {}),
         projects,
         ...(areas.ideas
           ? {
@@ -1357,6 +1348,30 @@ const revert = defineOp({
     if (previous) conflict("This event has already been reverted.");
     if (!event.changes.length)
       conflict("This event changed nothing, so there is nothing to undo.");
+    // Undo moves a draft back under the same rule as assignment: only a
+    // person takes it across the record line, and it takes that role's expiry.
+    const drafts: string[] = [];
+    for (const { entity, id, before } of event.changes) {
+      if (entity !== "task" || before?.status !== "draft") continue;
+      const [current] = await ctx.db
+        .select()
+        .from(s.task)
+        .where(eq(s.task.id, id));
+      if (!current) continue;
+      const assignee =
+        typeof before.assigneeId === "string"
+          ? ((await ctx.db.query.actor.findFirst({
+              columns: { id: true, kind: true, ownerId: true },
+              where: eq(s.actor.id, before.assigneeId),
+            })) ?? null)
+          : null;
+      await moveDraft(ctx, current, {
+        status: "draft",
+        sourceId: typeof before.sourceId === "string" ? before.sourceId : null,
+        assignee,
+      });
+      drafts.push(id);
+    }
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
     for (const { entity, id, before, after } of event.changes) {
@@ -1447,6 +1462,7 @@ const revert = defineOp({
         throw error;
       }
     }
+    for (const draft of drafts) await settleDraft(ctx, draft);
     const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
       entity: event.entity,
       id: event.entityId,
@@ -1527,15 +1543,22 @@ const sweep = defineOp({
         result.trashed++;
       }
     }
+    // A record ends at its own deadline (recordDays, set when it became
+    // one); a blocker waits 14 days for its person.
+    const record = recordSql(s.task, recordCreator, recordAssignee);
     const drafts = await ctx.db
-      .select()
+      .select({ task: s.task })
       .from(s.task)
+      .innerJoin(recordCreator, eq(recordCreator.id, s.task.creatorId))
+      .leftJoin(recordAssignee, eq(recordAssignee.id, s.task.assigneeId))
       .where(
         and(
           eq(s.task.status, "draft"),
-          lt(s.task.createdAt, daysAfter(ctx.now, -14).toISOString()),
+          sql`case when ${record} then coalesce(${s.task.expiresAt} < ${stamp(ctx)}, ${s.task.createdAt} < ${daysAfter(ctx.now, -recordDays).toISOString()})
+            else ${s.task.createdAt} < ${daysAfter(ctx.now, -14).toISOString()} end`,
         ),
-      );
+      )
+      .then((rows) => rows.map((row) => row.task));
     for (const task of drafts) {
       await transition(ctx, task, "trash", { action: "sweep" });
       await ctx.audit.flush(`Trashed stale draft Z-${task.num}.`);

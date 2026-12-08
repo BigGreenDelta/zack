@@ -62,7 +62,8 @@ const text = {
   hours: (value: string) => `${value} Std. gebucht`,
 };
 
-const RECORDS = [
+/** Time rows this card draws as rows to read (their role comes from the server). */
+const NOTICES = [
   "time_rejected",
   "time_runaway",
   "time_budget",
@@ -71,10 +72,10 @@ const RECORDS = [
 
 const isWeek = (item: InboxItem) =>
   item.kind === "time_submitted" && !!item.week;
-const isRecord = (item: InboxItem) => RECORDS.includes(item.kind);
+const isNotice = (item: InboxItem) => NOTICES.includes(item.kind);
 
 function groupKey(item: InboxItem) {
-  return isWeek(item) || isRecord(item) ? `time:${item.id}` : null;
+  return isWeek(item) || isNotice(item) ? item.card : null;
 }
 
 function useCards(items: InboxItem[]): Card[] {
@@ -108,12 +109,11 @@ function useCards(items: InboxItem[]): Card[] {
     options: CardOption[],
     open?: () => void,
   ): Card => ({
-    key: `time:${item.id}`,
+    key: item.card,
     type: "time",
     at: item.createdAt,
     eyebrow,
     title,
-    group: "noted",
     open,
     options,
     items: [item],
@@ -129,7 +129,7 @@ function useCards(items: InboxItem[]): Card[] {
         search: { tab: "team", week, person: actor || undefined },
       });
     return {
-      key: `time:${item.id}`,
+      key: item.card,
       type: "time",
       at: item.createdAt,
       eyebrow: text.submitted.eyebrow,
@@ -173,7 +173,7 @@ function useCards(items: InboxItem[]): Card[] {
     };
   });
 
-  for (const item of items.filter(isRecord)) {
+  for (const item of items.filter(isNotice)) {
     const meta = (item.meta ?? {}) as {
       suggestedEndAt?: string;
       startedAt?: string;
