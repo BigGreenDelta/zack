@@ -3,6 +3,7 @@ import {
   ProtocolErrorCode,
   Server,
 } from "@modelcontextprotocol/server";
+import { browserOnly, permits } from "./access.ts";
 import { type AreaState, namespaceArea } from "./area-definitions.ts";
 import { areaDisabled, visibleManifest } from "./areas.ts";
 import type { ManifestEntry } from "./contract.ts";
@@ -42,7 +43,8 @@ export function groupedMcpUnavailable(name: string) {
 export function createZackMcp(
   manifest: readonly ManifestEntry[],
   invoke: (name: string, input: unknown) => Promise<unknown>,
-  readonly = false,
+  /** `true` (read-only) or a connection's scopes: advertise only what is allowed. */
+  restrict: boolean | readonly string[] = false,
   version = zackVersion,
   areaState?: () => Promise<AreaState>,
   catalog?: () => Promise<ManifestEntry[]>,
@@ -55,6 +57,12 @@ export function createZackMcp(
       instructions: `Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits. ${mcpFieldInstructions}`,
     },
   );
+  const scopes =
+    restrict === true
+      ? ["zack:read"]
+      : restrict === false
+        ? undefined
+        : restrict;
   async function activeTools() {
     const areas = await areaState?.();
     const entries = (await catalog?.()) ?? manifest;
@@ -63,7 +71,10 @@ export function createZackMcp(
     return {
       areas,
       names: new Set(visible.map(({ name }) => name)),
-      tools: groupedTools(visible, (op) => !readonly || op.kind === "read"),
+      tools: groupedTools(
+        visible,
+        (op) => permits(scopes, op) && !browserOnly.has(op.name),
+      ),
     };
   }
   let unsubscribe: (() => void) | undefined;

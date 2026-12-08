@@ -661,6 +661,7 @@ pub mod scenes {
 
     pub fn answered(state: &mut State) {
         question(state);
+        state.assume_presented();
         state.request_choose(1, true, &mut Tx::default());
     }
 

@@ -555,8 +555,7 @@ fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {
     let delta = [drag.dx, drag.dy];
     match drag.phase {
         Phase::Down => {
-            // The card and question the drag began on: a release after either changed does nothing.
-            state.drag_face = state.card().map(|card| (card.id.clone(), state.inbox_ui.step(card)));
+            state.drag_begin();
             state.drag_sample = (tx.clock(), [0.0, 0.0]);
             state.velocity = [0.0, 0.0];
         }
@@ -565,13 +564,13 @@ fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {
             let dt = (tx.clock() - time).max(0.008) as f32;
             state.velocity = [(delta[0] - last[0]) / dt, (delta[1] - last[1]) / dt];
             state.drag_sample = (tx.clock(), delta);
-            if !reduced {
+            // A refused drag does not move the card either.
+            if !reduced && state.drag_face.is_some() {
                 state.drag.snap(delta);
             }
         }
         Phase::Up => {
-            let face = state.drag_face.take();
-            if !face.is_some_and(|(id, step)| state.on_step(&id, step)) {
+            if !state.drag_release() {
                 state.drag.set([0.0, 0.0]);
                 return;
             }

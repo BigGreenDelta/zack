@@ -437,6 +437,10 @@ const assign = defineOp({
       .from(s.actor)
       .where(and(eq(s.actor.id, selected.agentId), isNull(s.actor.disabledAt)));
     if (agent?.kind !== "agent") conflict("Choose an active agent.");
+    if (agent.workFrom === "owner" && agent.ownerId !== ctx.actor.id)
+      conflict(
+        "This agent only runs work its own person assigned; ask them, or choose another agent.",
+      );
     if (selected.workerId) {
       const target = await workerById(ctx, selected.workerId);
       if (target.state === "disconnected")

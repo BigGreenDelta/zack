@@ -82,6 +82,7 @@ const timeNotices = new Set([
 export function inboxCardKey(row: InboxRowFacts) {
   if (row.reviewAreas) return `areas:${row.id}`;
   if (row.kind === "notice") return `notice:${row.id}`;
+  if (row.kind === "agent_connected") return `agent_connected:${row.id}`;
   if (row.requestId) return `request:${row.requestId}`;
   if (row.portfolioSuggestionId)
     return `portfolio:${row.portfolioSuggestionId}`;
@@ -151,7 +152,14 @@ export function inboxRowRole(
   now: Date,
 ): InboxRole {
   if (row.action === "withdrawn") return "record";
-  if (row.reviewAreas || row.kind === "notice") return "record";
+  // A new or ended agent connection is told, not asked: it was approved
+  // when the prompt was copied or the consent page was confirmed.
+  if (
+    row.reviewAreas ||
+    row.kind === "notice" ||
+    row.kind === "agent_connected"
+  )
+    return "record";
   if (row.requestId) return requestRole(request, viewerId, now);
   if (row.portfolioSuggestionId) return "blocker";
   if (taskKinds.has(row.kind)) {
