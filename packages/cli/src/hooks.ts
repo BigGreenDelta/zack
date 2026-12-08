@@ -1,6 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { OpInput, OpOutput } from "@zack/core";
@@ -59,20 +67,31 @@ export async function changeHooks(action: "install" | "remove") {
   const changed: string[] = [];
   for (const harness of Object.keys(harnesses) as Harness[]) {
     const { path, entries } = harnesses[harness];
-    const file = path();
-    const exists = await access(file).then(
-      () => true,
-      () => false,
+    const configured = path();
+    const actual = await realpath(configured).catch(
+      async (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        const link = await lstat(configured).catch(
+          (failure: NodeJS.ErrnoException) => {
+            if (failure.code !== "ENOENT") throw failure;
+            return undefined;
+          },
+        );
+        if (link?.isSymbolicLink())
+          throw new Usage(
+            `Repair the dangling config link at ${configured} before changing hooks.`,
+          );
+        return null;
+      },
     );
     if (
-      !exists &&
+      !actual &&
       (action === "remove" ||
         spawnSync("which", [harness], { stdio: "ignore" }).status !== 0)
     )
       continue;
-    // readJson intentionally tolerates malformed files for caches. Hook configs must fail closed.
-    const { readFile } = await import("node:fs/promises");
-    const config: Config = exists
+    const file = actual ?? configured;
+    const config: Config = actual
       ? JSON.parse(await readFile(file, "utf8"))
       : {};
     const before = JSON.stringify(config);
