@@ -12,6 +12,7 @@ import {
   type CodeProvider,
   type CodeResult,
   codeLimits,
+  codeTimeout,
 } from "./contract.ts";
 
 type Pending = {
@@ -85,7 +86,7 @@ export async function executeCode(
     runtime.setInterruptHandler(() => {
       const now = performance.now();
       if (now < deadline && cpu + now - slice < codeLimits.cpu) return false;
-      fail("limit", "Code execution timed out.");
+      fail("limit", codeTimeout);
       return true;
     });
 
@@ -108,7 +109,7 @@ export async function executeCode(
     using bridge = vm.newFunction("call", (name, input) => {
       if (reply.error) return vm.undefined;
       if (++calls > codeLimits.calls) {
-        fail("limit", "Program exceeds 64 operation calls.");
+        fail("limit", `Program exceeds ${codeLimits.calls} operation calls.`);
         return vm.undefined;
       }
       const operation = vm.getString(name);
@@ -212,7 +213,7 @@ export async function executeCode(
     using result = evaluation.value;
     while (!reply.error) {
       if (performance.now() >= deadline || cpu >= codeLimits.cpu)
-        return fail("limit", "Code execution timed out.");
+        return fail("limit", codeTimeout);
       const jobs = runGuest(() => runtime.executePendingJobs());
       if (jobs.error) {
         jobs.error.dispose();
@@ -220,7 +221,7 @@ export async function executeCode(
       }
       if (reply.error) return reply;
       if (performance.now() >= deadline || cpu >= codeLimits.cpu)
-        return fail("limit", "Code execution timed out.");
+        return fail("limit", codeTimeout);
       const state = vm.getPromiseState(result);
       if (state.type === "rejected") {
         state.error.dispose();

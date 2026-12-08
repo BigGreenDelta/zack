@@ -1020,7 +1020,7 @@ const decline = defineOp({
 const block = defineOp({
   name: "task.block",
   summary:
-    "Record a blocker without changing status. Mention a person to notify them.",
+    "Say why you are stuck, a broken environment included. Status stays; mention a person to notify them.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({

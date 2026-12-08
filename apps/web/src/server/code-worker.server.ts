@@ -7,6 +7,7 @@ import {
   type CodeProvider,
   type CodeResult,
   codeLimits,
+  codeTimeout,
 } from "@zack/core/code";
 
 let active = 0;
@@ -78,7 +79,7 @@ export async function executeInWorker(
               code: writeStarted ? "unsettled" : "limit",
               message: writeStarted
                 ? "An operation exceeded the program deadline. Check Zack before retrying."
-                : "Code execution timed out.",
+                : codeTimeout,
               operation,
               mayCommit: writeStarted ? true : undefined,
             },
@@ -110,7 +111,9 @@ export async function executeInWorker(
             return;
           }
           if (completed.length >= codeLimits.calls) {
-            resolve(failure("Code sandbox exceeded its operation limit."));
+            resolve(
+              failure(`Program exceeds ${codeLimits.calls} operation calls.`),
+            );
             return;
           }
           operationInFlight = operation;

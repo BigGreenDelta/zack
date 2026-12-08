@@ -19,6 +19,6 @@ export function requestLine(max: number, description?: string) {
     .trim()
     .min(1)
     .max(max)
-    .regex(/^[^\r\n]+$/, "Use one short line.");
+    .regex(/^[^\r\n]+$/, "Use one line without line breaks.");
   return description ? shape.describe(description) : shape;
 }
