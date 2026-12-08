@@ -23,13 +23,24 @@ it("serves agents text by default and browsers the app", async () => {
     expect(text).toContain("zack connect --url https://zack.example.test");
     expect(text).not.toMatch(/zk_|Bearer [A-Za-z0-9]/);
   }
+});
+
+it("gives a browser, signed in or not, the same instructions and a way into the app", async () => {
+  // Agents that drive a real browser (computer use) land here too.
   const browser = await get("/a/Z-12", {
     "sec-fetch-mode": "navigate",
     "sec-fetch-dest": "document",
     accept: "text/html",
   });
-  expect(browser.status).toBe(303);
+  expect(browser.status).toBe(200);
+  expect(browser.headers.get("content-type")).toContain("text/html");
   expect(browser.headers.get("vary")).toContain("sec-fetch-mode");
+  const page = await browser.text();
+  expect(page).toContain(
+    "zack connect --url https://zack.example.test --start Z-12",
+  );
+  expect(page).toContain('href="https://zack.example.test/agents"');
+  expect(page).not.toMatch(/<script/i);
 });
 
 it("carries a start and rejects unknown ones", async () => {
