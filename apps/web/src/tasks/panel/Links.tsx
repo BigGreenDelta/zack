@@ -111,7 +111,7 @@ export function Links({ task }: { task: TaskDetail }) {
                 size="sm"
                 square
                 aria-label="Verknüpfung entfernen"
-                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
                 icon={<IconClose size={12} />}
                 onClick={() =>
                   change.mutate({

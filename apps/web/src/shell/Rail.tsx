@@ -1,4 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
 import { type Project, tierLabel, tiers } from "../tasks/model";
@@ -234,6 +235,34 @@ function RailNewTask() {
   );
 }
 
+/**
+ * Whether a scroll area hides content below its bottom edge. The rail hides
+ * its scrollbar, so a fade says that Verlauf and Agents are further down
+ * when the project tree pushes them out of view.
+ */
+function useMoreBelow() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [below, setBelow] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () =>
+      setBelow(
+        element.scrollHeight - element.scrollTop - element.clientHeight > 4,
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    for (const child of element.children) observer.observe(child);
+    element.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("scroll", measure);
+    };
+  }, []);
+  return { ref, below };
+}
+
 /** The left rail: wordmark, search, destinations, projects by tier, current user. */
 export function Rail({
   inDrawer = false,
@@ -244,6 +273,7 @@ export function Rail({
 }) {
   const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
+  const more = useMoreBelow();
   return (
     <nav
       aria-label="Hauptnavigation"
@@ -294,9 +324,12 @@ export function Rail({
       </button>
 
       <div
+        ref={inDrawer ? undefined : more.ref}
+        data-more={more.below || undefined}
         className={cx(
           "-mx-3 flex flex-col px-3 rail-collapsed:-mx-2 rail-collapsed:items-center rail-collapsed:px-2",
-          !inDrawer && "no-scrollbar min-h-0 flex-1 overflow-y-auto",
+          !inDrawer &&
+            "no-scrollbar min-h-0 flex-1 overflow-y-auto [--fade:44px] data-more:fade-bottom",
         )}
       >
         {navGroups.map((group, index) => (

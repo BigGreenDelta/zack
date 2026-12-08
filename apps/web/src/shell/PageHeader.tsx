@@ -26,7 +26,7 @@ export function PageHeader({
   return (
     <header className={cx("pt-[30px] pb-5 max-md:pt-5 max-md:pb-4", className)}>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <h1 className="text-lit min-w-max flex-1 pb-1 text-page font-semibold max-md:text-[42px] max-md:leading-[46px]">
+        <h1 className="text-lit min-w-0 flex-[1_1_auto] pb-1 hyphens-auto [overflow-wrap:anywhere] text-page font-semibold max-md:text-[42px] max-md:leading-[46px]">
           {title}
         </h1>
         {actions && (

@@ -216,7 +216,7 @@ export function History({ num }: { num: number }) {
                       title="Rückgängig machen"
                       disabled={revert.isPending}
                       onClick={() => revert.mutate(event.id)}
-                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
+                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
                       icon={<IconUndo size={14} />}
                     />
                   )}
