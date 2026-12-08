@@ -10,6 +10,7 @@ import {
   type Db,
   invited,
   loginRemoved,
+  OpError,
   provisionActor,
   redeemInvitation,
   schema,
@@ -32,20 +33,30 @@ const allowed = (env: string | undefined) =>
       .split(/[\s,]+/)
       .filter(Boolean),
   );
-/** The server's allow list, or an owner's invitation (invite.create). */
-async function checkEmail(db: Db, email: string) {
+/**
+ * Who may sign in: the server's allow list or an owner's invitation
+ * (invite.create), and never a person who was removed.
+ */
+async function admitted(db: Db, email: string) {
   const address = email.toLowerCase();
   const domain = address.split("@").at(-1) ?? "";
-  if (
-    !allowed(process.env.ZACK_ALLOWED_EMAILS).has(address) &&
-    !allowed(process.env.ZACK_ALLOWED_DOMAINS).has(domain) &&
-    !(await invited(db, address))
-  ) {
-    throw new APIError("FORBIDDEN", {
-      message: "Diese E-Mail-Adresse ist nicht zugelassen.",
-    });
-  }
+  return (
+    (allowed(process.env.ZACK_ALLOWED_EMAILS).has(address) ||
+      allowed(process.env.ZACK_ALLOWED_DOMAINS).has(domain) ||
+      (await invited(db, address))) &&
+    !(await loginRemoved(db, address))
+  );
 }
+const refused = () =>
+  new APIError("FORBIDDEN", {
+    message: "Diese E-Mail-Adresse ist nicht zugelassen.",
+  });
+/** provisionActor's refusal, as Better Auth reports it. */
+const refuse = (error: unknown): never => {
+  throw error instanceof OpError && error.code === "forbidden"
+    ? refused()
+    : error;
+};
 
 /** Link sign-in lives five minutes, like the code beside it. */
 const linkSeconds = 300;
@@ -79,11 +90,7 @@ function createAuth(
 ) {
   const { db, bus } = runtime;
   const checkLogin = async (email: string) => {
-    await checkEmail(db, email);
-    if (await loginRemoved(db, email))
-      throw new APIError("FORBIDDEN", {
-        message: "Diese E-Mail-Adresse ist nicht zugelassen.",
-      });
+    if (!(await admitted(db, email))) throw refused();
   };
   const development = process.env.NODE_ENV !== "production";
   const fixedCode = development ? process.env.ZACK_DEV_OTP : undefined;
@@ -134,22 +141,20 @@ function createAuth(
     databaseHooks: {
       session: {
         create: {
+          // Asked again under the write lock as the session is issued: a
+          // removal or withdrawal since the address was checked wins.
           after: async (session) => {
             const removed = await writeTransaction(db, async (tx) => {
               const person = await tx.query.user.findFirst({
                 where: eq(schema.user.id, session.userId),
               });
-              if (!person || !(await loginRemoved(tx, person.email)))
-                return false;
+              if (person && (await admitted(tx, person.email))) return false;
               await tx
                 .delete(schema.session)
                 .where(eq(schema.session.id, session.id));
               return true;
             });
-            if (removed)
-              throw new APIError("FORBIDDEN", {
-                message: "Diese E-Mail-Adresse ist nicht zugelassen.",
-              });
+            if (removed) throw refused();
           },
         },
       },
@@ -159,7 +164,9 @@ function createAuth(
             await checkLogin(user.email);
           },
           after: async (user) => {
-            await provisionActor(db, user, bus);
+            await provisionActor(db, user, bus, (tx) =>
+              admitted(tx, user.email),
+            ).catch(refuse);
           },
         },
       },
@@ -274,7 +281,12 @@ export async function sessionIdentity(
   if (await loginRemoved(db, session.user.email)) return null;
   const actor = readOnly
     ? await actorForUser(db, session.user.id)
-    : await provisionActor(db, session.user, bus);
+    : await provisionActor(db, session.user, bus, (tx) =>
+        admitted(tx, session.user.email),
+      ).catch((error: unknown) => {
+        if (error instanceof OpError && error.code === "forbidden") return null;
+        throw error;
+      });
   if (!actor) return null;
   const { id, token } = session.session;
   return {

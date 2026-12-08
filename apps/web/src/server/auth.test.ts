@@ -8,7 +8,24 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 const mails: { to: string; code: string; url?: string }[] = [];
 const runtime = vi.hoisted(() => ({}) as { db?: unknown; bus?: unknown });
 
+/** Runs once, right before the next sign-in creates the person (a race). */
+const race = vi.hoisted(
+  () => ({}) as { beforeProvision?: () => Promise<unknown> },
+);
+
 vi.mock("./runtime.server", () => ({ getRuntime: async () => runtime }));
+vi.mock("@zack/core", async (importOriginal) => {
+  const core = await importOriginal<typeof import("@zack/core")>();
+  return {
+    ...core,
+    provisionActor: async (...args: Parameters<typeof core.provisionActor>) => {
+      const step = race.beforeProvision;
+      race.beforeProvision = undefined;
+      await step?.();
+      return core.provisionActor(...args);
+    },
+  };
+});
 vi.mock("./mail.server", () => ({
   MailError: class extends Error {},
   sendSignIn: async (_db: unknown, mail: (typeof mails)[number]) => {
@@ -112,6 +129,60 @@ const bound = async (url: string, cookie = "") =>
       tokenOf(url),
     )
   ).bound;
+
+/** The owner's invitations, as the mailer would have sent them. */
+const invitations: InvitationMail[] = [];
+let owner: typeof s.actor.$inferSelect | undefined;
+async function asOwner() {
+  owner ??= (
+    await database.db
+      .insert(s.actor)
+      .values({ kind: "human", role: "owner", name: "Owner", handle: "owner" })
+      .returning()
+  )[0];
+  return {
+    db: database.db,
+    actor: owner,
+    now: new Date(),
+    via: "api" as const,
+    mailer: {
+      invitation: async (mail: InvitationMail) => void invitations.push(mail),
+    },
+  };
+}
+/** Invites an address and returns the mailed link's token. */
+async function invite(email: string) {
+  await callOp(await asOwner(), "invite.create", { email });
+  return invitations.at(-1)?.token ?? "";
+}
+const withdraw = async (email: string) =>
+  callOp(await asOwner(), "invite.withdraw", { email });
+/** The welcome page's button. */
+const welcome = (token: string, from: string | null = origin) =>
+  auth.invitationSignIn(
+    new Request(`${origin}/willkommen`, {
+      method: "POST",
+      headers: from ? { origin: from } : {},
+      body: new URLSearchParams({ token }),
+    }),
+  );
+/** Asks for a code the way the desktop app does and returns it. */
+async function askForCode(email: string) {
+  const sent = await api("/email-otp/send-verification-otp", {
+    email,
+    type: "sign-in",
+  });
+  expect(sent.status).toBe(200);
+  return mails.findLast((mail) => mail.to === email)?.code ?? "";
+}
+const personOf = async (email: string) => {
+  const user = await database.db.query.user.findFirst({
+    where: eq(s.user.email, email),
+  });
+  return user
+    ? database.db.query.actor.findFirst({ where: eq(s.actor.userId, user.id) })
+    : undefined;
+};
 
 it("mails one link and the code, and the page's button signs in once, in the asking browser", async () => {
   const { browser, mail, url } = await askForLink();
@@ -246,34 +317,7 @@ it("refuses an address that is neither invited nor allowed", async () => {
 });
 
 it("lets an invited address in, once through the link and then as usual, until withdrawn", async () => {
-  const invitations: InvitationMail[] = [];
-  const [owner] = await database.db
-    .insert(s.actor)
-    .values({ kind: "human", role: "owner", name: "Owner", handle: "owner" })
-    .returning();
-  const invite = (email: string) =>
-    callOp(
-      {
-        db: database.db,
-        actor: owner,
-        now: new Date(),
-        via: "api",
-        mailer: { invitation: async (mail) => void invitations.push(mail) },
-      },
-      "invite.create",
-      { email },
-    );
-  const welcome = (token: string, from = origin) =>
-    auth.invitationSignIn(
-      new Request(`${origin}/willkommen`, {
-        method: "POST",
-        headers: { origin: from },
-        body: new URLSearchParams({ token }),
-      }),
-    );
-
-  await invite("guest@example.test");
-  const token = invitations.at(-1)?.token ?? "";
+  const token = await invite("guest@example.test");
   expect((await welcome(token, "https://elsewhere.example")).status).toBe(403);
   const signedIn = await welcome(token);
   expect(signedIn.status).toBe(303);
@@ -298,8 +342,7 @@ it("lets an invited address in, once through the link and then as usual, until w
     (await api("/sign-in/magic-link", { email: "guest@example.test" })).status,
   ).toBe(200);
 
-  await invite("late@example.test");
-  const late = invitations.at(-1)?.token ?? "";
+  const late = await invite("late@example.test");
   await database.db
     .update(s.invitation)
     .set({ expiresAt: sql`now() - interval '1 second'` })
@@ -313,12 +356,38 @@ it("lets an invited address in, once through the link and then as usual, until w
     (await api("/sign-in/magic-link", { email: "late@example.test" })).status,
   ).toBe(200);
 
-  await callOp(
-    { db: database.db, actor: owner, now: new Date(), via: "api" },
-    "invite.withdraw",
-    { email: "late@example.test" },
-  );
+  await withdraw("late@example.test");
   expect(
     (await api("/sign-in/magic-link", { email: "late@example.test" })).status,
   ).toBe(403);
+});
+
+it("admits nobody whose invitation is withdrawn while the sign-in is under way", async () => {
+  await invite("racer@example.test");
+  const otp = await askForCode("racer@example.test");
+  // The owner withdraws after the address was checked, before the person
+  // is created.
+  race.beforeProvision = () => withdraw("racer@example.test");
+  const response = await api("/sign-in/email-otp", {
+    email: "racer@example.test",
+    otp,
+  });
+  expect(race.beforeProvision).toBeUndefined();
+  expect(session(response)).toBe(false);
+  expect(await personOf("racer@example.test")).toBeUndefined();
+});
+
+it("retires the invitation link once the person signs in with the code", async () => {
+  const token = await invite("coder@example.test");
+  const otp = await askForCode("coder@example.test");
+  const signedIn = await api("/sign-in/email-otp", {
+    email: "coder@example.test",
+    otp,
+  });
+  expect(session(signedIn)).toBe(true);
+  // The mail's link would otherwise sign in for another week, and the owner
+  // no longer sees an open invitation to withdraw.
+  const reused = await welcome(token);
+  expect(reused.headers.get("location")).toBe("/login?einladung=ungueltig");
+  expect(session(reused)).toBe(false);
 });

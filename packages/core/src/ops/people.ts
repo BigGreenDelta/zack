@@ -101,6 +101,11 @@ export async function provisionActor(
   db: Db,
   user: { id: string; email: string; name: string; emailVerified?: boolean },
   bus?: EventBus,
+  /**
+   * Whether the address may still sign in, asked under the write lock: an
+   * invitation withdrawn a moment ago must not create a person.
+   */
+  admit?: (tx: Db) => Promise<boolean>,
 ) {
   const existing = await actorForUser(db, user.id);
   if (existing && !existing.removedAt) return existing;
@@ -109,6 +114,8 @@ export async function provisionActor(
       forbidden("This person has been removed from the workspace.");
     const concurrent = await actorForUser(tx, user.id);
     if (concurrent) return { actor: concurrent, events: [] };
+    if (admit && !(await admit(tx)))
+      forbidden("This address may not sign in to the workspace.");
     const [invite] = await tx
       .select()
       .from(s.actor)
@@ -135,6 +142,13 @@ export async function provisionActor(
         })),
     );
     const now = new Date().toISOString();
+    // The person is in now; their invitation link has done its job, however
+    // they signed in.
+    if (invite)
+      await tx
+        .update(s.invitation)
+        .set({ tokenHash: null })
+        .where(eq(s.invitation.actorId, invite.id));
     const [actor] = invite
       ? await tx
           .update(s.actor)
