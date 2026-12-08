@@ -21,6 +21,7 @@ import {
   type ExecutorName,
   type Job,
   launchWorker,
+  missingCheckout,
   type RunResult,
   repoRoot,
   resolveCheckout,
@@ -172,7 +173,19 @@ export async function dispatch(
         );
       return null;
     });
-    if (!checkout || signal.aborted) return null;
+    if (!checkout || signal.aborted) {
+      if (
+        !checkout &&
+        !options.dryRun &&
+        !signal.aborted &&
+        task.previousRun?.branch
+      )
+        await api(
+          "request.takeover",
+          missingCheckout(task.num, task.previousRun),
+        );
+      return null;
+    }
     return {
       task: task.num,
       project,

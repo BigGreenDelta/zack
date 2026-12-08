@@ -802,7 +802,7 @@ export const request = pgTable(
       };
     }>(),
     runId: uuid("run_id").references(() => agentRun.id),
-    action: jsonb("action").$type<{ where: string }>(),
+    action: jsonb("action").$type<{ where: string; previousRunId?: string }>(),
     clarify:
       jsonb("clarify").$type<
         { question: string; options: string[]; recommended: string }[]

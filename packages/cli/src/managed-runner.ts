@@ -22,8 +22,10 @@ import {
 import { embeddedVersion } from "./embedded.ts";
 import {
   blocked,
+  checkoutBase,
   childEnvironment,
   git,
+  missingCheckout,
   type RunResult,
   repoRoot,
 } from "./executor.ts";
@@ -121,13 +123,7 @@ async function workspaceInput(
     throw new Usage(
       "Das Repository liegt außerhalb der erlaubten Verzeichnisse.",
     );
-  const baseCommit = await git(repo, signal, [
-    "rev-parse",
-    "--verify",
-    task.previousRun?.branch
-      ? `refs/heads/${task.previousRun.branch}^{commit}`
-      : "HEAD^{commit}",
-  ]);
+  const baseCommit = await checkoutBase(repo, task.previousRun?.branch, signal);
   return { cwd, checkout: { repo, baseCommit } };
 }
 
@@ -747,7 +743,17 @@ export async function runManaged(
       const local = await workspaceInput(config, task, stopping).catch(
         () => null,
       );
-      if (!local || stopping.aborted) continue;
+      if (stopping.aborted) continue;
+      if (!local) {
+        if (task.previousRun?.branch)
+          await api(
+            "request.takeover",
+            missingCheckout(task.num, task.previousRun),
+          ).catch((error) => {
+            if (!claimRejected(error)) throw error;
+          });
+        continue;
+      }
       const requestStarted = performance.now();
       const run = await api("run.start", {
         workerId,

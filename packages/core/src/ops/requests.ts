@@ -1937,6 +1937,11 @@ const takeover = defineOp({
   summary: "Request one human action.",
   input: z.strictObject({
     instruction: line(160),
+    previousRunId: recordId
+      .optional()
+      .describe(
+        "Deduplicate a runner request to make a lost branch available.",
+      ),
     where: line(160),
     task: taskRef.optional(),
     deadline: datetime,
@@ -1944,6 +1949,27 @@ const takeover = defineOp({
   async handler(ctx, input) {
     const linked =
       input.task === undefined ? null : await getTask(ctx, input.task);
+    if (input.previousRunId) {
+      if (
+        !linked ||
+        linked.previousRun?.id !== input.previousRunId ||
+        linked.assigneeId !== ctx.actor.id ||
+        linked.status !== "todo"
+      )
+        conflict("This recovery assignment changed.");
+      const prior = await ctx.db
+        .select()
+        .from(request)
+        .where(
+          and(
+            eq(request.taskId, linked.id),
+            eq(request.requesterId, ctx.actor.id),
+            sql`${request.action}->>'previousRunId' = ${input.previousRunId}`,
+          ),
+        )
+        .limit(1);
+      if (prior[0]) return presentation(prior[0], ctx.now);
+    }
     return createHumanPrompt(ctx, {
       title: input.instruction,
       activity: "Bitte übernimm kurz.",
@@ -1951,7 +1977,12 @@ const takeover = defineOp({
       fallback: "Ich warte mit diesem Schritt.",
       taskId: linked?.id ?? null,
       deadline: input.deadline,
-      kind: { action: { where: requestText(input.where) } },
+      kind: {
+        action: {
+          where: requestText(input.where),
+          previousRunId: input.previousRunId,
+        },
+      },
     });
   },
 });

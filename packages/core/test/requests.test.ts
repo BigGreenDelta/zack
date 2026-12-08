@@ -1288,9 +1288,11 @@ it("escalates an unmatched need once, returns a claimed handoff with its reason 
   for (const offset of [0.2, 0.3])
     await callOp(ctx(owner, hour + offset), "sweep", {});
   expect(
-    (await callOp(ctx(owner, hour + 0.3), "inbox.list", { includeAllKinds: true })).filter(
-      (c) => c.requestId === open.id,
-    ),
+    (
+      await callOp(ctx(owner, hour + 0.3), "inbox.list", {
+        includeAllKinds: true,
+      })
+    ).filter((c) => c.requestId === open.id),
   ).toHaveLength(1);
   await callOp(ctx(owner, hour + 0.3), "request.answer", {
     id: open.id,
