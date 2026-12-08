@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { describe, type Lookup } from "../history/describe";
+import { describe, inFeed, type Lookup } from "../history/describe";
 import { opQuery } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { useActors, useProjects } from "../shell/data";
@@ -100,9 +100,10 @@ export function RecentAgentWork() {
   const { byId } = useActors();
   const { byId: projects } = useProjects();
   const tasks = useTaskIndex();
-  const { data: recent } = useQuery(
-    opQuery("history.list", { agentsOnly: true, limit: 6 }),
-  );
+  const { data: recent } = useQuery({
+    ...opQuery("history.list", { agentsOnly: true, limit: 8 }),
+    select: (events) => events.filter(inFeed).slice(0, 6),
+  });
   const lookup: Lookup = {
     task: (id) => (typeof id === "string" ? tasks.get(id) : undefined),
     project: (id) => (typeof id === "string" ? projects.get(id) : undefined),

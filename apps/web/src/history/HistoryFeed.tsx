@@ -24,6 +24,7 @@ import {
   describe,
   fieldChange,
   type HistoryEvent,
+  inFeed,
   type Lookup,
   type Target,
 } from "./describe";
@@ -281,7 +282,10 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
   const [reverting, setReverting] = useState<HistoryEvent | null>(null);
   const [now] = useState(() => new Date());
 
-  const events = useMemo(() => data?.pages.flat() ?? [], [data]);
+  const events = useMemo(
+    () => (data?.pages.flat() ?? []).filter(inFeed),
+    [data],
+  );
   const lookup = useMemo<Lookup>(() => {
     const byId = new Map(events.map((e) => [e.id, e]));
     return {
