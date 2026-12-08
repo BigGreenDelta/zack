@@ -720,6 +720,17 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             true,
         ));
     }
+    if let Some(at) = &page.draft {
+        content = content.child(banner(
+            "wiki-draft",
+            label(format!("Dieser Entwurf vom {} wurde nicht gespeichert.", model::edited_at(at)), META, text_1()).wrap(),
+            row()
+                .gap(6.0)
+                .child(ghost("wiki-keep-draft", "Entwurf speichern", None, |s: &mut State, tx| s.wiki_keep_draft(tx)))
+                .child(ghost("wiki-discard-draft", "Verwerfen", None, |s: &mut State, _| s.wiki_discard_draft())),
+            true,
+        ));
+    }
     if let Some((version, body)) = &page.preview {
         let who = actor_name(state, None, Some(&version.actor));
         let mut text = format!("Fassung vom {}", model::edited_at(&version.at));
@@ -1176,12 +1187,14 @@ fn undo_toast(state: &State, look: Look) -> Option<El> {
     let undo = state.wiki.undo.as_ref()?;
     let mut toast = float(row().key("wiki-undo").role("status").min_h(44.0).max_w(560.0).pl(16.0).pr(8.0).py(6.0).gap(12.0).center_y().radius(999.0), look.blur)
         .child(label(&undo.message, META, text_1()).wrap().shrink().min_w(0.0));
-    if undo.action.is_some() {
+    if let Some(action) = &undo.action {
+        let open = matches!(action, crate::wiki::UndoAction::Open(_));
+        let caption = if open { "Öffnen" } else { "Rückgängig" };
         toast = toast.child(
             row()
                 .key("wiki-undo-button")
                 .role("button")
-                .label("Rückgängig")
+                .label(caption)
                 .focusable(true)
                 .press_on_return()
                 .h(32.0)
@@ -1194,8 +1207,8 @@ fn undo_toast(state: &State, look: Look) -> Option<El> {
                 .on_press_tx(|s: &mut State, tx| {
                     s.wiki_undo(tx);
                 })
-                .child(label("Rückgängig", META_STRONG, text_1()))
-                .child(keycap("Z")),
+                .child(label(caption, META_STRONG, text_1()))
+                .children((!open).then(|| keycap("Z"))),
         );
     }
     if !look.reduced {

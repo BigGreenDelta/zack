@@ -217,6 +217,8 @@ impl State {
     }
 
     pub fn sign_out(&mut self, _: &mut Tx) {
+        // Wiki text still on its way is saved (or kept on disk) while the token still works.
+        self.wiki_settle();
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
                 if revoke(&config).is_err() {
@@ -236,6 +238,7 @@ impl State {
     }
 
     pub fn sign_out_locally(&mut self, _: &mut Tx) {
+        self.wiki_settle();
         if let Some(config) = self
             .config
             .clone()
