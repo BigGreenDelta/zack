@@ -10,6 +10,11 @@ export const bundledDocs = {
     title: "Time tracking, reports and Clockify import",
     file: "time.md",
   },
+  ideen: {
+    title:
+      "Ideenbörse: ideas, assumptions, experiments, evidence and playbooks",
+    file: "ideen.md",
+  },
   slack: { title: "Slack integration", file: "integrations/slack.md" },
   extraction: {
     title: "Transcript and voice extraction",

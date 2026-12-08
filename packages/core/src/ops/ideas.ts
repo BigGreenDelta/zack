@@ -2084,7 +2084,12 @@ const assumptionUpdate = defineOp({
     kind: z.enum(s.assumptionKind.enumValues).optional(),
     importance: z.enum(s.assumptionLevel.enumValues).optional(),
     uncertainty: z.enum(s.assumptionLevel.enumValues).optional(),
-    state: z.enum(s.assumptionState.enumValues).optional(),
+    state: z
+      .enum(s.assumptionState.enumValues)
+      .optional()
+      .describe(
+        "Assumption state: offen, wird_geprueft, bestaetigt or widerlegt.",
+      ),
   }),
   async handler(ctx, { id, ...fields }) {
     const [row] = await ctx.db
@@ -2290,7 +2295,13 @@ const experimentCreate = defineOp({
     playbook: slug
       .optional()
       .describe("Playbook slug to base this experiment on."),
-    title: z.string().trim().min(1).max(140).optional(),
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(140)
+      .optional()
+      .describe("Experiment title (defaults to playbook name)."),
     hypothesis: z
       .string()
       .trim()
@@ -2298,8 +2309,20 @@ const experimentCreate = defineOp({
       .max(600)
       .optional()
       .describe("Hypothesis (e.g. 'Mindestens X % von Y tun Z')."),
-    metric: z.string().trim().min(1).max(300).optional(),
-    threshold: z.string().trim().min(1).max(300).optional(),
+    metric: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .optional()
+      .describe("What number or observation is measured."),
+    threshold: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .optional()
+      .describe("Success threshold agreed before start."),
     dueOn: date.optional(),
     assumptions: z
       .array(recordId)
@@ -2628,7 +2651,10 @@ const experimentList = defineOp({
   kind: "read",
   input: z.strictObject({
     idea: ideaRef.optional(),
-    state: z.enum(s.experimentState.enumValues).optional(),
+    state: z
+      .enum(s.experimentState.enumValues)
+      .optional()
+      .describe("Experiment state: entwurf, laeuft or beendet."),
     due: z
       .enum(["overdue", "soon", "all"])
       .optional()
@@ -2758,8 +2784,20 @@ const evidenceAdd = defineOp({
       .describe("Strength: meinung (opinion) or einsatz (real commitment)."),
     experiment: recordId.nullable().optional(),
     assumption: recordId.nullable().optional(),
-    value: z.string().trim().max(120).nullable().optional(),
-    link: z.string().trim().max(500).nullable().optional(),
+    value: z
+      .string()
+      .trim()
+      .max(120)
+      .nullable()
+      .optional()
+      .describe("Optional numeric metric or monetary figure (e.g. '6,8 %')."),
+    link: z
+      .string()
+      .trim()
+      .max(500)
+      .nullable()
+      .optional()
+      .describe("Optional source URL or reference."),
     fileId: recordId.nullable().optional(),
     occurredOn: date
       .optional()
@@ -2824,8 +2862,20 @@ const evidenceUpdate = defineOp({
     strength: z.enum(s.evidenceStrength.enumValues).optional(),
     experiment: recordId.nullable().optional(),
     assumption: recordId.nullable().optional(),
-    value: z.string().trim().max(120).nullable().optional(),
-    link: z.string().trim().max(500).nullable().optional(),
+    value: z
+      .string()
+      .trim()
+      .max(120)
+      .nullable()
+      .optional()
+      .describe("Optional numeric metric or monetary figure (e.g. '6,8 %')."),
+    link: z
+      .string()
+      .trim()
+      .max(500)
+      .nullable()
+      .optional()
+      .describe("Optional source URL or reference."),
     occurredOn: date.optional(),
     sourceLabel: z.string().trim().max(200).nullable().optional(),
   }),
@@ -2977,15 +3027,61 @@ const playbookCreate = defineOp({
   positional: ["slug", "name"],
   input: z.strictObject({
     slug,
-    name: z.string().trim().min(1).max(120),
-    whenToUse: z.string().trim().min(1).max(600),
-    hypothesisTemplate: z.string().trim().min(1).max(600),
-    metric: z.string().trim().min(1).max(300),
-    defaultThreshold: z.string().trim().min(1).max(300),
-    typicalDurationDays: z.number().int().min(1).max(180),
-    durationLabel: z.string().trim().min(1).max(60).optional(),
-    steps: z.array(playbookStepSchema).max(20).optional(),
-    notice: z.string().trim().max(1200).nullable().optional(),
+    name: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .describe("Human-readable playbook name."),
+    whenToUse: z
+      .string()
+      .trim()
+      .min(1)
+      .max(600)
+      .describe("When to pick this playbook."),
+    hypothesisTemplate: z
+      .string()
+      .trim()
+      .min(1)
+      .max(600)
+      .describe("Default hypothesis template."),
+    metric: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .describe("Primary metric measured by this playbook."),
+    defaultThreshold: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .describe("Default success threshold."),
+    typicalDurationDays: z
+      .number()
+      .int()
+      .min(1)
+      .max(180)
+      .describe("Typical experiment duration in days."),
+    durationLabel: z
+      .string()
+      .trim()
+      .min(1)
+      .max(60)
+      .optional()
+      .describe("Short duration display label (e.g. '1–2 Wochen')."),
+    steps: z
+      .array(playbookStepSchema)
+      .max(20)
+      .optional()
+      .describe("Ordered task templates spawned on experiment start."),
+    notice: z
+      .string()
+      .trim()
+      .max(1200)
+      .nullable()
+      .optional()
+      .describe("Optional legal or methodological notice (e.g. UWG § 7)."),
   }),
   async handler(ctx, input) {
     human(ctx);
