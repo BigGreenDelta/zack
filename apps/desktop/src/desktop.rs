@@ -69,6 +69,19 @@ pub fn attach(window: &WindowHandle) {
     BADGE.with(|badge| *badge.borrow_mut() = None);
 }
 
+pub fn activate_notification(activation: Option<String>) {
+    rune_notify::bring_to_front();
+    WINDOW.with(|slot| {
+        if let Some(window) = slot.borrow().as_ref() {
+            if let Some(token) = activation {
+                window.activate(token);
+            } else {
+                window.focus();
+            }
+        }
+    });
+}
+
 /// The inbox count on the Dock icon (macOS) or the taskbar button (Windows). Linux has no
 /// standard badge; the notification for each new card does that job there.
 pub fn badge(count: usize) {
