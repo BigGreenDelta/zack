@@ -269,7 +269,8 @@ export const timeSettings = pgTable(
       .notNull()
       .default(sql`ARRAY[1,2,3,4,5]`),
     weekStart: integer("week_start").notNull().default(1),
-    requireProject: boolean("require_project").notNull().default(true),
+    // Off by default: a timer starts without a project; submit checks it when on.
+    requireProject: boolean("require_project").notNull().default(false),
     requireDescription: boolean("require_description").notNull().default(false),
     lockedUntil: date("locked_until"),
     companyName: text("company_name"),

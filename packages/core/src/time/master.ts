@@ -184,7 +184,9 @@ const settingsUpdate = defineOp({
     requireProject: z
       .boolean()
       .optional()
-      .describe("Require a project for new time."),
+      .describe(
+        "Require a project on every entry of a week before it can be submitted. Never blocks starting a timer.",
+      ),
     requireDescription: z
       .boolean()
       .optional()
