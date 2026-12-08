@@ -10,6 +10,7 @@ import {
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, slug } from "./fields.ts";
+import { rotationReminder } from "./key-rotation.ts";
 import { requestLine, requestText } from "./request-text.ts";
 
 type Bundle = typeof keyBundle.$inferSelect;
@@ -357,10 +358,13 @@ const revoke = defineOp({
     const updated = await ctx.audit.update("key_bundle", bundle, {
       [field]: bundle[field].filter((id) => id !== value),
     });
-    for (const lease of open.filter((lease) => lease.vouched))
+    for (const lease of open.filter((lease) => lease.vouched)) {
       await ctx.audit.update("key_lease", lease, {
         revokedAt: ctx.now.toISOString(),
+        remindedAt: ctx.now.toISOString(),
       });
+      await rotationReminder(ctx, bundle, lease, ctx.actor.id);
+    }
     const reveals = await ctx.db
       .select({ names: keyAccess.names })
       .from(keyAccess)

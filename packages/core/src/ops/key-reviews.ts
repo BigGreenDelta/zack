@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   actor,
@@ -16,6 +16,7 @@ import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
 import { isPersonal, minutes, standing, visibleBundle } from "./key-bundles.ts";
+import { rotationReminder } from "./key-rotation.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -186,6 +187,50 @@ async function advance(ctx: RunContext, batch: string, recipient: Person) {
   for (const [id, items] of ownerGroups)
     await card(ctx, id, "owner", items, recipient);
 }
+/**
+ * The asker took a pending key request back (request.stop with a reason):
+ * no part of it can be approved later or stay a grant. Values already
+ * fetched under a part that was ready are listed for rotation.
+ */
+export async function withdrawKeyBatch(
+  ctx: RunContext,
+  batch: string,
+  reason: string,
+) {
+  const at = ctx.now.toISOString();
+  for (const { lease, bundle } of await parts(ctx, batch)) {
+    const expired =
+      !!lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now;
+    if (lease.revokedAt || lease.stage === "refused" || expired) continue;
+    await ctx.audit.update("key_lease", lease, {
+      revokedAt: at,
+      remindedAt: lease.remindedAt ?? at,
+      reviewId: null,
+      context: { ...lease.context, withdrawn: reason },
+    });
+    if (lease.stage === "ready") await rotationReminder(ctx, bundle, lease);
+  }
+}
+/** The key request a request id names: a card of it, or the request itself. */
+export async function keyBatchOf(ctx: RunContext, id: string) {
+  const [lease] = await ctx.db
+    .select({
+      batch: keyLease.batchId,
+      withdrawn: sql<boolean>`bool_or(${keyLease.context} ? 'withdrawn')`,
+    })
+    .from(keyLease)
+    .where(
+      and(
+        eq(keyLease.batchId, id),
+        or(
+          eq(keyLease.requesterId, ctx.actor.id),
+          eq(keyLease.personId, personOf(ctx.actor) ?? ctx.actor.id),
+        ),
+      ),
+    )
+    .groupBy(keyLease.batchId);
+  return lease ?? null;
+}
 export async function applyKeyReview(
   ctx: RunContext,
   row: typeof request.$inferSelect,
@@ -235,15 +280,17 @@ export async function status(ctx: RunContext, batch: string) {
   const items = all.map(({ lease, bundle }) => {
     const expired =
       Date.parse(lease.expiresAt ?? lease.context.deadline) <= +ctx.now;
-    const state = lease.revokedAt
-      ? "revoked"
-      : expired
-        ? "expired"
-        : lease.stage === "refused" ||
-            lease.revision !== bundle.revision ||
-            bundle.archivedAt
-          ? "refused"
-          : lease.stage;
+    const state = lease.context.withdrawn
+      ? "withdrawn"
+      : lease.revokedAt
+        ? "revoked"
+        : expired
+          ? "expired"
+          : lease.stage === "refused" ||
+              lease.revision !== bundle.revision ||
+              bundle.archivedAt
+            ? "refused"
+            : lease.stage;
     return {
       id: lease.id,
       bundle: bundle.name,
@@ -252,9 +299,11 @@ export async function status(ctx: RunContext, batch: string) {
       requested: lease.requested,
       selected: lease.selected,
       refused:
-        state === "refused"
-          ? lease.requested
-          : lease.requested.filter((k) => !lease.selected.includes(k)),
+        state === "withdrawn"
+          ? []
+          : state === "refused"
+            ? lease.requested
+            : lease.requested.filter((k) => !lease.selected.includes(k)),
       reviewId: lease.reviewId,
       minutes: lease.minutes,
       expiresAt: lease.expiresAt,
@@ -273,6 +322,9 @@ export async function status(ctx: RunContext, batch: string) {
   const ended = items
     .filter((i) => i.state === "expired" || i.state === "revoked")
     .flatMap((i) => i.selected);
+  const withdrawn = items
+    .filter((i) => i.state === "withdrawn")
+    .flatMap((i) => i.requested);
   return {
     id: batch,
     items,
@@ -286,12 +338,15 @@ export async function status(ctx: RunContext, batch: string) {
       `Pending: ${pending.join(", ") || "none"}.`,
       `Refused: ${refused.join(", ") || "none"}.`,
       ended.length ? `Ended: ${ended.join(", ")}.` : "",
+      withdrawn.length ? `Withdrawn: ${withdrawn.join(", ")}.` : "",
       notes.length ? `Note from the reviewer: ${notes.join(" / ")}.` : "",
       approved.length
         ? `Next: zack keys run ${approved.join(" ")} -- your-program.`
         : pending.length
-          ? `Next: wait for the reviewer, then check key.status ${batch} again.`
-          : "Next: tell your person; ask again only with a changed request.",
+          ? `Next: wait for the reviewer, then check key.status ${batch} again. No longer needed? request.stop ${batch} with a reason.`
+          : withdrawn.length && !refused.length
+            ? "Next: nothing; ask again with key.request if you need keys later."
+            : "Next: tell your person; ask again only with a changed request.",
     ]
       .filter(Boolean)
       .join(" "),

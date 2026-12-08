@@ -56,7 +56,7 @@ import {
   readyWorker,
   workRequestFor,
 } from "./handoff-work.ts";
-import { applyKeyReview } from "./key-reviews.ts";
+import { applyKeyReview, keyBatchOf, withdrawKeyBatch } from "./key-reviews.ts";
 import { samePerson } from "./records.ts";
 import {
   assertRequestTaskAvailable,
@@ -1943,7 +1943,16 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     conflict(
       `This request is ${terminal}. Read its outcome with request.list or create a new request.`,
     );
-  if (row.action || row.approval || row.prompt || row.recoveryRunId)
+  // A key request is the asker's to take back like any question: every
+  // card of it stops and none of its keys can be approved afterwards.
+  const keyBatch =
+    row.approval?.resource === "key-review"
+      ? row.approval.review?.batch
+      : undefined;
+  if (
+    !keyBatch &&
+    (row.action || row.approval || row.prompt || row.recoveryRunId)
+  )
     conflict(
       "This workflow is waiting for its own decision. Open its Inbox card.",
     );
@@ -1989,8 +1998,30 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     `Zurückgezogen von @${withdrawal.by}: ${withdrawal.reason}`,
   );
   await notifyOwner(ctx, changed, true);
+  if (keyBatch) {
+    await withdrawKeyBatch(ctx, keyBatch, withdrawal.reason);
+    for (const other of await keyCards(ctx, keyBatch)) {
+      if (other.id === row.id) continue;
+      const done = await ctx.audit.update("request", other, {
+        stoppedAt: ctx.now.toISOString(),
+        question: { ...other.question, withdrawal },
+      });
+      await notifyOwner(ctx, done, true);
+    }
+  }
   await queueRequestOutcome(ctx, changed);
   return presentation(changed, ctx.now);
+}
+
+/** The cards of one key request that still wait for a decision. */
+async function keyCards(ctx: RunContext, batch: string) {
+  return ctx.db
+    .select()
+    .from(request)
+    .where(
+      and(sql`${request.approval}->'review'->>'batch' = ${batch}`, unanswered),
+    )
+    .orderBy(request.createdAt);
 }
 
 const stop = defineOp({
@@ -2004,6 +2035,20 @@ const stop = defineOp({
     reason: line(240, "Why it is no longer needed.").optional(),
   }),
   async handler(ctx, { id, reason }) {
+    // A key request is known to its asker by its own id (key.request,
+    // key.status); withdrawing it means withdrawing its open card.
+    const keys = reason ? await keyBatchOf(ctx, id) : null;
+    if (keys) {
+      const { batch } = keys;
+      const [card] = await keyCards(ctx, batch);
+      if (!card)
+        conflict(
+          keys.withdrawn
+            ? `Key request ${batch} was withdrawn already. Create a new key.request if you need keys again.`
+            : `Key request ${batch} is decided (see key.status ${batch}). End a grant you no longer need with key.end.`,
+        );
+      return withdraw(ctx, await requestById(ctx, card.id), reason as string);
+    }
     const row = await requestById(ctx, id);
     if (reason) return withdraw(ctx, row, reason);
     if (!row.handoff || ctx.actor.id === row.requesterId)

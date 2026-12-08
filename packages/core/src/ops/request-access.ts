@@ -92,6 +92,12 @@ export function visibleRequestEvent(
   ctx: OpContext,
   changes: SQLWrapper = event.changes,
 ) {
+  // A personal bundle is its person's (key-bundles.ts visibleBundle): its
+  // changes, and its stored versions, are nobody else's history.
+  const person =
+    (ctx.actor.kind === "human" ? ctx.actor.id : ctx.actor.ownerId) ?? "";
+  const othersPersonal = (name: SQLWrapper, owner: SQLWrapper) =>
+    sql`((${name}) = ('personal-' || (${owner})) and (${owner}) <> ${person})`;
   return sql<boolean>`not exists (
       select 1
       from jsonb_array_elements(${changes}) as change
@@ -123,6 +129,11 @@ export function visibleRequestEvent(
             and ${keyBundle.ownerId} = ${ctx.actor.id}
           )
         ),false)
+        when 'key_bundle' then coalesce(${othersPersonal(sql`row->>'name'`, sql`row->>'ownerId'`)}, false)
+        when 'key_version' then exists (
+          select 1 from ${keyBundle} where ${keyBundle.id}::text = row->>'bundleId'
+          and ${othersPersonal(keyBundle.name, sql`${keyBundle.ownerId}::text`)}
+        )
         when 'request_secret' then row->>'requestId' is not null and not (
           ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
         )

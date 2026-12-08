@@ -35,6 +35,8 @@ export type Lookup = {
   idea?: (id: unknown) => { num: number; title: string } | undefined;
   /** An earlier event in the loaded feed, for "rückgängig gemacht". */
   event: (id: string) => HistoryEvent | undefined;
+  /** The viewer's person: only their own personal keys are "deine". */
+  me?: string;
 };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
@@ -726,8 +728,13 @@ function describeKey(
   lookup: Lookup,
 ): Description {
   const keys = names(facts.names);
-  const bundle = facts.bundle?.startsWith("personal-")
-    ? "deine eigenen Schlüssel"
+  const personal = facts.bundle?.startsWith("personal-")
+    ? facts.bundle.slice("personal-".length)
+    : null;
+  const bundle = personal
+    ? personal === lookup.me
+      ? "deine eigenen Schlüssel"
+      : `die eigenen Schlüssel von ${lookup.actor(personal)?.name ?? "jemandem"}`
     : facts.bundle
       ? `„${facts.bundle}“`
       : "eine Sammlung";

@@ -11,7 +11,10 @@
  * handed to them. A record ("Notiert") blocks nobody and can only be taken
  * note of: an agent's note on its own work (records.ts), an informational
  * notice, a time reminder, a request that is answered, withdrawn, returned,
- * decided elsewhere or that the person can only acknowledge.
+ * decided elsewhere or that the person can only acknowledge. Keys follow
+ * the same rule: a key request waiting for this person's approval is a
+ * blocker; once granted, declined, withdrawn or expired it is a record, and
+ * so is the note that a grant ended and which values were fetched.
  *
  * Pure and free of database imports, so the browser loads the same file.
  */
@@ -49,7 +52,7 @@ export type InboxRequestFacts = {
   reviewerId: string | null;
   decision: string | null;
   approval: unknown;
-  action: unknown;
+  action: { rotate?: readonly string[] } | null;
   clarify: unknown;
   prompt: { interactive?: boolean | null } | null;
   handoff: { recoveredRunId?: string | null } | null;
@@ -124,6 +127,8 @@ function requestRole(
   const tookOver =
     !!request.handoff?.recoveredRunId && request.targetId === viewerId;
   if (request.approval) return expired ? "record" : "blocker";
+  // A grant that ended lists what was fetched: read it, nobody waits.
+  if (request.action?.rotate) return "record";
   if (request.action || request.clarify) return "blocker";
   if (request.handoff && request.targetId && !tookOver)
     // A hand-over waits only for the person who reviews it, until decided.

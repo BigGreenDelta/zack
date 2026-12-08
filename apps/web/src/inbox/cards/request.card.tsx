@@ -482,8 +482,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     } else if (kind === "action") {
       cards.push({
         ...base,
-        // A note to yourself (rotate a key whose grant ended) holds nobody up.
-        group: row.from === me.handle ? "noted" : undefined,
         title: q.question,
         body: lines(q.activity, q.blocker, row.action?.where),
         options: [reply(text.done)],

@@ -19,45 +19,9 @@ import {
 } from "./key-bundles.ts";
 import { fetchKeys } from "./key-pickup.ts";
 import { ask, orderStatus } from "./key-reviews.ts";
+import { rotationReminder } from "./key-rotation.ts";
 import { sshOps } from "./key-ssh.ts";
 import { valueOps } from "./key-values.ts";
-import { notifyOwner } from "./requests.ts";
-
-async function rotationReminder(
-  ctx: RunContext,
-  bundle: typeof keyBundle.$inferSelect,
-  lease: typeof keyLease.$inferSelect,
-) {
-  const names = lease.fetched;
-  if (!names.length) return;
-  const people = await ctx.db
-    .select()
-    .from(actor)
-    .where(inArray(actor.id, [lease.requesterId, lease.personId]));
-  const requester = people.find((p) => p.id === lease.requesterId);
-  const person = people.find((p) => p.id === lease.personId);
-  const who =
-    requester?.kind === "agent"
-      ? `@${requester.handle} (Agent von ${person?.name ?? "jemandem"})`
-      : (requester?.name ?? "jemandem");
-  const reminder = await ctx.audit.insert("request", {
-    ownerId: bundle.ownerId,
-    requesterId: bundle.ownerId,
-    action: { where: bundle.rotationUrl ?? bundle.name },
-    question: {
-      question: `Zugriff von ${who} auf ${names.join(", ")} beendet`,
-      activity: `Beim Anbieter wechseln: ${names.join(", ")}.`,
-      blocker: "",
-      options: [],
-      recommended: "",
-      reason:
-        "Diese Werte wurden abgerufen und funktionieren weiter, bis du sie beim Anbieter änderst.",
-      fallback: "Die Namen stehen im Verlauf.",
-    },
-    deadline: new Date(+ctx.now + 7 * 86400000).toISOString(),
-  });
-  await notifyOwner(ctx, reminder);
-}
 
 const leases = defineOp({
   name: "key.leases",
@@ -119,7 +83,7 @@ const end = defineOp({
         revokedAt: ctx.now.toISOString(),
         remindedAt: ctx.now.toISOString(),
       });
-      if (ctx.actor.id !== b.ownerId) await rotationReminder(ctx, b, row);
+      await rotationReminder(ctx, b, row, ctx.actor.id);
     }
     return { rotate: row.fetched, rotationUrl: b.rotationUrl };
   },

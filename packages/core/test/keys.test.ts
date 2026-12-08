@@ -14,6 +14,7 @@ import {
   provisionActor,
   schema,
 } from "../src/index.ts";
+import { personalName } from "../src/ops/key-bundles.ts";
 
 /** Every way a fetch without a usable grant explains itself. */
 const noGrant =
@@ -587,7 +588,8 @@ it("shows a key screen its access and grants, keeps names unique and personal bu
     .insert(schema.user)
     .values({ id: "fourth", name: "fourth", email: "fourth@example.test" })
     .returning();
-  const a = client(await provisionActor(database.db, user)),
+  const fourth = await provisionActor(database.db, user);
+  const a = client(fourth),
     m = client(member),
     b = client(agent);
   await m("key.create", {
@@ -604,6 +606,24 @@ it("shows a key screen its access and grants, keeps names unique and personal bu
       credential: "demo-duplicate",
     }),
   ).rejects.toThrow("already exists in bundle screen-tools");
+  // History is as private as the bundle: on every channel (feed, CLI, MCP
+  // and the changes prime reports) another person's own keys stay unnamed.
+  const mine = personalName(fourth.id);
+  for (const view of [
+    await m("history.list", { limit: 100 }),
+    await m("history.list", { entity: "key_bundle", limit: 100 }),
+    await m("history.list", { entity: "key_version", limit: 100 }),
+  ]) {
+    expect(JSON.stringify(view)).not.toContain("OWNER_ONLY_KEY");
+    expect(JSON.stringify(view)).not.toContain(mine);
+  }
+  expect(JSON.stringify(await m("prime", { since: "last" }))).not.toContain(
+    "OWNER_ONLY_KEY",
+  );
+  const own = await a("history.list", { limit: 100 });
+  expect(
+    own.find((e) => e.keys?.names.includes("OWNER_ONLY_KEY")),
+  ).toBeTruthy();
   const seen = await m("key.overview", {});
   const names = seen.bundles.flatMap((x) => x.keys.map((k) => k.name));
   expect(names).toContain("SCREEN_KEY");
@@ -672,4 +692,72 @@ it("shows a key screen its access and grants, keeps names unique and personal bu
   expect(
     await m("key.reveal", { name: "SCREEN_KEY", intent: "reveal" }),
   ).toMatchObject({ value: "demo-screen-value" });
+});
+
+it("tells the approving person what was fetched and lets an agent withdraw a pending key request", async () => {
+  now = new Date(+now + 3600000);
+  const a = client(owner),
+    m = client(member),
+    b = client(agent);
+  await a("key.create", {
+    bundle: "role-tools",
+    purpose: "Role tests",
+    variables: ["ROLE_KEY", "ROLE_SPARE"],
+  });
+  await a("key.set", { name: "ROLE_KEY", credential: "demo-role-value" });
+  await a("key.set", { name: "ROLE_SPARE", credential: "demo-role-spare" });
+  // The member may use the bundle through a role, so no owner step follows.
+  await a("key.grant", { bundle: "role-tools", role: "member" });
+  const rows = (who: Call) =>
+    who("inbox.list", { includeAllKinds: true, cleared: true });
+  const inbox = async (who: Call, requestId: string | null | undefined) =>
+    (await rows(who)).find((row) => row.requestId === requestId);
+  const roleOf = async (who: Call, match: string) =>
+    (await rows(who)).find((row) => JSON.stringify(row).includes(match))?.role;
+
+  const used = await b("key.request", {
+    name: "ROLE_KEY",
+    reason: "Role test",
+    minutes: 5,
+  });
+  const card = used.items[0].reviewId;
+  if (!card) throw new Error("Missing card");
+  expect((await inbox(m, card))?.role).toBe("blocker");
+  await m("request.answer", { id: card, verdict: "yes" });
+  expect((await inbox(m, card))?.role).toBe("record");
+  await b("key.fetch", { names: ["ROLE_KEY"] });
+  now = new Date(+now + 6 * 60000);
+  await a("sweep", {});
+  // The approver learns what the agent fetched, not only the bundle owner;
+  // an ended grant is a record, not a card that waits.
+  expect(await roleOf(m, "ROLE_KEY beendet")).toBe("record");
+  expect(await roleOf(a, "ROLE_KEY beendet")).toBe("record");
+
+  const pending = await b("key.request", {
+    names: ["ROLE_KEY", "ROLE_SPARE"],
+    reason: "Second role test",
+    minutes: 5,
+  });
+  const open = pending.items[0].reviewId;
+  if (!open) throw new Error("Missing card");
+  expect((await inbox(m, open))?.role).toBe("blocker");
+  const withdrawn = await b("request.stop", {
+    id: pending.id,
+    reason: "The tests run without keys now",
+  });
+  expect(withdrawn.id).toBe(open);
+  expect((await inbox(m, open))?.role).toBe("record");
+  await expect(
+    m("request.answer", { id: open, verdict: "yes" }),
+  ).rejects.toThrow("withdrawn");
+  await expect(b("key.fetch", { names: ["ROLE_KEY"] })).rejects.toThrow(
+    noGrant,
+  );
+  const after = await b("key.status", { id: pending.id });
+  expect(after.approved).toEqual([]);
+  expect(after.pending).toEqual([]);
+  expect(after.summary).toContain("Withdrawn: ROLE_KEY, ROLE_SPARE.");
+  await expect(
+    b("request.stop", { id: pending.id, reason: "Again" }),
+  ).rejects.toThrow("withdrawn");
 });

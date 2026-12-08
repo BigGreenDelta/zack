@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   type Actor,
   callOp,
@@ -56,6 +57,8 @@ const question = (text: string) => ({
 });
 
 beforeAll(async () => {
+  // Key bundles keep a data key sealed under the server key.
+  vi.stubEnv("ZACK_REQUEST_SECRET_KEY", randomBytes(32).toString("base64"));
   database = await createTestDb();
   const [first, second] = await database.db
     .insert(schema.user)
@@ -76,6 +79,7 @@ beforeAll(async () => {
   });
 }, 30_000);
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(jobs.splice(0));
   await database?.close();
 });
@@ -155,7 +159,30 @@ it("shows one number for the pile everywhere", async () => {
       sourceId: source.id,
     })
     .returning();
+  // 9. A key request from the owner's own agent: waits for the owner.
+  await callOp(context(owner), "key.create", {
+    bundle: "export-keys",
+    purpose: "Export tests",
+    variables: ["EXPORT_KEY"],
+  });
+  const keyRequest = await callOp(context(helper), "key.request", {
+    name: "EXPORT_KEY",
+    reason: "Export testen",
+    minutes: 10,
+  });
+  // 10. A grant that ended after its values were fetched: a note to read.
+  const [ended] = await db
+    .insert(schema.request)
+    .values({
+      requesterId: owner.id,
+      ownerId: owner.id,
+      action: { where: "export-keys", rotate: ["EXPORT_KEY"] },
+      question: question("Zugriff von @helper auf EXPORT_KEY beendet"),
+      deadline: later,
+    })
+    .returning();
   await db.insert(schema.inboxItem).values([
+    { actorId: owner.id, kind: "request", requestId: ended.id },
     { actorId: owner.id, kind: "request", requestId: prompt.id },
     { actorId: owner.id, kind: "request", requestId: returned.id },
     // 6. An informational notice from the background AI.
@@ -179,12 +206,17 @@ it("shows one number for the pile everywhere", async () => {
   });
   const pile = waitingCards(rows);
   // The draft from another person's agent, the task with answers, the
-  // standalone question and the harvest wait; the rest is Notiert.
-  expect(pile).toHaveLength(4);
+  // standalone question, the harvest and the key request wait; the rest is
+  // Notiert.
+  expect(pile).toHaveLength(5);
   const role = (match: (row: (typeof rows)[number]) => boolean) =>
     rows.find(match)?.role;
   expect(role((row) => row.requestId === prompt.id)).toBe("record");
   expect(role((row) => row.requestId === returned.id)).toBe("record");
+  expect(role((row) => row.requestId === keyRequest.items[0].reviewId)).toBe(
+    "blocker",
+  );
+  expect(role((row) => row.requestId === ended.id)).toBe("record");
   expect(role((row) => row.kind === "notice")).toBe("record");
   expect(role((row) => row.kind === "time_budget")).toBe("record");
   const answer = rows.filter((row) => row.title === "Pick the export format");
