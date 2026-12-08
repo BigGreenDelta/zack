@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { isAreaOn } from "../areas.ts";
 import type { LiveEvent } from "../contract.ts";
+import { coreRequest } from "../db/record-areas.ts";
 import { agentSignal, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
+import { authorizedRelease } from "./handoff-consent.ts";
 import { requestTaskVisibility } from "./request-access.ts";
 
 /** Subscribe before reading, so a commit between the query and sleep cannot be missed. */
@@ -59,8 +63,9 @@ export async function waitForAgentEvents(
     ctx,
     seconds,
     () => true,
-    () =>
-      ctx.db
+    async () => {
+      const runner = await isAreaOn(ctx.db, "runner");
+      return ctx.db
         .select({
           cursor: agentSignal.cursor,
           kind: agentSignal.kind,
@@ -98,11 +103,23 @@ export async function waitForAgentEvents(
             eq(agentSignal.agentId, ctx.actor.id),
             gt(agentSignal.cursor, since),
             requestTaskVisibility(ctx, agentSignal.taskId),
+            sql`(${agentSignal.kind} <> 'handoff' or ${authorizedRelease(ctx.clock?.() ?? ctx.now, agentSignal.requestId)})`,
+            runner
+              ? undefined
+              : sql`(${request.id} is null or ${coreRequest()})`,
           ),
         )
         .orderBy(asc(agentSignal.cursor))
-        .limit(50),
+        .limit(50);
+    },
     (rows) => (rows.length ? 0 : Infinity),
   );
-  return { cursor: events.at(-1)?.cursor ?? since, events };
+  const batchId = events.length
+    ? createHash("sha256")
+        .update(
+          JSON.stringify([ctx.actor.id, events.map((event) => event.cursor)]),
+        )
+        .digest("hex")
+    : null;
+  return { cursor: events.at(-1)?.cursor ?? since, batchId, events };
 }

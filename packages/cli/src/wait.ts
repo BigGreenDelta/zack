@@ -128,7 +128,7 @@ export async function waitForAgent(
   const path = join(directory, `wait-${key}.json`);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   // SQLite's kernel-backed writer lock is released even when the listener is killed.
-  const lock = new DatabaseSync(path + ".lock");
+  const lock = new DatabaseSync(`${path}.lock`);
   try {
     try {
       lock.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
@@ -167,11 +167,13 @@ export async function waitForAgent(
             Extract<OpOutput<"request.wait">, { events: unknown[] }>
           >(response);
         if (page.events.length) {
-          const batchId = createHash("sha256")
-            .update(
-              JSON.stringify([key, page.events.map((event) => event.cursor)]),
-            )
-            .digest("hex");
+          const batchId =
+            page.batchId ??
+            createHash("sha256")
+              .update(
+                JSON.stringify([key, page.events.map((event) => event.cursor)]),
+              )
+              .digest("hex");
           const batch = { ...page, batchId };
           await saveJson(path, { cursor, pending: batch });
           await deliver(batch);
