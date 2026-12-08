@@ -296,7 +296,7 @@ it.each([
           message_ts: "1548261231.000200",
           channel_id: "CBR2V3XEX",
         },
-        actions: [{ action_id: "zack:yes", action_ts: actionTs, value: "1" }],
+        actions: [{ action_id: "zack:yes:1", action_ts: actionTs, value: "1" }],
       }),
     });
     expect(

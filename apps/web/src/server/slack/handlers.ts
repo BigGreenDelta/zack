@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { isAreaOn, type SlackReceipt, schema } from "@zack/core";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
-import { fingerprint, openActionView, openTaskModal } from "./actions";
+import {
+  fingerprint,
+  openActionView,
+  openTaskModal,
+  slackActionKind,
+} from "./actions";
 import { slackClient } from "./client";
 import { type SlackConfig, slackConfig } from "./config";
 import { hasSession, sessionKey, stopSession } from "./conversation";
@@ -324,7 +329,7 @@ function interactionPlan(
     if (!action) return skip("interaction_action");
     const actionId = action?.action_id;
     if (typeof actionId !== "string") return skip("interaction_action");
-    if (!interactiveActions.has(actionId))
+    if (!interactiveActions.has(slackActionKind(actionId)))
       return skip("unsupported_action", false);
     const container = (body.container ?? {}) as Record<string, unknown>;
     const message = body.message as
