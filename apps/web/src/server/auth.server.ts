@@ -231,10 +231,19 @@ function createAuth(
             // Every access token names the one approval it was minted for;
             // see oauthActor.
             claims: {
-              accessToken: async ({ client, user }) => {
+              accessToken: async ({ client, user, scopes, grantType }) => {
                 const id =
                   user && (await liveConnection(db, client.clientId, user.id));
-                return id ? { [connectionClaim]: id } : {};
+                if (!id) return {};
+                // Minted from or with a refresh family: lives only as long
+                // as that family, whatever scope it was narrowed to.
+                const family =
+                  grantType === "refresh_token" ||
+                  scopes.includes("offline_access");
+                return {
+                  [connectionClaim]: id,
+                  ...(family ? { [familyClaim]: true } : {}),
+                };
               },
             },
           },
@@ -253,6 +262,8 @@ function createAuth(
 }
 /** The access-token claim that binds a token to one agent connection. */
 export const connectionClaim = "zcn";
+/** Set on access tokens that belong to a refresh family. */
+export const familyClaim = "zfam";
 
 /** The approval currently live for this client and person, if any. */
 async function liveConnection(

@@ -7,7 +7,12 @@ import {
 } from "better-auth/oauth2";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { connectionClaim, getAuth, mcpResource } from "./auth.server";
+import {
+  connectionClaim,
+  familyClaim,
+  getAuth,
+  mcpResource,
+} from "./auth.server";
 import { getRuntime } from "./runtime.server";
 
 /** Classic API tokens; everything else on the bearer is an OAuth access token. */
@@ -72,10 +77,9 @@ export async function oauthActor(
       ),
     );
   if (!row) return null;
-  // A replayed refresh token ends its family (Better Auth deletes the rows);
-  // access tokens of that family end with it, not 15 minutes later.
-  const scope = typeof claims.scope === "string" ? claims.scope : "";
-  if (scope.split(" ").includes("offline_access")) {
+  // A replayed refresh token ends its family (Better Auth deletes every
+  // row of it); each access token minted from the family ends with it.
+  if (claims[familyClaim] === true) {
     const [family] = await db
       .select({ id: s.oauthRefreshToken.id })
       .from(s.oauthRefreshToken)
@@ -83,7 +87,6 @@ export async function oauthActor(
         and(
           eq(s.oauthRefreshToken.clientId, clientId),
           eq(s.oauthRefreshToken.userId, userId),
-          isNull(s.oauthRefreshToken.revoked),
           gt(s.oauthRefreshToken.expiresAt, now),
         ),
       )

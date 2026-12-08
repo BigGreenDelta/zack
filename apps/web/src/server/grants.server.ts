@@ -1,6 +1,6 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { type GrantService, OpError, schema as s } from "@zack/core";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { getAuth } from "./auth.server";
 import { getRuntime } from "./runtime.server";
 
@@ -166,6 +166,24 @@ export async function createGrants(headers: Headers): Promise<GrantService> {
       return (result as { url: string }).url;
     },
     async revoke(clientId, ownerUserId) {
+      // Approved but unredeemed codes belong to this approval and die with
+      // it; a later redemption must not mint tokens for its successor.
+      await db
+        .delete(s.deviceCode)
+        .where(
+          and(
+            eq(s.deviceCode.oauthClientId, clientId),
+            eq(s.deviceCode.userId, ownerUserId),
+            eq(s.deviceCode.status, "approved"),
+          ),
+        );
+      // Authorization codes: other verification values are not JSON.
+      const value = s.verification.value;
+      await db
+        .delete(s.verification)
+        .where(
+          sql`case when ${value} like '{"type":"authorization_code"%' then ${value}::jsonb->'query'->>'client_id' = ${clientId} and ${value}::jsonb->>'userId' = ${ownerUserId} else false end`,
+        );
       await db
         .delete(s.oauthAccessToken)
         .where(
