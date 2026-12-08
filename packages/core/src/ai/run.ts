@@ -4,7 +4,7 @@ import { eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { reserve, settle } from "./budget.ts";
+import { markSent, reserve, settle } from "./budget.ts";
 import { type AiJob, aiJobs } from "./jobs.ts";
 import { resolveTier } from "./models.ts";
 import { maxCostMicros, priceOf } from "./prices.ts";
@@ -36,29 +36,43 @@ const bytes = (value: unknown) =>
     "utf8",
   );
 
+/** Error types in the provider's own format that mean "not run". */
+const rejected = new Set([
+  "invalid_request_error",
+  "authentication_error",
+  "permission_error",
+  "not_found_error",
+  "request_too_large",
+  "billing_error",
+  "rate_limit_error",
+  "overloaded_error",
+]);
+
 /**
- * What a failed call means. Anthropic answering with an error status is a
- * definite outcome: nothing was billed, the reservation is released. No
- * answer at all (timeout, lost connection, cancellation, anything else) is
- * unknown: the request may have been processed, so its upper bound stays
- * booked. Every path ends in one German sentence; raw provider errors never
- * reach a caller.
+ * What a failed call means. Only an answer in Anthropic's own error format
+ * that says the request was not run (rejected, unauthorised, no credit,
+ * rate-limited, overloaded) releases the reservation; only rate limits and
+ * overload are retried. Everything else (a gateway 502 or 504, a 500, a
+ * timeout, a lost connection, a cancellation) is unknown: the request may
+ * have run, so its upper bound stays booked. Every path ends in one German
+ * sentence; raw provider errors never reach a caller.
  */
 function classify(error: unknown): {
   outcome: "released" | "estimated";
   problem: AiUnavailable;
   retry: boolean;
 } {
-  if (error instanceof Anthropic.APIError && typeof error.status === "number") {
-    const status = error.status;
+  const type =
+    error instanceof Anthropic.APIError && typeof error.status === "number"
+      ? error.type
+      : null;
+  if (type && rejected.has(type)) {
     const problem =
-      status === 401 || status === 403
+      type === "authentication_error" || type === "permission_error"
         ? new AiUnavailable("invalid_key", problemText.invalid_key)
-        : status === 402 ||
-            error.type === "billing_error" ||
-            /credit balance/i.test(error.message)
+        : type === "billing_error"
           ? new AiUnavailable("no_credit", problemText.no_credit)
-          : status === 429 || status >= 500
+          : type === "rate_limit_error" || type === "overloaded_error"
             ? new AiUnavailable("outage", problemText.outage)
             : new AiUnavailable("failed", problemText.failed);
     return {
@@ -67,13 +81,17 @@ function classify(error: unknown): {
       retry: problem.problem === "outage",
     };
   }
+  const unreachable =
+    (error instanceof Anthropic.APIConnectionError &&
+      !(error instanceof Anthropic.APIUserAbortError)) ||
+    (error instanceof Anthropic.APIError &&
+      typeof error.status === "number" &&
+      error.status >= 500);
   return {
     outcome: "estimated",
-    problem:
-      error instanceof Anthropic.APIConnectionError &&
-      !(error instanceof Anthropic.APIUserAbortError)
-        ? new AiUnavailable("outage", problemText.outage)
-        : new AiUnavailable("failed", problemText.failed),
+    problem: unreachable
+      ? new AiUnavailable("outage", problemText.outage)
+      : new AiUnavailable("failed", problemText.failed),
     retry: false,
   };
 }
@@ -93,17 +111,52 @@ export type CallParams = Omit<CreateParams, "model" | "max_tokens"> & {
   max_tokens?: number;
 };
 
+const requestKeys = new Set([
+  "model",
+  "max_tokens",
+  "system",
+  "messages",
+  "tools",
+  "tool_choice",
+  "thinking",
+  "output_config",
+]);
+const blockTypes = new Set([
+  "text",
+  "tool_use",
+  "tool_result",
+  "thinking",
+  "redacted_thinking",
+]);
+const thinkingTypes = new Set(["adaptive", "disabled", "between_tools"]);
+
 /**
- * Only requests the estimator can bound: custom tools (no server tools,
- * which bill on their own), the 5-minute cache only. A violation is a bug in
- * Zack, not a provider problem.
+ * Only requests the estimator can bound: text, tool calls and their text
+ * results, thinking blocks, custom tools, the 5-minute cache. Anything the
+ * provider tokenises beyond the bytes sent (documents, images, files, URLs,
+ * server tools, MCP servers) or bills differently (the 1-hour cache) is
+ * refused before admission.
  */
-function checkBounded(request: CreateParams) {
-  for (const tool of request.tools ?? [])
-    if (!("input_schema" in tool))
-      throw new Error("Server tools cannot be budgeted.");
-  if (/"ttl":"1h"/u.test(JSON.stringify(request)))
-    throw new Error("The 1-hour cache cannot be budgeted.");
+function bounded(request: CreateParams) {
+  const value = request as unknown as Record<string, unknown>;
+  if (Object.keys(value).some((key) => !requestKeys.has(key))) return false;
+  if (request.thinking && !thinkingTypes.has(request.thinking.type))
+    return false;
+  if (request.tools?.some((tool) => !("input_schema" in tool))) return false;
+  const blocks = (content: unknown): boolean =>
+    typeof content === "string" ||
+    (Array.isArray(content) &&
+      content.every(
+        (block) =>
+          blockTypes.has(block?.type) &&
+          (block.type !== "tool_result" ||
+            block.content === undefined ||
+            blocks(block.content)),
+      ));
+  if (request.system !== undefined && !blocks(request.system)) return false;
+  if (!request.messages.every((message) => blocks(message.content)))
+    return false;
+  return !/"ttl":"1h"/u.test(JSON.stringify(request));
 }
 
 /** The pause before the one retry of an overloaded call; tests shorten it. */
@@ -142,7 +195,9 @@ export async function callModel(
   }
   if (!priceOf(model))
     throw await fail(new AiUnavailable("no_model", problemText.no_model));
+  const cancelled = () => new AiUnavailable("failed", problemText.failed);
   for (let attempt = 0; ; attempt++) {
+    if (ai.signal?.aborted) throw cancelled();
     const params = build(model);
     const request: CreateParams = {
       ...params,
@@ -150,7 +205,8 @@ export async function callModel(
       max_tokens: params.max_tokens ?? spec.maxTokens,
       output_config: { effort: spec.effort, ...params.output_config },
     };
-    checkBounded(request);
+    if (!bounded(request))
+      throw await fail(new AiUnavailable("failed", problemText.failed));
     const reservation = await reserve(ai.db, {
       job,
       tier: spec.tier,
@@ -160,7 +216,13 @@ export async function callModel(
       now: ai.now?.(),
     });
     if ("refused" in reservation)
-      throw await fail(new AiUnavailable("budget", reservation.refused));
+      throw await fail(new AiUnavailable("budget", problemText.budget));
+    // Cancelled while waiting for admission: nothing was sent.
+    if (ai.signal?.aborted) {
+      await settle(ai.db, reservation, { status: "released" });
+      throw cancelled();
+    }
+    await markSent(ai.db, reservation);
     let reply: Anthropic.Message;
     try {
       reply = await provider.create(request, ai.signal);

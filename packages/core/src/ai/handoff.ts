@@ -1,4 +1,4 @@
-import { and, eq, like, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import * as s from "../db/schema.ts";
 import type { RunContext } from "../ops/define.ts";
 import { createTask } from "../ops/tasks.ts";
@@ -8,7 +8,8 @@ type Source = typeof s.source.$inferSelect;
 /**
  * Without a model (no key, no credit, budget spent, no suitable model) a
  * source stays stored and one open, unassigned task asks a connected agent
- * to read it and do the work itself. One per source and kind; the title is
+ * to read it and do the work itself. One per source, ever (stored on the
+ * source, so editing or finishing the task changes nothing); the title is
  * fixed so nothing a person wrote can make it invalid, and the task is not a
  * draft, so any agent can claim it. The body names the source and how to
  * fetch its text; for a voice note also the task it belongs to.
@@ -23,18 +24,12 @@ export async function handToAgent(
   const title = voice
     ? "Sprachnotiz ohne KI auswerten"
     : "Quelle ohne KI auswerten";
-  const [existing] = await run.db
-    .select({ id: s.task.id })
-    .from(s.task)
-    .where(
-      and(
-        eq(s.task.title, title),
-        like(s.task.body, `%${source.id}%`),
-        sql`${s.task.status} not in ('done', 'trash')`,
-      ),
-    )
-    .limit(1);
-  if (existing) return;
+  const [claimed] = await run.db
+    .update(s.source)
+    .set({ handedOffAt: run.now.toISOString() })
+    .where(and(eq(s.source.id, source.id), isNull(s.source.handedOffAt)))
+    .returning({ id: s.source.id });
+  if (!claimed) return;
   const [project] = source.projectId
     ? await run.db
         .select({ slug: s.project.slug })

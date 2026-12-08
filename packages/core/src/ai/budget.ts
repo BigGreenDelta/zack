@@ -11,8 +11,8 @@ export const softShare = 0.8;
 const zone = () => process.env.ZACK_TZ ?? "Europe/Berlin";
 
 /** Start of the calendar month in the workspace time zone. */
-export function monthStart(now: Date) {
-  return sql`(date_trunc('month', ${now.toISOString()}::timestamptz at time zone ${zone()}) at time zone ${zone()})`;
+export function monthStart(now: Date, offset = 0) {
+  return sql`((date_trunc('month', ${now.toISOString()}::timestamptz at time zone ${zone()}) + ${`${offset} month`}::interval) at time zone ${zone()})`;
 }
 export function monthKey(now: Date) {
   return new Intl.DateTimeFormat("sv-SE", {
@@ -26,7 +26,7 @@ export function dollars(micros: number) {
   return `${(micros / 1_000_000).toFixed(2).replace(".", ",")} $`;
 }
 
-/** Spent this month in micro-dollars, running calls at their upper bound. */
+/** Spent in the month of `now` in micro-dollars, running calls at their upper bound. */
 export async function spentThisMonth(db: Db, now: Date) {
   const [row] = await db
     .select({
@@ -35,10 +35,16 @@ export async function spentThisMonth(db: Db, now: Date) {
       ),
     })
     .from(s.aiUsage)
-    .where(gte(s.aiUsage.at, monthStart(now)));
+    .where(
+      and(
+        gte(s.aiUsage.at, monthStart(now)),
+        lt(s.aiUsage.at, monthStart(now, 1)),
+      ),
+    );
   return row?.micros ?? 0;
 }
 
+/** For the owners' notice only; shared surfaces get a sentence without amounts. */
 export function budgetExhausted(spent: number, budgetCents: number) {
   return `Das KI-Budget für diesen Monat ist aufgebraucht (${dollars(spent)} von ${dollars(budgetCents * 10_000)}). Der Inhaber kann es in den Einstellungen erhöhen.`;
 }
@@ -98,10 +104,13 @@ export async function reserve(
   return outcome;
 }
 
-/** The database clock; the settings row exists by now. */
+/**
+ * The database clock as it is now, after the lock is held: now() would be
+ * the transaction's start, which can lie in the previous month.
+ */
 async function databaseNow(db: Db) {
   const [row] = await db
-    .select({ now: sql<string>`now()::text` })
+    .select({ now: sql<string>`clock_timestamp()::text` })
     .from(s.workspaceSetting)
     .limit(1);
   return new Date(row?.now ?? Date.now());
@@ -154,27 +163,39 @@ export async function settle(
   return cost;
 }
 
+/** Recorded right before the request leaves; from here the outcome may be unknown. */
+export async function markSent(db: Db, reservation: Reservation) {
+  await db
+    .update(s.aiUsage)
+    .set({ status: "sent" })
+    .where(eq(s.aiUsage.id, reservation.id));
+}
+
 /** Longer than any call can run (two-minute timeout, no SDK retries). */
 export const staleAfter = 60 * 60_000;
 
 /**
- * Reservations a crashed process never settled: their outcome is unknown,
- * so they stay booked at the upper bound. Runs on start and every minute
- * with the source resume.
+ * Reservations a crashed process never settled. One that was never sent
+ * cost nothing and is released; one that was sent has an unknown outcome
+ * and stays booked at the upper bound. Runs on start and every minute with
+ * the source resume.
  */
 export async function settleStale(db: Db, now = new Date()) {
+  const old = lt(
+    s.aiUsage.at,
+    new Date(now.getTime() - staleAfter).toISOString(),
+  );
+  await db
+    .update(s.aiUsage)
+    .set({ status: "released", costMicros: 0 })
+    .where(and(eq(s.aiUsage.status, "reserved"), old));
   await db
     .update(s.aiUsage)
     .set({ status: "estimated" })
-    .where(
-      and(
-        eq(s.aiUsage.status, "reserved"),
-        lt(s.aiUsage.at, new Date(now.getTime() - staleAfter).toISOString()),
-      ),
-    );
+    .where(and(eq(s.aiUsage.status, "sent"), old));
 }
 
-/** One notice per kind and month. */
+/** One notice per kind and month; the marker never moves back to an older month. */
 async function tellOnce(
   db: Db,
   now: Date,
@@ -190,7 +211,7 @@ async function tellOnce(
     .where(
       and(
         eq(s.workspaceSetting.id, s.workspaceSettingId),
-        sql`coalesce(${s.workspaceSetting.aiNotices}->>${kind}::text, '') <> ${month}`,
+        sql`coalesce(${s.workspaceSetting.aiNotices}->>${kind}::text, '') < ${month}`,
       ),
     )
     .returning({ id: s.workspaceSetting.id });

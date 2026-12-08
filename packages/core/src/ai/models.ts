@@ -92,7 +92,7 @@ export async function workspaceSettings(db: Db) {
 export type Resolved = {
   tier: AiTier;
   model: string;
-  origin: "api" | "pinned" | "override";
+  origin: "api" | "pinned" | "override" | "none";
   resolvedAt: string | null;
   checkedAt: string | null;
 };
@@ -147,7 +147,12 @@ export async function resolveTier(
     };
   const fresh = (checkedAt: string) =>
     now.getTime() - Date.parse(checkedAt) < resolveEvery;
-  if (row && fresh(row.checkedAt)) return { ...row };
+  const usable = (resolved: Resolved) => {
+    if (resolved.origin === "none")
+      throw new AiUnavailable("no_model", problemText.no_model);
+    return resolved;
+  };
+  if (row && fresh(row.checkedAt)) return usable({ ...row });
 
   let models: ModelInfo[] | undefined;
   try {
@@ -165,10 +170,7 @@ export async function resolveTier(
         (model) => model.id === pinnedModels[tier] && dropIn(model, tier, now),
       ))
     : undefined;
-  if (models && !chosen)
-    throw new AiUnavailable("no_model", problemText.no_model);
-
-  return db.transaction(async (tx) => {
+  const resolved = await db.transaction(async (tx) => {
     // One writer per tier; a caller that waited reuses the fresh answer.
     await tx.execute(
       sql`select pg_advisory_xact_lock(60217011, ${tiers.indexOf(tier)})`,
@@ -179,11 +181,26 @@ export async function resolveTier(
       .where(eq(s.aiTier.tier, tier));
     if (current && fresh(current.checkedAt)) return { ...current };
     const at = now.toISOString();
+    const retryAt = new Date(
+      now.getTime() - resolveEvery + retryAfterFailure,
+    ).toISOString();
+    if (models && !chosen) {
+      // Nothing suitable: remembered, so a later failed lookup cannot bring
+      // back the model the catalogue ruled out. Asked again soon.
+      const none = { origin: "none" as const, checkedAt: retryAt };
+      if (current) {
+        await tx.update(s.aiTier).set(none).where(eq(s.aiTier.id, current.id));
+        return { ...current, ...none };
+      }
+      const [created] = await tx
+        .insert(s.aiTier)
+        .values({ tier, model: pinnedModels[tier], resolvedAt: at, ...none })
+        .returning();
+      return { ...created };
+    }
     if (!chosen) {
-      // Keep the last good answer; without one, the pinned id. Ask again soon.
-      const retryAt = new Date(
-        now.getTime() - resolveEvery + retryAfterFailure,
-      ).toISOString();
+      // Keep the last answer (also "nothing suitable"); without one, the
+      // pinned id. Ask again soon.
       if (current) {
         await tx
           .update(s.aiTier)
@@ -237,6 +254,7 @@ export async function resolveTier(
     await noticeOwners(tx, sentence, now);
     return { ...updated };
   });
+  return usable(resolved);
 }
 
 const tiers = Object.keys(tierLines) as AiTier[];

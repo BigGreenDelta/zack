@@ -30,7 +30,10 @@ export class AiUnavailable extends Error {
     ].includes(this.problem);
   }
 }
-export const problemText: Record<Exclude<AiProblem, "budget">, string> = {
+/** Shown on shared surfaces (sources, tasks, Slack): no amounts. */
+export const problemText: Record<AiProblem, string> = {
+  budget:
+    "Das KI-Budget für diesen Monat ist aufgebraucht. Der Inhaber kann es in den Einstellungen erhöhen.",
   no_key:
     "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
   invalid_key:

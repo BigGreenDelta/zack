@@ -420,6 +420,9 @@ export const source = pgTable(
       .references(() => actor.id),
     status: sourceStatus("status").notNull().default("processing"),
     error: text("error"),
+    // Set once when the source was handed to an agent because no model could
+    // run; never a second hand-off, whatever happened to that task.
+    handedOffAt: time("handed_off_at"),
     voiceFileId: uuid("voice_file_id")
       .unique()
       .references(() => file.id),
@@ -1695,7 +1698,10 @@ export const aiTier = pgTable("ai_tier", {
   tier: text("tier").$type<AiTierName>().notNull().unique(),
   model: text("model").notNull(),
   // api: newest of the family from the Models API; pinned: known-good fallback; override: set by the owner.
-  origin: text("origin").$type<"api" | "pinned" | "override">().notNull(),
+  // none: the Models API answered but offered nothing suitable.
+  origin: text("origin")
+    .$type<"api" | "pinned" | "override" | "none">()
+    .notNull(),
   resolvedAt: time("resolved_at").notNull(),
   checkedAt: time("checked_at").notNull(),
 });
@@ -1707,11 +1713,12 @@ export const aiUsage = pgTable(
     job: text("job").notNull(),
     tier: text("tier").$type<AiTierName>().notNull(),
     model: text("model").notNull(),
-    // reserved: running, its upper bound counts. done: the real cost.
-    // released: Anthropic answered with an error, nothing billed.
+    // reserved: admitted, not sent yet. sent: on its way; both count with
+    // their upper bound. done: the real cost.
+    // released: never sent, or Anthropic said it did not run it; nothing billed.
     // estimated: the outcome is unknown (no answer, crash), the upper bound stays booked.
     status: text("status")
-      .$type<"reserved" | "done" | "released" | "estimated">()
+      .$type<"reserved" | "sent" | "done" | "released" | "estimated">()
       .notNull()
       .default("reserved"),
     inputTokens: integer("input_tokens").notNull().default(0),

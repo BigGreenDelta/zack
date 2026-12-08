@@ -560,6 +560,11 @@ const historyList = defineOp({
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
           visibleRequestEvent(ctx),
+          // Background AI (budget, models, notices with amounts) is the human
+          // owner's: nobody else, not even the owner's agents, reads it.
+          ctx.actor.kind === "human" && ctx.actor.role === "owner"
+            ? undefined
+            : sql`not (${s.event.entity} in ('workspace_setting', 'ai_tier') or ${s.event.op} like 'ai.%')`,
           ctx.actor.kind === "agent"
             ? or(
                 ne(s.event.entity, "request"),
