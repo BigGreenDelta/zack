@@ -53,11 +53,11 @@ import {
 } from "./tasks.ts";
 
 const primeCheckpoint = "prime.checkpoint";
-const notOpenRoundBallot = sql`not (
-  ${s.event.entity} = 'idea_round_vote'
-  and exists (
+const visibleBallotEvent = sql`(
+  ${s.event.entity} <> 'idea_round_vote'
+  or exists (
     select 1 from ${s.ideaRound}
-    where ${s.ideaRound.closedAt} is null
+    where ${s.ideaRound.closedAt} is not null
       and ${s.ideaRound.id}::text = coalesce(${s.event.after}->>'roundId', ${s.event.before}->>'roundId')
   )
 )`;
@@ -118,7 +118,7 @@ const prime = defineOp({
             recent || undefined,
             lte(s.event.at, at),
             ne(s.event.op, primeCheckpoint),
-            notOpenRoundBallot,
+            visibleBallotEvent,
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -173,7 +173,7 @@ const prime = defineOp({
             and(
               eq(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
-              notOpenRoundBallot,
+              visibleBallotEvent,
             ),
           ),
         db
@@ -458,7 +458,7 @@ const historyList = defineOp({
       .where(
         and(
           ne(s.event.op, primeCheckpoint),
-          notOpenRoundBallot,
+          visibleBallotEvent,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -626,6 +626,17 @@ const revert = defineOp({
       )
         requireBigTaskDowngradeOwner(ctx);
       if (change.entity === "idea_round") {
+        if (!change.before && change.after) {
+          const [round] = await ctx.db
+            .select({ closedAt: s.ideaRound.closedAt })
+            .from(s.ideaRound)
+            .where(eq(s.ideaRound.id, change.id));
+          if (round && !round.closedAt) {
+            conflict(
+              "An open voting round cannot be undone through history. Close the round instead.",
+            );
+          }
+        }
         if (
           change.before &&
           change.after &&
