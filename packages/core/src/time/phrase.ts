@@ -23,6 +23,8 @@ export type TimePhrase = {
   project?: string;
   /** What is left once the time words are gone. */
   text: string;
+  /** A day or clock typed as one that does not exist ("31.2.", "14:75"). */
+  invalid?: { kind: "day" | "time"; text: string };
 };
 
 /** The words one language uses for days, times and durations. */
@@ -191,11 +193,28 @@ function cut(state: { text: string }, pattern: RegExp) {
   return match;
 }
 
+/**
+ * Reads a phrase in the given language, or in whichever language understands
+ * more of it: the capture field takes German and English alike.
+ */
 export function parseTimePhrase(
   input: string,
   today: string,
-  language: PhraseLanguage = "de",
+  language?: PhraseLanguage,
 ): TimePhrase {
+  if (language) return read(input, today, language);
+  return (Object.keys(phraseWords) as PhraseLanguage[])
+    .map((each) => read(input, today, each))
+    .reduce((best, next) =>
+      next.text.length < best.text.length ? next : best,
+    );
+}
+
+const realDay = (day: string) =>
+  Number.isFinite(Date.parse(day)) &&
+  new Date(Date.parse(day)).toISOString().slice(0, 10) === day;
+
+function read(input: string, today: string, language: PhraseLanguage) {
   const w: PhraseWords = phraseWords[language];
   const hourWord = any(w.hour);
   const minuteWord = any(w.minute);
@@ -230,8 +249,11 @@ export function parseTimePhrase(
         ),
       );
   if (isoDate) {
-    result.day = `${isoDate[1]}-${isoDate[2]}-${isoDate[3]}`;
-    result.dayNamed = true;
+    const day = `${isoDate[1]}-${isoDate[2]}-${isoDate[3]}`;
+    if (realDay(day)) {
+      result.day = day;
+      result.dayNamed = true;
+    } else result.invalid = { kind: "day", text: day };
   } else if (dotted) {
     const year = dotted[3]
       ? Number(dotted[3].length === 2 ? `20${dotted[3]}` : dotted[3])
@@ -239,10 +261,14 @@ export function parseTimePhrase(
     let day = `${year}-${dotted[2].padStart(2, "0")}-${dotted[1].padStart(2, "0")}`;
     // "3.1." in December means the coming January only if a year is given.
     if (!dotted[3] && day > today) day = `${year - 1}${day.slice(4)}`;
-    if (Number.isFinite(Date.parse(day))) {
+    if (realDay(day)) {
       result.day = day;
       result.dayNamed = true;
-    }
+    } else
+      result.invalid = {
+        kind: "day",
+        text: `${dotted[1]}.${dotted[2]}.${dotted[3] ?? ""}`,
+      };
   } else {
     const relative = cut(
       state,
@@ -298,7 +324,13 @@ export function parseTimePhrase(
     if (start && end) {
       result.start = start;
       result.end = end;
-    }
+    } else
+      result.invalid = {
+        kind: "time",
+        text: start
+          ? `${interval[3]}${interval[4] ? `:${interval[4]}` : ""}`
+          : `${interval[1]}${interval[2] ? `:${interval[2]}` : ""}`,
+      };
   } else {
     const since = cut(
       state,
@@ -311,7 +343,11 @@ export function parseTimePhrase(
     if (since && start) {
       result.start = start;
       result.since = !w.at.includes(since[1].toLowerCase());
-    }
+    } else if (since)
+      result.invalid = {
+        kind: "time",
+        text: `${since[2]}${since[3] ? `:${since[3]}` : ""}`,
+      };
   }
 
   // Durations: 2h, 1,5 Std, 90 min, 1h30, 1:30, eine halbe Stunde.
