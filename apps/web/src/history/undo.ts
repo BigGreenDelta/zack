@@ -1,6 +1,4 @@
 import type { OpInput } from "@zack/core";
-import { useSyncExternalStore } from "react";
-import { useShortcut } from "../keyboard/registry";
 import { errorText, op } from "../lib/api";
 import { toast, undoToast } from "../ui/Toast";
 
@@ -24,61 +22,22 @@ export async function revertEvents(ids: string[]) {
   for (const id of [...ids].reverse()) await op("history.revert", { id });
 }
 
-const UNDO_MS = 6000;
-
-/*
- * The page-level undo lives here, not in the component that offered it: the
- * row that offered "Wiederherstellen" is often gone a moment later, and `Z`
- * must still work while the toast is visible. <UndoShortcut> in the shell
- * binds the key. Task actions have their own stack (`useTaskActions`).
+/**
+ * Shows an undo toast for a page-level write. `Z` reaches it through the
+ * shell's one undo key (`undoVisibleToast`), so the newest visible toast
+ * wins and each undo runs at most once. Task actions keep their own stack
+ * (`useTaskActions`) for when no toast is showing.
  */
-let pending: (() => Promise<unknown>) | null = null;
-let toastId: string | number | undefined;
-let timer: ReturnType<typeof setTimeout> | undefined;
-const listeners = new Set<() => void>();
-const setPending = (next: typeof pending) => {
-  pending = next;
-  for (const listener of listeners) listener();
-};
-
-async function runUndo(undo: () => Promise<unknown>) {
-  clearTimeout(timer);
-  setPending(null);
-  if (toastId !== undefined) toast.dismiss(toastId);
-  try {
-    await undo();
-    toast("Rückgängig gemacht.");
-  } catch (error) {
-    toast.error(errorText(error));
-  }
-}
-
-/** Shows an undo toast; `Z` does the same for as long as it is visible. */
 export function offerUndo(message: string, undo: () => Promise<unknown>) {
-  clearTimeout(timer);
-  setPending(undo);
-  toastId = undoToast(message, () => void runUndo(undo));
-  timer = setTimeout(() => setPending(null), UNDO_MS);
+  undoToast(message, () => {
+    undo().then(
+      () => toast("Rückgängig gemacht."),
+      (error) => toast.error(errorText(error)),
+    );
+  });
 }
 
 /** Kept for callers that think in hooks; the offer is global. */
 export function useUndo() {
   return offerUndo;
-}
-
-/** Binds `Z` to the offered undo while there is one. Mounted once, in the shell. */
-export function UndoShortcut() {
-  const current = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => pending,
-    () => null,
-  );
-  useShortcut("undo", () => current && void runUndo(current), {
-    scope: ["app", "panel"],
-    enabled: current !== null,
-  });
-  return null;
 }

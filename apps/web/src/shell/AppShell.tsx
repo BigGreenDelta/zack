@@ -1,7 +1,6 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { WinCapture } from "../asse/Wins";
-import { UndoShortcut } from "../history/undo";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { CommandPalette } from "../keyboard/CommandPalette";
@@ -243,7 +242,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         <MoreSheet open={more} onOpenChange={setMore} />
         <TaskPanel />
         <Composer />
-        <UndoShortcut />
         <QuickIdeaDialog />
         <CommandPalette />
         <PortfolioCapture />
