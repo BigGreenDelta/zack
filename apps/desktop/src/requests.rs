@@ -361,6 +361,16 @@ impl RequestEdit {
     }
 }
 
+/// The line after answering a task's question: "„Breit“ · claude-robin arbeitet weiter", or
+/// for a person "„Breit“ · Antwort ist bei mara".
+pub fn answered_task(task: &crate::api::Task, answer: &str) -> String {
+    match task.creator.as_deref().filter(|c| !c.is_empty()) {
+        Some(who) if task.creator_kind.as_deref() == Some("agent") => format!("„{answer}“ · {who} arbeitet weiter"),
+        Some(who) => format!("„{answer}“ · Antwort ist bei {who}"),
+        None => format!("„{answer}“ · Beantwortet"),
+    }
+}
+
 /// Where a choice sits among the four round actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {

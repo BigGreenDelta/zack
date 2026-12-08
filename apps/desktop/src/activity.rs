@@ -71,7 +71,8 @@ impl Edit {
                 }
                 .into(),
             ),
-            Self::Answer(task, _) => (task.num, "Beantwortet".into()),
+            // Where the answer went and what happens next: the one who asked hears it.
+            Self::Answer(task, answer) => (task.num, crate::requests::answered_task(task, answer)),
             Self::Comment(task, _) => (task.num, "Kommentiert".into()),
             Self::Suggestion(task, _, apply) => (
                 task.num,
