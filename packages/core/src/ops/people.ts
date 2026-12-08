@@ -42,7 +42,7 @@ export async function loginRemoved(db: Db, email: string) {
   }));
 }
 
-async function actorForUser(db: Db, userId: string) {
+export async function actorForUser(db: Db, userId: string) {
   const [actor] = await db
     .select()
     .from(s.actor)
@@ -165,7 +165,7 @@ const sha256 = (token: string) => createHash("sha256").update(token).digest();
 export async function authenticateToken(
   db: Db,
   token: string,
-  now = new Date(),
+  now: Date | null = new Date(),
 ) {
   if (!/^zk_[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [record] = await db
@@ -183,10 +183,11 @@ export async function authenticateToken(
     ? Buffer.from(record.token.tokenHash, "hex")
     : Buffer.alloc(32);
   if (!timingSafeEqual(sha256(token), hash) || !record) return null;
-  await db
-    .update(s.apiToken)
-    .set({ lastUsedAt: now.toISOString() })
-    .where(eq(s.apiToken.id, record.token.id));
+  if (now)
+    await db
+      .update(s.apiToken)
+      .set({ lastUsedAt: now.toISOString() })
+      .where(eq(s.apiToken.id, record.token.id));
   return record.actor;
 }
 

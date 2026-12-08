@@ -1,4 +1,5 @@
 import {
+  actorForUser,
   loginRemoved,
   provisionActor,
   schema,
@@ -31,7 +32,10 @@ function checkEmail(email: string) {
     });
   }
 }
-function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
+function createAuth(
+  runtime: Awaited<ReturnType<typeof getRuntime>>,
+  readOnly = false,
+) {
   const { db, bus } = runtime;
   const checkLogin = async (email: string) => {
     checkEmail(email);
@@ -59,6 +63,8 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
     secret,
     baseURL,
     database: drizzleAdapter(db, { provider: "pg", schema }),
+    // With deferred refresh enabled, even expired GET sessions are read-only.
+    ...(readOnly ? { session: { deferSessionRefresh: true } } : {}),
     rateLimit: { enabled: true },
     logger: { disabled: true },
     hooks: {
@@ -153,26 +159,39 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
             });
         },
       }),
-      tanstackStartCookies(),
+      ...(readOnly ? [] : [tanstackStartCookies()]),
     ],
   });
 }
 let auth: ReturnType<typeof createAuth> | undefined;
-export async function getAuth() {
+let readOnlyAuth: ReturnType<typeof createAuth> | undefined;
+export async function getAuth(readOnly = false) {
   const runtime = await getRuntime();
+  if (readOnly) {
+    readOnlyAuth ??= createAuth(runtime, true);
+    return readOnlyAuth;
+  }
   auth ??= createAuth(runtime);
   return auth;
 }
-export async function sessionActor(headers: Headers, revalidate = false) {
-  const auth = await getAuth();
+export async function sessionActor(
+  headers: Headers,
+  revalidate = false,
+  readOnly = false,
+) {
+  const runtime = await getRuntime();
+  const auth = await getAuth(readOnly);
   const session = await auth.api.getSession({
     headers,
-    query: revalidate
-      ? { disableCookieCache: true, disableRefresh: true }
-      : undefined,
+    query:
+      revalidate || readOnly
+        ? { disableCookieCache: true, disableRefresh: true }
+        : undefined,
   });
   if (!session) return null;
-  const { db, bus } = await getRuntime();
+  const { db, bus } = runtime;
   if (await loginRemoved(db, session.user.email)) return null;
-  return provisionActor(db, session.user, bus);
+  return readOnly
+    ? ((await actorForUser(db, session.user.id)) ?? null)
+    : provisionActor(db, session.user, bus);
 }
