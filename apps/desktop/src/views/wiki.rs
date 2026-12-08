@@ -766,7 +766,6 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                 text_input(&page.title, PAGE)
                     .key("wiki-title")
                     .label("Titel")
-                    .single_line()
                     .w_full()
                     .color(text_1())
                     .placeholder("Ohne Titel", text_3())
