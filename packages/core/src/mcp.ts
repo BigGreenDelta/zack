@@ -3,6 +3,8 @@ import {
   ProtocolErrorCode,
   Server,
 } from "@modelcontextprotocol/server";
+import { type AreaState, namespaceArea } from "./area-definitions.ts";
+import { areaDisabled, visibleManifest } from "./areas.ts";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { formatResult } from "./output.ts";
@@ -42,38 +44,47 @@ export function createZackMcp(
   invoke: (name: string, input: unknown) => Promise<unknown>,
   readonly = false,
   version = zackVersion,
+  areaState?: () => Promise<AreaState>,
+  catalog?: () => Promise<ManifestEntry[]>,
+  subscribe?: (changed: () => void) => () => void,
 ) {
   const server = new Server(
     { name: "zack", version },
     {
-      capabilities: { tools: { listChanged: true } },
+      capabilities: { tools: subscribe ? { listChanged: true } : {} },
       instructions: `Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits. ${mcpFieldInstructions}`,
     },
   );
-  const visible = groupedMcpManifest(manifest);
-  const visibleNames = new Set(visible.map(({ name }) => name));
-  const tools = groupedTools(visible, (op) => !readonly || op.kind === "read");
-  const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
-  const omitted = new Map<string, string>();
-  for (const op of manifest) {
-    if (visibleNames.has(op.name)) continue;
-    const [group, action] = groupedAddress(op.name);
-    omitted.set(op.name, op.name);
-    omitted.set(`zack_${group}:${action}`, op.name);
-    omitted.set(`zack_${group}:${op.name}`, op.name);
+  async function activeTools() {
+    const areas = await areaState?.();
+    const entries = (await catalog?.()) ?? manifest;
+    const available = areas ? visibleManifest(entries, areas) : entries;
+    const visible = groupedMcpManifest(available);
+    return {
+      areas,
+      names: new Set(visible.map(({ name }) => name)),
+      tools: groupedTools(visible, (op) => !readonly || op.kind === "read"),
+    };
   }
-
-  server.setRequestHandler("tools/list", () => ({
-    tools: tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      annotations: {
-        readOnlyHint: tool.readOnly,
-        destructiveHint: tool.destructive,
-      },
-    })),
-  }));
+  let unsubscribe: (() => void) | undefined;
+  server.onclose = () => unsubscribe?.();
+  server.setRequestHandler("tools/list", async () => {
+    unsubscribe ??= subscribe?.(() => {
+      void server.sendToolListChanged().catch(() => undefined);
+    });
+    const { tools } = await activeTools();
+    return {
+      tools: tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        annotations: {
+          readOnlyHint: tool.readOnly,
+          destructiveHint: tool.destructive,
+        },
+      })),
+    };
+  });
 
   function failureResult(failure: OpError) {
     return server.projectCallToolResult(
@@ -97,13 +108,23 @@ export function createZackMcp(
   // removed group get the same recovery hint as hidden actions in a live group.
   server.setRequestHandler("tools/call", async ({ params }) => {
     const args = params.arguments ?? {};
-    const hidden =
-      omitted.get(params.name) ??
-      (typeof args.action === "string"
-        ? omitted.get(`${params.name}:${args.action}`)
-        : undefined);
-    if (hidden) return failureResult(groupedMcpUnavailable(hidden));
-    const tool = toolsByName.get(params.name);
+    const { areas, names, tools } = await activeTools();
+    const requested = manifest.find((op) => {
+      const [group, action] = groupedAddress(op.name);
+      return (
+        params.name === op.name ||
+        (params.name === `zack_${group}` &&
+          (args.action === action || args.action === op.name))
+      );
+    });
+    if (requested) {
+      const area = namespaceArea(requested.name);
+      if (areas && area && area !== "core" && !areas[area])
+        return failureResult(areaDisabled(area));
+      if (!names.has(requested.name))
+        return failureResult(groupedMcpUnavailable(requested.name));
+    }
+    const tool = tools.find(({ name }) => name === params.name);
     if (!tool)
       throw new ProtocolError(
         ProtocolErrorCode.InvalidParams,

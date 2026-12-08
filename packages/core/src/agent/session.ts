@@ -1,5 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq, sql } from "drizzle-orm";
+import { namespaceArea } from "../area-definitions.ts";
+import { areaDisabled, isAreaOn } from "../areas.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { EventBus } from "../events.ts";
@@ -268,6 +270,21 @@ export async function decideAction(
     }
   }
   return deferredTransaction(db, async (tx, deferred) => {
+    const op = approve ? current.op : current.declineOp;
+    const areas = [
+      via === "slack" ? ("slack" as const) : undefined,
+      namespaceArea(current.op),
+      !approve && current.declineOp
+        ? namespaceArea(current.declineOp)
+        : undefined,
+    ];
+    for (const area of new Set(areas))
+      if (area && area !== "core" && !(await isAreaOn(tx, area)))
+        return {
+          status: "forbidden",
+          action: current,
+          message: areaDisabled(area).message,
+        };
     const [claimed] = await tx
       .update(s.agentAction)
       .set({
@@ -294,7 +311,6 @@ export async function decideAction(
               : "Bereits erledigt.",
       };
     }
-    const op = approve ? claimed.op : claimed.declineOp;
     const input = approve ? claimed.input : claimed.declineInput;
     let status: "done" | "declined" | "failed" = approve ? "done" : "declined";
     let message = approve ? "Erledigt." : "Abgelehnt.";
@@ -352,8 +368,20 @@ export async function decideAction(
           selections ? { ...input, selections } : (input ?? {}),
         );
       } catch (error) {
+        const failure = normalizeOpError(error);
+        if (failure.code === "area_disabled") {
+          await tx
+            .update(s.agentAction)
+            .set({ status: "pending", decidedBy: null, decidedAt: null })
+            .where(eq(s.agentAction.id, id));
+          return {
+            status: "forbidden",
+            action: current,
+            message: failure.message,
+          };
+        }
         status = "failed";
-        message = normalizeOpError(error).message;
+        message = failure.message;
       }
     }
     const [action] = await tx

@@ -20,6 +20,7 @@ import {
   normalizeEvidence,
 } from "../ai/batches.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
+import { isAreaOn, readAreas } from "../areas.ts";
 import { audioFormat } from "../audio.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -134,6 +135,7 @@ async function processSource(ctx: OpContext, source: Source) {
       metaString(current, "processingAttempt") !== attempt
     )
       return;
+    if (current.meta?.slackJobId && !(await isAreaOn(ctx.db, "slack"))) return;
     if (current.kind === "voice") await processVoice(ctx, current);
     else await extractSource(ctx, current, attempt);
   } finally {
@@ -156,6 +158,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         return [];
       // A stopped turn gets no drafts: Stop and this result serialise on the
       // session row, so a turn reported stopped never gains drafts later.
+      if (current.meta?.slackJobId && !(await isAreaOn(db, "slack"))) return [];
       const origin = agentOrigin(current.meta);
       if (origin) {
         const [session] = await db
@@ -239,7 +242,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             return true;
           });
 
-        const ideaDrafts = [...(result.ideas ?? [])]
+        const areas = await readAreas(db);
+        const ideaDrafts = (areas.ideas ? [...(result.ideas ?? [])] : [])
           .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
           .filter((draft) => {
             if (!hasEvidence(normalizedSource, draft.evidence)) return false;
@@ -255,7 +259,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           string,
           NonNullable<ExtractionResult["wins"]>[number]
         >();
-        if (source.kind === "transcript")
+        if (areas.asse && source.kind === "transcript")
           for (const win of result.wins ?? []) {
             const key = normalizeEvidence(win.evidence);
             if (

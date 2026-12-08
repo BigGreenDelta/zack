@@ -18,8 +18,8 @@ export const playbooksListQuery = (input: OpInput<"playbook.list"> = {}) =>
 
 export const roundStatusQuery = opQuery("idea.round.status", {});
 
-export function useIdeas(input: OpInput<"idea.list"> = {}) {
-  return useQuery(ideasListQuery(input));
+export function useIdeas(input: OpInput<"idea.list"> = {}, enabled = true) {
+  return useQuery({ ...ideasListQuery(input), enabled });
 }
 
 export function useIdea(id: string | number) {
