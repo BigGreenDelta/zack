@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { durationSeconds } from "@zack/core/duration";
 import { toDate } from "../projects/time";
 
 export type Entry = OpOutput<"time.list">["entries"][number];
@@ -154,17 +155,7 @@ export function freezeReason(
 
 export function previewDuration(value: string) {
   const clean = durationInput(value);
-  if (!clean) return 0;
-  if (/^\d+:[0-5]\d(?::[0-5]\d)?$/.test(clean)) {
-    const [hours, minutes, seconds = 0] = clean.split(":").map(Number);
-    return hours * 3600 + minutes * 60 + seconds;
-  }
-  const match = /^(\d+(?:[.,]\d+)?)\s*([hm]?)$/i.exec(clean);
-  if (!match) return null;
-  const seconds =
-    Number(match[1].replace(",", ".")) *
-    (match[2].toLowerCase() === "h" ? 3600 : 60);
-  return seconds <= 366 * 86400 ? Math.round(seconds) : null;
+  return clean ? durationSeconds(clean) : 0;
 }
 
 export function gridMove(row: number, col: number, key: string, rows: number) {

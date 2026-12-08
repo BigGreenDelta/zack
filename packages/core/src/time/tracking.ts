@@ -55,7 +55,10 @@ const tags = z
   .optional()
   .describe("Time entry tags.");
 const placementFields = {
-  task: taskRef.nullable().optional(),
+  task: taskRef
+    .nullable()
+    .optional()
+    .describe("Task number. Its project is used when project is omitted."),
   project: projectRef.nullable().optional(),
   description: description.optional(),
   billable: z.boolean().optional().describe("Whether the time is billable."),
