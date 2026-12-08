@@ -1,6 +1,6 @@
 import { schema } from "@zack/core";
 import { createTestDb } from "@zack/core/testing";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { receiveSlack } from "./handlers";
 import { signSlackBody, verifySlackSignature } from "./signature";
 
@@ -42,6 +42,12 @@ function request(
 }
 
 it("verifies the raw body and rejects stale, future, wrong-secret and modified input", async () => {
+  const now = Date.UTC(2026, 0, 1);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => {
+    clock.mockRestore();
+  });
+
   const body = '{ "challenge": "Grüße", "type": "url_verification" }';
   expect(await (await receiveSlack(request(body), "events")).json()).toEqual({
     challenge: "Grüße",
@@ -50,9 +56,10 @@ it("verifies the raw body and rejects stale, future, wrong-secret and modified i
     (await receiveSlack(request(body, "wrong secret"), "events")).status,
   ).toBe(401);
   for (const offset of [-301, 301]) {
-    const stamp = String(Math.floor(Date.now() / 1000) + offset);
+    const stamp = String(now / 1000 + offset);
     expect(
       (await receiveSlack(request(body, key, stamp), "events")).status,
+      `timestamp offset ${offset}s`,
     ).toBe(401);
   }
   expect(
