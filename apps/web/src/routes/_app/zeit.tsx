@@ -87,7 +87,8 @@ function Zeit() {
             value={tab}
             onChange={(id) =>
               void navigate({
-                search: (previous) => ({ ...previous, tab: id }),
+                // A team review link's person stays behind: Woche is yours.
+                search: (previous) => ({ week: previous.week, tab: id }),
                 resetScroll: false,
               })
             }
