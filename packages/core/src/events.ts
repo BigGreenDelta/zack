@@ -122,6 +122,10 @@ export class Audit {
     >,
   ) {}
 
+  markProposed() {
+    this.identity.proposed = true;
+  }
+
   async insert<E extends Entity>(
     entity: E,
     values: Insert<E>,

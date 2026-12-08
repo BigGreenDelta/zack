@@ -243,6 +243,7 @@ async function makeRun(
       scheduledOn,
       skipped,
     });
+  if (row.agentWritten) ctx.audit.markProposed();
   const task = await createTask(ctx, {
     title: row.title,
     body: row.body,

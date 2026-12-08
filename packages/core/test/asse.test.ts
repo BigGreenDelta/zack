@@ -307,6 +307,7 @@ it("keeps an agent routine in the draft workflow and audits its manual run", asy
   });
   const routine = await callOp(ctx, "routine.create", {
     title: "Versand vorbereiten",
+    body: "Die Abfolge im Projekt notieren.",
     project: project.slug,
     assignee: agent.handle,
     time: "09:00",
@@ -327,6 +328,17 @@ it("keeps an agent routine in the draft workflow and audits its manual run", asy
   expect(await callOp(context(), "routine.runs", { id: routine.id })).toEqual(
     [],
   );
+  const rerun = await callOp(context(), "routine.run", { id: routine.id });
+  const task = "task" in rerun ? rerun.task : 0;
+  await callOp(context(), "task.approve", { id: task });
+  await expect(
+    callOp(ctx, "run.start", {
+      task,
+      project: project.slug,
+      executor: "claude",
+      runner: "test",
+    }),
+  ).rejects.toThrow("A human must write instructions");
 });
 
 it("includes idea nodes and connects to them when the optional table is installed", async () => {
