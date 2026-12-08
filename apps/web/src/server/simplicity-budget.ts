@@ -297,6 +297,7 @@ function pageTabs() {
   const views = parse("shell/views.ts");
   const pages = {
     "alle.tsx": array(views, "alleTabs").map(literal),
+    "backlog.tsx": array(views, "backlogTabs").map(literal),
     "asse.tsx": array(views, "asseTabs").map(literal),
     "ideen.index.tsx": array(views, "ideaTabs").map(literal),
     "projekte.$slug.tsx": array(views, "projectTabs").map(literal),
@@ -330,6 +331,15 @@ function pageTabs() {
     const tabs = jsx(parse(`routes/_app/${file}`)).filter(
       (element) => tag(element) === "PageTabs",
     );
+    if (file === "backlog.tsx") {
+      if (
+        tabs.length !== 1 ||
+        compactSource(jsxAttribute(tabs[0], "tabs")?.getText() ?? "") !==
+          '{[{id:"meine",label:"Meine",count:mine.length},{id:"alle",label:"Alle",count:tasks.length},{id:"papierkorb",label:"Papierkorb",count:trashed.length},]}'
+      )
+        throw new Error(`Update the simplicity tab sources for ${file}.`);
+      continue;
+    }
     if (
       file !== "zeit.tsx" ||
       tabs.length !== 1 ||

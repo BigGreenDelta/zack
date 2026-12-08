@@ -471,6 +471,9 @@ export async function listTasks(
       (input.status
         ? [input.status]
         : (["draft", "backlog", "todo", "doing", "review"] as const)));
+  const closedOnly = statuses.every(
+    (status) => status === "done" || status === "trash",
+  );
   const who =
     input.mine || input.dispatchable
       ? ctx.actor
@@ -534,7 +537,8 @@ export async function listTasks(
     .orderBy(
       ...(input.sort === "due"
         ? [sql`${s.task.dueOn} asc nulls last`]
-        : input.sort === "changed"
+        : // Closed work reads newest first, before the limit cuts it.
+          input.sort === "changed" || closedOnly
           ? [desc(s.task.updatedAt)]
           : []),
       desc(s.task.priority),
@@ -1407,7 +1411,12 @@ const answer = defineOp({
   }),
   async handler(ctx, { id, answer, selections }) {
     const task = await getTask(ctx, id);
-    if (task.assigneeId && task.assigneeId !== ctx.actor.id)
+    // Whoever answered may still change the answer after it went back.
+    if (
+      task.assigneeId &&
+      task.assigneeId !== ctx.actor.id &&
+      task.answerBy !== ctx.actor.id
+    )
       forbidden("Only the assignee may answer this task.");
     if (task.multiple) {
       if (answer !== undefined)
@@ -1416,10 +1425,21 @@ const answer = defineOp({
       answer = selections.join(" · ");
     } else if (!answer || selections || !task.options?.includes(answer))
       validation("Choose one of the task's answer options.");
+    // An agent's question answered by a person goes back to the agent, so it
+    // leaves the person's lists and the agent can carry on with the answer.
+    const askerId = task.askedBy ?? task.creatorId;
+    const [asker] = askerId
+      ? await ctx.db.select().from(s.actor).where(eq(s.actor.id, askerId))
+      : [];
+    const handBack =
+      ctx.actor.kind === "human" &&
+      asker?.kind === "agent" &&
+      (!task.assigneeId || task.assigneeId === ctx.actor.id);
     const changed = await ctx.audit.update("task", task, {
       answer,
       selections,
       answerBy: ctx.actor.id,
+      ...(handBack ? { assigneeId: asker.id } : {}),
       updatedAt: stamp(ctx),
     });
     await addComment(ctx, changed, { kind: "answer", body: answer });

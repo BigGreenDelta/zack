@@ -57,6 +57,7 @@ import {
   IconSearch,
   IconSettings,
   IconSidebar,
+  IconToday,
   IconTranscript,
   IconTrash,
   IconUser,
@@ -366,6 +367,15 @@ function Palette({ close }: { close: () => void }) {
             icon: <IconCalendar size={14} />,
             onSelect: run(() => shell.openPicker("due", card)),
           });
+          if (!["draft", "done", "trash"].includes(card.status))
+            pushVerb({
+              id: "verb:plan",
+              label: "Für Tag einplanen …",
+              keywords: ["planen", "einplanen", "tag", "morgen", "freitag"],
+              icon: <IconToday size={14} />,
+              shortcut: "task.plan",
+              onSelect: run(() => shell.openPicker("plan", card)),
+            });
           pushVerb({
             id: "verb:assign",
             label: "Zuweisen …",
@@ -694,7 +704,7 @@ function Palette({ close }: { close: () => void }) {
         () =>
           void navigate({
             to: "/backlog",
-            search: { papierkorb: true },
+            search: { tab: "papierkorb" },
           }),
       ),
     });
