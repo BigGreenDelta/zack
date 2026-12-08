@@ -37,6 +37,8 @@ import { Route as McpCodeRouteImport } from './routes/mcp.code'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
 import { Route as AppIdeenRefRouteImport } from './routes/_app/ideen.$ref'
+import { Route as AppMeetingsIndexRouteImport } from './routes/_app/meetings.index'
+import { Route as AppMeetingsIdRouteImport } from './routes/_app/meetings.$id'
 import { Route as AppProjekteIndexRouteImport } from './routes/_app/projekte.index'
 import { Route as AppProjekteSlugRouteImport } from './routes/_app/projekte.$slug'
 import { Route as AppWikiIndexRouteImport } from './routes/_app/wiki.index'
@@ -53,6 +55,7 @@ import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
 import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
 import { Route as ApiV1TypesDotdDottsRouteImport } from './routes/api/v1/types[.]d[.]ts'
 import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
+import { Route as AppMeetingsBriefingIdRouteImport } from './routes/_app/meetings.briefing.$id'
 import { Route as ApiV1FilesIdRouteImport } from './routes/api/v1/files/$id'
 import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
 
@@ -195,6 +198,16 @@ const AppIdeenRefRoute = AppIdeenRefRouteImport.update({
   path: '/ideen/$ref',
   getParentRoute: () => AppRoute,
 } as any)
+const AppMeetingsIndexRoute = AppMeetingsIndexRouteImport.update({
+  id: '/meetings/',
+  path: '/meetings/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMeetingsIdRoute = AppMeetingsIdRouteImport.update({
+  id: '/meetings/$id',
+  path: '/meetings/$id',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppProjekteIndexRoute = AppProjekteIndexRouteImport.update({
   id: '/projekte/',
   path: '/projekte/',
@@ -276,6 +289,11 @@ const SkillsZackSplatRoute = SkillsZackSplatRouteImport.update({
   path: '/skills/zack/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppMeetingsBriefingIdRoute = AppMeetingsBriefingIdRouteImport.update({
+  id: '/meetings/briefing/$id',
+  path: '/meetings/briefing/$id',
+  getParentRoute: () => AppRoute,
+} as any)
 const ApiV1FilesIdRoute = ApiV1FilesIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -314,6 +332,7 @@ export interface FileRoutesByFullPath {
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
+  '/meetings/$id': typeof AppMeetingsIdRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -329,8 +348,10 @@ export interface FileRoutesByFullPath {
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen/': typeof AppIdeenIndexRoute
+  '/meetings/': typeof AppMeetingsIndexRoute
   '/projekte/': typeof AppProjekteIndexRoute
   '/wiki/': typeof AppWikiIndexRoute
+  '/meetings/briefing/$id': typeof AppMeetingsBriefingIdRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
@@ -361,6 +382,7 @@ export interface FileRoutesByTo {
   '/mcp/readonly': typeof McpReadonlyRoute
   '/': typeof AppIndexRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
+  '/meetings/$id': typeof AppMeetingsIdRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -376,8 +398,10 @@ export interface FileRoutesByTo {
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen': typeof AppIdeenIndexRoute
+  '/meetings': typeof AppMeetingsIndexRoute
   '/projekte': typeof AppProjekteIndexRoute
   '/wiki': typeof AppWikiIndexRoute
+  '/meetings/briefing/$id': typeof AppMeetingsBriefingIdRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
@@ -410,6 +434,7 @@ export interface FileRoutesById {
   '/mcp/readonly': typeof McpReadonlyRoute
   '/_app/': typeof AppIndexRoute
   '/_app/ideen/$ref': typeof AppIdeenRefRoute
+  '/_app/meetings/$id': typeof AppMeetingsIdRoute
   '/_app/projekte/$slug': typeof AppProjekteSlugRoute
   '/_app/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -425,8 +450,10 @@ export interface FileRoutesById {
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/_app/ideen/': typeof AppIdeenIndexRoute
+  '/_app/meetings/': typeof AppMeetingsIndexRoute
   '/_app/projekte/': typeof AppProjekteIndexRoute
   '/_app/wiki/': typeof AppWikiIndexRoute
+  '/_app/meetings/briefing/$id': typeof AppMeetingsBriefingIdRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
@@ -459,6 +486,7 @@ export interface FileRouteTypes {
     | '/mcp/code'
     | '/mcp/readonly'
     | '/ideen/$ref'
+    | '/meetings/$id'
     | '/projekte/$slug'
     | '/wiki/$slug'
     | '/api/auth/$'
@@ -474,8 +502,10 @@ export interface FileRouteTypes {
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/ideen/'
+    | '/meetings/'
     | '/projekte/'
     | '/wiki/'
+    | '/meetings/briefing/$id'
     | '/api/v1/files/$id'
     | '/api/v1/op/$name'
   fileRoutesByTo: FileRoutesByTo
@@ -506,6 +536,7 @@ export interface FileRouteTypes {
     | '/mcp/readonly'
     | '/'
     | '/ideen/$ref'
+    | '/meetings/$id'
     | '/projekte/$slug'
     | '/wiki/$slug'
     | '/api/auth/$'
@@ -521,8 +552,10 @@ export interface FileRouteTypes {
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/ideen'
+    | '/meetings'
     | '/projekte'
     | '/wiki'
+    | '/meetings/briefing/$id'
     | '/api/v1/files/$id'
     | '/api/v1/op/$name'
   id:
@@ -554,6 +587,7 @@ export interface FileRouteTypes {
     | '/mcp/readonly'
     | '/_app/'
     | '/_app/ideen/$ref'
+    | '/_app/meetings/$id'
     | '/_app/projekte/$slug'
     | '/_app/wiki/$slug'
     | '/api/auth/$'
@@ -569,8 +603,10 @@ export interface FileRouteTypes {
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/_app/ideen/'
+    | '/_app/meetings/'
     | '/_app/projekte/'
     | '/_app/wiki/'
+    | '/_app/meetings/briefing/$id'
     | '/api/v1/files/$id'
     | '/api/v1/op/$name'
   fileRoutesById: FileRoutesById
@@ -801,6 +837,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIdeenRefRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/meetings/': {
+      id: '/_app/meetings/'
+      path: '/meetings'
+      fullPath: '/meetings/'
+      preLoaderRoute: typeof AppMeetingsIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/meetings/$id': {
+      id: '/_app/meetings/$id'
+      path: '/meetings/$id'
+      fullPath: '/meetings/$id'
+      preLoaderRoute: typeof AppMeetingsIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/projekte/': {
       id: '/_app/projekte/'
       path: '/projekte'
@@ -913,6 +963,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SkillsZackSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_app/meetings/briefing/$id': {
+      id: '/_app/meetings/briefing/$id'
+      path: '/meetings/briefing/$id'
+      fullPath: '/meetings/briefing/$id'
+      preLoaderRoute: typeof AppMeetingsBriefingIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/v1/files/$id': {
       id: '/api/v1/files/$id'
       path: '/$id'
@@ -944,11 +1001,14 @@ interface AppRouteChildren {
   AppZeitRoute: typeof AppZeitRoute
   AppIndexRoute: typeof AppIndexRoute
   AppIdeenRefRoute: typeof AppIdeenRefRoute
+  AppMeetingsIdRoute: typeof AppMeetingsIdRoute
   AppProjekteSlugRoute: typeof AppProjekteSlugRoute
   AppWikiSlugRoute: typeof AppWikiSlugRoute
   AppIdeenIndexRoute: typeof AppIdeenIndexRoute
+  AppMeetingsIndexRoute: typeof AppMeetingsIndexRoute
   AppProjekteIndexRoute: typeof AppProjekteIndexRoute
   AppWikiIndexRoute: typeof AppWikiIndexRoute
+  AppMeetingsBriefingIdRoute: typeof AppMeetingsBriefingIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -965,11 +1025,14 @@ const AppRouteChildren: AppRouteChildren = {
   AppZeitRoute: AppZeitRoute,
   AppIndexRoute: AppIndexRoute,
   AppIdeenRefRoute: AppIdeenRefRoute,
+  AppMeetingsIdRoute: AppMeetingsIdRoute,
   AppProjekteSlugRoute: AppProjekteSlugRoute,
   AppWikiSlugRoute: AppWikiSlugRoute,
   AppIdeenIndexRoute: AppIdeenIndexRoute,
+  AppMeetingsIndexRoute: AppMeetingsIndexRoute,
   AppProjekteIndexRoute: AppProjekteIndexRoute,
   AppWikiIndexRoute: AppWikiIndexRoute,
+  AppMeetingsBriefingIdRoute: AppMeetingsBriefingIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

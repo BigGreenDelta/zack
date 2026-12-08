@@ -36,6 +36,9 @@ const rank: Record<InboxKind, number> = {
   mention: 6,
   time_submitted: 7,
   time_rejected: 8,
+  // Shown above the stack (InboxMeetings), never as a swipe card.
+  meeting: 9,
+  briefing: 9,
 };
 
 /** Cards in the order things arrived, oldest first. */
@@ -97,6 +100,8 @@ export const eyebrow: Record<InboxKind, string> = {
   idea_revisit: "Geparkte Idee",
   idea_draft: "Ideen-Vorschlag",
   idea_suggestion: "Ideen-Vorschlag",
+  meeting: "Meeting",
+  briefing: "Briefing",
 };
 
 export type DirectionLabel = { label: string; hint?: string } | null;
@@ -109,6 +114,8 @@ export const directionLabels: Record<
   request: { later: null, accept: null, pass: null, drop: null },
   time_submitted: { later: null, accept: null, pass: null, drop: null },
   time_rejected: { later: null, accept: null, pass: null, drop: null },
+  meeting: { later: null, accept: null, pass: null, drop: null },
+  briefing: { later: null, accept: null, pass: null, drop: null },
   assigned: {
     later: { label: "Backlog", hint: "für später" },
     accept: { label: "Annehmen", hint: "Heute" },

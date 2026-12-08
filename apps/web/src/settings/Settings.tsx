@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState, useSyncExternalStore } from "react";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
@@ -7,7 +8,7 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
-import { IconLogout } from "../ui/icons";
+import { IconChevron, IconLogout } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { PushSettings } from "./PushSettings";
 import { type Prefs, setPref, usePrefs } from "./prefs";
@@ -173,6 +174,20 @@ function SettingsForm({ close }: { close: () => void }) {
       </section>
 
       <PushSettings />
+
+      <Link
+        to="/meetings"
+        onClick={close}
+        className="flex min-h-12 items-center justify-between gap-4 rounded-control border-t border-line pt-4 text-body"
+      >
+        <span>
+          <span className="block font-medium text-text">Meetings</span>
+          <span className="block text-meta text-text-2">
+            Google Meet und Slack-Huddles verbinden, Regeln, KI-Budget.
+          </span>
+        </span>
+        <IconChevron className="shrink-0 text-text-2" />
+      </Link>
 
       <div className="flex items-center justify-between border-t border-line pt-4">
         <span className="min-w-0 truncate text-meta text-text-3">
