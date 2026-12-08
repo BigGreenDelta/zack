@@ -16,6 +16,7 @@ pub const NAVIGATION: &[(char, Screen)] = &[
     ('t', Screen::Team),
     ('w', Screen::Wiki),
     ('v', Screen::Verlauf),
+    ('z', Screen::Zeit),
 ];
 
 pub type Shortcut = (&'static str, &'static str);
@@ -81,6 +82,7 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             ("↓", "Zurückgeben oder verwerfen"),
         ],
     ),
+    ("Zeit", crate::time::SHORTCUTS),
 ];
 
 #[derive(Default)]

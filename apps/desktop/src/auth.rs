@@ -338,6 +338,8 @@ impl State {
                 self.timeline = crate::views::timeline::Timeline::default();
                 self.graph = crate::views::graph::Graph::default();
                 self.wiki = crate::wiki::Wiki::default();
+                self.time = crate::time::TimeState::default();
+                tx.set_title("Zack");
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);

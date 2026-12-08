@@ -172,7 +172,7 @@ impl State {
                 !events.is_empty() || inverse.is_some()
             }
             Undo::Wiki(action) => action.forget_event(id),
-            Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) => true,
+            Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) | Undo::TimeMock => true,
         });
         self.sync_undo();
     }
