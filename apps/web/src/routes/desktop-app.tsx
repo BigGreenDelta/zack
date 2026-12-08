@@ -39,6 +39,67 @@ function subscribePlatform() {
   return () => {};
 }
 
+const releaseDate = new Intl.DateTimeFormat("de-DE", {
+  dateStyle: "long",
+  timeZone: "UTC",
+});
+
+function InstallerCommand({ command }: { command: string }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  return (
+    <section className="flex flex-col gap-2 rounded-card border border-line p-4">
+      <h2 className="font-medium">Empfohlen auf dem Mac</h2>
+      <p className="text-meta text-text-2">
+        Kopiere den Befehl, füge ihn im Terminal ein und drücke die
+        Eingabetaste. Zack wird geprüft, installiert und geöffnet.
+      </p>
+      <code className="break-all font-mono text-meta">{command}</code>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(command);
+              setCopyStatus("Befehl kopiert.");
+            } catch {
+              setCopyStatus("Markiere den Befehl und kopiere ihn.");
+            }
+          }}
+        >
+          Befehl kopieren
+        </Button>
+        <span role="status" className="text-meta text-text-2">
+          {copyStatus}
+        </span>
+      </div>
+    </section>
+  );
+}
+
+function MacDownloadHelp({
+  preferred,
+  command,
+}: {
+  preferred: boolean;
+  command?: string;
+}) {
+  return (
+    <details className="text-meta text-text-2" open={preferred || undefined}>
+      <summary className="cursor-pointer">
+        Mac-Download einmalig freigeben
+      </summary>
+      <p className="mt-2">
+        Entpacke die ZIP-Datei, ziehe Zack in „Programme“ und versuche, die App
+        zu öffnen. Gehe zu „Systemeinstellungen“ → „Datenschutz und Sicherheit“,
+        scrolle nach unten und klicke auf „Dennoch öffnen“ („Open Anyway“).
+        Bestätige im Dialog mit „Öffnen“.
+      </p>
+      {!preferred && command && (
+        <code className="mt-2 block break-all font-mono">{command}</code>
+      )}
+    </details>
+  );
+}
+
 function Downloads() {
   const release = Route.useLoaderData();
   const detected = useSyncExternalStore(
@@ -47,7 +108,7 @@ function Downloads() {
     noPlatform,
   );
   const preferred = detected ?? "macos-universal";
-  const [copyStatus, setCopyStatus] = useState("");
+  const macPreferred = preferred === "macos-universal";
   const primary = release?.platforms[preferred];
   const mac = release?.platforms["macos-universal"];
   const installer =
@@ -69,48 +130,17 @@ function Downloads() {
         <>
           <p className="text-meta text-text-2">
             Version {release.version} ·{" "}
-            {new Intl.DateTimeFormat("de-DE", {
-              dateStyle: "long",
-              timeZone: "UTC",
-            }).format(new Date(release.date))}
+            {releaseDate.format(new Date(release.date))}
           </p>
-          {mac &&
-            installer &&
-            (preferred === "macos-universal" || !detected) && (
-              <section className="flex flex-col gap-2 rounded-card border border-line p-4">
-                <h2 className="font-medium">Empfohlen auf dem Mac</h2>
-                <p className="text-meta text-text-2">
-                  Kopiere den Befehl, füge ihn im Terminal ein und drücke die
-                  Eingabetaste. Zack wird geprüft, installiert und geöffnet.
-                </p>
-                <code className="break-all font-mono text-meta">
-                  {installer}
-                </code>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(installer);
-                        setCopyStatus("Befehl kopiert.");
-                      } catch {
-                        setCopyStatus("Markiere den Befehl und kopiere ihn.");
-                      }
-                    }}
-                  >
-                    Befehl kopieren
-                  </Button>
-                  <span role="status" className="text-meta text-text-2">
-                    {copyStatus}
-                  </span>
-                </div>
-              </section>
-            )}
+          {mac && installer && macPreferred && (
+            <InstallerCommand command={installer} />
+          )}
           {primary && (
             <ButtonLink
               href={primary.url}
               size="lg"
               variant="primary"
-              className="self-start"
+              className="h-auto min-h-10 max-w-full self-start whitespace-normal! py-2 text-center"
             >
               Für {platforms[preferred]} herunterladen
             </ButtonLink>
@@ -125,25 +155,7 @@ function Downloads() {
             </div>
           )}
           {mac && (
-            <details
-              className="text-meta text-text-2"
-              open={preferred === "macos-universal" || undefined}
-            >
-              <summary className="cursor-pointer">
-                Mac-Download einmalig freigeben
-              </summary>
-              <p className="mt-2">
-                Entpacke die ZIP-Datei, ziehe Zack in „Programme“ und versuche,
-                die App zu öffnen. Gehe zu „Systemeinstellungen“ → „Datenschutz
-                &amp; Sicherheit“, scrolle nach unten und klicke auf „Dennoch
-                öffnen“ („Open Anyway“). Bestätige im Dialog mit „Öffnen“.
-              </p>
-              {detected && preferred !== "macos-universal" && installer && (
-                <code className="mt-2 block break-all font-mono">
-                  {installer}
-                </code>
-              )}
-            </details>
+            <MacDownloadHelp preferred={macPreferred} command={installer} />
           )}
           {preferred === "linux-x64" && primary && (
             <p className="text-meta text-text-2">
