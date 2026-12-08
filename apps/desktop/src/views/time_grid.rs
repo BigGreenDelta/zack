@@ -277,7 +277,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
 
     let capacity: i64 = sheet.target.as_ref().map(|t| t.iter().sum()).unwrap_or_else(|| sheet.capacity_seconds.iter().sum());
     let mut sum_body = col().w_full().gap(10.0);
-    if state.time_has_personal_target() || (review && sheet.target.is_some()) {
+    if sheet.target.is_some() {
         sum_body = sum_body.child(capacity_bar(sheet.total_seconds, capacity));
     } else {
         sum_body = sum_body.child(label(

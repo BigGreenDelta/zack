@@ -756,14 +756,14 @@ pub fn team_view(state: &State) -> El {
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .and_then(|ov| ov.people.iter().find(|p| p.handle == handle));
-        let has_target = profile.and_then(|a| a.daily_capacity_minutes).is_some_and(|m| m > 0);
+        let target = state.time_team_target(&handle);
         let hrs_text = person_ov
             .map(|p| {
-                if has_target && p.capacity_seconds > 0 {
+                if let Some((target_secs, _)) = target.filter(|(t, _)| *t > 0) {
                     format!(
                         "{} von {} Std.",
                         format_duration(p.seconds, false),
-                        format_duration(p.capacity_seconds, false)
+                        format_duration(target_secs, false)
                     )
                 } else {
                     format!("{} Std.", format_duration(p.seconds, false))
@@ -952,11 +952,10 @@ pub fn team_view(state: &State) -> El {
     if let Some(Ok(ov)) = &t.overview {
         for person in &ov.people {
             let profile = data.and_then(|d| d.actor(None, Some(&person.handle)));
-            let has_target = profile
-                .and_then(|a| a.daily_capacity_minutes)
-                .is_some_and(|m| m > 0)
-                && person.capacity_seconds > 0;
-            let saldo = person.seconds - person.capacity_seconds;
+            // Saldo and the bar only for a person who set target hours.
+            let target = state.time_team_target(&person.handle);
+            let has_target = target.is_some_and(|(t, _)| t > 0);
+            let saldo = target.map(|(_, b)| b).unwrap_or(0);
             let saldo_str = if saldo >= 0 {
                 format!("Saldo +{}", format_duration(saldo, false))
             } else {
@@ -1007,7 +1006,7 @@ pub fn team_view(state: &State) -> El {
                 .gap(6.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], line())
                 .child(top_row)
-                .children(has_target.then(|| capacity_bar(person.seconds, person.capacity_seconds)));
+                .children(target.filter(|(t, _)| *t > 0).map(|(t, _)| capacity_bar(person.seconds, t)));
             if let Some(timer) = &person.current_timer {
                 let title = timer
                     .task
@@ -1509,6 +1508,9 @@ pub fn billing_view(state: &State) -> El {
                             } else {
                                 s.time.billing.selected_client = Some(click_cid.clone());
                                 s.time.billing.selection = all_ids.iter().cloned().collect();
+                                if let Some(id) = click_cid.clone() {
+                                    s.load(crate::api::Page::Time(crate::api::time::TimePage::InvoiceDraft(id)));
+                                }
                             }
                         })
                         .child(
@@ -1618,41 +1620,109 @@ pub fn billing_view(state: &State) -> El {
                     .map(|e| e.amount_cents.unwrap_or(0))
                     .sum();
 
-                // Inline missing data check right inside the client invoice card:
-                // (1) Missing billing address on client; (2) Missing hourly rate on any project
-                let client_rec = cid
-                    .as_deref()
-                    .and_then(|id| state.time.clients.iter().find(|c| c.id == id));
-                let missing_address = client_rec
-                    .is_some_and(|c| c.address.as_deref().map(str::trim).unwrap_or("").is_empty());
-                let mut missing_rate_projects: Vec<(String, String)> = Vec::new();
-                for e in &entries {
-                    if e.rate_cents.is_none() || e.rate_cents == Some(0) {
-                        if let Some(p) = &e.project {
-                            if !missing_rate_projects.iter().any(|(s, _)| s == &p.slug) {
-                                missing_rate_projects.push((p.slug.clone(), p.name.clone()));
-                            }
-                        }
-                    }
-                }
-                let range_from = entries
-                    .iter()
-                    .map(|e| local_date(&e.started_at, zone))
-                    .min()
-                    .unwrap_or_else(|| today.clone());
-                let range_to = entries
-                    .iter()
-                    .map(|e| local_date(&e.started_at, zone))
-                    .max()
-                    .unwrap_or_else(|| today.clone());
-
+                // The invoice as the server drafts it (`time.invoice_draft`): positions,
+                // total, and missing data asked right here, once.
+                let draft = cid.as_ref().and_then(|id| {
+                    b.draft.as_ref().filter(|(c, _)| c == id).map(|(_, d)| d)
+                });
+                let draft_ok = draft.and_then(|d| d.as_ref().ok());
                 let mut footer = col()
                     .w_full()
                     .pt(10.0)
                     .gap(8.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], line());
 
-                if missing_address {
+                match draft {
+                    Some(Ok(d)) if !d.entry_ids.is_empty() => {
+                        let cur = if d.currency.is_empty() { currency } else { d.currency.as_str() };
+                        let mut positions = col()
+                            .key(format!("billing-draft-{}", d.client.id))
+                            .w_full()
+                            .gap(4.0)
+                            .child(label(
+                                format!(
+                                    "Rechnung für {} · {} – {}",
+                                    d.client.name,
+                                    day_label(&d.from, false),
+                                    day_label(&d.to, false)
+                                ),
+                                META_STRONG,
+                                text_1(),
+                            ));
+                        for p in &d.positions {
+                            positions = positions.child(
+                                row()
+                                    .w_full()
+                                    .gap(10.0)
+                                    .center_y()
+                                    .child(
+                                        label(
+                                            p.project.as_ref().map(|p| p.name.as_str()).unwrap_or("Ohne Projekt"),
+                                            META,
+                                            text_1(),
+                                        )
+                                        .grow(1.0)
+                                        .truncate(),
+                                    )
+                                    .child(label(
+                                        format!(
+                                            "{} Std. × {}",
+                                            format_decimal_hours(p.rounded_seconds),
+                                            p.rate_cents
+                                                .map(|r| format_money(r, Some(cur)))
+                                                .unwrap_or_else(|| "Satz fehlt".into())
+                                        ),
+                                        MONO,
+                                        if p.rate_cents.is_some() { text_2() } else { bernstein() },
+                                    ))
+                                    .child(
+                                        col()
+                                            .w(110.0)
+                                            .items_end()
+                                            .child(label(format_money(p.amount_cents, Some(cur)), MONO, text_1())),
+                                    ),
+                            );
+                        }
+                        positions = positions.child(
+                            row()
+                                .w_full()
+                                .gap(10.0)
+                                .pt(4.0)
+                                .center_y()
+                                .border_sides([1.0, 0.0, 0.0, 0.0], line())
+                                .child(label("Summe netto", META_STRONG, text_1()).grow(1.0))
+                                .child(label(
+                                    format!("{} Std.", format_decimal_hours(d.totals.rounded_seconds)),
+                                    MONO,
+                                    text_2(),
+                                ))
+                                .child(
+                                    col()
+                                        .w(110.0)
+                                        .items_end()
+                                        .child(label(format_money(d.totals.amount_cents, Some(cur)), MONO, text_1())),
+                                ),
+                        );
+                        footer = footer.child(positions);
+                    }
+                    Some(Ok(d)) => {
+                        footer = footer.child(quiet(&format!("Für {} ist alles abgerechnet.", d.client.name)));
+                    }
+                    Some(Err(err)) => {
+                        footer = footer.child(label(err.one_line(), META, glut()).wrap());
+                    }
+                    None if cid.is_some() => {
+                        footer = footer.child(quiet("Rechnung wird vorbereitet …"));
+                    }
+                    None => {
+                        footer = footer.child(quiet(
+                            "Leistungen ohne Kunde: ordne das Projekt einem Kunden zu, dann lässt sich eine Rechnung schreiben.",
+                        ));
+                    }
+                }
+
+                let missing: &[String] = draft_ok.map(|d| &d.missing[..]).unwrap_or(&[]);
+                if missing.iter().any(|m| m == "address") {
                     if let Some(id_save) = cid.clone() {
                         footer = footer.child(
                             row()
@@ -1679,13 +1749,27 @@ pub fn billing_view(state: &State) -> El {
                         );
                     }
                 }
-
-                for (slug, pname) in missing_rate_projects {
-                    let existing = b
-                        .rate_inputs
-                        .get(&slug)
-                        .cloned()
-                        .unwrap_or_default();
+                let (range_from, range_to) = draft_ok
+                    .map(|d| (d.from.clone(), d.to.clone()))
+                    .unwrap_or_else(|| (today.clone(), today.clone()));
+                for slug in missing.iter().filter_map(|m| m.strip_prefix("rate:")) {
+                    if slug == "ohne-projekt" {
+                        footer = footer.child(label(
+                            "Stundensatz fehlt für Leistungen ohne Projekt: ordne sie einem Projekt zu.",
+                            META,
+                            bernstein(),
+                        ));
+                        continue;
+                    }
+                    let pname = state
+                        .model
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.projects.iter().find(|p| p.slug == slug))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| slug.to_string());
+                    let slug = slug.to_string();
+                    let existing = b.rate_inputs.get(&slug).cloned().unwrap_or_default();
                     let slug_edit = slug.clone();
                     let slug_save = slug.clone();
                     let rf = range_from.clone();
@@ -1697,57 +1781,33 @@ pub fn billing_view(state: &State) -> El {
                             .flex_wrap()
                             .gap(8.0)
                             .center_y()
-                            .child(label(
-                                format!("Stundensatz fehlt für {pname}"),
-                                META,
-                                bernstein(),
-                            ))
+                            .child(label(format!("Stundensatz fehlt für {pname}"), META, bernstein()))
                             .child(
-                                input(
-                                    &existing,
-                                    &format!("billing-rate-{slug}"),
-                                    "Stundensatz",
-                                    "z. B. 140",
-                                )
-                                .w(110.0)
-                                .on_edit(move |s: &mut State| {
-                                    s.time.billing.rate_inputs.entry(slug_edit.clone()).or_default()
-                                }),
+                                input(&existing, &format!("billing-rate-{slug}"), "Stundensatz", "z. B. 140")
+                                    .w(110.0)
+                                    .on_edit(move |s: &mut State| {
+                                        s.time.billing.rate_inputs.entry(slug_edit.clone()).or_default()
+                                    }),
                             )
                             .child(ghost(
                                 &format!("billing-rate-save-{slug}"),
                                 "Speichern",
                                 None,
                                 move |s: &mut State, tx| {
-                                    s.time_billing_save_project_rate(
-                                        slug_save.clone(),
-                                        rf.clone(),
-                                        rt.clone(),
-                                        tx,
-                                    );
+                                    s.time_billing_save_project_rate(slug_save.clone(), rf.clone(), rt.clone(), tx);
                                 },
                             )),
                     );
                 }
 
-                // Connected agents for "Rechnung an Agent geben"
-                let agents: Vec<(String, String)> = state
-                    .model
-                    .data
-                    .as_ref()
-                    .map(|d| {
-                        d.actors
-                            .iter()
-                            .filter(|a| a.kind == "agent" && a.disabled_at.is_none())
-                            .map(|a| (a.handle.clone(), a.name.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                // "Rechnung an Agent geben": pick any connected agent
+                let agents = state.time_invoice_agents();
                 let chosen_agent = b
                     .agent_handle
                     .as_deref()
                     .filter(|h| agents.iter().any(|(ah, _)| ah == h))
                     .or_else(|| agents.first().map(|(h, _)| h.as_str()));
+                let ready = draft_ok.is_some_and(|d| !d.entry_ids.is_empty() && d.missing.is_empty());
 
                 let mut agent_row = row()
                     .w_full()
@@ -1761,7 +1821,7 @@ pub fn billing_view(state: &State) -> El {
                     ))
                     .child(el().grow(1.0));
 
-                if agents.len() > 1 {
+                if agents.len() > 1 && ready {
                     for (ah, aname) in &agents {
                         let active = chosen_agent == Some(ah.as_str());
                         let h_click = ah.clone();
@@ -1773,31 +1833,40 @@ pub fn billing_view(state: &State) -> El {
                         ));
                     }
                 }
-                if !agents.is_empty() {
-                    let cid_agent = cid.clone();
-                    let cname_agent = cname.clone();
+                if let Some(cid_agent) = cid.clone() {
+                    let blocked = agents.is_empty() || !ready || state.pending.is_some();
                     agent_row = agent_row.child(
                         el().key("billing-send-agent")
                             .role("button")
                             .label("Rechnung an Agent geben")
-                            .focusable(sel_count > 0 && state.pending.is_none())
+                            .help(if agents.is_empty() {
+                                "Verbinde zuerst einen Agenten unter Einstellungen"
+                            } else if !ready {
+                                "Erst Adresse und Stundensatz ergänzen"
+                            } else {
+                                "Der Agent bekommt eine Aufgabe mit allen Rechnungsdaten und dem Leistungsnachweis"
+                            })
+                            .focusable(!blocked)
                             .press_on_return()
                             .h(34.0)
                             .px(14.0)
                             .radius(10.0)
                             .center()
-                            .fill(strom())
+                            .fill(if blocked { fill_2() } else { strom() })
                             .hover_fill(strom().alpha(0.88))
                             .on_press_tx(move |s: &mut State, tx| {
-                                s.time_billing_send_to_agent(
-                                    cid_agent.clone(),
-                                    cname_agent.clone(),
-                                    tx,
-                                );
+                                s.time_billing_send_to_agent(cid_agent.clone(), tx);
                             })
-                            .child(label("Rechnung an Agent geben", META_STRONG, text_1()))
-                            .disabled(sel_count == 0 || state.pending.is_some()),
+                            .child(label(
+                                "Rechnung an Agent geben",
+                                META_STRONG,
+                                if blocked { text_3() } else { text_1() },
+                            ))
+                            .disabled(blocked),
                     );
+                    if agents.is_empty() {
+                        footer = footer.child(quiet("Verbinde zuerst einen Agenten unter Einstellungen, dann schreibt er die Rechnung."));
+                    }
                 }
                 agent_row = agent_row
                     .child(
