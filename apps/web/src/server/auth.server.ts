@@ -15,7 +15,7 @@ import { createAuthMiddleware } from "better-auth/api";
 import { jwt } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getRuntime } from "./runtime.server";
 
 const allowed = (env: string | undefined) =>
@@ -219,6 +219,19 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
         clientRegistrationDefaultApplicationType: "infer",
         clientRegistrationDefaultScopes: scopes,
         advertisedMetadata: { scopes_supported: scopes },
+        extensions: [
+          {
+            // Every access token names the one approval it was minted for;
+            // see oauthActor.
+            claims: {
+              accessToken: async ({ client, user }) => {
+                const id =
+                  user && (await liveConnection(db, client.clientId, user.id));
+                return id ? { [connectionClaim]: id } : {};
+              },
+            },
+          },
+        ],
       }),
       cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),
       oauthDeviceAuthorization({
@@ -231,6 +244,32 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
     ],
   });
 }
+/** The access-token claim that binds a token to one agent connection. */
+export const connectionClaim = "zcn";
+
+/** The approval currently live for this client and person, if any. */
+async function liveConnection(
+  db: Awaited<ReturnType<typeof getRuntime>>["db"],
+  clientId: string,
+  userId: string,
+) {
+  const [row] = await db
+    .select({ id: schema.agentConnection.id })
+    .from(schema.agentConnection)
+    .innerJoin(
+      schema.actor,
+      eq(schema.actor.id, schema.agentConnection.ownerId),
+    )
+    .where(
+      and(
+        eq(schema.agentConnection.clientId, clientId),
+        eq(schema.actor.userId, userId),
+        isNull(schema.agentConnection.revokedAt),
+      ),
+    );
+  return row?.id;
+}
+
 let auth: ReturnType<typeof createAuth> | undefined;
 export async function getAuth() {
   const runtime = await getRuntime();
