@@ -39,6 +39,7 @@ export type MemoryConfig = {
   standDriftEntries: number;
   upkeepHourBerlin: number;
   digestHourBerlin: number;
+  monthlyModelBudgetCents: number;
 };
 
 export const defaultMemoryConfig: MemoryConfig = {
@@ -55,6 +56,7 @@ export const defaultMemoryConfig: MemoryConfig = {
   standDriftEntries: 3,
   upkeepHourBerlin: 2,
   digestHourBerlin: 8,
+  monthlyModelBudgetCents: 3000,
 };
 
 export async function getMemorySettings(ctx: OpContext): Promise<MemoryConfig> {
@@ -78,6 +80,37 @@ export async function getMemorySettings(ctx: OpContext): Promise<MemoryConfig> {
     standDriftEntries: row.standDriftEntries,
     upkeepHourBerlin: row.upkeepHourBerlin,
     digestHourBerlin: row.digestHourBerlin,
+    monthlyModelBudgetCents: row.monthlyModelBudgetCents,
+  };
+}
+
+export async function getMonthlyModelBudget(
+  ctx: OpContext,
+  config?: MemoryConfig,
+) {
+  const settings = config ?? (await getMemorySettings(ctx));
+  const monthBerlin = berlinDay(ctx.now).slice(0, 7);
+  const [agg] = await ctx.db
+    .select({
+      spentCents: sql<number>`coalesce(sum(${s.memoryModelUsage.costCents}), 0)::float`,
+      calls: count(),
+      inputTokens: sql<number>`coalesce(sum(${s.memoryModelUsage.inputTokens}), 0)::int`,
+      outputTokens: sql<number>`coalesce(sum(${s.memoryModelUsage.outputTokens}), 0)::int`,
+    })
+    .from(s.memoryModelUsage)
+    .where(eq(s.memoryModelUsage.monthBerlin, monthBerlin));
+  const spentCents = Number((agg?.spentCents ?? 0).toFixed(2));
+  const budgetCents = settings.monthlyModelBudgetCents;
+  return {
+    monthBerlin,
+    budgetCents,
+    spentCents,
+    remainingCents: Number(Math.max(0, budgetCents - spentCents).toFixed(2)),
+    exhausted: spentCents >= budgetCents,
+    calls: agg?.calls ?? 0,
+    inputTokens: agg?.inputTokens ?? 0,
+    outputTokens: agg?.outputTokens ?? 0,
+    configured: Boolean(ctx.memoryAssistant ?? process.env.ANTHROPIC_API_KEY),
   };
 }
 
@@ -976,13 +1009,18 @@ export async function searchMemory(
     sql`${qLower} = any(${s.doc.aliases})`,
   );
 
+  const escapedQ = qLower.replace(/[\\%_]/g, "\\$&");
+  const escapedPrefix = `${escapedQ}%`;
+  const escapedSub = `%${escapedQ}%`;
+  const useTrgm = qLower.length >= 4 && !/[%_]/.test(qLower);
+
   const docMatch = or(
     docExact,
     ftsDe,
     ftsEn,
     ftsPrefix,
-    sql`${trgmTitle} >= 0.35`,
-    sql`${trgmBody} >= 0.38`,
+    useTrgm ? sql`${trgmTitle} >= 0.42` : sql`false`,
+    useTrgm ? sql`${trgmBody} >= 0.45` : sql`false`,
     searchLike(s.doc.slug, q),
     searchLike(s.doc.title, q),
     searchLike(s.doc.standMd, q),
@@ -992,21 +1030,33 @@ export async function searchMemory(
       select 1 from ${s.docEntry}
       where ${s.docEntry.docId} = ${s.doc.id}
         and ${s.docEntry.reviewState} = 'accepted'
-        and lower(${s.docEntry.text}) like ${`%${qLower.replace(/[\\%_]/g, "\\$&")}%`}
+        and lower(${s.docEntry.text}) like ${escapedSub} escape '\\'
     )`,
   );
 
+  const docTier = sql<number>`case
+    when ${docExact} then 0
+    when lower(${s.doc.title}) like ${escapedPrefix} escape '\\'
+      or lower(${s.doc.slug}) like ${escapedPrefix} escape '\\' then 1
+    when lower(${s.doc.title}) like ${escapedSub} escape '\\'
+      or lower(${s.doc.slug}) like ${escapedSub} escape '\\' then 2
+    else 3
+  end`;
+
+  const docFreshnessRank = sql<number>`case
+    when ${s.doc.fadedAt} is not null or ${s.doc.archivedAt} is not null then 2
+    when ${s.doc.staleFlaggedAt} is not null then 1
+    else 0
+  end`;
+
   const docScore = sql<number>`(
-    (case when ${docExact} then 3.0
-          when lower(${s.doc.title}) like ${`${qLower.replace(/[\\%_]/g, "\\$&")}%`} then 2.0
-          else 0.0 end)
-    + greatest(
-        ts_rank_cd(${docVectorDe}, websearch_to_tsquery('german', ${q})),
-        ts_rank_cd(${docVectorEn}, websearch_to_tsquery('english', ${q}))
-      ) * 2.0
+    greatest(
+      ts_rank_cd(${docVectorDe}, websearch_to_tsquery('german', ${q})),
+      ts_rank_cd(${docVectorEn}, websearch_to_tsquery('english', ${q}))
+    ) * 2.0
     + ${trgmTitle} * 1.5
     + ${trgmBody} * 0.9
-    + (case when ${s.doc.verifiedAt} is not null and ${s.doc.staleFlaggedAt} is null then 0.45 else 0.0 end)
+    + (case when ${s.doc.verifiedAt} is not null and ${s.doc.staleFlaggedAt} is null then 0.5 else 0.0 end)
     + (case when ${s.doc.staleFlaggedAt} is not null then -0.4 else 0.15 end)
     + (case when ${s.doc.fadedAt} is not null or ${s.doc.archivedAt} is not null then -0.6 else 0.0 end)
     + (0.3 / (1.0 + greatest(0.0, extract(epoch from (${nowIso}::timestamptz - coalesce(${s.doc.verifiedAt}, ${s.doc.standUpdatedAt}, ${s.doc.updatedAt}))) / 86400.0) / 60.0))
@@ -1018,31 +1068,37 @@ export async function searchMemory(
   const taskTrgm = sql`word_similarity(${qLower}, lower(${taskBlob}))`;
   const taskMatch = or(
     taskIdCond,
-    sql`${taskVectorDe} @@ websearch_to_tsquery('german', ${q})`,
-    sql`${taskVectorEn} @@ websearch_to_tsquery('english', ${q})`,
-    prefixQuery
+    useTrgm
+      ? sql`${taskVectorDe} @@ websearch_to_tsquery('german', ${q})`
+      : sql`false`,
+    useTrgm
+      ? sql`${taskVectorEn} @@ websearch_to_tsquery('english', ${q})`
+      : sql`false`,
+    useTrgm && prefixQuery
       ? sql`to_tsvector('simple', ${taskBlob}) @@ to_tsquery('simple', ${prefixQuery})`
       : sql`false`,
-    sql`${taskTrgm} >= 0.42`,
+    useTrgm ? sql`${taskTrgm} >= 0.55` : sql`false`,
     searchLike(s.task.title, q),
     searchLike(s.task.body, q),
     sql`exists (
       select 1 from ${s.comment}
       where ${s.comment.taskId} = ${s.task.id}
-        and lower(${s.comment.body}) like ${`%${qLower.replace(/[\\%_]/g, "\\$&")}%`}
+        and lower(${s.comment.body}) like ${escapedSub} escape '\\'
     )`,
   );
+  const taskTier = sql<number>`case
+    when ${taskIdCond} then 0
+    when lower(${s.task.title}) like ${escapedPrefix} escape '\\' then 1
+    when lower(${s.task.title}) like ${escapedSub} escape '\\' then 2
+    else 3
+  end`;
   const taskScore = sql<number>`(
-    (case when ${taskIdCond} then 4.0
-          when lower(${s.task.title}) like ${`${qLower.replace(/[\\%_]/g, "\\$&")}%`} then 2.0
-          else 0.0 end)
-    + greatest(
-        ts_rank_cd(${taskVectorDe}, websearch_to_tsquery('german', ${q})),
-        ts_rank_cd(${taskVectorEn}, websearch_to_tsquery('english', ${q}))
-      ) * 1.8
+    greatest(
+      ts_rank_cd(${taskVectorDe}, websearch_to_tsquery('german', ${q})),
+      ts_rank_cd(${taskVectorEn}, websearch_to_tsquery('english', ${q}))
+    ) * 1.8
     + ${taskTrgm} * 1.2
     + (case when ${s.task.status} in ('doing', 'todo', 'review') then 0.35 else 0.0 end)
-    + (0.2 / (1.0 + greatest(0.0, extract(epoch from (${nowIso}::timestamptz - ${s.task.updatedAt})) / 86400.0) / 30.0))
   )`.mapWith(Number);
 
   const projBlob = sql<string>`(${s.project.name} || ' ' || ${s.project.slug} || ' ' || coalesce(${s.project.statusText}, ''))`;
@@ -1052,9 +1108,24 @@ export async function searchMemory(
     searchLike(s.project.name, q),
     searchLike(s.project.slug, q),
     searchLike(s.project.statusText, q),
-    sql`to_tsvector('german', ${projBlob}) @@ websearch_to_tsquery('german', ${q})`,
-    sql`${projTrgm} >= 0.42`,
+    useTrgm
+      ? sql`to_tsvector('german', ${projBlob}) @@ websearch_to_tsquery('german', ${q})`
+      : sql`false`,
+    useTrgm ? sql`${projTrgm} >= 0.55` : sql`false`,
   );
+  const projTier = sql<number>`case
+    when ${s.project.slug} = ${qLower} or lower(${s.project.name}) = ${qLower} then 0
+    when lower(${s.project.name}) like ${escapedPrefix} escape '\\'
+      or lower(${s.project.slug}) like ${escapedPrefix} escape '\\' then 1
+    when lower(${s.project.name}) like ${escapedSub} escape '\\'
+      or lower(${s.project.slug}) like ${escapedSub} escape '\\' then 2
+    else 3
+  end`;
+  const projLatestAt = sql<string>`coalesce(
+    (select max(${s.event.at}) from ${s.event} where ${s.event.entity} = 'project' and ${s.event.entityId} = ${s.project.id}),
+    ${s.project.lastActivityAt},
+    ${s.project.createdAt}
+  )`;
 
   const [docRows, taskRows, projectRows] = await Promise.all([
     ctx.db
@@ -1092,7 +1163,13 @@ export async function searchMemory(
           docMatch,
         ),
       )
-      .orderBy(desc(docScore), desc(s.doc.updatedAt), s.doc.slug)
+      .orderBy(
+        docFreshnessRank,
+        docTier,
+        sql`case when ${docTier} = 3 then ${docScore} else 0 end desc`,
+        desc(s.doc.updatedAt),
+        s.doc.slug,
+      )
       .limit(max),
     ctx.db
       .select({
@@ -1120,7 +1197,7 @@ export async function searchMemory(
           taskMatch,
         ),
       )
-      .orderBy(desc(taskScore), desc(s.task.updatedAt), s.task.num)
+      .orderBy(taskTier, desc(s.task.updatedAt), desc(taskScore), s.task.num)
       .limit(max),
     ctx.db
       .select({
@@ -1144,8 +1221,9 @@ export async function searchMemory(
         ),
       )
       .orderBy(
-        sql`case when ${s.project.slug} = ${qLower} then 0 when lower(${s.project.name}) like ${`${qLower.replace(/[\\%_]/g, "\\$&")}%`} then 1 else 2 end`,
         sql`case when ${s.project.dormantAt} is null and ${s.project.archivedAt} is null then 0 else 1 end`,
+        projTier,
+        desc(projLatestAt),
         desc(projTrgm),
         s.project.slug,
       )

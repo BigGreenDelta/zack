@@ -14,6 +14,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { createMemoryAssistant, type MemoryModelUsageReport } from "../ai/memory.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -47,6 +48,7 @@ import {
   findDuplicateDoc,
   freeDocSlug,
   getMemorySettings,
+  getMonthlyModelBudget,
   requiresDocSuggestion,
   resolveDocBySlugOrAlias,
   syncDocLinks,
@@ -687,17 +689,21 @@ const projectWake = defineOp({
 
 const docSettingsGet = defineOp({
   name: "doc.settings_get",
-  summary: "Read workspace memory, decay and agent limit settings.",
+  summary:
+    "Read workspace memory, decay, agent limits and monthly model budget/spend.",
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    return getMemorySettings(ctx);
+    const settings = await getMemorySettings(ctx);
+    const modelBudget = await getMonthlyModelBudget(ctx, settings);
+    return { ...settings, modelBudget };
   },
 });
 
 const docSettingsSet = defineOp({
   name: "doc.settings_set",
-  summary: "Update workspace memory, decay and agent limit settings.",
+  summary:
+    "Update workspace memory, decay, agent limits and monthly model budget.",
   kind: "write",
   input: z.strictObject({
     projectDormantDays: z.number().int().min(1).max(365).optional(),
@@ -713,6 +719,13 @@ const docSettingsSet = defineOp({
     standDriftEntries: z.number().int().min(1).max(50).optional(),
     upkeepHourBerlin: z.number().int().min(0).max(23).optional(),
     digestHourBerlin: z.number().int().min(0).max(23).optional(),
+    monthlyModelBudgetCents: z
+      .number()
+      .int()
+      .min(0)
+      .max(1000000)
+      .optional()
+      .describe("Monthly server model budget in cents (default 3000 = €30; 0 disables server model)."),
   }),
   async handler(ctx, input) {
     owner(ctx);
@@ -729,7 +742,8 @@ const docSettingsSet = defineOp({
     } else if (Object.keys(input).length > 0) {
       await ctx.audit.update("memory_settings", existing, input);
     }
-    return getMemorySettings(ctx);
+    const settings = await getMemorySettings(ctx);
+    return { ...settings, modelBudget: await getMonthlyModelBudget(ctx, settings) };
   },
 });
 
@@ -813,10 +827,11 @@ function detectStandAgentDrift(doc: typeof s.doc.$inferSelect): boolean {
 
 export async function runMemoryUpkeep(
   ctx: RunContext,
-  opts: { scheduled?: boolean; force?: boolean } = {},
+  opts: { scheduled?: boolean; force?: boolean; adoptPlaybook?: string } = {},
 ) {
   const settings = await getMemorySettings(ctx);
   const dayBerlin = berlinDay(ctx.now);
+  const monthBerlin = dayBerlin.slice(0, 7);
   const hour = berlinHour(ctx.now);
 
   const [priorRun] = await ctx.db
@@ -825,7 +840,7 @@ export async function runMemoryUpkeep(
     .where(eq(s.memoryUpkeepRun.dayBerlin, dayBerlin))
     .limit(1);
 
-  if (opts.scheduled && !opts.force) {
+  if (opts.scheduled && !opts.force && !opts.adoptPlaybook) {
     if (priorRun || hour < settings.upkeepHourBerlin) {
       return {
         skipped: true,
@@ -843,11 +858,13 @@ export async function runMemoryUpkeep(
           orphans: [] as string[],
           oversized: [] as string[],
         },
+        modelSuggestionsCreated: 0,
+        modelCostCents: 0,
         upkeepTasksCreated: 0,
         digestsCreated: 0,
       };
     }
-  } else if (priorRun && !opts.force) {
+  } else if (priorRun && !opts.force && !opts.adoptPlaybook) {
     return {
       skipped: true,
       dayBerlin,
@@ -862,8 +879,34 @@ export async function runMemoryUpkeep(
   const fadedPages: string[] = [];
   let expiredDrafts = 0;
   let expiredSuggestions = 0;
+  let modelSuggestionsCreated = 0;
+  let modelCostCents = 0;
   let upkeepTasksCreated = 0;
   let digestsCreated = 0;
+
+  const assistant =
+    ctx.memoryAssistant !== undefined
+      ? ctx.memoryAssistant
+      : createMemoryAssistant(process.env);
+  let budget = await getMonthlyModelBudget(ctx, settings);
+  const canCallModel = () => Boolean(assistant && !budget.exhausted);
+  const recordUsage = async (
+    job: "stand_refresh" | "merge_proposal" | "playbook_adopt" | "intake_sort",
+    usage: MemoryModelUsageReport,
+    docId?: string,
+  ) => {
+    await ctx.db.insert(s.memoryModelUsage).values({
+      monthBerlin,
+      job,
+      model: usage.model,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      costCents: usage.costCents,
+      docId: docId ?? null,
+    });
+    modelCostCents = Number((modelCostCents + usage.costCents).toFixed(4));
+    budget = await getMonthlyModelBudget(ctx, settings);
+  };
 
   // 1. Project dormancy (14d default; exempt if work in progress, upcoming due date, or active child).
   const activeProjects = await ctx.db
@@ -1071,12 +1114,24 @@ export async function runMemoryUpkeep(
     }
   }
 
-  // 5. Create small upkeep tasks for connected agents (Stand drift, agentNotes contradiction, near-duplicates).
+  // 5. Reading/writing jobs: run through packages/core/src/ai when key & budget are available
+  // (output ONLY as doc_suggestion, never direct rewrite); fall back to small agent task otherwise.
   const activeAgents = await ctx.db
     .select()
     .from(s.actor)
     .where(and(eq(s.actor.kind, "agent"), isNull(s.actor.disabledAt)));
   const docBySlug = new Map(visibleDocs.map((d) => [d.slug, d]));
+
+  async function hasOpenDocSuggestion(docId: string) {
+    const [open] = await ctx.db
+      .select({ id: s.docSuggestion.id })
+      .from(s.docSuggestion)
+      .where(
+        and(eq(s.docSuggestion.docId, docId), isNull(s.docSuggestion.resolvedAt)),
+      )
+      .limit(1);
+    return Boolean(open);
+  }
 
   async function ensureUpkeepTask(
     tag: string,
@@ -1122,10 +1177,103 @@ export async function runMemoryUpkeep(
     upkeepTasksCreated++;
   }
 
+  // Optional targeted playbook adoption of an existing free-text how-to page.
+  if (opts.adoptPlaybook) {
+    const targetDoc = await getDoc(ctx, opts.adoptPlaybook);
+    const ownerId = await docEffectiveOwnerId(ctx, targetDoc);
+    if (canCallModel() && assistant && !(await hasOpenDocSuggestion(targetDoc.id))) {
+      try {
+        const res = await assistant.adoptPlaybook({
+          slug: targetDoc.slug,
+          title: targetDoc.title,
+          bodyMd: targetDoc.bodyMd,
+          standMd: targetDoc.standMd,
+        });
+        await recordUsage("playbook_adopt", res.usage, targetDoc.id);
+        await createDocSuggestion(
+          ctx,
+          targetDoc,
+          {
+            kind: "playbook",
+            playbook: res.playbook,
+            ...(res.standMd ? { standMd: res.standMd } : {}),
+          },
+          res.reason,
+        );
+        await ctx.audit.flush(`Proposed playbook adoption for ${targetDoc.slug}.`);
+        modelSuggestionsCreated++;
+      } catch {
+        await ensureUpkeepTask(
+          `upkeep:playbook:${targetDoc.id}`,
+          `Seite „${targetDoc.title}“ als Playbook strukturieren`,
+          `- Lies \`doc.get ${targetDoc.slug}\` und schlage mit \`doc.update ${targetDoc.slug} --kind playbook\` eine strukturierte Playbook-Fassung vor.`,
+          ownerId,
+          targetDoc.projectId,
+        );
+      }
+    } else if (!(await hasOpenDocSuggestion(targetDoc.id))) {
+      await ensureUpkeepTask(
+        `upkeep:playbook:${targetDoc.id}`,
+        `Seite „${targetDoc.title}“ als Playbook strukturieren`,
+        `- Lies \`doc.get ${targetDoc.slug}\` und schlage mit \`doc.update ${targetDoc.slug} --kind playbook\` eine strukturierte Playbook-Fassung vor.`,
+        ownerId,
+        targetDoc.projectId,
+      );
+    }
+  }
+
   for (const slugItem of staleStand.slice(0, 5)) {
     const doc = docBySlug.get(slugItem);
     if (!doc) continue;
     const ownerId = await docEffectiveOwnerId(ctx, doc);
+    if (canCallModel() && assistant && !(await hasOpenDocSuggestion(doc.id))) {
+      try {
+        const recentEntries = await ctx.db
+          .select({
+            id: s.docEntry.id,
+            at: s.docEntry.at,
+            kind: s.docEntry.kind,
+            source: s.docEntry.source,
+            text: s.docEntry.text,
+          })
+          .from(s.docEntry)
+          .where(
+            and(
+              eq(s.docEntry.docId, doc.id),
+              eq(s.docEntry.reviewState, "accepted"),
+            ),
+          )
+          .orderBy(desc(s.docEntry.at))
+          .limit(12);
+        const res = await assistant.refreshStand({
+          slug: doc.slug,
+          title: doc.title,
+          currentStandMd: doc.standMd,
+          currentAgentNotes: doc.agentNotes,
+          recentEntries,
+          standMaxChars: settings.standMaxChars,
+          agentNotesMaxChars: settings.agentNotesMaxChars,
+        });
+        await recordUsage("stand_refresh", res.usage, doc.id);
+        await createDocSuggestion(
+          ctx,
+          doc,
+          {
+            standMd: res.standMd,
+            ...(res.agentNotes !== undefined &&
+            res.agentNotes !== doc.agentNotes
+              ? { agentNotes: res.agentNotes }
+              : {}),
+          },
+          res.reason,
+        );
+        await ctx.audit.flush(`Proposed Stand refresh for ${doc.slug}.`);
+        modelSuggestionsCreated++;
+        continue;
+      } catch {
+        // Fall through to agent task on model failure.
+      }
+    }
     await ensureUpkeepTask(
       `upkeep:stand:${doc.id}`,
       `Stand von „${doc.title}“ aktualisieren`,
@@ -1153,6 +1301,48 @@ export async function runMemoryUpkeep(
     const docB = docBySlug.get(pair.b);
     if (!docA || !docB) continue;
     const ownerId = await docEffectiveOwnerId(ctx, docA);
+    if (canCallModel() && assistant && !(await hasOpenDocSuggestion(docA.id))) {
+      try {
+        const res = await assistant.proposeMerge({
+          primary: {
+            slug: docA.slug,
+            title: docA.title,
+            standMd: docA.standMd,
+            agentNotes: docA.agentNotes,
+            bodyMd: docA.bodyMd,
+          },
+          secondary: {
+            slug: docB.slug,
+            title: docB.title,
+            standMd: docB.standMd,
+            agentNotes: docB.agentNotes,
+            bodyMd: docB.bodyMd,
+          },
+          standMaxChars: settings.standMaxChars,
+          agentNotesMaxChars: settings.agentNotesMaxChars,
+        });
+        await recordUsage("merge_proposal", res.usage, docA.id);
+        await createDocSuggestion(
+          ctx,
+          docA,
+          {
+            standMd: res.standMd,
+            ...(res.agentNotes !== undefined &&
+            res.agentNotes !== docA.agentNotes
+              ? { agentNotes: res.agentNotes }
+              : {}),
+          },
+          res.reason,
+        );
+        await ctx.audit.flush(
+          `Proposed merge of ${docB.slug} into ${docA.slug}.`,
+        );
+        modelSuggestionsCreated++;
+        continue;
+      } catch {
+        // Fall through to agent task on model failure.
+      }
+    }
     await ensureUpkeepTask(
       `upkeep:dup:${docA.id}:${docB.id}`,
       `Doppelte Seiten „${docA.title}“ / „${docB.title}“ prüfen`,
@@ -1360,6 +1550,9 @@ export async function runMemoryUpkeep(
       orphans,
       oversized,
     },
+    modelSuggestionsCreated,
+    modelCostCents,
+    modelBudget: budget,
     upkeepTasksCreated,
     digestsCreated,
   };
@@ -1383,16 +1576,25 @@ export async function runMemoryUpkeep(
 const docUpkeep = defineOp({
   name: "doc.upkeep",
   summary:
-    "Run deterministic wiki upkeep (dormancy, staleness, lint, daily digest).",
+    "Run wiki upkeep (dormancy, staleness, lint, budgeted model suggestions or agent fallback, daily digest).",
   kind: "write",
   input: z.strictObject({
     force: z
       .boolean()
       .optional()
       .describe("Run again even if today's pass already ran."),
+    adoptPlaybook: slug
+      .optional()
+      .describe(
+        "Propose converting an existing free-text how-to page into a structured playbook suggestion.",
+      ),
   }),
-  async handler(ctx, { force }) {
-    return runMemoryUpkeep(ctx, { scheduled: false, force: !!force });
+  async handler(ctx, { force, adoptPlaybook }) {
+    return runMemoryUpkeep(ctx, {
+      scheduled: false,
+      force: !!force,
+      adoptPlaybook,
+    });
   },
 });
 
@@ -1658,6 +1860,56 @@ async function applyMemoryImport(
     stats.draftPages++;
     return created;
   };
+
+  // Optional server-side sorting of unsorted candidates (missing page/doc/title) when model & budget are available.
+  const unsortedIndexes = input.items
+    .map((item, idx) =>
+      item.confidence >= input.minConfidence &&
+      !item.doc &&
+      !item.page &&
+      !item.title
+        ? idx
+        : -1,
+    )
+    .filter((i) => i >= 0);
+  if (unsortedIndexes.length > 0) {
+    const settings = await getMemorySettings(ctx);
+    const assistant =
+      ctx.memoryAssistant !== undefined
+        ? ctx.memoryAssistant
+        : createMemoryAssistant(process.env);
+    const budget = await getMonthlyModelBudget(ctx, settings);
+    if (assistant && !budget.exhausted) {
+      const sorted = await assistant.sortIntakeCandidates({
+        existingPages: allVisibleDocs.slice(0, 80).map((d) => ({
+          slug: d.slug,
+          title: d.title,
+          aliases: d.aliases ?? [],
+          entityType: d.entityType,
+        })),
+        candidates: unsortedIndexes.slice(0, 50).map((idx) => ({
+          index: idx,
+          page: input.items[idx].page,
+          text: input.items[idx].text,
+          source: input.items[idx].source,
+        })),
+      });
+      await ctx.db.insert(s.memoryModelUsage).values({
+        monthBerlin: berlinDay(ctx.now).slice(0, 7),
+        job: "intake_sort",
+        model: sorted.usage.model,
+        inputTokens: sorted.usage.inputTokens,
+        outputTokens: sorted.usage.outputTokens,
+        costCents: sorted.usage.costCents,
+      });
+      for (const a of sorted.assignments) {
+        const item = input.items[a.index];
+        if (!item) continue;
+        if (a.slug) item.doc = a.slug;
+        else if (a.proposedTitle) item.title = a.proposedTitle;
+      }
+    }
+  }
 
   for (const item of input.items) {
     if (item.confidence < input.minConfidence) {

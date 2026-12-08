@@ -858,8 +858,8 @@ const sweep = defineOp({
     result.notified +=
       ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     await sweepRoutines(ctx);
-    const upkeep = await runMemoryUpkeep(ctx, { scheduled: true });
-    return { ...result, upkeep };
+    await runMemoryUpkeep(ctx, { scheduled: true });
+    return result;
   },
 });
 export const systemOps = [prime, search, historyList, revert, sweep] as const;

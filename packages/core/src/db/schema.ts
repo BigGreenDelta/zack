@@ -1631,6 +1631,9 @@ export const memorySettings = pgTable(
     standDriftEntries: integer("stand_drift_entries").notNull().default(3),
     upkeepHourBerlin: integer("upkeep_hour_berlin").notNull().default(2),
     digestHourBerlin: integer("digest_hour_berlin").notNull().default(8),
+    monthlyModelBudgetCents: integer("monthly_model_budget_cents")
+      .notNull()
+      .default(3000),
   },
   (t) => [
     check(
@@ -1639,7 +1642,7 @@ export const memorySettings = pgTable(
     ),
     check(
       "memory_settings_bounds",
-      sql`${t.projectDormantDays} between 1 and 365 and ${t.pageVerifyDays} between 7 and 730 and ${t.playbookVerifyDays} between 7 and 365 and ${t.staleFadeGraceDays} between 1 and 180 and ${t.draftExpireDays} between 1 and 180 and ${t.agentMaxPagesPerDay} between 1 and 100 and ${t.agentMaxSuggestionsPerDay} between 1 and 200 and ${t.standMaxChars} between 300 and 4000 and ${t.agentNotesMaxChars} between 500 and 12000 and ${t.oversizedDocChars} between 2000 and 100000 and ${t.standDriftEntries} between 1 and 50 and ${t.upkeepHourBerlin} between 0 and 23 and ${t.digestHourBerlin} between 0 and 23`,
+      sql`${t.projectDormantDays} between 1 and 365 and ${t.pageVerifyDays} between 7 and 730 and ${t.playbookVerifyDays} between 7 and 365 and ${t.staleFadeGraceDays} between 1 and 180 and ${t.draftExpireDays} between 1 and 180 and ${t.agentMaxPagesPerDay} between 1 and 100 and ${t.agentMaxSuggestionsPerDay} between 1 and 200 and ${t.standMaxChars} between 300 and 4000 and ${t.agentNotesMaxChars} between 500 and 12000 and ${t.oversizedDocChars} between 2000 and 100000 and ${t.standDriftEntries} between 1 and 50 and ${t.upkeepHourBerlin} between 0 and 23 and ${t.digestHourBerlin} between 0 and 23 and ${t.monthlyModelBudgetCents} between 0 and 1000000`,
     ),
   ],
 );
@@ -1796,3 +1799,23 @@ export const memoryUpkeepRun = pgTable("memory_upkeep_run", {
   ranAt: time("ran_at").notNull(),
   summary: jsonb("summary").$type<Record<string, unknown>>().notNull(),
 });
+
+export const memoryModelUsage = pgTable(
+  "memory_model_usage",
+  {
+    id: id(),
+    createdAt: created(),
+    monthBerlin: text("month_berlin").notNull(),
+    job: text("job")
+      .$type<
+        "stand_refresh" | "merge_proposal" | "playbook_adopt" | "intake_sort"
+      >()
+      .notNull(),
+    model: text("model").notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    costCents: numeric("cost_cents", { mode: "number" }).notNull().default(0),
+    docId: uuid("doc_id").references(() => doc.id, { onDelete: "set null" }),
+  },
+  (t) => [index().on(t.monthBerlin)],
+);
