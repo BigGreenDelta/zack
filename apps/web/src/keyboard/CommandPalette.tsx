@@ -184,8 +184,12 @@ function Palette({ close }: { close: () => void }) {
     staleTime: 60_000,
     retry: false,
   });
+  // Only a parse of what is in the field right now: a deferred "Freitag" must
+  // not act while the field already says "Montag".
   const parsedDate =
-    deferred.length >= 2 && dateQuery.data ? dateQuery.data : undefined;
+    deferred === trimmed && deferred.length >= 2 && dateQuery.data
+      ? dateQuery.data
+      : undefined;
 
   const currentProjectSlug = pathname.match(/^\/projekte\/([^/]+)$/)?.[1];
   const currentProject = currentProjectSlug
