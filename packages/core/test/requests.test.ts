@@ -6,6 +6,7 @@ import {
   type Actor,
   callOp,
   EventBus,
+  invokeOpWithEvents,
   type OpContext,
   provisionActor,
   schema,
@@ -534,4 +535,38 @@ it("enforces owner action policy on the actual run dispatch inputs", async () =>
       })
     ).consumedAt,
   ).toBeTruthy();
+});
+
+it("allows only the agent owner to reverse profile or action policy changes", async () => {
+  const hour = 17;
+  const agent = "other-owners-agent";
+  await callOp(ctx(outsider, hour), "agent.create", { handle: agent });
+  const policy = await invokeOpWithEvents(
+    ctx(outsider, hour),
+    "agent.action-policy",
+    {
+      agent,
+      actionKind: "delete",
+      mode: "never",
+    },
+  );
+  const profile = await invokeOpWithEvents(
+    ctx(outsider, hour),
+    "agent.profile",
+    {
+      agent,
+      description: "Test",
+      tags: ["browser"],
+      allowed: ["browser"],
+    },
+  );
+  for (const id of [profile.events?.[0], policy.events?.[0]]) {
+    expect(id).toBeTruthy();
+    await expect(
+      callOp(ctx(owner, hour), "history.revert", { id: id ?? "" }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      callOp(ctx(outsider, hour), "history.revert", { id: id ?? "" }),
+    ).resolves.toMatchObject({ revertsId: id });
+  }
 });

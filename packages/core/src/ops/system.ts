@@ -901,6 +901,18 @@ const revert = defineOp({
         .from(s.actor)
         .where(eq(s.actor.id, actorId));
       if (
+        change.entity === "actor" &&
+        ["actionPolicy", "capabilityProfile"].some(
+          (field) =>
+            JSON.stringify(change.before?.[field] ?? null) !==
+            JSON.stringify(change.after?.[field] ?? null),
+        ) &&
+        (ctx.actor.kind !== "human" || person?.ownerId !== ctx.actor.id)
+      )
+        forbidden(
+          "Only the agent owner can reverse an agent policy or profile change.",
+        );
+      if (
         ctx.actor.role !== "owner" &&
         person?.id !== ctx.actor.id &&
         person?.ownerId !== ctx.actor.id &&
