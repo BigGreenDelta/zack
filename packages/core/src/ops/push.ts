@@ -27,6 +27,7 @@ function ownedDevice(ctx: RunContext, id: string) {
 
 const list = defineOp({
   name: "push.list",
+  mcp: "code-only",
   summary: "List my registered Web Push devices and the public VAPID key.",
   kind: "read",
   input: z.strictObject({}),
@@ -46,6 +47,7 @@ const list = defineOp({
 
 const subscribe = defineOp({
   name: "push.subscribe",
+  mcp: "code-only",
   summary: "Register a Web Push subscription for my browser.",
   kind: "write",
   input: z.strictObject({
@@ -95,6 +97,7 @@ const subscribe = defineOp({
 
 const unsubscribe = defineOp({
   name: "push.unsubscribe",
+  mcp: "code-only",
   summary: "Remove one of my Web Push devices.",
   kind: "destructive",
   positional: ["id"],
@@ -118,6 +121,7 @@ const unsubscribe = defineOp({
 
 const test = defineOp({
   name: "push.test",
+  mcp: "code-only",
   summary: "Queue a test notification for one of my Web Push devices.",
   kind: "write",
   positional: ["id"],

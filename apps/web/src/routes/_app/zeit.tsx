@@ -16,7 +16,7 @@ import { Button } from "../../ui/Button";
 import { IconClock } from "../../ui/icons";
 import { PageTabs } from "../../ui/PageTabs";
 
-const tabs = [
+export const zeitTabs = [
   { id: "tag", label: "Tag" },
   { id: "woche", label: "Woche" },
   { id: "kalender", label: "Kalender" },
@@ -24,12 +24,12 @@ const tabs = [
   { id: "team", label: "Team", owner: true },
   { id: "abrechnung", label: "Abrechnung", owner: true },
 ] as const;
-export type TimeTab = (typeof tabs)[number]["id"];
+export type TimeTab = (typeof zeitTabs)[number]["id"];
 type TimeSearch = { tab?: TimeTab; week?: string; person?: string };
 
 export const Route = createFileRoute("/_app/zeit")({
   validateSearch: (search: Record<string, unknown>): TimeSearch => ({
-    tab: tabs.find(({ id }) => id === search.tab)?.id,
+    tab: zeitTabs.find(({ id }) => id === search.tab)?.id,
     week:
       typeof search.week === "string" &&
       /^\d{4}-\d{2}-\d{2}$/.test(search.week) &&
@@ -51,7 +51,7 @@ function Zeit() {
   const today = timer?.today ?? localDate(new Date(), zone);
   const week = search.week ?? monday(today);
   const owner = me.role === "owner";
-  const visible = tabs.filter((item) => !("owner" in item) || owner);
+  const visible = zeitTabs.filter((item) => !("owner" in item) || owner);
   const tab = visible.find(({ id }) => id === search.tab)?.id ?? "tag";
   const setWeek = (next: string) => {
     void navigate({

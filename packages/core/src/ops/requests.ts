@@ -1283,6 +1283,7 @@ const stop = defineOp({
 
 const setAutonomy = defineOp({
   name: "agent.autonomy",
+  mcp: "code-only",
   kind: "write",
   summary: "Set the default for your own agents.",
   positional: ["preset"],
@@ -1344,6 +1345,7 @@ const setAutonomy = defineOp({
 const tagList = z.array(slug).max(8);
 export const capabilityProfile = defineOp({
   name: "agent.profile",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Set a profile and exact standing handoff tags for an agent you own.",
