@@ -15,7 +15,8 @@ export const terms = {
   alle: "Jede offene Aufgabe im Team, als Liste, Board, Tabelle oder Graph.",
   team: "Wer gerade woran arbeitet, Menschen und Agents.",
   wiki: "Wissen des Teams, für Menschen und Agents.",
-  verlauf: "Jede Änderung, auch von Agents. Alles lässt sich zurücknehmen.",
+  verlauf:
+    "Jede Änderung, auch von Agents. Was sich zurücknehmen lässt, hat einen Pfeil zurück.",
   agents: "Agents verbinden: Prompt kopieren, Tokens, was sie zuletzt taten.",
   fokus: "Woran ein Produkt gerade vor allem arbeitet: Sales oder Produkt.",
   stand:

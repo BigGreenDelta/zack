@@ -89,10 +89,15 @@ const Entry = memo(function Entry({
   const agent = event.actorKind === "agent";
   const automatic = event.op === "sweep";
   const { target } = description;
+  // Mirrors what history.revert refuses: a signed-in identity, push
+  // subscriptions, agent runs, and source processing (drafts are rejected one
+  // by one instead). No button that can only fail.
   const canRevert =
     !reverted &&
     event.op !== "actor.provision" &&
-    event.entity !== "push_subscription";
+    event.entity !== "push_subscription" &&
+    event.entity !== "agent_run" &&
+    event.entity !== "source";
   const via = viaLabel[event.via];
   const line = (
     <>
@@ -322,7 +327,7 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
   if (isError && !data) return <EmptyState>{errorText(error)}</EmptyState>;
   if (!days.length)
     return (
-      <EmptyState hint="Jede Änderung, auch von Agents, landet hier und lässt sich zurücknehmen.">
+      <EmptyState hint="Jede Änderung, auch von Agents, landet hier. Fast alles lässt sich zurücknehmen.">
         {agentsOnly ? "Keine Änderungen von Agents." : "Noch nichts passiert."}
       </EmptyState>
     );
