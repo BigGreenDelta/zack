@@ -23,16 +23,23 @@ export const projectColors = [
 
 /**
  * The colour for a new top-level project: the first bead no other active
- * top-level project wears, else the least used one.
+ * top-level project wears, else the least used one. Beads in `avoid` (say,
+ * the neighbours in the rail) are skipped while another bead is left.
  */
-export function pickProjectColor(used: readonly (string | null)[]) {
+export function pickProjectColor(
+  used: readonly (string | null)[],
+  avoid: readonly string[] = [],
+) {
   const counts = new Map<string, number>(projectColors.map((c) => [c, 0]));
   for (const color of used) {
     const key = color?.toLowerCase();
     if (key && counts.has(key)) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  let best: string = projectColors[0];
-  for (const color of projectColors)
+  const skip = new Set(avoid.map((c) => c.toLowerCase()));
+  const open = projectColors.filter((c) => !skip.has(c));
+  const pool = open.length ? open : projectColors;
+  let best: string = pool[0];
+  for (const color of pool)
     if ((counts.get(color) ?? 0) < (counts.get(best) ?? 0)) best = color;
   return best;
 }
