@@ -134,6 +134,8 @@ function NewAgent({ onDone }: { onDone: () => void }) {
     event.preventDefault();
     if (busy) return;
     if (!handlePattern.test(handle)) return setError(handleRule);
+    if (taken.has(handle))
+      return setError("Das Kürzel ist schon vergeben. Nimm ein anderes.");
     setBusy(true);
     setError(null);
     try {
@@ -171,7 +173,10 @@ function NewAgent({ onDone }: { onDone: () => void }) {
             value={name}
             maxLength={120}
             placeholder="Claude Code auf dem Laptop"
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
             onKeyDown={cancelOnEscape}
           />
         </div>

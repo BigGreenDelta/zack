@@ -110,7 +110,10 @@ function SettingsForm({ close }: { close: () => void }) {
             value={name}
             maxLength={120}
             autoComplete="name"
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
           />
         </div>
         <div className="flex flex-col gap-1.5">

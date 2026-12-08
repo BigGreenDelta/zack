@@ -13,6 +13,7 @@ import type {
   OpOutput,
 } from "@zack/core";
 import { useEffect } from "react";
+import { translateError } from "./errors";
 import { serverOp } from "./server-op";
 
 export const createQueryClient = () =>
@@ -99,21 +100,17 @@ export const opQuery = <N extends OpName>(name: N, input: OpInput<N>) =>
   });
 
 /**
- * German text for an error from `op`. The server answers in English; the
- * text-limit messages it uses are translated, anything else is shown as sent.
+ * German text for an error from `op`, for people. See `translateError`.
  */
 export function errorText(error: unknown) {
-  if (!(error instanceof ApiError)) return "Etwas ist schiefgelaufen.";
-  const long = /^Too long: (\d+)\/(\d+)\b/.exec(error.message);
-  if (long) return `Zu lang: ${long[1]}/${long[2]} Zeichen. Bitte kürzen.`;
-  const prose =
-    /^Too many prose (paragraphs|sentences): (\d+) \(limit (\d+)\)/.exec(
-      error.message,
-    );
-  if (prose)
-    return `Zu viel Fließtext: ${prose[2]}/${prose[3]} ${prose[1] === "paragraphs" ? "Absätze" : "Sätze"}.`;
-  if (error.code === "unauthorized") return "Bitte neu anmelden.";
-  return error.message;
+  if (error instanceof ApiError)
+    return translateError(error.code, error.message, error.hint);
+  if (
+    error instanceof Error &&
+    /[äöüß]|^(Nichts|Keine|Hochladen)/.test(error.message)
+  )
+    return error.message;
+  return "Etwas ist schiefgelaufen. Versuch es gleich noch mal.";
 }
 
 /**

@@ -113,7 +113,10 @@ export function StandCard({
             aria-label="Stand des Projekts"
             aria-invalid={error ? true : undefined}
             placeholder="Was ist gerade der Stand? Kurz, für Menschen und Agents."
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setError(null);
+            }}
             onFocus={(event) =>
               event.currentTarget.setSelectionRange(
                 event.currentTarget.value.length,

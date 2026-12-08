@@ -1,7 +1,7 @@
 import type { OpInput } from "@zack/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
-import { ApiError, errorText, op } from "../lib/api";
+import { errorText, op } from "../lib/api";
 import { toast, undoToast } from "../ui/Toast";
 
 /**
@@ -17,19 +17,6 @@ export async function revertLatest(
   const event = events.find((e) => e.op === opName);
   if (!event) throw new Error("Nichts mehr rückgängig zu machen.");
   return op("history.revert", { id: event.id });
-}
-
-/** The server's revert conflicts, in German. */
-export function revertError(error: unknown) {
-  if (error instanceof ApiError) {
-    if (error.message.startsWith("This record changed after the event"))
-      return "Das wurde danach noch einmal geändert. Erst die neueren Änderungen rückgängig machen.";
-    if (error.message.startsWith("This event has already been reverted"))
-      return "Das ist schon rückgängig gemacht.";
-    if (error.message.startsWith("Agents may only revert"))
-      return "Agents dürfen nur Änderungen von Agents rückgängig machen.";
-  }
-  return errorText(error);
 }
 
 const UNDO_MS = 6000;
@@ -52,11 +39,7 @@ export function useUndo() {
       await undo();
       toast("Rückgängig gemacht.");
     } catch (error) {
-      toast.error(
-        error instanceof Error && !(error instanceof ApiError)
-          ? error.message
-          : errorText(error),
-      );
+      toast.error(errorText(error));
     }
   }, []);
 

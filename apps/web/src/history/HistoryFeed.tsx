@@ -16,6 +16,7 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
+import { FieldMessage } from "../ui/Input";
 import { IconChevron, IconHistory, IconSpark, IconUndo } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { ChangeDetail } from "./ChangeDetail";
@@ -29,7 +30,6 @@ import {
 } from "./describe";
 
 import { type HistoryFilters, historyQuery } from "./queries";
-import { revertError } from "./undo";
 
 const viaLabel: Record<string, string> = {
   cli: "über die CLI",
@@ -228,9 +228,9 @@ function RevertDialog({
     >
       <div className="px-5 pt-3 pb-5">
         {revert.error && (
-          <p role="alert" className="mb-3 text-meta text-danger">
-            {revertError(revert.error)}
-          </p>
+          <div className="mb-3">
+            <FieldMessage>{errorText(revert.error)}</FieldMessage>
+          </div>
         )}
         <p className="text-meta text-text-2">
           Der vorherige Zustand wird wiederhergestellt. Das steht danach selbst

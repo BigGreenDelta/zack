@@ -172,7 +172,10 @@ function NewToken({
           maxLength={120}
           placeholder="Wofür? z. B. Laptop, CI"
           aria-label="Name des Tokens"
-          onChange={(event) => setName(event.target.value)}
+          onChange={(event) => {
+            setName(event.target.value);
+            setError(null);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.stopPropagation();
