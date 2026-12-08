@@ -293,7 +293,7 @@ it("wakes a waiting handoff run without copying a credential from a human commen
   await expect(
     callOp(ctx(owner, -2), "run.resume", { id: turn.id, answer: sensitive }),
   ).rejects.toThrow("private credential");
-  await callOp(ctx(owner, -1), "comment.add", { id: child, body: sensitive });
+  await callOp(ctx(owner, -1), "comment.add", { id: child, text: sensitive });
   const resumed = await database.db.query.agentRun.findFirst({
     where: eq(schema.agentRun.id, turn.id),
   });
