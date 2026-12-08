@@ -1,19 +1,37 @@
 import { type CSSProperties, useSyncExternalStore } from "react";
 import { Toaster as SonnerToaster, toast as sonner } from "sonner";
 import { Kbd } from "./Kbd";
+import { usePhone } from "./media";
 
 /**
  * Something docked at the bottom (the composer) is open: toasts move to the
  * top so they never cover its controls.
  */
 let bottomTaken = 0;
+let panelOpen = 0;
 const listeners = new Set<() => void>();
+const notify = () => {
+  for (const listener of listeners) listener();
+};
 export function takeBottom() {
   bottomTaken += 1;
-  for (const listener of listeners) listener();
+  notify();
   return () => {
     bottomTaken -= 1;
-    for (const listener of listeners) listener();
+    notify();
+  };
+}
+/**
+ * The detail panel is open: on a wide screen toasts centre in the space left
+ * of it; on a phone, where it fills the screen, they sit just above its
+ * comment field, over content that scrolls, never over a control.
+ */
+export function takePanel() {
+  panelOpen += 1;
+  notify();
+  return () => {
+    panelOpen -= 1;
+    notify();
   };
 }
 const subscribe = (listener: () => void) => {
@@ -26,19 +44,32 @@ const subscribe = (listener: () => void) => {
  * (right of the rail), above the phone dock.
  */
 export function Toaster() {
-  const top = useSyncExternalStore(
+  const phone = usePhone();
+  const panel = useSyncExternalStore(
+    subscribe,
+    () => panelOpen > 0,
+    () => false,
+  );
+  const docked = useSyncExternalStore(
     subscribe,
     () => bottomTaken > 0,
     () => false,
   );
+  const top = docked;
   return (
     <SonnerToaster
       position={top ? "top-center" : "bottom-center"}
       offset={24}
-      mobileOffset={top ? { top: 16 } : { bottom: 108 }}
+      mobileOffset={top ? { top: 16 } : { bottom: panel && phone ? 76 : 108 }}
       gap={8}
       // Sonner's list is as wide as the toast, so the toast is centred too.
-      style={{ "--width": "420px" } as CSSProperties}
+      style={
+        {
+          "--width": "420px",
+          // The panel is 480 px wide plus its 10 px margin.
+          "--toast-room": panel ? "490px" : "0px",
+        } as CSSProperties
+      }
       visibleToasts={3}
       toastOptions={{
         unstyled: true,

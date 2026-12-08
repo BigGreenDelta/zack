@@ -1,11 +1,12 @@
 import { Dialog as Base } from "@base-ui/react/dialog";
 import { Drawer } from "@base-ui/react/drawer";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, useEffect } from "react";
 import { type Scope, useScope } from "../keyboard/registry";
 import { Button } from "./Button";
 import { cx } from "./cx";
 import { IconClose } from "./icons";
 import { usePhone } from "./media";
+import { takePanel } from "./Toast";
 
 type DialogProps = {
   open: boolean;
@@ -150,6 +151,8 @@ export function Sheet({
 }) {
   useScope(scope, open);
   const phone = usePhone();
+  // Toasts make room for the panel instead of covering it.
+  useEffect(() => (open ? takePanel() : undefined), [open]);
   return (
     <Drawer.Root
       open={open}

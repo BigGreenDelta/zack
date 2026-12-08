@@ -1224,6 +1224,10 @@
 /* Toasts centre on the work surface, not on the window with the rail. */
 @media (min-width: 768px) {
   :root [data-sonner-toaster][data-x-position="center"] {
-    left: calc(var(--rail) + (100vw - var(--rail)) / 2);
+    left: calc(
+      var(--rail) +
+      (100vw - var(--rail) - var(--toast-room, 0px)) /
+      2
+    );
   }
 }
