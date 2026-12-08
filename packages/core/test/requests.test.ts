@@ -1689,3 +1689,200 @@ it("acknowledges the actual assigning agent once and delivers a human decline wi
     }),
   );
 });
+
+it("withdraws an addressed question for its asker or their owner and wakes both waits", async () => {
+  const hour = 360;
+  for (const by of [owner, requester]) {
+    const row = await callOp(ctx(requester, hour), "request.ask", {
+      ...question(hour),
+      to: outsider.handle,
+      riskyFallback: true,
+    });
+    const list = (actor: Actor) =>
+      callOp(ctx(actor, hour), "request.list", { outgoing: true, id: row.id });
+    expect((await list(owner)).requests.map((r) => r.id)).toEqual([row.id]);
+    expect((await list(outsider)).requests).toEqual([]);
+    for (const actor of [outsider, receiver]) {
+      await expect(
+        callOp(ctx(actor, hour), "request.stop", {
+          id: row.id,
+          reason: "Schon entschieden.",
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    }
+    await expect(
+      callOp(ctx(requester, hour), "request.stop", { id: row.id }),
+    ).rejects.toThrow("reason");
+    await expect(
+      callOp(ctx(requester, hour), "request.stop", {
+        id: row.id,
+        reason: "  ",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    const latest = await database.db.query.agentSignal.findFirst({
+      orderBy: (s, { desc }) => desc(s.cursor),
+    });
+    const waiting = callOp(ctx(requester, hour), "request.wait", {
+      id: row.id,
+      seconds: 3,
+    });
+    const addressed = callOp(ctx(requester, hour), "request.wait", {
+      since: latest?.cursor ?? 0,
+      seconds: 3,
+    });
+    const reason = "Entscheidung liegt vor.";
+    const { data: withdrawn, events } = await invokeOpWithEvents(
+      ctx(by, hour),
+      "request.stop",
+      { id: row.id, reason },
+    );
+    if (!events?.length) throw new Error("Missing withdrawal audit event");
+    if (by.id === requester.id)
+      await expect(
+        callOp(ctx(outsider, hour), "history.revert", { id: events[0] }),
+      ).rejects.toThrow("withdrawn");
+    expect(withdrawn).toMatchObject({
+      state: "withdrawn",
+      status: "canceled",
+      answer: null,
+      answeredAt: null,
+      fallbackAt: null,
+      question: { withdrawal: { by: by.handle, actorId: by.id, reason } },
+    });
+    expect(await waiting).toMatchObject({ state: "withdrawn" });
+    expect(await addressed).toMatchObject({
+      events: expect.arrayContaining([
+        expect.objectContaining({
+          requestId: row.id,
+          outcome: expect.objectContaining({
+            withdrawn: { by: by.handle, actorId: by.id, reason },
+          }),
+        }),
+      ]),
+    });
+    expect((await list(owner)).requests).toEqual([]);
+    expect(
+      (
+        await callOp(ctx(outsider, hour), "request.list", {
+          id: row.id,
+          open: true,
+        })
+      ).requests,
+    ).toEqual([]);
+    const notices = (
+      await callOp(ctx(outsider, hour), "inbox.list", { includeAllKinds: true })
+    ).filter((i) => i.requestId === row.id);
+    expect(notices).toMatchObject([
+      {
+        action: "withdrawn",
+        title: expect.stringContaining(`@${by.handle}: ${reason}`),
+      },
+    ]);
+    await expect(
+      callOp(ctx(outsider, hour), "request.answer", {
+        id: row.id,
+        reply: "Erster Weg",
+      }),
+    ).rejects.toThrow("withdrawn");
+    await expect(
+      callOp(ctx(by, hour), "request.stop", { id: row.id, reason }),
+    ).rejects.toThrow("withdrawn. Read");
+    const push = {
+      origin: "https://zack.example.test",
+      publicKey: "test",
+      send: vi.fn(async () => 201),
+    };
+    await callOp({ ...ctx(owner, hour + 0.05), push }, "sweep", {});
+    await callOp(ctx(owner, hour + 0.2), "sweep", {});
+    expect(
+      await callOp(ctx(requester, hour + 1), "request.wait", {
+        id: row.id,
+        seconds: 0,
+      }),
+    ).toMatchObject({
+      state: "withdrawn",
+      fallbackAt: null,
+      remindedAt: null,
+      answeredAt: null,
+    });
+    expect(
+      (await callOp(ctx(requester, hour + 1), "prime", {})).requests?.some(
+        (r) => r.id === row.id,
+      ),
+    ).toBeFalsy();
+    await expect(
+      callOp(ctx(requester, hour + 1), "request.ack", {
+        id: row.id,
+        outcome: "fallback",
+      }),
+    ).rejects.toThrow("outcome changed");
+  }
+});
+
+it("lets an agent replace a withdrawn clarification without recording an answer", async () => {
+  const hour = 361;
+  const task = await callOp(ctx(owner, hour), "task.create", {
+    title: "Entwurf prüfen",
+    assignee: requester.handle,
+  });
+  const input = {
+    task: task.num,
+    questions: [
+      {
+        question: "Welches Format?",
+        options: ["Text", "Tabelle"],
+        recommended: "Text",
+      },
+    ],
+    deadline: at(hour + 1).toISOString(),
+  };
+  const first = await callOp(ctx(requester, hour), "request.clarify", input);
+  await callOp(ctx(requester, hour), "request.stop", {
+    id: first.id,
+    reason: "Fragestellung geändert.",
+  });
+  const next = await callOp(ctx(requester, hour), "request.clarify", input);
+  expect(next.id).not.toBe(first.id);
+  expect(next.state).toBe("pending");
+});
+
+it("explains answered, expired and closed requests without changing their outcomes", async () => {
+  const hour = 362;
+  const task = await callOp(ctx(owner, hour), "task.create", {
+    title: "Frage zum Entwurf",
+  });
+  const closed = await callOp(ctx(requester, hour), "request.ask", {
+    ...question(hour),
+    task: task.num,
+  });
+  const answered = await callOp(
+    ctx(requester, hour),
+    "request.ask",
+    question(hour),
+  );
+  const expired = await callOp(
+    ctx(requester, hour),
+    "request.ask",
+    question(hour),
+  );
+  await callOp(ctx(owner, hour), "request.answer", {
+    id: answered.id,
+    reply: "Erster Weg",
+  });
+  await callOp(ctx(owner, hour), "task.status", {
+    id: task.num,
+    status: "trash",
+  });
+  for (const [row, status] of [
+    [closed, "closed"],
+    [answered, "answered"],
+    [expired, "fallback"],
+  ] as const) {
+    await expect(
+      callOp(ctx(requester, hour + 1), "request.stop", {
+        id: row.id,
+        reason: "Erledigt.",
+      }),
+    ).rejects.toThrow(`${status}. Read its outcome`);
+  }
+});
