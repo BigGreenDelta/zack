@@ -34,21 +34,12 @@ export function usePlaybooks(input: OpInput<"playbook.list"> = {}) {
   return useQuery(playbooksListQuery(input));
 }
 
-export function useRoundStatus() {
-  return useQuery({
-    ...roundStatusQuery,
-    refetchInterval: (query) =>
-      query.state.data && !query.state.data.closedAt ? 10_000 : false,
-  });
-}
-
 export function useIdeaMutations() {
   const client = useQueryClient();
 
   const invalidate = useCallback(() => {
     void client.invalidateQueries({ queryKey: ["op", "idea.list"] });
     void client.invalidateQueries({ queryKey: ["op", "idea.get"] });
-    void client.invalidateQueries({ queryKey: ["op", "idea.round.status"] });
     void client.invalidateQueries({ queryKey: ["op", "experiment.list"] });
     void client.invalidateQueries({ queryKey: ["op", "evidence.list"] });
     void client.invalidateQueries({ queryKey: ["op", "playbook.list"] });

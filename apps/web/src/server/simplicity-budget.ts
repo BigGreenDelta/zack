@@ -280,26 +280,33 @@ function pageTabs() {
   const zeitTabs = array(parse("routes/_app/zeit.tsx"), "zeitTabs");
   const ids = (tabs: readonly ts.Expression[]) =>
     tabs.map((tab) => literal(property(tab, "id")));
+  // The other areas render their tabs from `areaViews` (the menu behind
+  // "Mehr Ansichten" is not a tab), so the counter reads the same arrays.
+  const views = parse("shell/views.ts");
   const pages = {
-    "alle.tsx": ids(array(parse("views/registry.ts"), "views")),
-    "asse.tsx": array(parse("routes/_app/asse.tsx"), "asseTabs").map((tab) =>
-      literal(ts.isArrayLiteralExpression(tab) ? tab.elements[0] : undefined),
-    ),
-    "ideen.index.tsx": array(parse("ideas/model.ts"), "ideaViews").map(literal),
-    "projekte.$slug.tsx": ids(
-      array(parse("routes/_app/projekte.$slug.tsx"), "projectTabs"),
-    ),
+    "alle.tsx": array(views, "alleTabs").map(literal),
+    "asse.tsx": array(views, "asseTabs").map(literal),
+    "ideen.index.tsx": array(views, "ideaTabs").map(literal),
+    "projekte.$slug.tsx": array(views, "projectTabs").map(literal),
     "zeit.tsx": ids(zeitTabs),
   };
-  const tabProps: Record<string, string> = {
-    "alle.tsx": "{views.map((v)=>({id:v.idasAlleView,label:v.label}))}",
-    "asse.tsx":
-      "{asseTabs.map(([id,label])=>({id,label,hint:asseTabHint[id]}))}",
-    "ideen.index.tsx":
-      "{ideaViews.map((view)=>({id:view,label:ideaViewLabel[view],hint:ideaViewHint[view]}))}",
-    "projekte.$slug.tsx": "{projectTabs}",
-    "zeit.tsx": "{visible.map(({id,label})=>({id,label}))}",
+  const switchers: Record<string, [string, string]> = {
+    "alle.tsx": ["routes/_app/alle.tsx", "{areaViews.alle}"],
+    "asse.tsx": ["routes/_app/asse.tsx", "{areaViews.asse}"],
+    "ideen.index.tsx": ["routes/_app/ideen.index.tsx", "{areaViews.ideen}"],
+    "projekte.$slug.tsx": ["projects/ProjectHeader.tsx", "{areaViews.projekt}"],
   };
+  for (const [page, [path, expected]] of Object.entries(switchers)) {
+    const found = jsx(parse(path)).filter(
+      (element) => tag(element) === "ViewSwitcher",
+    );
+    if (
+      found.length !== 1 ||
+      compactSource(jsxAttribute(found[0], "views")?.getText() ?? "") !==
+        expected
+    )
+      throw new Error(`Update the simplicity tab sources for ${page}.`);
+  }
   const routes = new URL("routes/_app/", sourceRoot);
   for (const file of readdirSync(routes, {
     recursive: true,
@@ -307,19 +314,18 @@ function pageTabs() {
   })) {
     if (!file.endsWith(".tsx")) continue;
     const source = readFileSync(new URL(file, routes), "utf8");
-    if (!source.includes("<PageTabs") && !Object.hasOwn(tabProps, file))
-      continue;
+    if (!source.includes("<PageTabs")) continue;
     const tabs = jsx(parse(`routes/_app/${file}`)).filter(
       (element) => tag(element) === "PageTabs",
     );
     if (
+      file !== "zeit.tsx" ||
       tabs.length !== 1 ||
       compactSource(jsxAttribute(tabs[0], "tabs")?.getText() ?? "") !==
-        tabProps[file]
+        "{visible.map(({id,label})=>({id,label}))}"
     )
       throw new Error(`Update the simplicity tab sources for ${file}.`);
     if (
-      file === "zeit.tsx" &&
       !compactSource(source).includes(
         'constvisible=zeitTabs.filter((item)=>!("owner"initem)||owner);',
       )

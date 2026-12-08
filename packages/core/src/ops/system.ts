@@ -609,29 +609,58 @@ const search = defineOp({
 });
 
 const cursor = alias(s.event, "cursor");
+/** The snapshot fields the history feed prints, so search finds what it shows. */
+const historyTextKeys = [
+  "title",
+  "name",
+  "statusText",
+  "label",
+  "sentence",
+  "body",
+  "text",
+  "statement",
+  "hypothesis",
+  "result",
+  "handle",
+] as const;
 
 const historyList = defineOp({
   name: "history.list",
   summary: "Read the audit trail.",
   kind: "read",
   input: z.strictObject({
+    query: z.string().trim().max(160).optional(),
+    lastWeek: z.boolean().optional(),
     actor: actorRef.optional(),
-    agentsOnly: z.boolean().optional().describe("Only agent events."),
+    agentsOnly: z.boolean().optional(),
     project: projectRef.optional(),
     before: recordId.optional().describe("Event ID cursor."),
     task: taskRef.optional(),
-    entity: z.enum(s.entity.enumValues).optional().describe("Entity type."),
+    entity: z.enum(s.entity.enumValues).optional(),
     entityId: recordId.optional().describe("Entity UUID."),
     limit,
   }),
   async handler(
     ctx,
-    { actor, agentsOnly, project, before, task, entity, entityId, limit },
+    {
+      actor,
+      agentsOnly,
+      project,
+      before,
+      task,
+      entity,
+      entityId,
+      limit,
+      query,
+      lastWeek,
+    },
   ) {
     const areas = await readAreas(ctx.db);
     const author = actor ? await getActor(ctx, actor, false) : undefined;
     const affectedTask = task ? await getTask(ctx, task) : undefined;
     const scope = project ? await getProject(ctx, project) : undefined;
+    const zone = ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
+    const monday = sql`date_trunc('week', ${today(ctx)}::date::timestamp)`;
     const rows = await ctx.db
       .select({
         id: s.event.id,
@@ -649,6 +678,12 @@ const historyList = defineOp({
         after: s.event.after,
         revertsId: s.event.revertsId,
         summary: s.event.summary,
+        // Whether a later event reversed this one, whatever the filters hide:
+        // a change from last week that was undone today is not undoable again.
+        reverted: sql<boolean>`exists (
+          select 1 from ${s.event} as undoing
+          where undoing.reverts_id = ${s.event.id}
+        )`,
       })
       .from(s.event)
       .leftJoin(s.actor, eq(s.actor.id, s.event.actorId))
@@ -657,6 +692,24 @@ const historyList = defineOp({
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
           visibleAreaEvents(areas),
+          lastWeek
+            ? sql`${s.event.at} >= ((${monday} - interval '7 days') at time zone ${zone}) and ${s.event.at} < (${monday} at time zone ${zone})`
+            : undefined,
+          query
+            ? or(
+                ...[
+                  s.event.summary,
+                  s.event.op,
+                  s.actor.name,
+                  s.actor.handle,
+                  // What the feed shows besides the summary: the names, titles
+                  // and texts inside both snapshots.
+                  ...[s.event.before, s.event.after].flatMap((snapshot) =>
+                    historyTextKeys.map((key) => sql`${snapshot}->>${key}`),
+                  ),
+                ].map((field) => searchLike(field, query)),
+              )
+            : undefined,
           visibleRequestEvent(ctx),
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,

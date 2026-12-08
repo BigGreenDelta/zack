@@ -105,17 +105,18 @@ const listInput = z.strictObject({
     .describe("Only my ready easy tasks in active projects."),
   mine: z.boolean().optional().describe("Only tasks assigned to me."),
   project: projectRef.optional(),
-  subprojects: z.boolean().optional().describe("Include active subprojects."),
-  tier: z.enum(s.tier.enumValues).optional().describe("Project tier."),
+  subprojects: z.boolean().optional().describe("With subprojects."),
+  tier: z.enum(s.tier.enumValues).optional(),
   status: status.optional(),
-  statuses: z.array(status).optional().describe("Only these statuses."),
+  statuses: z.array(status).optional(),
   weight: details.weight,
   priority: details.priority,
-  tag: z.string().optional().describe("Only tasks with this tag."),
-  idea: ideaRef.optional().describe("Only tasks linked to this idea."),
-  experiment: recordId
-    .optional()
-    .describe("Only tasks linked to this experiment."),
+  tag: z.string().optional(),
+  idea: ideaRef.optional(),
+  experiment: recordId.optional(),
+  blocked: z.boolean().optional(),
+  creatorKind: z.enum(["human", "agent"]).optional(),
+  sort: z.enum(["priority", "due", "changed"]).optional(),
   limit,
   offset,
 });
@@ -361,7 +362,12 @@ export async function listTasks(
         input.weight ? eq(s.task.weight, input.weight) : undefined,
         input.priority ? eq(s.task.priority, input.priority) : undefined,
         input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
-        next || input.dispatchable ? isNull(s.task.blocker) : undefined,
+        next || input.dispatchable || input.blocked === false
+          ? isNull(s.task.blocker)
+          : input.blocked
+            ? isNotNull(s.task.blocker)
+            : undefined,
+        input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
           ? and(
               dispatchableTask(ctx.actor.id),
@@ -372,6 +378,11 @@ export async function listTasks(
       ),
     )
     .orderBy(
+      ...(input.sort === "due"
+        ? [sql`${s.task.dueOn} asc nulls last`]
+        : input.sort === "changed"
+          ? [desc(s.task.updatedAt)]
+          : []),
       desc(s.task.priority),
       ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
       s.task.num,

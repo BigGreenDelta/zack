@@ -100,7 +100,13 @@ function rowControl(event: KeyboardEvent) {
     event.key === "Enter" &&
     event.target instanceof Element &&
     event.target.matches(
-      "[data-task] :is(button, a[href]):not([data-row-open])",
+      [
+        "[data-task] :is(button, a[href]):not([data-row-open])",
+        // A view tab, a menu trigger, or anything marked `data-own-enter`
+        // (or inside something marked so) acts on its own Enter.
+        ":is([role=tab], [aria-haspopup], [data-own-enter])",
+        "[data-own-enter] :is(button, a[href], summary, [role=tab])",
+      ].join(", "),
     )
   );
 }
