@@ -14,6 +14,7 @@ pub struct Activity {
     /// The receipt whose undo is on its way.
     running: Option<u64>,
     pub notice: Option<(String, bool)>,
+    notice_receipt: Option<u64>,
     notice_until: Option<f64>,
     error: Option<(String, f64)>,
 }
@@ -124,15 +125,22 @@ impl Edit {
 impl State {
     pub fn notice(&mut self, message: impl Into<String>, undo: bool) {
         self.activity.notice = Some((message.into(), undo));
+        self.activity.notice_receipt = None;
         self.activity.notice_until = None;
     }
 
     pub fn record_undo(&mut self, undo: Undo, caption: Option<String>) {
         self.activity.next += 1;
-        self.activity.undo.push((self.activity.next, undo.clone()));
+        let id = self.activity.next;
+        self.activity.undo.push((id, undo.clone()));
         self.undo = Some(undo);
         if let Some(caption) = caption {
             self.notice(caption, true);
+            self.activity.notice_receipt = Some(id);
+        } else if self.activity.notice.as_ref().is_some_and(|(_, can_undo)| *can_undo) {
+            self.activity.notice = None;
+            self.activity.notice_receipt = None;
+            self.activity.notice_until = None;
         }
     }
 
@@ -163,6 +171,13 @@ impl State {
 
     fn sync_undo(&mut self) {
         self.undo = self.activity.undo.last().map(|(_, undo)| undo.clone());
+        if self.activity.notice_receipt.is_some()
+            && self.activity.undo.last().map(|(id, _)| *id) != self.activity.notice_receipt
+        {
+            self.activity.notice = None;
+            self.activity.notice_receipt = None;
+            self.activity.notice_until = None;
+        }
     }
 
     pub fn forget_reverted_event(&mut self, id: &str) {
@@ -277,4 +292,24 @@ fn history_revert_prunes_only_the_matching_undo_event() {
     );
     state.finish_undo(None);
     assert!(matches!(state.undo.as_ref(), Some(Undo::Remote { events, .. }) if events == &["old"]));
+}
+
+#[cfg(test)]
+#[test]
+fn captionless_undo_dismisses_stale_undo_toast() {
+    let mut state = State::new();
+    let first = Undo::events(vec!["evt-win".into()]).unwrap();
+    let second = Undo::events(vec!["evt-routine".into()]).unwrap();
+    state.record_undo(first, Some("Erfolg festgehalten.".into()));
+    assert_eq!(
+        state.activity.notice,
+        Some(("Erfolg festgehalten.".into(), true))
+    );
+    // A later write without its own caption pushes a newer undo target: the old toast must go.
+    state.record_undo(second, None);
+    assert_eq!(state.activity.notice, None);
+    assert!(matches!(
+        state.undo.as_ref(),
+        Some(Undo::Remote { events, .. }) if events == &["evt-routine"]
+    ));
 }

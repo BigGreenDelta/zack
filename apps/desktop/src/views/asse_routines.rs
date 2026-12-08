@@ -65,7 +65,9 @@ impl State {
                 )
             }
         };
+        let form_id = self.asse.next_form_id();
         self.asse.routine_form = Some(RoutineForm {
+            form_id,
             id,
             scoped_asset,
             title,
@@ -148,7 +150,8 @@ impl State {
             AsseEdit::CreateRoutine(payload)
         };
         form.error = None;
-        self.submit_asse(edit, Action::RoutineSaved, tx);
+        let rev = form.rev();
+        self.submit_asse(edit, Action::RoutineSaved(rev), tx);
     }
 }
 
@@ -748,9 +751,12 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                 .hover_fill(glut().alpha(0.14))
                 .disabled(state.pending.is_some())
                 .on_press_tx(move |s: &mut State, tx| {
+                    let Some(form) = s.asse.routine_form.as_ref().map(RoutineForm::rev) else {
+                        return;
+                    };
                     s.submit_asse(
                         AsseEdit::RemoveRoutine(id.clone()),
-                        Action::RoutineRemoved,
+                        Action::RoutineRemoved { form },
                         tx,
                     );
                 })

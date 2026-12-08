@@ -26,7 +26,9 @@ impl State {
         let mut notes = TextEdit::default();
         notes.text = asset.notes.clone();
 
+        let form_id = self.asse.next_form_id();
         self.asse.editing = Some(AssetEditForm {
+            form_id,
             id: asset.id.clone(),
             kind: asset.kind.clone(),
             title,
@@ -95,7 +97,8 @@ impl State {
             payload["expectedEffect"] = trim_json_opt(&form.expected_effect.text);
         }
         form.error = None;
-        self.submit_asse(AsseEdit::UpdateAsset(payload), Action::AssetUpdated, tx);
+        let rev = form.rev();
+        self.submit_asse(AsseEdit::UpdateAsset(payload), Action::AssetUpdated(rev), tx);
     }
 
     fn save_metric(&mut self, asset_id: String, tx: &mut Tx) {
@@ -118,6 +121,7 @@ impl State {
             return;
         }
         form.error = None;
+        let rev = form.rev();
         self.submit_asse(
             AsseEdit::AddMetric {
                 id: asset_id,
@@ -125,7 +129,7 @@ impl State {
                 value,
                 at: (!date_text.is_empty()).then_some(date_text),
             },
-            Action::MetricAdded,
+            Action::MetricAdded(rev),
             tx,
         );
     }
@@ -560,7 +564,9 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
             "Zahl eintragen",
             Some(&icons::PLUS),
             |s, tx| {
+                let form_id = s.asse.next_form_id();
                 s.asse.metric_form = Some(MetricForm {
+                    form_id,
                     label: TextEdit::default(),
                     value: TextEdit::default(),
                     date: TextEdit::default(),
@@ -974,9 +980,16 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                     .focus_ring(2.0, 2.0, strom().alpha(0.7))
                     .disabled(state.pending.is_some())
                     .on_press_tx(move |s: &mut State, tx| {
+                        let Some(form) = s.asse.editing.as_ref().map(AssetEditForm::rev) else {
+                            return;
+                        };
                         s.submit_asse(
                             AsseEdit::ArchiveAsset(archive_id.clone()),
-                            Action::AssetArchived(archive_kind.clone()),
+                            Action::AssetArchived {
+                                kind: archive_kind.clone(),
+                                id: archive_id.clone(),
+                                form,
+                            },
                             tx,
                         );
                     })

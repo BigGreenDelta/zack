@@ -13,6 +13,8 @@ use crate::{
 use rune::{Key, KeyEvent, ScrollSpec};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("G S", "Asse öffnen"),
@@ -121,22 +123,47 @@ pub enum SortCol {
     Confidence,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormRev {
+    pub id: u64,
+    pub hash: u64,
+}
+
+fn hash_fields(build: impl FnOnce(&mut DefaultHasher)) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    build(&mut hasher);
+    hasher.finish()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ListKey {
+    pub kind: String,
+    pub status: Option<String>,
+    pub query: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WinsKey {
+    pub kind: Option<String>,
+    pub of: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Action {
-    AssetCreated(String),
-    AssetUpdated,
+    AssetCreated { kind: String, form: FormRev },
+    AssetUpdated(FormRev),
     AssetRated,
-    AssetArchived(String),
-    MetricAdded,
-    LinkAdded,
+    AssetArchived { kind: String, id: String, form: FormRev },
+    MetricAdded(FormRev),
+    LinkAdded(FormRev),
     LinkRemoved,
-    WinAdded,
-    WinUpdated,
-    WinRemoved,
-    RoutineSaved,
+    WinAdded(FormRev),
+    WinUpdated(Option<FormRev>),
+    WinRemoved { form: FormRev },
+    RoutineSaved(FormRev),
     RoutineToggled,
     RoutineRan,
-    RoutineRemoved,
+    RoutineRemoved { form: FormRev },
 }
 
 #[derive(Clone, Debug)]
@@ -157,7 +184,22 @@ pub(super) enum AssePick {
     RoutineLever,
 }
 
+pub(super) struct InlineAdd {
+    pub form_id: u64,
+    pub title: TextEdit,
+}
+
+impl InlineAdd {
+    pub fn rev(&self) -> FormRev {
+        FormRev {
+            id: self.form_id,
+            hash: hash_fields(|h| self.title.text.hash(h)),
+        }
+    }
+}
+
 pub(super) struct AssetEditForm {
+    pub form_id: u64,
     pub id: String,
     pub kind: String,
     pub title: TextEdit,
@@ -176,14 +218,53 @@ pub(super) struct AssetEditForm {
     pub error: Option<String>,
 }
 
+impl AssetEditForm {
+    pub fn rev(&self) -> FormRev {
+        FormRev {
+            id: self.form_id,
+            hash: hash_fields(|h| {
+                self.id.hash(h);
+                self.title.text.hash(h);
+                self.summary.text.hash(h);
+                self.status.hash(h);
+                self.project.hash(h);
+                self.relationship.text.hash(h);
+                self.use_for.text.hash(h);
+                self.last_contact.text.hash(h);
+                self.expected_effect.text.hash(h);
+                self.value.hash(h);
+                self.effort.hash(h);
+                self.confidence.hash(h);
+                self.tags.text.hash(h);
+                self.notes.text.hash(h);
+            }),
+        }
+    }
+}
+
 pub(super) struct MetricForm {
+    pub form_id: u64,
     pub label: TextEdit,
     pub value: TextEdit,
     pub date: TextEdit,
     pub error: Option<String>,
 }
 
+impl MetricForm {
+    pub fn rev(&self) -> FormRev {
+        FormRev {
+            id: self.form_id,
+            hash: hash_fields(|h| {
+                self.label.text.hash(h);
+                self.value.text.hash(h);
+                self.date.text.hash(h);
+            }),
+        }
+    }
+}
+
 pub(super) struct ConnectForm {
+    pub form_id: u64,
     pub from: String,
     pub to: String,
     pub fixed_from: bool,
@@ -192,7 +273,22 @@ pub(super) struct ConnectForm {
     pub error: Option<String>,
 }
 
+impl ConnectForm {
+    pub fn rev(&self) -> FormRev {
+        FormRev {
+            id: self.form_id,
+            hash: hash_fields(|h| {
+                self.from.hash(h);
+                self.to.hash(h);
+                self.label.text.hash(h);
+                self.note.text.hash(h);
+            }),
+        }
+    }
+}
+
 pub(super) struct WinForm {
+    pub form_id: u64,
     pub id: Option<String>,
     pub sentence: TextEdit,
     pub kind: String,
@@ -204,7 +300,24 @@ pub(super) struct WinForm {
     pub error: Option<String>,
 }
 
+impl WinForm {
+    pub fn rev(&self) -> FormRev {
+        FormRev {
+            id: self.form_id,
+            hash: hash_fields(|h| {
+                self.id.hash(h);
+                self.sentence.text.hash(h);
+                self.kind.hash(h);
+                self.at.text.hash(h);
+                self.of.hash(h);
+                self.contact_id.hash(h);
+            }),
+        }
+    }
+}
+
 pub(super) struct RoutineForm {
+    pub form_id: u64,
     pub id: Option<String>,
     pub scoped_asset: Option<String>,
     pub title: TextEdit,
@@ -219,13 +332,34 @@ pub(super) struct RoutineForm {
     pub error: Option<String>,
 }
 
+impl RoutineForm {
+    pub fn rev(&self) -> FormRev {
+        FormRev {
+            id: self.form_id,
+            hash: hash_fields(|h| {
+                self.id.hash(h);
+                self.scoped_asset.hash(h);
+                self.title.text.hash(h);
+                self.body.text.hash(h);
+                self.project.hash(h);
+                self.assignee.hash(h);
+                self.weight.hash(h);
+                self.asset_id.hash(h);
+                self.time.text.hash(h);
+                self.every_weeks.text.hash(h);
+                self.weekdays.hash(h);
+            }),
+        }
+    }
+}
+
 pub struct Asse {
     pub tab: Tab,
+    pub(super) form_seq: u64,
     pub(super) overview: Option<Result<AssetOverview>>,
     pub(super) map: Option<Result<PortfolioMap>>,
-    pub(super) list: Option<Result<Vec<Asset>>>,
-    pub(super) list_kind: Option<String>,
-    pub(super) wins: Option<Result<Vec<Win>>>,
+    pub(super) list: Option<(ListKey, Result<Vec<Asset>>)>,
+    pub(super) wins: Option<(WinsKey, Result<Vec<Win>>)>,
     pub(super) routines: Option<Result<Vec<Routine>>>,
     pub(super) levers: Vec<Asset>,
     pub(super) detail_id: Option<String>,
@@ -243,7 +377,7 @@ pub struct Asse {
     pub(super) sort_asc: bool,
     pub(super) matrix: bool,
     pub(super) matrix_cell: Option<(u8, u8)>,
-    pub(super) inline_add: Option<TextEdit>,
+    pub(super) inline_add: Option<InlineAdd>,
     pub(super) inline_error: Option<String>,
 
     // Detail forms & toggles
@@ -281,10 +415,10 @@ impl Default for Asse {
     fn default() -> Self {
         Self {
             tab: Tab::Overview,
+            form_seq: 0,
             overview: None,
             map: None,
             list: None,
-            list_kind: None,
             wins: None,
             routines: None,
             levers: Vec::new(),
@@ -325,7 +459,31 @@ impl Default for Asse {
     }
 }
 
+impl Asse {
+    pub(super) fn next_form_id(&mut self) -> u64 {
+        self.form_seq += 1;
+        self.form_seq
+    }
+}
+
 impl State {
+    pub(super) fn current_list_key(&self) -> Option<ListKey> {
+        let kind = self.asse.tab.kind()?;
+        let query = self.asse.search.text.trim().to_string();
+        Some(ListKey {
+            kind: kind.into(),
+            status: self.asse.status_filter.clone(),
+            query: (!query.is_empty()).then_some(query),
+        })
+    }
+
+    pub(super) fn current_wins_key(&self) -> WinsKey {
+        WinsKey {
+            kind: self.asse.win_kind_filter.clone(),
+            of: self.asse.win_of_filter.clone(),
+        }
+    }
+
     pub fn asse_overlay_open(&self) -> bool {
         self.asse.pick.is_some()
             || self.asse.win_capture.is_some()
@@ -370,19 +528,41 @@ impl State {
             self.load(Page::Asse(AssePage::Detail(id.clone())));
             self.load(Page::Asse(AssePage::Routines(Some(id))));
         }
+        self.refresh_expanded_routine_runs();
+    }
+
+    pub(super) fn refresh_expanded_routine_runs(&mut self) {
+        if self.asse.expanded_runs.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = if self.asse.tab == Tab::Routinen {
+            self.asse.expanded_runs.iter().cloned().collect()
+        } else if self.asse.detail_id.is_some() {
+            match self.asse.detail_routines.as_ref().and_then(|r| r.as_ref().ok()) {
+                Some(list) => list
+                    .iter()
+                    .filter(|r| self.asse.expanded_runs.contains(&r.id))
+                    .map(|r| r.id.clone())
+                    .collect(),
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        for id in ids {
+            self.load(Page::Asse(AssePage::RoutineRuns(id)));
+        }
     }
 
     pub fn load_asse_list(&mut self) {
-        let Some(kind) = self.asse.tab.kind() else {
+        let Some(key) = self.current_list_key() else {
             return;
         };
-        let query = self.asse.search.text.trim().to_string();
-        self.asse.last_search = query.clone();
-        self.asse.list_kind = Some(kind.into());
+        self.asse.last_search = key.query.clone().unwrap_or_default();
         self.load(Page::Asse(AssePage::List {
-            kind: kind.into(),
-            status: self.asse.status_filter.clone(),
-            query: (!query.is_empty()).then_some(query),
+            kind: key.kind,
+            status: key.status,
+            query: key.query,
         }));
     }
 
@@ -486,7 +666,9 @@ impl State {
             }
             None => (None, "meilenstein".into(), of, None, None, false),
         };
+        let form_id = self.asse.next_form_id();
         self.asse.win_capture = Some(WinForm {
+            form_id,
             id,
             sentence,
             kind,
@@ -505,7 +687,9 @@ impl State {
     }
 
     pub fn open_connect_dialog(&mut self, from: String, to: String, fixed_from: bool, tx: &mut Tx) {
+        let form_id = self.asse.next_form_id();
         self.asse.connect = Some(ConnectForm {
+            form_id,
             from,
             to,
             fixed_from,
@@ -603,14 +787,15 @@ impl State {
                 if kind == "hebel" && status.is_none() && query.is_none() {
                     self.asse.levers = items.clone();
                 }
-                if self.asse.tab.kind() == Some(kind.as_str()) {
-                    self.asse.list = Some(Ok(items));
-                    self.asse.list_kind = Some(kind);
+                let key = ListKey { kind, status, query };
+                if self.current_list_key().as_ref() == Some(&key) {
+                    self.asse.list = Some((key, Ok(items)));
                 }
             }
-            (AssePage::List { kind, .. }, Err(e)) => {
-                if self.asse.tab.kind() == Some(kind.as_str()) {
-                    self.asse.list = Some(Err(e));
+            (AssePage::List { kind, status, query }, Err(e)) => {
+                let key = ListKey { kind, status, query };
+                if self.current_list_key().as_ref() == Some(&key) {
+                    self.asse.list = Some((key, Err(e)));
                 }
             }
             (AssePage::Detail(id), Ok(AsseLoaded::Detail(detail))) => {
@@ -623,10 +808,18 @@ impl State {
                     self.asse.detail = Some(Err(e));
                 }
             }
-            (AssePage::Wins { .. }, Ok(AsseLoaded::Wins(wins))) => {
-                self.asse.wins = Some(Ok(wins));
+            (AssePage::Wins { kind, of }, Ok(AsseLoaded::Wins(wins))) => {
+                let key = WinsKey { kind, of };
+                if self.current_wins_key() == key {
+                    self.asse.wins = Some((key, Ok(wins)));
+                }
             }
-            (AssePage::Wins { .. }, Err(e)) => self.asse.wins = Some(Err(e)),
+            (AssePage::Wins { kind, of }, Err(e)) => {
+                let key = WinsKey { kind, of };
+                if self.current_wins_key() == key {
+                    self.asse.wins = Some((key, Err(e)));
+                }
+            }
             (AssePage::Routines(None), Ok(AsseLoaded::Routines(list))) => {
                 self.asse.routines = Some(Ok(list));
             }
@@ -665,58 +858,84 @@ impl State {
         tx: &mut Tx,
     ) {
         let caption = match &action {
-            Action::AssetCreated(kind) => Some(format!("{} angelegt.", category_label(kind))),
-            Action::AssetUpdated => Some("Änderungen gespeichert.".into()),
+            Action::AssetCreated { kind, .. } => Some(format!("{} angelegt.", category_label(kind))),
+            Action::AssetUpdated(_) => Some("Änderungen gespeichert.".into()),
             Action::AssetRated => Some("Bewertung gespeichert.".into()),
-            Action::AssetArchived(kind) => Some(format!("{} archiviert.", category_label(kind))),
-            Action::MetricAdded => Some("Zahl eingetragen.".into()),
-            Action::LinkAdded => Some("Verbindung angelegt.".into()),
+            Action::AssetArchived { kind, .. } => Some(format!("{} archiviert.", category_label(kind))),
+            Action::MetricAdded(_) => Some("Zahl eingetragen.".into()),
+            Action::LinkAdded(_) => Some("Verbindung angelegt.".into()),
             Action::LinkRemoved => Some("Verbindung entfernt.".into()),
-            Action::WinAdded => Some("Erfolg festgehalten.".into()),
-            Action::WinUpdated => None,
-            Action::WinRemoved => Some("Erfolg entfernt.".into()),
-            Action::RoutineSaved => None,
+            Action::WinAdded(_) => Some("Erfolg festgehalten.".into()),
+            Action::WinUpdated(_) => None,
+            Action::WinRemoved { .. } => Some("Erfolg entfernt.".into()),
+            Action::RoutineSaved(_) => None,
             Action::RoutineToggled => None,
             Action::RoutineRan => None,
-            Action::RoutineRemoved => Some("Routine entfernt.".into()),
+            Action::RoutineRemoved { .. } => Some("Routine entfernt.".into()),
         };
         if outcome.suggested {
             self.notice("Als Vorschlag in der Inbox abgelegt.", false);
         } else if let Some(undo) = outcome.undo.clone() {
-            if let Some(caption) = caption {
-                self.record_undo(undo, Some(caption));
-            } else {
-                self.record_undo(undo, None);
-            }
+            self.record_undo(undo, caption);
         } else if let Some(caption) = caption {
             self.notice(caption, false);
         }
 
         match action {
-            Action::AssetCreated(_) => {
-                self.asse.inline_add = None;
-                self.asse.inline_error = None;
-                if let Some(id) = outcome.created_id.clone() {
-                    self.open_asset_detail(id, tx);
+            Action::AssetCreated { form, .. } => {
+                let matched = self.asse.inline_add.as_ref().is_some_and(|f| f.rev() == form);
+                if matched {
+                    self.asse.inline_add = None;
+                    self.asse.inline_error = None;
+                    if let Some(id) = outcome.created_id.clone() {
+                        if self.model.screen == Screen::Asse && self.asse.detail_id.is_none() {
+                            self.open_asset_detail(id, tx);
+                        }
+                    }
                 }
             }
-            Action::AssetUpdated => {
-                self.asse.editing = None;
+            Action::AssetUpdated(form) => {
+                if self.asse.editing.as_ref().is_some_and(|f| f.rev() == form) {
+                    self.asse.editing = None;
+                }
             }
-            Action::AssetArchived(_) => {
-                self.close_asset_detail(tx);
+            Action::AssetArchived { id, form, .. } => {
+                if self.asse.detail_id.as_deref() == Some(id.as_str()) {
+                    self.close_asset_detail(tx);
+                } else if self.asse.editing.as_ref().is_some_and(|f| f.form_id == form.id) {
+                    self.asse.editing = None;
+                }
             }
-            Action::MetricAdded => {
-                self.asse.metric_form = None;
+            Action::MetricAdded(form) => {
+                if self.asse.metric_form.as_ref().is_some_and(|f| f.rev() == form) {
+                    self.asse.metric_form = None;
+                }
             }
-            Action::LinkAdded => {
-                self.asse.connect = None;
+            Action::LinkAdded(form) => {
+                if self.asse.connect.as_ref().is_some_and(|f| f.rev() == form) {
+                    self.asse.connect = None;
+                }
             }
-            Action::WinAdded | Action::WinUpdated | Action::WinRemoved => {
-                self.asse.win_capture = None;
+            Action::WinAdded(form) | Action::WinUpdated(Some(form)) => {
+                if self.asse.win_capture.as_ref().is_some_and(|f| f.rev() == form) {
+                    self.asse.win_capture = None;
+                }
             }
-            Action::RoutineSaved | Action::RoutineRemoved => {
-                self.asse.routine_form = None;
+            Action::WinRemoved { form } => {
+                if self.asse.win_capture.as_ref().is_some_and(|f| f.form_id == form.id) {
+                    self.asse.win_capture = None;
+                }
+            }
+            Action::WinUpdated(None) => {}
+            Action::RoutineSaved(form) => {
+                if self.asse.routine_form.as_ref().is_some_and(|f| f.rev() == form) {
+                    self.asse.routine_form = None;
+                }
+            }
+            Action::RoutineRemoved { form } => {
+                if self.asse.routine_form.as_ref().is_some_and(|f| f.form_id == form.id) {
+                    self.asse.routine_form = None;
+                }
             }
             Action::RoutineRan => {
                 if let Some(task_num) = outcome.created {
@@ -731,50 +950,49 @@ impl State {
         } else if self.model.screen == Screen::Project {
             self.load_project_assets();
         }
-        // Reload any expanded routine run histories.
-        let expanded: Vec<String> = self.asse.expanded_runs.iter().cloned().collect();
-        for id in expanded {
-            self.load(Page::Asse(AssePage::RoutineRuns(id)));
-        }
     }
 
     pub fn asse_edit_failed(&mut self, action: &Action, message: &str) -> bool {
         match action {
-            Action::AssetCreated(_) if self.asse.inline_add.is_some() => {
+            Action::AssetCreated { form, .. }
+                if self.asse.inline_add.as_ref().is_some_and(|f| f.form_id == form.id) =>
+            {
                 self.asse.inline_error = Some(message.to_string());
                 true
             }
-            Action::AssetUpdated | Action::AssetArchived(_) => {
-                if let Some(form) = &mut self.asse.editing {
-                    form.error = Some(message.to_string());
+            Action::AssetUpdated(form) | Action::AssetArchived { form, .. } => {
+                if let Some(editing) = self.asse.editing.as_mut().filter(|f| f.form_id == form.id) {
+                    editing.error = Some(message.to_string());
                     return true;
                 }
                 false
             }
-            Action::MetricAdded => {
-                if let Some(form) = &mut self.asse.metric_form {
-                    form.error = Some(message.to_string());
+            Action::MetricAdded(form) => {
+                if let Some(metric) = self.asse.metric_form.as_mut().filter(|f| f.form_id == form.id) {
+                    metric.error = Some(message.to_string());
                     return true;
                 }
                 false
             }
-            Action::LinkAdded => {
-                if let Some(form) = &mut self.asse.connect {
-                    form.error = Some(message.to_string());
+            Action::LinkAdded(form) => {
+                if let Some(conn) = self.asse.connect.as_mut().filter(|f| f.form_id == form.id) {
+                    conn.error = Some(message.to_string());
                     return true;
                 }
                 false
             }
-            Action::WinAdded | Action::WinUpdated | Action::WinRemoved => {
-                if let Some(form) = &mut self.asse.win_capture {
-                    form.error = Some(message.to_string());
+            Action::WinAdded(form)
+            | Action::WinUpdated(Some(form))
+            | Action::WinRemoved { form } => {
+                if let Some(win) = self.asse.win_capture.as_mut().filter(|f| f.form_id == form.id) {
+                    win.error = Some(message.to_string());
                     return true;
                 }
                 false
             }
-            Action::RoutineSaved | Action::RoutineRemoved => {
-                if let Some(form) = &mut self.asse.routine_form {
-                    form.error = Some(message.to_string());
+            Action::RoutineSaved(form) | Action::RoutineRemoved { form } => {
+                if let Some(routine) = self.asse.routine_form.as_mut().filter(|f| f.form_id == form.id) {
+                    routine.error = Some(message.to_string());
                     return true;
                 }
                 false
@@ -850,18 +1068,22 @@ impl State {
         let Some(field) = &self.asse.inline_add else {
             return;
         };
-        let title = field.text.trim().to_string();
+        let title = field.title.text.trim().to_string();
         if title.is_empty() {
             self.asse.inline_error = Some("Bitte gib einen Namen ein.".into());
             return;
         }
+        let form = field.rev();
         self.asse.inline_error = None;
         self.submit_asse(
             AsseEdit::CreateAsset {
                 kind: kind.into(),
                 title,
             },
-            Action::AssetCreated(kind.into()),
+            Action::AssetCreated {
+                kind: kind.into(),
+                form,
+            },
             tx,
         );
     }
@@ -1546,7 +1768,11 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
     let mut root = col().key(format!("asse-list-{kind}")).w_full().gap(14.0);
     let create_btn = state.asse.inline_add.is_none().then(|| {
         primary(state, "asse-create-open", create_label, 160.0, |s, tx| {
-            s.asse.inline_add = Some(TextEdit::default());
+            let form_id = s.asse.next_form_id();
+            s.asse.inline_add = Some(InlineAdd {
+                form_id,
+                title: TextEdit::default(),
+            });
             s.asse.inline_error = None;
             tx.focus("asse-inline-title", true);
         })
@@ -1569,7 +1795,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 .center_y()
                 .child(
                     input(
-                        inline,
+                        &inline.title,
                         "asse-inline-title",
                         &format!("Name für den Eintrag {}", category_label(kind)),
                         &format!("{} benennen …", category_label(kind)),
@@ -1577,7 +1803,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                     .max_len(120)
                     .grow(1.0)
                     .min_w(0.0)
-                    .on_edit(|s: &mut State| s.asse.inline_add.as_mut().unwrap())
+                    .on_edit(|s: &mut State| &mut s.asse.inline_add.as_mut().unwrap().title)
                     .on_submit(State::submit_inline_asset),
                 )
                 .child(ghost("asse-inline-cancel", "Abbrechen", None, |s, tx| {
@@ -1672,7 +1898,8 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
         .asse
         .list
         .as_ref()
-        .filter(|_| state.asse.list_kind.as_deref() == Some(kind));
+        .filter(|(k, _)| k.kind == kind)
+        .map(|(_, res)| res);
     let assets = match list_res {
         Some(Ok(items)) => items,
         Some(Err(_)) => {
@@ -1711,7 +1938,11 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
             }))
         } else if state.asse.inline_add.is_none() {
             Some(ghost("asse-empty-create", create_label, Some(&icons::PLUS), |s, tx| {
-                s.asse.inline_add = Some(TextEdit::default());
+                let form_id = s.asse.next_form_id();
+                s.asse.inline_add = Some(InlineAdd {
+                    form_id,
+                    title: TextEdit::default(),
+                });
                 s.asse.inline_error = None;
                 tx.focus("asse-inline-title", true);
             }))
@@ -2592,5 +2823,134 @@ mod tests {
             panic!("expected detail");
         };
         assert!(detail.metrics.is_empty());
+    }
+
+    #[test]
+    fn stale_form_completion_and_failure_do_not_touch_later_draft() {
+        let mut state = State::new();
+        let mut tx = Tx::default();
+
+        // Asset edit A submitted, then replaced by asset edit B.
+        let mut title_a = TextEdit::default();
+        title_a.text = "Alt A".into();
+        let form_a = AssetEditForm {
+            form_id: state.asse.next_form_id(),
+            id: "asset-a".into(),
+            kind: "produkt".into(),
+            title: title_a,
+            summary: TextEdit::default(),
+            status: Some("aktiv".into()),
+            project: None,
+            relationship: TextEdit::default(),
+            use_for: TextEdit::default(),
+            last_contact: TextEdit::default(),
+            expected_effect: TextEdit::default(),
+            value: 3,
+            effort: 2,
+            confidence: 4,
+            tags: TextEdit::default(),
+            notes: TextEdit::default(),
+            error: None,
+        };
+        let rev_a = form_a.rev();
+        let mut title_b = TextEdit::default();
+        title_b.text = "Entwurf B".into();
+        let form_b = AssetEditForm {
+            form_id: state.asse.next_form_id(),
+            id: "asset-b".into(),
+            kind: "produkt".into(),
+            title: title_b,
+            summary: TextEdit::default(),
+            status: Some("aktiv".into()),
+            project: None,
+            relationship: TextEdit::default(),
+            use_for: TextEdit::default(),
+            last_contact: TextEdit::default(),
+            expected_effect: TextEdit::default(),
+            value: 4,
+            effort: 2,
+            confidence: 3,
+            tags: TextEdit::default(),
+            notes: TextEdit::default(),
+            error: None,
+        };
+        state.asse.editing = Some(form_b);
+
+        // A's failure must not attach its error to B.
+        assert!(!state.asse_edit_failed(&Action::AssetUpdated(rev_a), "Fehler A"));
+        assert_eq!(state.asse.editing.as_ref().unwrap().error, None);
+        // A's success must not clear B.
+        state.asse_edited(Action::AssetUpdated(rev_a), &crate::api::Outcome::default(), &mut tx);
+        assert_eq!(state.asse.editing.as_ref().unwrap().id, "asset-b");
+
+        // Same isolation for wins: open A, replace with B, finish A.
+        state.open_win_capture(None, None, &mut tx);
+        let win_a = state.asse.win_capture.as_ref().unwrap().rev();
+        state.open_win_capture(None, None, &mut tx);
+        state.asse.win_capture.as_mut().unwrap().sentence.text = "Neuer Erfolg B".into();
+        assert!(!state.asse_edit_failed(&Action::WinAdded(win_a), "Win-Fehler"));
+        assert_eq!(state.asse.win_capture.as_ref().unwrap().error, None);
+        state.asse_edited(Action::WinAdded(win_a), &crate::api::Outcome::default(), &mut tx);
+        assert_eq!(
+            state.asse.win_capture.as_ref().unwrap().sentence.text,
+            "Neuer Erfolg B"
+        );
+    }
+
+    #[test]
+    fn switching_asset_tab_does_not_relabel_cached_list_before_response() {
+        let mut state = State::new();
+        let mut tx = Tx::default();
+        // Simulate live mode (no mock): switching tabs queues requests without synchronous replies.
+        state.model.screen = Screen::Asse;
+        state.asse.tab = Tab::Produkte;
+        let prod_key = ListKey { kind: "produkt".into(), status: None, query: None };
+        let prod = Asset {
+            id: "p-1".into(),
+            kind: "produkt".into(),
+            title: "Sprechzimmer-Brücke".into(),
+            ..Default::default()
+        };
+        state.asse.list = Some((prod_key, Ok(vec![prod.clone()])));
+
+        state.show_asse_tab(Tab::Kontakte, &mut tx);
+        // Cached list must still be tagged as produkt, never relabeled as kontakt.
+        assert_eq!(
+            state.asse.list.as_ref().map(|(k, _)| k.kind.as_str()),
+            Some("produkt")
+        );
+        // A late produkt response arriving after switching to Kontakte must be ignored.
+        state.asse_loaded(
+            AssePage::List { kind: "produkt".into(), status: None, query: None },
+            Ok(Loaded::Asse(AsseLoaded::List(vec![prod]))),
+        );
+        assert_eq!(
+            state.asse.list.as_ref().map(|(k, _)| k.kind.as_str()),
+            Some("produkt")
+        );
+    }
+
+    #[test]
+    fn expanded_routine_histories_refresh_on_periodic_snapshot() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        let snap = mock.snapshot().unwrap();
+        state.model.data = Some(snap.clone());
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.show(Screen::Asse, &mut tx);
+        state.show_asse_tab(Tab::Routinen, &mut tx);
+
+        // Expand r-1 and inject a stale cached run list.
+        state.asse.expanded_runs.insert("r-1".into());
+        state.asse.routine_runs.insert("r-1".into(), Ok(Vec::new()));
+        assert!(state.asse.routine_runs["r-1"].as_ref().unwrap().is_empty());
+
+        // Periodic refresh reloads visible expanded histories alongside routine summaries.
+        state.snapshot(Ok(snap));
+        assert!(
+            !state.asse.routine_runs["r-1"].as_ref().unwrap().is_empty(),
+            "expanded routine history should refresh on snapshot"
+        );
     }
 }

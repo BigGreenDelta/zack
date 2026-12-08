@@ -27,13 +27,14 @@ impl State {
         if !at_text.is_empty() {
             payload["at"] = json!(at_text);
         }
+        form.error = None;
+        let rev = form.rev();
         let (edit, action) = if let Some(id) = &form.id {
             payload["id"] = json!(id);
-            (AsseEdit::UpdateWin(payload), Action::WinUpdated)
+            (AsseEdit::UpdateWin(payload), Action::WinUpdated(Some(rev)))
         } else {
-            (AsseEdit::AddWin(payload), Action::WinAdded)
+            (AsseEdit::AddWin(payload), Action::WinAdded(rev))
         };
-        form.error = None;
         self.submit_asse(edit, action, tx);
     }
 }
@@ -177,7 +178,7 @@ pub fn wall_view(state: &State, wide: bool) -> El {
 
     let root = col().key("asse-wins-wall").w_full().gap(14.0).child(filters);
 
-    let wins = match &state.asse.wins {
+    let wins = match state.asse.wins.as_ref().map(|(_, res)| res) {
         Some(Ok(list)) => list,
         Some(Err(_)) => {
             return root
@@ -248,7 +249,7 @@ pub fn wall_view(state: &State, wide: bool) -> El {
                     move |s, tx| {
                         s.submit_asse(
                             AsseEdit::UpdateWin(json!({ "id": wid.clone(), "pinned": !pinned })),
-                            Action::WinUpdated,
+                            Action::WinUpdated(None),
                             tx,
                         );
                     },
@@ -443,7 +444,14 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                 .hover_fill(glut().alpha(0.14))
                 .disabled(state.pending.is_some())
                 .on_press_tx(move |s: &mut State, tx| {
-                    s.submit_asse(AsseEdit::RemoveWin(id.clone()), Action::WinRemoved, tx);
+                    let Some(form) = s.asse.win_capture.as_ref().map(WinForm::rev) else {
+                        return;
+                    };
+                    s.submit_asse(
+                        AsseEdit::RemoveWin(id.clone()),
+                        Action::WinRemoved { form },
+                        tx,
+                    );
                 })
                 .child(label("Entfernen", META_STRONG, glut())),
         );
