@@ -9,7 +9,7 @@ import {
   taskIsRecord,
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
-import { waitingCards } from "@zack/core/inbox-cards";
+import { isBurstCard, waitingCards } from "@zack/core/inbox-cards";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
@@ -628,7 +628,11 @@ export function todayBlocks(
       text: waiting.length
         ? `*Wartet auf dich (${waiting.length})*\n${waiting
             .slice(0, 8)
-            .map(({ rows: [item] }) => {
+            .map(({ rows }) => {
+              const [item] = rows;
+              // A burst of drafts is one line for the whole batch.
+              if (isBurstCard(item.card))
+                return `• ${rows.length} Entwürfe von @${item.from}: <${config.appUrl}/inbox|im Posteingang durchsehen>`;
               const label = inboxLabel[item.kind] ?? item.kind;
               const title = escapeSlack(item.title ?? label);
               if (item.task != null)

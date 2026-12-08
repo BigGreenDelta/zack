@@ -7,7 +7,12 @@ import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
-import { inboxCardKey, inboxCards, inboxRowRole } from "../inbox-cards.ts";
+import {
+  groupBursts,
+  inboxCardKey,
+  inboxCards,
+  inboxRowRole,
+} from "../inbox-cards.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
@@ -398,16 +403,18 @@ export async function listInbox(
         ).map((row) => [row.id, row])
       : [],
   );
-  const stamped = listed.map((row) => ({
-    ...row,
-    card: inboxCardKey(row),
-    role: inboxRowRole(
-      { ...row, record: row.role === "record" },
-      row.requestId ? requests.get(row.requestId) : undefined,
-      ctx.actor.id,
-      ctx.now,
-    ),
-  }));
+  const stamped = groupBursts(
+    listed.map((row) => ({
+      ...row,
+      card: inboxCardKey(row),
+      role: inboxRowRole(
+        { ...row, record: row.role === "record" },
+        row.requestId ? requests.get(row.requestId) : undefined,
+        ctx.actor.id,
+        ctx.now,
+      ),
+    })),
+  );
   const roles = new Map(
     inboxCards(stamped).map((card) => [card.key, card.role]),
   );
