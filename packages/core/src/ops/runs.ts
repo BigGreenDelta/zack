@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { posix, win32 } from "node:path";
 import {
   and,
   count,
@@ -35,6 +36,9 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { effectiveActionMode } from "./request-policy.ts";
+import { authorizeActionDispatch } from "./requests.ts";
+import { requireStand, taskStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
 import {
   acceptsWork,
@@ -284,29 +288,128 @@ async function checkCapacity(
   return worker;
 }
 
+const checkout = {
+  repo: z
+    .string()
+    .max(4096)
+    .refine(
+      (path) => posix.isAbsolute(path) || win32.isAbsolute(path),
+      "Use the absolute repository path.",
+    ),
+  baseCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+};
+
+const runInput = z.strictObject({
+  task: taskRef,
+  project: projectRef
+    .optional()
+    .describe("Expected project slug. Omit for a projectless task."),
+  executor: harnessName,
+  runner: runnerName,
+  workerId: recordId.optional(),
+  minutes: z.number().int().min(1).max(45).default(45),
+  broaderPermissions: z.boolean().default(false),
+  repo: checkout.repo.optional(),
+  baseCommit: checkout.baseCommit.optional(),
+});
+
+async function prepareDispatch(
+  ctx: RunContext,
+  task: Task,
+  input: z.output<typeof runInput>,
+) {
+  if (ctx.actor.kind !== "agent") forbidden("An agent token is required.");
+  const [eligible] = await ctx.db
+    .select({ project: s.project.slug })
+    .from(s.task)
+    .leftJoin(s.project, eq(s.task.projectId, s.project.id))
+    .where(and(eq(s.task.id, task.id), readyTask(ctx.actor.id)));
+  if (!eligible || (eligible.project ?? undefined) !== input.project)
+    conflict(
+      "Only assigned, ready easy tasks in the expected project can run.",
+    );
+  const dispatch = await instructionsForDispatch(ctx, task);
+  if (dispatch.rejected === "assignment")
+    conflict("A human must assign this task to the agent before it can run.");
+  if (dispatch.rejected === "instructions")
+    conflict("A human must write instructions before this task can run.");
+  const { instructions, scope } = dispatch;
+  const instructionFields = [
+    { name: "instruction-title", value: instructions.title ?? "" },
+    { name: "instruction-body", value: instructions.body ?? "" },
+    { name: "instruction-answer", value: instructions.answer ?? "" },
+    ...instructions.comments.map((value, index) => ({
+      name: `instruction-comment-${String(index + 1).padStart(2, "0")}`,
+      value,
+    })),
+    ...(instructions.stand
+      ? [{ name: "context-stand", value: JSON.stringify(instructions.stand) }]
+      : []),
+    ...(instructions.clarifications
+      ? [
+          {
+            name: "context-clarifications",
+            value: JSON.stringify(instructions.clarifications),
+          },
+        ]
+      : []),
+  ];
+  const payload = {
+    kind: "run-task" as const,
+    target: `Z-${task.num}`,
+    values: [
+      { name: "task-id", value: task.id },
+      { name: "project", value: eligible.project ?? "" },
+      { name: "assignment", value: scope },
+      { name: "executor", value: input.executor },
+      { name: "runner", value: input.runner },
+      { name: "minutes", value: input.minutes },
+      { name: "broader-permissions", value: input.broaderPermissions },
+      ...(input.repo && input.baseCommit
+        ? [
+            { name: "repo", value: input.repo },
+            { name: "base-commit", value: input.baseCommit },
+          ]
+        : []),
+      ...instructionFields,
+    ],
+  };
+  return { scope, instructions, payload };
+}
+
+const preview = defineOp({
+  name: "run.preview",
+  summary: "Read the exact action for a runner approval.",
+  kind: "read",
+  positional: ["task", "executor", "runner"],
+  input: runInput.extend(checkout),
+  async handler(ctx, input) {
+    return (await prepareDispatch(ctx, await getTask(ctx, input.task), input))
+      .payload;
+  },
+});
+
 const start = defineOp({
   name: "run.start",
   summary: "Claim an eligible assigned task with a worker execution lease.",
   kind: "write",
   positional: ["task", "executor", "runner"],
-  input: z.strictObject({
-    task: taskRef,
-    project: projectRef
-      .optional()
-      .describe("Expected project slug. Omit for a projectless task."),
-    executor: harnessName,
-    runner: runnerName,
-    workerId: recordId.optional(),
-    minutes: z.number().int().min(1).max(45).default(45),
-  }),
+  input: runInput,
   async prepare(ctx, { task }) {
     if (ctx.actor.kind === "agent")
       await expireRuns(ctx, (await getTask(ctx, task)).id);
   },
-  async handler(
-    ctx,
-    { task: ref, project, executor, runner, workerId, minutes },
-  ) {
+  async handler(ctx, input) {
+    const {
+      task: ref,
+      project,
+      executor,
+      runner,
+      workerId,
+      minutes,
+      repo,
+      baseCommit,
+    } = input;
     if (ctx.actor.kind !== "agent") forbidden("An agent token is required.");
     if (ctx.actor.workerDelivery)
       conflict(
@@ -330,20 +433,7 @@ const start = defineOp({
         ),
       );
     if (active) conflict("This task already has an active run.");
-    const [eligible] = await ctx.db
-      .select({ project: s.project.slug })
-      .from(s.task)
-      .leftJoin(s.project, eq(s.task.projectId, s.project.id))
-      .where(and(eq(s.task.id, task.id), readyTask(ctx.actor.id)));
-    if (!eligible || (eligible.project ?? undefined) !== project)
-      conflict(
-        "Only assigned, ready easy tasks in the expected project can run.",
-      );
-    const dispatch = await instructionsForDispatch(ctx, task);
-    if (dispatch.rejected === "assignment")
-      conflict("A human must assign this task to the agent before it can run.");
-    if (dispatch.rejected === "instructions")
-      conflict("A human must write instructions before this task can run.");
+    const dispatch = await prepareDispatch(ctx, task, input);
     const legacy = s.runExecutor.enumValues.find((name) => name === executor);
     if (workerId) {
       const worker = await checkCapacity(ctx, workerId);
@@ -359,6 +449,15 @@ const start = defineOp({
     } else if (!legacy || !project || task.runPreference) {
       conflict("Register a worker for this task.");
     }
+    if (
+      Boolean(repo) !== Boolean(baseCommit) ||
+      (!repo && (await effectiveActionMode(ctx, "run-task")) === "approval")
+    )
+      conflict(
+        "Runner approval requires the repository and base commit. Use run.preview.",
+      );
+    await authorizeActionDispatch(ctx, dispatch.payload, { taskId: task.id });
+    const checkout = repo && baseCommit ? { repo, baseCommit } : null;
     const deadline = new Date(
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
@@ -371,11 +470,16 @@ const start = defineOp({
       runner,
       deadline,
       scopeEventId: dispatch.scope,
+      checkout,
       turnLeaseId: workerId ? randomUUID() : null,
       leaseUntil: lease(ctx, deadline, !!workerId),
     });
     await transition(ctx, task, "doing");
-    return { ...withLeaseTime(ctx, run), instructions: dispatch.instructions };
+    return {
+      ...withLeaseTime(ctx, run),
+      instructions: dispatch.instructions,
+      broaderPermissions: input.broaderPermissions,
+    };
   },
 });
 
@@ -441,6 +545,9 @@ const finish = defineOp({
   positional: ["id", "runner", "outcome"],
   input: turnInput.extend({
     outcome: z.enum(["done", "blocked", "needs_input", "cancelled"]),
+    infrastructureFailure: z
+      .enum(["launch", "waiter-lost", "invalid-report"])
+      .optional(),
     bullets: z.array(shortLine(120)).max(5).default([]),
     evidence: shortLine(450),
     branch: shortLine(160).optional(),
@@ -472,6 +579,7 @@ const finish = defineOp({
       providerRunId,
       deferred,
       outputTail,
+      infrastructureFailure,
     },
   ) {
     const run = await getRun(ctx, id);
@@ -505,7 +613,7 @@ const finish = defineOp({
     // A worker can obtain launch authorization before the final local desktop check.
     // Deferral certifies that no harness received the task or the queued answer.
     const unstarted = deferred || !run.launchedAt;
-    const task = await taskForRun(ctx, run);
+    let task = await taskForRun(ctx, run);
     const changed = await scopeChanged(ctx, task, run);
     const current = stillAssigned(task, run);
     const cancelled =
@@ -536,6 +644,16 @@ const finish = defineOp({
     if (changed) return loseChangedRun(ctx, task, run, deferred);
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
+    if (
+      infrastructureFailure &&
+      ((outcome !== "blocked" && outcome !== "cancelled") ||
+        bullets.length ||
+        branch ||
+        url)
+    )
+      validation(
+        "Infrastructure failure only records a blocked or cancelled run with evidence.",
+      );
     if (
       !cancelled &&
       outcome === "blocked" &&
@@ -589,6 +707,28 @@ const finish = defineOp({
       conflict(
         "T3 must confirm that the turn stopped before Zack records cancellation.",
       );
+    if (!cancelled && !infrastructureFailure) {
+      if (
+        run.workerId &&
+        (!task.stand?.current ||
+          task.stand.runId !== run.id ||
+          task.stand.by !== ctx.actor.id)
+      ) {
+        await taskStand.run(ctx, {
+          id: task.num,
+          goal: `Aufgabe Z-${task.num} bearbeiten.`,
+          done: Array.from(evidence).slice(0, 110).join(""),
+          next:
+            outcome === "done"
+              ? "Ergebnis prüfen."
+              : "Hindernis im Lauf prüfen.",
+          where: `Lauf ${run.id}`,
+          open: outcome === "done" ? "Abnahme." : "Siehe Beleg im Lauf.",
+        });
+        task = await taskForRun(ctx, run);
+      }
+      requireStand(ctx, task, run.id);
+    }
     const state = cancelled
       ? "cancelled"
       : outcome === "done"
@@ -881,6 +1021,7 @@ const list = defineOp({
 });
 
 export const runOps = [
+  preview,
   start,
   heartbeat,
   finish,

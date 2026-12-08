@@ -106,21 +106,57 @@ type SessionSettings = {
   effort?: string;
 };
 
-async function workspace(
+async function workspaceInput(
   config: Config,
   task: Candidate,
-  runId: string,
+  signal: AbortSignal,
+) {
+  const { cwd, mapped } = await taskDirectory(config, task.num, task.project);
+  const top = mapped ? await repoRoot(cwd).catch(() => undefined) : undefined;
+  if (!top) return { cwd };
+  const repo = await realpath(top);
+  if (!config.allowedDirectories.some((path) => within(path, repo)))
+    throw new Usage(
+      "Das Repository liegt außerhalb der erlaubten Verzeichnisse.",
+    );
+  const baseCommit = await git(repo, signal, [
+    "rev-parse",
+    "--verify",
+    "HEAD^{commit}",
+  ]);
+  return { cwd, checkout: { repo, baseCommit } };
+}
+
+async function gitCommonDirectory(cwd: string, signal: AbortSignal) {
+  return realpath(
+    await git(cwd, signal, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ]),
+  );
+}
+
+async function workspace(
+  input: Awaited<ReturnType<typeof workspaceInput>>,
+  run: OpOutput<"run.start">,
+  task: number,
   signal: AbortSignal,
 ): Promise<Workspace> {
-  const { cwd, mapped } = await taskDirectory(config, task.num, task.project);
-  if (!mapped) return { cwd };
-  const repo = await repoRoot(cwd).catch(() => undefined);
-  if (!repo) return { cwd };
-  if (!config.allowedDirectories.some((path) => within(path, repo)))
-    throw new Error("Repository root outside allowedDirectories.");
-  const base = await git(repo, signal, ["rev-parse", "HEAD"]);
-  const branch = `zack/Z-${task.num}-${runId.slice(0, 8)}`;
-  const worktree = join(workerHome(), "runs", runId, "workspace");
+  const { checkout } = run;
+  if (
+    checkout?.repo !== input.checkout?.repo ||
+    checkout?.baseCommit !== input.checkout?.baseCommit
+  )
+    throw new Usage(
+      "Zack hat ein anderes Repository oder einen anderen Basis-Commit bestätigt.",
+    );
+  if (!checkout) return { cwd: input.cwd };
+  const { repo, baseCommit: base } = checkout;
+  if ((await realpath(await repoRoot(repo))) !== repo)
+    throw new Usage("Das bestätigte Repository ist nicht mehr erreichbar.");
+  const branch = `zack/Z-${task}-${run.id.slice(0, 8)}`;
+  const worktree = join(workerHome(), "runs", run.id, "workspace");
   await git(repo, signal, ["worktree", "add", "-b", branch, worktree, base]);
   return { cwd: worktree, branch, repo, base };
 }
@@ -356,12 +392,9 @@ export async function runManaged(
       const prepared = await prepare(runSignal);
       const gitCommonDir =
         harness.format === "codex" && prepared.session.workspace.repo
-          ? await realpath(
-              await git(prepared.session.workspace.cwd, runSignal, [
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-common-dir",
-              ]),
+          ? await gitCommonDirectory(
+              prepared.session.workspace.cwd,
+              runSignal,
             ).catch(() => {
               throw new Usage(
                 "Das gemeinsame Git-Verzeichnis ist nicht erreichbar.",
@@ -505,6 +538,8 @@ export async function runManaged(
           turnLeaseId,
           stopConfirmed,
           deferred: deferred && !cancelled ? true : undefined,
+          infrastructureFailure:
+            !started && report.outcome === "blocked" ? "launch" : undefined,
           ...report,
           externalRef,
           providerRunId,
@@ -526,6 +561,7 @@ export async function runManaged(
             runner: workerId,
             turnLeaseId,
             outcome: "blocked",
+            infrastructureFailure: "invalid-report",
             evidence:
               "Zack hat das Ergebnis abgelehnt. Prüfe die lokale Sitzung.",
           }).catch(() => undefined);
@@ -622,7 +658,7 @@ export async function runManaged(
         throw error;
       });
       if (!run?.answer || !run.externalRef) continue;
-      track(run, waiting.task, requestStarted, async () => {
+      track(run, waiting.task, requestStarted, async (runSignal) => {
         const saved: SessionSettings | null = await readJson(
           join(root, "runs", run.id, "session.json"),
         ).catch(() => {
@@ -659,6 +695,28 @@ export async function runManaged(
           throw new Usage(
             "Das Sitzungsverzeichnis liegt außerhalb der erlaubten Verzeichnisse.",
           );
+        const checkout = run.checkout;
+        if (
+          workspace.repo !== checkout?.repo ||
+          workspace.base !== checkout?.baseCommit ||
+          (checkout &&
+            (await gitCommonDirectory(cwd, runSignal)) !==
+              (await gitCommonDirectory(checkout.repo, runSignal)))
+        )
+          throw new Usage(
+            "Die Sitzung gehört nicht zum bestätigten Repository und Basis-Commit.",
+          );
+        if (checkout)
+          await git(cwd, runSignal, [
+            "merge-base",
+            "--is-ancestor",
+            checkout.baseCommit,
+            "HEAD",
+          ]).catch(() => {
+            throw new Usage(
+              "Die Sitzung basiert nicht mehr auf dem bestätigten Commit.",
+            );
+          });
         return {
           session: { ...saved, workspace: { ...workspace, cwd } },
           resume: run.externalRef ?? undefined,
@@ -675,6 +733,10 @@ export async function runManaged(
         (!config.desktop || !(await desktopIdle(config.desktop, root)))
       )
         continue;
+      const local = await workspaceInput(config, task, stopping).catch(
+        () => null,
+      );
+      if (!local || stopping.aborted) continue;
       const requestStarted = performance.now();
       const run = await api("run.start", {
         workerId,
@@ -683,6 +745,7 @@ export async function runManaged(
         project: task.project ?? undefined,
         executor,
         minutes: config.minutes,
+        ...local.checkout,
       }).catch((error) => {
         if (claimRejected(error)) return null;
         throw error;
@@ -690,7 +753,7 @@ export async function runManaged(
       if (!run) continue;
       track(run, task.num, requestStarted, async (runSignal) => {
         const session = {
-          workspace: await workspace(config, task, run.id, runSignal),
+          workspace: await workspace(local, run, task.num, runSignal),
           model: task.preference?.model,
           effort: task.preference?.effort,
         };

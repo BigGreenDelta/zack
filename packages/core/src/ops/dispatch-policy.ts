@@ -143,6 +143,11 @@ export async function runInstructions(ctx: Pick<OpContext, "db">, task: Task) {
     .orderBy(desc(s.comment.createdAt), desc(s.comment.id))
     .limit(10);
   return {
+    // An earlier assignee’s notes are context. The human-authored instructions still gate execution.
+    ...(task.stand ? { stand: task.stand } : {}),
+    ...(task.clarifications?.length
+      ? { clarifications: task.clarifications }
+      : {}),
     title: fields.title ? task.title : null,
     body: fields.body ? task.body : null,
     answer: fields.answer ? task.answer : null,

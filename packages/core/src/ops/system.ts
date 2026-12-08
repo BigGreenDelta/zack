@@ -55,6 +55,15 @@ import {
 } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { visibleRequestEvent } from "./request-access.ts";
+import { effectiveActionPolicy } from "./request-policy.ts";
+import { expireCredentials } from "./request-secrets.ts";
+import {
+  assignedHandoffs,
+  availableHandoffs,
+  requestBriefing,
+  sweepRequests,
+} from "./requests.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
@@ -142,6 +151,7 @@ const prime = defineOp({
             lte(s.event.at, at),
             ne(s.event.op, primeCheckpoint),
             visibleBallotEvent,
+            visibleRequestEvent(ctx),
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -239,18 +249,49 @@ const prime = defineOp({
           });
         }
       }
+      const [requests, handoffs, availableNeeds, actionPolicy] =
+        ctx.actor.kind === "agent"
+          ? await Promise.all([
+              requestBriefing({ ...ctx, now, db }),
+              assignedHandoffs({ ...ctx, now, db }),
+              availableHandoffs({ ...ctx, now, db }),
+              effectiveActionPolicy({ ...ctx, now, db }),
+            ])
+          : [[], [], []];
       return {
+        ...(actionPolicy ? { actionPolicy } : {}),
+        ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
+        ...(requests.length > 20 ? { moreRequests: true } : {}),
+        ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
+        ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
+        ...(availableNeeds.length
+          ? { availableNeeds: availableNeeds.slice(0, 10) }
+          : {}),
+        ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
         actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
         tasks: tasks
           .slice(0, 20)
-          .map(({ num, title, status, project, priority, blocker }) => ({
-            num,
-            title,
-            status,
-            project,
-            priority,
-            blocker,
-          })),
+          .map(
+            ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }) => ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }),
+          ),
         ...(tasks.length > 20 ? { moreTasks: true } : {}),
         inbox: Object.fromEntries(
           inbox.map(({ kind, count }) => [kind, count]),
@@ -518,6 +559,13 @@ const historyList = defineOp({
         and(
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
+          visibleRequestEvent(ctx),
+          ctx.actor.kind === "agent"
+            ? or(
+                ne(s.event.entity, "request"),
+                sql`coalesce(${s.event.after}->>'requesterId', ${s.event.before}->>'requesterId') = ${ctx.actor.id}`,
+              )
+            : undefined,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -684,6 +732,18 @@ const revert = defineOp({
       )
     )
       owner(ctx);
+    for (const change of event.changes) {
+      if (change.entity !== "request" || change.irreversible) continue;
+      const snapshot = change.after ?? change.before;
+      if (
+        ctx.actor.kind === "agent"
+          ? event.actorId !== ctx.actor.id
+          : snapshot?.ownerId !== ctx.actor.id
+      )
+        forbidden(
+          "Only the request owner or original agent author can revert this change.",
+        );
+    }
     if (
       event.changes.some(
         (change) =>
@@ -869,6 +929,24 @@ const revert = defineOp({
         .select()
         .from(s.actor)
         .where(eq(s.actor.id, actorId));
+      if (
+        change.entity === "actor" &&
+        (change.before?.autonomyPreset ?? null) !==
+          (change.after?.autonomyPreset ?? null)
+      )
+        conflict("Change autonomy through agent.autonomy.");
+      if (
+        change.entity === "actor" &&
+        ["actionPolicy", "capabilityProfile"].some(
+          (field) =>
+            JSON.stringify(change.before?.[field] ?? null) !==
+            JSON.stringify(change.after?.[field] ?? null),
+        ) &&
+        (ctx.actor.kind !== "human" || person?.ownerId !== ctx.actor.id)
+      )
+        forbidden(
+          "Only the agent owner can reverse an agent policy or profile change.",
+        );
       if (
         ctx.actor.role !== "owner" &&
         person?.id !== ctx.actor.id &&
@@ -1089,6 +1167,8 @@ const sweep = defineOp({
     result.notified +=
       ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     await sweepRoutines(ctx);
+    await sweepRequests(ctx);
+    await expireCredentials(ctx);
     return result;
   },
 });

@@ -558,3 +558,54 @@ it.each([
     });
   },
 );
+
+it("binds a managed claim to the exact approved repository and commit", async () => {
+  const worker = await machine();
+  const item = await task("Approved managed worker");
+  const input = {
+    ...workerId(worker),
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    repo: "/fixture/approved",
+    baseCommit: "a".repeat(40),
+  };
+  await callOp(ctx(owner, 1), "agent.action-policy", {
+    agent: agent.handle,
+    actionKind: "run-task",
+    mode: "approval",
+  });
+  try {
+    const payload = await callOp(ctx(agent, 2), "run.preview", input);
+    const approval = await callOp(ctx(agent, 2), "request.approval", {
+      task: item.num,
+      payload,
+      deadline: at(60).toISOString(),
+    });
+    await callOp(ctx(owner, 3), "request.answer", {
+      id: approval.id,
+      verdict: "yes",
+    });
+    for (const change of [
+      { repo: "/fixture/other" },
+      { baseCommit: "b".repeat(40) },
+      { repo: undefined, baseCommit: undefined },
+    ]) {
+      await expect(
+        callOp(ctx(agent, 4), "run.start", { ...input, ...change }),
+      ).rejects.toMatchObject({ code: "conflict" });
+    }
+    await expect(
+      callOp(ctx(agent, 5), "run.start", input),
+    ).resolves.toMatchObject({
+      state: "running",
+      checkout: { repo: input.repo, baseCommit: input.baseCommit },
+    });
+  } finally {
+    await callOp(ctx(owner, 6), "agent.action-policy", {
+      agent: agent.handle,
+      actionKind: "run-task",
+      mode: "self",
+    });
+  }
+});

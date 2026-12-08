@@ -27,6 +27,8 @@ import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
 import { removeActorOps } from "./remove-actors.ts";
+import { getSecret, revokeSecret } from "./request-secrets.ts";
+import { requestOps } from "./requests.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
@@ -62,6 +64,9 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...requestOps,
+  getSecret,
+  revokeSecret,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
