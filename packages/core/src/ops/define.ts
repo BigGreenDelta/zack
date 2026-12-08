@@ -104,10 +104,15 @@ export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
   kind: OpKind;
   input: S;
   positional?: string[];
+  prepare?: (ctx: RunContext, input: z.output<S>) => Promise<void>;
   handler: (ctx: RunContext, input: z.output<S>) => Promise<O>;
 }) {
   return {
     ...op,
+    prepareWrite:
+      op.prepare &&
+      ((ctx: RunContext, input: unknown) =>
+        op.prepare?.(ctx, op.input.parse(input))),
     run: (ctx: RunContext, input: unknown) => {
       const parsed = op.input.parse(input);
       if (op.kind !== "destructive" || ctx.actor.kind !== "agent")
