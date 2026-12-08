@@ -1,19 +1,28 @@
-import { type AnyColumn, type SQL, sql } from "drizzle-orm";
+import { type AnyColumn, inArray, type SQL, sql } from "drizzle-orm";
+import * as s from "../db/schema.ts";
+import type { OpContext } from "./define.ts";
+
+type Db = OpContext["db"];
 
 /**
- * Blockers and records. A draft an agent wrote for its own work, or for
- * another agent of the same owner, is a record ("Notiert"): people see what
- * is being done where, nobody waits for it, the agent may close it itself
- * with proof, and it expires when abandoned. Every other draft (a task for a
- * person, for another owner's agent, or extracted from a source) asks a
- * person for their time and is a blocker.
+ * Blockers and records: the one place that decides whether a draft waits for
+ * a person. A draft an agent wrote for its own work, or for another agent of
+ * the same person, is a record ("Notiert"): people see what is being done
+ * where, nobody waits for it, the agent may close it itself with proof, and
+ * it expires when abandoned. Every other draft (a task for a person, for
+ * another person's agent or the shared board, or extracted from a source)
+ * asks a person for their time and is a blocker.
+ *
+ * The Inbox list, prime's counts, web push, Slack messages and the Slack
+ * digest, the sweep's expiry and draft reassignment all use these helpers.
  */
 export const recordDays = 7;
 
 type Who = { id: string; kind: string; ownerId: string | null };
+type Draftish = { status: string; sourceId: string | null };
 
 export function isRecord(
-  task: { status: string; sourceId: string | null },
+  task: Draftish,
   creator: Who | null | undefined,
   assignee: Who | null | undefined,
 ) {
@@ -25,6 +34,45 @@ export function isRecord(
     (assignee.id === creator.id ||
       (!!creator.ownerId && assignee.ownerId === creator.ownerId))
   );
+}
+
+/**
+ * Whose time an agent may commit on its person's word: its own, its person's,
+ * or another agent's of the same person. Anyone else accepts a draft first.
+ */
+export function inOwnCircle(agent: Who, other: Who | null | undefined) {
+  if (!other) return false;
+  if (other.id === agent.id) return true;
+  if (!agent.ownerId) return false;
+  return (
+    other.id === agent.ownerId ||
+    (other.kind === "agent" && other.ownerId === agent.ownerId)
+  );
+}
+
+/** The creator and assignee of a task, as isRecord needs them. */
+export async function taskParties(
+  db: Db,
+  task: { creatorId: string; assigneeId: string | null },
+) {
+  const ids = [task.creatorId, task.assigneeId].filter(
+    (id): id is string => id !== null,
+  );
+  const rows = await db
+    .select({ id: s.actor.id, kind: s.actor.kind, ownerId: s.actor.ownerId })
+    .from(s.actor)
+    .where(inArray(s.actor.id, ids));
+  const byId = (id: string | null) => rows.find((row) => row.id === id);
+  return { creator: byId(task.creatorId), assignee: byId(task.assigneeId) };
+}
+
+export async function taskIsRecord(
+  db: Db,
+  task: Draftish & { creatorId: string; assigneeId: string | null },
+) {
+  if (task.status !== "draft" || task.sourceId) return false;
+  const { creator, assignee } = await taskParties(db, task);
+  return isRecord(task, creator, assignee);
 }
 
 type ActorColumns = { id: AnyColumn; kind: AnyColumn; ownerId: AnyColumn };
@@ -41,4 +89,19 @@ export function recordSql(
     and ${assignee.kind} = 'agent'
     and (${assignee.id} = ${creator.id}
       or (${creator.ownerId} is not null and ${assignee.ownerId} = ${creator.ownerId})), false)`;
+}
+
+/**
+ * An Inbox item's role: only the draft card of a record is a record. A
+ * mention, question or approval on the same task still waits for a person.
+ */
+export function inboxRoleSql(
+  kind: AnyColumn,
+  task: { status: AnyColumn; sourceId: AnyColumn },
+  creator: ActorColumns,
+  assignee: ActorColumns,
+): SQL<"blocker" | "record"> {
+  return sql<
+    "blocker" | "record"
+  >`case when ${kind} = 'draft' and ${recordSql(task, creator, assignee)} then 'record' else 'blocker' end`;
 }

@@ -1,4 +1,10 @@
-import { type Actor, canSeeRequestTask, invokeOp, schema } from "@zack/core";
+import {
+  type Actor,
+  canSeeRequestTask,
+  invokeOp,
+  schema,
+  taskIsRecord,
+} from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
 import { eq, sql } from "drizzle-orm";
 import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
@@ -263,6 +269,8 @@ export async function runNotify(
           ];
           break;
         case "draft":
+          // An agent's own record waits for nobody: listed in Zack, not sent.
+          if (await taskIsRecord(db, task)) return true;
           lines = [`*Entwurf*${from}: ${ref}`];
           buttons = [
             {
@@ -487,7 +495,12 @@ type TaskCard = {
   priority: string;
   blocker?: string | null;
 };
-type InboxCard = { kind: string; task: number | null; title: string | null };
+type InboxCard = {
+  kind: string;
+  task: number | null;
+  title: string | null;
+  role?: "blocker" | "record";
+};
 const inboxLabel: Record<string, string> = {
   assigned: "neu",
   draft: "Entwurf",
@@ -538,7 +551,8 @@ function todayBlocks(
         : "*Heute*\nNichts auf deiner Liste.",
     },
   });
-  const waiting = inbox.filter((item) => item.task);
+  // Records are an agent's own notes; nobody waits for them.
+  const waiting = inbox.filter((item) => item.task && item.role !== "record");
   blocks.push({
     type: "section",
     text: {
@@ -572,7 +586,7 @@ export async function runDigest(
   const data = await today(runtime, actor);
   await postOnce(runtime.db, client, job.id, {
     channel,
-    text: `Heute ${data.tasks.length} Aufgaben, ${data.inbox.length} im Posteingang.`,
+    text: `Heute ${data.tasks.length} Aufgaben, ${data.inbox.filter((item) => item.role !== "record").length} im Posteingang.`,
     blocks: [
       ...todayBlocks(config, data),
       {

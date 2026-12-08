@@ -57,6 +57,7 @@ export {
   loginRemoved,
   provisionActor,
 } from "./ops/people.ts";
+export { taskIsRecord } from "./ops/records.ts";
 export { canSeeRequestTask } from "./ops/request-access.ts";
 export { registerRequestSlot } from "./ops/request-slots.ts";
 export {

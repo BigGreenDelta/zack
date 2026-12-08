@@ -26,7 +26,7 @@ import {
   getAsset,
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
-import { recordSql } from "./records.ts";
+import { inboxRoleSql } from "./records.ts";
 
 import {
   getRoutine,
@@ -231,6 +231,9 @@ const inboxList = defineOp({
     limit,
   }),
   async handler(ctx, { cleared, includeAllKinds, limit }) {
+    // Blocker: someone waits for this person. Record: an agent noted its
+    // own work; nobody waits, it is listed after the blockers.
+    const role = inboxRoleSql(s.inboxItem.kind, s.task, creator, assignee);
     const fromKind = sql<
       "human" | "agent" | null
     >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
@@ -294,9 +297,7 @@ const inboxList = defineOp({
         action: s.inboxItem.action,
         // Blocker: someone waits for this person. Record: an agent noted its
         // own work; nobody waits, it is listed apart and never counted.
-        role: sql<
-          "blocker" | "record"
-        >`case when ${s.inboxItem.kind} = 'draft' and ${recordSql(s.task, creator, assignee)} then 'record' else 'blocker' end`,
+        role,
       })
       .from(s.inboxItem)
       .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
@@ -335,6 +336,7 @@ const inboxList = defineOp({
       )
       // What people put on this person's plate comes before agents' items.
       .orderBy(
+        sql`${role} = 'record'`,
         sql`${fromKind} = 'agent' nulls first`,
         desc(s.inboxItem.createdAt),
       )

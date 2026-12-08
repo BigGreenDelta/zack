@@ -55,7 +55,7 @@ import {
 } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
-import { recordSql } from "./records.ts";
+import { inboxRoleSql } from "./records.ts";
 import { visibleRequestEvent } from "./request-access.ts";
 import { effectiveActionPolicy } from "./request-policy.ts";
 import { expireCredentials } from "./request-secrets.ts";
@@ -189,7 +189,7 @@ const prime = defineOp({
               isNull(s.inboxItem.clearedAt),
               visibleInboxItems(true),
               // Records wait for nobody and never count as waiting.
-              sql`not ${recordSql(s.task, recordCreator, recordAssignee)}`,
+              sql`${inboxRoleSql(s.inboxItem.kind, s.task, recordCreator, recordAssignee)} = 'blocker'`,
             ),
           )
           .groupBy(s.inboxItem.kind),

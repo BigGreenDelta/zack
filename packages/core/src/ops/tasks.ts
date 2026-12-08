@@ -53,7 +53,14 @@ import {
   today,
   workspaceUrl,
 } from "./fields.ts";
-import { isRecord, recordDays, recordSql } from "./records.ts";
+import {
+  inOwnCircle,
+  isRecord,
+  recordDays,
+  recordSql,
+  taskIsRecord,
+  taskParties,
+} from "./records.ts";
 import { closeTaskRequests } from "./requests.ts";
 import { inheritedStand, requireStand, taskStand } from "./task-stand.ts";
 
@@ -218,10 +225,9 @@ export async function createTask(
         : await getActor(ctx, input.assignee);
   const weight = input.weight ?? "easy";
   checkAssignee(weight, assignee);
-  const initial =
-    source?.draft || (ctx.actor.kind === "agent" && !input.confirmed)
-      ? "draft"
-      : (input.status ?? "todo");
+  const initial = draftOnCreate(ctx, source, input.confirmed, assignee)
+    ? "draft"
+    : (input.status ?? "todo");
   // An agent's note for its own work (or its owner's other agents) is a
   // record: nobody waits for it and it expires when abandoned.
   const record =
@@ -262,37 +268,86 @@ export async function createTask(
         ctx.actor.kind === "agent" && ctx.actor.ownerId
         ? ctx.actor.ownerId
         : ctx.actor.id
-      : await reviewers(ctx, task);
-    await notify(
-      ctx,
-      task,
-      "draft",
-      recipient,
-      undefined,
-      // A record is listed for its person, never pushed: nobody waits for it.
-      record ? (recipient ?? undefined) : source?.extractorId,
-    );
+      : await draftRecipient(ctx, task);
+    await notify(ctx, task, "draft", recipient, undefined, source?.extractorId);
   } else {
     await notifyAssignment(ctx, task);
   }
   return task;
 }
 
+/**
+ * Agents' tasks start as drafts, and so does everything extracted from a
+ * source. An agent's confirmed counts only within its own circle: itself, its
+ * person and that person's other agents. Anyone else accepts a draft first.
+ */
+function draftOnCreate(
+  ctx: RunContext,
+  source: { draft: boolean } | undefined,
+  confirmed: boolean | undefined,
+  assignee: { id: string; kind: string; ownerId: string | null } | null,
+) {
+  if (source?.draft) return true;
+  if (ctx.actor.kind !== "agent") return false;
+  return !(confirmed && inOwnCircle(ctx.actor, assignee));
+}
+
+/**
+ * Who decides on a draft: the person it is for, the person of the agent it
+ * is for, else the person the author works for.
+ */
+async function draftRecipient(ctx: RunContext, task: Task) {
+  if (task.assigneeId) {
+    const [assignee] = await ctx.db
+      .select()
+      .from(s.actor)
+      .where(eq(s.actor.id, task.assigneeId));
+    if (assignee?.kind === "agent" && assignee.ownerId) {
+      const [person] = await ctx.db
+        .select()
+        .from(s.actor)
+        .where(eq(s.actor.id, assignee.ownerId));
+      if (person && !person.disabledAt) return person.id;
+    }
+  }
+  return reviewers(ctx, task);
+}
+
+/**
+ * Reassigning a draft can move it between record and blocker. Only a person
+ * may do that: an agent could otherwise take a draft off someone's pile by
+ * assigning it to itself, or put its own note on a person's pile. A record
+ * gets its expiry; a draft that becomes a blocker loses it.
+ */
+async function draftRoleChange(
+  ctx: RunContext,
+  task: Task,
+  next: { id: string; kind: string; ownerId: string | null } | null,
+) {
+  if (task.status !== "draft") return { expiresAt: undefined };
+  const { creator, assignee } = await taskParties(ctx.db, task);
+  const before = isRecord(task, creator, assignee);
+  const after = isRecord(task, creator, next);
+  if (before === after) return { expiresAt: undefined };
+  if (ctx.actor.kind !== "human")
+    forbidden(
+      before
+        ? "Only a person can put your own note on someone else's plan."
+        : "Only a person can turn a draft that waits for someone into your own note.",
+      before
+        ? "Create a new task for that person instead; it arrives as a draft they accept."
+        : "Create your own task for the work, or ask your person.",
+    );
+  return {
+    expiresAt: after ? daysAfter(ctx.now, recordDays).toISOString() : null,
+  };
+}
+
 /** The acting agent created or holds this record. */
 async function ownsRecord(ctx: RunContext, task: Task) {
   if (task.creatorId !== ctx.actor.id && task.assigneeId !== ctx.actor.id)
     return false;
-  const people = await ctx.db
-    .select()
-    .from(s.actor)
-    .where(
-      inArray(
-        s.actor.id,
-        [task.creatorId, task.assigneeId].filter((id) => id !== null),
-      ),
-    );
-  const byId = (id: string | null) => people.find((row) => row.id === id);
-  return isRecord(task, byId(task.creatorId), byId(task.assigneeId));
+  return taskIsRecord(ctx.db, task);
 }
 
 async function notifyAssignment(ctx: RunContext, task: Task) {
@@ -588,7 +643,9 @@ const create = defineOp({
     confirmed: z
       .boolean()
       .optional()
-      .describe("The human dictated this exact task."),
+      .describe(
+        "Your person asked for exactly this task. Counts for you, your person and their agents; anyone else gets a draft.",
+      ),
     status: z
       .enum(["draft", "todo", "backlog"])
       .optional()
@@ -597,11 +654,6 @@ const create = defineOp({
     allowDuplicate: z.boolean().optional(),
   }),
   async handler(ctx, { allowDuplicate, ...input }) {
-    if (ctx.actor.kind === "agent" && onlyAChoice(input.title, input.body))
-      validation(
-        "Stell das als Frage: request.ask mit options.",
-        "A task whose text is only a choice between ways is a question: use request.ask with options, the recommended one and the task id.",
-      );
     // Agents retry; people are never stopped by this.
     const twin =
       ctx.actor.kind === "agent" && !allowDuplicate
@@ -615,7 +667,22 @@ const create = defineOp({
         notice: `Nothing created: Z-${twin.num} is open with the same title. Work on it, or pass allowDuplicate: true to create another.`,
       };
     const task = await createTask(ctx, input);
-    return { ...task, url: workspaceUrl(ctx, `/?t=${task.num}`) };
+    const notes =
+      ctx.actor.kind === "agent"
+        ? [
+            input.confirmed && task.status === "draft"
+              ? "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents."
+              : undefined,
+            onlyAChoice(input.title, input.body)
+              ? "If you need a person to choose, use request.ask linked to this task."
+              : undefined,
+          ].filter((note) => note !== undefined)
+        : [];
+    return {
+      ...task,
+      url: workspaceUrl(ctx, `/?t=${task.num}`),
+      ...(notes.length ? { hint: notes.join(" ") } : {}),
+    };
   },
 });
 
@@ -625,9 +692,9 @@ const choiceTitle =
   /\b(?:weg|option|variante|möglichkeit|way)\s*[1-9a-d]\s*(?:\/|,|oder|or)\s*(?:(?:weg|option|variante|möglichkeit|way)\s*)?[1-9a-d]\b/i;
 
 /**
- * The text is a choice between ways and little else: at least two option
- * lines (or a title like "Weg 1/2/3") and at most one sentence around them.
- * That is a question for request.ask, not a task.
+ * The text reads like a choice between ways and little else: at least two
+ * option lines (or a title like "Weg 1/2/3") and at most one sentence
+ * around them. A guess from wording, so it only adds a hint to the result.
  */
 export function onlyAChoice(title: string, body?: string | null) {
   const lines = (body ?? "").split(/\r?\n/).filter((line) => line.trim());
@@ -650,36 +717,41 @@ export function sameTitle(title: string) {
     .trim();
 }
 
-/** An open task with the same normalised title in the same place. */
+/**
+ * An open task with the same normalised title for the same assignee in the
+ * same place (project, or none) that would arrive the same way: a draft
+ * only matches a draft, so an agent's own record never answers for a task
+ * meant for a person.
+ */
 async function openTwin(
   ctx: RunContext,
   input: {
     title: string;
     project?: string | null;
     assignee?: string | null;
+    confirmed?: boolean;
   },
 ) {
   const project = input.project ? await getProject(ctx, input.project) : null;
-  const assigneeId =
+  const assignee =
     input.assignee === undefined
-      ? ctx.actor.id
+      ? ctx.actor
       : input.assignee === null
         ? null
-        : (await getActor(ctx, input.assignee)).id;
+        : await getActor(ctx, input.assignee);
+  const draft = draftOnCreate(ctx, undefined, input.confirmed, assignee);
   const candidates = await ctx.db
     .select()
     .from(s.task)
     .where(
       and(
-        inArray(s.task.status, ["draft", "backlog", "todo", "doing", "review"]),
-        project
-          ? eq(s.task.projectId, project.id)
-          : and(
-              isNull(s.task.projectId),
-              assigneeId
-                ? eq(s.task.assigneeId, assigneeId)
-                : isNull(s.task.assigneeId),
-            ),
+        draft
+          ? eq(s.task.status, "draft")
+          : inArray(s.task.status, ["backlog", "todo", "doing", "review"]),
+        project ? eq(s.task.projectId, project.id) : isNull(s.task.projectId),
+        assignee
+          ? eq(s.task.assigneeId, assignee.id)
+          : isNull(s.task.assigneeId),
       ),
     )
     .orderBy(s.task.num);
@@ -1033,10 +1105,12 @@ export const assignTask = defineOp({
       validation("Nur Menschen können große Aufgaben von der Pinnwand nehmen.");
     const assigneeId = person?.id ?? null;
     if (task.assigneeId === assigneeId) return task;
+    const role = await draftRoleChange(ctx, task, person);
     // Claiming an unassigned task begins work. Any other agent reassignment leaves work behind.
     if (task.assigneeId || assigneeId !== ctx.actor.id) requireStand(ctx, task);
     const changed = await ctx.audit.update("task", task, {
       assigneeId,
+      expiresAt: role.expiresAt,
       runPreference: null,
       stand: inheritedStand(task),
       plannedOn:
@@ -1053,7 +1127,7 @@ export const assignTask = defineOp({
       await clearTaskInbox(ctx, task, kind, "reassigned");
     await transferExpiryCards(ctx, changed);
     if (task.status === "draft")
-      await notify(ctx, changed, "draft", await reviewers(ctx, changed));
+      await notify(ctx, changed, "draft", await draftRecipient(ctx, changed));
     else if (!["done", "trash"].includes(task.status))
       await notifyAssignment(ctx, changed);
     return changed;
@@ -1130,7 +1204,7 @@ const decline = defineOp({
 const block = defineOp({
   name: "task.block",
   summary:
-    "Record a blocker without changing status. Mention a person to notify them.",
+    "Say why you are stuck, a broken environment included. Status stays; your owner is notified unless you mention someone.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
@@ -1145,7 +1219,28 @@ const block = defineOp({
       updatedAt: stamp(ctx),
     });
     const mentions = { notified: [] as string[], unresolved: [] as string[] };
-    await addComment(ctx, changed, { kind: "blocker", body: text }, mentions);
+    const comment = await addComment(
+      ctx,
+      changed,
+      { kind: "blocker", body: text },
+      mentions,
+    );
+    // An unattended agent's problem must reach a person: without a mention,
+    // its own person gets the card.
+    if (
+      ctx.actor.kind === "agent" &&
+      !mentions.notified.length &&
+      ctx.actor.ownerId
+    ) {
+      const [owner] = await ctx.db
+        .select()
+        .from(s.actor)
+        .where(eq(s.actor.id, ctx.actor.ownerId));
+      if (owner && !owner.disabledAt) {
+        await notify(ctx, changed, "mention", owner.id, comment.id);
+        mentions.notified.push(owner.handle);
+      }
+    }
     return { ...changed, mentions };
   },
 });
