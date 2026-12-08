@@ -242,6 +242,14 @@ export function documentExtensions(
     views.details ??
       WikiDetails.configure({
         HTMLAttributes: { class: "wiki-details" },
+        renderToggleButton: ({ element, isOpen }) => {
+          element.setAttribute(
+            "aria-label",
+            isOpen ? "Zuklappen" : "Aufklappen",
+          );
+          element.setAttribute("aria-expanded", String(isOpen));
+          element.className = "wiki-details-toggle";
+        },
       }),
     WikiDetailsSummary,
     WikiDetailsContent,

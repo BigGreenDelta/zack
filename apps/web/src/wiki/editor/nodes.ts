@@ -12,6 +12,7 @@ import {
   DetailsSummary,
 } from "@tiptap/extension-details";
 import Image from "@tiptap/extension-image";
+import type { DOMOutputSpec } from "@tiptap/pm/model";
 
 /**
  * Wiki blocks beyond the starter kit, each with the Markdown an agent reads
@@ -33,6 +34,14 @@ export const calloutLabels: Record<CalloutKind, string> = {
   important: "Wichtig",
   warning: "Warnung",
   caution: "Achtung",
+};
+/** One glyph per kind; the colour comes from the existing lights (CSS). */
+export const calloutGlyph: Record<CalloutKind, string> = {
+  note: "i",
+  tip: "✓",
+  important: "!",
+  warning: "!",
+  caution: "×",
 };
 const calloutKind = (value: unknown): CalloutKind =>
   CALLOUT_KINDS.includes(value as CalloutKind)
@@ -69,15 +78,29 @@ export const Callout = Node.create({
     };
   },
   parseHTML() {
-    return [{ tag: 'aside[data-type="callout"]' }];
+    return [
+      {
+        tag: 'aside[data-type="callout"]',
+        contentElement: ".wiki-callout-body",
+      },
+    ];
   },
-  renderHTML({ HTMLAttributes }) {
+  renderHTML({ node, HTMLAttributes }) {
     return [
       "aside",
       mergeAttributes(HTMLAttributes, {
         "data-type": "callout",
         class: "wiki-callout",
       }),
+      [
+        "span",
+        { class: "wiki-callout-mark" },
+        [
+          "span",
+          { class: "wiki-callout-glyph" },
+          calloutGlyph[calloutKind(node.attrs.kind)],
+        ],
+      ],
       ["div", { class: "wiki-callout-body" }, 0],
     ];
   },
@@ -350,6 +373,24 @@ export const WikiImage = Image.extend({
           attributes.width ? { width: attributes.width } : {},
       },
     };
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const { width, ...rest } = HTMLAttributes;
+    return [
+      "figure",
+      { class: "wiki-figure" },
+      [
+        "div",
+        {
+          class: "wiki-image-frame",
+          ...(node.attrs.width ? { style: `width:${node.attrs.width}px` } : {}),
+        },
+        ["img", mergeAttributes(this.options.HTMLAttributes, rest)],
+      ],
+      ...(node.attrs.alt
+        ? [["figcaption", { class: "wiki-caption" }, node.attrs.alt]]
+        : []),
+    ] as DOMOutputSpec;
   },
   parseMarkdown: (token: MarkdownToken, helpers) => {
     const title = typeof token.title === "string" ? token.title : "";

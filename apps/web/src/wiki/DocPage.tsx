@@ -1,29 +1,66 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/core";
-import { EditorContent } from "@tiptap/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, op, opKey } from "../lib/api";
 import { useActors, useProjects } from "../shell/data";
+import { timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Textarea } from "../ui/Input";
 import {
+  IconArchive,
+  IconCopy,
+  IconDownload,
   IconFolder,
+  IconForward,
   IconHistory,
+  IconLink,
   IconMore,
+  IconPin,
   IconPlus,
-  IconTrash,
 } from "../ui/icons";
 import { Menu } from "../ui/Menu";
-import { docQuery, takeDocFocus, useWikiActions } from "./actions";
+import { Tooltip } from "../ui/Tooltip";
+import {
+  backlinksQuery,
+  copyText,
+  docQuery,
+  docsQuery,
+  downloadMarkdown,
+  isFresh,
+  NEW_TITLE,
+  pageUrl,
+  settleFresh,
+  takeDocFocus,
+  useWikiActions,
+} from "./actions";
 import { useSections } from "./DocTree";
 import { parseMarkdown, serializeMarkdown } from "./editor/extensions";
-import { StaticDoc, useWikiEditor } from "./editor/useWikiEditor";
+import type { PickItem } from "./editor/SlashMenu";
+import {
+  applyMarkdown,
+  StaticDoc,
+  useWikiEditor,
+  WikiEditor,
+} from "./editor/useWikiEditor";
 import { History, useRestoreVersion, type VersionPreview } from "./History";
-import { ancestors, type DocDetail, editedAt, findNode } from "./model";
+import { MovePicker } from "./MovePicker";
+import {
+  ancestors,
+  type DocDetail,
+  editedAt,
+  findNode,
+  freeSlug,
+  type Heading,
+  matchesTitle,
+  outline,
+  parseTime,
+  type TreeNode,
+} from "./model";
 
 type Status = "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
 
@@ -49,7 +86,7 @@ function SaveStatus({
     return <span className="text-meta text-text-3">Lädt hoch …</span>;
   if (status === "error")
     return (
-      <span className="flex items-center gap-2 text-meta text-danger">
+      <span className="flex items-center gap-1.5 text-meta text-danger">
         Nicht gespeichert
         <button
           type="button"
@@ -67,7 +104,7 @@ function SaveStatus({
     <span
       aria-live="polite"
       className={cx(
-        "text-meta text-text-2 transition-opacity duration-300",
+        "text-meta whitespace-nowrap text-text-3 transition-opacity duration-300 motion-reduce:transition-none",
         visible ? "opacity-100" : "opacity-0",
       )}
     >
@@ -76,17 +113,79 @@ function SaveStatus({
   );
 }
 
+/** Headings of the editor's document, cheap enough for every pause. */
+function headingsOf(doc: PMNode) {
+  const content: Parameters<typeof outline>[0]["content"] = [];
+  doc.forEach((node) => {
+    content.push({
+      type: node.type.name,
+      attrs: node.attrs,
+      content: [{ text: node.textContent }],
+    });
+  });
+  return outline({ content });
+}
+
+/** The DOM heading for an outline entry. */
+function headingElement(root: HTMLElement | null, heading: Heading) {
+  return root?.querySelectorAll<HTMLElement>(
+    ":scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6",
+  )[heading.index];
+}
+
+function scrollToHeading(root: HTMLElement | null, heading: Heading) {
+  const element = headingElement(root, heading);
+  if (!element) return;
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  element.scrollIntoView({
+    block: "start",
+    behavior: reduce ? "auto" : "smooth",
+  });
+}
+
+/** The heading the reader is in, for "Auf dieser Seite". */
+function useActiveHeading(root: () => HTMLElement | null, headings: Heading[]) {
+  const [active, setActive] = useState<number | null>(null);
+  useEffect(() => {
+    if (headings.length < 3) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      let current: number | null = null;
+      for (const heading of headings) {
+        const element = headingElement(root(), heading);
+        if (element && element.getBoundingClientRect().top < 140)
+          current = heading.index;
+      }
+      setActive(current ?? headings[0].index);
+    };
+    const onScroll = () => {
+      frame ||= requestAnimationFrame(measure);
+    };
+    measure();
+    window.addEventListener("scroll", onScroll, {
+      passive: true,
+      capture: true,
+    });
+    return () => {
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      cancelAnimationFrame(frame);
+    };
+  }, [root, headings]);
+  return active;
+}
+
 /**
- * One document: breadcrumb, title and editor in a calm reading column.
- * Autosaves after a short pause; never overwrites a newer server version
- * silently, it asks in one line instead.
+ * One page: breadcrumb and actions, title, last change, the text (always
+ * editable, saved by itself), Unterseiten and "Verlinkt von", with
+ * "Auf dieser Seite" beside it on wide screens.
  */
 export function DocPage({
   slug,
   treeButton,
 }: {
   slug: string;
-  /** Opens the document tree on narrow screens. */
+  /** Opens or shows the Seitenbaum. */
   treeButton?: React.ReactNode;
 }) {
   const { data: doc } = useQuery(docQuery(slug));
@@ -102,9 +201,12 @@ function DocView({
   treeButton?: React.ReactNode;
 }) {
   const client = useQueryClient();
-  const slug = initial.slug;
+  const navigate = useNavigate();
+  // A fresh page changes its address once it has a title; the view stays.
+  const [slug, setSlug] = useState(initial.slug);
+  const slugRef = useRef(initial.slug);
   const { data: doc = initial } = useQuery(docQuery(slug));
-  const { byId, byHandle } = useActors();
+  const { list: actors, byHandle } = useActors();
   const { list: projects } = useProjects();
   const { docs, sections } = useSections();
   const actions = useWikiActions();
@@ -115,6 +217,10 @@ function DocView({
   const [conflict, setConflict] = useState<DocDetail | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [preview, setPreview] = useState<VersionPreview | null>(null);
+  const [moving, setMoving] = useState<TreeNode | null>(null);
+  const [headings, setHeadings] = useState(() =>
+    outline(parseMarkdown(initial.bodyMd)),
+  );
   const titleRef = useRef<HTMLTextAreaElement>(null);
 
   /** The server version the editor content is based on. */
@@ -124,6 +230,7 @@ function DocView({
   const latestTitle = useRef(initial.title);
   const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const outlineTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const inFlight = useRef<Promise<void> | null>(null);
   const again = useRef(false);
   const blocked = useRef(false);
@@ -132,6 +239,25 @@ function DocView({
     const json = latestDoc.current?.toJSON();
     return json ? serializeMarkdown(json) : null;
   }, []);
+
+  /** Addresses the server refused (archived pages keep theirs). */
+  const clashes = useRef(new Set<string>());
+  /** The address a fresh page should move to, once its title is set. */
+  const wantedSlug = useCallback(() => {
+    const current = slugRef.current;
+    if (!isFresh(current) || document.activeElement === titleRef.current)
+      return undefined;
+    const name = latestTitle.current.trim() || savedTitle.current;
+    if (name === NEW_TITLE) return undefined;
+    const taken = new Set(
+      (client.getQueryData(docsQuery.queryKey) ?? []).map((d) => d.slug),
+    );
+    for (const slug of clashes.current) taken.add(slug);
+    taken.delete(current);
+    const next = freeSlug(name, taken);
+    if (next === current) settleFresh(current);
+    return next === current ? undefined : next;
+  }, [client]);
 
   const save = useCallback((): Promise<void> => {
     clearTimeout(timer.current);
@@ -143,26 +269,30 @@ function DocView({
     const markdown = currentMarkdown() ?? savedMarkdown.current;
     const typedTitle = latestTitle.current;
     const nextTitle = typedTitle.trim() || savedTitle.current;
+    const newSlug = wantedSlug();
     if (markdown === null) return Promise.resolve();
     if (
       markdown === savedMarkdown.current &&
-      nextTitle === savedTitle.current
+      nextTitle === savedTitle.current &&
+      !newSlug
     ) {
       setStatus((s) => (s === "dirty" || s === "saving" ? "saved" : s));
       return Promise.resolve();
     }
     setStatus("saving");
+    const from = slugRef.current;
     const run = (async () => {
       try {
         const saved = await op("doc.update", {
-          slug,
+          slug: from,
           bodyMd: markdown,
           expectedUpdatedAt: base.current.updatedAt,
           ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
+          ...(newSlug ? { newSlug } : {}),
         });
         const renamed = saved.title !== savedTitle.current;
-        // Someone else renamed the document and the title here was left
-        // alone meanwhile: take theirs, or the next save would undo it.
+        // Someone else renamed the page and the title here was left alone
+        // meanwhile: take theirs, or the next save would undo it.
         if (saved.title !== nextTitle && latestTitle.current === typedTitle) {
           latestTitle.current = saved.title;
           setTitle(saved.title);
@@ -171,16 +301,32 @@ function DocView({
         savedMarkdown.current = markdown;
         savedTitle.current = saved.title;
         blocked.current = false;
-        client.setQueryData(docQuery(slug).queryKey, saved);
-        if (renamed)
+        client.setQueryData(docQuery(saved.slug).queryKey, saved);
+        if (saved.slug !== from) {
+          settleFresh(from);
+          slugRef.current = saved.slug;
+          setSlug(saved.slug);
+          void navigate({
+            to: "/wiki/$slug",
+            params: { slug: saved.slug },
+            replace: true,
+          });
+        }
+        if (renamed || saved.slug !== from)
           void client.invalidateQueries({ queryKey: opKey("doc.list") });
-        void client.invalidateQueries({
-          queryKey: opKey("doc.history", { slug, limit: 50 }),
-        });
+        void client.invalidateQueries({ queryKey: opKey("doc.history") });
         setStatus("saved");
       } catch (error) {
         if (error instanceof ApiError && error.code === "conflict") {
-          const fresh = await op("doc.get", { slug }).catch(() => null);
+          const fresh = await op("doc.get", { slug: from }).catch(() => null);
+          if (fresh && fresh.updatedAt === base.current.updatedAt && newSlug) {
+            // Only the new address is taken: try the next number, or give
+            // up after a few and keep the current one.
+            clashes.current.add(newSlug);
+            if (clashes.current.size > 4) settleFresh(from);
+            again.current = true;
+            return;
+          }
           if (fresh) {
             blocked.current = true;
             setConflict(fresh);
@@ -199,7 +345,7 @@ function DocView({
     })();
     inFlight.current = run;
     return run;
-  }, [client, slug, currentMarkdown]);
+  }, [client, navigate, currentMarkdown, wantedSlug]);
 
   const schedule = useCallback(() => {
     if (blocked.current) return;
@@ -208,11 +354,177 @@ function DocView({
     timer.current = setTimeout(() => void save(), SAVE_DELAY);
   }, [save]);
 
-  const editor = useWikiEditor({
+  const node = findNode(sections, slug);
+  const newSubpage = useCallback(
+    async (editor?: Editor) => {
+      await save();
+      const parent = docs.find((d) => d.slug === slugRef.current);
+      if (!parent) return;
+      if (!editor) return void actions.create({ parent });
+      // From the text: link the new page where the cursor is, then open it.
+      const created = await actions.create({ parent, open: false });
+      if (!created) return;
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          {
+            type: "text",
+            text: created.title,
+            marks: [{ type: "link", attrs: { href: `/wiki/${created.slug}` } }],
+          },
+          { type: "text", text: " " },
+        ])
+        .run();
+      await save();
+      await navigate({ to: "/wiki/$slug", params: { slug: created.slug } });
+    },
+    [actions, docs, navigate, save],
+  );
+
+  const lookup = useCallback(
+    async (query: string): Promise<PickItem[]> => {
+      const q = query.trim();
+      const pages = docs
+        .filter(
+          (d) => d.slug !== slugRef.current && (!q || matchesTitle(d.title, q)),
+        )
+        .slice(0, 6)
+        .map(
+          (d): PickItem => ({
+            id: `page-${d.id}`,
+            group: "Seiten",
+            title: d.title,
+            glyph: "▤",
+            hint: d.project
+              ? (projects.find((p) => p.slug === d.project)?.name ?? d.project)
+              : "Allgemein",
+            run: (e, range) =>
+              e
+                .chain()
+                .focus()
+                .deleteRange(range)
+                .insertContent([
+                  {
+                    type: "text",
+                    text: d.title,
+                    marks: [
+                      { type: "link", attrs: { href: `/wiki/${d.slug}` } },
+                    ],
+                  },
+                  { type: "text", text: " " },
+                ])
+                .run(),
+          }),
+        );
+      const people = actors
+        .filter(
+          (a) =>
+            !q ||
+            matchesTitle(a.name, q) ||
+            a.handle.toLowerCase().startsWith(q.toLowerCase()),
+        )
+        .slice(0, 5)
+        .map(
+          (a): PickItem => ({
+            id: `person-${a.id}`,
+            group: "Personen",
+            title: a.name,
+            glyph: "@",
+            hint: `@${a.handle}`,
+            run: (e, range) =>
+              e
+                .chain()
+                .focus()
+                .deleteRange(range)
+                .insertContent(`@${a.handle} `)
+                .run(),
+          }),
+        );
+      const linkItem = (
+        id: string,
+        group: string,
+        text: string,
+        href: string,
+        glyph: string,
+        hint?: string,
+      ): PickItem => ({
+        id,
+        group,
+        title: text,
+        glyph,
+        hint,
+        run: (e, range) =>
+          e
+            .chain()
+            .focus()
+            .deleteRange(range)
+            .insertContent([
+              {
+                type: "text",
+                text,
+                marks: [{ type: "link", attrs: { href } }],
+              },
+              { type: "text", text: " " },
+            ])
+            .run(),
+      });
+      let tasks: PickItem[] = [];
+      let found: PickItem[] = [];
+      if (q) {
+        const hits = await op("search", { query: q, limit: 5 }).catch(
+          () => null,
+        );
+        tasks = (hits?.tasks ?? []).map((t) =>
+          linkItem(
+            `task-${t.num}`,
+            "Aufgaben",
+            `Z-${t.num} ${t.title}`,
+            `/?t=${t.num}`,
+            "☐",
+          ),
+        );
+        found = (hits?.projects ?? []).map((p) =>
+          linkItem(
+            `project-${p.slug}`,
+            "Projekte",
+            p.name,
+            `/projekte/${p.slug}`,
+            "▦",
+          ),
+        );
+      } else
+        found = projects
+          .slice(0, 4)
+          .map((p) =>
+            linkItem(
+              `project-${p.slug}`,
+              "Projekte",
+              p.name,
+              `/projekte/${p.slug}`,
+              "▦",
+            ),
+          );
+      return [...pages, ...tasks, ...found, ...people];
+    },
+    [actors, docs, projects],
+  );
+
+  const people = useMemo(
+    () => new Map(actors.map((a) => [a.handle.toLowerCase(), a.name])),
+    [actors],
+  );
+
+  const { editor, callbacks } = useWikiEditor({
     markdown: initial.bodyMd,
     onChange: (current) => {
       latestDoc.current = current.state.doc;
       schedule();
+      clearTimeout(outlineTimer.current);
+      outlineTimer.current = setTimeout(
+        () => setHeadings(headingsOf(current.state.doc)),
+        400,
+      );
     },
     onUploads: (delta) => setUploads((n) => n + delta),
     onLeaveTop: () => {
@@ -220,17 +532,20 @@ function DocView({
       field?.focus();
       field?.setSelectionRange(field.value.length, field.value.length);
     },
+    onNewSubpage: (e) => void newSubpage(e),
+    lookup,
+    people: () => people,
   });
 
   // The normalised Markdown of what the editor shows is the saved baseline,
-  // so opening a document never writes it back.
+  // so opening a page never writes it back.
   useEffect(() => {
     if (!editor) return;
     latestDoc.current = editor.state.doc;
     savedMarkdown.current ??= currentMarkdown();
   }, [editor, currentMarkdown]);
 
-  // Just created here: keep typing in the new document.
+  // Just created here: the title is selected, typing replaces it.
   useEffect(() => {
     if (!editor) return;
     const target = takeDocFocus(slug);
@@ -241,24 +556,20 @@ function DocView({
     }
   }, [editor, slug]);
 
+  /** Takes a server version: only what changed is replaced, the cursor stays. */
   const applyServer = useCallback(
     (next: DocDetail) => {
       if (!editor) return;
-      const { from, to } = editor.state.selection;
-      editor.commands.setContent(parseMarkdown(next.bodyMd), {
-        emitUpdate: false,
-      });
-      const max = editor.state.doc.content.size;
-      editor.commands.setTextSelection({
-        from: Math.min(from, max),
-        to: Math.min(to, max),
-      });
+      applyMarkdown(editor, next.bodyMd);
       latestDoc.current = editor.state.doc;
+      setHeadings(headingsOf(editor.state.doc));
       base.current = next;
       savedMarkdown.current = currentMarkdown();
       savedTitle.current = next.title;
-      latestTitle.current = next.title;
-      setTitle(next.title);
+      if (document.activeElement !== titleRef.current) {
+        latestTitle.current = next.title;
+        setTitle(next.title);
+      }
     },
     [editor, currentMarkdown],
   );
@@ -284,7 +595,7 @@ function DocView({
     } else applyServer(doc);
   }, [doc, editor, applyServer, currentMarkdown]);
 
-  // Pending changes are saved when leaving the document or the tab.
+  // Pending changes are saved when leaving the page or the tab.
   useEffect(() => {
     const flush = () => {
       if (document.visibilityState === "hidden") void save();
@@ -327,30 +638,238 @@ function DocView({
     enabled: preview !== null && !versions.busy,
   });
 
-  const node = findNode(sections, slug);
+  const textRoot = useCallback(
+    () => (editor && !editor.isDestroyed ? editor.view.dom : null),
+    [editor],
+  );
+  const active = useActiveHeading(textRoot, headings);
+  const { data: backlinks = [] } = useQuery(backlinksQuery(slug));
+
   const trail = ancestors(docs, doc);
-  const project = doc.projectId
-    ? projects.find((p) => p.id === doc.projectId)
+  const project = doc.project
+    ? projects.find((p) => p.slug === doc.project)
     : undefined;
-  const author = doc.updatedBy ? byId.get(doc.updatedBy) : undefined;
-  const conflictAuthor = conflict?.updatedBy
-    ? byId.get(conflict.updatedBy)
+  const editorActor = doc.editor ? byHandle.get(doc.editor) : undefined;
+  const conflictAuthor = conflict?.editor
+    ? byHandle.get(conflict.editor)
     : undefined;
   const previewAuthor = preview ? byHandle.get(preview.actor) : undefined;
+  const pinned = !!doc.pinnedAt;
+  const children = node?.children ?? [];
+  const showToc = headings.length >= 3 && !preview;
+
+  const exportMarkdown = () => currentMarkdown() ?? doc.bodyMd;
+  const pinItem = {
+    label: pinned ? "Lösen" : "Anheften",
+    icon: <IconPin size={14} />,
+    onSelect: () => void actions.setPinned(doc, !pinned),
+  };
 
   return (
-    <article className="mx-auto w-full max-w-[824px] px-[22px] pb-36 sm:px-8">
-      {/* The shared header position: title at the top left like every
-          destination, actions at the right, the path and the last change on
-          the meta line. The title has its full height on first paint. */}
-      <header className="pt-[30px] pb-5 max-md:pt-5">
-        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-          <div
-            className={cx("min-w-0 flex-[1_1_auto] pb-1", preview && "hidden")}
+    <div className="flex justify-center gap-10 px-[22px] sm:px-8">
+      <article
+        aria-label={title || "Ohne Titel"}
+        className="w-full max-w-[680px] min-w-0 pb-36"
+      >
+        {/* Top bar: where the page sits, and what you can do with it. */}
+        <div className="flex min-h-[52px] items-center gap-2 pt-3 max-md:pt-2">
+          <nav
+            aria-label="Pfad"
+            className="-ml-2.5 flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-meta font-medium text-text-2"
           >
+            <Menu
+              label="Projekt der Seite ändern"
+              align="start"
+              trigger={
+                <button
+                  type="button"
+                  className="press flex h-8 max-w-[45%] min-w-0 shrink items-center gap-1.5 rounded-full px-2.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
+                >
+                  <IconFolder size={14} />
+                  <span className="truncate">
+                    {project?.name ?? "Allgemein"}
+                  </span>
+                </button>
+              }
+              items={[
+                {
+                  label: "Allgemein (kein Projekt)",
+                  onSelect: () =>
+                    node &&
+                    void actions.move(node, { kind: "section", project: null }),
+                  disabled: !doc.project && !doc.parentId,
+                },
+                "separator",
+                ...projects.map((p) => ({
+                  label: p.name,
+                  onSelect: () =>
+                    node &&
+                    void actions.move(node, {
+                      kind: "section",
+                      project: p.slug,
+                    }),
+                  disabled: p.slug === doc.project && !doc.parentId,
+                })),
+              ]}
+            />
+            {trail.map((parent, index) => (
+              <span
+                key={parent.id}
+                className={cx(
+                  "flex min-w-0 items-center gap-1",
+                  // Narrow: only the direct parent.
+                  index < trail.length - 1 && "max-md:hidden",
+                )}
+              >
+                <span aria-hidden="true" className="shrink-0 text-text-3">
+                  ›
+                </span>
+                <Link
+                  to="/wiki/$slug"
+                  params={{ slug: parent.slug }}
+                  className="truncate rounded-[6px] px-1 outline-none hover-fine:text-text focus-visible:outline-solid"
+                >
+                  {parent.title}
+                </Link>
+              </span>
+            ))}
+          </nav>
+          <SaveStatus
+            status={status}
+            uploads={uploads}
+            onRetry={() => void save()}
+          />
+          <div className="flex shrink-0 items-center gap-0.5">
+            {showToc && (
+              <div className="@min-[1000px]:hidden">
+                <Menu
+                  label="Inhalt"
+                  trigger={
+                    <Button variant="ghost" size="sm">
+                      Inhalt
+                    </Button>
+                  }
+                  items={headings.map((heading) => ({
+                    label: `${heading.level > 1 ? "  ".repeat(heading.level - 1) : ""}${heading.text}`,
+                    onSelect: () => scrollToHeading(textRoot(), heading),
+                  }))}
+                />
+              </div>
+            )}
+            <Tooltip content={pinned ? "Lösen" : "Anheften"}>
+              <Button
+                variant="ghost"
+                square
+                aria-label={pinned ? "Lösen" : "Anheften"}
+                aria-pressed={pinned}
+                icon={<IconPin />}
+                onClick={() => void actions.setPinned(doc, !pinned)}
+                className={cx("max-sm:hidden", pinned && "text-strom")}
+              />
+            </Tooltip>
+            <Tooltip content="Link kopieren">
+              <Button
+                variant="ghost"
+                square
+                aria-label="Link kopieren"
+                icon={<IconLink />}
+                onClick={() => void copyText(pageUrl(slug), "Link kopiert")}
+                className="max-sm:hidden"
+              />
+            </Tooltip>
+            <Tooltip content="Versionen">
+              <Button
+                variant="ghost"
+                square
+                aria-label="Versionen"
+                icon={<IconHistory />}
+                onClick={async () => {
+                  await save();
+                  setHistoryOpen(true);
+                }}
+                className="max-sm:hidden"
+              />
+            </Tooltip>
+            <Menu
+              label="Seite"
+              trigger={
+                <Button
+                  variant="ghost"
+                  square
+                  aria-label="Mehr zur Seite"
+                  icon={<IconMore />}
+                />
+              }
+              items={[
+                {
+                  label: "Neue Unterseite",
+                  icon: <IconPlus size={14} />,
+                  shortcut: "wiki.newChild",
+                  onSelect: () => void newSubpage(),
+                },
+                pinItem,
+                {
+                  label: "Link kopieren",
+                  icon: <IconLink size={14} />,
+                  onSelect: () => void copyText(pageUrl(slug), "Link kopiert"),
+                },
+                {
+                  label: "Verschieben …",
+                  icon: <IconForward size={14} />,
+                  onSelect: () => node && setMoving(node),
+                },
+                {
+                  label: "Versionen",
+                  icon: <IconHistory size={14} />,
+                  onSelect: async () => {
+                    await save();
+                    setHistoryOpen(true);
+                  },
+                },
+                "separator",
+                {
+                  label: "Als Markdown herunterladen",
+                  icon: <IconDownload size={14} />,
+                  onSelect: () =>
+                    downloadMarkdown(
+                      slug,
+                      title || doc.title,
+                      exportMarkdown(),
+                    ),
+                },
+                {
+                  label: "Markdown kopieren",
+                  icon: <IconCopy size={14} />,
+                  onSelect: () =>
+                    void copyText(exportMarkdown(), "Markdown kopiert"),
+                },
+                "separator",
+                {
+                  label: "Archivieren",
+                  icon: <IconArchive size={14} />,
+                  tone: "danger",
+                  onSelect: async () => {
+                    if (!node) return;
+                    await save();
+                    void actions.archive(node, slug);
+                  },
+                },
+              ]}
+            />
+            {treeButton}
+          </div>
+        </div>
+
+        <header className="pt-6 pb-4 max-md:pt-3">
+          {preview ? (
+            <h1 className="text-page font-semibold break-words text-text max-md:text-[34px] max-md:leading-[40px]">
+              {preview.title || "Ohne Titel"}
+            </h1>
+          ) : (
             <Textarea
               ref={titleRef}
               bare
+              rows={1}
               value={title}
               aria-label="Titel"
               placeholder="Ohne Titel"
@@ -377,238 +896,269 @@ function DocView({
               }}
               onBlur={() => void save()}
               data-own-size
-              className="-mb-[3px] w-full pb-[3px] text-page font-semibold text-text [field-sizing:content] max-md:text-[42px] max-md:leading-[46px]"
+              className="-mb-[3px] w-full resize-none pb-[3px] text-page font-semibold text-text [field-sizing:content] max-md:text-[34px] max-md:leading-[40px]"
             />
-          </div>
-          {preview && (
-            <h1 className="min-w-0 flex-[1_1_auto] pb-1 text-page font-semibold break-words text-text max-md:text-[42px] max-md:leading-[46px]">
-              {preview.title || "Ohne Titel"}
-            </h1>
           )}
-          <div className="flex shrink-0 items-center gap-1 pt-2 max-md:pt-1.5">
-            <Button
-              variant="ghost"
-              square
-              aria-label="Versionen"
-              title="Versionen"
-              icon={<IconHistory />}
-              onClick={async () => {
-                await save();
-                setHistoryOpen(true);
-              }}
-            />
-            <Menu
-              label="Dokument"
-              trigger={
-                <Button
-                  variant="ghost"
-                  square
-                  aria-label="Mehr"
-                  icon={<IconMore />}
-                />
-              }
-              items={[
-                {
-                  label: "Unterdokument",
-                  icon: <IconPlus size={14} />,
-                  onSelect: () =>
-                    node &&
-                    void actions.create({
-                      title: "Neues Dokument",
-                      parent: node,
-                      focus: "title",
-                    }),
-                },
-                {
-                  label: "Versionen",
-                  icon: <IconHistory size={14} />,
-                  onSelect: () => setHistoryOpen(true),
-                },
-                "separator",
-                {
-                  label: "Archivieren",
-                  icon: <IconTrash size={14} />,
-                  tone: "danger",
-                  onSelect: async () => {
-                    if (!node) return;
-                    await save();
-                    void actions.archive(node, slug);
-                  },
-                },
-              ]}
-            />
-            {treeButton}
-          </div>
-        </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <nav
-            aria-label="Pfad"
-            className="flex min-w-0 flex-1 items-center gap-1.5 text-meta font-medium text-text-2"
-          >
-            <Menu
-              label="Projekt wählen"
-              align="start"
-              trigger={
-                <button
-                  type="button"
-                  className="press -ml-2.5 flex h-8 min-w-0 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
-                >
-                  <IconFolder size={14} />
-                  <span className="truncate">
-                    {project?.name ?? "Allgemein"}
-                  </span>
-                </button>
-              }
-              items={[
-                {
-                  label: "Allgemein (kein Projekt)",
-                  onSelect: () => void actions.setProject(slug, null),
-                  disabled: !doc.projectId,
-                },
-                "separator",
-                ...projects.map((p) => ({
-                  label: p.name,
-                  onSelect: () => void actions.setProject(slug, p.slug),
-                  disabled: p.id === doc.projectId,
-                })),
-              ]}
-            />
-            {trail.map((parent) => (
-              <span
-                key={parent.id}
-                className="flex min-w-0 items-center gap-1.5"
-              >
-                <span aria-hidden="true">/</span>
-                <Link
-                  to="/wiki/$slug"
-                  params={{ slug: parent.slug }}
-                  className="truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
-                >
-                  {parent.title}
-                </Link>
-              </span>
-            ))}
-          </nav>
-          <p className="flex flex-wrap items-center gap-x-1 text-meta text-text-3">
-            Zuletzt geändert
-            {author && (
+          <p className="mt-2 flex flex-wrap items-center gap-x-1 text-meta text-text-3">
+            {preview ? (
               <>
-                {" "}
-                von{" "}
-                <ActorName actor={author} className="font-medium text-text" />
+                Fassung vom{" "}
+                <time suppressHydrationWarning className="text-text-2">
+                  {editedAt(preview.at)}
+                </time>
+                {previewAuthor && (
+                  <>
+                    {" "}
+                    von{" "}
+                    <ActorName actor={previewAuthor} className="text-text-2" />
+                  </>
+                )}
               </>
-            )}{" "}
-            am <time suppressHydrationWarning>{editedAt(doc.updatedAt)}</time>
-          </p>
-          <SaveStatus
-            status={status}
-            uploads={uploads}
-            onRetry={() => void save()}
-          />
-        </div>
-      </header>
-
-      {conflict && (
-        <div
-          role="alert"
-          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_196_90/0.38)]"
-        >
-          <span className="min-w-0 flex-1 text-text">
-            {conflictAuthor ? <ActorName actor={conflictAuthor} /> : "Jemand"}{" "}
-            hat das Dokument geändert, während du geschrieben hast.
-          </span>
-          <span className="flex gap-1.5">
-            <Button
-              size="sm"
-              onClick={() => {
-                applyServer(conflict);
-                blocked.current = false;
-                setConflict(null);
-                setStatus("idle");
-              }}
-            >
-              Neue Fassung laden
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                base.current = conflict;
-                blocked.current = false;
-                setConflict(null);
-                void save();
-              }}
-            >
-              Meine behalten
-            </Button>
-          </span>
-        </div>
-      )}
-
-      {preview && (
-        <div
-          role="status"
-          className="glass-tile mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] px-4 py-3 text-meta"
-        >
-          <span className="min-w-0 flex-1 text-text-2">
-            Fassung vom{" "}
-            <time suppressHydrationWarning className="text-text">
-              {editedAt(preview.at)}
-            </time>
-            {previewAuthor && (
+            ) : (
               <>
-                {" "}
-                von <ActorName actor={previewAuthor} className="text-text" />
+                Geändert
+                {editorActor && (
+                  <>
+                    {" "}
+                    von{" "}
+                    <ActorName
+                      actor={editorActor}
+                      className="font-medium text-text-2"
+                    />
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <time
+                  dateTime={new Date(parseTime(doc.updatedAt)).toISOString()}
+                  title={editedAt(doc.updatedAt)}
+                  suppressHydrationWarning
+                >
+                  {timeAgo(new Date(parseTime(doc.updatedAt)).toISOString())}
+                </time>
               </>
             )}
-          </span>
-          <span className="flex gap-1.5">
-            <Button
-              size="sm"
-              disabled={versions.busy}
-              onClick={async () => {
-                if (await versions.restore(preview.id)) setPreview(null);
-              }}
-            >
-              {versions.busy
-                ? "Stellt her …"
-                : "Diese Fassung wiederherstellen"}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={versions.busy}
-              onClick={() => setPreview(null)}
-            >
-              Zurück
-            </Button>
-          </span>
-        </div>
-      )}
+          </p>
+        </header>
 
-      {preview && (
-        <section aria-label="Ältere Fassung" className="min-h-[50vh] pt-5">
-          <StaticDoc markdown={preview.bodyMd} />
-        </section>
-      )}
-      <div
-        className={cx("min-h-[50vh]", preview && "hidden")}
-        data-file-drop="editor"
-      >
-        {editor ? (
-          <EditorContent editor={editor} />
-        ) : (
-          <StaticDoc markdown={initial.bodyMd} />
+        {conflict && (
+          <div
+            role="alert"
+            className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_196_90/0.38)]"
+          >
+            <span className="min-w-0 flex-1 text-text">
+              {conflictAuthor ? <ActorName actor={conflictAuthor} /> : "Jemand"}{" "}
+              hat die Seite geändert, während du geschrieben hast.
+            </span>
+            <span className="flex gap-1.5">
+              <Button
+                size="sm"
+                onClick={() => {
+                  applyServer(conflict);
+                  blocked.current = false;
+                  setConflict(null);
+                  setStatus("idle");
+                }}
+              >
+                Neue Fassung laden
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  base.current = conflict;
+                  blocked.current = false;
+                  setConflict(null);
+                  void save();
+                }}
+              >
+                Meine behalten
+              </Button>
+            </span>
+          </div>
         )}
-      </div>
 
-      <History
-        open={historyOpen}
-        onOpenChange={setHistoryOpen}
-        slug={slug}
-        docId={doc.id}
-        onPreview={setPreview}
-      />
-    </article>
+        {preview && (
+          <div
+            role="status"
+            className="glass-tile mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] px-4 py-3 text-meta"
+          >
+            <span className="min-w-0 flex-1 text-text-2">
+              Ältere Fassung, nur zum Lesen.
+            </span>
+            <span className="flex gap-1.5">
+              <Button
+                size="sm"
+                disabled={versions.busy}
+                onClick={async () => {
+                  if (await versions.restore(preview.id)) setPreview(null);
+                }}
+              >
+                {versions.busy
+                  ? "Stellt her …"
+                  : "Diese Fassung wiederherstellen"}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={versions.busy}
+                onClick={() => setPreview(null)}
+              >
+                Zurück
+              </Button>
+            </span>
+          </div>
+        )}
+
+        {preview && (
+          <section aria-label="Ältere Fassung" className="min-h-[40vh]">
+            <StaticDoc markdown={preview.bodyMd} />
+          </section>
+        )}
+        <div className={cx("min-h-[40vh]", preview && "hidden")}>
+          {editor ? (
+            <WikiEditor editor={editor} callbacks={callbacks} />
+          ) : (
+            <StaticDoc markdown={initial.bodyMd} />
+          )}
+        </div>
+
+        {!preview && (children.length > 0 || backlinks.length > 0) && (
+          <footer className="mt-14 grid gap-8 border-t border-line pt-6">
+            {children.length > 0 && (
+              <section aria-labelledby="wiki-children">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2
+                    id="wiki-children"
+                    className="text-meta font-semibold text-text-2"
+                  >
+                    Unterseiten
+                  </h2>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<IconPlus size={14} />}
+                    onClick={() => void newSubpage()}
+                  >
+                    Neue Unterseite
+                  </Button>
+                </div>
+                <ul className="grid gap-0.5">
+                  {children.map((child) => (
+                    <PageRow
+                      key={child.id}
+                      slug={child.slug}
+                      title={child.title}
+                    />
+                  ))}
+                </ul>
+              </section>
+            )}
+            {backlinks.length > 0 && (
+              <section aria-labelledby="wiki-backlinks">
+                <h2
+                  id="wiki-backlinks"
+                  className="mb-2 text-meta font-semibold text-text-2"
+                >
+                  Verlinkt von
+                </h2>
+                <ul className="grid gap-0.5">
+                  {backlinks.map((link) => (
+                    <PageRow
+                      key={link.slug}
+                      slug={link.slug}
+                      title={link.title}
+                      detail={
+                        link.project
+                          ? (projects.find((p) => p.slug === link.project)
+                              ?.name ?? link.project)
+                          : undefined
+                      }
+                    />
+                  ))}
+                </ul>
+              </section>
+            )}
+          </footer>
+        )}
+
+        <History
+          open={historyOpen}
+          onOpenChange={setHistoryOpen}
+          slug={slug}
+          onPreview={setPreview}
+        />
+        <MovePicker
+          node={moving}
+          onClose={() => setMoving(null)}
+          onMove={(target) => {
+            if (moving) void actions.move(moving, target);
+            setMoving(null);
+          }}
+        />
+      </article>
+
+      {showToc && (
+        <nav
+          aria-label="Auf dieser Seite"
+          className="sticky top-0 hidden max-h-dvh w-[200px] shrink-0 self-start overflow-y-auto pt-[124px] pb-10 @min-[1000px]:block"
+        >
+          <p className="mb-2 px-2 text-[12.5px] font-semibold text-text-3">
+            Auf dieser Seite
+          </p>
+          <ul className="grid gap-px">
+            {headings.map((heading) => (
+              <li key={`${heading.index}-${heading.text}`}>
+                <button
+                  type="button"
+                  onClick={() => scrollToHeading(textRoot(), heading)}
+                  aria-current={
+                    active === heading.index ? "location" : undefined
+                  }
+                  className={cx(
+                    "w-full truncate rounded-[8px] py-1 pr-2 text-left text-[13px] leading-5 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid",
+                    heading.level === 1 && "pl-2",
+                    heading.level === 2 && "pl-4",
+                    heading.level === 3 && "pl-6",
+                    active === heading.index
+                      ? "font-medium text-text"
+                      : "text-text-3",
+                  )}
+                >
+                  {heading.text}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
+    </div>
+  );
+}
+
+function PageRow({
+  slug,
+  title,
+  detail,
+}: {
+  slug: string;
+  title: string;
+  detail?: string;
+}) {
+  return (
+    <li>
+      <Link
+        to="/wiki/$slug"
+        params={{ slug }}
+        className="-mx-2.5 flex h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-[14.5px] font-medium text-text outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid pointer-coarse:h-11"
+      >
+        <span aria-hidden="true" className="text-text-3">
+          ▤
+        </span>
+        <span className="min-w-0 flex-1 truncate">{title || "Ohne Titel"}</span>
+        {detail && (
+          <span className="shrink-0 text-[12.5px] text-text-3">{detail}</span>
+        )}
+      </Link>
+    </li>
   );
 }
