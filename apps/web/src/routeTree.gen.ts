@@ -37,6 +37,7 @@ import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
 import { Route as LoginLinkRouteImport } from './routes/login_.link'
 import { Route as McpCodeRouteImport } from './routes/mcp.code'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
+import { Route as SkillsSplatRouteImport } from './routes/skills.$'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
 import { Route as AppIdeenRefRouteImport } from './routes/_app/ideen.$ref'
 import { Route as AppProjekteIndexRouteImport } from './routes/_app/projekte.index'
@@ -197,6 +198,11 @@ const McpReadonlyRoute = McpReadonlyRouteImport.update({
   path: '/readonly',
   getParentRoute: () => McpRoute,
 } as any)
+const SkillsSplatRoute = SkillsSplatRouteImport.update({
+  id: '/skills/$',
+  path: '/skills/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppIdeenIndexRoute = AppIdeenIndexRouteImport.update({
   id: '/ideen/',
   path: '/ideen/',
@@ -327,6 +333,7 @@ export interface FileRoutesByFullPath {
   '/login/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/skills/$': typeof SkillsSplatRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
@@ -375,6 +382,7 @@ export interface FileRoutesByTo {
   '/login/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/skills/$': typeof SkillsSplatRoute
   '/': typeof AppIndexRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
@@ -426,6 +434,7 @@ export interface FileRoutesById {
   '/login_/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/skills/$': typeof SkillsSplatRoute
   '/_app/': typeof AppIndexRoute
   '/_app/ideen/$ref': typeof AppIdeenRefRoute
   '/_app/projekte/$slug': typeof AppProjekteSlugRoute
@@ -478,6 +487,7 @@ export interface FileRouteTypes {
     | '/login/link'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/skills/$'
     | '/ideen/$ref'
     | '/projekte/$slug'
     | '/wiki/$slug'
@@ -526,6 +536,7 @@ export interface FileRouteTypes {
     | '/login/link'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/skills/$'
     | '/'
     | '/ideen/$ref'
     | '/projekte/$slug'
@@ -576,6 +587,7 @@ export interface FileRouteTypes {
     | '/login_/link'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/skills/$'
     | '/_app/'
     | '/_app/ideen/$ref'
     | '/_app/projekte/$slug'
@@ -614,6 +626,7 @@ export interface RootRouteChildren {
   ApiHealthRoute: typeof ApiHealthRoute
   CliArtifactRoute: typeof CliArtifactRoute
   LoginLinkRoute: typeof LoginLinkRoute
+  SkillsSplatRoute: typeof SkillsSplatRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
@@ -826,6 +839,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/mcp/readonly'
       preLoaderRoute: typeof McpReadonlyRouteImport
       parentRoute: typeof McpRoute
+    }
+    '/skills/$': {
+      id: '/skills/$'
+      path: '/skills/$'
+      fullPath: '/skills/$'
+      preLoaderRoute: typeof SkillsSplatRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_app/ideen/': {
       id: '/_app/ideen/'
@@ -1053,6 +1073,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHealthRoute: ApiHealthRoute,
   CliArtifactRoute: CliArtifactRoute,
   LoginLinkRoute: LoginLinkRoute,
+  SkillsSplatRoute: SkillsSplatRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiSlackCommandsRoute: ApiSlackCommandsRoute,
   ApiSlackEventsRoute: ApiSlackEventsRoute,
