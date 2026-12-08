@@ -327,11 +327,18 @@ export async function runManaged(
     );
     let externalRef: string | undefined;
     let started = false;
+    let deferred = false;
     let stopConfirmed: boolean | undefined;
     let unknownT3 = false;
     let desktopLock: Awaited<ReturnType<typeof claimRunner>> | undefined;
     let localStop: ReturnType<typeof setInterval> | undefined;
     let localCancellation: Promise<void> | undefined;
+    const requireIdle = async () => {
+      if (!config.desktop || !(await desktopIdle(config.desktop, root))) {
+        deferred = true;
+        throw new Usage("Der Mac ist gerade nicht frei.");
+      }
+    };
     try {
       const harness = config.harnesses[name];
       const executable = harness && (await resolveExecutable(harness.command));
@@ -358,10 +365,15 @@ export async function runManaged(
           "The Git common directory is outside allowedDirectories.",
         );
       if (harness.desktop) {
-        if (!config.desktop || !(await desktopIdle(config.desktop, root)))
-          throw new Usage("Der Mac ist gerade nicht frei.");
-        desktopLock = await claimRunner(join(homedir(), ".zack-desktop"));
+        await requireIdle();
+        desktopLock = await claimRunner(join(homedir(), ".zack-desktop")).catch(
+          (error: unknown) => {
+            if (!(error instanceof Usage)) throw error;
+            throw new Usage("Eine andere Zack-Sitzung nutzt gerade den Mac.");
+          },
+        );
         if (
+          !config.desktop ||
           (await desktopChecks(config.desktop, root)).some((check) => !check.ok)
         )
           throw new Usage("Die Mac-Steuerung ist noch nicht bereit.");
@@ -381,10 +393,14 @@ export async function runManaged(
           });
         }, 500);
       }
-      await heartbeat(true);
-      if (performance.now() >= leaseEnd) active.abort();
-      runSignal.throwIfAborted();
-      started = true;
+      const beforeLaunch = async () => {
+        await heartbeat(true);
+        if (harness.desktop) await requireIdle();
+        if (performance.now() >= leaseEnd) active.abort();
+        runSignal.throwIfAborted();
+        started = true;
+      };
+      if (!harness.desktop || t3) await beforeLaunch();
       const env = childEnvironment();
       delete env.ZACK_TOKEN_FILE;
       delete env.ZACK_PROFILE;
@@ -428,6 +444,7 @@ export async function runManaged(
               runSignal,
               env,
               harness.desktop ? undefined : tail.append,
+              harness.desktop ? beforeLaunch : undefined,
             ));
       if (!reply) throw new Error("Harness unavailable");
       if ("stopConfirmed" in reply)
@@ -470,6 +487,7 @@ export async function runManaged(
           runner: workerId,
           turnLeaseId,
           stopConfirmed,
+          deferred: deferred && !cancelled ? true : undefined,
           ...report,
           externalRef,
           outcome: cancelled ? "cancelled" : report.outcome,

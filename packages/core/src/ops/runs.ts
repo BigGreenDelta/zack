@@ -114,13 +114,19 @@ const withLeaseTime = (ctx: RunContext, run: Run) => ({
   leaseRemainingMs: Math.max(0, Date.parse(run.leaseUntil) - ctx.now.getTime()),
 });
 
-async function loseChangedRun(ctx: RunContext, task: Task, run: Run) {
+async function loseChangedRun(
+  ctx: RunContext,
+  task: Task,
+  run: Run,
+  deferred = false,
+) {
   const message =
     "Lauf beendet: Projekt oder Zuständigkeit der Aufgabe haben sich geändert.";
-  await recordUncertainty(ctx, task, run);
+  if (!deferred) await recordUncertainty(ctx, task, run);
   await addComment(ctx, task, { body: message });
   return ctx.audit.update("agent_run", run, {
     state: "lost",
+    launchedAt: deferred ? null : undefined,
     resumeAnswer: null,
     summary: message,
     endedAt: stamp(ctx),
@@ -400,7 +406,6 @@ const heartbeat = defineOp({
         await ctx.audit.update("agent_run", run, {
           leaseUntil,
           launchedAt,
-          resumeAnswer: launchedAt ? null : undefined,
           outputTail: launchedAt ? null : outputTail,
           cancelRequestedAt,
           externalRef,
@@ -429,6 +434,7 @@ const finish = defineOp({
     externalRef: shortLine(200).optional(),
     finalMessage: shortLine(600).optional(),
     stopConfirmed: z.boolean().optional(),
+    deferred: z.boolean().optional(),
     outputTail: z.string().max(2000).optional(),
     url: z
       .url({ protocol: /^https?$/ })
@@ -449,6 +455,7 @@ const finish = defineOp({
       externalRef,
       finalMessage,
       stopConfirmed,
+      deferred,
       outputTail,
     },
   ) {
@@ -464,9 +471,14 @@ const finish = defineOp({
         return getRun(ctx, id);
       }
     }
+    if (deferred && (!run.workerId || outcome !== "blocked"))
+      validation("Only a worker can defer a turn before starting its harness.");
+    // A worker can obtain launch authorization before the final local desktop check.
+    // Deferral certifies that no harness received the task or the queued answer.
+    const unstarted = deferred || !run.launchedAt;
     const task = await taskForRun(ctx, run);
     if (await scopeChanged(ctx, task, run))
-      return loseChangedRun(ctx, task, run);
+      return loseChangedRun(ctx, task, run, deferred);
     const current = stillAssigned(task, run);
     const cancelled =
       !(t3 && outcome === "blocked") &&
@@ -480,12 +492,13 @@ const finish = defineOp({
       !cancelled &&
       outcome === "blocked" &&
       run.workerId &&
-      !run.launchedAt &&
+      unstarted &&
       run.resumeAnswer &&
       run.externalRef
     )
       return ctx.audit.update("agent_run", run, {
         state: "needs_input",
+        launchedAt: null,
         summary: evidence,
         finalMessage,
         outputTail,
@@ -501,6 +514,7 @@ const finish = defineOp({
       return ctx.audit.update("agent_run", run, {
         state: "needs_input",
         leaseUntil: stamp(ctx),
+        resumeAnswer: null,
         externalRef,
         summary: evidence,
         finalMessage,
@@ -509,10 +523,20 @@ const finish = defineOp({
       });
     }
 
+    if (deferred && !cancelled) {
+      await transition(ctx, task, "todo");
+      return ctx.audit.update("agent_run", run, {
+        state: "blocked",
+        launchedAt: null,
+        summary: evidence,
+        evidence,
+        endedAt: stamp(ctx),
+      });
+    }
     if (
       cancelled &&
       run.executor === "t3" &&
-      (!run.workerId || (run.launchedAt && !stopConfirmed))
+      (!run.workerId || (!unstarted && !stopConfirmed))
     )
       conflict(
         "T3 must confirm that the turn stopped before Zack records cancellation.",

@@ -100,7 +100,7 @@ export async function desktopIdle(config: DesktopConfig, root: string) {
   const elapsed = Number(
     /"HIDIdleTime"\s*=\s*(\d+)/.exec(response?.stdout ?? "")?.[1],
   );
-  return elapsed >= config.idleSeconds * 1e9;
+  return elapsed >= config.idleSeconds * 1e9 && (await activeConsole());
 }
 
 export async function notifyDesktop(

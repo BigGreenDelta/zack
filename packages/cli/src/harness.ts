@@ -311,6 +311,7 @@ export async function executeHarness(
   signal: AbortSignal,
   env: NodeJS.ProcessEnv,
   onOutput?: Parameters<typeof command>[7],
+  beforeSpawn?: () => Promise<void>,
 ) {
   const schemaFile = join(session.folder, "schema.json");
   const outputFile = join(session.folder, "last.json");
@@ -357,6 +358,7 @@ export async function executeHarness(
         ],
   );
   if (!template.includes("{options}")) argumentsForRun.push(...options);
+  if (beforeSpawn) await beforeSpawn();
   const response = await command(
     executable.command,
     [...executable.prefix, ...argumentsForRun],

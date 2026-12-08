@@ -207,15 +207,72 @@ it("applies personal defaults and lets only the original worker resume a waiting
   await callOp(ctx(agent, 90), "worker.pulse", worker);
   const restored = await callOp(ctx(agent, 91), "run.continue", lease);
   expect(restored).toMatchObject({ answer: "PDF", externalRef: "session-1" });
-  await callOp(ctx(agent, 92), "run.finish", {
+  const lastTurn = { ...lease, turnLeaseId: restored.turnLeaseId ?? undefined };
+  await callOp(ctx(agent, 92), "run.heartbeat", { ...lastTurn, launch: true });
+  expect(
+    await callOp(ctx(agent, 93), "run.finish", {
+      ...lastTurn,
+      deferred: true,
+      outcome: "blocked",
+      evidence: "Der Mac ist gerade nicht frei.",
+    }),
+  ).toMatchObject({
+    state: "needs_input",
+    launchedAt: null,
+    resumeAnswer: "PDF",
+  });
+  await callOp(ctx(agent, 132), "worker.pulse", worker);
+  const resumedAgain = await callOp(ctx(agent, 133), "run.continue", lease);
+  expect(resumedAgain.answer).toBe("PDF");
+  await callOp(ctx(agent, 134), "run.finish", {
     ...lease,
-    turnLeaseId: restored.turnLeaseId ?? undefined,
+    turnLeaseId: resumedAgain.turnLeaseId ?? undefined,
     outcome: "done",
     evidence: "PDF geprüft",
   });
   expect(await callOp(ctx(), "task.get", { id: queued.num })).toMatchObject({
     status: "review",
   });
+});
+
+it("makes a desktop task dispatchable after a worker defers a reserved launch", async () => {
+  const worker = await machine();
+  const item = await task("Busy desktop fixture");
+  const input = {
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+  };
+  const run = await callOp(ctx(agent, 1), "run.start", input);
+  const turn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+  };
+  await callOp(ctx(agent, 2), "run.heartbeat", { ...turn, launch: true });
+  expect(
+    await callOp(ctx(agent, 3), "run.finish", {
+      ...turn,
+      deferred: true,
+      outcome: "blocked",
+      evidence: "Der Mac ist gerade nicht frei.",
+    }),
+  ).toMatchObject({
+    state: "blocked",
+    launchedAt: null,
+    endedAt: expect.any(String),
+  });
+  expect(
+    await callOp(ctx(owner, 4), "task.get", { id: item.num }),
+  ).toMatchObject({
+    status: "todo",
+    blocker: null,
+    uncertainRunId: null,
+  });
+  await expect(
+    callOp(ctx(agent, 5), "run.start", input),
+  ).resolves.toMatchObject({ state: "running" });
 });
 
 it("stops a paused worker, enforces its daily cap and retires a disconnected identity", async () => {
