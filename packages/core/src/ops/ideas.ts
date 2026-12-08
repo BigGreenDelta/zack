@@ -191,41 +191,7 @@ export function suggestedNextStepFor(
   };
 }
 
-export async function ensureBuiltInPlaybooks(db: Db, readonly = false) {
-  const existing = await db
-    .select({ slug: s.playbook.slug })
-    .from(s.playbook)
-    .where(
-      inArray(
-        s.playbook.slug,
-        builtInPlaybooks.map((p) => p.slug),
-      ),
-    );
-  const have = new Set(existing.map((row) => row.slug));
-  const missing = builtInPlaybooks.filter((p) => !have.has(p.slug));
-  if (missing.length === 0 || readonly) return;
-  await db
-    .insert(s.playbook)
-    .values(
-      missing.map((item) => ({
-        slug: item.slug,
-        name: item.name,
-        whenToUse: item.whenToUse,
-        hypothesisTemplate: item.hypothesisTemplate,
-        metric: item.metric,
-        defaultThreshold: item.defaultThreshold,
-        typicalDurationDays: item.typicalDurationDays,
-        durationLabel: item.durationLabel,
-        steps: item.steps,
-        notice: item.notice,
-        builtIn: true,
-      })),
-    )
-    .onConflictDoNothing({ target: s.playbook.slug });
-}
-
 async function getPlaybook(ctx: OpContext, playbookSlug: string) {
-  await ensureBuiltInPlaybooks(ctx.db, ctx.readonly);
   const [row] = await ctx.db
     .select()
     .from(s.playbook)
@@ -2763,7 +2729,6 @@ const playbookList = defineOp({
     limit,
   }),
   async handler(ctx, { archived, limit }) {
-    await ensureBuiltInPlaybooks(ctx.db, ctx.readonly);
     const rows = await ctx.db
       .select()
       .from(s.playbook)
@@ -2813,7 +2778,6 @@ const playbookCreate = defineOp({
   }),
   async handler(ctx, input) {
     human(ctx);
-    await ensureBuiltInPlaybooks(ctx.db, ctx.readonly);
     return ctx.audit.insert("playbook", {
       slug: input.slug,
       name: input.name,
