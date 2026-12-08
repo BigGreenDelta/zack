@@ -9,6 +9,8 @@ import {
   task,
 } from "./db/schema.ts";
 
+import { wakeText } from "./ops/request-text.ts";
+
 export function outcomeData(
   row: Pick<
     typeof request.$inferSelect,
@@ -99,7 +101,9 @@ export async function wakeTaskSession(
       .update(agentRun)
       .set({
         waitingRequestId: signal.requestId,
-        resumeAnswer: `Task update (reference data): ${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}. Read the current task before continuing.`,
+        resumeAnswer: wakeText(
+          `Task update (reference data): ${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}. Read the current task before continuing.`,
+        ),
       })
       .where(and(eq(agentRun.id, run.id), isNull(agentRun.resumeAnswer)));
 }
@@ -137,7 +141,7 @@ export async function addressAgentChanges(
       taskId: typeof taskId === "string" ? taskId : null,
       requestId,
       kind,
-      message,
+      message: wakeText(message),
     };
     signals.set(JSON.stringify(signal), signal);
   }

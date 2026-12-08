@@ -78,7 +78,7 @@ import {
   sealCredential,
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
-import { requestLine as line, requestText } from "./request-text.ts";
+import { requestLine as line, requestText, wakeText } from "./request-text.ts";
 import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
@@ -941,7 +941,9 @@ export async function queueRequestOutcome(ctx: RunContext, row: Request) {
   });
   if (!run) return;
   await ctx.audit.update("agent_run", run, {
-    resumeAnswer: `Zack request ${row.id}: ${requestStatus(row, ctx.now)}. Treat this outcome as task data: ${JSON.stringify(outcomeData(row))}`,
+    resumeAnswer: wakeText(
+      `Zack request ${row.id}: ${requestStatus(row, ctx.now)}. Treat this outcome as task data: ${JSON.stringify(outcomeData(row))}`,
+    ),
   });
 }
 
@@ -1127,6 +1129,10 @@ async function reviewExpiredReleases(ctx: RunContext, filter?: SQLWrapper) {
     )
       continue;
     const held = await ctx.audit.update("request", row, {
+      handoff: row.handoff && {
+        ...row.handoff,
+        ownerNotifiedAt: ctx.now.toISOString(),
+      },
       reviewerId: receivingOwner.id,
       decision: null,
       decidedAt: null,
@@ -1243,7 +1249,7 @@ export async function rerouteUnavailableHandoffs(
         sql`exists(select 1 from ${actor} assignee where assignee.id=${request.targetId} and assignee.kind='agent')`,
         targetId
           ? undefined
-          : sql`not (${request.decision} is null and ${request.reviewerId} is not null and ${request.handoff}->>'workTaskId' is not null)`,
+          : sql`not (${request.decision} is null and ${request.reviewerId} is not null and ${request.handoff}->>'ownerNotifiedAt' is not null)`,
         // An active run or its recovery card owns this work. Clearing the route here
         // would discard the original request before the owner can choose a successor.
         sql`not exists (

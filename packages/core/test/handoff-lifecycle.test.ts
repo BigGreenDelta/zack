@@ -172,6 +172,36 @@ it.each(["expired", "undated"])(
   },
 );
 
+it("keeps an undated legacy handoff without a worker task in the receiver's inbox while offline", async () => {
+  const { owner, agent, sender, profile, pulse, row, child } = await fixture();
+  await database.db.delete(schema.task).where(eq(schema.task.num, child));
+  if (!row.handoff) throw Error("missing handoff");
+  await database.db
+    .update(schema.request)
+    .set({
+      handoff: {
+        ...row.handoff,
+        workTaskId: undefined,
+        workTaskNumber: undefined,
+      },
+    })
+    .where(eq(schema.request.id, row.id));
+  await database.db
+    .update(schema.actor)
+    .set({ capabilityProfile: { ...profile, allowed: [] } })
+    .where(eq(schema.actor.id, agent.id));
+  await callOp(ctx(owner, 45), "sweep", {});
+  expect(
+    (await callOp(ctx(sender, 45), "request.list", { id: row.id })).requests[0],
+  ).toMatchObject({ decision: null, targetId: agent.id, reviewerId: owner.id });
+  await callOp(ctx(agent, 46), "worker.pulse", pulse);
+  const approved = await callOp(ctx(owner, 47), "request.decide", {
+    id: row.id,
+    decision: "once",
+  });
+  expect(approved.handoff?.workTaskNumber).toBeTypeOf("number");
+});
+
 it.each(["finish", "deliver"] as const)(
   "keeps a launched standing grant across midnight through %s and acknowledges the sender once",
   async (path) => {
@@ -248,6 +278,27 @@ it("allows a private delivery to finish once and rejects credential-shaped heart
   });
   expect(comments.filter((c) => c.body.includes(row.id))).toHaveLength(1);
   expect(JSON.stringify(comments)).not.toContain(secret);
+});
+
+it("wakes a waiting handoff run without copying a credential from a human comment into the run", async () => {
+  const { owner, agent, child, launch } = await fixture();
+  const turn = await launch();
+  await callOp(ctx(agent, -3), "run.finish", {
+    ...turn,
+    outcome: "needs_input",
+    externalRef: "session",
+    evidence: "Warte auf Rückmeldung.",
+  });
+  const sensitive = "token=fixture-only-value";
+  await expect(
+    callOp(ctx(owner, -2), "run.resume", { id: turn.id, answer: sensitive }),
+  ).rejects.toThrow("private credential");
+  await callOp(ctx(owner, -1), "comment.add", { id: child, body: sensitive });
+  const resumed = await database.db.query.agentRun.findFirst({
+    where: eq(schema.agentRun.id, turn.id),
+  });
+  expect(resumed?.resumeAnswer).toContain("privately");
+  expect(resumed?.resumeAnswer).not.toContain(sensitive);
 });
 
 it.each(["stop", "revoke"])(

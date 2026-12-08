@@ -90,8 +90,7 @@ export async function deliverWorkTask(ctx: RunContext, row: Request) {
 export const workRequestFor = (id: string | SQLWrapper) =>
   sql`${s.request.handoff}->>'workTaskId' = (${id})::text`;
 
-/** Only the server-created assignment can use the requesting agent's frozen
- * instructions. Recheck both identities, consent, tag, project and deadline. */
+/** Bind the requesting agent's frozen instructions to the original task and project. */
 export function releasedHandoff(now: Date, runId?: string) {
   return sql`exists(
     select 1 from ${s.request} r
