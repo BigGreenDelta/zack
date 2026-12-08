@@ -344,6 +344,42 @@ export const RawInline = Mark.create({
 
 const widthTitle = /^=(\d{2,4})$/;
 
+const openable = new Set(["http", "https", "mailto", "tel"]);
+/**
+ * Whether a link may be opened: an address here (no scheme), the web, mail
+ * or phone. Anything else (`javascript:`, `data:` …) is shown, not opened.
+ */
+export function allowedHref(href: unknown): href is string {
+  if (typeof href !== "string") return false;
+  // A browser drops control characters and spaces ("java\tscript:").
+  const plain = Array.from(href)
+    .filter((char) => char > " ")
+    .join("");
+  const scheme = /^([a-z][a-z\d+.-]*):/i.exec(plain);
+  return !scheme || openable.has(scheme[1].toLowerCase());
+}
+/**
+ * Only the workspace's own files load by themselves: an image from anywhere
+ * else would tell that server who reads the page. Those stay a link.
+ */
+export function attachmentSrc(src: unknown): src is string {
+  return typeof src === "string" && /^\/api\/v1\/files\/[\w-]+$/.test(src);
+}
+/** The line shown instead of an image from elsewhere. */
+export function externalImage(src: unknown): DOMOutputSpec {
+  const href = String(src ?? "");
+  return [
+    "a",
+    {
+      class: "wiki-image-external",
+      ...(allowedHref(href) ? { href } : {}),
+      target: "_blank",
+      rel: "noopener noreferrer nofollow",
+    },
+    `Externes Bild: ${href}`,
+  ];
+}
+
 /** Markdown-safe image text and URL. */
 function imageAlt(text: string) {
   return text.replace(/([\\[\]])/g, "\\$1").replace(/\n/g, " ");
@@ -385,7 +421,9 @@ export const WikiImage = Image.extend({
           class: "wiki-image-frame",
           ...(node.attrs.width ? { style: `width:${node.attrs.width}px` } : {}),
         },
-        ["img", mergeAttributes(this.options.HTMLAttributes, rest)],
+        attachmentSrc(rest.src)
+          ? ["img", mergeAttributes(this.options.HTMLAttributes, rest)]
+          : externalImage(rest.src),
       ],
       ...(node.attrs.alt
         ? [["figcaption", { class: "wiki-caption" }, node.attrs.alt]]

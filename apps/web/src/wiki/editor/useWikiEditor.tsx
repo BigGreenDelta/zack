@@ -24,6 +24,7 @@ import {
 } from "./Chrome";
 import { CodeBlockView } from "./CodeBlockView";
 import { documentExtensions, parseMarkdown, WikiCodeBlock } from "./extensions";
+import { allowedHref } from "./nodes";
 import { LinkPicker, type PickItem, SlashCommand } from "./SlashMenu";
 import { insertFiles, pickFiles } from "./uploads";
 import { viewExtensions } from "./views";
@@ -260,7 +261,7 @@ export function useWikiEditor(
         handleClick: (_view, _pos, event) => {
           const link = (event.target as HTMLElement).closest("a");
           const href = link?.getAttribute("href");
-          if (!href) return false;
+          if (!href || !allowedHref(href)) return false;
           const internal = href.startsWith("/") && !href.startsWith("/api/");
           if (internal) {
             event.preventDefault();
@@ -353,9 +354,11 @@ export function WikiEditor({
         hidden={linkOpen}
         onEdit={() => setLinkOpen(true)}
         onOpen={(href) =>
-          href.startsWith("/") && !href.startsWith("/api/")
-            ? callbacks.current.navigate(href)
-            : window.open(href, "_blank", "noopener,noreferrer")
+          !allowedHref(href)
+            ? undefined
+            : href.startsWith("/") && !href.startsWith("/api/")
+              ? callbacks.current.navigate(href)
+              : window.open(href, "_blank", "noopener,noreferrer")
         }
       />
       <TableBar editor={editor} />

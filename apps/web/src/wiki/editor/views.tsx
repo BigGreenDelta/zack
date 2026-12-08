@@ -8,6 +8,8 @@ import { useRef, useState } from "react";
 import { cx } from "../../ui/cx";
 import { Menu } from "../../ui/Menu";
 import {
+  allowedHref,
+  attachmentSrc,
   CALLOUT_KINDS,
   Callout,
   type CalloutKind,
@@ -70,6 +72,7 @@ function ImageView({
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const width = dragWidth ?? (node.attrs.width as number | null);
   const editable = editor.isEditable;
+  const src = node.attrs.src as string | null;
 
   const startResize = (event: React.PointerEvent<HTMLButtonElement>) => {
     const box = frame.current;
@@ -101,39 +104,52 @@ function ImageView({
 
   return (
     <NodeViewWrapper as="figure" className="wiki-figure" data-drag-handle>
-      <div
-        ref={frame}
-        className={cx("wiki-image-frame", selected && "is-selected")}
-        style={width ? { width } : undefined}
-      >
-        <img
-          src={node.attrs.src}
-          alt={node.attrs.alt ?? ""}
-          title={node.attrs.title ?? undefined}
-          draggable={false}
-          loading="lazy"
-        />
-        {editable && (
-          <button
-            type="button"
-            aria-label="Bildbreite ändern (ziehen)"
-            title="Breite ändern"
-            contentEditable={false}
-            onPointerDown={startResize}
-            onKeyDown={(event) => {
-              const box = frame.current?.getBoundingClientRect().width ?? 0;
-              if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                event.preventDefault();
-                const step = event.key === "ArrowLeft" ? -40 : 40;
-                updateAttributes({
-                  width: Math.max(MIN_WIDTH, Math.round(box + step)),
-                });
-              }
-            }}
-            className="wiki-image-handle"
+      {!attachmentSrc(src) ? (
+        // Images from elsewhere do not load by themselves (see attachmentSrc).
+        <a
+          className="wiki-image-external"
+          href={allowedHref(src) ? src : undefined}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          contentEditable={false}
+        >
+          Externes Bild: {src}
+        </a>
+      ) : (
+        <div
+          ref={frame}
+          className={cx("wiki-image-frame", selected && "is-selected")}
+          style={width ? { width } : undefined}
+        >
+          <img
+            src={src}
+            alt={node.attrs.alt ?? ""}
+            title={node.attrs.title ?? undefined}
+            draggable={false}
+            loading="lazy"
           />
-        )}
-      </div>
+          {editable && (
+            <button
+              type="button"
+              aria-label="Bildbreite ändern (ziehen)"
+              title="Breite ändern"
+              contentEditable={false}
+              onPointerDown={startResize}
+              onKeyDown={(event) => {
+                const box = frame.current?.getBoundingClientRect().width ?? 0;
+                if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                  event.preventDefault();
+                  const step = event.key === "ArrowLeft" ? -40 : 40;
+                  updateAttributes({
+                    width: Math.max(MIN_WIDTH, Math.round(box + step)),
+                  });
+                }
+              }}
+              className="wiki-image-handle"
+            />
+          )}
+        </div>
+      )}
       {editable ? (
         <input
           className="wiki-caption"

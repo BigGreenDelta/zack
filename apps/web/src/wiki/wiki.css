@@ -497,6 +497,16 @@
     outline: 2px solid var(--color-strom);
     outline-offset: 2px;
   }
+  .wiki-image-external {
+    display: block;
+    overflow: hidden;
+    padding: 10px 14px;
+    border: 1px dashed var(--color-line);
+    border-radius: 12px;
+    color: var(--color-text-2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .wiki-caption {
     display: block;
     width: 100%;

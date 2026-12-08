@@ -12,6 +12,7 @@ import { Tooltip } from "../../ui/Tooltip";
 import { useSections } from "../DocTree";
 import { matchesTitle } from "../model";
 import { blockTypes, currentBlock, keyCaps } from "./blocks";
+import { allowedHref } from "./nodes";
 
 const bar =
   "glass-float flex items-center gap-0.5 rounded-[14px] bg-[rgb(24_28_48/0.92)] p-1 shadow-[0_10px_30px_rgb(0_0_10/0.45)]";
@@ -504,14 +505,16 @@ export function LinkBar({
         <span className="min-w-0 truncate px-2 font-mono text-[12px] text-text-2">
           {href}
         </span>
-        <button
-          type="button"
-          onMouseDown={keepSelection}
-          onClick={() => href && onOpen(href)}
-          className={cx(tool, "px-2.5")}
-        >
-          Öffnen
-        </button>
+        {allowedHref(href) && (
+          <button
+            type="button"
+            onMouseDown={keepSelection}
+            onClick={() => onOpen(href)}
+            className={cx(tool, "px-2.5")}
+          >
+            Öffnen
+          </button>
+        )}
         <button
           type="button"
           onMouseDown={keepSelection}

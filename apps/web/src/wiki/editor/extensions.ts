@@ -17,6 +17,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { tidyMarkdown } from "../model";
 import { escapeText } from "./escape";
 import {
+  allowedHref,
   Callout,
   RawBlock,
   RawInline,
@@ -204,6 +205,8 @@ const WikiLink = Link.extend({
       : `[${text}](${target})`;
   },
 }).configure({
+  // One rule for what a link may open, here and in the link bar.
+  isAllowedUri: (url) => allowedHref(url),
   openOnClick: false,
   autolink: true,
   linkOnPaste: true,
