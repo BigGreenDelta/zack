@@ -347,7 +347,13 @@ it("answers a refused address exactly like an allowed one, and mails it nothing"
 
 it("lets an invited address in, once through the link and then as usual, until withdrawn", async () => {
   const token = await invite("guest@example.test");
-  expect((await welcome(token, "https://elsewhere.example")).status).toBe(403);
+  // Only the welcome page's own form: another site, or a post that does not
+  // say where it comes from, uses nothing.
+  for (const from of ["https://elsewhere.example", null]) {
+    const refused = await welcome(token, from);
+    expect(refused.status).toBe(403);
+    expect(session(refused)).toBe(false);
+  }
   const signedIn = await welcome(token);
   expect(signedIn.status).toBe(303);
   expect(signedIn.headers.get("location")).toBe(`${origin}/`);

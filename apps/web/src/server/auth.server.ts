@@ -460,10 +460,9 @@ async function signInAs(
  * the page. Expired links fall back to the normal sign-in for that address.
  */
 export async function invitationSignIn(request: Request) {
-  const origin = request.headers.get("origin");
-  const site = new URL(process.env.BETTER_AUTH_URL ?? request.url).origin;
-  if (origin && origin !== site)
-    return new Response("Forbidden", { status: 403 });
+  // Browsers send Origin on every form POST; a post without one is not the
+  // welcome page's button.
+  if (!sameOrigin(request)) return new Response("Forbidden", { status: 403 });
   const form = await request.formData().catch(() => null);
   const token = String(form?.get("token") ?? "");
   const { db } = await getRuntime();
