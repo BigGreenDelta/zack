@@ -1,4 +1,4 @@
-import PdfPrinter from "pdfmake";
+import pdfMake from "pdfmake/build/pdfmake.js";
 import vfs from "pdfmake/build/vfs_fonts.js";
 import type {
   Content,
@@ -8,9 +8,6 @@ import type {
 import writeXlsx, { type Row } from "write-excel-file/node";
 import type { Sheet } from "./export.ts";
 
-const fonts = vfs as Record<string, string>;
-const roboto = (name: string) =>
-  Buffer.from(fonts[`Roboto-${name}.ttf`], "base64");
 const palette = {
   ink: "#172b40",
   muted: "#42586a",
@@ -105,18 +102,17 @@ async function pdf(sheet: Sheet, wide: boolean) {
       fontSize: 8,
     }),
   };
-  const printer = new PdfPrinter({
-    Roboto: {
-      normal: roboto("Regular"),
-      bold: roboto("Medium"),
-      italics: roboto("Italic"),
-      bolditalics: roboto("MediumItalic"),
-    },
-  });
-  const output = printer.createPdfKitDocument(doc);
+  // The precompiled renderer includes fontkit without legacy decorator syntax.
+  const font = {
+    normal: "Roboto-Regular.ttf",
+    bold: "Roboto-Medium.ttf",
+    italics: "Roboto-Italic.ttf",
+    bolditalics: "Roboto-MediumItalic.ttf",
+  };
+  const output = pdfMake.createPdf(doc, {}, { Roboto: font }, vfs).getStream();
   return new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
-    output.on("data", (chunk: Buffer) => chunks.push(chunk));
+    output.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
     output.on("error", reject);
     output.on("end", () => resolve(Buffer.concat(chunks)));
     output.end();
