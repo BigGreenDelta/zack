@@ -439,8 +439,8 @@ const update = defineOp({
       fields.weight !== "big"
     )
       requireBigTaskDowngradeOwner(ctx);
-    if (!task.assigneeId && task.weight === "hard" && fields.weight === "easy")
-      human(ctx);
+    // Only a human may decide that hard work is easy enough for an agent.
+    if (task.weight === "hard" && fields.weight === "easy") human(ctx);
     if (
       task.status === "done" &&
       fields.weight === "big" &&
