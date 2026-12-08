@@ -756,13 +756,18 @@ pub fn team_view(state: &State) -> El {
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .and_then(|ov| ov.people.iter().find(|p| p.handle == handle));
+        let has_target = profile.and_then(|a| a.daily_capacity_minutes).is_some_and(|m| m > 0);
         let hrs_text = person_ov
             .map(|p| {
-                format!(
-                    "{} von {} Std.",
-                    format_duration(p.seconds, false),
-                    format_duration(p.capacity_seconds, false)
-                )
+                if has_target && p.capacity_seconds > 0 {
+                    format!(
+                        "{} von {} Std.",
+                        format_duration(p.seconds, false),
+                        format_duration(p.capacity_seconds, false)
+                    )
+                } else {
+                    format!("{} Std.", format_duration(p.seconds, false))
+                }
             })
             .unwrap_or_else(|| "Eingereicht".into());
         let person_findings: Vec<&Finding> = all_findings
@@ -947,50 +952,62 @@ pub fn team_view(state: &State) -> El {
     if let Some(Ok(ov)) = &t.overview {
         for person in &ov.people {
             let profile = data.and_then(|d| d.actor(None, Some(&person.handle)));
+            let has_target = profile
+                .and_then(|a| a.daily_capacity_minutes)
+                .is_some_and(|m| m > 0)
+                && person.capacity_seconds > 0;
             let saldo = person.seconds - person.capacity_seconds;
             let saldo_str = if saldo >= 0 {
                 format!("Saldo +{}", format_duration(saldo, false))
             } else {
                 format!("Saldo −{}", format_duration(-saldo, false))
             };
+            let mut top_row = row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(avatar(profile, 32.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(label(&person.name, STRONG, text_1()).truncate())
+                        .children(
+                            profile
+                                .filter(|p| !p.signed_in)
+                                .map(|_| label("Noch nicht angemeldet", KEY, text_3())),
+                        ),
+                );
+            if has_target {
+                top_row = top_row
+                    .child(label(
+                        format!(
+                            "{} / {}",
+                            format_duration(person.seconds, false),
+                            format_duration(person.capacity_seconds, false)
+                        ),
+                        MONO,
+                        text_1(),
+                    ))
+                    .child(label(
+                        saldo_str,
+                        MONO,
+                        if saldo >= 0 { strom() } else { text_3() },
+                    ));
+            } else {
+                top_row = top_row.child(label(
+                    format!("{} Std.", format_duration(person.seconds, false)),
+                    MONO,
+                    text_1(),
+                ));
+            }
             let mut card = col()
                 .w_full()
                 .py(8.0)
                 .gap(6.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], line())
-                .child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .center_y()
-                        .child(avatar(profile, 32.0))
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .child(label(&person.name, STRONG, text_1()).truncate())
-                                .children(
-                                    profile
-                                        .filter(|p| !p.signed_in)
-                                        .map(|_| label("Noch nicht angemeldet", KEY, text_3())),
-                                ),
-                        )
-                        .child(label(
-                            format!(
-                                "{} / {}",
-                                format_duration(person.seconds, false),
-                                format_duration(person.capacity_seconds, false)
-                            ),
-                            MONO,
-                            text_1(),
-                        ))
-                        .child(label(
-                            saldo_str,
-                            MONO,
-                            if saldo >= 0 { strom() } else { text_3() },
-                        )),
-                )
-                .child(capacity_bar(person.seconds, person.capacity_seconds));
+                .child(top_row)
+                .children(has_target.then(|| capacity_bar(person.seconds, person.capacity_seconds)));
             if let Some(timer) = &person.current_timer {
                 let title = timer
                     .task
@@ -1374,7 +1391,7 @@ pub fn billing_view(state: &State) -> El {
                     .min_w(200.0)
                     .gap(2.0)
                     .child(label(
-                        format!("Offen {}", format_money(open_total_cents, Some(currency))),
+                        format!("Offen zur Abrechnung {}", format_money(open_total_cents, Some(currency))),
                         PANEL,
                         text_1(),
                     ))
@@ -1600,103 +1617,309 @@ pub fn billing_view(state: &State) -> El {
                     .filter(|e| b.selection.contains(&e.id))
                     .map(|e| e.amount_cents.unwrap_or(0))
                     .sum();
-                client_card = client_card.child(
-                    col()
-                        .w_full()
-                        .pt(10.0)
-                        .gap(8.0)
-                        .border_sides([1.0, 0.0, 0.0, 0.0], line())
-                        .child(
+
+                // Inline missing data check right inside the client invoice card:
+                // (1) Missing billing address on client; (2) Missing hourly rate on any project
+                let client_rec = cid
+                    .as_deref()
+                    .and_then(|id| state.time.clients.iter().find(|c| c.id == id));
+                let missing_address = client_rec
+                    .is_some_and(|c| c.address.as_deref().map(str::trim).unwrap_or("").is_empty());
+                let mut missing_rate_projects: Vec<(String, String)> = Vec::new();
+                for e in &entries {
+                    if e.rate_cents.is_none() || e.rate_cents == Some(0) {
+                        if let Some(p) = &e.project {
+                            if !missing_rate_projects.iter().any(|(s, _)| s == &p.slug) {
+                                missing_rate_projects.push((p.slug.clone(), p.name.clone()));
+                            }
+                        }
+                    }
+                }
+                let range_from = entries
+                    .iter()
+                    .map(|e| local_date(&e.started_at, zone))
+                    .min()
+                    .unwrap_or_else(|| today.clone());
+                let range_to = entries
+                    .iter()
+                    .map(|e| local_date(&e.started_at, zone))
+                    .max()
+                    .unwrap_or_else(|| today.clone());
+
+                let mut footer = col()
+                    .w_full()
+                    .pt(10.0)
+                    .gap(8.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], line());
+
+                if missing_address {
+                    if let Some(id_save) = cid.clone() {
+                        footer = footer.child(
                             row()
+                                .key(format!("billing-missing-addr-{id_save}"))
                                 .w_full()
                                 .flex_wrap()
                                 .gap(8.0)
                                 .center_y()
-                                .child(label(
-                                    format!("{sel_count} ausgewählt · {}", format_money(sel_cents, Some(currency))),
-                                    META_STRONG,
-                                    text_1(),
-                                ))
-                                .child(el().grow(1.0))
-                                .child(
-                                    ghost("billing-export-pdf", "Leistungsnachweis PDF", Some(&icons::DOWNLOAD), |s, tx| {
-                                        s.time_export_billing("pdf", None, tx);
-                                    })
-                                    .disabled(sel_count == 0 || state.pending.is_some() || state.time.export_busy),
-                                )
-                                .child(
-                                    ghost("billing-export-xlsx", "Excel", Some(&icons::DOWNLOAD), |s, tx| {
-                                        s.time_export_billing("xlsx", None, tx);
-                                    })
-                                    .disabled(sel_count == 0 || state.pending.is_some() || state.time.export_busy),
-                                ),
-                        )
-                        .child(
-                            row()
-                                .w_full()
-                                .flex_wrap()
-                                .gap(8.0)
-                                .center_y()
+                                .child(label("Rechnungsadresse fehlt", META, bernstein()))
                                 .child(
                                     input(
-                                        &b.invoice_ref,
-                                        "billing-ref-input",
-                                        "Rechnungsnummer",
-                                        "Rechnungsnummer, z. B. RE-2026-042",
+                                        &b.address_input,
+                                        "billing-addr-input",
+                                        "Rechnungsadresse",
+                                        "Straße, PLZ Ort",
                                     )
                                     .grow(1.0)
-                                    .max_len(120)
-                                    .on_edit(|s: &mut State| {
-                                        s.time.billing.error = None;
-                                        &mut s.time.billing.invoice_ref
-                                    }),
+                                    .min_w(180.0)
+                                    .on_edit(|s: &mut State| &mut s.time.billing.address_input),
                                 )
-                                .child(
-                                    primary(
-                                        state,
-                                        "billing-mark-btn",
-                                        "Als abgerechnet markieren",
-                                        216.0,
-                                        |s: &mut State, _| s.time_billing_request_mark(),
-                                    )
-                                    .disabled(sel_count == 0 || state.pending.is_some()),
-                                ),
-                        )
-                        .children(
-                            (b.confirmation.is_none())
-                                .then(|| b.error.as_ref())
-                                .flatten()
-                                .map(|err| label(err, META, glut()).wrap().role("status")),
-                        ),
-                );
+                                .child(ghost("billing-addr-save", "Speichern", None, move |s: &mut State, tx| {
+                                    s.time_billing_save_address(id_save.clone(), tx);
+                                })),
+                        );
+                    }
+                }
+
+                for (slug, pname) in missing_rate_projects {
+                    let existing = b
+                        .rate_inputs
+                        .get(&slug)
+                        .cloned()
+                        .unwrap_or_default();
+                    let slug_edit = slug.clone();
+                    let slug_save = slug.clone();
+                    let rf = range_from.clone();
+                    let rt = range_to.clone();
+                    footer = footer.child(
+                        row()
+                            .key(format!("billing-missing-rate-{slug}"))
+                            .w_full()
+                            .flex_wrap()
+                            .gap(8.0)
+                            .center_y()
+                            .child(label(
+                                format!("Stundensatz fehlt für {pname}"),
+                                META,
+                                bernstein(),
+                            ))
+                            .child(
+                                input(
+                                    &existing,
+                                    &format!("billing-rate-{slug}"),
+                                    "Stundensatz",
+                                    "z. B. 140",
+                                )
+                                .w(110.0)
+                                .on_edit(move |s: &mut State| {
+                                    s.time.billing.rate_inputs.entry(slug_edit.clone()).or_default()
+                                }),
+                            )
+                            .child(ghost(
+                                &format!("billing-rate-save-{slug}"),
+                                "Speichern",
+                                None,
+                                move |s: &mut State, tx| {
+                                    s.time_billing_save_project_rate(
+                                        slug_save.clone(),
+                                        rf.clone(),
+                                        rt.clone(),
+                                        tx,
+                                    );
+                                },
+                            )),
+                    );
+                }
+
+                // Connected agents for "Rechnung an Agent geben"
+                let agents: Vec<(String, String)> = state
+                    .model
+                    .data
+                    .as_ref()
+                    .map(|d| {
+                        d.actors
+                            .iter()
+                            .filter(|a| a.kind == "agent" && a.disabled_at.is_none())
+                            .map(|a| (a.handle.clone(), a.name.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let chosen_agent = b
+                    .agent_handle
+                    .as_deref()
+                    .filter(|h| agents.iter().any(|(ah, _)| ah == h))
+                    .or_else(|| agents.first().map(|(h, _)| h.as_str()));
+
+                let mut agent_row = row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .center_y()
+                    .child(label(
+                        format!("{sel_count} ausgewählt · {}", format_money(sel_cents, Some(currency))),
+                        META_STRONG,
+                        text_1(),
+                    ))
+                    .child(el().grow(1.0));
+
+                if agents.len() > 1 {
+                    for (ah, aname) in &agents {
+                        let active = chosen_agent == Some(ah.as_str());
+                        let h_click = ah.clone();
+                        agent_row = agent_row.child(selected_pill(
+                            &format!("billing-agent-{ah}"),
+                            aname,
+                            active,
+                            move |s| s.time.billing.agent_handle = Some(h_click.clone()),
+                        ));
+                    }
+                }
+                if !agents.is_empty() {
+                    let cid_agent = cid.clone();
+                    let cname_agent = cname.clone();
+                    agent_row = agent_row.child(
+                        el().key("billing-send-agent")
+                            .role("button")
+                            .label("Rechnung an Agent geben")
+                            .focusable(sel_count > 0 && state.pending.is_none())
+                            .press_on_return()
+                            .h(34.0)
+                            .px(14.0)
+                            .radius(10.0)
+                            .center()
+                            .fill(strom())
+                            .hover_fill(strom().alpha(0.88))
+                            .on_press_tx(move |s: &mut State, tx| {
+                                s.time_billing_send_to_agent(
+                                    cid_agent.clone(),
+                                    cname_agent.clone(),
+                                    tx,
+                                );
+                            })
+                            .child(label("Rechnung an Agent geben", META_STRONG, text_1()))
+                            .disabled(sel_count == 0 || state.pending.is_some()),
+                    );
+                }
+                agent_row = agent_row
+                    .child(
+                        ghost("billing-export-pdf", "Leistungsnachweis", Some(&icons::DOWNLOAD), |s, tx| {
+                            s.time_export_billing("pdf", None, tx);
+                        })
+                        .disabled(sel_count == 0 || state.pending.is_some() || state.time.export_busy),
+                    )
+                    .child(
+                        ghost("billing-export-xlsx", "Excel", Some(&icons::DOWNLOAD), |s, tx| {
+                            s.time_export_billing("xlsx", None, tx);
+                        })
+                        .disabled(sel_count == 0 || state.pending.is_some() || state.time.export_busy),
+                    );
+
+                footer = footer
+                    .child(agent_row)
+                    .child(
+                        row()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(8.0)
+                            .center_y()
+                            .child(
+                                input(
+                                    &b.invoice_ref,
+                                    "billing-ref-input",
+                                    "Rechnungsnummer",
+                                    "Rechnungsnummer eintragen, z. B. RE-2026-042",
+                                )
+                                .grow(1.0)
+                                .max_len(120)
+                                .on_edit(|s: &mut State| {
+                                    s.time.billing.error = None;
+                                    &mut s.time.billing.invoice_ref
+                                }),
+                            )
+                            .child(
+                                ghost(
+                                    "billing-mark-btn",
+                                    "Als abgerechnet markieren",
+                                    None,
+                                    |s: &mut State, _| s.time_billing_request_mark(),
+                                )
+                                .disabled(sel_count == 0 || state.pending.is_some()),
+                            ),
+                    )
+                    .children(
+                        (b.confirmation.is_none())
+                            .then(|| b.error.as_ref())
+                            .flatten()
+                            .map(|err| label(err, META, glut()).wrap().role("status")),
+                    );
+                client_card = client_card.child(footer);
             }
 
             clients_body = clients_body.child(client_card);
         }
     }
 
-    // 3. Budgets section: one row per project with a budget (zeit-design.md)
+    // 3. Budgets section from `time.budgets` (hours + money, total or monthly)
     let mut budgets_body = col().w_full().gap(10.0);
     let mut has_budgets = false;
-    if let Some(data) = &state.model.data {
-        for p in &data.projects {
-            let Some(budget_min) = p.budget_minutes.filter(|m| *m > 0) else {
-                continue;
-            };
+    if let Some(budgets) = &state.time.budgets {
+        for pb in &budgets.projects {
             has_budgets = true;
-            let budget_secs = budget_min * 60;
-            let tracked = state
-                .time
-                .project_reports
-                .get(&p.slug)
-                .map(|r| r.totals.seconds)
-                .unwrap_or(0);
-            let pct = ((tracked as f64 / budget_secs as f64) * 100.0).round() as i64;
-            let over = pct >= 100;
-            let slug = p.slug.clone();
+            let slug = pb.slug.clone();
+            let month_suffix = if pb.monthly {
+                let m_name = match pb.period.get(5..7) {
+                    Some("01") => "im Januar",
+                    Some("02") => "im Februar",
+                    Some("03") => "im März",
+                    Some("04") => "im April",
+                    Some("05") => "im Mai",
+                    Some("06") => "im Juni",
+                    Some("07") => "im Juli",
+                    Some("08") => "im August",
+                    Some("09") => "im September",
+                    Some("10") => "im Oktober",
+                    Some("11") => "im November",
+                    Some("12") => "im Dezember",
+                    _ => "monatlich",
+                };
+                format!(" · {m_name}")
+            } else {
+                String::new()
+            };
+            let mut detail_parts = Vec::new();
+            let mut max_pct = 0i64;
+            let mut bar_used = 0i64;
+            let mut bar_limit = 1i64;
+            if let Some(budget_min) = pb.budget_minutes.filter(|m| *m > 0) {
+                let limit = budget_min * 60;
+                let pct = pb.hours_percent.unwrap_or(0.0).round() as i64;
+                max_pct = max_pct.max(pct);
+                bar_used = pb.used_seconds;
+                bar_limit = limit;
+                detail_parts.push(format!(
+                    "{} von {} Std.",
+                    format_decimal_hours(pb.used_seconds),
+                    format_decimal_hours(limit)
+                ));
+            }
+            if let Some(budget_c) = pb.budget_cents.filter(|c| *c > 0) {
+                let used_c = pb.used_cents.unwrap_or(0);
+                let pct = pb.money_percent.unwrap_or(0.0).round() as i64;
+                if pct >= max_pct {
+                    max_pct = pct;
+                    bar_used = used_c;
+                    bar_limit = budget_c;
+                }
+                let curr = pb.currency.as_deref().unwrap_or(currency);
+                detail_parts.push(format!(
+                    "{} von {}",
+                    format_money(used_c, Some(curr)),
+                    format_money(budget_c, Some(curr))
+                ));
+            }
+            let over = max_pct >= 100;
             budgets_body = budgets_body.child(
                 col()
-                    .key(format!("billing-budget-{}", p.slug))
+                    .key(format!("billing-budget-{}", pb.slug))
                     .w_full()
                     .gap(6.0)
                     .child(
@@ -1707,28 +1930,24 @@ pub fn billing_view(state: &State) -> El {
                             .child(
                                 row()
                                     .role("button")
-                                    .label(&p.name)
+                                    .label(&pb.name)
                                     .focusable(true)
                                     .on_press_tx(move |s: &mut State, tx| s.show_project(&slug, tx))
-                                    .child(label(&p.name, META_STRONG, text_1())),
+                                    .child(label(
+                                        format!("{}{month_suffix}", pb.name),
+                                        META_STRONG,
+                                        text_1(),
+                                    )),
                             )
                             .child(label(
-                                format!("{pct} %"),
+                                format!("{max_pct} %"),
                                 MONO,
                                 if over { glut() } else { strom() },
                             ))
                             .child(el().grow(1.0))
-                            .child(label(
-                                format!(
-                                    "{} von {} Std.",
-                                    format_decimal_hours(tracked),
-                                    format_decimal_hours(budget_secs)
-                                ),
-                                MONO,
-                                text_2(),
-                            )),
+                            .child(label(detail_parts.join(" · "), MONO, text_2())),
                     )
-                    .child(capacity_bar(tracked, budget_secs)),
+                    .child(capacity_bar(bar_used, bar_limit)),
             );
         }
     }
@@ -2012,22 +2231,31 @@ pub fn settings_modal(state: &State, dlg: &TimeSettingsDialog, look: Look) -> El
         };
         col()
             .w_full()
-            .gap(12.0)
-            .child(kv_row("Kapazität pro Arbeitstag", &format!("{} Std.", format_duration(cap_mins * 60, false))))
-            .child(kv_row("Arbeitstage", &workdays))
-            .child(kv_row("Zeitzone", &cfg.timezone))
-            .child(kv_row("Pflichtfelder", &req_text))
+            .gap(14.0)
+            .child(preferences_section(state, dlg))
+            .child(time_section(
+                Some("Arbeitsbereich"),
+                None,
+                col()
+                    .w_full()
+                    .gap(10.0)
+                    .child(kv_row("Kapazität pro Arbeitstag", &format!("{} Std.", format_duration(cap_mins * 60, false))))
+                    .child(kv_row("Arbeitstage", &workdays))
+                    .child(kv_row("Zeitzone", &cfg.timezone))
+                    .child(kv_row("Pflichtfelder", &req_text)),
+            ))
     } else {
         col()
             .w_full()
             .gap(14.0)
+            .child(preferences_section(state, dlg))
             .child(workspace_settings_section(state, dlg))
             .child(clients_section(state, dlg))
             .child(rates_section(state, dlg))
     };
 
     modal_shell(
-        "time-settings",
+        "time-settings-modal",
         "Zeiteinstellungen",
         780.0,
         look,
@@ -2037,6 +2265,119 @@ pub fn settings_modal(state: &State, dlg: &TimeSettingsDialog, look: Look) -> El
         },
         body,
     )
+}
+
+fn preferences_section(state: &State, dlg: &TimeSettingsDialog) -> El {
+    let mut state_pills = row().flex_wrap().gap(4.0).child(selected_pill(
+        "pref-state-default",
+        "Arbeitsbereich",
+        dlg.pref_holiday_state.is_none(),
+        |s| {
+            if let Some(d) = s.time.settings_dialog.as_mut() {
+                d.pref_holiday_state = None;
+            }
+        },
+    ));
+    for (code, name) in GERMAN_STATES {
+        let code_s = (*code).to_string();
+        let active = dlg.pref_holiday_state.as_deref() == Some(*code);
+        state_pills = state_pills.child(selected_pill(
+            &format!("pref-state-{code}"),
+            name,
+            active,
+            move |s| {
+                if let Some(d) = s.time.settings_dialog.as_mut() {
+                    d.pref_holiday_state = Some(code_s.clone());
+                }
+            },
+        ));
+    }
+
+    let body = col()
+        .w_full()
+        .gap(10.0)
+        .child(checkbox(
+            "pref-rem-enabled",
+            "Erinnerung wenn während der Arbeitszeit kein Timer läuft",
+            dlg.pref_reminder_enabled,
+            |s: &mut State, _| {
+                if let Some(d) = s.time.settings_dialog.as_mut() {
+                    d.pref_reminder_enabled = !d.pref_reminder_enabled;
+                }
+            },
+        ))
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(10.0)
+                .child(
+                    col().w(120.0).gap(4.0)
+                        .child(label("Arbeitsbeginn", META, text_2()))
+                        .child(
+                            input(&dlg.pref_work_start, "pref-work-start", "Beginn", "09:00")
+                                .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_work_start),
+                        ),
+                )
+                .child(
+                    col().w(120.0).gap(4.0)
+                        .child(label("Arbeitsende", META, text_2()))
+                        .child(
+                            input(&dlg.pref_work_end, "pref-work-end", "Ende", "18:00")
+                                .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_work_end),
+                        ),
+                )
+                .child(
+                    col().w(140.0).gap(4.0)
+                        .child(label("Erinnern nach (Min.)", META, text_2()))
+                        .child(
+                            input(&dlg.pref_reminder_after, "pref-rem-after", "Minuten", "45")
+                                .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_reminder_after),
+                        ),
+                )
+                .child(
+                    col().w(130.0).gap(4.0)
+                        .child(label("Tagesgrenze", META, text_2()))
+                        .child(
+                            input(&dlg.pref_cutoff, "pref-cutoff", "Tagesgrenze", "19:00")
+                                .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_cutoff),
+                        ),
+                )
+                .child(
+                    col().w(140.0).gap(4.0)
+                        .child(label("Langläufer (Min.)", META, text_2()))
+                        .child(
+                            input(&dlg.pref_long_run, "pref-long-run", "Minuten", "600")
+                                .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_long_run),
+                        ),
+                )
+                .child(
+                    col().w(160.0).gap(4.0)
+                        .child(label("Tagesziel (Std., optional)", META, text_2()))
+                        .child(
+                            input(&dlg.pref_target_hours, "pref-target-hours", "Tagesziel", "leer = kein Ziel")
+                                .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_target_hours),
+                        ),
+                ),
+        )
+        .child(
+            col()
+                .gap(4.0)
+                .child(label("Mein Bundesland (Feiertage)", META, text_2()))
+                .child(state_pills),
+        )
+        .children(dlg.pref_error.as_ref().map(|e| label(e, META, glut()).wrap().role("status")))
+        .child(row().child(
+            primary(
+                state,
+                "pref-save-btn",
+                "Erinnerungen speichern",
+                196.0,
+                State::time_save_preferences,
+            )
+            .disabled(state.pending.is_some()),
+        ));
+    time_section(Some("Erinnerungen & Feiertage"), None, body)
 }
 
 fn kv_row(k: &str, v: &str) -> El {
@@ -2141,6 +2482,27 @@ fn workspace_settings_section(state: &State, dlg: &TimeSettingsDialog) -> El {
         )
         .child(col().gap(4.0).child(label("Rundung", META, text_2())).child(round_row))
         .child(col().gap(4.0).child(label("Arbeitstage", META, text_2())).child(wd_row))
+        .child({
+            let mut ws_states = row().flex_wrap().gap(4.0);
+            for (code, name) in GERMAN_STATES {
+                let code_s = (*code).to_string();
+                let active = dlg.holiday_state == *code;
+                ws_states = ws_states.child(selected_pill(
+                    &format!("ts-state-{code}"),
+                    name,
+                    active,
+                    move |s| {
+                        if let Some(d) = s.time.settings_dialog.as_mut() {
+                            d.holiday_state = code_s.clone();
+                        }
+                    },
+                ));
+            }
+            col()
+                .gap(4.0)
+                .child(label("Bundesland (Standard für Feiertage)", META, text_2()))
+                .child(ws_states)
+        })
         .child(
             row()
                 .flex_wrap()
@@ -2456,14 +2818,23 @@ fn project_time_form_view(state: &State, form: &ProjectTimeForm, modal: bool) ->
         .child(col().gap(3.0).child(label("Kunde", META, text_2())).child(client_pills));
 
     if owner {
-        box_el = box_el.child(
-            col().gap(3.0)
-                .child(label(format!("Stundensatz ({curr})"), META, text_2()))
-                .child(
-                    input(&form.rate, "proj-time-rate", "Stundensatz", "140,00")
-                        .on_edit(move |s: &mut State| &mut project_form_mut(s, modal).rate),
-                ),
-        );
+        box_el = box_el
+            .child(
+                col().gap(3.0)
+                    .child(label(format!("Stundensatz ({curr})"), META, text_2()))
+                    .child(
+                        input(&form.rate, "proj-time-rate", "Stundensatz", "140,00")
+                            .on_edit(move |s: &mut State| &mut project_form_mut(s, modal).rate),
+                    ),
+            )
+            .child(
+                col().gap(3.0)
+                    .child(label(format!("Geldbudget ({curr})"), META, text_2()))
+                    .child(
+                        input(&form.budget_cents, "proj-time-budget-cents", "Geldbudget", "4000,00")
+                            .on_edit(move |s: &mut State| &mut project_form_mut(s, modal).budget_cents),
+                    ),
+            );
     }
 
     box_el = box_el
@@ -2475,6 +2846,15 @@ fn project_time_form_view(state: &State, form: &ProjectTimeForm, modal: bool) ->
                         .on_edit(move |s: &mut State| &mut project_form_mut(s, modal).budget),
                 ),
         )
+        .child(checkbox(
+            "proj-time-budget-monthly",
+            "Budget monatlich neu zählen",
+            form.budget_monthly,
+            move |s: &mut State, _| {
+                let f = project_form_mut(s, modal);
+                f.budget_monthly = !f.budget_monthly;
+            },
+        ))
         .child(checkbox(
             "proj-time-billable",
             "Neue Einträge sind abrechenbar",

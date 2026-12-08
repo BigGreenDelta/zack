@@ -1,5 +1,5 @@
 use super::*;
-use super::time::{capacity_bar, modal_shell, period_nav, quiet, task_choice_widget, time_section};
+use super::time::{capacity_bar, modal_shell, quiet, task_choice_widget, time_section};
 use crate::{
     State, Submitted,
     api::{Edit, time::*},
@@ -14,33 +14,9 @@ const DAY_NAMES: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 // ---------------------------------------------------------------------------
 
 pub fn week_view(state: &State) -> El {
-    let week = &state.time.week;
-    let end = plus_days(week, 6);
-    let today = state.time_today();
-    let period_label = format!(
-        "KW {} · {} – {}",
-        week_number(week),
-        day_label(week, false),
-        day_label(&end, false),
-    );
-    let w_back = plus_days(week, -7);
-    let w_next = plus_days(week, 7);
-    let nav = period_nav(
-        &period_label,
-        move |s: &mut State, _| s.time_set_week(w_back.clone()),
-        move |s: &mut State, _| s.time_set_week(w_next.clone()),
-        (week != &monday(&today)).then_some((
-            "Aktuelle Woche",
-            (|s: &mut State, _| {
-                let t = s.time_today();
-                s.time_set_week(monday(&t));
-            }) as fn(&mut State, &mut Tx),
-        )),
-    );
     col()
         .w_full()
         .gap(14.0)
-        .child(nav)
         .child(match &state.time.day_week {
             None => quiet("Woche wird geladen …"),
             Some(Err(err)) => label(err.one_line(), META, glut()).wrap().role("status"),
@@ -299,11 +275,17 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
         grid_body = grid_body.child(bar);
     }
 
-    let capacity: i64 = sheet.capacity_seconds.iter().sum();
-    let mut sum_body = col()
-        .w_full()
-        .gap(10.0)
-        .child(capacity_bar(sheet.total_seconds, capacity));
+    let capacity: i64 = sheet.target.as_ref().map(|t| t.iter().sum()).unwrap_or_else(|| sheet.capacity_seconds.iter().sum());
+    let mut sum_body = col().w_full().gap(10.0);
+    if state.time_has_personal_target() || (review && sheet.target.is_some()) {
+        sum_body = sum_body.child(capacity_bar(sheet.total_seconds, capacity));
+    } else {
+        sum_body = sum_body.child(label(
+            format!("{} Std. in KW {}", format_duration(sheet.total_seconds, false), week_number(&sheet.week)),
+            STRONG,
+            text_1(),
+        ));
+    }
 
     if !review
         && (actor.is_none() || actor == Some(me))
@@ -467,66 +449,9 @@ fn px_to_ms(px: f32) -> i64 {
 
 pub fn calendar_view(state: &State) -> El {
     let week = &state.time.week;
-    let end = plus_days(week, 6);
     let today = state.time_today();
     let zone = state.time_zone();
     let data = state.model.data.as_ref();
-
-    let period_label = format!(
-        "KW {} · {} – {}",
-        week_number(week),
-        day_label(week, false),
-        day_label(&end, false),
-    );
-    let w_back = plus_days(week, -7);
-    let w_next = plus_days(week, 7);
-    let nav = period_nav(
-        &period_label,
-        move |s: &mut State, _| s.time_set_week(w_back.clone()),
-        move |s: &mut State, _| s.time_set_week(w_next.clone()),
-        Some((
-            "Heute",
-            (|s: &mut State, _| {
-                let t = s.time_today();
-                s.time_set_week(monday(&t));
-            }) as fn(&mut State, &mut Tx),
-        )),
-    );
-
-    let default_day = if today >= *week && today <= end {
-        today.clone()
-    } else {
-        week.clone()
-    };
-    let toolbar = row()
-        .w_full()
-        .flex_wrap()
-        .gap(10.0)
-        .center_y()
-        .child(nav)
-        .child(el().grow(1.0))
-        .child(primary(
-            state,
-            "calendar-add-time",
-            "Zeit eintragen",
-            150.0,
-            |s: &mut State, tx| {
-                let t = s.time_today();
-                let w = s.time.week.clone();
-                let e = plus_days(&w, 6);
-                let day = if t >= w && t <= e { t } else { w };
-                s.time_open_log_modal(
-                    EntrySeed {
-                        date: Some(day.clone()),
-                        start: Some(format!("{day}T09:00")),
-                        end: Some(format!("{day}T10:00")),
-                        ..Default::default()
-                    },
-                    tx,
-                );
-            },
-        ));
-    let _ = default_day;
 
     let entries = state
         .time
@@ -585,12 +510,21 @@ pub fn calendar_view(state: &State) -> El {
         );
     }
 
-    // 24-hour body (show 06:00–22:00 prominently with full 00:00–24:00 scroll)
-    let total_height = 24.0 * HOUR_HEIGHT;
+    // Working-day window starting at 07:00 (or earlier if an entry starts before 07:00) through 22:00
+    let start_hour: usize = days
+        .iter()
+        .flat_map(|d| d.blocks.iter().map(move |b| ((b.start_ms - d.start_ms).max(0) / 3_600_000) as usize))
+        .min()
+        .map(|h| h.min(7))
+        .unwrap_or(7);
+    let end_hour: usize = 22;
+    let span_hours = end_hour.saturating_sub(start_hour).max(1);
+    let total_height = span_hours as f32 * HOUR_HEIGHT;
     let mut ruler = el().w(52.0).min_w(52.0).h(total_height);
-    for h in 1..24 {
+    for h in start_hour..end_hour {
+        let y = (h - start_hour) as f32 * HOUR_HEIGHT + if h == start_hour { 2.0 } else { -7.0 };
         ruler = ruler.child(
-            el().absolute(6.0, h as f32 * HOUR_HEIGHT - 7.0)
+            el().absolute(6.0, y)
                 .child(label(format!("{h:02}:00"), KEY, text_3())),
         );
     }
@@ -606,14 +540,14 @@ pub fn calendar_view(state: &State) -> El {
             .border_sides([0.0, 0.0, 0.0, 1.0], line());
 
         // Hour grid lines (clickable 1-hour slots to add entries at that time)
-        for h in 0..24 {
+        for h in start_hour..end_hour {
             let slot_date = day.date.clone();
             let start_str = format!("{slot_date}T{h:02}:00");
             let end_h = (h + 1).min(23);
             let end_m = if h == 23 { 59 } else { 0 };
             let end_str = format!("{slot_date}T{end_h:02}:{end_m:02}");
             day_col = day_col.child(
-                el().pin(Some(0.0), Some(h as f32 * HOUR_HEIGHT), Some(0.0), None)
+                el().pin(Some(0.0), Some((h - start_hour) as f32 * HOUR_HEIGHT), Some(0.0), None)
                     .h(HOUR_HEIGHT)
                     .border_sides([1.0, 0.0, 0.0, 0.0], line())
                     .hover_fill(Color::WHITE.alpha(0.03))
@@ -655,7 +589,8 @@ pub fn calendar_view(state: &State) -> El {
                 (block.start_ms, block.end_ms)
             };
 
-            let top = ms_to_px(disp_start - day.start_ms).max(0.0);
+            let origin_ms = day.start_ms + start_hour as i64 * 3_600_000;
+            let top = ms_to_px(disp_start - origin_ms).max(0.0);
             let height = ms_to_px(disp_end - disp_start).max(20.0);
             let overlap = block.lanes > 1;
             let hue = entry
@@ -758,6 +693,39 @@ pub fn calendar_view(state: &State) -> El {
             day_col = day_col.child(lane_row);
         }
 
+        // Empty week: show one dashed ghost block at 10:00 on the first weekday ("Hier ziehen")
+        if entries.is_empty() && day_idx == 0 {
+            let g_date = day.date.clone();
+            day_col = day_col.child(
+                row()
+                    .key("cal-ghost-block")
+                    .role("button")
+                    .label("Hier ziehen")
+                    .focusable(true)
+                    .press_on_return()
+                    .pin(Some(4.0), Some((10usize.saturating_sub(start_hour)) as f32 * HOUR_HEIGHT), Some(4.0), None)
+                    .h(HOUR_HEIGHT)
+                    .px(8.0)
+                    .center_y()
+                    .radius(8.0)
+                    .border(1.0, strom().alpha(0.45))
+                    .fill(strom().alpha(0.06))
+                    .hover_fill(strom().alpha(0.14))
+                    .on_press_tx(move |s: &mut State, tx| {
+                        s.time_open_log_modal(
+                            EntrySeed {
+                                date: Some(g_date.clone()),
+                                start: Some(format!("{g_date}T10:00")),
+                                end: Some(format!("{g_date}T11:00")),
+                                ..Default::default()
+                            },
+                            tx,
+                        );
+                    })
+                    .child(label("Hier ziehen", KEY, text_2())),
+            );
+        }
+
         grid_cols = grid_cols.child(day_col);
     }
 
@@ -768,7 +736,33 @@ pub fn calendar_view(state: &State) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .child(row().w_full().child(ruler).child(grid_cols));
 
-    let mut page = col().w_full().gap(14.0).child(toolbar);
+    let mut page = col().w_full().gap(10.0);
+    if !state.time.calendar_hint_dismissed {
+        page = page.child(
+            row()
+                .key("calendar-hint")
+                .w_full()
+                .px(12.0)
+                .py(7.0)
+                .gap(8.0)
+                .center_y()
+                .radius(10.0)
+                .fill(fill_1())
+                .border(1.0, line())
+                .child(
+                    label(
+                        "Klick auf freie Fläche trägt Zeit ein · Ziehen an der Kante ändert sie",
+                        KEY,
+                        text_2(),
+                    )
+                    .grow(1.0)
+                    .wrap(),
+                )
+                .child(ghost("cal-hint-close", "Verstanden", None, |s: &mut State, _| {
+                    s.time.calendar_hint_dismissed = true;
+                })),
+        );
+    }
     if let Some(Err(err)) = &state.time.day_entries {
         page = page.child(label(err.one_line(), META, glut()).wrap().role("status"));
     }

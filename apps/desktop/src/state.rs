@@ -249,7 +249,16 @@ impl Model {
         let mut cards: Vec<_> = data
             .inbox
             .iter()
-            .filter(|item| !matches!(item.kind, InboxKind::TimeSubmitted | InboxKind::TimeRejected))
+            .filter(|item| {
+                !matches!(
+                    item.kind,
+                    InboxKind::TimeSubmitted
+                        | InboxKind::TimeRejected
+                        | InboxKind::TimeReminder
+                        | InboxKind::TimeRunaway
+                        | InboxKind::TimeBudget
+                )
+            })
             .filter(|item| !self.skipped.contains(&item.id))
             .collect();
         cards.extend(
@@ -258,7 +267,17 @@ impl Model {
                 .filter_map(|id| {
                     data.inbox
                         .iter()
-                        .find(|item| &item.id == id && !matches!(item.kind, InboxKind::TimeSubmitted | InboxKind::TimeRejected))
+                        .find(|item| {
+                            &item.id == id
+                                && !matches!(
+                                    item.kind,
+                                    InboxKind::TimeSubmitted
+                                        | InboxKind::TimeRejected
+                                        | InboxKind::TimeReminder
+                                        | InboxKind::TimeRunaway
+                                        | InboxKind::TimeBudget
+                                )
+                        })
                 }),
         );
         cards
@@ -384,6 +403,9 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::Mention => "Erwähnung",
         InboxKind::TimeSubmitted => "Woche freigeben",
         InboxKind::TimeRejected => "Woche abgelehnt",
+        InboxKind::TimeReminder => "Timer-Erinnerung",
+        InboxKind::TimeRunaway => "Timer prüfen",
+        InboxKind::TimeBudget => "Projektbudget",
         InboxKind::Other => "Hinweis",
     }
 }
