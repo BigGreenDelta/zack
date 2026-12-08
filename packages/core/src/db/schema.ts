@@ -273,6 +273,7 @@ export const task = pgTable(
     dueOn: date("due_on"),
     expiresAt: time("expires_at"),
     options: text("options").array(),
+    askedBy: uuid("asked_by").references(() => actor.id),
     answer: text("answer"),
     answerBy: uuid("answer_by").references(() => actor.id),
     blocker: text("blocker"),

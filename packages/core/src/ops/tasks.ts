@@ -135,6 +135,7 @@ export async function createTask(
     priority: input.priority,
     dueOn: input.dueOn,
     options: input.options,
+    askedBy: input.options ? ctx.actor.id : null,
     tags: input.tags,
     sourceId,
     status: initial,
@@ -494,6 +495,7 @@ const update = defineOp({
     }
     if (options !== undefined) {
       change.options = options;
+      change.askedBy = options ? ctx.actor.id : null;
       change.answer = null;
       change.answerBy = null;
     }
@@ -732,31 +734,8 @@ const answer = defineOp({
     });
     await addComment(ctx, changed, { kind: "answer", body: answer });
     await clearTaskInbox(ctx, changed, "answer", "answered");
-    if (task.answer !== answer) {
-      // An update can also create a suggestion, making the comment its primary audit entity.
-      const [question] = await ctx.db
-        .select({ actorId: s.event.actorId })
-        .from(s.event)
-        .where(
-          and(
-            eq(s.event.op, "task.update"),
-            sql`exists (
-            select 1 from jsonb_array_elements(${s.event.changes}) as change
-            where change->>'entity' = 'task' and change->>'id' = ${task.id}
-              and change->'after'->'options' = ${JSON.stringify(task.options)}::jsonb
-              and change->'before'->'options' is distinct from change->'after'->'options'
-          )`,
-          ),
-        )
-        .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
-        .limit(1);
-      await notify(
-        ctx,
-        changed,
-        "answered",
-        question?.actorId ?? task.creatorId,
-      );
-    }
+    if (task.answer !== answer)
+      await notify(ctx, changed, "answered", task.askedBy ?? task.creatorId);
     return changed;
   },
 });
