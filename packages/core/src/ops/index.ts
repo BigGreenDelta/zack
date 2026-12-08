@@ -5,9 +5,12 @@ import { writeTransaction } from "../db/index.ts";
 import { actor } from "../db/schema.ts";
 import { OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { audit, overview } from "../time/audit.ts";
 import { gridOps } from "../time/grid.ts";
 import { masterOps } from "../time/master.ts";
+import { report } from "../time/report.ts";
 import { trackingOps } from "../time/tracking.ts";
+import { workflowOps } from "../time/workflow.ts";
 import { collaborationOps } from "./collaboration.ts";
 import type { OpContext } from "./define.ts";
 import { stamp } from "./fields.ts";
@@ -31,6 +34,10 @@ export const operations = [
   ...masterOps,
   ...trackingOps,
   ...gridOps,
+  ...workflowOps,
+  report,
+  audit,
+  overview,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

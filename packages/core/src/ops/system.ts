@@ -473,6 +473,8 @@ const revert = defineOp({
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
       if (!money && change.entity === "time_entry") {
+        if (event.op === "time.rerate")
+          forbidden("Ask the workspace owner to reverse a rate change.");
         const config = await settings(ctx);
         for (const snapshot of [change.before, change.after]) {
           if (!snapshot) continue;

@@ -192,3 +192,141 @@ it("sets a cell without moving timers and reverts a split", async () => {
     seconds: 3600,
   });
 });
+
+it("freezes lock dates, approved weeks and invoiced entries and restores decisions", async () => {
+  const values = { project: "time-test", date: "2026-04-06", duration: 60 };
+  const entry = await callOp(ctx(member), "time.add", values);
+  await callOp(ctx(ownerAgent), "time.settings_update", {
+    lockedUntil: values.date,
+  });
+  await expect(
+    callOp(ctx(memberAgent), "time.delete", { id: entry.id }),
+  ).rejects.toThrow("locked through 2026-04-06");
+  await callOp(ctx(), "time.settings_update", { lockedUntil: null });
+  await callOp(ctx(member), "time.submit", { week: values.date });
+  expect(await callOp(ctx(), "inbox.list", {})).toContainEqual(
+    expect.objectContaining({
+      title: "Woche von Member freigeben",
+      week: values.date,
+    }),
+  );
+  const approved = await invokeOpWithEvents(ctx(ownerAgent), "time.approve", {
+    actor: member.handle,
+    week: values.date,
+  });
+  await expect(
+    callOp(ctx(member), "time.update", {
+      id: entry.id,
+      description: "Updated",
+    }),
+  ).rejects.toThrow("week of 2026-04-06 is approved");
+  await callOp(ctx(), "history.revert", { id: approved.events?.[0] as string });
+  await callOp(ctx(), "time.reject", {
+    actor: member.handle,
+    week: values.date,
+    note: "Check billing",
+  });
+  expect(await callOp(ctx(member), "inbox.list", {})).toContainEqual(
+    expect.objectContaining({ weekNote: "Check billing" }),
+  );
+  const invoiced = await invokeOpWithEvents(ctx(), "time.invoice", {
+    ref: "INV-001",
+    ids: [entry.id],
+  });
+  await expect(
+    callOp(ctx(member), "time.split", {
+      id: entry.id,
+      at: "2026-04-05T22:30:00Z",
+    }),
+  ).rejects.toThrow("invoice INV-001");
+  await callOp(ctx(), "history.revert", { id: invoiced.events?.[0] as string });
+  await callOp(ctx(member), "time.delete", { id: entry.id });
+});
+
+it("conserves rounded cents across midnight, DST and multiple tags", async () => {
+  await callOp(ctx(), "time.settings_update", { roundingMinutes: 6 });
+  const a = await callOp(ctx(), "time.add", {
+    project: "time-test",
+    start: "2026-03-28T23:59:00+01:00",
+    end: "2026-03-29T04:00:00+02:00",
+    tags: ["a", "b"],
+  });
+  expect(a).toMatchObject({
+    seconds: 10860,
+    roundedSeconds: 11160,
+    amountCents: 37200,
+  });
+  const input = {
+    from: "2026-03-28",
+    to: "2026-03-29",
+    groupBy: ["day", "tag"] as const,
+  };
+  const report = await callOp(ctx(), "time.report", {
+    ...input,
+    groupBy: [...input.groupBy],
+  });
+  expect(report.totals).toMatchObject({
+    seconds: 10860,
+    amountCents: 37200,
+    entryCount: 1,
+  });
+  expect(report.rows.map((row) => row.seconds)).toEqual([60, 10800]);
+  for (const row of report.rows) {
+    expect(
+      row.rows.reduce((sum, tag) => sum + Number(tag.amountCents), 0),
+    ).toBe(row.amountCents);
+  }
+  expect(
+    (
+      await callOp(ctx(memberAgent), "time.report", {
+        ...input,
+        groupBy: [...input.groupBy],
+      })
+    ).totals,
+  ).not.toHaveProperty("costCents");
+  await callOp(ctx(), "time.settings_update", { roundingMinutes: 0 });
+});
+
+it("flags a one-second overlap, duplicates, long days and a DST weekend without phantom gaps", async () => {
+  const common = { project: "time-test", actor: owner.handle };
+  await callOp(ctx(), "time.add", {
+    ...common,
+    start: "2026-03-29T04:00:00+02:00",
+    end: "2026-03-29T04:01:00+02:00",
+  });
+  await callOp(ctx(), "time.add", {
+    ...common,
+    start: "2026-03-29T04:00:59+02:00",
+    end: "2026-03-29T04:02:00+02:00",
+  });
+  await callOp(ctx(), "time.add", {
+    ...common,
+    start: "2026-03-29T04:00:59+02:00",
+    end: "2026-03-29T04:02:00+02:00",
+  });
+  await callOp(ctx(), "time.add", {
+    ...common,
+    start: "2026-03-30T06:00:00+02:00",
+    duration: "11h",
+  });
+  const input = { from: "2026-03-27", to: "2026-04-01", actor: owner.handle };
+  await expect(callOp(ctx(member), "time.audit", input)).rejects.toThrow(
+    "Only the workspace owner",
+  );
+  const { findings } = await callOp(ctx(ownerAgent), "time.audit", input);
+  expect(findings).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "overlap", numbers: { seconds: 1 } }),
+      expect.objectContaining({ kind: "duplicate" }),
+      expect.objectContaining({ kind: "long_entry" }),
+      expect.objectContaining({ kind: "long_day" }),
+      expect.objectContaining({ kind: "weekend", date: "2026-03-29" }),
+      expect.objectContaining({ kind: "late_change" }),
+      expect.objectContaining({ kind: "missing_day", date: "2026-03-31" }),
+      expect.objectContaining({ kind: "billable_without_description" }),
+    ]),
+  );
+  expect(findings).not.toContainEqual(
+    expect.objectContaining({ kind: "missing_day", date: "2026-03-27" }),
+  );
+});
