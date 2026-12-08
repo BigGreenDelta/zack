@@ -250,10 +250,50 @@ pub fn indent(text: &str, (start, end): (usize, usize), out: bool) -> Option<Spl
     if target == indent {
         return None;
     }
+    // The whole item moves: its continuation lines and children (every following line indented
+    // deeper than its marker), with the blank lines between them.
+    let mut block_end = line_end;
+    let mut at = line_end;
+    while at < text.len() {
+        let (next_start, next_end) = line_at(text, at + 1);
+        let next = &text[next_start..next_end];
+        if !next.trim().is_empty() {
+            if next.len() - next.trim_start_matches(' ').len() <= indent {
+                break;
+            }
+            block_end = next_end;
+        }
+        at = next_end;
+    }
     let shift = target as isize - indent as isize;
-    let replacement = format!("{}{}", " ".repeat(target), &line[indent..]);
-    let moved = |at: usize| ((at as isize + shift).max(line_start as isize + target as isize)) as usize;
-    Some(Splice { start: line_start, end: line_end, text: replacement, caret: (moved(start), moved(end.min(line_end))) })
+    // Each line's old start, new start and how far its text moved.
+    let mut lines = Vec::new();
+    let mut replacement = String::new();
+    let mut offset = line_start;
+    for (index, line) in text[line_start..block_end].split('\n').enumerate() {
+        if index > 0 {
+            replacement.push('\n');
+        }
+        let lead = line.len() - line.trim_start_matches(' ').len();
+        let delta = if line.trim().is_empty() { 0 } else { shift.max(-(lead as isize)) };
+        lines.push((offset, line_start + replacement.len(), delta));
+        if delta >= 0 {
+            replacement.push_str(&" ".repeat(delta as usize));
+            replacement.push_str(line);
+        } else {
+            replacement.push_str(&line[(-delta) as usize..]);
+        }
+        offset += line.len() + 1;
+    }
+    let grown = replacement.len() as isize - (block_end - line_start) as isize;
+    let moved = |at: usize| -> usize {
+        if at > block_end {
+            return (at as isize + grown) as usize;
+        }
+        let (old, new, delta) = lines.iter().rev().find(|(old, ..)| *old <= at).copied().unwrap_or((line_start, line_start, 0));
+        (new as isize + ((at - old) as isize + delta).max(0)) as usize
+    };
+    Some(Splice { start: line_start, end: block_end, text: replacement, caret: (moved(start), moved(end)) })
 }
 
 /// Wraps the selection in `mark` (`**` or `*`), or unwraps it when it already is; an empty
@@ -500,6 +540,18 @@ mod tests {
         assert_eq!(run(text, &enter(text, (20, 20)).unwrap()), "- eins\n  - zwei\n- \n# Architektur");
         assert!(enter("Text", (4, 4)).is_none());
         assert!(enter("```\n- x\n```", (7, 7)).is_none());
+    }
+
+    #[test]
+    fn tab_moves_a_whole_item_with_its_lines_and_children() {
+        let text = "- a\n- b\n  weiter\n\n  - c\n    - d\n- e";
+        let at = text.find("- b").unwrap() + 3;
+        let splice = indent(text, (at, at), false).unwrap();
+        let nested = splice.apply_to(text);
+        assert_eq!(nested, "- a\n  - b\n    weiter\n\n    - c\n      - d\n- e");
+        assert_eq!(&nested[splice.caret.0 - 1..splice.caret.0], "b", "the caret stays after the b");
+        let back = indent(&nested, splice.caret, true).unwrap();
+        assert_eq!(back.apply_to(&nested), text);
     }
 
     #[test]

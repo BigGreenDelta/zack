@@ -715,7 +715,7 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             label(format!("{who} hat das Dokument geändert, während du geschrieben hast."), META, text_1()).wrap(),
             row()
                 .gap(6.0)
-                .child(ghost("wiki-take-theirs", "Neue Fassung laden", None, |s: &mut State, _| s.wiki_take_theirs()))
+                .child(ghost("wiki-take-theirs", "Neue Fassung laden", None, |s: &mut State, tx| s.wiki_take_theirs(tx)))
                 .child(ghost("wiki-keep-mine", "Meine behalten", None, |s: &mut State, tx| s.wiki_keep_mine(tx))),
             true,
         ));
