@@ -19,7 +19,13 @@ import { serverOp } from "./server-op";
 export const createQueryClient = () =>
   new QueryClient({
     defaultOptions: {
-      queries: { staleTime: 30_000, retry: 1 },
+      queries: {
+        staleTime: 30_000,
+        // A missing task or a refused request stays that way: say so at once.
+        retry: (count, error) =>
+          count < 1 &&
+          !(error instanceof ApiError && error.code !== "internal"),
+      },
       mutations: { retry: 0 },
     },
   });
