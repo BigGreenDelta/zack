@@ -514,6 +514,21 @@ function ComposerForm({
             onFocus={() => setActive(null)}
             className="text-[21px] leading-[27px] font-semibold tracking-[-0.015em] max-sm:text-[25px] max-sm:leading-[31px]"
           />
+          {/* Right under the title, where the caret is: a long description
+              below never pushes the suggestions out of sight. */}
+          {token && (
+            <div
+              ref={reveal}
+              className="well -mx-2 mt-2 mb-1 rounded-[16px] max-sm:-mx-1"
+            >
+              <OptionList
+                id={listId}
+                options={options}
+                highlight={highlight}
+                onPick={acceptToken}
+              />
+            </div>
+          )}
           <Textarea
             bare
             aria-label="Beschreibung"
@@ -532,17 +547,6 @@ function ComposerForm({
           />
           <FieldMessage>{error}</FieldMessage>
         </div>
-
-        {token && (
-          <div className={optionBox}>
-            <OptionList
-              id={listId}
-              options={options}
-              highlight={highlight}
-              onPick={acceptToken}
-            />
-          </div>
-        )}
 
         <div className="no-scrollbar flex items-center gap-1.5 px-6 pt-3.5 max-sm:overflow-x-auto max-sm:px-5 sm:flex-wrap">
           {tabFields.map((field) => {
