@@ -75,7 +75,7 @@ export function MemoryArchive() {
     <div className="flex flex-col gap-8">
       {/* Dormant projects */}
       <section aria-labelledby="dormant-projects">
-        <div className="flex items-baseline justify-between gap-2 pb-2.5">
+        <div className="flex flex-col gap-0.5 pb-2.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2">
           <h2
             id="dormant-projects"
             className="text-eyebrow font-semibold text-text-2"
@@ -94,40 +94,44 @@ export function MemoryArchive() {
             {dormantProjects.map((project) => (
               <li
                 key={project.id}
-                className="glass-tile flex flex-wrap items-center gap-3 rounded-[16px] border border-line px-4 py-3"
+                className="glass-tile flex flex-col gap-2.5 rounded-[16px] border border-line px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
               >
-                <Bead hue={hue(project.slug)} />
-                <div className="min-w-0 flex-1">
-                  <Link
-                    to="/projekte/$slug"
-                    params={{ slug: project.slug }}
-                    className="block truncate text-title font-semibold text-text hover-fine:underline"
-                  >
-                    {project.name}
-                  </Link>
-                  <p className="text-meta text-text-2">
-                    Ruhend seit{" "}
-                    {project.dormantAt
-                      ? timeAgo(project.dormantAt)
-                      : "einiger Zeit"}
-                    {project.statusText ? ` · ${project.statusText}` : ""}
-                  </p>
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <Bead hue={hue(project.slug)} />
+                  <div className="min-w-0 flex-1">
+                    <Link
+                      to="/projekte/$slug"
+                      params={{ slug: project.slug }}
+                      className="block truncate text-title font-semibold text-text hover-fine:underline"
+                    >
+                      {project.name}
+                    </Link>
+                    <p className="text-meta text-text-2">
+                      Ruhend seit{" "}
+                      {project.dormantAt
+                        ? timeAgo(project.dormantAt)
+                        : "einiger Zeit"}
+                      {project.statusText ? ` · ${project.statusText}` : ""}
+                    </p>
+                  </div>
                 </div>
-                <Chip>Ruhend</Chip>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={busy !== null}
-                  onClick={() =>
-                    void run(
-                      `wake:${project.slug}`,
-                      () => op("project.wake", { slug: project.slug }),
-                      `${project.name} wieder aufgeweckt.`,
-                    )
-                  }
-                >
-                  Aufwecken
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Chip>Ruhend</Chip>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void run(
+                        `wake:${project.slug}`,
+                        () => op("project.wake", { slug: project.slug }),
+                        `${project.name} wieder aufgeweckt.`,
+                      )
+                    }
+                  >
+                    Aufwecken
+                  </Button>
+                </div>
               </li>
             ))}
           </ul>
@@ -136,7 +140,7 @@ export function MemoryArchive() {
 
       {/* Faded, stale, draft and archived wiki pages */}
       <section aria-labelledby="faded-docs">
-        <div className="flex items-baseline justify-between gap-2 pb-2.5">
+        <div className="flex flex-col gap-0.5 pb-2.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2">
           <h2
             id="faded-docs"
             className="text-eyebrow font-semibold text-text-2"
@@ -158,7 +162,7 @@ export function MemoryArchive() {
             {fadedOrStaleDocs.map((doc) => (
               <li
                 key={doc.id}
-                className="glass-tile flex flex-wrap items-center gap-3 rounded-[16px] border border-line px-4 py-3"
+                className="glass-tile flex flex-col gap-2.5 rounded-[16px] border border-line px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">

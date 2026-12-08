@@ -82,7 +82,7 @@ export function ImportReview() {
 
       {/* Active batch header */}
       <section className="glass-tile rounded-[18px] border border-line p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-title font-semibold text-text">
@@ -241,8 +241,8 @@ export function ImportReview() {
                 {page.entries.map((entry) => {
                   const isEditing = editingEntry?.id === entry.id;
                   return (
-                    <li key={entry.id} className="py-2.5 text-[14px]">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
+                    <li key={entry.id} className="py-3 text-[14px]">
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2 text-[12px] text-text-3">
                             <span>Quelle: {entry.source}</span>

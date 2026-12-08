@@ -97,7 +97,7 @@ export function InboxDigest({ items }: { items: InboxItem[] }) {
                   </h2>
                   <Chip>{lines.length} Punkte</Chip>
                 </div>
-                {item.digestSummary && (
+                {item.digestSummary && lines.length === 0 && (
                   <p className="mt-1 text-meta text-text-2">
                     {item.digestSummary}
                   </p>
@@ -114,7 +114,7 @@ export function InboxDigest({ items }: { items: InboxItem[] }) {
             </div>
 
             {lines.length > 0 && (
-              <ul className="mt-4 divide-y divide-line border-t border-line">
+              <ul className="mt-3 divide-y divide-line border-t border-line">
                 {lines.map((line) => {
                   const resolved = line.resolved || Boolean(doneIds[line.id]);
                   const badge = lineBadge[line.kind];
@@ -122,29 +122,31 @@ export function InboxDigest({ items }: { items: InboxItem[] }) {
                   return (
                     <li
                       key={line.id}
-                      className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5"
+                      className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:gap-3"
                     >
-                      <Chip tone={badge.tone} className="text-[12px]">
-                        {badge.label}
-                      </Chip>
-                      <div className="min-w-0 flex-1 text-[14px] leading-snug text-text">
-                        {line.kind === "dormant_project" ? (
-                          <Link
-                            to="/projekte/$slug"
-                            params={{ slug: line.ref }}
-                            className="hover-fine:underline"
-                          >
-                            {line.label}
-                          </Link>
-                        ) : (
-                          <Link
-                            to="/wiki/$slug"
-                            params={{ slug: line.ref }}
-                            className="hover-fine:underline"
-                          >
-                            {line.label}
-                          </Link>
-                        )}
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                        <Chip tone={badge.tone} className="text-[12px]">
+                          {badge.label}
+                        </Chip>
+                        <div className="min-w-0 flex-1 text-[14px] leading-snug text-text">
+                          {line.kind === "dormant_project" ? (
+                            <Link
+                              to="/projekte/$slug"
+                              params={{ slug: line.ref }}
+                              className="hover-fine:underline"
+                            >
+                              {line.label}
+                            </Link>
+                          ) : (
+                            <Link
+                              to="/wiki/$slug"
+                              params={{ slug: line.ref }}
+                              className="hover-fine:underline"
+                            >
+                              {line.label}
+                            </Link>
+                          )}
+                        </div>
                       </div>
 
                       {resolved ? (
