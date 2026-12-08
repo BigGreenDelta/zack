@@ -1,11 +1,11 @@
 use crate::{
-    State, Submitted,
+    DraftId, State, Submitted,
     api::{
         self, Edit, Loaded, Page,
         ideas::{
             Assumption, EvidenceItem, IdeaDetail, IdeaDetailBundle, IdeaEdit, IdeaExperiment,
             IdeaListItem, IdeaOutcome, IdeasBundle, IdeasLoaded, IdeasPage, PlaybookItem,
-            PlaybookStep, RoundStatus, decision_reason_label, stage_label,
+            PlaybookStep, RoundState, RoundStatus, decision_reason_label, stage_label,
         },
     },
     state::Screen,
@@ -215,6 +215,7 @@ pub enum AssumptionMode {
 
 #[derive(Clone, Debug)]
 pub struct QuickIdeaDraft {
+    pub id: DraftId,
     pub title: TextEdit,
     pub summary: TextEdit,
     pub error: Option<String>,
@@ -223,6 +224,7 @@ pub struct QuickIdeaDraft {
 impl Default for QuickIdeaDraft {
     fn default() -> Self {
         Self {
+            id: DraftId::default(),
             title: TextEdit::default(),
             summary: TextEdit::default(),
             error: None,
@@ -232,6 +234,7 @@ impl Default for QuickIdeaDraft {
 
 #[derive(Clone, Debug)]
 pub struct DecisionDraft {
+    pub id: DraftId,
     pub num: u32,
     pub title: String,
     pub decision: &'static str,
@@ -251,6 +254,7 @@ impl DecisionDraft {
         let mut project_name = TextEdit::default();
         project_name.text = title.clone();
         Self {
+            id: DraftId::default(),
             num,
             title,
             decision: initial,
@@ -277,6 +281,7 @@ pub enum ExpDialogMode {
 
 #[derive(Clone, Debug)]
 pub struct StartExpDraft {
+    pub id: DraftId,
     pub idea_num: u32,
     pub idea_title: String,
     pub mode: ExpDialogMode,
@@ -294,6 +299,7 @@ pub struct StartExpDraft {
 
 #[derive(Clone, Debug)]
 pub struct ConcludeExpDraft {
+    pub draft_id: DraftId,
     pub id: String,
     pub title: String,
     pub hypothesis: String,
@@ -307,6 +313,7 @@ pub struct ConcludeExpDraft {
 
 #[derive(Clone, Debug)]
 pub struct RoundDialogDraft {
+    pub id: DraftId,
     pub minutes: TextEdit,
     pub votes_each: TextEdit,
     pub error: Option<String>,
@@ -318,7 +325,7 @@ impl Default for RoundDialogDraft {
         minutes.text = "5".into();
         let mut votes_each = TextEdit::default();
         votes_each.text = "3".into();
-        Self { minutes, votes_each, error: None }
+        Self { id: DraftId::default(), minutes, votes_each, error: None }
     }
 }
 
@@ -332,6 +339,7 @@ pub struct PlaybookStepDraft {
 
 #[derive(Clone, Debug)]
 pub struct PlaybookDraft {
+    pub id: DraftId,
     pub editing_slug: Option<String>,
     pub built_in: bool,
     pub name: TextEdit,
@@ -381,6 +389,7 @@ impl PlaybookDraft {
             }],
         };
         Self {
+            id: DraftId::default(),
             editing_slug: item.map(|p| p.slug.clone()),
             built_in: item.is_some_and(|p| p.built_in),
             name: edit_of(item.map_or("", |p| p.name.as_str())),
@@ -408,9 +417,37 @@ pub struct AssumptionEditDraft {
     pub state: &'static str,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LoadedDetailText {
+    title: String,
+    summary: String,
+    brief_for_whom: String,
+    brief_problem: String,
+    brief_today: String,
+    brief_solution: String,
+    brief_why_now: String,
+    notes: String,
+}
+
+impl LoadedDetailText {
+    fn from_detail(detail: &IdeaDetail) -> Self {
+        Self {
+            title: detail.title.clone(),
+            summary: detail.summary.clone().unwrap_or_default(),
+            brief_for_whom: detail.brief_for_whom.clone().unwrap_or_default(),
+            brief_problem: detail.brief_problem.clone().unwrap_or_default(),
+            brief_today: detail.brief_today.clone().unwrap_or_default(),
+            brief_solution: detail.brief_solution.clone().unwrap_or_default(),
+            brief_why_now: detail.brief_why_now.clone().unwrap_or_default(),
+            notes: detail.notes_md.clone().unwrap_or_default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DetailDraft {
     pub num: u32,
+    loaded: LoadedDetailText,
     pub title: TextEdit,
     pub summary: TextEdit,
     pub brief_open: bool,
@@ -457,17 +494,19 @@ impl DetailDraft {
             || detail.brief_today.is_some()
             || detail.brief_solution.is_some()
             || detail.brief_why_now.is_some();
+        let loaded = LoadedDetailText::from_detail(detail);
         Self {
             num: detail.num,
-            title: edit_of(&detail.title),
-            summary: edit_of(detail.summary.as_deref().unwrap_or("")),
+            title: edit_of(&loaded.title),
+            summary: edit_of(&loaded.summary),
             brief_open,
-            brief_for_whom: edit_of(detail.brief_for_whom.as_deref().unwrap_or("")),
-            brief_problem: edit_of(detail.brief_problem.as_deref().unwrap_or("")),
-            brief_today: edit_of(detail.brief_today.as_deref().unwrap_or("")),
-            brief_solution: edit_of(detail.brief_solution.as_deref().unwrap_or("")),
-            brief_why_now: edit_of(detail.brief_why_now.as_deref().unwrap_or("")),
-            notes: edit_of(detail.notes_md.as_deref().unwrap_or("")),
+            brief_for_whom: edit_of(&loaded.brief_for_whom),
+            brief_problem: edit_of(&loaded.brief_problem),
+            brief_today: edit_of(&loaded.brief_today),
+            brief_solution: edit_of(&loaded.brief_solution),
+            brief_why_now: edit_of(&loaded.brief_why_now),
+            notes: edit_of(&loaded.notes),
+            loaded,
             assumption_mode: AssumptionMode::List,
             assumption_selected: None,
             new_assumption: TextEdit::default(),
@@ -499,34 +538,76 @@ impl DetailDraft {
             *self = Self::from_detail(detail);
             return;
         }
-        self.title.text = detail.title.clone();
-        self.summary.text = detail.summary.clone().unwrap_or_default();
-        self.brief_for_whom.text = detail.brief_for_whom.clone().unwrap_or_default();
-        self.brief_problem.text = detail.brief_problem.clone().unwrap_or_default();
-        self.brief_today.text = detail.brief_today.clone().unwrap_or_default();
-        self.brief_solution.text = detail.brief_solution.clone().unwrap_or_default();
-        self.brief_why_now.text = detail.brief_why_now.clone().unwrap_or_default();
-        self.notes.text = detail.notes_md.clone().unwrap_or_default();
+        let next = LoadedDetailText::from_detail(detail);
+        let sync_field = |edit: &mut TextEdit, baseline: &mut String, incoming: String| {
+            if edit.text == *baseline {
+                edit.text = incoming.clone();
+                *baseline = incoming;
+            } else if edit.text == incoming {
+                *baseline = incoming;
+            }
+        };
+        sync_field(&mut self.title, &mut self.loaded.title, next.title);
+        sync_field(&mut self.summary, &mut self.loaded.summary, next.summary);
+        sync_field(&mut self.brief_for_whom, &mut self.loaded.brief_for_whom, next.brief_for_whom);
+        sync_field(&mut self.brief_problem, &mut self.loaded.brief_problem, next.brief_problem);
+        sync_field(&mut self.brief_today, &mut self.loaded.brief_today, next.brief_today);
+        sync_field(&mut self.brief_solution, &mut self.loaded.brief_solution, next.brief_solution);
+        sync_field(&mut self.brief_why_now, &mut self.loaded.brief_why_now, next.brief_why_now);
+        sync_field(&mut self.notes, &mut self.loaded.notes, next.notes);
+    }
+
+    fn mark_field_saved(edit: &mut TextEdit, baseline: &mut String, raw_submitted: &str, saved: &str) {
+        if edit.text == raw_submitted {
+            edit.text = saved.to_owned();
+            *baseline = saved.to_owned();
+        }
+    }
+
+    pub fn mark_header_saved(
+        &mut self,
+        raw_title: &str,
+        saved_title: &str,
+        raw_summary: &str,
+        saved_summary: &str,
+    ) {
+        Self::mark_field_saved(&mut self.title, &mut self.loaded.title, raw_title, saved_title);
+        Self::mark_field_saved(&mut self.summary, &mut self.loaded.summary, raw_summary, saved_summary);
+    }
+
+    pub fn mark_brief_saved(&mut self, raw: &[String; 5], saved: &[String; 5]) {
+        Self::mark_field_saved(&mut self.brief_for_whom, &mut self.loaded.brief_for_whom, &raw[0], &saved[0]);
+        Self::mark_field_saved(&mut self.brief_problem, &mut self.loaded.brief_problem, &raw[1], &saved[1]);
+        Self::mark_field_saved(&mut self.brief_today, &mut self.loaded.brief_today, &raw[2], &saved[2]);
+        Self::mark_field_saved(&mut self.brief_solution, &mut self.loaded.brief_solution, &raw[3], &saved[3]);
+        Self::mark_field_saved(&mut self.brief_why_now, &mut self.loaded.brief_why_now, &raw[4], &saved[4]);
+    }
+
+    pub fn mark_notes_saved(&mut self, raw_notes: &str, saved_notes: &str) {
+        Self::mark_field_saved(&mut self.notes, &mut self.loaded.notes, raw_notes, saved_notes);
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum IdeaAction {
-    WandCreate,
-    QuickCreate { open_after: bool },
-    Decision,
-    StartExp,
-    ConcludeExp,
-    RoundStart,
-    PlaybookSave,
+    WandCreate { title: String, summary: String },
+    QuickCreate { draft: DraftId, open_after: bool, title: String, summary: String },
+    Decision { draft: DraftId, num: u32 },
+    StartExp { draft: DraftId },
+    ConcludeExp { draft: DraftId },
+    RoundStart { draft: DraftId },
+    PlaybookSave { draft: DraftId },
     PlaybookCopy,
-    PlaybookArchive,
-    ArchiveIdea,
-    AddAssumption,
-    SaveAssumption,
-    AddEvidence,
-    AddComment,
-    AddLink,
+    PlaybookArchive { draft: DraftId },
+    ArchiveIdea { draft: DraftId, num: u32 },
+    SaveHeader { num: u32, raw_title: String, saved_title: String, raw_summary: String, saved_summary: String },
+    SaveBrief { num: u32, raw: Box<[String; 5]>, saved: Box<[String; 5]> },
+    SaveNotes { num: u32, raw_notes: String, saved_notes: String },
+    AddAssumption { num: u32, text: String },
+    SaveAssumption { num: u32, id: String, statement: String },
+    AddEvidence { num: u32, editing_id: Option<String>, text: String, value: String, source: String, link: String },
+    AddComment { num: u32, text: String },
+    AddLink { num: u32, label: String, note: String },
     PromoteTask,
     Generic,
 }
@@ -561,7 +642,7 @@ pub struct Ideas {
     pub conclude_exp: Option<ConcludeExpDraft>,
     pub round_dialog: Option<RoundDialogDraft>,
     pub playbook_dialog: Option<PlaybookDraft>,
-    pub archive_confirm: Option<(u32, String)>,
+    pub archive_confirm: Option<(DraftId, u32, String)>,
     pub copied_until: Option<f64>,
     pub next_round_poll: f64,
     pub next_round_tick: f64,
@@ -599,11 +680,18 @@ impl Ideas {
             .map_or(&[], |b| b.playbooks.as_slice())
     }
 
+    pub fn round_known(&self) -> bool {
+        self.overview
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .is_some_and(|b| b.round.is_known())
+    }
+
     pub fn round(&self) -> Option<&RoundStatus> {
         self.overview
             .as_ref()
             .and_then(|r| r.as_ref().ok())
-            .and_then(|b| b.round.as_ref())
+            .and_then(|b| b.round.as_option())
     }
 
     pub fn round_active(&self) -> bool {
@@ -841,7 +929,14 @@ impl State {
 
     pub fn ideas_loaded(&mut self, page: IdeasPage, result: api::Result<Loaded>) {
         match (page, result) {
-            (IdeasPage::Overview, Ok(Loaded::Ideas(IdeasLoaded::Overview(bundle)))) => {
+            (IdeasPage::Overview, Ok(Loaded::Ideas(IdeasLoaded::Overview(mut bundle)))) => {
+                if !bundle.round.is_known() {
+                    if let Some(Ok(prev)) = &self.ideas.overview {
+                        if prev.round.is_known() {
+                            bundle.round = prev.round.clone();
+                        }
+                    }
+                }
                 if self.ideas.playbook_expanded.is_none() {
                     self.ideas.playbook_expanded =
                         bundle.playbooks.first().map(|p| p.slug.clone());
@@ -849,10 +944,15 @@ impl State {
                 self.ideas.overview = Some(Ok(bundle));
             }
             (IdeasPage::Overview, Err(err)) => {
-                self.ideas.overview = Some(Err(err));
+                if !matches!(self.ideas.overview, Some(Ok(_))) {
+                    self.ideas.overview = Some(Err(err));
+                }
             }
             (IdeasPage::Detail(num), Ok(Loaded::Ideas(IdeasLoaded::Detail(bundle)))) => {
-                if let Some(draft) = &mut self.ideas.detail_draft {
+                if self.ideas.open != Some(num) {
+                    return;
+                }
+                if let Some(draft) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
                     draft.sync_from(&bundle.detail);
                 } else {
                     self.ideas.detail_draft = Some(DetailDraft::from_detail(&bundle.detail));
@@ -860,7 +960,12 @@ impl State {
                 self.ideas.detail = Some((num, Ok(bundle)));
             }
             (IdeasPage::Detail(num), Err(err)) => {
-                self.ideas.detail = Some((num, Err(err)));
+                if self.ideas.open != Some(num) {
+                    return;
+                }
+                if !matches!(self.ideas.detail, Some((n, Ok(_))) if n == num) {
+                    self.ideas.detail = Some((num, Err(err)));
+                }
             }
             (
                 IdeasPage::ProjectIdeas(slug),
@@ -870,7 +975,7 @@ impl State {
             }
             (IdeasPage::RoundStatus, Ok(Loaded::Ideas(IdeasLoaded::RoundStatus(round)))) => {
                 if let Some(Ok(bundle)) = &mut self.ideas.overview {
-                    bundle.round = round;
+                    bundle.round = RoundState::Known(round);
                 }
             }
             _ => {}
@@ -924,92 +1029,168 @@ impl State {
             }
         }
         match action {
-            IdeaAction::WandCreate => {
-                self.ideas.wand_title.clear();
-                self.ideas.wand_summary.clear();
-                self.ideas.wand_show_summary = false;
-                tx.focus("wand-capture-title", true);
-            }
-            IdeaAction::QuickCreate { open_after } => {
-                if open_after {
-                    self.ideas.quick = None;
-                    if let Some(IdeaOutcome::Created { num }) = outcome {
-                        self.open_idea(num, tx);
-                        return;
+            IdeaAction::WandCreate { title, summary } => {
+                let title_same = self.ideas.wand_title.text == title;
+                let summary_same = self.ideas.wand_summary.text == summary;
+                if title_same {
+                    self.ideas.wand_title.clear();
+                }
+                if summary_same {
+                    self.ideas.wand_summary.clear();
+                }
+                if title_same && summary_same {
+                    self.ideas.wand_show_summary = false;
+                    if self.model.screen == Screen::Ideen
+                        && self.ideas.open.is_none()
+                        && self.ideas.tab == IdeaTab::Wand
+                        && !self.ideas.has_dialog()
+                    {
+                        tx.focus("wand-capture-title", true);
                     }
-                } else if let Some(q) = &mut self.ideas.quick {
-                    q.title.clear();
-                    q.summary.clear();
+                }
+            }
+            IdeaAction::QuickCreate { draft, open_after, title, summary } => {
+                let same_dialog = self.ideas.quick.as_ref().is_some_and(|q| q.id == draft);
+                if open_after {
+                    if same_dialog {
+                        self.ideas.quick = None;
+                        if let Some(IdeaOutcome::Created { num }) = outcome {
+                            self.open_idea(num, tx);
+                            return;
+                        }
+                    }
+                } else if let Some(q) = self.ideas.quick.as_mut().filter(|q| q.id == draft) {
                     q.error = None;
+                    if q.title.text == title {
+                        q.title.clear();
+                    }
+                    if q.summary.text == summary {
+                        q.summary.clear();
+                    }
                     tx.focus("quick-idea-title", true);
                 }
             }
-            IdeaAction::Decision => {
-                self.ideas.decision = None;
+            IdeaAction::Decision { draft, num } => {
+                let same_dialog = self.ideas.decision.as_ref().is_some_and(|d| d.id == draft);
+                if same_dialog {
+                    self.ideas.decision = None;
+                }
                 if let Some(IdeaOutcome::PromotedProject { slug }) = outcome {
-                    self.show_project(&slug, tx);
-                    return;
+                    if same_dialog || self.ideas.open == Some(num) {
+                        self.show_project(&slug, tx);
+                        return;
+                    }
                 }
             }
-            IdeaAction::StartExp => {
-                self.ideas.start_exp = None;
+            IdeaAction::StartExp { draft } => {
+                if self.ideas.start_exp.as_ref().is_some_and(|d| d.id == draft) {
+                    self.ideas.start_exp = None;
+                }
             }
-            IdeaAction::ConcludeExp => {
-                self.ideas.conclude_exp = None;
+            IdeaAction::ConcludeExp { draft } => {
+                if self.ideas.conclude_exp.as_ref().is_some_and(|d| d.draft_id == draft) {
+                    self.ideas.conclude_exp = None;
+                }
             }
-            IdeaAction::RoundStart => {
-                self.ideas.round_dialog = None;
+            IdeaAction::RoundStart { draft } => {
+                if self.ideas.round_dialog.as_ref().is_some_and(|d| d.id == draft) {
+                    self.ideas.round_dialog = None;
+                }
                 self.ideas.next_round_tick = self.shell.clock + 1.0;
                 self.ideas.next_round_poll = self.shell.clock + 10.0;
                 tx.wake_at_key(ROUND_WAKE, self.ideas.next_round_tick);
             }
-            IdeaAction::PlaybookSave | IdeaAction::PlaybookArchive => {
-                self.ideas.playbook_dialog = None;
+            IdeaAction::PlaybookSave { draft } | IdeaAction::PlaybookArchive { draft } => {
+                if self.ideas.playbook_dialog.as_ref().is_some_and(|d| d.id == draft) {
+                    self.ideas.playbook_dialog = None;
+                }
             }
             IdeaAction::PlaybookCopy => {
-                if let Some(IdeaOutcome::CopiedPlaybook { slug }) = outcome {
+                if let Some(IdeaOutcome::CopiedPlaybook { playbook }) = outcome {
                     self.load_ideas_overview();
-                    if let Some(pb) = self.ideas.playbooks().iter().find(|p| p.slug == slug).cloned() {
-                        self.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&pb)));
+                    if self.model.screen == Screen::Ideen && !self.ideas.has_dialog() {
+                        self.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&playbook)));
                     }
                     return;
                 }
             }
-            IdeaAction::ArchiveIdea => {
-                self.ideas.archive_confirm = None;
-                self.ideas.open = None;
-                self.ideas.detail_draft = None;
-            }
-            IdeaAction::AddAssumption => {
-                if let Some(d) = &mut self.ideas.detail_draft {
-                    d.new_assumption.clear();
+            IdeaAction::ArchiveIdea { draft, num } => {
+                if self
+                    .ideas
+                    .archive_confirm
+                    .as_ref()
+                    .is_some_and(|(id, _, _)| *id == draft)
+                {
+                    self.ideas.archive_confirm = None;
+                }
+                if self.ideas.open == Some(num) {
+                    self.ideas.open = None;
+                    self.ideas.detail_draft = None;
                 }
             }
-            IdeaAction::SaveAssumption => {
-                if let Some(d) = &mut self.ideas.detail_draft {
-                    d.editing_assumption = None;
+            IdeaAction::SaveHeader { num, raw_title, saved_title, raw_summary, saved_summary } => {
+                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
+                    d.mark_header_saved(&raw_title, &saved_title, &raw_summary, &saved_summary);
                 }
             }
-            IdeaAction::AddEvidence => {
-                if let Some(d) = &mut self.ideas.detail_draft {
-                    d.ev_text.clear();
-                    d.ev_value.clear();
-                    d.ev_source.clear();
-                    d.ev_link.clear();
-                    d.evidence_open = false;
-                    d.editing_evidence_id = None;
+            IdeaAction::SaveBrief { num, raw, saved } => {
+                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
+                    d.mark_brief_saved(&raw, &saved);
                 }
             }
-            IdeaAction::AddComment => {
-                if let Some(d) = &mut self.ideas.detail_draft {
-                    d.comment.clear();
+            IdeaAction::SaveNotes { num, raw_notes, saved_notes } => {
+                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
+                    d.mark_notes_saved(&raw_notes, &saved_notes);
                 }
             }
-            IdeaAction::AddLink => {
-                if let Some(d) = &mut self.ideas.detail_draft {
-                    d.link_label.clear();
-                    d.link_note.clear();
-                    d.link_open = false;
+            IdeaAction::AddAssumption { num, text } => {
+                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
+                    if d.new_assumption.text == text {
+                        d.new_assumption.clear();
+                    }
+                }
+            }
+            IdeaAction::SaveAssumption { num, id, statement } => {
+                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
+                    if d.editing_assumption
+                        .as_ref()
+                        .is_some_and(|e| e.id == id && e.statement.text == statement)
+                    {
+                        d.editing_assumption = None;
+                    }
+                }
+            }
+            IdeaAction::AddEvidence { num, editing_id, text, value, source, link } => {
+                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
+                    if d.editing_evidence_id == editing_id
+                        && d.ev_text.text == text
+                        && d.ev_value.text == value
+                        && d.ev_source.text == source
+                        && d.ev_link.text == link
+                    {
+                        d.ev_text.clear();
+                        d.ev_value.clear();
+                        d.ev_source.clear();
+                        d.ev_link.clear();
+                        d.evidence_open = false;
+                        d.editing_evidence_id = None;
+                    }
+                }
+            }
+            IdeaAction::AddComment { num, text } => {
+                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
+                    if d.comment.text == text {
+                        d.comment.clear();
+                    }
+                }
+            }
+            IdeaAction::AddLink { num, label, note } => {
+                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
+                    if d.link_label.text == label && d.link_note.text == note {
+                        d.link_label.clear();
+                        d.link_note.clear();
+                        d.link_open = false;
+                    }
                 }
             }
             IdeaAction::PromoteTask => {
@@ -1024,38 +1205,38 @@ impl State {
 
     pub fn idea_edit_failed(&mut self, action: &IdeaAction, message: &str) -> bool {
         match action {
-            IdeaAction::QuickCreate { .. } => {
-                if let Some(q) = &mut self.ideas.quick {
+            IdeaAction::QuickCreate { draft, .. } => {
+                if let Some(q) = self.ideas.quick.as_mut().filter(|q| q.id == *draft) {
                     q.error = Some(message.to_owned());
                     return true;
                 }
             }
-            IdeaAction::Decision => {
-                if let Some(d) = &mut self.ideas.decision {
+            IdeaAction::Decision { draft, .. } => {
+                if let Some(d) = self.ideas.decision.as_mut().filter(|d| d.id == *draft) {
                     d.error = Some(message.to_owned());
                     return true;
                 }
             }
-            IdeaAction::StartExp => {
-                if let Some(e) = &mut self.ideas.start_exp {
+            IdeaAction::StartExp { draft } => {
+                if let Some(e) = self.ideas.start_exp.as_mut().filter(|e| e.id == *draft) {
                     e.error = Some(message.to_owned());
                     return true;
                 }
             }
-            IdeaAction::ConcludeExp => {
-                if let Some(c) = &mut self.ideas.conclude_exp {
+            IdeaAction::ConcludeExp { draft } => {
+                if let Some(c) = self.ideas.conclude_exp.as_mut().filter(|c| c.draft_id == *draft) {
                     c.error = Some(message.to_owned());
                     return true;
                 }
             }
-            IdeaAction::RoundStart => {
-                if let Some(r) = &mut self.ideas.round_dialog {
+            IdeaAction::RoundStart { draft } => {
+                if let Some(r) = self.ideas.round_dialog.as_mut().filter(|r| r.id == *draft) {
                     r.error = Some(message.to_owned());
                     return true;
                 }
             }
-            IdeaAction::PlaybookSave | IdeaAction::PlaybookArchive => {
-                if let Some(p) = &mut self.ideas.playbook_dialog {
+            IdeaAction::PlaybookSave { draft } | IdeaAction::PlaybookArchive { draft } => {
+                if let Some(p) = self.ideas.playbook_dialog.as_mut().filter(|p| p.id == *draft) {
                     p.error = Some(message.to_owned());
                     return true;
                 }
@@ -1082,12 +1263,14 @@ impl State {
     // ---- Concrete Actions ----
 
     pub fn submit_wand_capture(&mut self, tx: &mut Tx) {
-        let title = self.ideas.wand_title.text.trim().to_string();
+        let raw_title = self.ideas.wand_title.text.clone();
+        let raw_summary = self.ideas.wand_summary.text.clone();
+        let title = raw_title.trim().to_string();
         if title.is_empty() {
             return;
         }
         let mut body = json!({ "title": title });
-        let summary = self.ideas.wand_summary.text.trim().to_string();
+        let summary = raw_summary.trim().to_string();
         if !summary.is_empty() {
             body["summary"] = json!(summary);
         }
@@ -1096,7 +1279,7 @@ impl State {
             body,
             Some("Idee auf der Wand".into()),
             true,
-            IdeaAction::WandCreate,
+            IdeaAction::WandCreate { title: raw_title, summary: raw_summary },
             tx,
         );
     }
@@ -1105,14 +1288,17 @@ impl State {
         let Some(draft) = &mut self.ideas.quick else {
             return;
         };
-        let title = draft.title.text.trim().to_string();
+        let draft_id = draft.id;
+        let raw_title = draft.title.text.clone();
+        let raw_summary = draft.summary.text.clone();
+        let title = raw_title.trim().to_string();
         if title.is_empty() {
             draft.error = Some("Bitte gib einen Titel ein.".into());
             return;
         }
         draft.error = None;
         let mut body = json!({ "title": title });
-        let summary = draft.summary.text.trim().to_string();
+        let summary = raw_summary.trim().to_string();
         if !summary.is_empty() {
             body["summary"] = json!(summary);
         }
@@ -1121,12 +1307,20 @@ impl State {
             body,
             Some("Idee gespeichert".into()),
             true,
-            IdeaAction::QuickCreate { open_after },
+            IdeaAction::QuickCreate {
+                draft: draft_id,
+                open_after,
+                title: raw_title,
+                summary: raw_summary,
+            },
             tx,
         );
     }
 
     pub fn toggle_idea_vote(&mut self, num: u32, my_vote: bool, tx: &mut Tx) {
+        if !self.ideas.round_known() {
+            return;
+        }
         if let Some(round) = self.ideas.round().filter(|r| r.closed_at.is_none()).cloned() {
             if self.ideas.round_countdown().is_some_and(|(_, exp)| exp) {
                 return;
@@ -1147,6 +1341,7 @@ impl State {
         let Some(draft) = &mut self.ideas.round_dialog else {
             return;
         };
+        let draft_id = draft.id;
         let minutes = draft.minutes.text.trim().parse::<u32>().unwrap_or(0);
         let votes_each = draft.votes_each.text.trim().parse::<u32>().unwrap_or(0);
         if !(1..=120).contains(&minutes) {
@@ -1163,7 +1358,7 @@ impl State {
             json!({ "minutes": minutes, "votesEach": votes_each }),
             Some(format!("Verdeckte Abstimmung gestartet ({minutes} Min.)")),
             false,
-            IdeaAction::RoundStart,
+            IdeaAction::RoundStart { draft: draft_id },
             tx,
         );
     }
@@ -1232,6 +1427,7 @@ impl State {
             draft.error = Some("Nenne einen konkreten Auslöser („Wieder ansehen, wenn …“).".into());
             return;
         }
+        let draft_id = draft.id;
         let num = draft.num;
         let decision = draft.decision;
         let reason = draft.reason;
@@ -1258,7 +1454,7 @@ impl State {
                 body,
                 Some(format!("I-{num} als Projekt gestartet")),
                 false,
-                IdeaAction::Decision,
+                IdeaAction::Decision { draft: draft_id, num },
                 tx,
             );
             return;
@@ -1285,7 +1481,14 @@ impl State {
             "geparkt" => format!("I-{num} geparkt"),
             _ => format!("I-{num} verworfen"),
         };
-        self.submit_idea("idea.decide", body, Some(caption), true, IdeaAction::Decision, tx);
+        self.submit_idea(
+            "idea.decide",
+            body,
+            Some(caption),
+            true,
+            IdeaAction::Decision { draft: draft_id, num },
+            tx,
+        );
     }
 
     pub fn open_start_experiment(&mut self, playbook_slug: Option<String>, tx: &mut Tx) {
@@ -1304,6 +1507,7 @@ impl State {
             .and_then(|slug| self.ideas.playbooks().iter().find(|p| p.slug == slug))
             .cloned();
         let mut draft = StartExpDraft {
+            id: DraftId::default(),
             idea_num: detail.num,
             idea_title: detail.title,
             mode: ExpDialogMode::PickPlaybook,
@@ -1335,6 +1539,7 @@ impl State {
             t
         };
         self.ideas.start_exp = Some(StartExpDraft {
+            id: DraftId::default(),
             idea_num: bundle.detail.num,
             idea_title: bundle.detail.title.clone(),
             mode: ExpDialogMode::EditExisting {
@@ -1360,6 +1565,7 @@ impl State {
         let Some(draft) = &mut self.ideas.start_exp else {
             return;
         };
+        let draft_id = draft.id;
         let hyp = draft.hypothesis.text.trim().to_string();
         let metric = draft.metric.text.trim().to_string();
         let threshold = draft.threshold.text.trim().to_string();
@@ -1400,7 +1606,14 @@ impl State {
                 } else {
                     format!("Experiment-Entwurf „{}“ angelegt", pb.name)
                 };
-                self.submit_idea(op, body, Some(caption), false, IdeaAction::StartExp, tx);
+                self.submit_idea(
+                    op,
+                    body,
+                    Some(caption),
+                    false,
+                    IdeaAction::StartExp { draft: draft_id },
+                    tx,
+                );
             }
             ExpDialogMode::CreateDraft => {
                 let title = draft.title.text.trim().to_string();
@@ -1425,7 +1638,14 @@ impl State {
                 } else {
                     "Experiment-Entwurf gespeichert".into()
                 };
-                self.submit_idea("experiment.create", body, Some(caption), false, IdeaAction::StartExp, tx);
+                self.submit_idea(
+                    "experiment.create",
+                    body,
+                    Some(caption),
+                    false,
+                    IdeaAction::StartExp { draft: draft_id },
+                    tx,
+                );
             }
             ExpDialogMode::EditExisting { id, running, initial_threshold } => {
                 let mut body = json!({
@@ -1450,7 +1670,7 @@ impl State {
                     body,
                     Some("Experiment aktualisiert".into()),
                     true,
-                    IdeaAction::StartExp,
+                    IdeaAction::StartExp { draft: draft_id },
                     tx,
                 );
             }
@@ -1467,6 +1687,7 @@ impl State {
         tx: &mut Tx,
     ) {
         self.ideas.conclude_exp = Some(ConcludeExpDraft {
+            draft_id: DraftId::default(),
             id,
             title,
             hypothesis,
@@ -1484,6 +1705,7 @@ impl State {
         let Some(draft) = &mut self.ideas.conclude_exp else {
             return;
         };
+        let draft_id = draft.draft_id;
         let result = draft.result.text.trim().to_string();
         let learning = draft.learning.text.trim().to_string();
         if result.is_empty() || learning.is_empty() {
@@ -1502,7 +1724,7 @@ impl State {
             body,
             Some("Experiment ausgewertet".into()),
             true,
-            IdeaAction::ConcludeExp,
+            IdeaAction::ConcludeExp { draft: draft_id },
             tx,
         );
     }
@@ -1546,6 +1768,7 @@ impl State {
             return;
         }
         draft.error = None;
+        let draft_id = draft.id;
         if let Some(slug) = draft.editing_slug.clone() {
             self.submit_idea(
                 "playbook.update",
@@ -1563,7 +1786,7 @@ impl State {
                 }),
                 Some("Vorlage gespeichert".into()),
                 false,
-                IdeaAction::PlaybookSave,
+                IdeaAction::PlaybookSave { draft: draft_id },
                 tx,
             );
         } else {
@@ -1591,7 +1814,7 @@ impl State {
                 }),
                 Some("Vorlage angelegt".into()),
                 false,
-                IdeaAction::PlaybookSave,
+                IdeaAction::PlaybookSave { draft: draft_id },
                 tx,
             );
         }
@@ -1618,6 +1841,7 @@ impl State {
         let Some(draft) = &self.ideas.playbook_dialog else {
             return;
         };
+        let draft_id = draft.id;
         let Some(slug) = draft.editing_slug.clone() else {
             return;
         };
@@ -1627,7 +1851,7 @@ impl State {
             json!({ "slug": slug }),
             Some(format!("Vorlage „{name}“ archiviert")),
             true,
-            IdeaAction::PlaybookArchive,
+            IdeaAction::PlaybookArchive { draft: draft_id },
             tx,
         );
     }
@@ -1641,7 +1865,9 @@ impl State {
         else {
             return;
         };
-        let clean_title = draft.title.text.trim().to_string();
+        let raw_title = draft.title.text.clone();
+        let raw_summary = draft.summary.text.clone();
+        let clean_title = raw_title.trim().to_string();
         if clean_title.is_empty() {
             if let Some(d) = &mut self.ideas.detail_draft {
                 d.title.text = detail.title;
@@ -1649,18 +1875,25 @@ impl State {
             return;
         }
         let clean_summary = {
-            let s = draft.summary.text.trim();
+            let s = raw_summary.trim();
             if s.is_empty() { None } else { Some(s.to_owned()) }
         };
         if clean_title == detail.title && clean_summary == detail.summary {
             return;
         }
+        let saved_summary = clean_summary.clone().unwrap_or_default();
         self.submit_idea(
             "idea.update",
             json!({ "id": detail.num, "title": clean_title, "summary": clean_summary }),
             Some("Gespeichert".into()),
             true,
-            IdeaAction::Generic,
+            IdeaAction::SaveHeader {
+                num: detail.num,
+                raw_title,
+                saved_title: clean_title,
+                raw_summary,
+                saved_summary,
+            },
             tx,
         );
     }
@@ -1669,23 +1902,38 @@ impl State {
         let Some(draft) = self.ideas.detail_draft.as_ref().cloned() else {
             return;
         };
-        let opt = |t: &TextEdit| {
-            let s = t.text.trim();
-            if s.is_empty() { json!(null) } else { json!(s) }
-        };
+        let raw = [
+            draft.brief_for_whom.text.clone(),
+            draft.brief_problem.text.clone(),
+            draft.brief_today.text.clone(),
+            draft.brief_solution.text.clone(),
+            draft.brief_why_now.text.clone(),
+        ];
+        let saved = [
+            raw[0].trim().to_owned(),
+            raw[1].trim().to_owned(),
+            raw[2].trim().to_owned(),
+            raw[3].trim().to_owned(),
+            raw[4].trim().to_owned(),
+        ];
+        let opt = |s: &str| if s.is_empty() { json!(null) } else { json!(s) };
         self.submit_idea(
             "idea.update",
             json!({
                 "id": draft.num,
-                "briefForWhom": opt(&draft.brief_for_whom),
-                "briefProblem": opt(&draft.brief_problem),
-                "briefToday": opt(&draft.brief_today),
-                "briefSolution": opt(&draft.brief_solution),
-                "briefWhyNow": opt(&draft.brief_why_now),
+                "briefForWhom": opt(&saved[0]),
+                "briefProblem": opt(&saved[1]),
+                "briefToday": opt(&saved[2]),
+                "briefSolution": opt(&saved[3]),
+                "briefWhyNow": opt(&saved[4]),
             }),
             Some("Steckbrief gespeichert".into()),
             true,
-            IdeaAction::Generic,
+            IdeaAction::SaveBrief {
+                num: draft.num,
+                raw: Box::new(raw),
+                saved: Box::new(saved),
+            },
             tx,
         );
     }
@@ -1699,19 +1947,25 @@ impl State {
         else {
             return;
         };
+        let raw_notes = draft.notes.text.clone();
         let clean = {
-            let s = draft.notes.text.trim();
+            let s = raw_notes.trim();
             if s.is_empty() { None } else { Some(s.to_owned()) }
         };
         if clean == detail.notes_md {
             return;
         }
+        let saved_notes = clean.clone().unwrap_or_default();
         self.submit_idea(
             "idea.update",
             json!({ "id": detail.num, "notesMd": clean }),
             Some("Notizen gespeichert".into()),
             true,
-            IdeaAction::Generic,
+            IdeaAction::SaveNotes {
+                num: detail.num,
+                raw_notes,
+                saved_notes,
+            },
             tx,
         );
     }
@@ -1757,7 +2011,8 @@ impl State {
         let Some(draft) = self.ideas.detail_draft.as_ref().cloned() else {
             return;
         };
-        let stmt = draft.new_assumption.text.trim().to_string();
+        let raw_text = draft.new_assumption.text.clone();
+        let stmt = raw_text.trim().to_string();
         if stmt.is_empty() {
             return;
         }
@@ -1772,21 +2027,22 @@ impl State {
             }),
             Some("Annahme hinzugefügt".into()),
             true,
-            IdeaAction::AddAssumption,
+            IdeaAction::AddAssumption { num: draft.num, text: raw_text },
             tx,
         );
     }
 
     pub fn save_editing_assumption(&mut self, tx: &mut Tx) {
-        let Some(edit) = self
+        let Some((num, edit)) = self
             .ideas
             .detail_draft
             .as_ref()
-            .and_then(|d| d.editing_assumption.clone())
+            .and_then(|d| d.editing_assumption.clone().map(|e| (d.num, e)))
         else {
             return;
         };
-        let stmt = edit.statement.text.trim().to_string();
+        let raw_stmt = edit.statement.text.clone();
+        let stmt = raw_stmt.trim().to_string();
         if stmt.is_empty() {
             return;
         }
@@ -1802,7 +2058,7 @@ impl State {
             }),
             Some("Annahme gespeichert".into()),
             true,
-            IdeaAction::SaveAssumption,
+            IdeaAction::SaveAssumption { num, id: edit.id, statement: raw_stmt },
             tx,
         );
     }
@@ -1811,13 +2067,25 @@ impl State {
         let Some(draft) = self.ideas.detail_draft.as_ref().cloned() else {
             return;
         };
-        let text = draft.ev_text.text.trim().to_string();
+        let raw_text = draft.ev_text.text.clone();
+        let raw_value = draft.ev_value.text.clone();
+        let raw_source = draft.ev_source.text.clone();
+        let raw_link = draft.ev_link.text.clone();
+        let text = raw_text.trim().to_string();
         if text.is_empty() {
             return;
         }
         let opt = |t: &TextEdit| {
             let s = t.text.trim();
             if s.is_empty() { json!(null) } else { json!(s) }
+        };
+        let action = IdeaAction::AddEvidence {
+            num: draft.num,
+            editing_id: draft.editing_evidence_id.clone(),
+            text: raw_text,
+            value: raw_value,
+            source: raw_source,
+            link: raw_link,
         };
         if let Some(id) = draft.editing_evidence_id {
             self.submit_idea(
@@ -1836,7 +2104,7 @@ impl State {
                 }),
                 Some("Beleg aktualisiert".into()),
                 true,
-                IdeaAction::AddEvidence,
+                action,
                 tx,
             );
         } else {
@@ -1857,7 +2125,7 @@ impl State {
                 }),
                 Some(format!("Beleg ({strength_label}) festgehalten")),
                 true,
-                IdeaAction::AddEvidence,
+                action,
                 tx,
             );
         }
@@ -1896,7 +2164,8 @@ impl State {
         let Some(draft) = self.ideas.detail_draft.as_ref().cloned() else {
             return;
         };
-        let text = draft.comment.text.trim().to_string();
+        let raw_text = draft.comment.text.clone();
+        let text = raw_text.trim().to_string();
         if text.is_empty() {
             return;
         }
@@ -1905,7 +2174,7 @@ impl State {
             json!({ "id": draft.num, "text": text }),
             None,
             false,
-            IdeaAction::AddComment,
+            IdeaAction::AddComment { num: draft.num, text: raw_text },
             tx,
         );
     }
@@ -1923,7 +2192,9 @@ impl State {
             self.error = Some("Bitte Ziel auswählen.".into());
             return;
         };
-        let label = draft.link_label.text.trim().to_string();
+        let raw_label = draft.link_label.text.clone();
+        let raw_note = draft.link_note.text.clone();
+        let label = raw_label.trim().to_string();
         if label.is_empty() {
             self.error = Some("Bitte eine kurze Beziehung eingeben.".into());
             return;
@@ -1933,7 +2204,7 @@ impl State {
             "to": to,
             "label": label,
         });
-        let note = draft.link_note.text.trim();
+        let note = raw_note.trim();
         if !note.is_empty() {
             body["note"] = json!(note);
         }
@@ -1942,7 +2213,7 @@ impl State {
             body,
             Some("Verbindung hinzugefügt".into()),
             true,
-            IdeaAction::AddLink,
+            IdeaAction::AddLink { num: detail.num, label: raw_label, note: raw_note },
             tx,
         );
     }
@@ -1960,7 +2231,7 @@ impl State {
     }
 
     pub fn confirm_archive_idea(&mut self, tx: &mut Tx) {
-        let Some((num, _)) = self.ideas.archive_confirm.clone() else {
+        let Some((draft_id, num, _)) = self.ideas.archive_confirm.clone() else {
             return;
         };
         self.submit_idea(
@@ -1968,7 +2239,7 @@ impl State {
             json!({ "id": num }),
             Some(format!("I-{num} archiviert")),
             true,
-            IdeaAction::ArchiveIdea,
+            IdeaAction::ArchiveIdea { draft: draft_id, num },
             tx,
         );
     }
@@ -2295,6 +2566,7 @@ pub fn idea_stage_label(stage: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::Api;
     use crate::api::ideas::{IdeaListItem, find_similar};
 
     #[test]
@@ -2322,5 +2594,222 @@ mod tests {
     #[test]
     fn slugifies_german_umlauts() {
         assert_eq!(slugify_german("Kanzlei-Check für Größe & Spaß"), "kanzlei-check-fuer-groesse-spass");
+    }
+
+    fn mock_state_on_ideen() -> (State, Tx) {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.show(Screen::Ideen, &mut tx);
+        (state, tx)
+    }
+
+    #[test]
+    fn s1_detail_reload_preserves_dirty_fields_and_updates_clean_ones() {
+        let (mut state, mut tx) = mock_state_on_ideen();
+        state.open_idea(1, &mut tx);
+        let mut bundle = state.ideas.current_detail().unwrap().clone();
+
+        // User edits title and notes, leaves summary untouched.
+        {
+            let draft = state.ideas.detail_draft.as_mut().unwrap();
+            draft.title.text = "Eigener Entwurf".into();
+            draft.notes.text = "Noch ungespeicherte Notiz".into();
+        }
+
+        // Background 20s poll arrives with server changes across all fields.
+        bundle.detail.title = "Server-Titel".into();
+        bundle.detail.summary = Some("Aktualisierte Kurzbeschreibung".into());
+        bundle.detail.notes_md = Some("Alte Server-Notiz".into());
+        state.ideas_loaded(
+            IdeasPage::Detail(1),
+            Ok(Loaded::Ideas(IdeasLoaded::Detail(bundle.clone()))),
+        );
+
+        let draft = state.ideas.detail_draft.as_ref().unwrap();
+        assert_eq!(draft.title.text, "Eigener Entwurf", "dirty title must not be overwritten");
+        assert_eq!(draft.notes.text, "Noch ungespeicherte Notiz", "dirty notes must not be overwritten");
+        assert_eq!(
+            draft.summary.text, "Aktualisierte Kurzbeschreibung",
+            "clean summary should accept reload"
+        );
+
+        // Stale detail response for a different idea is ignored.
+        let mut other = bundle.clone();
+        other.detail.num = 2;
+        other.detail.title = "Fremde Idee".into();
+        state.ideas_loaded(IdeasPage::Detail(2), Ok(Loaded::Ideas(IdeasLoaded::Detail(other))));
+        assert_eq!(state.ideas.detail_draft.as_ref().unwrap().num, 1);
+        assert_eq!(state.ideas.detail_draft.as_ref().unwrap().title.text, "Eigener Entwurf");
+
+        // Save completes while user already kept typing -> newer text stays dirty across reload.
+        state.ideas.detail_draft.as_mut().unwrap().title.text = "Noch neuer".into();
+        state.idea_edited(
+            IdeaAction::SaveHeader {
+                num: 1,
+                raw_title: "Eigener Entwurf".into(),
+                saved_title: "Eigener Entwurf".into(),
+                raw_summary: "Aktualisierte Kurzbeschreibung".into(),
+                saved_summary: "Aktualisierte Kurzbeschreibung".into(),
+            },
+            None,
+            None,
+            false,
+            &mut tx,
+        );
+        assert_eq!(state.ideas.detail_draft.as_ref().unwrap().title.text, "Noch neuer");
+
+        // Save completes when text matches submitted value -> becomes clean and accepts next reload.
+        state.idea_edited(
+            IdeaAction::SaveHeader {
+                num: 1,
+                raw_title: "Noch neuer".into(),
+                saved_title: "Noch neuer".into(),
+                raw_summary: "Aktualisierte Kurzbeschreibung".into(),
+                saved_summary: "Aktualisierte Kurzbeschreibung".into(),
+            },
+            None,
+            None,
+            false,
+            &mut tx,
+        );
+        bundle.detail.title = "Nachfolge-Server-Titel".into();
+        state.ideas_loaded(IdeasPage::Detail(1), Ok(Loaded::Ideas(IdeasLoaded::Detail(bundle))));
+        assert_eq!(state.ideas.detail_draft.as_ref().unwrap().title.text, "Nachfolge-Server-Titel");
+    }
+
+    #[test]
+    fn s3_stale_write_completions_do_not_clobber_active_screen_or_newer_drafts() {
+        let (mut state, mut tx) = mock_state_on_ideen();
+        state.open_idea(1, &mut tx);
+        let arch_draft = DraftId::default();
+        state.ideas.archive_confirm = Some((arch_draft, 1, "Idee 1".into()));
+
+        // User dismisses archive confirmation and switches to I-2 before I-1 archive returns.
+        state.ideas.archive_confirm = None;
+        state.open_idea(2, &mut tx);
+        state.ideas.detail_draft.as_mut().unwrap().comment.text = "Neuer Kommentar auf I-2".into();
+
+        state.idea_edited(
+            IdeaAction::ArchiveIdea { draft: arch_draft, num: 1 },
+            None,
+            None,
+            false,
+            &mut tx,
+        );
+        assert_eq!(state.ideas.open, Some(2), "archiving I-1 must not close I-2");
+        assert_eq!(
+            state.ideas.detail_draft.as_ref().unwrap().comment.text,
+            "Neuer Kommentar auf I-2"
+        );
+
+        // User submits a comment on I-2 and immediately types a second comment before reply arrives.
+        state.ideas.detail_draft.as_mut().unwrap().comment.text = "Zweiter Text".into();
+        state.idea_edited(
+            IdeaAction::AddComment { num: 2, text: "Erster Text".into() },
+            None,
+            None,
+            false,
+            &mut tx,
+        );
+        assert_eq!(
+            state.ideas.detail_draft.as_ref().unwrap().comment.text,
+            "Zweiter Text",
+            "comment completion must not clear text typed after submit"
+        );
+
+        // Error from a dismissed dialog's DraftId does not attach to a newly opened dialog.
+        let old_dialog = DraftId::default();
+        state.ideas.quick = Some(QuickIdeaDraft::default());
+        assert!(!state.idea_edit_failed(
+            &IdeaAction::QuickCreate {
+                draft: old_dialog,
+                open_after: false,
+                title: "Alt".into(),
+                summary: String::new(),
+            },
+            "Fehler von altem Dialog",
+        ));
+        assert!(state.ideas.quick.as_ref().unwrap().error.is_none());
+    }
+
+    #[test]
+    fn s4_playbook_copy_opens_editor_directly_from_response_payload() {
+        let (mut state, mut tx) = mock_state_on_ideen();
+        let copied = PlaybookItem {
+            id: "pb-copy-99".into(),
+            slug: "prototyp-48h-kopie-999".into(),
+            name: "48h-Prototyp (Kopie)".into(),
+            when_to_use: "Wenn Annahmen geprüft sind".into(),
+            hypothesis_template: "Kunden klicken".into(),
+            metric: "Klickrate".into(),
+            default_threshold: ">= 20%".into(),
+            typical_duration_days: 2,
+            duration_label: "48 Stunden".into(),
+            steps: vec![],
+            notice: None,
+            built_in: false,
+            archived_at: None,
+        };
+        assert!(!state.ideas.playbooks().iter().any(|p| p.slug == copied.slug));
+
+        state.idea_edited(
+            IdeaAction::PlaybookCopy,
+            Some(IdeaOutcome::CopiedPlaybook { playbook: Box::new(copied.clone()) }),
+            None,
+            false,
+            &mut tx,
+        );
+
+        let dialog = state.ideas.playbook_dialog.as_ref().expect("copied playbook editor should open");
+        assert_eq!(dialog.editing_slug.as_deref(), Some("prototyp-48h-kopie-999"));
+        assert_eq!(dialog.name.text, "48h-Prototyp (Kopie)");
+    }
+
+    #[test]
+    fn s6_failed_round_status_preserves_active_blind_round_and_unknown_blocks_voting() {
+        let (mut state, mut tx) = mock_state_on_ideen();
+        let active_round = RoundStatus {
+            id: "round-live".into(),
+            minutes: 15,
+            votes_each: 3,
+            ends_at: "2099-12-08T10:15:00Z".into(),
+            closed_at: None,
+            my_votes: vec![1],
+            participants: Some(2),
+            total_votes_cast: Some(2),
+            results: None,
+        };
+        let mut overview = state.ideas.overview.as_ref().unwrap().as_ref().unwrap().clone();
+        overview.round = RoundState::Known(Some(active_round));
+        state.ideas_loaded(
+            IdeasPage::Overview,
+            Ok(Loaded::Ideas(IdeasLoaded::Overview(overview.clone()))),
+        );
+        assert!(state.ideas.round_known());
+        assert!(state.ideas.round_active());
+
+        // Subsequent overview reload where `idea.round.status` failed returns RoundState::Unknown.
+        let mut failed_round_overview = overview.clone();
+        failed_round_overview.round = RoundState::Unknown;
+        state.ideas_loaded(
+            IdeasPage::Overview,
+            Ok(Loaded::Ideas(IdeasLoaded::Overview(failed_round_overview))),
+        );
+        assert!(state.ideas.round_known(), "last known round state must be preserved");
+        assert_eq!(state.ideas.round().map(|r| r.id.as_str()), Some("round-live"));
+
+        // When round status has never been known, voting is disabled (sends nothing).
+        let mut unknown_overview = overview;
+        unknown_overview.round = RoundState::Unknown;
+        state.ideas.overview = Some(Ok(unknown_overview));
+        assert!(!state.ideas.round_known());
+        let before = state.ideas.active_ideas().iter().find(|i| i.num == 1).unwrap().votes;
+        let my_vote = state.ideas.active_ideas().iter().find(|i| i.num == 1).unwrap().my_vote;
+        state.toggle_idea_vote(1, my_vote, &mut tx);
+        let after = state.ideas.active_ideas().iter().find(|i| i.num == 1).unwrap().votes;
+        assert_eq!(before, after, "voting must be a no-op while round status is unknown");
     }
 }

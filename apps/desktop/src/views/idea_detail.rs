@@ -191,6 +191,45 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         );
     }
 
+    let round_known = state.ideas.round_known();
+    let round_active = state.ideas.round_active();
+    let round_expired = round_active && state.ideas.round_countdown().is_some_and(|(_, exp)| exp);
+    let voted_in_round = round_active
+        && state.ideas.round().is_some_and(|r| r.my_votes.contains(&idea_num));
+    let is_voted = if !round_known {
+        false
+    } else if round_active {
+        voted_in_round
+    } else {
+        my_vote
+    };
+    let can_vote = round_known && !round_expired;
+    let vote_caption = if !round_known {
+        "…".into()
+    } else if round_active {
+        if voted_in_round { "✓".into() } else { "+1".into() }
+    } else {
+        idea.votes.count.to_string()
+    };
+    let mut detail_vote_btn = row()
+        .key("idea-detail-vote")
+        .role("button")
+        .label(if is_voted { "Stimme zurücknehmen" } else { "Idee unterstützen" })
+        .focusable(can_vote)
+        .press_on_return()
+        .h(32.0)
+        .px(12.0)
+        .gap(6.0)
+        .center_y()
+        .radius(999.0)
+        .fill(if is_voted { strom().alpha(0.26) } else { fill_1() })
+        .border(1.0, if is_voted { strom().alpha(0.6) } else { line() })
+        .child(icon(&icons::ARROW_UP, 13.0, if is_voted { text_1() } else { text_2() }))
+        .child(label(vote_caption, MONO, if is_voted { text_1() } else { text_2() }));
+    if can_vote {
+        detail_vote_btn =
+            detail_vote_btn.on_press_tx(move |s: &mut State, tx| s.toggle_idea_vote(idea_num, my_vote, tx));
+    }
     let mut right_meta = row()
         .gap(6.0)
         .center_y()
@@ -205,27 +244,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                 tx,
             );
         }))
-        .child(
-            row()
-                .key("idea-detail-vote")
-                .role("button")
-                .label(if my_vote { "Stimme zurücknehmen" } else { "Idee unterstützen" })
-                .focusable(true)
-                .press_on_return()
-                .h(32.0)
-                .px(12.0)
-                .gap(6.0)
-                .center_y()
-                .radius(999.0)
-                .fill(if my_vote { strom().alpha(0.26) } else { fill_1() })
-                .border(1.0, if my_vote { strom().alpha(0.6) } else { line() })
-                .on_press_tx(move |s: &mut State, tx| {
-                    let op = if my_vote { "idea.unvote" } else { "idea.vote" };
-                    s.submit_idea(op, json!({ "id": idea_num }), None, false, IdeaAction::Generic, tx);
-                })
-                .child(icon(&icons::ARROW_UP, 13.0, if my_vote { text_1() } else { text_2() }))
-                .child(label(idea.votes.count.to_string(), MONO, if my_vote { text_1() } else { text_2() })),
-        )
+        .child(detail_vote_btn)
         .child(ghost(
             "idea-copy-link",
             if copied { "Kopiert" } else { "Link kopieren" },
@@ -238,7 +257,8 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
             "Archivieren",
             Some(&icons::TRASH),
             move |s, _| {
-                s.ideas.archive_confirm = Some((idea_num, idea_title_for_arch.clone()));
+                s.ideas.archive_confirm =
+                    Some((crate::DraftId::default(), idea_num, idea_title_for_arch.clone()));
             },
         ));
     }

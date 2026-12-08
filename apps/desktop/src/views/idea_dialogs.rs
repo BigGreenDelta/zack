@@ -32,7 +32,7 @@ pub fn overlays(state: &State, look: Look, size: (f32, f32)) -> Vec<El> {
     if let Some(draft) = &state.ideas.playbook_dialog {
         out.push(playbook_dialog(state, draft, look, size));
     }
-    if let Some((num, title)) = &state.ideas.archive_confirm {
+    if let Some((_, num, title)) = &state.ideas.archive_confirm {
         out.push(archive_confirm_dialog(state, *num, title, look, size));
     }
     out

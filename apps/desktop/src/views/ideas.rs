@@ -192,7 +192,8 @@ fn chip_btn(
 // ============================================================================
 
 fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: f32) -> El {
-    let round = bundle.round.as_ref();
+    let round_known = bundle.round.is_known();
+    let round = bundle.round.as_option();
     let round_active = round.is_some_and(|r| r.closed_at.is_none());
     let countdown = state.ideas.round_countdown();
     let round_expired = round_active && countdown.as_ref().is_some_and(|(_, exp)| *exp);
@@ -474,7 +475,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
     for chunk in visible.chunks(cols) {
         let mut r = row().w_full().gap(12.0).items_stretch();
         for item in chunk {
-            r = r.child(wand_card(state, item, round, round_active, round_expired));
+            r = r.child(wand_card(state, item, round, round_known, round_active, round_expired));
         }
         for _ in chunk.len()..cols {
             r = r.child(el().grow(1.0).w(0.0));
@@ -488,6 +489,7 @@ fn wand_card(
     state: &State,
     item: &IdeaListItem,
     round: Option<&crate::api::ideas::RoundStatus>,
+    round_known: bool,
     round_active: bool,
     round_expired: bool,
 ) -> El {
@@ -497,10 +499,19 @@ fn wand_card(
         .as_deref()
         .and_then(|h| data.and_then(|d| d.actor(None, Some(h))));
     let voted_in_round = round_active && round.is_some_and(|r| r.my_votes.contains(&item.num));
-    let is_voted = if round_active { voted_in_round } else { item.my_vote };
+    let is_voted = if !round_known {
+        false
+    } else if round_active {
+        voted_in_round
+    } else {
+        item.my_vote
+    };
     let num = item.num;
     let my_vote = item.my_vote;
-    let vote_caption = if round_active {
+    let can_vote = round_known && !round_expired;
+    let vote_caption = if !round_known {
+        "…".into()
+    } else if round_active {
         if voted_in_round { "✓".into() } else { "+1".into() }
     } else {
         item.votes.to_string()
@@ -510,7 +521,7 @@ fn wand_card(
         .key(format!("wand-vote-{num}"))
         .role("button")
         .label(if is_voted { "Stimme zurücknehmen" } else { "Idee unterstützen" })
-        .focusable(!round_expired)
+        .focusable(can_vote)
         .press_on_return()
         .h(28.0)
         .px(10.0)
@@ -523,7 +534,7 @@ fn wand_card(
         .press_scale(0.95)
         .child(icon(&icons::ARROW_UP, 12.0, if is_voted { text_1() } else { text_2() }))
         .child(label(vote_caption, MONO, if is_voted { text_1() } else { text_2() }));
-    if !round_expired {
+    if can_vote {
         vote_btn = vote_btn.on_press_tx(move |s: &mut State, tx| s.toggle_idea_vote(num, my_vote, tx));
     }
 
@@ -2136,7 +2147,7 @@ pub mod scenes {
             all: Vec::new(),
             experiments: Vec::new(),
             playbooks: Vec::new(),
-            round: None,
+            round: crate::api::ideas::RoundState::Known(None),
         }));
     }
 

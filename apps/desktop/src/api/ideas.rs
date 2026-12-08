@@ -523,12 +523,32 @@ pub struct InboxIdea {
 }
 
 #[derive(Clone, Debug, Default)]
+pub enum RoundState {
+    #[default]
+    Unknown,
+    Known(Option<RoundStatus>),
+}
+
+impl RoundState {
+    pub fn is_known(&self) -> bool {
+        matches!(self, Self::Known(_))
+    }
+
+    pub fn as_option(&self) -> Option<&RoundStatus> {
+        match self {
+            Self::Known(r) => r.as_ref(),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct IdeasBundle {
     pub active: Vec<IdeaListItem>,
     pub all: Vec<IdeaListItem>,
     pub experiments: Vec<ExperimentItem>,
     pub playbooks: Vec<PlaybookItem>,
-    pub round: Option<RoundStatus>,
+    pub round: RoundState,
 }
 
 #[derive(Clone, Debug)]
@@ -572,7 +592,7 @@ pub enum IdeaOutcome {
     Created { num: u32 },
     PromotedProject { slug: String },
     PromotedTask { num: u32 },
-    CopiedPlaybook { slug: String },
+    CopiedPlaybook { playbook: Box<PlaybookItem> },
 }
 
 impl Http {
@@ -589,9 +609,10 @@ impl Http {
                 let playbooks: Vec<PlaybookItem> = self
                     .call("playbook.list", json!({}))
                     .unwrap_or_default();
-                let round: Option<RoundStatus> = self
-                    .call("idea.round.status", json!({}))
-                    .unwrap_or(None);
+                let round = match self.call::<Option<RoundStatus>>("idea.round.status", json!({})) {
+                    Ok(r) => RoundState::Known(r),
+                    Err(_) => RoundState::Unknown,
+                };
                 Ok(IdeasLoaded::Overview(IdeasBundle {
                     active,
                     all,
@@ -640,10 +661,11 @@ impl Http {
                     .map(|num| IdeaOutcome::PromotedTask { num: num as u32 }),
                 _ => None,
             },
-            "playbook.copy" => data
-                .get("slug")
-                .and_then(|s| s.as_str())
-                .map(|slug| IdeaOutcome::CopiedPlaybook { slug: slug.to_owned() }),
+            "playbook.copy" => serde_json::from_value::<PlaybookItem>(data)
+                .ok()
+                .map(|playbook| IdeaOutcome::CopiedPlaybook {
+                    playbook: Box::new(playbook),
+                }),
             _ => None,
         };
         Ok(Outcome {
