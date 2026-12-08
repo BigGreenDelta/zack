@@ -202,7 +202,7 @@ const prime = defineOp({
               eq(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
               visibleBallotEvent,
-            visiblePinEvent(ctx.actor.id),
+              visiblePinEvent(ctx.actor.id),
             ),
           ),
         db

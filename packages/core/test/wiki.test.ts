@@ -94,14 +94,15 @@ describe("wiki pins", () => {
     const pin = await invokeOpWithEvents(context(owner, 4), "doc.pin", {
       slug: "pin-private",
     });
+    const event = pin.events?.[0] ?? "";
     const pinEvents = async (actor: Actor) =>
-      (
-        await callOp(context(actor), "history.list", { entity: "doc_pin" })
-      ).map((event) => event.id);
-    expect(await pinEvents(owner)).toContain(pin.events[0]);
-    expect(await pinEvents(member)).not.toContain(pin.events[0]);
+      (await callOp(context(actor), "history.list", { entity: "doc_pin" })).map(
+        (event) => event.id,
+      );
+    expect(await pinEvents(owner)).toContain(event);
+    expect(await pinEvents(member)).not.toContain(event);
     await expect(
-      callOp(context(member), "history.revert", { id: pin.events[0] }),
+      callOp(context(member), "history.revert", { id: event }),
     ).rejects.toMatchObject({ code: "not_found" });
     expect(
       (await callOp(context(), "doc.get", { slug: "pin-private" })).pinnedAt,
