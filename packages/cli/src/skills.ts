@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   lstat,
   mkdir,
@@ -15,7 +15,7 @@ import { fetchApi } from "./client.ts";
 
 const roots = {
   "claude-code": ".claude/skills",
-  codex: ".agents/skills",
+  codex: ".codex/skills",
   cursor: ".cursor/skills",
 };
 export const skillClients = Object.keys(roots) as (keyof typeof roots)[];
@@ -107,14 +107,19 @@ async function installed(path: string) {
     version: metadata.version,
   } as const;
 }
-const location = (client: keyof typeof roots) =>
-  join(homedir(), roots[client], "zack");
+async function location(client: keyof typeof roots) {
+  const preferred = join(homedir(), roots[client], "zack");
+  if (client !== "codex" || (await entries(preferred)) !== undefined)
+    return preferred;
+  const legacy = join(homedir(), ".agents", "skills", "zack");
+  return (await installed(legacy)).state !== "missing" ? legacy : preferred;
+}
 
 export async function inspectSkills(url: string) {
   const bundle = await remoteBundle(url);
   return Promise.all(
     skillClients.map(async (client) => {
-      const local = await installed(location(client));
+      const local = await installed(await location(client));
       const state =
         local.state !== "managed"
           ? local.state
@@ -133,68 +138,101 @@ export async function changeSkills(
   url: string | undefined,
   clients: readonly (keyof typeof roots)[],
 ) {
-  const bundle = action === "remove" || !url ? null : await remoteBundle(url);
+  const bundleRequest =
+    action === "remove" || !url ? Promise.resolve(null) : remoteBundle(url);
   return Promise.all(
     clients.map(async (client) => {
-      const path = location(client);
-      const parent = dirname(path);
-      if (!bundle && action !== "remove")
-        throw new Error("Set ZACK_URL or sign in first.");
-      if (action === "remove" && (await installed(path)).state === "missing")
-        return { client, path, state: "missing" };
-      await mkdir(parent, { recursive: true });
-      const lock = join(parent, ".zack-skill.lock");
-      await mkdir(lock);
+      let path = join(homedir(), roots[client], "zack");
       try {
-        const local = await installed(path);
-        if (local.state === "unmanaged")
-          throw new Error(
-            `${path} contains a local or edited skill. Move it before managing Zack skills.`,
-          );
-        if (local.state === "managed" && url && local.origin !== url)
-          throw new Error(
-            `${path} is managed by another Zack host. Remove it before switching hosts.`,
-          );
-        if (!bundle) {
-          if (local.state === "managed") await rm(path, { recursive: true });
+        const bundle = await bundleRequest;
+        path = await location(client);
+        const parent = dirname(path);
+        if (!bundle && action !== "remove")
+          throw new Error("Set ZACK_URL or sign in first.");
+        if (action === "remove" && (await entries(parent)) === undefined)
+          return { client, path, state: "missing" };
+        await mkdir(parent, { recursive: true });
+        const lock = join(parent, ".zack-skill.lock");
+        try {
+          await mkdir(lock);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST")
+            throw new Error(
+              `Another skill command holds ${lock}. If it stopped, remove that empty lock directory and retry.`,
+            );
+          throw error;
+        }
+        const backup = join(parent, ".zack-skill.backup");
+        try {
+          const previous = await installed(backup);
+          if (previous.state === "unmanaged")
+            throw new Error(
+              `Move the unrecognized skill backup at ${backup} before retrying.`,
+            );
+          if (previous.state === "managed") {
+            if ((await installed(path)).state === "missing")
+              await rename(backup, path);
+            else await rm(backup, { recursive: true });
+          }
+          const local = await installed(path);
+          if (local.state === "unmanaged")
+            throw new Error(
+              `${path} contains a local or edited skill. Move it before managing Zack skills.`,
+            );
+          if (local.state === "managed" && url && local.origin !== url)
+            throw new Error(
+              `${path} belongs to ${local.origin}. Run ZACK_URL=${local.origin} zack skills remove --client ${client} before switching hosts.`,
+            );
+          if (!bundle) {
+            if (local.state === "managed") await rm(path, { recursive: true });
+            return {
+              client,
+              path,
+              state: local.state === "managed" ? "removed" : "missing",
+            };
+          }
+          if (local.state === "managed" && local.version === bundle.version)
+            return { client, path, state: "current" };
+          const stage = await mkdtemp(join(parent, ".zack-stage-"));
+          try {
+            for (const [file, contents] of Object.entries(bundle.files)) {
+              const target = join(stage, file);
+              await mkdir(dirname(target), { recursive: true });
+              await writeFile(target, contents, { flag: "wx" });
+            }
+            await writeFile(
+              join(stage, marker),
+              JSON.stringify({ origin: url, version: bundle.version }),
+            );
+            if (local.state === "managed") await rename(path, backup);
+            try {
+              await rename(stage, path);
+            } catch (error) {
+              if (local.state === "managed") await rename(backup, path);
+              throw error;
+            }
+            await rm(backup, { recursive: true, force: true });
+          } finally {
+            await rm(stage, { recursive: true, force: true });
+          }
           return {
             client,
             path,
-            state: local.state === "managed" ? "removed" : "missing",
+            state: local.state === "managed" ? "updated" : "installed",
+            files: [...Object.keys(bundle.files), marker].map((file) =>
+              join(path, file),
+            ),
           };
-        }
-        if (local.state === "managed" && local.version === bundle.version)
-          return { client, path, state: "current" };
-        const stage = await mkdtemp(join(parent, ".zack-stage-"));
-        const backup = join(parent, `.zack-backup-${randomUUID()}`);
-        try {
-          for (const [file, contents] of Object.entries(bundle.files)) {
-            const target = join(stage, file);
-            await mkdir(dirname(target), { recursive: true });
-            await writeFile(target, contents, { flag: "wx" });
-          }
-          await writeFile(
-            join(stage, marker),
-            JSON.stringify({ origin: url, version: bundle.version }),
-          );
-          if (local.state === "managed") await rename(path, backup);
-          try {
-            await rename(stage, path);
-          } catch (error) {
-            if (local.state === "managed") await rename(backup, path);
-            throw error;
-          }
-          await rm(backup, { recursive: true, force: true });
         } finally {
-          await rm(stage, { recursive: true, force: true });
+          await rm(lock, { recursive: true });
         }
+      } catch (error) {
         return {
           client,
           path,
-          state: local.state === "managed" ? "updated" : "installed",
+          state: "failed",
+          error: error instanceof Error ? error.message : String(error),
         };
-      } finally {
-        await rm(lock, { recursive: true });
       }
     }),
   );

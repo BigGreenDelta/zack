@@ -1,7 +1,8 @@
 import { type JsonSchemaType, McpServer } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
-import { errorText, groupedTools, resultText } from "./tools.ts";
+import { formatResult } from "./output.ts";
+import { errorText, groupedTools } from "./tools.ts";
 
 export const zackVersion = "1.0.0";
 
@@ -53,33 +54,26 @@ export function createZackMcp(
           );
           const data = await invoke(op.name, input);
           const structuredContent = JSON.parse(JSON.stringify({ data }));
-          const text =
-            op.name === "docs.get" &&
-            data &&
-            typeof data === "object" &&
-            "markdown" in data &&
-            typeof data.markdown === "string"
-              ? data.markdown
-              : resultText(data, op.summary);
+          const text = formatResult(op.name, data, { compact: true });
           return {
             structuredContent,
             content: [{ type: "text", text }],
           };
         } catch (error) {
+          const failure =
+            error instanceof OpError
+              ? error
+              : new OpError("internal", "An internal error occurred.");
           return {
             isError: true,
-            ...(error instanceof OpError
-              ? {
-                  structuredContent: {
-                    error: {
-                      code: error.code,
-                      message: error.message,
-                      ...(error.hint ? { hint: error.hint } : {}),
-                    },
-                  },
-                }
-              : {}),
-            content: [{ type: "text", text: errorText(error) }],
+            structuredContent: {
+              error: {
+                code: failure.code,
+                message: failure.message,
+                hint: failure.hint,
+              },
+            },
+            content: [{ type: "text", text: errorText(failure) }],
           };
         }
       },

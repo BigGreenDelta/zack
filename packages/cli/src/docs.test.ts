@@ -1,3 +1,4 @@
+import { fromJsonSchema } from "@modelcontextprotocol/server";
 import { manifest, operations } from "@zack/core";
 import { describe, expect, it } from "vitest";
 import { bundledDocs } from "../../core/src/docs.ts";
@@ -92,6 +93,13 @@ describe.each([...docs.values()])(
       )) {
         const tool = tools.get(toolName);
         if (!tool) continue;
+        const advertised = await fromJsonSchema(tool.inputSchema)[
+          "~standard"
+        ].validate(JSON.parse(json));
+        expect(
+          advertised.issues,
+          `${name}: rejected by advertised schema: ${toolName} ${json}`,
+        ).toBeUndefined();
         await expect(
           tool.resolve(JSON.parse(json)),
           `${name}: ${toolName} ${json}`,

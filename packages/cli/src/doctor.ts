@@ -12,8 +12,13 @@ import { embeddedVersion as zackVersion } from "./embedded.ts";
 import { inspectSkills } from "./skills.ts";
 
 export async function doctor() {
-  const checks: { name: string; ok: boolean; detail: string; fix?: string }[] =
-    [];
+  const checks: {
+    name: string;
+    ok: boolean;
+    detail: string;
+    fix?: string;
+    advisory?: boolean;
+  }[] = [];
   let exit = 0;
   let actor: unknown = null;
   const add = (name: string, detail: string, code = 0, fix?: string) => {
@@ -62,6 +67,7 @@ export async function doctor() {
       const current = states.some(({ state }) => state === "current");
       checks.push({
         name: "skills",
+        advisory: true,
         ok: current && !issues.length,
         detail: states
           .map(({ client, state }) => `${client}: ${state}`)
@@ -79,6 +85,7 @@ export async function doctor() {
     } catch {
       checks.push({
         name: "skills",
+        advisory: true,
         ok: false,
         detail: "Zack skill bundle unavailable.",
         fix: "Check /skills/zack/manifest.json on the server.",

@@ -380,7 +380,12 @@ const search = defineOp({
         .where(
           and(
             isNull(s.doc.archivedAt),
-            or(docSlug, docTitle, searchLike(s.doc.bodyMd, query)),
+            or(
+              docSlug,
+              searchLike(s.doc.slug, query),
+              docTitle,
+              searchLike(s.doc.bodyMd, query),
+            ),
           ),
         )
         .orderBy(

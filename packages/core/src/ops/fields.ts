@@ -3,6 +3,7 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { agentBodyRule } from "../rules.ts";
 import type { OpContext, RunContext } from "./define.ts";
 
 export const taskRef = z
@@ -32,8 +33,10 @@ export const title = z
   .string()
   .trim()
   .min(1)
-  .describe("Short, actionable title.");
-export const body = z.string().describe("Short body text.");
+  .describe(
+    "Short, actionable title. Agents: at most 100 characters and no emoji.",
+  );
+export const body = z.string().describe(agentBodyRule);
 export const limit = z
   .number()
   .int()
@@ -82,8 +85,9 @@ export function checkText(
   const cap = textLimits[field][agent ? 1 : 0];
   const length = Array.from(value).length;
   const shortProse = agent && (field === "body" || field === "comment");
+  const maxBullets = field === "body" ? 5 : 4;
   const hint = shortProse
-    ? "Rewrite as at most 4 bullets."
+    ? `Rewrite as at most ${maxBullets} bullets.`
     : `Shorten the text to ${cap} characters.`;
   if (length > cap) validation(`Too long: ${length}/${cap}. ${hint}`, hint);
   const bullet = /^[ \t]*(?:[-*+•]|\d+[.)])[ \t]+/;
@@ -95,10 +99,11 @@ export function checkText(
         validation("Remove emoji from the title.");
     }
     if (
-      field === "body" &&
-      value.split(/\r?\n/).filter((line) => bullet.test(line)).length > 5
+      shortProse &&
+      value.split(/\r?\n/).filter((line) => bullet.test(line)).length >
+        maxBullets
     )
-      validation("Too many bullets. Keep the five most important bullets.");
+      validation(`Too many bullets. ${hint}`);
     const lines = value.trim().split(/\r?\n/);
     const opener =
       /^(?:sure(?: thing)?|absolutely|of course|great question|let[’']s dive in|gerne|sehr gerne|natürlich|klar|gute frage)(?:[.!,:—-]|$)/iu;
@@ -128,6 +133,10 @@ export function checkText(
     if (prose.length > 1 || longLine)
       validation(`Too much prose. ${hint}`, hint);
   }
+}
+
+export function workspaceUrl(ctx: Pick<OpContext, "origin">, path: string) {
+  return ctx.origin ? new URL(path, ctx.origin).href : path;
 }
 
 export const stamp = (ctx: OpContext) => ctx.now.toISOString();

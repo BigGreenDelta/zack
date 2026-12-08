@@ -99,6 +99,13 @@ function properties(op: ManifestEntry) {
 }
 
 function publicField(field: Field): Field {
+  const variants = field.anyOf?.filter(({ type }) => type !== "null");
+  if (
+    variants &&
+    variants.length > 1 &&
+    variants.some(({ type }) => type === "array")
+  )
+    return { description: field.description, anyOf: variants.map(publicField) };
   const variant =
     field.anyOf?.find((item) => item.type === "string") ??
     field.anyOf?.find((item) => item.type !== "null") ??
@@ -123,6 +130,28 @@ function publicField(field: Field): Field {
 }
 
 function mergeFields(previous: Field, next: Field): Field {
+  if (previous.anyOf || next.anyOf) {
+    const variants: Field[] = [];
+    for (const field of [
+      ...(previous.anyOf ?? [previous]),
+      ...(next.anyOf ?? [next]),
+    ]) {
+      const arrayIndex =
+        field.type === "array"
+          ? variants.findIndex((item) => item.type === "array")
+          : -1;
+      if (arrayIndex >= 0)
+        variants[arrayIndex] = mergeFields(variants[arrayIndex], field);
+      else if (
+        !variants.some((item) => JSON.stringify(item) === JSON.stringify(field))
+      )
+        variants.push(field);
+    }
+    return {
+      description: previous.description ?? next.description,
+      anyOf: variants,
+    };
+  }
   if (
     previous.type === "array" &&
     next.type === "array" &&
@@ -201,7 +230,7 @@ export function groupedTools(
     const usage = [];
     for (const [action, op] of actions) {
       const required = op.input.required?.map(wireKey).join(", ");
-      if (required) usage.push(`${action}(${required})`);
+      usage.push(`${action}${required ? `(${required})` : ""}: ${op.summary}`);
       for (const [key, schema] of Object.entries(properties(op))) {
         nullable ||= !!schema.anyOf?.some((variant) => variant.type === "null");
         const field = publicField(schema);
@@ -221,7 +250,7 @@ export function groupedTools(
     tools.push({
       name: `zack_${group}`,
       description: usage.length
-        ? `${description}. Required: ${usage.join("; ")}.`
+        ? `${description}.\n${usage.join("\n")}`
         : `${description}.`,
       inputSchema: {
         type: "object",
@@ -235,7 +264,11 @@ export function groupedTools(
       async resolve(args) {
         const { action, clear, ...input } = args;
         const op = typeof action === "string" ? actions.get(action) : undefined;
-        if (!op) throw new Error(`action: Choose ${valid.join(", ")}.`);
+        if (!op)
+          throw new OpError(
+            "validation",
+            `action: Choose ${valid.join(", ")}.`,
+          );
         const allowed = properties(op);
         if (clear !== undefined) {
           if (
@@ -243,15 +276,22 @@ export function groupedTools(
             !Array.isArray(clear) ||
             clear.some((key) => typeof key !== "string")
           )
-            throw new Error("clear: Pass an array of nullable field names.");
+            throw new OpError(
+              "validation",
+              "clear: Pass an array of nullable field names.",
+            );
           for (const key of clear) {
             if (
               !Object.hasOwn(allowed, key) ||
               !allowed[key].anyOf?.some((item) => item.type === "null")
             )
-              throw new Error(`clear: ${key} cannot be reset for ${action}.`);
+              throw new OpError(
+                "validation",
+                `clear: ${key} cannot be reset for ${action}.`,
+              );
             if (Object.hasOwn(input, key))
-              throw new Error(
+              throw new OpError(
+                "validation",
                 `${key}: Remove the value when resetting this field.`,
               );
             Object.defineProperty(input, key, {

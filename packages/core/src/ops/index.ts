@@ -15,6 +15,7 @@ import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
+import { identifierCollision } from "./collision.ts";
 import type { OpContext } from "./define.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
@@ -179,7 +180,9 @@ export async function invokeOpWithEvents(
     else settle(ctx.db);
     return { data: result.data, events: result.events };
   } catch (error) {
-    const normalized = normalizeOpError(error, name);
+    const normalized =
+      (await identifierCollision(ctx, error, name, input)) ??
+      normalizeOpError(error, name);
     if (normalized.code === "internal") throw error;
     throw normalized;
   }

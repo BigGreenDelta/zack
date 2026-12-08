@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { agentCommentRule } from "../rules.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
@@ -35,6 +36,7 @@ import {
   taskRef,
   title,
   today,
+  workspaceUrl,
 } from "./fields.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
@@ -489,7 +491,7 @@ async function transferExpiryCards(ctx: RunContext, task: Task) {
 
 const create = defineOp({
   name: "task.create",
-  summary: "Create a task.",
+  summary: "Create a task. Agent follow-ups default to drafts.",
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
@@ -504,11 +506,14 @@ const create = defineOp({
       .optional()
       .describe("Initial status (default todo)."),
   }),
-  handler: createTask,
+  async handler(ctx, input) {
+    const task = await createTask(ctx, input);
+    return { ...task, url: workspaceUrl(ctx, `/?t=${task.num}`) };
+  },
 });
 const get = defineOp({
   name: "task.get",
-  summary: "Get a task and its links.",
+  summary: "Get task details, links and five latest comments.",
   kind: "read",
   positional: ["id"],
   input: byId,
@@ -561,11 +566,25 @@ const get = defineOp({
       .from(s.routineRun)
       .innerJoin(s.routine, eq(s.routineRun.routineId, s.routine.id))
       .where(eq(s.routineRun.taskId, task.id));
+    const comments = await ctx.db
+      .select({
+        id: s.comment.id,
+        body: s.comment.body,
+        kind: s.comment.kind,
+        author: s.actor.handle,
+        createdAt: s.comment.createdAt,
+      })
+      .from(s.comment)
+      .innerJoin(s.actor, eq(s.actor.id, s.comment.authorId))
+      .where(eq(s.comment.taskId, task.id))
+      .orderBy(desc(s.comment.createdAt), desc(s.comment.id))
+      .limit(5);
     return {
       ...task,
       ...card,
       links,
       routine: routine ?? null,
+      comments,
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),
       time: { seconds, running, byActor },
@@ -719,7 +738,7 @@ const update = defineOp({
 });
 const setStatus = defineOp({
   name: "task.status",
-  summary: "Move a task to another status.",
+  summary: "Change status. Agents need one line of evidence to close work.",
   kind: "write",
   positional: ["id", "status"],
   input: z.strictObject({
@@ -752,7 +771,7 @@ const setStatus = defineOp({
 });
 const claim = defineOp({
   name: "task.claim",
-  summary: "Claim a task and start work.",
+  summary: "Set doing. Claim an assigned task or take unassigned easy work.",
   kind: "write",
   positional: ["id"],
   input: byId,
@@ -772,14 +791,14 @@ const claim = defineOp({
       validation("Nur Menschen können schwere oder große Aufgaben nehmen.");
     checkAssignee(task.weight, ctx.actor);
     if (task.status === "doing" && task.assigneeId === ctx.actor.id)
-      return task;
+      return { ...task, assignee: ctx.actor.handle };
     // The operation registry serializes writes before reading the assignee.
     const assigned = await transition(ctx, task, "doing", {
       assigneeId: ctx.actor.id,
     });
     if (assigned.options?.length && !assigned.answer && !task.assigneeId)
       await notify(ctx, assigned, "answer", ctx.actor.id);
-    return assigned;
+    return { ...assigned, assignee: ctx.actor.handle };
   },
 });
 const release = defineOp({
@@ -910,12 +929,13 @@ const decline = defineOp({
 });
 const block = defineOp({
   name: "task.block",
-  summary: "Record a blocker.",
+  summary:
+    "Record a blocker without changing status. Mention a person to notify them.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
     id,
-    text: z.string().trim().min(1).describe("What is blocking the task?"),
+    text: z.string().trim().min(1).describe(agentCommentRule),
   }),
   async handler(ctx, { id, text }) {
     const task = await getTask(ctx, id);
