@@ -359,7 +359,6 @@ function Palette({ close }: { close: () => void }) {
             label: "Fällig setzen …",
             keywords: ["fällig", "datum", "termin", "frist", "due", "date"],
             icon: <IconCalendar size={14} />,
-            shortcut: "task.due",
             onSelect: run(() => shell.openPicker("due", card)),
           });
           pushVerb({

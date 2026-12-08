@@ -1481,6 +1481,8 @@ function resolveTimeZone(tz: string) {
 export const timeParse = defineOp({
   name: "time.parse",
   kind: "read",
+  // A web field helper; agents pass ISO dates.
+  mcp: "code-only",
   summary:
     "Parse German or English natural dates, times, ranges and recurrence from text.",
   positional: ["text"],

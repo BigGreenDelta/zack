@@ -48,8 +48,4 @@ export function useTaskKeys(selected: TaskCard | null) {
     "task.project",
     act((task) => shell.openPicker("project", task)),
   );
-  useShortcut(
-    "task.due",
-    act((task) => shell.openPicker("due", task)),
-  );
 }

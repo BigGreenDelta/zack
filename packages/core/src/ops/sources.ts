@@ -862,6 +862,8 @@ const transcribe = defineOp({
   summary:
     "Turn your own uploaded audio file into text, for dictating into a field. Creates nothing and removes the file.",
   kind: "write",
+  // A web field helper; an agent already has the words it would dictate.
+  mcp: "code-only",
   positional: ["fileId"],
   input: z.strictObject({
     fileId: recordId.describe("ID of your uploaded audio file."),
