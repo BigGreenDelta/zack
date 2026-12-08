@@ -40,6 +40,7 @@ import { ideaOps } from "./ideas.ts";
 import { invitationOps } from "./invitations.ts";
 import { keyOps } from "./keys.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
+import { planOps } from "./plan.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
@@ -94,6 +95,7 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...planOps,
   ...aiOps,
   ...requestOps,
   ...keyOps,

@@ -32,12 +32,37 @@ export type Lookup = {
   task: (id: unknown) => { num: number; title: string } | undefined;
   project: (id: unknown) => Project | undefined;
   actor: (id: unknown) => Actor | undefined;
+  idea?: (id: unknown) => { num: number; title: string } | undefined;
   /** An earlier event in the loaded feed, for "rückgängig gemacht". */
   event: (id: string) => HistoryEvent | undefined;
 };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const quote = (value: unknown) => `„${str(value)}“`;
+
+const dateFormat = new Intl.DateTimeFormat("de-DE", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+/** First non-empty line of a note or observation, quoted for scannable feeds. */
+export function excerpt(value: unknown, max = 96): string | undefined {
+  const line = str(value)
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find(Boolean);
+  if (!line) return undefined;
+  const compact = line.replace(/\s+/g, " ");
+  const short =
+    compact.length > max ? `${compact.slice(0, max - 1).trimEnd()}…` : compact;
+  return `„${short}“`;
+}
+
+function joinDetail(...parts: Array<string | undefined | null | false>) {
+  const clean = parts.filter((part): part is string => Boolean(part));
+  return clean.length ? clean.join(" · ") : undefined;
+}
 
 const statusVerb: Record<string, string> = {
   done: "erledigt",
@@ -157,11 +182,16 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       return task(moved[str(after?.status)] ?? `${ref} wurde aufgeräumt`);
     }
     case "task.update": {
-      if (event.entity === "comment")
-        return viaTask(
+      if (event.entity === "comment") {
+        const base = viaTask(
           row.taskId,
           (r) => `hat eine Änderung an ${r} vorgeschlagen`,
         );
+        return {
+          ...base,
+          detail: joinDetail(excerpt(row.body), base.detail),
+        };
+      }
       const keys = changedKeys(before, after);
       if (keys.includes("priority"))
         return task(
@@ -194,17 +224,25 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
           : `hat die Zuweisung von ${ref} entfernt`,
       );
     }
+    case "todo.plan": {
+      const on = str(after?.plannedOn);
+      return task(
+        on
+          ? `hat ${ref} für den ${dateFormat.format(new Date(`${on}T12:00:00`))} eingeplant`
+          : `hat ${ref} aus der Tagesplanung genommen`,
+      );
+    }
     case "task.block":
       return task(
         `hat ${ref} blockiert`,
-        str(after?.blocker) || str(row.title),
+        joinDetail(excerpt(after?.blocker), str(row.title)),
       );
     case "task.unblock":
       return task(`hat den Blocker von ${ref} aufgehoben`);
     case "task.answer":
       return task(
         `hat ${ref} beantwortet`,
-        str(after?.answer) || str(row.title),
+        joinDetail(excerpt(after?.answer), str(row.title)),
       );
     case "task.approve":
       return task(`hat ${ref} freigegeben`);
@@ -241,11 +279,13 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         target: from ? { to: "task", num: from.num } : undefined,
       };
     }
-    case "comment.add":
+    case "comment.add": {
+      const base = viaTask(row.taskId, (r) => `hat ${r} kommentiert`);
       return {
-        ...viaTask(row.taskId, (r) => `hat ${r} kommentiert`),
-        detail: str(row.body) || undefined,
+        ...base,
+        detail: joinDetail(excerpt(row.body), base.detail),
       };
+    }
     case "suggestion.apply":
       if (
         ["asset", "win", "routine", "portfolio_suggestion"].includes(
@@ -334,7 +374,18 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         "run.finish": " beendet",
         "run.cancel": " angefordert",
       };
-      return viaTask(id, (r) => `${text[event.op]} ${r}${end[event.op]}`);
+      const base = viaTask(id, (r) => `${text[event.op]} ${r}${end[event.op]}`);
+      const runNote =
+        event.op === "run.finish"
+          ? (excerpt(after?.evidence) ??
+            (Array.isArray(after?.bullets)
+              ? excerpt(after.bullets[0])
+              : undefined))
+          : undefined;
+      return {
+        ...base,
+        detail: joinDetail(runNote, base.detail),
+      };
     }
     case "push.subscribe":
       return { text: "hat Benachrichtigungen für ein Gerät aktiviert" };
@@ -465,15 +516,50 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         detail: str(row.result) || str(row.hypothesis) || undefined,
       };
     case "evidence.add":
+    case "evidence.update":
+    case "evidence.remove": {
+      const idea = lookup.idea?.(row.ideaId);
+      const iRef = idea ? `I-${idea.num}` : undefined;
+      const strength = row.strength === "einsatz" ? "Einsatz" : "Meinung";
+      const source = str(row.sourceLabel).trim();
+      const value = str(row.value).trim();
+      const snippet = excerpt(row.text);
+      const verb =
+        event.op === "evidence.update"
+          ? iRef
+            ? `hat einen Beleg zu ${iRef} aktualisiert`
+            : "hat einen Beleg aktualisiert"
+          : event.op === "evidence.remove"
+            ? iRef
+              ? `hat einen Beleg zu ${iRef} entfernt`
+              : "hat einen Beleg entfernt"
+            : iRef
+              ? `hat einen Beleg (${strength}) zu ${iRef} festgehalten`
+              : source
+                ? `hat einen Beleg (${strength}) aus ${quote(source)} festgehalten`
+                : `hat einen Beleg (${strength}) festgehalten`;
       return {
-        text: `hat einen Beleg (${row.strength === "einsatz" ? "Einsatz" : "Meinung"}) festgehalten`,
-        detail: str(row.text) || undefined,
+        text: verb,
+        detail: joinDetail(
+          value,
+          snippet,
+          idea?.title,
+          !snippet && iRef ? source : undefined,
+        ),
+        target: idea ? { to: "idea", num: idea.num } : undefined,
       };
-    case "assumption.add":
+    }
+    case "assumption.add": {
+      const idea = lookup.idea?.(row.ideaId);
+      const iRef = idea ? `I-${idea.num}` : undefined;
       return {
-        text: "hat eine Annahme hinzugefügt",
-        detail: str(row.statement) || undefined,
+        text: iRef
+          ? `hat eine Annahme zu ${iRef} hinzugefügt`
+          : "hat eine Annahme hinzugefügt",
+        detail: joinDetail(excerpt(row.statement), idea?.title),
+        target: idea ? { to: "idea", num: idea.num } : undefined,
       };
+    }
     case "actor.provision":
       return { text: "ist dazugekommen" };
     case "actor.update":
@@ -533,12 +619,6 @@ export type FieldChange = {
   long: boolean;
 };
 
-const dateFormat = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "long",
-  year: "numeric",
-});
-
 /** Fields of `task.update`, in the order `describe` names them. */
 const updateFields = [
   "priority",
@@ -573,6 +653,7 @@ export function fieldChange(
     "task.decline": "assigneeId",
     "task.block": "blocker",
     "task.unblock": "blocker",
+    "todo.plan": "plannedOn",
   };
   const field =
     event.op === "task.update"
@@ -601,6 +682,10 @@ export function fieldChange(
         return str(value)
           ? dateFormat.format(new Date(`${str(value)}T12:00:00`))
           : "Kein Datum";
+      case "plannedOn":
+        return str(value)
+          ? dateFormat.format(new Date(`${str(value)}T12:00:00`))
+          : "Kein Tag";
       case "body":
         return str(value).trim() || "Keine Beschreibung";
       case "blocker":
