@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { forbidden, validation } from "../errors.ts";
+import { validation } from "../errors.ts";
 import { defineOp } from "../ops/define.ts";
 import { Deletion, dryRun } from "../ops/deletion.ts";
 import {
@@ -10,9 +10,9 @@ import {
   stamp,
   taskRef,
 } from "../ops/fields.ts";
-import { checkEditable, humanActor, isTimeOwner, settings } from "./access.ts";
+import { checkEditable, isTimeOwner, settings } from "./access.ts";
 import { checkProjectBudgets } from "./budgets.ts";
-import { protectTime } from "./deletion.ts";
+import { checkRemovable } from "./deletion.ts";
 import { description, getEntry, viewEntries } from "./entries.ts";
 import { projectById, requirement } from "./mutations.ts";
 
@@ -166,20 +166,9 @@ const bulkDelete = defineOp({
   }),
   async handler(ctx, { ids, dryRun }) {
     const uniqueIds = [...new Set(ids)];
-    const person = await humanActor(ctx);
     const entries = await Promise.all(uniqueIds.map((id) => getEntry(ctx, id)));
-
-    for (const entry of entries) {
-      if (entry.actorId !== person.id && person.role !== "owner") {
-        forbidden("Ask the workspace owner to remove another person's time.");
-      }
-      if (ctx.actor.kind === "agent" && entry.createdBy !== ctx.actor.id) {
-        forbidden("Agents may remove only the entries they recorded.");
-      }
-    }
-
-    // All-or-nothing lock check: approved week, invoiced, or lockedUntil.
-    await protectTime(ctx, entries);
+    // All-or-nothing: the same rules as time.delete, for every entry.
+    await checkRemovable(ctx, entries);
 
     const plan = new Deletion(ctx, entries[0].id, dryRun);
     plan.remove("time_entry", entries);

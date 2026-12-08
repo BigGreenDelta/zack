@@ -9,7 +9,13 @@ import {
   loadCalendarContexts,
   targetMinutes,
 } from "./absences.ts";
-import { checkEditable, type Settings, settings, subject } from "./access.ts";
+import {
+  checkEditable,
+  readsPersonalTime,
+  type Settings,
+  settings,
+  subject,
+} from "./access.ts";
 import { checkProjectBudgets } from "./budgets.ts";
 import {
   duration,
@@ -109,6 +115,8 @@ async function grid(
     plusDays(week, 6),
   );
   const personContext = contexts.get(person.id);
+  // Colleagues see the hours an absence leaves, not what the absence was.
+  const personal = await readsPersonalTime(ctx, person.id);
   const dayInfo = days.map((day) =>
     effectiveDayCapacity(config, person, day, zone, personContext),
   );
@@ -136,7 +144,7 @@ async function grid(
     days,
     holidays: dayInfo.map((info) => info.holiday),
     absences: dayInfo.map((info) =>
-      info.absence
+      info.absence && personal
         ? {
             id: info.absence.id,
             kind: info.absence.kind,

@@ -228,6 +228,12 @@ export function calculations(
     costCents: allocate(totalCost),
   };
 }
+/** A project as people without money rights see it: the hours budget, not the money one. */
+function withoutMoney(project: EntryRow["project"]) {
+  if (!project) return project;
+  const { budgetCents: _, ...visible } = project;
+  return visible;
+}
 export function entryView(
   ctx: OpContext,
   config: Settings,
@@ -257,7 +263,7 @@ export function entryView(
     startedAt: iso(entry.startedAt),
     endedAt: entry.endedAt ? iso(entry.endedAt) : null,
     person: row.person,
-    project: row.project,
+    project: money ? row.project : withoutMoney(row.project),
     client,
     task: row.task,
     week: row.week,

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, type SQL, sql } from "drizzle-orm";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Actor, OpContext } from "../ops/define.ts";
@@ -23,6 +23,40 @@ export async function humanActor(ctx: OpContext) {
 }
 export const isTimeOwner = async (ctx: OpContext) =>
   (await humanActor(ctx)).role === "owner";
+/**
+ * Time records that belong to one person. Only that person, their agents and
+ * the workspace owners read them (time.absence_list, time.preferences) or
+ * revert them; the same goes for the person's time cards in the Inbox.
+ */
+export const personalTimeEntities = [
+  "time_preference",
+  "time_favourite",
+  "time_absence",
+  "time_runaway_alert",
+  "time_suggestion_dismissal",
+];
+/** Whether the caller may read this person's personal time records. */
+export async function readsPersonalTime(ctx: OpContext, actorId: string) {
+  const me = await humanActor(ctx);
+  return me.role === "owner" || me.id === actorId;
+}
+/** The same rule as a filter over the audit trail, for callers who are not owners. */
+export async function personalTimeFilter(
+  ctx: OpContext,
+): Promise<SQL | undefined> {
+  const me = await humanActor(ctx);
+  if (me.role === "owner") return undefined;
+  const entities = sql.join(
+    personalTimeEntities.map((entity) => sql`${entity}`),
+    sql`, `,
+  );
+  return sql`not (
+    (${s.event.entity}::text in (${entities})
+      or (${s.event.entity} = 'inbox_item'
+        and coalesce(${s.event.after}->>'kind', ${s.event.before}->>'kind') like 'time\_%'))
+    and coalesce(${s.event.after}->>'actorId', ${s.event.before}->>'actorId') is distinct from ${me.id}
+  )`;
+}
 export async function timeOwner(ctx: OpContext) {
   if (!(await isTimeOwner(ctx)))
     forbidden("Ask the workspace owner to perform this operation.");

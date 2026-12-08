@@ -33,6 +33,7 @@ import {
   timezone,
   weekday,
 } from "./calendar.ts";
+import { checkRemovable } from "./deletion.ts";
 import { description, getEntry, viewEntries } from "./entries.ts";
 import { germanState, holidayOn, normalizeState } from "./holidays.ts";
 import { activeEntry, stopEntry } from "./mutations.ts";
@@ -718,7 +719,12 @@ const resolveRunaway = defineOp({
       return { decision, entry: view };
     }
 
-    // decision === "discard"
+    // decision === "discard": only a timer that ran away, by whoever may delete it.
+    if (!existingAlert && !runaway)
+      conflict(
+        "This timer is not running away. Stop it with time.stop or delete it with time.delete.",
+      );
+    await checkRemovable(ctx, [entry]);
     if (existingAlert) {
       await ctx.audit.remove("time_runaway_alert", existingAlert);
     }

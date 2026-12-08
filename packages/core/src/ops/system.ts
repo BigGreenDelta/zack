@@ -23,7 +23,13 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
-import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import {
+  checkTimeChange,
+  isTimeOwner,
+  personalTimeEntities,
+  personalTimeFilter,
+  settings,
+} from "../time/access.ts";
 import { checkProjectBudgets } from "../time/budgets.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
@@ -522,6 +528,7 @@ const historyList = defineOp({
             : undefined,
           entity ? eq(s.event.entity, entity) : undefined,
           entityId ? eq(s.event.entityId, entityId) : undefined,
+          await personalTimeFilter(ctx),
           affectedTask
             ? or(
                 eq(s.event.entityId, affectedTask.id),
@@ -716,13 +723,7 @@ const revert = defineOp({
       if (
         !money &&
         (["client", "time_settings"].includes(change.entity) ||
-          ([
-            "time_preference",
-            "time_favourite",
-            "time_absence",
-            "time_runaway_alert",
-            "time_suggestion_dismissal",
-          ].includes(change.entity) &&
+          (personalTimeEntities.includes(change.entity) &&
             (change.before ?? change.after)?.actorId !==
               (ctx.actor.ownerId ?? ctx.actor.id)) ||
           (change.entity === "time_week" &&
