@@ -173,6 +173,97 @@ fn diagram_style() -> rune_mermaid::DiagramStyle {
     style
 }
 
+/// A version shown read-only: the same parsed text, blocks and marks as the live page in the
+/// same rich field, without any edit handler (typing changes nothing), links still open;
+/// embedded blocks drawn read-only between the stretches.
+pub fn preview_body(state: &State, parts: &[doc::Shown]) -> El {
+    let mut out = col().key("wiki-preview-body").w_full().gap(14.0);
+    for (n, part) in parts.iter().enumerate() {
+        out = out.child(match part {
+            doc::Shown::Text(edit) => read_only_text(edit, n),
+            doc::Shown::Embed(embed) => super::markdown::embed(state, embed),
+        });
+    }
+    out
+}
+
+fn read_only_text(edit: &TextEdit, n: usize) -> El {
+    let paras = edit.paragraphs();
+    let mut decorations: Vec<Span> = Vec::new();
+    let mut strikes: Vec<(usize, usize, Option<Color>)> = Vec::new();
+    for p in &paras {
+        if matches!(p.block, RichBlock::Heading(_)) && p.range.end > p.range.start {
+            decorations.push(Span::new(p.range.start, p.range.end).color(text_1()));
+        }
+    }
+    for m in edit.marks() {
+        match &m.mark {
+            Mark::Bold if m.end > m.start => decorations.push(Span::new(m.start, m.end).color(text_1())),
+            Mark::Color(hex_code) if m.end > m.start && hex_code.eq_ignore_ascii_case(HIGHLIGHT_HEX) => {
+                decorations.push(Span::new(m.start, m.end).color(text_1()).bg(bernstein().alpha(0.24), 4.0));
+            }
+            Mark::Pill(id) => {
+                if let Some(chk) = doc::parse_check_pill(id) {
+                    let end = paras.iter().find(|p| p.range.start == m.start).map_or(m.end, |p| p.range.end);
+                    if chk.checked && end > m.end {
+                        decorations.push(Span::new(m.end, end).color(text_3()));
+                        strikes.push((m.end, end, Some(text_3())));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let rich_style = RichStyle {
+        code_fg: Some(text_1()),
+        code_bg: Color::WHITE.alpha(0.08),
+        code_block_bg: shade(0.42),
+        link: strom(),
+        quote_bar: strom(),
+        marker: Some(text_3()),
+    };
+    let mut field = text_input(edit, DOC_BODY)
+        .key(format!("wiki-preview-text-{n}"))
+        .label("Fassung (nur lesen)")
+        .w_full()
+        .color(text_2())
+        .rich_style(rich_style)
+        .code_block_style(CodeBlockStyle::new().padding(14.0, 12.0).spacing(8.0))
+        .decorations(decorations)
+        .pill_style(|id| match doc::parse_check_pill(id) {
+            Some(chk) => PillStyle::new()
+                .bg(if chk.checked { hex("#d8e0f0") } else { Color::TRANSPARENT })
+                .fg(if chk.checked { on_chrome() } else { Color::TRANSPARENT })
+                .icon(&icons::CHECK)
+                .ring(if chk.checked { Color::TRANSPARENT } else { Color::WHITE.alpha(0.48) }, 1.4)
+                .radius(5.0)
+                .pad_x(2.0)
+                .margin_x(4.0),
+            None => PillStyle::new().bg(Color::TRANSPARENT).fg(Color::TRANSPARENT).pad_x(0.0).margin_x(0.0),
+        })
+        .on_input_press(move |s: &mut State, press, tx: &mut Tx| {
+            let Some(off) = press.glyph_offset() else { return false };
+            let target = s.wiki.page.as_ref().and_then(|page| match page.preview_parts.get(n) {
+                Some(doc::Shown::Text(edit)) => edit.marks().iter().find_map(|m| match &m.mark {
+                    Mark::Link(url) if off >= m.start && off < m.end => Some(url.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            match target {
+                Some(url) => {
+                    s.wiki_follow_link(&url, true, None, tx);
+                    true
+                }
+                None => false,
+            }
+        });
+    if !strikes.is_empty() {
+        field = field.strikes(strikes);
+    }
+    field
+}
+
 /// Builds the unified live-editable rich document surface for `page`.
 pub fn body(state: &State, page: &Page, look: Look) -> El {
     let _ = look;

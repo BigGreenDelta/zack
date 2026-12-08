@@ -669,6 +669,21 @@ fn render_blocks(state: &State, parsed: Vec<Block>, interactive: bool) -> Vec<El
         .collect()
 }
 
+/// An embedded block of a read-only page (a version preview), drawn like the blocks above.
+pub fn embed(state: &State, embed: &crate::wiki::doc::Embed) -> El {
+    use crate::wiki::doc::Embed;
+    match embed {
+        Embed::Table { rows, .. } => table(rows),
+        Embed::Image { alt, src, width } => image(state, alt, src, *width),
+        Embed::File { name, src } => file_card(name, src, None),
+        Embed::Callout { kind, body } => render_blocks(state, vec![Block::Callout(*kind, body.clone())], false).remove(0),
+        Embed::Toggle { summary, body, .. } => render_blocks(state, vec![Block::Toggle(summary.clone(), body.clone())], false).remove(0),
+        Embed::Mermaid { code } => mermaid(code),
+        Embed::Artifact { .. } => artifact(),
+        Embed::Raw { markdown } => code_card(markdown, None),
+    }
+}
+
 /// A page body. `interactive` makes checklist boxes toggle (and save) the open page.
 pub fn render(state: &State, source: &str, interactive: bool) -> El {
     col().key("doc").w_full().gap(14.0).children(render_blocks(state, blocks(source), interactive))
