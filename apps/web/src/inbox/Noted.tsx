@@ -56,7 +56,9 @@ export function Noted({
     const key = card.from?.handle ?? "";
     groups.set(key, [...(groups.get(key) ?? []), card]);
   }
-  const keepsOnly = cards.every(
+  // The header action reaches single rows only; a harvest is reviewed first.
+  const single = cards.filter((card) => !card.batch && keepOf(card));
+  const keepsOnly = single.every(
     (card) => keepOf(card)?.label === "Festschreiben",
   );
   return (
@@ -77,13 +79,15 @@ export function Noted({
           </h2>
           <p className="mt-1 text-meta text-text-2">{text.sentence}</p>
         </div>
-        <button
-          type="button"
-          onClick={onKeepAll}
-          className="press min-h-11 shrink-0 rounded-control bg-fill-2 px-3 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom"
-        >
-          {keepsOnly ? text.keepAll : text.readAll}
-        </button>
+        {single.length > 0 && (
+          <button
+            type="button"
+            onClick={onKeepAll}
+            className="press min-h-11 shrink-0 rounded-control bg-fill-2 px-3 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom"
+          >
+            {keepsOnly ? text.keepAll : text.readAll}
+          </button>
+        )}
       </header>
       <div className="mt-3 grid gap-3">
         {[...batches].map(([key, rows]) => (
