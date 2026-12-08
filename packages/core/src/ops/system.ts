@@ -20,6 +20,7 @@ import { z } from "zod";
 import { visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
@@ -46,7 +47,7 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
-import { publicActor } from "./people.ts";
+import { currentWriteActor, publicActor } from "./people.ts";
 import {
   listLinks,
   listWins,
@@ -54,6 +55,15 @@ import {
 } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { visibleRequestEvent } from "./request-access.ts";
+import { effectiveActionPolicy } from "./request-policy.ts";
+import { expireCredentials } from "./request-secrets.ts";
+import {
+  assignedHandoffs,
+  availableHandoffs,
+  requestBriefing,
+  sweepRequests,
+} from "./requests.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
@@ -82,12 +92,7 @@ const prime = defineOp({
       .describe("Last briefing or ISO timestamp."),
   }),
   async handler(ctx, { since }) {
-    return writeTransaction(ctx.db, async (db) => {
-      const current = await db.query.actor.findFirst({
-        where: eq(s.actor.id, ctx.actor.id),
-      });
-      if (!current || current.disabledAt)
-        forbidden("This actor is disabled or no longer exists.");
+    const snapshot = async (db: RunContext["db"]) => {
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
       const [checkpoint] = await db
@@ -101,6 +106,18 @@ const prime = defineOp({
           ),
         )
         .limit(1);
+      const persists =
+        !ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now);
+      // A removed person has no valid credential left: say so before saying the actor is disabled.
+      if (persists && ctx.revalidateCredential)
+        await currentWriteActor(ctx, db);
+      else {
+        const current = await db.query.actor.findFirst({
+          where: eq(s.actor.id, ctx.actor.id),
+        });
+        if (!current || current.disabledAt)
+          forbidden("This actor is disabled or no longer exists.");
+      }
       const from = since === "last" ? checkpoint?.at : since;
       const seen = checkpoint?.after?.seen;
       const recent =
@@ -134,6 +151,7 @@ const prime = defineOp({
             lte(s.event.at, at),
             ne(s.event.op, primeCheckpoint),
             visibleBallotEvent,
+            visibleRequestEvent(ctx),
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -208,36 +226,72 @@ const prime = defineOp({
       ]);
       // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
       const after = { seen: atBoundary.map(({ id }) => id) };
-      if (!ctx.readonly && checkpoint) {
-        if (new Date(checkpoint.at) <= now)
+      if (persists) {
+        if (ctx.deadline) {
+          remainingTime(ctx.deadline);
+          ctx.deadline.onWriteStart?.();
+        }
+        if (checkpoint) {
           await db
             .update(s.event)
             .set({ at, after })
             .where(eq(s.event.id, checkpoint.id));
-      } else if (!ctx.readonly) {
-        await db.insert(s.event).values({
-          at,
-          op: primeCheckpoint,
-          via: ctx.via,
-          entity: "actor",
-          entityId: ctx.actor.id,
-          changes: [],
-          after,
-          summary: "",
-        });
+        } else {
+          await db.insert(s.event).values({
+            at,
+            op: primeCheckpoint,
+            via: ctx.via,
+            entity: "actor",
+            entityId: ctx.actor.id,
+            changes: [],
+            after,
+            summary: "",
+          });
+        }
       }
+      const [requests, handoffs, availableNeeds, actionPolicy] =
+        ctx.actor.kind === "agent"
+          ? await Promise.all([
+              requestBriefing({ ...ctx, now, db }),
+              assignedHandoffs({ ...ctx, now, db }),
+              availableHandoffs({ ...ctx, now, db }),
+              effectiveActionPolicy({ ...ctx, now, db }),
+            ])
+          : [[], [], []];
       return {
+        ...(actionPolicy ? { actionPolicy } : {}),
+        ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
+        ...(requests.length > 20 ? { moreRequests: true } : {}),
+        ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
+        ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
+        ...(availableNeeds.length
+          ? { availableNeeds: availableNeeds.slice(0, 10) }
+          : {}),
+        ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
         actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
         tasks: tasks
           .slice(0, 20)
-          .map(({ num, title, status, project, priority, blocker }) => ({
-            num,
-            title,
-            status,
-            project,
-            priority,
-            blocker,
-          })),
+          .map(
+            ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }) => ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }),
+          ),
         ...(tasks.length > 20 ? { moreTasks: true } : {}),
         inbox: Object.fromEntries(
           inbox.map(({ kind, count }) => [kind, count]),
@@ -266,7 +320,8 @@ const prime = defineOp({
         portfolio: "Portfolio operations: asset.overview and asset.map.",
         skill: { name: "skill", path: "/skills/zack/SKILL.md" },
       };
-    });
+    };
+    return writeTransaction(ctx.db, snapshot, ctx.deadline);
   },
 });
 
@@ -504,6 +559,13 @@ const historyList = defineOp({
         and(
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
+          visibleRequestEvent(ctx),
+          ctx.actor.kind === "agent"
+            ? or(
+                ne(s.event.entity, "request"),
+                sql`coalesce(${s.event.after}->>'requesterId', ${s.event.before}->>'requesterId') = ${ctx.actor.id}`,
+              )
+            : undefined,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -665,6 +727,18 @@ const revert = defineOp({
       )
     )
       owner(ctx);
+    for (const change of event.changes) {
+      if (change.entity !== "request" || change.irreversible) continue;
+      const snapshot = change.after ?? change.before;
+      if (
+        ctx.actor.kind === "agent"
+          ? event.actorId !== ctx.actor.id
+          : snapshot?.ownerId !== ctx.actor.id
+      )
+        forbidden(
+          "Only the request owner or original agent author can revert this change.",
+        );
+    }
     if (
       event.changes.some(
         (change) =>
@@ -849,6 +923,24 @@ const revert = defineOp({
         .select()
         .from(s.actor)
         .where(eq(s.actor.id, actorId));
+      if (
+        change.entity === "actor" &&
+        (change.before?.autonomyPreset ?? null) !==
+          (change.after?.autonomyPreset ?? null)
+      )
+        conflict("Change autonomy through agent.autonomy.");
+      if (
+        change.entity === "actor" &&
+        ["actionPolicy", "capabilityProfile"].some(
+          (field) =>
+            JSON.stringify(change.before?.[field] ?? null) !==
+            JSON.stringify(change.after?.[field] ?? null),
+        ) &&
+        (ctx.actor.kind !== "human" || person?.ownerId !== ctx.actor.id)
+      )
+        forbidden(
+          "Only the agent owner can reverse an agent policy or profile change.",
+        );
       if (
         ctx.actor.role !== "owner" &&
         person?.id !== ctx.actor.id &&
@@ -1069,6 +1161,8 @@ const sweep = defineOp({
     result.notified +=
       ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     await sweepRoutines(ctx);
+    await sweepRequests(ctx);
+    await expireCredentials(ctx);
     return result;
   },
 });
