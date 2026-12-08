@@ -23,7 +23,17 @@ impl TextField {
     }
 }
 
+impl TextField {
+    fn read(self, task: &Task) -> &str {
+        match self {
+            Self::Title => &task.title,
+            Self::Body => task.body.as_deref().unwrap_or_default(),
+        }
+    }
+}
+
 pub struct Inline {
+    original: String,
     pub(crate) id: DraftId,
     pub field: TextField,
     pub value: TextEdit,
@@ -158,13 +168,11 @@ impl State {
         if self.pending.is_some() {
             return;
         }
-        let current = match field {
-            TextField::Title => panel.task.title.as_str(),
-            TextField::Body => panel.task.body.as_deref().unwrap_or_default(),
-        };
+        let current = field.read(&panel.task);
         let mut value = TextEdit::default();
         value.replace_text(current);
         panel.extra.inline = Some(Inline {
+            original: current.to_owned(),
             id: DraftId::default(),
             field,
             value,
@@ -181,6 +189,10 @@ impl State {
         if self.pending.is_some() {
             return;
         }
+        if inline.value.text == inline.original {
+            panel.extra.inline = None;
+            return;
+        }
         let value = inline.value.text.trim();
         let patch = match inline.field {
             TextField::Title => {
@@ -192,6 +204,12 @@ impl State {
         };
         let num = panel.task.num;
         if let Some(patch) = patch {
+            if inline.field.read(&panel.task) != inline.original {
+                inline.error = Some(
+                    "Der Text wurde inzwischen geändert. Dein Entwurf bleibt hier erhalten.".into(),
+                );
+                return;
+            }
             inline.error = None;
             let revision = Revision::Inline(inline.id, inline.value.text.clone());
             self.submit(
@@ -368,5 +386,48 @@ impl State {
             Submitted::None,
             tx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{api::Api, mock::Mock};
+
+    #[test]
+    fn inline_refresh_does_not_overwrite_newer_text() {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        for field in [TextField::Title, TextField::Body] {
+            for changed in [false, true] {
+                state.open_task(42, &mut tx);
+                state.edit_inline(field, &mut tx);
+                let panel = state.panel.as_mut().unwrap();
+                if changed {
+                    panel.extra.inline.as_mut().unwrap().value.text = "My edits".into();
+                }
+                let id = panel.task.id.clone();
+                let mut refreshed = panel.task.clone();
+                refreshed.title = "Newer title".into();
+                refreshed.body = Some("Newer body".into());
+                state.receive_detail(&id, Ok((refreshed, vec![])));
+
+                state.save_inline(&mut tx);
+
+                let panel = state.panel.as_ref().unwrap();
+                assert_eq!(panel.task.title, "Newer title");
+                assert_eq!(panel.task.body.as_deref(), Some("Newer body"));
+                if changed {
+                    let draft = panel.extra.inline.as_ref().unwrap();
+                    assert_eq!(draft.value.text, "My edits");
+                    assert!(draft.error.is_some());
+                } else {
+                    assert!(panel.extra.inline.is_none());
+                }
+            }
+        }
     }
 }
