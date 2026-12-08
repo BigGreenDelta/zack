@@ -345,7 +345,7 @@ impl State {
             .as_ref()
             .map(|panel| Some(panel.task.num))
             .or_else(|| self.model.data.is_some().then_some(None));
-        if let Some(task) = target {
+        if let Some(task) = target.filter(|_| self.area_on("runner")) {
             if clock >= self.next_runs || Some(task) != self.run_target {
                 self.next_runs = clock + 30.0;
                 self.run_target = Some(task);

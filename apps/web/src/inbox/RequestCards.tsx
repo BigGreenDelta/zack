@@ -3,7 +3,8 @@ import { Link } from "@tanstack/react-router";
 import type { OpInput, OpOutput } from "@zack/core";
 import { useState } from "react";
 import { AutonomyLabel } from "../agents/Autonomy";
-import { op, opQuery } from "../lib/api";
+import { op, opKey, opQuery } from "../lib/api";
+import { openSettings } from "../settings/Settings";
 import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { Button } from "../ui/Button";
@@ -462,6 +463,44 @@ function RequestCard({ row }: { row: Request }) {
   );
 }
 
+function AreaReviewCard({ id }: { id: string }) {
+  const client = useQueryClient();
+  const dismiss = useMutation({
+    mutationFn: () => op("inbox.clear", { id }),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: opKey("inbox.list") }),
+  });
+  return (
+    <section
+      aria-labelledby="area-review"
+      className="glass-tile mb-4 rounded-[18px] p-5"
+    >
+      <h2 id="area-review" className="text-title font-semibold">
+        Bereiche prüfen
+      </h2>
+      <p className="mt-1 text-body text-text-2">
+        Wir empfehlen Zeit, Wiki, Ideen und Agent-Ausführung. Die übrigen
+        Bereiche kannst du in den Einstellungen ausschalten.
+      </p>
+      <div className="mt-3 flex gap-2">
+        <Button variant="primary" onClick={openSettings}>
+          Einstellungen öffnen
+        </Button>
+        <Button
+          variant="ghost"
+          disabled={dismiss.isPending}
+          onClick={() => dismiss.mutate()}
+        >
+          Erledigt
+        </Button>
+      </div>
+      {dismiss.isError && (
+        <p role="alert">Die Karte konnte nicht geschlossen werden.</p>
+      )}
+    </section>
+  );
+}
+
 export function RequestCards({
   items,
   selected,
@@ -481,10 +520,13 @@ export function RequestCards({
   const rows = (query.data?.requests ?? []).filter(
     (row) => row.id === selected || unread.has(row.id),
   );
-  if (selected && query.isSuccess && !rows.length)
-    return <p className="my-4 text-text-2">Anfrage nicht verfügbar.</p>;
+  const review = items.find((item) => item.reviewAreas);
   return (
     <>
+      {review && <AreaReviewCard id={review.id} />}
+      {selected && query.isSuccess && !rows.length && (
+        <p className="my-4 text-text-2">Anfrage nicht verfügbar.</p>
+      )}
       {rows.map((row) => (
         <RequestCard key={row.id} row={row} />
       ))}

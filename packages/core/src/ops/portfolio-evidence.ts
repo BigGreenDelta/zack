@@ -1,6 +1,8 @@
 import { and, desc, eq, gte, isNull, lte, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { isAreaOn, readAreas } from "../areas.ts";
+import { requireRecordChange, visibleReference } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { found, validation } from "../errors.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
@@ -56,20 +58,40 @@ const linkRemove = defineOp({
       .from(s.portfolioLink)
       .where(eq(s.portfolioLink.id, id));
     const entry = found(row, "Link");
+    await requireRecordChange(
+      ctx.db,
+      () => readAreas(ctx.db),
+      "portfolio_link",
+      entry,
+      entry,
+    );
     requireProtectedRemoval(ctx, { textBy: entry.createdBy });
     const plan = new Deletion(ctx, id, dryRun);
     plan.remove("portfolio_link", [entry]);
     return plan.finish("Removed portfolio connection.");
   },
 });
-export function listLinks(ctx: OpContext, of?: string) {
+function linksOf(of?: string) {
+  return of
+    ? or(eq(s.portfolioLink.from, of), eq(s.portfolioLink.to, of))
+    : undefined;
+}
+
+export async function listLinks(ctx: OpContext, of?: string) {
+  const ideas = await isAreaOn(ctx.db, "ideas");
   return ctx.db
     .select()
     .from(s.portfolioLink)
     .where(
-      of
-        ? or(eq(s.portfolioLink.from, of), eq(s.portfolioLink.to, of))
-        : undefined,
+      and(
+        linksOf(of),
+        ideas
+          ? undefined
+          : and(
+              visibleReference(s.portfolioLink.from),
+              visibleReference(s.portfolioLink.to),
+            ),
+      ),
     )
     .orderBy(desc(s.portfolioLink.createdAt), s.portfolioLink.id);
 }
@@ -80,7 +102,10 @@ export async function renamePortfolioProject(
 ) {
   const from = `project:${fromSlug}`;
   const to = `project:${toSlug}`;
-  const links = await listLinks(ctx, from);
+  const links = await ctx.db
+    .select()
+    .from(s.portfolioLink)
+    .where(linksOf(from));
   for (const link of links)
     await ctx.audit.update("portfolio_link", link, {
       from: link.from === from ? to : link.from,
@@ -172,6 +197,7 @@ export const winUpdate = defineOp({
   input: z.strictObject(winFields).partial().extend({ id: recordId }),
   async handler(ctx, { id, ...input }) {
     const row = await getWin(ctx, id);
+    await requireRecordChange(ctx.db, () => readAreas(ctx.db), "win", row, row);
     if (!changedText(row, input, Object.keys(input)).length) return row;
     await checkWin(ctx, {
       contactId:
@@ -202,6 +228,7 @@ const winRemove = defineOp({
   input: z.strictObject({ id: recordId, dryRun }),
   async handler(ctx, { id, dryRun }) {
     const row = await getWin(ctx, id);
+    await requireRecordChange(ctx.db, () => readAreas(ctx.db), "win", row, row);
     requireProtectedRemoval(ctx, row);
     const plan = new Deletion(ctx, id, dryRun);
     let result = row;
@@ -220,7 +247,7 @@ const filters = z.strictObject({
   pinned: winFields.pinned,
 });
 const contact = alias(s.asset, "win_contact");
-export function listWins(
+export async function listWins(
   ctx: OpContext,
   filter: z.output<typeof filters> & {
     query?: string;
@@ -229,6 +256,7 @@ export function listWins(
   } = {},
 ) {
   const { of, kind, from, to, pinned, query, max, contactId } = filter;
+  const ideas = await isAreaOn(ctx.db, "ideas");
   const queryRows = ctx.db
     .select({
       id: s.win.id,
@@ -248,6 +276,7 @@ export function listWins(
     .where(
       and(
         isNull(s.win.removedAt),
+        ideas ? undefined : visibleReference(s.win.of),
         of && contactId
           ? or(eq(s.win.of, of), eq(s.win.contactId, contactId))
           : of

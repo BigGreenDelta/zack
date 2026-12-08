@@ -12,10 +12,11 @@ export function zackProvider(
   actorId: string,
   currentContext: () => Promise<OpContext>,
   dryRun: boolean,
+  entries = manifest,
 ): CodeProvider {
   return {
     namespace: "zack",
-    methods: manifest.map(({ name, kind }) => ({
+    methods: entries.map(({ name, kind }) => ({
       name,
       kind,
       async invoke(input, deadline) {

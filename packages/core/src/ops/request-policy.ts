@@ -1,5 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, isAreaOn } from "../areas.ts";
 import {
   type ActionMode,
   type AutonomyPreset,
@@ -78,6 +79,8 @@ export const setActionPolicy = defineOp({
   positional: ["agent", "actionKind", "mode"],
   input: z.strictObject({ agent: actorRef, actionKind, mode }),
   async handler(ctx, input) {
+    if (input.actionKind === "run-task" && !(await isAreaOn(ctx.db, "runner")))
+      throw areaDisabled("runner");
     if (ctx.actor.kind !== "human")
       forbidden("Only a human can manage agent action policy.");
     const [target] = await ctx.db

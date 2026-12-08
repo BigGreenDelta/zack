@@ -5,7 +5,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type Call, runKey } from "../../cli/src/keys.ts";
 import { zackProvider } from "../src/code/zack.ts";
-import { createTestDb } from "../src/db/testing.ts";
+import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
 import {
   type Actor,
   callOp,
@@ -69,6 +69,10 @@ beforeAll(async () => {
     .returning();
   owner = await provisionActor(database.db, a);
   member = await provisionActor(database.db, b);
+  await expect(client(owner)("key.list", {})).rejects.toMatchObject({
+    code: "area_disabled",
+  });
+  await enableTestAreas(database.db);
   await client(member)("agent.create", { handle: "reader-agent" });
   [agent] = await database.db
     .select()
@@ -161,7 +165,11 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
   await a("key.grant", { bundle: "staging", group: "Entwicklung" });
   await a("key.grant", { bundle: "finance", role: "member" });
   const ask = (names: string[]) =>
-    b("key.request", { names, reason: "Test integrations", minutes: 5 });
+    b("key.request", {
+      names,
+      reason: "Test fake_payment_provider",
+      minutes: 5,
+    });
   async function cards(batch: string) {
     return (await database.db.select().from(schema.request)).filter(
       (r) => r.approval?.review?.batch === batch,
@@ -367,6 +375,20 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
 it("binds encrypted versions to their workspace and name, rewraps without rewriting data and erases retained versions", async () => {
   const a = client(owner),
     b = client(agent);
+  for (const name of [
+    "PERL5OPT",
+    "RUBYOPT",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "GLIBC_TUNABLES",
+    "GCONV_PATH",
+    "PROMPT_COMMAND",
+    "NPM_CONFIG_PREFIX",
+  ]) {
+    await expect(
+      a("key.set", { name, credential: "fixture" }),
+    ).rejects.toMatchObject({ code: "validation" });
+  }
   const k = "ROTATION_KEY";
   const value = `unit-${randomBytes(24).toString("hex")}`;
   await b("key.set", { name: "NEW_AGENT_KEY", credential: "fixture-only" });

@@ -1,13 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { createServerFn } from "@tanstack/react-start";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
-import { desktopRelease } from "../server/desktop-downloads.server";
+import { type ReactNode, useState } from "react";
+import { getDesktopRelease, useDesktopPlatform } from "../lib/desktop-release";
 import { Button, ButtonLink } from "../ui/Button";
 import { IconCheck, IconCopy, IconDownload } from "../ui/icons";
-
-const getDesktopRelease = createServerFn({ method: "GET" }).handler(() =>
-  desktopRelease(),
-);
 
 export const Route = createFileRoute("/desktop-app")({
   loader: () => getDesktopRelease(),
@@ -25,24 +20,6 @@ const platforms = {
   "linux-x64": { name: "Linux", detail: "64 Bit", archive: "tar.gz" },
 };
 type Platform = keyof typeof platforms;
-
-function browserPlatform(): Platform | null {
-  const agent = navigator.userAgent;
-  if (/Android|iPhone|iPad|iPod/i.test(agent)) return null;
-  if (/Macintosh/i.test(agent) && navigator.maxTouchPoints < 2)
-    return "macos-universal";
-  if (/Windows/i.test(agent) && !/ARM/i.test(agent)) return "windows-x64";
-  if (/Linux.*x86_64/i.test(agent)) return "linux-x64";
-  return null;
-}
-
-function noPlatform() {
-  return null;
-}
-
-function subscribePlatform() {
-  return () => {};
-}
 
 const releaseDate = new Intl.DateTimeFormat("de-DE", {
   dateStyle: "long",
@@ -189,11 +166,7 @@ function Divider({ children }: { children: ReactNode }) {
 
 function Downloads() {
   const release = Route.useLoaderData();
-  const detected = useSyncExternalStore(
-    subscribePlatform,
-    browserPlatform,
-    noPlatform,
-  );
+  const detected = useDesktopPlatform();
   const preferred = detected ?? "macos-universal";
   const primary = release?.platforms[preferred];
   const mac = release?.platforms["macos-universal"];
@@ -256,17 +229,16 @@ function Downloads() {
             <h1 className="mt-3.5 text-[26px] leading-[30px] font-semibold tracking-[-0.025em] max-sm:mt-2.5 max-sm:text-[22px] max-sm:leading-[26px]">
               Desktop-App
             </h1>
-            {release && (
-              <p className="tabular mt-0.5 text-body text-text-2 max-sm:text-meta">
-                Version {release.version} ·{" "}
-                {releaseDate.format(new Date(release.date))}
-              </p>
-            )}
           </div>
         </header>
         {/* Phones cannot be told apart from an unknown computer; say it once. */}
         <p className="mt-5 text-center text-meta text-text-2 sm:hidden">
           Für Mac, Windows und Linux. Öffne diese Seite an deinem Rechner.
+        </p>
+
+        <p className="mt-5 text-center text-meta text-text-2">
+          Wenn du Zack 0.1.0 nutzt, lade die Desktop-App einmal neu herunter,
+          danach aktualisiert sie sich selbst.
         </p>
 
         {release && (primary || otherBuilds.length) ? (
@@ -289,6 +261,10 @@ function Downloads() {
                 >
                   {installer ? installer.title : `Zack für ${name}`}
                 </h2>
+                <p className="tabular mt-1 text-meta text-text-2">
+                  Version {primary.version} ·{" "}
+                  {releaseDate.format(new Date(primary.date))}
+                </p>
                 {installer && origin ? (
                   <>
                     <InstallerCommand
@@ -341,7 +317,7 @@ function Downloads() {
                   {primary ? "Andere Systeme" : "Downloads"}
                 </h2>
                 <ul className="grid gap-2.5 sm:grid-cols-2">
-                  {otherBuilds.map(({ platform, url, size }) => (
+                  {otherBuilds.map(({ platform, url, size, version, date }) => (
                     <li key={platform}>
                       <a
                         href={url}
@@ -350,6 +326,10 @@ function Downloads() {
                         <span className="min-w-0 flex-1">
                           <span className="block text-title font-semibold">
                             {platforms[platform].name}
+                          </span>
+                          <span className="tabular block text-meta text-text-2">
+                            Version {version} ·{" "}
+                            {releaseDate.format(new Date(date))}
                           </span>
                           <span className="tabular block text-meta text-text-2">
                             {platforms[platform].detail} · {megabytes(size)}
