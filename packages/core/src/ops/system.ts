@@ -84,11 +84,6 @@ const prime = defineOp({
   }),
   async handler(ctx, { since }) {
     const snapshot = async (db: RunContext["db"]) => {
-      const current = await db.query.actor.findFirst({
-        where: eq(s.actor.id, ctx.actor.id),
-      });
-      if (!current || current.disabledAt)
-        forbidden("This actor is disabled or no longer exists.");
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
       const [checkpoint] = await db
@@ -102,6 +97,18 @@ const prime = defineOp({
           ),
         )
         .limit(1);
+      const persists =
+        !ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now);
+      // A removed person has no valid credential left: say so before saying the actor is disabled.
+      if (persists && ctx.revalidateCredential)
+        await currentWriteActor(ctx, db);
+      else {
+        const current = await db.query.actor.findFirst({
+          where: eq(s.actor.id, ctx.actor.id),
+        });
+        if (!current || current.disabledAt)
+          forbidden("This actor is disabled or no longer exists.");
+      }
       const from = since === "last" ? checkpoint?.at : since;
       const seen = checkpoint?.after?.seen;
       const recent =
@@ -209,8 +216,7 @@ const prime = defineOp({
       ]);
       // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
       const after = { seen: atBoundary.map(({ id }) => id) };
-      if (!ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now)) {
-        if (ctx.revalidateCredential) await currentWriteActor(ctx, db);
+      if (persists) {
         if (ctx.deadline) {
           remainingTime(ctx.deadline);
           ctx.deadline.onWriteStart?.();
