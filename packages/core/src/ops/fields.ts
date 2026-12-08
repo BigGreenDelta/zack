@@ -78,6 +78,19 @@ const textLimits = {
   ideaShort: [600, 600],
   ideaNotes: [Infinity, 8000],
 };
+const textLimitLabels: Record<keyof typeof textLimits, string> = {
+  title: "Title",
+  body: "Body",
+  comment: "Comment",
+  timelineTitle: "Timeline title",
+  timelineBody: "Timeline body",
+  status: "Status",
+  doc: "Document",
+  docTitle: "Document title",
+  ideaTitle: "Idea title",
+  ideaShort: "Idea summary",
+  ideaNotes: "Idea notes",
+};
 export function checkText(
   ctx: OpContext,
   field: keyof typeof textLimits,
@@ -94,7 +107,7 @@ export function checkText(
     : 'Example: "The test link is missing. Request it from the owner."';
   if (length > cap)
     validation(
-      `Too long: ${length}/${cap} characters (limit ${cap}).`,
+      `${textLimitLabels[field]} is too long: ${length}/${cap} characters (limit ${cap}).`,
       example,
     );
   if (!agent) return;

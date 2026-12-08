@@ -180,8 +180,14 @@ function composerControls() {
     throw new Error(
       "Update the simplicity counter for the composer metadata row.",
     );
+  // The "more" disclosure (a button with aria-expanded) ends the count;
+  // whatever it reveals sits behind it.
+  const isMore = (child: ts.Node) =>
+    ts.isJsxElement(child) &&
+    tag(child.openingElement) === "button" &&
+    jsxAttribute(child.openingElement, "aria-expanded") !== undefined;
   const extraMarkup = row.parent.children
-    .filter((child) => !usesFields(child))
+    .filter((child) => !usesFields(child) && !isMore(child))
     .flatMap(jsx);
   if (
     extraMarkup.some(
