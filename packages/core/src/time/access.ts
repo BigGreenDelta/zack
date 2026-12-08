@@ -66,8 +66,7 @@ export async function checkEditable(
   config: Settings,
 ) {
   const own = await humanActor(ctx);
-  if (own.role === "owner") return;
-  if (own.id !== entry.actorId)
+  if (own.id !== entry.actorId && own.role !== "owner")
     forbidden("Ask the workspace owner to change another person's time.");
   const reason = await frozenReason(ctx, entry, config);
   if (reason) conflict(reason);
@@ -78,13 +77,13 @@ export async function frozenReason(
   config: Settings,
 ) {
   if (entry.invoiceRef)
-    return `Time is frozen by invoice ${entry.invoiceRef}. Ask the workspace owner to edit it.`;
+    return `Time is frozen by invoice ${entry.invoiceRef}. Remove the invoice reference with time.uninvoice before editing.`;
   const zone = timezone(ctx);
   const start = Date.parse(entry.startedAt);
   const end = entry.endedAt ? Date.parse(entry.endedAt) : ctx.now.getTime();
   const day = dayAt(start, zone);
   if (config.lockedUntil && day <= config.lockedUntil)
-    return `Time is locked through ${config.lockedUntil}. Ask the workspace owner to edit it.`;
+    return `Time is locked through ${config.lockedUntil}. Move or clear the lock date with time.settings_update before editing.`;
   const weeks = await ctx.db.query.timeWeek.findMany({
     where: (w, { and, eq, gte, lte }) =>
       and(
@@ -95,7 +94,7 @@ export async function frozenReason(
       ),
   });
   if (weeks.length)
-    return `The week of ${weeks[0].week} is approved. Ask the workspace owner to reopen it.`;
+    return `The week of ${weeks[0].week} is approved. Reopen it with time.reopen before editing.`;
   return null;
 }
 export async function linkedWeek(
@@ -111,5 +110,23 @@ export async function linkedWeek(
           and(eq(w.actorId, actorId), eq(w.week, date)),
       })
     )?.id ?? null
+  );
+}
+
+export async function checkTimeSnapshot(
+  ctx: OpContext,
+  snapshot: Record<string, unknown> | null,
+  config: Settings,
+) {
+  if (!snapshot) return;
+  await checkEditable(
+    ctx,
+    {
+      actorId: String(snapshot.actorId),
+      startedAt: String(snapshot.startedAt),
+      endedAt: snapshot.endedAt ? String(snapshot.endedAt) : null,
+      invoiceRef: snapshot.invoiceRef ? String(snapshot.invoiceRef) : null,
+    },
+    config,
   );
 }

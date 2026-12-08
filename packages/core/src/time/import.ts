@@ -16,6 +16,7 @@ import {
 } from "../ops/fields.ts";
 import { availableHandle } from "../ops/people.ts";
 import {
+  checkTimeSnapshot,
   frozenReason,
   linkedWeek,
   rates,
@@ -368,7 +369,18 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       counts.unchanged++;
       continue;
     }
-    const locked = prior && (await frozenReason(ctx, prior, config));
+    const locked =
+      (prior && (await frozenReason(ctx, prior, config))) ??
+      (await frozenReason(
+        ctx,
+        {
+          actorId: person.id,
+          startedAt,
+          endedAt,
+          invoiceRef: null,
+        },
+        config,
+      ));
     if (locked) {
       counts.frozenConflict++;
       conflicts.push({ clockifyId: row.id, reason: locked });
@@ -487,11 +499,17 @@ const revertImport = defineOp({
     if (reverted.length)
       conflict("One or more import batches have already been reverted.");
     const byId = new Map(records.map((record) => [record.id, record]));
+    const config = await settings(ctx);
     for (const id of ids.reverse()) {
       const record = byId.get(id);
       if (!record) validation("Pass only Clockify import event IDs.");
-      for (const change of [...record.changes].reverse())
+      for (const change of [...record.changes].reverse()) {
+        if (change.entity === "time_entry") {
+          await checkTimeSnapshot(ctx, change.before, config);
+          await checkTimeSnapshot(ctx, change.after, config);
+        }
         await ctx.audit.reverse(change, ctx.actor.kind);
+      }
       await ctx.audit.flush("Reverted a Clockify import batch.", id, {
         entity: record.entity,
         id: record.entityId,

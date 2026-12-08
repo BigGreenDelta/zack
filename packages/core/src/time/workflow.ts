@@ -5,6 +5,7 @@ import { conflict, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, projectRef, recordId, stamp } from "../ops/fields.ts";
 import {
+  checkEditable,
   entryActor,
   humanActor,
   rates,
@@ -313,6 +314,7 @@ const rerate = defineOp({
         entry.costRateCents === current.costRateCents
       )
         continue;
+      await checkEditable(ctx, entry, config);
       await ctx.audit.update("time_entry", entry, {
         ...current,
         updatedAt: stamp(ctx),

@@ -195,15 +195,40 @@ it("sets a cell without moving timers and reverts a split", async () => {
   });
 });
 
-it("freezes lock dates, approved weeks and invoiced entries and restores decisions", async () => {
+it("S20 rejects a stale stop, then targets the displayed timer and its undo", async () => {
+  const prior = await callOp(ctx(), "time.start", {
+    project: "time-test",
+    at: "2026-04-20T08:00:00Z",
+  });
+  const next = await callOp(ctx(), "time.start", {
+    project: "time-test",
+    at: "2026-04-20T09:00:00Z",
+  });
+  await expect(
+    callOp(ctx(), "time.stop", { id: prior.entry.id }),
+  ).rejects.toThrow("timer changed");
+  expect(await callOp(ctx(), "time.status", {})).toMatchObject({
+    entry: { id: next.entry.id },
+  });
+  const saved = await invokeOpWithEvents(ctx(), "time.stop", {
+    id: next.entry.id,
+  });
+  expect(saved.data).toMatchObject({ id: next.entry.id });
+  await callOp(ctx(), "history.revert", { id: saved.events?.[0] as string });
+  await callOp(ctx(), "time.stop", { id: next.entry.id });
+});
+
+it("S15 freezes lock dates, approved weeks and invoiced entries and restores decisions", async () => {
   const values = { project: "time-test", date: "2026-04-06", duration: 60 };
   const entry = await callOp(ctx(member), "time.add", values);
   await callOp(ctx(ownerAgent), "time.settings_update", {
     lockedUntil: values.date,
   });
-  await expect(
-    callOp(ctx(memberAgent), "time.delete", { id: entry.id }),
-  ).rejects.toThrow("locked through 2026-04-06");
+  for (const editor of [owner, ownerAgent, memberAgent]) {
+    await expect(
+      callOp(ctx(editor), "time.delete", { id: entry.id }),
+    ).rejects.toThrow(/locked through 2026-04-06.*lock date/);
+  }
   await callOp(ctx(), "time.settings_update", { lockedUntil: null });
   await callOp(ctx(member), "time.submit", { week: values.date });
   expect(await callOp(ctx(), "inbox.list", {})).toContainEqual(
@@ -222,6 +247,13 @@ it("freezes lock dates, approved weeks and invoiced entries and restores decisio
       description: "Updated",
     }),
   ).rejects.toThrow("week of 2026-04-06 is approved");
+  await expect(
+    callOp(ctx(ownerAgent), "time.update", {
+      id: entry.id,
+      start: "2026-04-07T04:00:00Z",
+      end: "2026-04-07T05:00:00Z",
+    }),
+  ).rejects.toThrow("time.reopen");
   await callOp(ctx(), "history.revert", { id: approved.events?.[0] as string });
   await callOp(ctx(), "time.reject", {
     actor: member.handle,
@@ -241,6 +273,11 @@ it("freezes lock dates, approved weeks and invoiced entries and restores decisio
       at: "2026-04-05T22:30:00Z",
     }),
   ).rejects.toThrow("invoice INV-001");
+  for (const editor of [owner, ownerAgent]) {
+    await expect(
+      callOp(ctx(editor), "time.delete", { id: entry.id }),
+    ).rejects.toThrow("time.uninvoice");
+  }
   await callOp(ctx(), "history.revert", { id: invoiced.events?.[0] as string });
   await callOp(ctx(member), "time.delete", { id: entry.id });
 });
@@ -289,7 +326,7 @@ it("conserves rounded cents across midnight, DST and multiple tags", async () =>
   await callOp(ctx(), "time.settings_update", { roundingMinutes: 0 });
 });
 
-it("flags a one-second overlap, duplicates, long days and a DST weekend without phantom gaps", async () => {
+it("ignores overlaps under two minutes and flags duplicates, long days and a DST weekend without phantom gaps", async () => {
   const common = { project: "time-test", actor: owner.handle };
   await callOp(ctx(), "time.add", {
     ...common,
@@ -299,12 +336,12 @@ it("flags a one-second overlap, duplicates, long days and a DST weekend without 
   await callOp(ctx(), "time.add", {
     ...common,
     start: "2026-03-29T04:00:59+02:00",
-    end: "2026-03-29T04:02:00+02:00",
+    end: "2026-03-29T04:02:59+02:00",
   });
   await callOp(ctx(), "time.add", {
     ...common,
     start: "2026-03-29T04:00:59+02:00",
-    end: "2026-03-29T04:02:00+02:00",
+    end: "2026-03-29T04:02:59+02:00",
   });
   await callOp(ctx(), "time.add", {
     ...common,
@@ -318,7 +355,7 @@ it("flags a one-second overlap, duplicates, long days and a DST weekend without 
   const { findings } = await callOp(ctx(ownerAgent), "time.audit", input);
   expect(findings).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ kind: "overlap", numbers: { seconds: 1 } }),
+      expect.objectContaining({ kind: "overlap", numbers: { seconds: 120 } }),
       expect.objectContaining({ kind: "duplicate" }),
       expect.objectContaining({ kind: "long_entry" }),
       expect.objectContaining({ kind: "long_day" }),
@@ -328,6 +365,9 @@ it("flags a one-second overlap, duplicates, long days and a DST weekend without 
       expect.objectContaining({ kind: "billable_without_description" }),
     ]),
   );
+  expect(findings.filter(({ kind }) => kind === "overlap")).toEqual([
+    expect.objectContaining({ numbers: { seconds: 120 } }),
+  ]);
   expect(findings).not.toContainEqual(
     expect.objectContaining({ kind: "missing_day", date: "2026-03-27" }),
   );
@@ -350,12 +390,25 @@ it("exports Clockify columns and protects files containing rates", async () => {
   await expect(getFile(ctx(memberAgent), csv.fileId)).rejects.toThrow(
     "File not found",
   );
+  await database.db
+    .update(schema.actor)
+    .set({ inviteEmail: "private-invite@example.test" })
+    .where(eq(schema.actor.id, owner.id));
+  const ownerCsv = await callOp(ctx(owner), "time.export", {
+    ...values,
+    kind: "detailed",
+    format: "csv",
+    showAmounts: false,
+  });
+  expect(ownerCsv.text).toContain("private-invite@example.test");
   const memberCsv = await callOp(ctx(member), "time.export", {
     ...values,
     kind: "detailed",
     format: "csv",
   });
   expect(memberCsv.text).not.toContain("Billable Rate");
+  expect(memberCsv.text).not.toContain(",Email,");
+  expect(memberCsv.text).not.toContain("private-invite@example.test");
   for (const [format, header] of [
     ["xlsx", "PK"],
     ["pdf", "%PDF"],
@@ -544,10 +597,14 @@ it("audits owner exceptions, agent authorship, long running time and task state"
     ref: "AUDIT-42",
     ids: [recorded.id],
   });
-  await callOp(ctx(ownerAgent, "2026-03-24T18:00:00Z"), "time.update", {
-    id: recorded.id,
-    description: "Corrected billing description",
-  });
+  // Simulate a historical edit made before all editors respected freezes.
+  await database.db
+    .update(schema.timeEntry)
+    .set({
+      description: "Corrected billing description",
+      updatedAt: "2026-03-24T18:00:00Z",
+    })
+    .where(eq(schema.timeEntry.id, recorded.id));
   const whileDone = await callOp(ctx(), "time.audit", {
     from: "2026-03-16",
     to: "2026-03-18",
@@ -799,7 +856,17 @@ it("S3 and S7 preserve frozen Clockify records and imported rates", async () => 
   };
   await callOp(ctx(), "time.import", {
     ...base,
-    entries: [fallback, approved, running],
+    entries: [
+      fallback,
+      approved,
+      running,
+      {
+        ...approved,
+        id: "rate-moved",
+        start: "2026-02-13T09:00:00Z",
+        end: "2026-02-13T10:00:00Z",
+      },
+    ],
   });
   await callOp(ctx(), "project.update", {
     slug: project,
@@ -834,10 +901,11 @@ it("S3 and S7 preserve frozen Clockify records and imported rates", async () => 
       entries: [
         { ...fallback, description: "Do not replace" },
         { ...approved, description: "Also locked" },
+        { ...approved, id: "rate-moved", description: "Destination locked" },
       ],
     });
     expect(result).toMatchObject({
-      counts: { frozenConflict: 2, updated: 0 },
+      counts: { frozenConflict: 3, updated: 0 },
       eventId: null,
     });
     expect(result.conflicts.map(({ reason }) => reason)).toEqual(

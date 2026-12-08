@@ -145,7 +145,8 @@ export const timeExport = defineOp({
   ) {
     const config = await settings(ctx);
     const zone = timezone(ctx);
-    const money = (showAmounts ?? true) && (await isTimeOwner(ctx));
+    const owner = await isTimeOwner(ctx);
+    const money = (showAmounts ?? true) && owner;
     if (ids && invoiceRef)
       validation("Choose either entry IDs or an invoice reference.");
     const exact = Boolean(ids || invoiceRef);
@@ -220,7 +221,7 @@ export const timeExport = defineOp({
             "Description",
             "Task",
             "User",
-            "Email",
+            ...(owner ? ["Email"] : []),
             "Tags",
             "Billable",
             "Start Date",
@@ -249,7 +250,7 @@ export const timeExport = defineOp({
                   row.entry.description,
                   row.task?.title ?? "",
                   row.person.name,
-                  row.email ?? "",
+                  ...(owner ? [row.email ?? ""] : []),
                   row.entry.tags.join(", "),
                   row.entry.billable ? "Yes" : "No",
                   dayAt(start, zone),
@@ -475,7 +476,7 @@ export const timeExport = defineOp({
       name: `${kind}-${dayAt(bounds.start, zone)}-${dayAt(bounds.end - 1, zone)}.${format}`,
       mime: mimeByFormat[format],
       data: bytes,
-      ownerOnly: money,
+      ownerOnly: money || (owner && kind === "detailed"),
     });
     return {
       fileId: file.id,

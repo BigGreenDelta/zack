@@ -337,6 +337,7 @@ async function inspect(
       active = active.filter((previous) => previous.end > next.start);
       for (const previous of active) {
         const seconds = elapsed(next.start, Math.min(next.end, previous.end));
+        if (seconds < 120) continue;
         add(
           "overlap",
           "error",

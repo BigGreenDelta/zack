@@ -23,7 +23,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
-import { checkEditable, isTimeOwner, settings } from "../time/access.ts";
+import { checkTimeSnapshot, isTimeOwner, settings } from "../time/access.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { defineOp } from "./define.ts";
 import {
@@ -479,24 +479,16 @@ const revert = defineOp({
       );
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
-      if (!money && change.entity === "time_entry") {
-        if (event.op === "time.rerate")
+      if (change.entity === "time_entry") {
+        if (!money && event.op === "time.rerate")
           forbidden("Ask the workspace owner to reverse a rate change.");
-        const config = await settings(ctx);
-        for (const snapshot of [change.before, change.after]) {
-          if (!snapshot) continue;
-          await checkEditable(
-            ctx,
-            {
-              actorId: String(snapshot.actorId),
-              startedAt: String(snapshot.startedAt),
-              endedAt: snapshot.endedAt ? String(snapshot.endedAt) : null,
-              invoiceRef: snapshot.invoiceRef
-                ? String(snapshot.invoiceRef)
-                : null,
-            },
-            config,
-          );
+        if (
+          !money ||
+          (event.op !== "time.invoice" && event.op !== "time.uninvoice")
+        ) {
+          const config = await settings(ctx);
+          await checkTimeSnapshot(ctx, change.before, config);
+          await checkTimeSnapshot(ctx, change.after, config);
         }
       }
       if (

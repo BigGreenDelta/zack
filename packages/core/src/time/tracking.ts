@@ -29,7 +29,6 @@ import {
   timezone,
 } from "./calendar.ts";
 import {
-  calculations,
   entryView,
   getEntry,
   queryEntries,
@@ -80,10 +79,30 @@ const startTimer = defineOp({
     actor: actorField,
     at,
     from: id.optional().describe("Copy fields from this earlier entry."),
+    stopDescription: description
+      .optional()
+      .describe("Description for the previous timer."),
+    previousId: id
+      .nullable()
+      .optional()
+      .describe(
+        "Expected running timer UUID, or null if no timer is expected.",
+      ),
   }),
   async handler(
     ctx,
-    { actor, task, project, description, billable, tags, at, from },
+    {
+      actor,
+      task,
+      project,
+      description,
+      billable,
+      tags,
+      at,
+      from,
+      stopDescription,
+      previousId,
+    },
   ) {
     const person = await subject(ctx, actor, true);
     const config = await settings(ctx);
@@ -92,8 +111,11 @@ const startTimer = defineOp({
     const target = await placement(ctx, project, task, base);
     const startedAt = at ? iso(at) : stamp(ctx);
     const previous = await activeEntry(ctx, person.id);
+    if (previousId !== undefined && previousId !== (previous?.id ?? null))
+      conflict("The running timer changed. Refresh and try again.");
     const stopped =
-      previous && (await stopEntry(ctx, config, previous, startedAt));
+      previous &&
+      (await stopEntry(ctx, config, previous, startedAt, stopDescription));
     const entry = await createEntry(ctx, config, person, target.project, {
       taskId: target.task?.id ?? null,
       description: description ?? base?.description ?? "",
@@ -128,12 +150,15 @@ const stopTimer = defineOp({
   summary: "Stop a person's running timer.",
   input: z.strictObject({
     actor: actorField,
+    id: id.optional().describe("Expected running timer UUID."),
     at,
     description: description.optional(),
   }),
-  async handler(ctx, { actor, at, description }) {
+  async handler(ctx, { actor, id, at, description }) {
     const person = await subject(ctx, actor, true);
     const running = await activeEntry(ctx, person.id);
+    if (id && id !== running?.id)
+      conflict("The running timer changed. Refresh and try again.");
     if (!running)
       conflict("No timer is running. Start a timer with time.start.");
     const config = await settings(ctx);
@@ -337,33 +362,13 @@ const split = defineOp({
       importFingerprint: ____,
       ...values
     } = entry;
-    const [invoiceRow] = entry.invoicedAt
-      ? await queryEntries(ctx, { entryIds: [id] })
-      : [];
-    const amounts = (start: number, end: number) => {
-      if (!invoiceRow) return {};
-      const { roundedSeconds, amountCents } = calculations(
-        ctx,
-        config,
-        invoiceRow,
-        true,
-        start,
-        end,
-      );
-      return {
-        invoiceBilledSeconds: roundedSeconds,
-        invoiceAmountCents: amountCents,
-      };
-    };
     const first = await ctx.audit.update("time_entry", entry, {
-      ...amounts(Date.parse(entry.startedAt), middle),
       endedAt: iso(at),
       cellDate: null,
       updatedAt: stamp(ctx),
     });
     const second = await ctx.audit.insert("time_entry", {
       ...values,
-      ...amounts(middle, Date.parse(entry.endedAt)),
       startedAt: iso(at),
       cellDate: null,
       updatedAt: stamp(ctx),
