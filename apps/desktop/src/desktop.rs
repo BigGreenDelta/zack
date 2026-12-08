@@ -182,17 +182,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opens_admin_routes_by_deep_link() {
-        assert_eq!(parse_link("zack://agents"), Some(Target::Screen(Screen::Agents)));
-        assert_eq!(parse_link("zack://projekte"), Some(Target::Screen(Screen::Projects)));
-    }
-
-    #[test]
     fn reads_task_screen_and_wiki_links() {
         assert_eq!(parse_link("zack://task/Z-12"), Some(Target::Task(12)));
         assert_eq!(parse_link("zack://task/12/"), Some(Target::Task(12)));
         assert_eq!(parse_link("zack://inbox"), Some(Target::Screen(Screen::Inbox)));
         assert_eq!(parse_link("zack://heute"), Some(Target::Screen(Screen::Today)));
+        assert_eq!(parse_link("zack://agents"), Some(Target::Screen(Screen::Agents)));
+        assert_eq!(parse_link("zack://projekte"), Some(Target::Screen(Screen::Projects)));
         assert_eq!(
             parse_link("zack://wiki/onboarding"),
             Some(Target::Doc("onboarding".into()))
