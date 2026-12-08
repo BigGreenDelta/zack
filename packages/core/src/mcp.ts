@@ -10,8 +10,9 @@ import {
   mcpFieldInstructions,
   toolAddress,
 } from "./tools.ts";
+import { zackVersion } from "./version.ts";
 
-export const zackVersion = "1.0.0";
+export { zackVersion };
 
 export function createZackMcp(
   manifest: ManifestEntry[],

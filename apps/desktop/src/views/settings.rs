@@ -447,7 +447,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
     } else {
         ("Einstellungen", content)
     };
-    let dialog = theme::sheet(
+    let dialog = theme::overlay_sheet(
         col()
             .key("settings")
             .role("dialog")
@@ -460,7 +460,6 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             .padding(20.0)
             .gap(12.0)
             .radius(24.0),
-        look.blur,
     )
     .child(
         row()
@@ -475,7 +474,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             )),
     )
     .child(content);
-    super::sheets::scrim("settings-overlay", look).child(
+    super::sheets::scrim("settings-overlay").child(
         col()
             .pin(Some(0.0), Some(36.0), Some(0.0), Some(18.0))
             .padding(12.0)
