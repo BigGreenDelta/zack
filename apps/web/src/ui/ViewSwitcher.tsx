@@ -1,0 +1,149 @@
+import { type KeyboardEvent, useId, useRef } from "react";
+import { cx } from "./cx";
+import { IconChevron, IconMore } from "./icons";
+import { Menu, type MenuEntry } from "./Menu";
+import type { PageTab } from "./PageTabs";
+
+/**
+ * The page-level view switch with the rare views folded away: the views a
+ * person uses every day are segments, the rest (graphs, matrices, maps) sit
+ * behind one "Mehr" segment at the end of the same capsule. When one of the
+ * folded views is open, that segment shows its name and is lit, so the
+ * person always knows where they are.
+ *
+ * Same contract as `PageTabs`: it goes in `PageHeader`'s `tabs` slot, the
+ * caller keeps the view in the URL and passes it as `value`. Arrow keys move
+ * between the segments; the "Mehr" segment opens a menu.
+ */
+export function ViewSwitcher<Id extends string>({
+  tabs,
+  value,
+  onChange,
+  secondary,
+  label,
+  moreLabel = "Mehr Ansichten",
+  extraItems,
+}: {
+  tabs: readonly PageTab<Id>[];
+  value: Id;
+  onChange: (id: Id) => void;
+  /** Ids of the views that live behind the menu. */
+  secondary: readonly Id[];
+  /** Accessible name of the switch, e.g. "Ansicht". */
+  label: string;
+  /** The menu's name; `null` shows only the three dots. */
+  moreLabel?: string | null;
+  /** Actions that go into the same menu, below the views. */
+  extraItems?: MenuEntry[];
+}) {
+  const base = useId();
+  const more = useRef<HTMLButtonElement>(null);
+  const extra = tabs.filter((tab) => secondary.includes(tab.id));
+  const primary = tabs.filter((tab) => !secondary.includes(tab.id));
+  const active = extra.find((tab) => tab.id === value);
+  const hasMenu = extra.length > 0 || (extraItems?.length ?? 0) > 0;
+  const index = Math.max(
+    0,
+    primary.findIndex((tab) => tab.id === value),
+  );
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const step =
+      event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    // From the "Mehr" segment only the way back counts.
+    const fromMore = event.target === more.current;
+    if (fromMore && step > 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const at = fromMore ? primary.length : index;
+    const next = at + step;
+    if (next >= primary.length) {
+      if (hasMenu) more.current?.focus();
+      return;
+    }
+    const tab = primary[Math.max(0, next)];
+    if (!tab) return;
+    onChange(tab.id);
+    document.getElementById(`${base}-${tab.id}`)?.focus();
+  };
+
+  return (
+    <div className="no-scrollbar -mx-1 overflow-x-auto px-1 py-0.5">
+      <div
+        role="tablist"
+        aria-label={label}
+        className="segmented"
+        onKeyDown={onKeyDown}
+      >
+        {primary.map((tab) => (
+          <button
+            key={tab.id}
+            id={`${base}-${tab.id}`}
+            type="button"
+            role="tab"
+            aria-selected={tab.id === value}
+            tabIndex={
+              tab.id === value || (!active && tab === primary[0] && index === 0)
+                ? 0
+                : -1
+            }
+            title={tab.hint}
+            onClick={() => onChange(tab.id)}
+            className="segment outline-none focus-visible:outline-solid"
+          >
+            {tab.label}
+            {tab.count !== undefined && (
+              <span className="tabular font-normal text-text-3">
+                {tab.count}
+              </span>
+            )}
+          </button>
+        ))}
+        {hasMenu && (
+          <Menu
+            align="end"
+            trigger={
+              <button
+                ref={more}
+                type="button"
+                role="tab"
+                aria-selected={active !== undefined}
+                aria-label={
+                  active ? undefined : (moreLabel ?? "Mehr Ansichten")
+                }
+                title={active ? undefined : (moreLabel ?? "Mehr Ansichten")}
+                tabIndex={active ? 0 : -1}
+                className={cx(
+                  "segment outline-none focus-visible:outline-solid",
+                  !active && moreLabel === null && "px-3",
+                )}
+              >
+                {active ? (
+                  active.label
+                ) : moreLabel === null ? (
+                  <IconMore size={14} />
+                ) : (
+                  moreLabel
+                )}
+                {(active || moreLabel !== null) && (
+                  <IconChevron size={11} className="rotate-90 opacity-70" />
+                )}
+              </button>
+            }
+            items={[
+              ...extra.map((tab) => ({
+                label: String(tab.label),
+                onSelect: () => onChange(tab.id),
+              })),
+              ...(extra.length && extraItems?.length
+                ? (["separator"] as const)
+                : []),
+              ...(extraItems ?? []),
+            ]}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

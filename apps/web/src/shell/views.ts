@@ -1,0 +1,28 @@
+/**
+ * The views of the areas that have more than a person needs every day: the
+ * ones shown as tabs and the ones behind the "Mehr Ansichten" menu. One list
+ * per area, so the pages and a test that counts them read the same thing.
+ *
+ * Budget: at most three tabs per area for a member, four for an owner; the
+ * menu is not counted.
+ */
+
+/** A project's page: tasks and timeline; the graph is in the menu. */
+export const projectTabs = ["aufgaben", "timeline"] as const;
+export const projectMoreViews = ["graph"] as const;
+
+/** Alle: the graph is in the menu. */
+export const alleMoreViews = ["graph"] as const;
+
+/** Ideen: the wall and the archive; the rest is in the menu. */
+export const ideaTabs = ["wand", "archiv"] as const;
+export const ideaMoreViews = [
+  "pipeline",
+  "matrix",
+  "experimente",
+  "vorlagen",
+] as const;
+
+/** Asse: overview, contacts and proof; products, levers and the map are in the menu. */
+export const asseTabs = ["ueberblick", "kontakte", "erfolge"] as const;
+export const asseMoreViews = ["produkte", "hebel", "karte"] as const;
