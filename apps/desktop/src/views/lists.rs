@@ -109,6 +109,18 @@ pub fn view(state: &State, look: Look) -> El {
         .child(column.child(list))
 }
 
+/// Room under the last row so it rests above the floating "Neue Aufgabe" pill (52 pt tall,
+/// 18 pt off the bottom) when the list is scrolled to its end.
+const PILL_CLEARANCE: f32 = 104.0;
+
+/// Rows fade into the background over the bottom 96 pt while more of the list hides below, so
+/// text never runs into the pill; the top fades softly once rows scroll under the header.
+fn under_pill() -> rune::ScrollFade {
+    // The pill covers the bottom ~70 pt of the 96: keep rows almost clear there, then ramp up.
+    let end = rune::ScrollFade::strength(96.0).full_at(32.0).stops(&[(0.7, 0.08), (0.85, 0.45)]);
+    rune::ScrollFade::strength(16.0).with_end(end)
+}
+
 fn list(state: &State, tasks: &[&Task], look: Look) -> El {
     let screen = state.model.screen;
     let mut list = col()
@@ -119,8 +131,9 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         .shrink()
         .min_h(0.0)
         .gap(2.0)
-        .pb(96.0)
-        .scroll(ScrollSpec { stick_bottom: false });
+        .pb(PILL_CLEARANCE)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_fade(under_pill());
     if tasks.is_empty() {
         let caption = match screen {
             Screen::Pinnwand => "Die Pinnwand ist leer.",
@@ -442,8 +455,9 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
             .min_w(0.0)
             .h_full()
             .gap(8.0)
-            .pb(96.0)
+            .pb(PILL_CLEARANCE)
             .scroll(ScrollSpec { stick_bottom: false })
+            .scroll_fade(under_pill())
             .child(
                 row()
                     .h(28.0)

@@ -7,18 +7,10 @@ use crate::{
 use rune::{Drag, Live, Phase, ScrollSpec, Spring, SpringPair};
 
 const DURATION: f64 = 0.42;
-const CARD_HEIGHT: f32 = 330.0;
-
-/// Answer cards grow with their options so every choice shows without scrolling.
-fn card_height(item: &InboxItem) -> f32 {
-    let options = item
-        .task
-        .as_ref()
-        .and_then(|t| t.options.as_ref())
-        .filter(|_| item.kind == InboxKind::Answer)
-        .map_or(0, |o| o.len().min(4));
-    (236.0 + options as f32 * 58.0).max(CARD_HEIGHT)
-}
+/// A card is as tall as what it says, from a short assignment up to four answer options;
+/// anything longer scrolls inside it.
+const CARD_MIN: f32 = 200.0;
+const CARD_MAX: f32 = 468.0;
 const WIDTH: f32 = 560.0;
 const THRESHOLD: f32 = 96.0;
 
@@ -52,7 +44,7 @@ pub fn view(state: &State, look: Look) -> El {
         if let Some(flight) = &state.flight {
             empty = col()
                 .w_full()
-                .child(col().w_full().h(card_height(&flight.item)).px(16.0).child(outgoing(state, flight)))
+                .child(col().w_full().h(CARD_MIN).px(16.0).child(outgoing(state, flight)))
                 .child(empty);
         }
         if state.undo.is_some() {
@@ -60,23 +52,19 @@ pub fn view(state: &State, look: Look) -> El {
         }
         return wrap(column.child(empty));
     };
-    let height = card_height(item);
-    let mut stack = col()
-        .key("inbox-stack")
-        .w_full()
-        .h(height + 26.0)
-        .px(16.0);
+    // The card sits in the flow and sizes the stack; the cards behind it peek out underneath.
+    let mut stack = col().key("inbox-stack").w_full().px(16.0).pb(26.0);
     for (depth, inset) in [(2usize, 32.0), (1, 16.0)] {
         if waiting > depth {
             stack = stack.child(tile(
-                el().pin(Some(16.0 + inset), Some(0.0), Some(16.0 + inset), None)
-                    .h(height + inset * 0.8)
+                el().pin(Some(16.0 + inset), Some(0.0), Some(16.0 + inset), Some(26.0 - inset * 0.8))
                     .radius(26.0),
             )
             .opacity(1.0 - depth as f32 * 0.25));
         }
     }
     let mut card = card_face(state, item, true, look)
+        .w_full()
         .key(format!("card-{}", item.id))
         .live_offset(state.drag.smooth(Spring::new(0.24, 0.0)))
         .on_drag(move |state: &mut State, drag, tx| drag_card(state, drag, tx, look.reduced));
@@ -133,8 +121,8 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
     let data = state.model.data.as_ref();
     let mut card = sheet(
         col()
-            .pin(Some(16.0), Some(0.0), Some(16.0), None)
-            .h(card_height(item))
+            .min_h(CARD_MIN)
+            .max_h(CARD_MAX)
             .radius(26.0)
             .padding(22.0)
             .gap(14.0),
@@ -246,6 +234,7 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
 
 fn outgoing(state: &State, flight: &Flight) -> El {
     card_face(state, &flight.item, false, Look { vibrancy: false, blur: false, reduced: true })
+        .pin(Some(16.0), Some(0.0), Some(16.0), None)
         .key(format!("flight-{}", flight.item.id))
         .live_offset(flight.offset.smooth(Spring::new(0.3, 0.0)))
 }

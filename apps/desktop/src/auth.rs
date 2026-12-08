@@ -259,6 +259,9 @@ impl State {
                 self.config = Some(config);
                 self.connect();
                 tx.blur();
+                if let Some(target) = self.link.take() {
+                    self.go_to(target, tx);
+                }
             }
             Ok(Outcome::CodeSent(email)) => {
                 self.sign_in.sent_to = Some(email);

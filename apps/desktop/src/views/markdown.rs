@@ -171,9 +171,11 @@ fn inline(source: &str, color: Color) -> (String, Vec<Span>, Vec<(std::ops::Rang
                 continue;
             }
         }
-        let next = rest[1..]
+        // Step past the first scalar, not the first byte: German text starts with Ü or Ä.
+        let first = rest.chars().next().map_or(1, char::len_utf8);
+        let next = rest[first..]
             .find(['*', '`', '[', '_'])
-            .map_or(rest.len(), |i| i + 1);
+            .map_or(rest.len(), |i| i + first);
         text.push_str(&rest[..next]);
         rest = &rest[next..];
     }
@@ -354,5 +356,10 @@ mod tests {
         assert_eq!(text, "Ein fetter Satz mit Link.");
         assert_eq!(spans.len(), 2);
         assert_eq!(links[0].1, "/wiki/a");
+        // German text: segments that start with a multibyte character.
+        let (text, spans, _) = inline("Überblick: **Fett**–weiter, *kursiv*ä und `Code`ß", text_1());
+        assert_eq!(text, "Überblick: Fett–weiter, kursivä und Codeß");
+        assert_eq!(spans.len(), 3);
+        assert!(blocks("Überblick\n\n- Ärzte").len() == 2);
     }
 }
