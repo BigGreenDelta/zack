@@ -1,6 +1,6 @@
 use super::*;
+use crate::memo_audio::Player;
 use crate::{api::Task, voice::Playback};
-use rune::{Player, PlayerState};
 
 fn time(seconds: usize) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -10,13 +10,58 @@ fn player_caption(player: Option<&Player>) -> String {
     let Some(player) = player else {
         return "0:00".into();
     };
-    if matches!(player.state(), PlayerState::Failed(_)) {
+    if player.failed() {
         return "Nicht abspielbar".into();
     }
     let position = time(player.time() as usize);
     player.duration().map_or_else(
         || position.clone(),
         |length| format!("{position} / {}", time(length as usize)),
+    )
+}
+
+fn position(key: &str, player: &Player) -> Option<El> {
+    let duration = player
+        .duration()
+        .filter(|duration| duration.is_finite() && *duration > 0.0)?;
+    let seconds = player.time().clamp(0.0, duration);
+    let click = player.clone();
+    let keyboard = player.clone();
+    Some(
+        el().key(key)
+            .role("slider")
+            .label("Position")
+            .range_value(seconds, 0.0, duration)
+            .w(84.0)
+            .h(24.0)
+            .center()
+            .focusable(true)
+            .focus_ring(2.0, 2.0, strom())
+            .on_press_tx_any(move |tx| {
+                if let Some(point) = tx.press_point().filter(|point| point.w > 0.0) {
+                    click.seek(f64::from((point.x / point.w).clamp(0.0, 1.0)) * duration);
+                }
+            })
+            .on_key_any(move |event, _| {
+                let time = keyboard.time();
+                let next = match event.key {
+                    rune::Key::Left | rune::Key::Down => time - 5.0,
+                    rune::Key::Right | rune::Key::Up => time + 5.0,
+                    rune::Key::Home => 0.0,
+                    rune::Key::End => duration,
+                    _ => return false,
+                };
+                keyboard.seek(next.clamp(0.0, duration));
+                true
+            })
+            .child(
+                well(el().w(84.0).h(4.0).radius(2.0)).child(
+                    el().w(84.0 * (seconds / duration) as f32)
+                        .h(4.0)
+                        .radius(2.0)
+                        .fill(strom()),
+                ),
+            ),
     )
 }
 
@@ -60,6 +105,12 @@ pub fn controls(state: &State) -> El {
                     .truncate()
                     .min_w(0.0)
                     .grow(1.0),
+            )
+            .children(
+                attachment
+                    .player
+                    .as_ref()
+                    .and_then(|player| position("preview-position", player)),
             )
             .child(label(
                 player_caption(attachment.player.as_ref()),
@@ -127,6 +178,10 @@ pub fn player(state: &State, task: &Task, context: &str) -> Option<El> {
                 if playing { &icons::PAUSE } else { &icons::PLAY },
                 move |state, tx| state.play_memo(&file, tx),
             ))
+            .children(playback.and_then(|playback| match playback {
+                Playback::Ready { player, .. } => position(&format!("position-{key}"), player),
+                _ => None,
+            }))
             .child(label(caption, META, text_2()).role("status")),
     ))
 }
@@ -204,27 +259,24 @@ pub fn detail(state: &State, task: &Task) -> Option<El> {
 
 pub fn created(state: &State, look: Look) -> Option<El> {
     let num = state.voice.created?;
-    Some(
-        float(
-            row()
-                .key("created-task-toast")
-                .role("status")
-                .padding(10.0)
-                .gap(10.0)
-                .center_y()
-                .radius(16.0)
-                .child(label(format!("Angelegt · Z-{num}"), META_STRONG, text_1()))
-                .child(ghost(
-                    "open-created-task",
-                    "Öffnen",
-                    None,
-                    move |state, tx| {
-                        state.voice.created = None;
-                        state.open_task(num, tx);
-                    },
-                )),
-            look.blur,
-        )
-        .pin(None, Some(18.0), Some(18.0), None),
-    )
+    Some(float(
+        row()
+            .key("created-task-toast")
+            .role("status")
+            .padding(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(16.0)
+            .child(label(format!("Angelegt · Z-{num}"), META_STRONG, text_1()))
+            .child(ghost(
+                "open-created-task",
+                "Öffnen",
+                None,
+                move |state, tx| {
+                    state.voice.created = None;
+                    state.open_task(num, tx);
+                },
+            )),
+        look.blur,
+    ))
 }

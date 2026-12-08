@@ -16,7 +16,6 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
             .key("task-panel")
             .role("dialog")
             .label("Aufgabendetails")
-            .modal_trap()
             .pin(None, Some(top), Some(10.0), Some(10.0))
             .w(468.0)
             .radius(22.0)
@@ -152,8 +151,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         );
     sheet = sheet.child(head).child(body).child(footer);
     // Clicks beside the sheet close it.
-    el().key("detail-overlay")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    super::capture::drop_target(el().key("detail-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap())
         .child(
             layer()
                 .fill(shade(0.25))

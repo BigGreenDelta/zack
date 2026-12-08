@@ -2,12 +2,11 @@ use crate::{
     State, Submitted,
     api::{self, Edit, Loaded, NewTask, Page},
     config::Config,
+    memo_audio::{Player, Prepared, UNPLAYABLE},
     transcripts::Source,
 };
 use reqwest::blocking::{Client, multipart};
-use rune::{
-    AudioInputConfig, AudioInputError, AudioInputState, AudioInputStream, Player, Tx, WakeKey,
-};
+use rune::{AudioInputConfig, AudioInputError, AudioInputState, AudioInputStream, Tx, WakeKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -44,6 +43,7 @@ pub struct Voice {
     pub created: Option<u32>,
     pub created_until: Option<f64>,
     upload: Option<Upload>,
+    preview: Option<Receiver<Result<Prepared, String>>>,
     next_poll: f64,
     reading: Option<String>,
 }
@@ -81,8 +81,12 @@ struct Upload {
 }
 
 pub enum Playback {
-    Loading(String, Receiver<Result<NamedTempFile, String>>),
-    Ready { id: String, player: Player, _file: NamedTempFile },
+    Loading(String, Receiver<Result<(Prepared, NamedTempFile), String>>),
+    Ready {
+        id: String,
+        player: Player,
+        _file: NamedTempFile,
+    },
     Failed(String),
 }
 
@@ -160,6 +164,7 @@ impl State {
 
     pub fn discard_voice(&mut self) {
         self.voice.attachment = None;
+        self.voice.preview = None;
         self.voice.recording = None;
         self.voice.error = None;
     }
@@ -201,17 +206,35 @@ impl State {
     }
 
     pub fn preview_voice(&mut self, _: &mut Tx) {
-        if let Some(attachment) = &mut self.voice.attachment {
-            if let Some(player) = &attachment.player {
-                toggle(player);
-            } else {
-                let player = Player::audio(attachment.path.clone());
-                if let Some(wake) = &self.waker {
-                    player.set_waker(wake.clone());
+        let Some(attachment) = &self.voice.attachment else {
+            return;
+        };
+        if let Some(player) = &attachment.player {
+            toggle(player);
+            return;
+        }
+        if self.voice.preview.is_some() {
+            return;
+        }
+        let path = attachment.path.clone();
+        let temp = attachment._temp.clone();
+        let wake = self.waker.clone();
+        let (sender, receiver) = mpsc::channel();
+        if thread::Builder::new()
+            .name("zack-preview".into())
+            .spawn(move || {
+                let prepared = Prepared::read(&path);
+                drop(temp);
+                let _ = sender.send(prepared);
+                if let Some(wake) = wake {
+                    wake();
                 }
-                player.play();
-                attachment.player = Some(player);
-            }
+            })
+            .is_ok()
+        {
+            self.voice.preview = Some(receiver);
+        } else {
+            self.voice.error = Some(UNPLAYABLE.into());
         }
     }
 
@@ -270,7 +293,12 @@ impl State {
     }
 
     pub fn play_memo(&mut self, id: &str, _: &mut Tx) {
-        if let Some(Playback::Ready { id: playing, player, .. }) = &self.voice.playback {
+        if let Some(Playback::Ready {
+            id: playing,
+            player,
+            ..
+        }) = &self.voice.playback
+        {
             if playing == id {
                 toggle(player);
                 return;
@@ -290,7 +318,11 @@ impl State {
         let launched = thread::Builder::new()
             .name("zack-memo".into())
             .spawn(move || {
-                let _ = sender.send(download(&config, &file_id));
+                let result = download(&config, &file_id).and_then(|file| {
+                    let prepared = Prepared::read(file.path())?;
+                    Ok((prepared, file))
+                });
+                let _ = sender.send(result);
                 if let Some(wake) = wake {
                     wake();
                 }
@@ -326,11 +358,9 @@ impl State {
             }
         }
         if self.pending.is_none() {
-            let uploaded = self
-                .voice
-                .upload
-                .as_ref()
-                .and_then(|upload| receive(&upload.result, "Hochladen fehlgeschlagen.").map(Result::flatten));
+            let uploaded = self.voice.upload.as_ref().and_then(|upload| {
+                receive(&upload.result, "Hochladen fehlgeschlagen.").map(Result::flatten)
+            });
             if let Some(result) = uploaded {
                 let Some(mut upload) = self.voice.upload.take() else {
                     return changed;
@@ -348,19 +378,36 @@ impl State {
                 changed = true;
             }
         }
-        if let Some(Playback::Loading(id, rx)) = &self.voice.playback {
-            if let Some(result) = receive(rx, "Nicht abspielbar").map(Result::flatten) {
-                self.voice.playback = Some(match result {
-                    Ok(file) => {
-                        let player = Player::audio(file.path().to_path_buf());
-                        if let Some(wake) = &self.waker {
-                            player.set_waker(wake.clone());
-                        }
+        let preview = self
+            .voice
+            .preview
+            .as_ref()
+            .and_then(|rx| receive(rx, UNPLAYABLE).map(Result::flatten));
+        if let Some(result) = preview {
+            self.voice.preview = None;
+            if let Some(attachment) = &mut self.voice.attachment {
+                match result.and_then(|prepared| prepared.player(self.waker.as_ref())) {
+                    Ok(player) => {
                         player.play();
-                        Playback::Ready { id: id.clone(), player, _file: file }
+                        attachment.player = Some(player);
                     }
-                    Err(_) => Playback::Failed(id.clone()),
+                    Err(error) => self.voice.error = Some(error),
+                }
+            }
+            changed = true;
+        }
+        if let Some(Playback::Loading(id, rx)) = &self.voice.playback {
+            if let Some(result) = receive(rx, UNPLAYABLE).map(Result::flatten) {
+                let ready = result.and_then(|(prepared, file)| {
+                    let player = prepared.player(self.waker.as_ref())?;
+                    player.play();
+                    Ok(Playback::Ready {
+                        id: id.clone(),
+                        player,
+                        _file: file,
+                    })
                 });
+                self.voice.playback = Some(ready.unwrap_or_else(|_| Playback::Failed(id.clone())));
                 changed = true;
             }
         }

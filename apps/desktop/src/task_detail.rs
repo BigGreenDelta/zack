@@ -132,12 +132,10 @@ impl State {
         }
         let value = inline.value.text.trim();
         let patch = match inline.field {
-            TextField::Title if value.is_empty() => {
-                inline.error = Some("Gib einen Titel ein.".into());
-                return;
+            TextField::Title => {
+                let title = value.split_whitespace().collect::<Vec<_>>().join(" ");
+                (!title.is_empty() && title != panel.task.title).then(|| json!({ "title": title }))
             }
-            TextField::Title if value == panel.task.title => None,
-            TextField::Title => Some(json!({ "title": value })),
             TextField::Body if value == panel.task.body.as_deref().unwrap_or_default() => None,
             TextField::Body => Some(json!({ "body": (!value.is_empty()).then_some(value) })),
         };
