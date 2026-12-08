@@ -560,6 +560,7 @@ type InboxCard = {
   task: number | null;
   title: string | null;
   requestId: string | null;
+  from?: string | null;
   card: string;
   role: "blocker" | "record";
 };

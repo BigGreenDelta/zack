@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
+import { isBurstCard } from "@zack/core/inbox-cards";
 import { useState } from "react";
 import { ideaId } from "../../ideas/model";
 import { useActors } from "../../shell/data";
@@ -159,6 +160,8 @@ const rank: Partial<Record<InboxKind, number>> = {
 
 /** The rows this card draws; which rows are one card is the server's `card`. */
 function groupKey(item: InboxItem) {
+  // A batch of drafts is the burst card's (burst.card.tsx).
+  if (isBurstCard(item.card)) return null;
   if (item.portfolioSuggestionId) return item.card;
   if (!TASK_KINDS.includes(item.kind)) return null;
   if (item.task == null && item.idea == null) return null;
