@@ -105,7 +105,10 @@ function checkSources(sources: (typeof s.source.$inferSelect)[]) {
 }
 
 function checkRuns(runs: (typeof s.agentRun.$inferSelect)[]) {
-  const active = runs.filter(({ state }) => state === "running");
+  const active = runs.filter(
+    ({ state, workerId, endedAt }) =>
+      state === "running" || (workerId && state === "needs_input" && !endedAt),
+  );
   if (active.length)
     blocked(
       "Cancel or finish active runs before changing their tasks.",

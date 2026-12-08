@@ -1,9 +1,6 @@
 /**
- * Operations planned by the open `runner` branch (`stecker-6-runner.md`) that
- * Zack's workflow skills intentionally target. Remove each entry once the
- * branch lands in `packages/core/src/ops`.
+ * Operations planned by open branches that Zack's workflow skills already
+ * name. Empty while every named operation exists in `packages/core/src/ops`;
+ * add an entry only for a branch that is still open, and remove it on merge.
  */
-export const upcomingSkillOperations = new Set([
-  "worker.assign",
-  "worker.list",
-]);
+export const upcomingSkillOperations = new Set<string>([]);
