@@ -433,6 +433,14 @@ it("allows a sender to withdraw queued work before launch and leaves the reason 
   ).toMatchObject({ status: "trash" });
   await expect(start()).rejects.toThrow();
   expect(
+    (await callOp(ctx(agent, -5), "request.wait", { since: 0, seconds: 0 }))
+      .events,
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "withdrawn", requestId: row.id }),
+    ]),
+  );
+  expect(
     await callOp(ctx(sender, -5), "comment.list", { id: origin.num }),
   ).toEqual(
     expect.arrayContaining([
