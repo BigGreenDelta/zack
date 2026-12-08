@@ -52,17 +52,15 @@ const draft = defineOp({
       invoiced: false,
       onlyFinished: true,
     });
-    const first = rows.reduce(
-      (day, row) =>
-        dayAt(Date.parse(row.entry.startedAt), zone) < day
-          ? dayAt(Date.parse(row.entry.startedAt), zone)
-          : day,
-      to ?? today,
-    );
-    const last = rows.reduce((day, row) => {
-      const end = dayAt(Date.parse(row.entry.endedAt as string) - 1, zone);
-      return end > day ? end : day;
-    }, from ?? first);
+    // Local days the open entries span, oldest first.
+    const spanned = rows
+      .flatMap((row) => [
+        dayAt(Date.parse(row.entry.startedAt), zone),
+        dayAt(Date.parse(row.entry.endedAt as string) - 1, zone),
+      ])
+      .sort();
+    const first = spanned[0] ?? to ?? today;
+    const last = spanned.at(-1) ?? first;
     const fromDay = from ?? first;
     const toDay = to ?? (rows.length ? last : today);
     const positions = new Map<
