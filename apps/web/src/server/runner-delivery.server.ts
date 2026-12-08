@@ -1,11 +1,13 @@
 import { createHmac } from "node:crypto";
-import type { WorkNotice } from "@zack/core";
+import type { Db, WorkNotice } from "@zack/core";
 import { slackClient } from "./slack/client";
 import { slackConfig } from "./slack/config";
+import { postOnce } from "./slack/outbox";
 
 export function workNotifier(
   env = process.env,
   request: (url: URL, init: RequestInit) => Promise<Response> = fetch,
+  db?: Db,
 ) {
   const origin = env.BETTER_AUTH_URL;
   const slack = slackConfig(env);
@@ -15,12 +17,11 @@ export function workNotifier(
     if (!origin) throw new Error("Missing public Zack origin.");
     const link = new URL(`/?t=${task}`, origin).href;
     if (delivery.mode === "slack") {
-      if (!slack || !delivery.slackUser)
+      if (!slack || !db || !delivery.slackUser)
         throw new Error("Slack delivery unavailable.");
-      await slackClient(slack).post({
+      await postOnce(db, slackClient(slack), `worker-assignment:${id}`, {
         channel: delivery.destination,
         text: `<@${delivery.slackUser}> <${link}|Aufgabe Z-${task}>`,
-        metadata: { event_type: "zack_assignment", event_payload: { id } },
       });
       return;
     }

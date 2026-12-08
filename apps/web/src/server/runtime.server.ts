@@ -59,7 +59,7 @@ function createRuntime() {
     }
     if (config || process.env.ZACK_RUNNER_WEBHOOKS) {
       try {
-        const send = workNotifier();
+        const send = workNotifier(process.env, fetch, db);
         let sending = false;
         const drainNotices = () => {
           if (sending) return;
