@@ -1972,7 +1972,18 @@ const assumptionRemove = defineOp({
     const existing = found(row, "Assumption");
     if (ctx.actor.kind === "agent" && existing.creatorId !== ctx.actor.id)
       forbidden("Agents may only remove assumptions they created.");
+    const linkedEvidence = await ctx.db
+      .select()
+      .from(s.evidence)
+      .where(eq(s.evidence.assumptionId, existing.id));
+    for (const ev of linkedEvidence) {
+      await ctx.audit.update("evidence", ev, { assumptionId: null });
+    }
     await ctx.audit.remove("assumption", existing);
+    await ctx.audit.flush("Remove an assumption.", undefined, {
+      entity: "assumption",
+      id: existing.id,
+    });
     return { removed: true, id };
   },
 });
