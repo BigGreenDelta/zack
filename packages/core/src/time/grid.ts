@@ -259,7 +259,13 @@ async function setCell(
     endedAt: iso(start + length),
     taskId,
     cellDate: day,
-    description: text ?? (previous?.description || defaultDescription || ""),
+    description:
+      text ??
+      (previous?.description ||
+        defaultDescription ||
+        (config.requireDescription
+          ? (target.task?.title ?? target.project?.name ?? "Stundenzettel")
+          : "")),
   };
   requirement(config, projectId, values.description, true);
   if (previous) {

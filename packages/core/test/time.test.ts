@@ -983,3 +983,51 @@ it("S26 totals every entry of an invoice independently of the entry cursor", asy
     "workspace owner",
   );
 });
+
+it("S19 copies week totals with required descriptions", async () => {
+  const task = await callOp(ctx(), "task.create", {
+    title: "Copy this task's time",
+    project: "time-test",
+  });
+  const rows = [
+    { date: "2026-01-05", task: task.num, duration: 30, expected: task.title },
+    {
+      date: "2026-01-06",
+      project: "time-test",
+      duration: 45,
+      expected: "Time Test",
+    },
+    { date: "2026-01-07", duration: 60, expected: "Stundenzettel" },
+  ];
+  await callOp(ctx(), "time.settings_update", {
+    requireDescription: true,
+    requireProject: false,
+  });
+  try {
+    for (const { expected: _, ...row } of rows)
+      await callOp(ctx(), "time.add", { ...row, description: "Original work" });
+    await callOp(ctx(), "time.copy_week", {
+      from: "2026-01-05",
+      to: "2026-01-12",
+      withTime: true,
+    });
+    const { entries } = await callOp(ctx(), "time.list", {
+      actor: owner.handle,
+      from: "2026-01-12",
+      to: "2026-01-18",
+    });
+    expect(
+      entries.map(({ description, seconds }) => ({ description, seconds })),
+    ).toEqual(
+      rows.toReversed().map(({ expected, duration }) => ({
+        description: expected,
+        seconds: duration * 60,
+      })),
+    );
+  } finally {
+    await callOp(ctx(), "time.settings_update", {
+      requireDescription: false,
+      requireProject: true,
+    });
+  }
+});

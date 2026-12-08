@@ -252,11 +252,6 @@ export function WeekGrid({
                               date: day,
                               project: row.project?.slug ?? null,
                               task: row.task?.num,
-                              defaultDescription: config?.requireDescription
-                                ? (row.task?.title ??
-                                  row.project?.name ??
-                                  "Stundenzettel")
-                                : undefined,
                             }}
                           />
                         ) : (
