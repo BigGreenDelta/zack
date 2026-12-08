@@ -61,7 +61,9 @@ function DecisionForm({
   close: () => void;
 }) {
   const [decision, setDecision] = useState<IdeaDecision>(initialDecision);
-  const [reason, setReason] = useState<DecisionReason>("kein_akutes_problem");
+  const [reason, setReason] = useState<DecisionReason>(
+    initialDecision === "bauen" ? "anderes" : "kein_akutes_problem",
+  );
   const [failedAssumption, setFailedAssumption] = useState("");
   const [learning, setLearning] = useState("");
   const [revisitTrigger, setRevisitTrigger] = useState("");
@@ -100,6 +102,8 @@ function DecisionForm({
             {
               id: idea.num,
               to: "project",
+              reason,
+              learning: learning.trim() || undefined,
               ...(existingProject
                 ? { project: existingProject }
                 : { name: projectName.trim() || idea.title, tier: "produkt" }),
@@ -120,6 +124,7 @@ function DecisionForm({
           {
             id: idea.num,
             decision: "bauen",
+            reason,
             learning: learning.trim() || undefined,
           },
           `${ideaId(idea.num)} auf Bauen gesetzt`,
@@ -171,6 +176,7 @@ function DecisionForm({
             aria-pressed={decision === value}
             onClick={() => {
               setDecision(value);
+              if (value === "bauen") setReason("anderes");
               setError(null);
             }}
             className="segment"
@@ -229,6 +235,20 @@ function DecisionForm({
               )}
             </div>
           )}
+          <label className="flex flex-col gap-1.5">
+            <span className="text-eyebrow font-medium text-text-3">Grund</span>
+            <select
+              value={reason}
+              onChange={(e) => setReason(e.target.value as DecisionReason)}
+              className="well select-field h-10 w-full rounded-control px-3 text-meta text-text outline-none"
+            >
+              {decisionReasons.map((r) => (
+                <option key={r} value={r}>
+                  {decisionReasonLabel[r]}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="flex flex-col gap-1.5">
             <label
               htmlFor="decision-build-note"

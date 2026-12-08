@@ -625,9 +625,7 @@ const ideaDecide = defineOp({
       .describe("Decision: bauen, geparkt or verworfen."),
     reason: z
       .enum(s.ideaDecisionReason.enumValues)
-      .nullable()
-      .optional()
-      .describe("Required when parking or dropping an idea."),
+      .describe("Decision reason (required for every decision)."),
     failedAssumption: z
       .string()
       .trim()
@@ -671,10 +669,6 @@ const ideaDecide = defineOp({
     human(ctx);
     const existing = await getIdea(ctx, id);
     if (decision === "geparkt" || decision === "verworfen") {
-      if (!reason)
-        validation(
-          "Choose a decision reason when parking or dropping an idea.",
-        );
       if (!learning?.trim())
         validation(
           "Record what was learned or can be reused when parking or dropping an idea.",
@@ -687,8 +681,7 @@ const ideaDecide = defineOp({
     const updated = await ctx.audit.update("idea", existing, {
       stage: decision,
       draft: false,
-      decisionReason:
-        decision === "bauen" ? (reason ?? null) : (reason ?? null),
+      decisionReason: reason,
       decisionFailedAssumption: failedAssumption ?? null,
       decisionLearning: learning ?? null,
       revisitTrigger: decision === "geparkt" ? (revisitTrigger ?? null) : null,
@@ -970,6 +963,19 @@ const ideaPromote = defineOp({
       .enum(s.tier.enumValues)
       .optional()
       .describe("Tier for the new project (default produkt)."),
+    reason: z
+      .enum(s.ideaDecisionReason.enumValues)
+      .optional()
+      .describe(
+        "Decision reason (required when promotion creates a bauen decision).",
+      ),
+    learning: z
+      .string()
+      .trim()
+      .max(800)
+      .nullable()
+      .optional()
+      .describe("Decision note or learning (when to=project)."),
     title: z
       .string()
       .trim()
@@ -1025,6 +1031,13 @@ const ideaPromote = defineOp({
     }
 
     // to === "project"
+    const resolvedReason = input.reason ?? existing.decisionReason ?? null;
+    if (
+      (existing.stage !== "bauen" || !existing.decisionReason) &&
+      !resolvedReason
+    )
+      validation("Provide a decision reason when promoting an idea to Bauen.");
+
     let targetProject: typeof s.project.$inferSelect;
     if (input.project) {
       targetProject = await getProject(ctx, input.project);
@@ -1065,6 +1078,11 @@ const ideaPromote = defineOp({
       stage: "bauen",
       draft: false,
       projectId: targetProject.id,
+      decisionReason: resolvedReason,
+      decisionLearning:
+        input.learning !== undefined
+          ? input.learning
+          : existing.decisionLearning,
       decidedAt: existing.decidedAt ?? stamp(ctx),
       decidedBy: existing.decidedBy ?? ctx.actor.id,
       updatedAt: stamp(ctx),
