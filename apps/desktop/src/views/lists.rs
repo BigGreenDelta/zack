@@ -40,7 +40,9 @@ pub fn view(state: &State, look: Look) -> El {
                 );
             header("Heute", Some(long_date(today_date())), Some(
                 col().gap(8.0).items_end()
-                    .child(super::capture::button())
+                    .child(row().gap(8.0).center_y()
+                        .children(super::time::today_time(state))
+                        .child(super::capture::button()))
                     .child(progress),
             ))
         }
@@ -189,6 +191,7 @@ fn meta_line(state: &State, task: &Task) -> El {
             .child(bead(project_hue(data, project), 6.0))
             .child(label(&project.name, META, text_3()));
     }
+    meta = meta.children(super::time::task_row_meta(state, task));
     if task.side.as_deref() == Some("sales") {
         meta = meta.child(label("Sales", EYEBROW, text_2()).pl(2.0));
     }
@@ -335,6 +338,9 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         ));
     }
     right = right.child(weight_bars(task.weight.as_deref(), text_3()));
+    if !finishing {
+        right = right.children(super::time::task_row_timer_button(state, task));
+    }
     if screen == Screen::Pinnwand {
         let claim = task.clone();
         right = right.child(ghost(

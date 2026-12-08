@@ -163,6 +163,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
     )
     .child(top)
     .child(projects)
+    .child(super::time::compact_timer(state))
     .child(round("settings-open", "Einstellungen", &icons::SETTINGS, State::open_settings))
     .children(
         state

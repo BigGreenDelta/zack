@@ -122,6 +122,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         body = body.child(list);
     }
     body = body.child(super::task_detail::links(state, panel));
+    body = body.children(super::time::task_panel_time(state, task));
     body = body.children(super::task_detail::run_section(state, panel.extra.runs.as_ref(), false))
         .child(comments(state, panel))
         .child(super::task_detail::history(state, panel));

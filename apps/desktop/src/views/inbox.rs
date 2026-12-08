@@ -39,7 +39,8 @@ pub fn view(state: &State, look: Look) -> El {
         .max_w(WIDTH + 32.0)
         .grow(1.0)
         .min_h(0.0)
-        .child(head);
+        .child(head)
+        .children(super::time::inbox_time(state));
     let Some(item) = cards.first().copied() else {
         let mut empty = super::empty("Alles erledigt.", "inbox-empty");
         if let Some(flight) = &state.flight {
