@@ -458,12 +458,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           {
             label: "Zeit nachtragen",
             icon: <IconClock size={14} />,
-            onSelect: () =>
-              timer.log({
-                task: task.num,
-                project: task.project ?? undefined,
-                taskTitle: task.title,
-              }),
+            onSelect: () => timer.openLine(`Z-${task.num} `),
           },
         ]
       : []),
@@ -1036,11 +1031,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                             label="Zeit nachtragen"
                             onClick={() => {
                               setAddOpen(false);
-                              timer.log({
-                                task: task.num,
-                                project: task.project ?? undefined,
-                                taskTitle: task.title,
-                              });
+                              timer.openLine(`Z-${task.num} `);
                             }}
                           />
                         )}
