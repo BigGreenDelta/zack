@@ -18,10 +18,23 @@ import { taskQuery } from "../queries";
 type Kind = "relates" | "blocks";
 
 /** Linked tasks with their direction, plus a search to add a link. */
-export function Links({ task }: { task: TaskDetail }) {
+export function Links({
+  task,
+  adding: controlledAdding,
+  onAddingChange,
+  hideEmptyButton = false,
+}: {
+  task: TaskDetail;
+  adding?: boolean;
+  onAddingChange?: (open: boolean) => void;
+  /** Hide the empty-state trigger when the panel exposes a single unified "+". */
+  hideEmptyButton?: boolean;
+}) {
   const openTask = useOpenTask();
   const client = useQueryClient();
-  const [adding, setAdding] = useState(false);
+  const [localAdding, setLocalAdding] = useState(false);
+  const adding = controlledAdding ?? localAdding;
+  const setAdding = onAddingChange ?? setLocalAdding;
   const others = task.links.map((link) => ({
     ...link,
     other: link.from === task.num ? link.to : link.from,
@@ -58,6 +71,23 @@ export function Links({ task }: { task: TaskDetail }) {
       }),
   });
 
+  // Stay silent until there is a link or the user asked to add one.
+  if (others.length === 0 && !adding) {
+    if (hideEmptyButton) return null;
+    return (
+      <div className="flex items-center">
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          className="press -mx-2 flex min-h-9 items-center gap-1.5 rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid max-sm:min-h-11 pointer-coarse:min-h-11"
+        >
+          <IconPlus size={14} />
+          Verknüpfen
+        </button>
+      </div>
+    );
+  }
+
   return (
     <section aria-labelledby="links-heading" className="flex flex-col gap-1.5">
       <div className="flex items-center">
@@ -68,7 +98,7 @@ export function Links({ task }: { task: TaskDetail }) {
           <Button
             variant="ghost"
             size="sm"
-            className="ml-auto -mr-2"
+            className="ml-auto -mr-2 max-sm:h-11 pointer-coarse:h-11"
             icon={<IconPlus size={14} />}
             onClick={() => setAdding(true)}
           >
@@ -76,16 +106,13 @@ export function Links({ task }: { task: TaskDetail }) {
           </Button>
         )}
       </div>
-      {others.length === 0 && !adding && (
-        <p className="text-meta text-text-3">Keine Verknüpfungen.</p>
-      )}
       <ul className="flex flex-col">
         {others.map((link, index) => {
           const other = linked[index]?.data;
           return (
             <li
               key={link.id}
-              className="group flex min-h-8 items-center gap-2 text-meta"
+              className="group flex min-h-9 items-center gap-2 text-meta max-sm:min-h-11"
             >
               <IconLink size={14} className="shrink-0 text-text-3" />
               <span
@@ -99,7 +126,7 @@ export function Links({ task }: { task: TaskDetail }) {
               <button
                 type="button"
                 onClick={() => openTask(link.other)}
-                className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text outline-none hover-fine:underline focus-visible:outline-solid"
+                className="min-w-0 flex-1 truncate rounded-[4px] py-1 text-left text-text outline-none hover-fine:underline focus-visible:outline-solid"
               >
                 <span className="mr-1.5 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
                   {taskId(link.other)}
@@ -111,7 +138,7 @@ export function Links({ task }: { task: TaskDetail }) {
                 size="sm"
                 square
                 aria-label="Verknüpfung entfernen"
-                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:size-11 max-sm:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"
                 icon={<IconClose size={12} />}
                 onClick={() =>
                   change.mutate({
