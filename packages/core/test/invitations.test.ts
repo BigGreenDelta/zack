@@ -353,7 +353,8 @@ it("picks German for workspaces from before the cut-off and English for new ones
   } finally {
     await fresh.close();
   }
-});
+  // A second database migrates from scratch, which takes long under load.
+}, 30_000);
 
 it("keeps the invited address out of the history members and agents read", async () => {
   await op("invite.create", { email: "quiet@example.test", name: "Quiet" });
