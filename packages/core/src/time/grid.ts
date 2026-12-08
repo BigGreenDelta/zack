@@ -4,7 +4,9 @@ import * as s from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
 import { type Actor, defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date, projectRef, stamp, taskRef } from "../ops/fields.ts";
+import { effectiveDayCapacity, loadCalendarContexts } from "./absences.ts";
 import { checkEditable, type Settings, settings, subject } from "./access.ts";
+import { checkProjectBudgets } from "./budgets.ts";
 import {
   duration,
   elapsed,
@@ -95,17 +97,35 @@ async function grid(
         [...rows.values()].flatMap((row) => row.taskId ?? []),
       ),
     );
-  const dailyCapacity =
-    (person.dailyCapacityMinutes ?? config.dailyCapacityMinutes) * 60;
-  const capacitySeconds = days.map((day) =>
-    config.workdays.includes(weekday(day)) ? dailyCapacity : 0,
+  const contexts = await loadCalendarContexts(
+    ctx,
+    config,
+    [person.id],
+    week,
+    plusDays(week, 6),
   );
+  const personContext = contexts.get(person.id);
+  const dayInfo = days.map((day) =>
+    effectiveDayCapacity(config, person, day, zone, personContext),
+  );
+  const capacitySeconds = dayInfo.map((info) => info.seconds);
   return {
     actor: person.handle,
     week,
     state: saved?.state ?? ("open" as const),
     approval: saved ?? null,
     days,
+    holidays: dayInfo.map((info) => info.holiday),
+    absences: dayInfo.map((info) =>
+      info.absence
+        ? {
+            id: info.absence.id,
+            kind: info.absence.kind,
+            halfDay: info.absence.halfDay,
+            note: info.absence.note,
+          }
+        : null,
+    ),
     rows: [...rows.values()]
       .map((row) => ({
         ...row,
@@ -280,6 +300,9 @@ async function setCell(
       recordedManually: true,
       source: ctx.actor.kind === "agent" ? "agent" : "manual",
     });
+  }
+  if (projectId) {
+    await checkProjectBudgets(ctx, [projectId]);
   }
   return desired;
 }

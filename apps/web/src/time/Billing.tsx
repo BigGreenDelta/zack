@@ -8,6 +8,7 @@ import { IconDownload } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { useTimeSettings, useTimeWrite } from "./actions";
+import { BudgetOverview } from "./BudgetWarning";
 import { EntryLine } from "./Day";
 import { Money } from "./Money";
 import {
@@ -463,6 +464,7 @@ export function BillingView({ today }: { today: string }) {
           </Dialog>
         </div>
       )}
+      <BudgetOverview today={today} />
       <PastInvoices amounts={amounts} />
       <Dialog
         open={Boolean(active)}

@@ -45,3 +45,16 @@ export {
   provisionActor,
 } from "./ops/people.ts";
 export { resumeSources } from "./ops/sources.ts";
+export {
+  GERMAN_STATE_NAMES,
+  GERMAN_STATES,
+  type GermanState,
+  holidaysForYear,
+} from "./time/holidays.ts";
+export {
+  type DaySignal,
+  type DaySignalContext,
+  type DaySignalProvider,
+  listSignalProviders,
+  registerSignalProvider,
+} from "./time/signals.ts";
