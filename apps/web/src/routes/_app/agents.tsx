@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { AgentList, allAgentsQuery } from "../../agents/AgentList";
 import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
+import { Connections } from "../../agents/Connections";
 import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -72,21 +73,28 @@ function Agents() {
     <PageColumn>
       <PageHeader
         title="Agents"
-        meta="Ein Prompt, und jeder Agent arbeitet mit Zack."
+        meta="Ein Link, und jeder Agent arbeitet mit Zack."
       />
       <div className="flex flex-col gap-10">
         <PromptHero />
         <Section
+          id="connected"
+          title="Verbunden"
+          hint="Was du bestätigt hast. Trennen wirkt sofort."
+        >
+          <Connections />
+        </Section>
+        <Section
           id="my-agents"
           title="Agents"
-          hint="Jeder Agent hat ein eigenes Kürzel und eigene Tokens. So siehst du im Verlauf, wer was getan hat."
+          hint="Jeder Agent hat ein eigenes Kürzel. So siehst du im Verlauf, wer was getan hat. Tokens brauchst du nur noch für Skripte."
         >
           <AgentList requested={neu === true} />
         </Section>
         <Section
           id="my-tokens"
           title="Deine Tokens"
-          hint="Für die CLI oder Skripte, die als du arbeiten."
+          hint="Für Skripte, die als du arbeiten. Agents verbindest du besser mit dem Prompt oben."
         >
           <div className="glass-tile rounded-[18px] px-4 py-2">
             <Tokens />
@@ -99,7 +107,10 @@ function Agents() {
         >
           <div className="glass-tile rounded-[18px] px-4 py-1.5 text-body text-text-2">
             <ol className="flex flex-col divide-y divide-line">
-              <Step n={1}>Melde dich in der CLI mit dem Agent-Token an.</Step>
+              <Step n={1}>
+                Verbinde den Agent mit dem Prompt oben (
+                <Code>zack connect</Code>).
+              </Step>
               <Step n={2}>
                 Verknüpfe ein Projekt mit{" "}
                 <Code>zack work map &lt;projekt&gt; &lt;repo&gt;</Code> und

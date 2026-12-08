@@ -35,6 +35,7 @@ const rank: Record<InboxKind, number> = {
   mention: 6,
   time_submitted: 7,
   time_rejected: 8,
+  agent_connected: 9,
 };
 
 /** Cards in the order things arrived, oldest first. */
@@ -94,6 +95,7 @@ export const eyebrow: Record<InboxKind, string> = {
   idea_revisit: "Geparkte Idee",
   idea_draft: "Ideen-Vorschlag",
   idea_suggestion: "Ideen-Vorschlag",
+  agent_connected: "Neuer Agent",
 };
 
 export type DirectionLabel = { label: string; hint?: string } | null;
@@ -105,6 +107,7 @@ export const directionLabels: Record<
 > = {
   time_submitted: { later: null, accept: null, pass: null, drop: null },
   time_rejected: { later: null, accept: null, pass: null, drop: null },
+  agent_connected: { later: null, accept: null, pass: null, drop: null },
   assigned: {
     later: { label: "Backlog", hint: "für später" },
     accept: { label: "Annehmen", hint: "Heute" },

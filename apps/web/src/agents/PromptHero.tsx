@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { onboardingPrompt } from "../server/http.server";
 import { copyTick } from "../settings/sound";
@@ -7,30 +8,30 @@ import { IconCheck, IconCopy } from "../ui/icons";
 import { useCopy } from "./copy";
 
 /**
- * `GET /api/v1/onboarding.prompt`: the three lines an agent needs. Rendered
+ * `GET /api/v1/onboarding.prompt`: the bare link every agent gets. Rendered
  * with the page, so the hero has its final height at first paint.
  */
-const loadPrompt = createIsomorphicFn()
+const loadLink = createIsomorphicFn()
   .server(async () => {
     const response = onboardingPrompt(new Request("http://localhost/"));
     const result = await response.json();
-    return result.data.prompt as string;
+    return result.data.link as string;
   })
   .client(async () => {
     const response = await fetch("/api/v1/onboarding.prompt");
     const result = await response.json();
     if (!response.ok || !result?.ok) throw new Error("prompt");
-    return result.data.prompt as string;
+    return result.data.link as string;
   });
 export const promptQuery = {
-  queryKey: ["onboarding.prompt"] as const,
-  queryFn: () => loadPrompt(),
+  queryKey: ["onboarding.link"] as const,
+  queryFn: () => loadLink(),
   staleTime: Number.POSITIVE_INFINITY,
 };
 
 /**
- * The handshake with agents: one chrome button copies the onboarding prompt
- * (with a short tick), the prompt itself stays visible below.
+ * The handshake with agents: one chrome button copies the bare link (with a
+ * short tick), the link itself stays visible below.
  */
 export function PromptHero() {
   const { data: prompt } = useQuery(promptQuery);
@@ -48,8 +49,8 @@ export function PromptHero() {
           Einen Agent verbinden
         </h2>
         <p className="mx-auto max-w-[460px] text-body text-text-2">
-          Füge den Prompt in Claude Code, Codex oder Grok ein. Der Agent liest
-          die Anleitung, richtet sich ein und fragt dich nach einem Token.
+          Gib deinem Agent diesen Link. Er richtet sich selbst ein, du
+          bestätigst einmal pro Rechner. Kein Schlüssel, kein Passwort.
         </p>
       </div>
       <Button
@@ -63,11 +64,20 @@ export function PromptHero() {
         }}
         className="relative min-w-[200px]"
       >
-        <span aria-live="polite">{copied ? "Kopiert" : "Prompt kopieren"}</span>
+        <span aria-live="polite">{copied ? "Kopiert" : "Link kopieren"}</span>
       </Button>
-      <pre className="well relative w-full max-w-[620px] overflow-x-auto rounded-[16px] px-4 py-3.5 text-left font-mono text-[12.5px] leading-6 whitespace-pre-wrap text-text-2 select-all">
-        {prompt ?? "\n\n"}
-      </pre>
+      <p className="relative text-meta text-text-2">
+        Link vom Agent bekommen, aber anderes Gerät?{" "}
+        <Link
+          to="/verbinden"
+          className="text-text underline decoration-white/35 underline-offset-2"
+        >
+          Code eingeben
+        </Link>
+      </p>
+      <code className="well relative max-w-full overflow-x-auto rounded-[14px] px-4 py-2.5 font-mono text-[14px] whitespace-nowrap text-text select-all">
+        {prompt ?? "\u00a0"}
+      </code>
     </section>
   );
 }
