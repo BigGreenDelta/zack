@@ -203,6 +203,7 @@ const start = defineOp({
     if (
       !instructions.title &&
       !instructions.body &&
+      !instructions.answer &&
       !instructions.comments.length
     )
       conflict("A human must write instructions before this task can run.");

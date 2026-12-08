@@ -29,10 +29,12 @@ function latestChange(
   )`;
 }
 
+const notInferred = sql`(c.change->'before'->>'id' is not null or c.change->'after'->>'sourceId' is null)`;
+
 export function humanAssignment(taskId: string | SQLWrapper) {
   return sql<boolean>`exists (
     select 1 from ${s.actor} a
-    where a.kind = 'human' and a.id = ${latestChange(taskId, ["assigneeId"], sql`e.actor_id`)}
+    where a.kind = 'human' and a.id = ${latestChange(taskId, ["assigneeId"], sql`case when ${notInferred} then e.actor_id end`)}
   )`;
 }
 
@@ -58,7 +60,7 @@ function humanText(task: Task, field: "title" | "body") {
       [field],
       sql`
       case when e.op not in ('suggestion.apply', 'history.revert')
-        and (c.change->'before'->>'id' is not null or c.change->'after'->>'sourceId' is null)
+        and ${notInferred}
       then e.actor_id end`,
     )}
   )`;
@@ -69,6 +71,9 @@ export async function runInstructions(ctx: RunContext, task: Task) {
     .select({
       title: humanText(task, "title"),
       body: humanText(task, "body"),
+      answer: sql<boolean>`exists (
+        select 1 from ${s.actor} a where a.kind = 'human' and a.id = ${s.task.answerBy}
+      )`,
     })
     .from(s.task)
     .where(eq(s.task.id, task.id));
@@ -88,6 +93,7 @@ export async function runInstructions(ctx: RunContext, task: Task) {
   return {
     title: fields.title ? task.title : null,
     body: fields.body ? task.body : null,
+    answer: fields.answer ? task.answer : null,
     comments: comments.reverse().map(({ body }) => body),
   };
 }

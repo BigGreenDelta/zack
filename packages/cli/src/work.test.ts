@@ -17,6 +17,7 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
     instructions: {
       title: "Write the note",
       body: "One line",
+      answer: "Docs only",
       comments: ["Human guidance"],
     },
     leaseUntil: new Date(Date.now() + 60_000).toISOString(),
@@ -82,6 +83,9 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
       prompt: expect.stringContaining("Human guidance"),
     }),
     "/state/run-a",
+  );
+  expect(launch.mock.calls[0][0].prompt).toContain(
+    "Selected answer: Docs only",
   );
   expect(launch.mock.calls[0][0].prompt).not.toContain(
     "Agent-controlled candidate title",

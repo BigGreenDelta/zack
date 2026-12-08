@@ -22,6 +22,7 @@ import {
   launchWorker,
   type RunResult,
   repoRoot,
+  resumeT3,
 } from "./executor.ts";
 import { streamEvents } from "./local.ts";
 
@@ -107,6 +108,7 @@ function promptFor(
     "Instructions from humans:",
     instructions.title,
     instructions.body,
+    instructions.answer ? `Selected answer: ${instructions.answer}` : null,
     ...instructions.comments,
   ]
     .filter((line) => line !== null)
@@ -117,8 +119,14 @@ type LocalExecution = {
   launch: typeof launchWorker;
   read: typeof readJson;
   save: typeof saveJson;
+  resume?: typeof resumeT3;
 };
-const local = { launch: launchWorker, read: readJson, save: saveJson };
+const local = {
+  launch: launchWorker,
+  read: readJson,
+  save: saveJson,
+  resume: resumeT3,
+};
 
 function ended(error: unknown) {
   return (
@@ -173,6 +181,7 @@ export async function dispatch(
     folder: string,
   ) {
     let nextHeartbeat = 0;
+    let nextT3Observation = 0;
     let cancelled = false;
     let leaseUntil = run.leaseUntil;
     while (
@@ -195,9 +204,20 @@ export async function dispatch(
           });
           nextHeartbeat = Date.now() + 30_000;
         }
-        const result: RunResult | null = await execution.read(
-          join(folder, "result.json"),
-        );
+        const resultPath = join(folder, "result.json");
+        let result: RunResult | null = await execution.read(resultPath);
+        if (
+          !result &&
+          run.executor === "t3" &&
+          Date.now() >= nextT3Observation
+        ) {
+          nextT3Observation = Date.now() + 4000;
+          const observed = await execution.resume?.(folder, signal);
+          result = (await execution.read(resultPath)) ?? observed ?? null;
+          if (observed && result === observed && !signal.aborted)
+            await execution.save(resultPath, observed);
+        }
+        if (signal.aborted) return;
         if (result) {
           const input = {
             id: run.id,
