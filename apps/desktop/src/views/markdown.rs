@@ -373,6 +373,15 @@ fn follow(state: &mut State, target: &str, tx: &mut Tx) {
     if let Some(slug) = target.strip_prefix("/wiki/") {
         let slug = slug.trim_end_matches('/').split(['#', '?']).next().unwrap_or_default();
         state.wiki_open(slug, tx);
+    } else if let Some(rest) = target.strip_prefix("/ideen/") {
+        let seg = rest.trim_end_matches('/').split(['#', '?']).next().unwrap_or_default();
+        if let Some(num) = seg.strip_prefix("I-").or_else(|| seg.strip_prefix("i-")).unwrap_or(seg).parse::<u32>().ok() {
+            state.open_idea(num, tx);
+        } else {
+            state.show(Screen::Ideen, tx);
+        }
+    } else if target == "/ideen" || target == "/ideen/" {
+        state.show(Screen::Ideen, tx);
     } else if let Some(id) = target.strip_prefix(FILES) {
         state.wiki_open_file(id, tx);
     } else if target.starts_with("zack://") {

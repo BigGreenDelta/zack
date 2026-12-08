@@ -946,7 +946,29 @@ pub fn view(state: &State, look: Look) -> El {
             .child(header(&project.name, Some(caption), Some(browser_button())))
             .children(product.then(|| focus_switch(state, project)))
             .child(stand(state, data, project))
+            .children(project_origin_ideas(state, &project.slug))
             .child(tabs)
             .child(body),
     )
+}
+
+fn project_origin_ideas(state: &State, slug: &str) -> Option<El> {
+    let ideas = state.ideas.project_ideas.get(slug)?;
+    if ideas.is_empty() {
+        return None;
+    }
+    let mut chips = row().w_full().gap(6.0).flex_wrap().center_y().child(
+        label("Herkunft aus Ideenbörse:", META, text_3()),
+    );
+    for idea in ideas {
+        let num = idea.num;
+        let caption = format!("I-{num} · {}", idea.title);
+        chips = chips.child(ghost(
+            &format!("project-idea-{num}"),
+            &caption,
+            Some(&icons::BULB),
+            move |s, tx| s.open_idea(num, tx),
+        ));
+    }
+    Some(chips)
 }

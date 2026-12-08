@@ -136,10 +136,10 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
         [520.0, 260.0],
         [(0.0, hex("#8fa8ff").alpha(0.14)), (1.0, Color::TRANSPARENT)],
     );
-    if item.kind == InboxKind::Draft {
+    if matches!(item.kind, InboxKind::Draft | InboxKind::IdeaDraft) {
         card = card.border(1.2, Color::WHITE.alpha(0.3)).border_dash(5.0, 5.0);
     }
-    if item.kind == InboxKind::Expiry {
+    if matches!(item.kind, InboxKind::Expiry | InboxKind::ExperimentDue) {
         card = card.border(1.0, glut().alpha(0.5));
     }
     let from = data.and_then(|d| d.actor(None, item.from.as_deref()));
@@ -155,19 +155,32 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
         who = who.child(label(age, META, text_3()));
     }
     let eyebrow_color = match item.kind {
-        InboxKind::Expiry => glut(),
-        InboxKind::Suggestion | InboxKind::Draft if agent => hex(SCHIMMER[0]),
+        InboxKind::Expiry | InboxKind::ExperimentDue => glut(),
+        InboxKind::Suggestion | InboxKind::Draft | InboxKind::IdeaDraft | InboxKind::IdeaSuggestion if agent => hex(SCHIMMER[0]),
         _ => text_2(),
+    };
+    let lead = if matches!(item.kind, InboxKind::ExperimentDue | InboxKind::IdeaRevisit) {
+        el().size(40.0, 40.0)
+            .radius(999.0)
+            .center()
+            .fill(fill_1())
+            .border(1.0, line())
+            .child(icon(&icons::BULB, 18.0, text_2()))
+    } else {
+        avatar(from, 40.0)
     };
     card = card.child(
         row()
             .w_full()
             .gap(12.0)
             .center_y()
-            .child(avatar(from, 40.0))
+            .child(lead)
             .child(who)
             .child(super::lists::capsule(eyebrow(item.kind), eyebrow_color)),
     );
+    if let Some(idea) = &item.idea {
+        return idea_card_body(card, item, idea, interactive);
+    }
     let Some(task) = &item.task else {
         return card.child(label(item.comment.as_deref().unwrap_or("Eintrag"), CARD, text_1()).wrap());
     };
@@ -237,6 +250,85 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
         .child(label(task.reference(), MONO, text_3()));
     let _ = look;
     // A short card keeps its footer at the bottom.
+    card.child(content).child(el().grow(1.0)).child(footer)
+}
+
+fn idea_card_body(card: El, item: &InboxItem, idea: &crate::api::ideas::InboxIdea, interactive: bool) -> El {
+    let mut content = col()
+        .w_full()
+        .min_h(0.0)
+        .shrink()
+        .gap(10.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(24.0)
+        .child(label(&idea.title, CARD, text_1()).w_full().wrap());
+    match item.kind {
+        InboxKind::ExperimentDue => {
+            if let Some(title) = &idea.experiment_title {
+                content = content.child(label(title, STRONG, text_1()).w_full().wrap());
+            }
+            if let Some(hyp) = &idea.experiment_hypothesis {
+                content = content.child(label(hyp, LEDE, text_2()).w_full().wrap());
+            }
+            if let Some(th) = &idea.experiment_threshold {
+                content = content.child(label(format!("Schwelle: {th}"), META, text_3()).w_full().wrap());
+            }
+            content = content.child(label("Experiment ist fällig. Jetzt auswerten?", META_STRONG, text_2()));
+        }
+        InboxKind::IdeaRevisit => {
+            if let Some(trigger) = &idea.revisit_trigger {
+                content = content.child(label(format!("Wiedervorlage-Auslöser: {trigger}"), LEDE, text_2()).w_full().wrap());
+            }
+            content = content.child(label("Wieder auf die Wand holen oder geparkt lassen?", META_STRONG, text_2()));
+        }
+        InboxKind::IdeaDraft => {
+            if let Some(quote) = &idea.quote {
+                content = content.child(label(format!("„{quote}“"), LEDE, text_2()).w_full().wrap());
+            } else if let Some(body) = &idea.body {
+                content = content.child(label(body, LEDE, text_2()).w_full().wrap());
+            }
+            content = content.child(label("Als Funke auf die Wand übernehmen?", META_STRONG, text_2()));
+        }
+        InboxKind::IdeaSuggestion => {
+            if let Some(patch) = &idea.patch {
+                content = content.child(label(patch.to_string(), MONO, text_2()).w_full().wrap());
+            } else if let Some(comment) = idea.comment.as_ref().or(item.comment.as_ref()) {
+                content = content.child(label(comment, LEDE, text_2()).w_full().wrap());
+            }
+            content = content.child(label("Vorschlag auf diese Idee anwenden?", META_STRONG, text_2()));
+        }
+        _ => {
+            if let Some(comment) = &item.comment {
+                content = content.child(label(comment, LEDE, text_2()).w_full().wrap());
+            }
+        }
+    }
+    let num = idea.num;
+    let mut open_btn = row()
+        .key(format!("inbox-open-idea-{num}"))
+        .gap(6.0)
+        .center_y()
+        .child(icon(&icons::BULB, 13.0, text_2()))
+        .child(label("Idee öffnen", META, text_2()));
+    if interactive {
+        open_btn = open_btn
+            .role("button")
+            .label(format!("Idee I-{num} öffnen"))
+            .focusable(true)
+            .press_on_return()
+            .px(8.0)
+            .py(4.0)
+            .radius(999.0)
+            .hover_fill(fill_1())
+            .on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx));
+    }
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(open_btn)
+        .child(el().grow(1.0))
+        .child(label(format!("I-{num}"), MONO, text_3()));
     card.child(content).child(el().grow(1.0)).child(footer)
 }
 
