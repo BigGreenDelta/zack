@@ -49,10 +49,11 @@ pub struct Voice {
 }
 
 pub struct Attachment {
+    pub(crate) id: crate::DraftId,
     pub name: String,
     path: PathBuf,
     mime: &'static str,
-    uploaded: Option<String>,
+    pub(crate) uploaded: Option<String>,
     pub player: Option<Player>,
     _temp: Option<Arc<NamedTempFile>>,
 }
@@ -143,6 +144,7 @@ impl State {
             }
             Ok(info) if info.is_file() && info.len() > 0 => {
                 self.voice.attachment = Some(Attachment {
+                    id: Default::default(),
                     name: path
                         .file_name()
                         .unwrap_or_default()
@@ -531,6 +533,7 @@ fn record(stop: &AtomicU8, demo: bool, meter: impl Fn(usize, f32)) -> Result<Att
         .map_err(|_| "Die Audioaufnahme ist fehlgeschlagen.")?;
     write_wav(&samples, temp.as_file_mut()).map_err(|_| "Die Audioaufnahme ist fehlgeschlagen.")?;
     Ok(Attachment {
+        id: Default::default(),
         name: RECORDING_NAME.into(),
         path: temp.path().into(),
         mime: "audio/wav",
