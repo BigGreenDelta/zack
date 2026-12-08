@@ -22,7 +22,7 @@ import { Menu } from "../ui/Menu";
 import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
 import { useInboxCount, useMe, useProjects } from "./data";
-import { type NavItem, primaryNav, projectsNav, secondaryNav } from "./nav";
+import { type NavItem, navGroups } from "./nav";
 import { useNewTask, useNewTaskPlace } from "./new-task";
 import { useShell } from "./shell-state";
 
@@ -66,7 +66,20 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
     </Link>
   );
   return (
-    <Tooltip content={item.label} shortcut={item.shortcut} side="right">
+    <Tooltip
+      content={
+        item.hint ? (
+          <span className="flex flex-col gap-0.5">
+            <span className="font-semibold">{item.label}</span>
+            <span className="font-normal text-text-2">{item.hint}</span>
+          </span>
+        ) : (
+          item.label
+        )
+      }
+      shortcut={item.shortcut}
+      side="right"
+    >
       {link}
     </Tooltip>
   );
@@ -104,18 +117,19 @@ function ProjectLink({
   );
 }
 
+/** The projects under the "Projekte" entry, by area. */
 function ProjectTree() {
   const { tree } = useProjects();
   return (
-    <div className="flex flex-col rail-collapsed:hidden">
+    <div className="flex flex-col pb-1 pl-3 rail-collapsed:hidden">
       {tiers.map((tier) => {
         const roots = tree(tier);
         if (!roots.length) return null;
         return (
           <section key={tier} aria-label={tierLabel[tier]}>
-            <h2 className="mx-2.5 mt-3.5 mb-1 text-eyebrow font-medium text-[rgb(230_236_255/0.68)]">
+            <h3 className="mx-2.5 mt-2 mb-0.5 text-[12px] font-medium text-[rgb(230_236_255/0.62)]">
               {tierLabel[tier]}
-            </h2>
+            </h3>
             <ul className="flex flex-col">
               {roots.map((project) => (
                 <li key={project.id}>
@@ -281,27 +295,33 @@ export function Rail({
           !inDrawer && "no-scrollbar min-h-0 flex-1 overflow-y-auto",
         )}
       >
-        <ul className="flex flex-col">
-          {primaryNav.map((item) => (
-            <li key={item.to} className="relative">
-              <NavLink
-                item={item}
-                count={item.to === "/inbox" ? inbox : undefined}
-              />
-            </li>
-          ))}
-        </ul>
-        <ProjectTree />
-        <ul className="mt-3 flex flex-col">
-          <li className="hidden rail-collapsed:block">
-            <NavLink item={projectsNav} />
-          </li>
-          {secondaryNav.map((item) => (
-            <li key={item.to}>
-              <NavLink item={item} />
-            </li>
-          ))}
-        </ul>
+        {navGroups.map((group, index) => (
+          <section
+            key={group.label ?? index}
+            aria-label={group.label}
+            className={cx(
+              index > 0 &&
+                "mt-4 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
+            )}
+          >
+            {group.label && (
+              <h2 className="mx-2.5 mb-1 text-eyebrow font-medium text-[rgb(230_236_255/0.62)] rail-collapsed:sr-only">
+                {group.label}
+              </h2>
+            )}
+            <ul className="flex flex-col rail-collapsed:items-center">
+              {group.items.map((item) => (
+                <li key={item.to} className="relative">
+                  <NavLink
+                    item={item}
+                    count={item.to === "/inbox" ? inbox : undefined}
+                  />
+                  {item.tree && <ProjectTree />}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
       </div>
 
       <div className="mt-2 rail-collapsed:hidden">
