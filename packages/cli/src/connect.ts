@@ -365,10 +365,14 @@ async function currentConnection(
 
 // ---------------------------------------------------------------- MCP
 
-/** How harnesses start Zack's MCP server: this CLI's stdio bridge. */
+/**
+ * How harnesses start Zack's MCP server: this CLI's stdio bridge in Code
+ * Mode (two tools, under 1 KB of definitions, instead of up to about 60 KB for
+ * the grouped tools). Harnesses that run code compose operations anyway.
+ */
 async function bridge() {
   const script = await realpath(process.argv[1]);
-  const args = [script, "mcp"];
+  const args = [script, "mcp", "--code"];
   if (profile() !== "default") args.push("--profile", profile());
   return { command: process.execPath, args };
 }

@@ -30,9 +30,10 @@ export const builtins = {
     example: "zack commands --json",
   },
   mcp: {
-    usage: "mcp [--readonly]",
-    summary: "Serve grouped MCP tools over stdio.",
-    example: "zack mcp --readonly",
+    usage: "mcp [--code | --readonly]",
+    summary:
+      "Serve MCP over stdio: --code proxies Code Mode (search, execute); without it, the grouped tools.",
+    example: "zack mcp --code",
   },
   logout: {
     usage: "logout",
