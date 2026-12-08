@@ -159,7 +159,7 @@ export function WandView({
             maxLength={140}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Neue Idee festhalten … (Enter legt sofort an)"
+            placeholder="Neue Idee festhalten …"
             className="h-11 flex-1 text-[15.5px]"
           />
           <div className="flex items-center gap-2">

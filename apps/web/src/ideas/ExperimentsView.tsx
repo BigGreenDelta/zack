@@ -80,15 +80,15 @@ export function ExperimentsView({
                       className="edge-glut absolute top-4 bottom-4 left-0 w-[3px] rounded-full"
                     />
                   )}
-                  <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-2 text-meta">
                         <Link
                           to="/ideen/$ref"
                           params={{ ref: ideaId(exp.ideaNum) }}
-                          className="inline-flex items-center gap-1.5 font-medium text-strom hover-fine:underline"
+                          className="inline-flex min-w-0 items-center gap-1.5 font-medium text-strom hover-fine:underline"
                         >
-                          <span className="font-mono text-[12px]">
+                          <span className="shrink-0 font-mono text-[12px]">
                             {ideaId(exp.ideaNum)}
                           </span>
                           <span className="truncate">{exp.ideaTitle}</span>
@@ -99,11 +99,11 @@ export function ExperimentsView({
                           </Chip>
                         )}
                       </div>
-                      <p className="text-title font-semibold text-text">
+                      <p className="text-title font-semibold break-words text-text">
                         {exp.hypothesis}
                       </p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
                       {exp.daysLeft !== null && (
                         <Chip
                           tone={

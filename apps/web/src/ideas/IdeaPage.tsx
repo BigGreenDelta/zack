@@ -382,6 +382,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
       <div className="mb-5 flex flex-col gap-2">
         <Textarea
           bare
+          data-own-size
           value={title}
           maxLength={140}
           onChange={(e) => setTitle(e.target.value)}
@@ -393,10 +394,11 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             }
           }}
           aria-label="Ideentitel"
-          className="text-[30px] leading-[36px] font-semibold tracking-[-0.025em] text-text sm:text-[36px] sm:leading-[42px]"
+          className="text-[28px] leading-[34px] font-semibold tracking-[-0.025em] text-text sm:text-[36px] sm:leading-[42px]"
         />
         <Textarea
           bare
+          data-own-size
           value={summary}
           maxLength={600}
           onChange={(e) => setSummary(e.target.value)}
@@ -574,19 +576,36 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <Button
-                variant="primary"
-                onClick={() =>
-                  setStartExpOpen({
-                    open: true,
-                    playbook: idea.suggestedNextStep.playbook,
-                  })
+              {(() => {
+                const runningExp = idea.experiments.find(
+                  (e) => e.state === "laeuft",
+                );
+                if (!idea.suggestedNextStep.playbook && runningExp) {
+                  return (
+                    <Button
+                      variant="primary"
+                      onClick={() => setConcludingExp(runningExp)}
+                    >
+                      Experiment auswerten
+                    </Button>
+                  );
                 }
-              >
-                {idea.suggestedNextStep.playbook
-                  ? `${idea.suggestedNextStep.label} starten`
-                  : "Experiment starten"}
-              </Button>
+                return (
+                  <Button
+                    variant="primary"
+                    onClick={() =>
+                      setStartExpOpen({
+                        open: true,
+                        playbook: idea.suggestedNextStep.playbook,
+                      })
+                    }
+                  >
+                    {idea.suggestedNextStep.playbook
+                      ? `${idea.suggestedNextStep.label} starten`
+                      : "Experiment starten"}
+                  </Button>
+                );
+              })()}
             </div>
           </div>
         </section>

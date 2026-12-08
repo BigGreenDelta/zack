@@ -1,5 +1,6 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { cx } from "../ui/cx";
+import { usePhone } from "../ui/media";
 
 export type MatrixPoint = {
   id: string;
@@ -27,15 +28,52 @@ export type MatrixQuadrant = {
 
 const toneDot: Record<MatrixPoint["tone"], string> = {
   minze:
-    "bg-minze/25 text-minze shadow-[inset_0_0_0_1.5px_var(--color-minze),0_0_16px_rgb(98_230_180/0.3)]",
+    "bg-[#0d2824]/90 text-minze shadow-[inset_0_0_0_1.5px_var(--color-minze),0_4px_16px_rgb(98_230_180/0.25)]",
   strom:
-    "bg-strom/25 text-[#c8dcff] shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_16px_rgb(111_157_255/0.35)]",
+    "bg-[#101c38]/90 text-[#c8dcff] shadow-[inset_0_0_0_1.5px_var(--color-strom),0_4px_16px_rgb(111_157_255/0.28)]",
   bernstein:
-    "bg-bernstein/22 text-bernstein shadow-[inset_0_0_0_1.5px_var(--color-bernstein),0_0_14px_rgb(255_196_90/0.28)]",
-  glut: "bg-glut/25 text-[#ffd2c6] shadow-[inset_0_0_0_1.5px_var(--color-glut),0_0_18px_rgb(255_111_74/0.4)]",
+    "bg-[#292011]/90 text-bernstein shadow-[inset_0_0_0_1.5px_var(--color-bernstein),0_4px_14px_rgb(255_196_90/0.22)]",
+  glut: "bg-[#2d1514]/90 text-[#ffd2c6] shadow-[inset_0_0_0_1.5px_var(--color-glut),0_4px_18px_rgb(255_111_74/0.32)]",
   neutral:
-    "bg-fill-2 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
+    "bg-[#15192b]/90 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
 };
+
+/**
+ * Resolve 2D pill overlaps with gentle vertical-first nudging while keeping
+ * points close to their true coordinates and inside safe bounds [10, 90].
+ */
+function layoutPoints(
+  raw: { id: string; x: number; y: number }[],
+  minDx: number,
+  minDy: number,
+) {
+  const placed = raw.map((p) => ({ ...p }));
+  for (let pass = 0; pass < 18; pass++) {
+    let moved = false;
+    for (let i = 0; i < placed.length; i++) {
+      for (let j = i + 1; j < placed.length; j++) {
+        const a = placed[i];
+        const b = placed[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
+          const pushY = (minDy - Math.abs(dy)) / 2 + 0.6;
+          const dirY = dy >= 0 ? 1 : -1;
+          a.y = Math.max(12, Math.min(88, a.y - dirY * pushY));
+          b.y = Math.max(12, Math.min(88, b.y + dirY * pushY));
+          // Slight horizontal nudge when stacked on the same exact spot
+          if (Math.abs(dx) < 2) {
+            a.x = Math.max(11, Math.min(89, a.x - 1.2));
+            b.x = Math.max(11, Math.min(89, b.x + 1.2));
+          }
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return new Map(placed.map((p) => [p.id, { x: p.x, y: p.y }]));
+}
 
 /**
  * Reusable interactive 2D scatter matrix.
@@ -69,6 +107,7 @@ export function ScatterMatrix({
   legend?: ReactNode;
   compact?: boolean;
 }) {
+  const phone = usePhone();
   const boardRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<{
     id: string;
@@ -77,42 +116,43 @@ export function ScatterMatrix({
     moved: boolean;
   } | null>(null);
 
-  // Convert value in [min, max] to percentage [10, 90] so edge dots never clip.
   const toPctX = (val: number) =>
-    maxX === minX ? 50 : 12 + ((val - minX) / (maxX - minX)) * 76;
+    maxX === minX ? 50 : 14 + ((val - minX) / (maxX - minX)) * 72;
   const toPctY = (val: number) =>
-    maxY === minY ? 50 : 88 - ((val - minY) / (maxY - minY)) * 76;
+    maxY === minY ? 50 : 86 - ((val - minY) / (maxY - minY)) * 72;
 
   const fromClient = (clientX: number, clientY: number) => {
     const rect = boardRef.current?.getBoundingClientRect();
     if (!rect) return null;
     const rx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const ry = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-    // Invert the 12..88 padding
-    const normX = Math.max(0, Math.min(1, (rx - 0.12) / 0.76));
-    const normY = Math.max(0, Math.min(1, (0.88 - ry) / 0.76));
+    const normX = Math.max(0, Math.min(1, (rx - 0.14) / 0.72));
+    const normY = Math.max(0, Math.min(1, (0.86 - ry) / 0.72));
     const x = Math.round(minX + normX * (maxX - minX));
     const y = Math.round(minY + normY * (maxY - minY));
     return { x, y, px: rx * 100, py: ry * 100 };
   };
 
-  // Group identical coordinates so multiple points at the same cell spread cleanly.
-  const buckets = new Map<string, MatrixPoint[]>();
-  for (const p of points) {
-    const key = `${Math.round(p.x * 2)}:${Math.round(p.y * 2)}`;
-    buckets.set(key, [...(buckets.get(key) ?? []), p]);
-  }
+  // De-overlap pills cleanly based on viewport density
+  const positions = useMemo(() => {
+    const raw = points.map((p) => ({
+      id: p.id,
+      x: maxX === minX ? 50 : 14 + ((p.x - minX) / (maxX - minX)) * 72,
+      y: maxY === minY ? 50 : 86 - ((p.y - minY) / (maxY - minY)) * 72,
+    }));
+    return layoutPoints(raw, phone ? 39 : 17, compact ? 13 : phone ? 12 : 8.5);
+  }, [points, phone, compact, minX, maxX, minY, maxY]);
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-stretch gap-2.5 sm:gap-3">
-        {/* Y-axis label */}
-        <div className="flex w-5 shrink-0 flex-col items-center justify-between py-3 text-[11px] font-medium text-text-3 select-none">
-          <span>{yAxis.high}</span>
-          <span className="rotate-180 tracking-wide uppercase [writing-mode:vertical-rl]">
+    <div className="flex flex-col gap-2.5">
+      <div className="flex items-stretch gap-2">
+        {/* Clean vertical Y-axis rail */}
+        <div className="flex w-5 shrink-0 flex-col items-center justify-between py-4 text-[11px] font-medium text-text-3 select-none">
+          <span className="font-mono">{maxY}</span>
+          <span className="rotate-180 tracking-wider uppercase [writing-mode:vertical-rl]">
             {yAxis.label}
           </span>
-          <span>{yAxis.low}</span>
+          <span className="font-mono">{minY}</span>
         </div>
 
         {/* Plot canvas */}
@@ -120,7 +160,7 @@ export function ScatterMatrix({
           ref={boardRef}
           className={cx(
             "glass-tile relative w-full overflow-hidden rounded-[20px] select-none",
-            compact ? "h-[280px] sm:h-[310px]" : "h-[360px] sm:h-[460px]",
+            compact ? "h-[290px] sm:h-[320px]" : "h-[380px] sm:h-[470px]",
           )}
         >
           {/* Quadrant highlights */}
@@ -170,39 +210,28 @@ export function ScatterMatrix({
           )}
 
           {/* Quadrant corner labels */}
-          <span className="pointer-events-none absolute top-3 left-3.5 text-[11.5px] font-medium text-text-3">
+          <span className="pointer-events-none absolute top-2.5 left-3 text-[11px] font-medium text-text-3">
             {quadrants.topLeft}
           </span>
-          <span className="pointer-events-none absolute top-3 right-3.5 text-right text-[11.5px] font-medium text-text-3">
+          <span className="pointer-events-none absolute top-2.5 right-3 text-right text-[11px] font-medium text-text-3">
             {quadrants.topRight}
           </span>
-          <span className="pointer-events-none absolute bottom-3 left-3.5 text-[11.5px] font-medium text-text-3">
+          <span className="pointer-events-none absolute bottom-2.5 left-3 text-[11px] font-medium text-text-3">
             {quadrants.bottomLeft}
           </span>
-          <span className="pointer-events-none absolute right-3.5 bottom-3 text-right text-[11.5px] font-medium text-text-3">
+          <span className="pointer-events-none absolute right-3 bottom-2.5 text-right text-[11px] font-medium text-text-3">
             {quadrants.bottomRight}
           </span>
 
           {/* Points */}
           {points.map((point) => {
-            const key = `${Math.round(point.x * 2)}:${Math.round(point.y * 2)}`;
-            const siblings = buckets.get(key) ?? [point];
-            const idx = siblings.findIndex((s) => s.id === point.id);
-            const spread =
-              siblings.length > 1
-                ? {
-                    dx:
-                      (idx % 2 === 0 ? -1 : 1) * Math.ceil((idx + 1) / 2) * 2.4,
-                    dy: (idx % 3 === 0 ? -1 : 1) * Math.floor(idx / 2) * 3.2,
-                  }
-                : { dx: 0, dy: 0 };
+            const pos = positions.get(point.id) ?? {
+              x: toPctX(point.x),
+              y: toPctY(point.y),
+            };
             const isDragging = dragging?.id === point.id;
-            const left = isDragging
-              ? dragging.px
-              : Math.max(8, Math.min(92, toPctX(point.x) + spread.dx));
-            const top = isDragging
-              ? dragging.py
-              : Math.max(10, Math.min(90, toPctY(point.y) + spread.dy));
+            const left = isDragging ? dragging.px : pos.x;
+            const top = isDragging ? dragging.py : pos.y;
 
             return (
               <button
@@ -226,12 +255,12 @@ export function ScatterMatrix({
                 }}
                 onPointerMove={(e) => {
                   if (!dragging || dragging.id !== point.id || !onMove) return;
-                  const pos = fromClient(e.clientX, e.clientY);
-                  if (!pos) return;
+                  const next = fromClient(e.clientX, e.clientY);
+                  if (!next) return;
                   setDragging({
                     id: point.id,
-                    px: pos.px,
-                    py: pos.py,
+                    px: next.px,
+                    py: next.py,
                     moved: true,
                   });
                 }}
@@ -240,8 +269,8 @@ export function ScatterMatrix({
                   const wasMoved = dragging.moved;
                   setDragging(null);
                   if (wasMoved && onMove) {
-                    const pos = fromClient(e.clientX, e.clientY);
-                    if (pos) onMove(point.id, pos.x, pos.y);
+                    const next = fromClient(e.clientX, e.clientY);
+                    if (next) onMove(point.id, next.x, next.y);
                   } else {
                     onSelect?.(point.id);
                   }
@@ -250,7 +279,8 @@ export function ScatterMatrix({
                   if (!onMove) onSelect?.(point.id);
                 }}
                 className={cx(
-                  "group absolute z-10 flex max-w-[165px] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-left text-[12.5px] leading-none font-medium transition-[transform,filter,box-shadow] duration-150 outline-none focus-visible:outline-solid",
+                  "group absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-left text-[12px] leading-none font-medium transition-[transform,filter,box-shadow] duration-150 outline-none focus-visible:outline-solid",
+                  phone ? "max-w-[108px]" : "max-w-[162px]",
                   toneDot[point.tone],
                   onMove
                     ? "cursor-grab active:cursor-grabbing"
@@ -262,7 +292,7 @@ export function ScatterMatrix({
                 )}
               >
                 {point.badge && (
-                  <span className="shrink-0 font-mono text-[11px] opacity-80">
+                  <span className="shrink-0 font-mono text-[11px] opacity-85">
                     {point.badge}
                   </span>
                 )}
@@ -274,13 +304,13 @@ export function ScatterMatrix({
       </div>
 
       {/* X-axis label */}
-      <div className="flex items-center justify-between pl-8 text-[11.5px] font-medium text-text-3 select-none">
+      <div className="flex items-center justify-between pl-7 text-[11.5px] font-medium text-text-3 select-none">
         <span>{xAxis.low}</span>
-        <span className="tracking-wide uppercase">{xAxis.label}</span>
+        <span className="tracking-wider uppercase">{xAxis.label}</span>
         <span>{xAxis.high}</span>
       </div>
 
-      {legend && <div className="pl-0 sm:pl-8">{legend}</div>}
+      {legend && <div className="pl-0 sm:pl-7">{legend}</div>}
     </div>
   );
 }

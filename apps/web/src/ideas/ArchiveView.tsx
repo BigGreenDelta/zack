@@ -143,8 +143,8 @@ export function ArchiveView({
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Nach Titel, Grund oder Erkenntnis suchen …"
-          className="h-9 sm:max-w-[300px]"
+          placeholder="Suchen (Titel, Grund, Erkenntnis) …"
+          className="h-9 sm:w-[310px]"
         />
       </div>
 
