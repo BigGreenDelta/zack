@@ -19,6 +19,7 @@ const groups = {
   source: "Source material",
   history: "Audit history",
   people: "People and API tokens",
+  run: "Agent execution leases and results",
 };
 
 function address(name: string) {
@@ -87,8 +88,9 @@ export function createZackMcp(
   manifest: ManifestEntry[],
   invoke: (name: string, input: unknown) => Promise<unknown>,
   readonly = false,
+  version = zackVersion,
 ) {
-  const server = new McpServer({ name: "zack", version: zackVersion });
+  const server = new McpServer({ name: "zack", version });
   for (const [group, description] of Object.entries(groups)) {
     const actions = new Map(
       manifest.flatMap((op) => {

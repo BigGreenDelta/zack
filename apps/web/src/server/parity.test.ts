@@ -38,6 +38,7 @@ it("exposes the complete operation registry through REST, HTTP MCP and the CLI",
     "zack_source",
     "zack_history",
     "zack_people",
+    "zack_run",
   ];
   expect(list.result.tools.map((tool: Tool) => tool.name)).toEqual(order);
 
@@ -203,4 +204,21 @@ it("advertises and accepts both forms of the source text field", async () => {
     },
   });
   expect(called.structuredContent).toEqual({ data: "source.get" });
+});
+
+it("uses the configured public origin in the onboarding playbook and prompt", async () => {
+  vi.stubEnv("BETTER_AUTH_URL", "https://zack.example.test");
+  try {
+    const request = new Request("http://internal.test/setup.md");
+    const { setup, onboardingPrompt, llms } = await import("./http.server");
+    expect(await setup(request).text()).toContain(
+      "curl -fsSL https://zack.example.test/install.sh | sh",
+    );
+    expect((await onboardingPrompt(request).json()).data.prompt).toContain(
+      "https://zack.example.test/setup.md",
+    );
+    expect(await llms(request).text()).not.toContain("internal.test");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

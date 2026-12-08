@@ -151,6 +151,7 @@ export const entity = pgEnum("event_entity", [
   "inbox_item",
   "api_token",
   "file",
+  "agent_run",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -294,6 +295,48 @@ export const task = pgTable(
       "task_text_length",
       sql`length(${t.title}) <= 120 and length(${t.body}) <= 800`,
     ),
+  ],
+);
+// Leased execution owned by an agent actor and performed by a local runner.
+export const runExecutor = pgEnum("run_executor", ["t3", "claude", "codex"]);
+export const runState = pgEnum("run_state", [
+  "running",
+  "succeeded",
+  "blocked",
+  "needs_input",
+  "cancelled",
+  "lost",
+]);
+export const agentRun = pgTable(
+  "agent_run",
+  {
+    id: id(),
+    createdAt: created(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => task.id),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id),
+    runner: text("runner").notNull(),
+    executor: runExecutor("executor").notNull(),
+    state: runState("state").notNull().default("running"),
+    externalRef: text("external_ref"),
+    leaseUntil: time("lease_until").notNull(),
+    deadline: time("deadline").notNull(),
+    cancelRequestedAt: time("cancel_requested_at"),
+    endedAt: time("ended_at"),
+    summary: text("summary"),
+    evidence: text("evidence"),
+    branch: text("branch"),
+    url: text("url"),
+  },
+  (t) => [
+    index().on(t.taskId, t.createdAt),
+    index().on(t.state, t.leaseUntil),
+    uniqueIndex("agent_run_one_running_per_task")
+      .on(t.taskId)
+      .where(sql`${t.state} = 'running'`),
   ],
 );
 export const taskLink = pgTable(

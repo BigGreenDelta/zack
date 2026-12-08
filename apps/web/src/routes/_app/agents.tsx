@@ -65,6 +65,20 @@ function Agents() {
             <Tokens />
           </div>
         </Section>
+        <Section id="runner" title="Leichte Aufgaben automatisch starten">
+          <div className="rounded-card border border-line p-3 text-body text-text-2">
+            <p>
+              Melde dich in der CLI mit dem Agent-Token an. Verknüpfe ein
+              Projekt mit{" "}
+              <code>zack work map &lt;projekt&gt; &lt;repo&gt;</code> und starte
+              die Ausführung mit <code>zack work --executor claude</code>.
+            </p>
+            <p className="mt-2">
+              Weise dem Agent eine leichte Aufgabe zu. Nach der Ausführung
+              landet sie bei dir zur Freigabe.
+            </p>
+          </div>
+        </Section>
         <ConnectionSnippets />
         <Section id="agent-work" title="Zuletzt von Agents">
           <RecentAgentWork />

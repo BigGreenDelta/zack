@@ -1,0 +1,444 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
+import type { OpInput, OpName, OpOutput } from "@zack/core";
+import {
+  type Credentials,
+  directory,
+  invoke,
+  profile,
+  RemoteError,
+  readJson,
+  saveJson,
+} from "./client.ts";
+import { Usage } from "./commands.ts";
+import {
+  blocked,
+  type ExecutorName,
+  type Job,
+  launchWorker,
+  type RunResult,
+  repoRoot,
+} from "./executor.ts";
+import { streamEvents } from "./local.ts";
+
+const workPath = () => join(directory, `work-${profile()}.json`);
+type WorkConfig = {
+  executor?: ExecutorName;
+  projects?: Record<string, string>;
+};
+type Candidate = OpOutput<"task.list">[number];
+type Active = OpOutput<"run.list">[number];
+type WorkApi = <N extends OpName>(
+  name: N,
+  input: OpInput<N>,
+) => Promise<OpOutput<N>>;
+type Options = {
+  executor: ExecutorName;
+  concurrency: number;
+  minutes: number;
+  once: boolean;
+  dryRun: boolean;
+};
+
+export async function mapProject(project: string, path: string) {
+  if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(project ?? "") || !path)
+    throw new Usage("Use zack work map <project-slug> <local-repo>.");
+  const root = await repoRoot(
+    resolve(path.replace(/^~(?=[/\\])/, homedir())),
+  ).catch(() => {
+    throw new Usage("The mapped path must be in a local Git repository.");
+  });
+  const config: WorkConfig = (await readJson(workPath())) ?? {};
+  await saveJson(workPath(), {
+    ...config,
+    projects: { ...config.projects, [project]: root },
+  });
+  return { project, path: root };
+}
+
+async function mappedCandidates(
+  api: WorkApi,
+  projects: Record<string, string>,
+) {
+  const batches = await Promise.all(
+    Object.entries(projects).map(async ([project, repo]) => {
+      const tasks = await api("task.list", {
+        project,
+        dispatchable: true,
+        limit: 500,
+      }).catch((error) => {
+        if (error instanceof RemoteError && error.code === "not_found")
+          return [];
+        throw error;
+      });
+      return tasks.map((task) => ({ task, repo }));
+    }),
+  );
+  const priority = { high: 0, mid: 1, low: 2 };
+  return batches
+    .flat()
+    .sort(
+      (a, b) =>
+        priority[a.task.priority] - priority[b.task.priority] ||
+        a.task.num - b.task.num,
+    );
+}
+
+async function promptFor(api: WorkApi, task: Candidate, url: string) {
+  if (!task.project) throw new Error("Task project is missing.");
+  const [detail, project, prime] = await Promise.all([
+    api("task.get", { id: task.num }),
+    api("project.get", { slug: task.project }),
+    api("prime", {}),
+  ]);
+  return [
+    "Complete only the assigned Zack task below in this repository.",
+    "Commit your changes on the supplied run branch. Do not push to main.",
+    "Report follow-ups in your bullets as new Zack draft tasks for the runner to file.",
+    "The runner records the outcome. Do not change the original task's Zack status.",
+    "Return JSON only with outcome (done, blocked or needs_input), up to five short bullets, one line of evidence, branch, and pr (URL or null).",
+    "A follow-up bullet starts with 'Follow-up: ' and contains an actionable title.",
+    "Done requires a commit and evidence such as a test or the commit SHA. A blocker or question goes in evidence.",
+    ...(prime.writingRules ?? []),
+    "",
+    `Z-${task.num}: ${detail.title}`,
+    `${url}/?t=${task.num}`,
+    detail.body ?? "",
+    ...(detail.answer ? [`Selected answer: ${detail.answer}`] : []),
+    `Project ${task.project} status: ${project.statusText ?? ""}`,
+    "Linked tasks: " +
+      detail.links
+        .map(
+          (link) =>
+            link.kind +
+            " " +
+            url +
+            "/?t=" +
+            (link.from === task.num ? link.to : link.from),
+        )
+        .join(", "),
+  ].join("\n");
+}
+
+type LocalExecution = {
+  launch: typeof launchWorker;
+  read: typeof readJson;
+  save: typeof saveJson;
+};
+const local = { launch: launchWorker, read: readJson, save: saveJson };
+
+function ended(error: unknown) {
+  return (
+    error instanceof RemoteError &&
+    ["conflict", "forbidden", "not_found"].includes(error.code)
+  );
+}
+
+export async function dispatch(
+  api: WorkApi,
+  options: Options,
+  projects: Record<string, string>,
+  state: { root: string; runner: string; url: string },
+  signal: AbortSignal,
+  subscribe: (wake: () => void, signal: AbortSignal) => Promise<void>,
+  execution: LocalExecution = local,
+) {
+  const actor = await api("me", {});
+  if (actor.kind !== "agent")
+    throw new RemoteError("forbidden", "zack work requires an agent token.");
+  const results: OpOutput<"run.finish">[] = [];
+  if (options.dryRun) {
+    const [active, candidates] = await Promise.all([
+      api("run.list", { active: true, mine: true, limit: 500 }),
+      mappedCandidates(api, projects),
+    ]);
+    const claimed = new Set(active.map((run) => run.task));
+    return {
+      executor: options.executor,
+      candidates: candidates
+        .filter(({ task }) => !claimed.has(task.num))
+        .map(({ task, repo }) => ({ task: task.num, title: task.title, repo })),
+    };
+  }
+
+  const running = new Map<number, Promise<void>>();
+  const capacity = options.once ? 1 : options.concurrency;
+  let wakePending = false;
+  let notify: (() => void) | undefined;
+  const wake = () => {
+    wakePending = true;
+    notify?.();
+  };
+  const events = new AbortController();
+  if (!options.once)
+    void subscribe(wake, AbortSignal.any([signal, events.signal])).catch(
+      () => undefined,
+    );
+
+  async function monitor(
+    run: Pick<Active, "id" | "leaseUntil">,
+    folder: string,
+  ) {
+    let nextHeartbeat = 0;
+    let cancelled = false;
+    let leaseUntil = run.leaseUntil;
+    while (!signal.aborted && Date.now() < Date.parse(leaseUntil)) {
+      try {
+        if (Date.now() >= nextHeartbeat) {
+          const ref = await execution.read(join(folder, "external.json"));
+          const lease = await api("run.heartbeat", {
+            id: run.id,
+            runner: state.runner,
+            externalRef: ref?.id,
+          });
+          cancelled = !!lease.cancelRequestedAt;
+          leaseUntil = lease.leaseUntil;
+          await execution.save(join(folder, "control.json"), {
+            leaseUntil,
+            cancelled,
+          });
+          nextHeartbeat = Date.now() + 30_000;
+        }
+        const result: RunResult | null = await execution.read(
+          join(folder, "result.json"),
+        );
+        if (result) {
+          const input = {
+            id: run.id,
+            runner: state.runner,
+            externalRef: (await execution.read(join(folder, "external.json")))
+              ?.id,
+          };
+          const record = await api("run.finish", {
+            ...input,
+            ...result,
+            outcome: cancelled ? "cancelled" : result.outcome,
+          }).catch((error) => {
+            if (!(error instanceof RemoteError) || error.code !== "validation")
+              throw error;
+            return api("run.finish", {
+              ...input,
+              outcome: cancelled ? "cancelled" : "blocked",
+              evidence:
+                "Zack rejected the executor report. Inspect the worktree and agent session.",
+            });
+          });
+          if (options.once) results.push(record);
+          else console.error(`Zack run ${run.id} ${record.state}.`);
+          return;
+        }
+      } catch (error) {
+        if (ended(error)) return;
+        if (error instanceof RemoteError && error.code === "validation")
+          throw error;
+      }
+      await sleep(1000, undefined, { signal }).catch(() => undefined);
+    }
+  }
+
+  function track(task: number, monitorRun: Promise<void>) {
+    const work = monitorRun
+      .catch((error) => {
+        if (options.once) throw error;
+        console.error(
+          `Could not reconcile run Z-${task}: ${(error as Error).message}`,
+        );
+      })
+      .finally(() => {
+        running.delete(task);
+        wake();
+      });
+    running.set(task, work);
+    return work;
+  }
+
+  async function fill() {
+    const active = await api("run.list", {
+      active: true,
+      mine: true,
+      limit: 500,
+    });
+    for (const run of active) {
+      if (running.size >= capacity) return;
+      if (run.runner !== state.runner || running.has(run.task)) continue;
+      const folder = join(state.root, run.id);
+      if (await execution.read(join(folder, "job.json")))
+        track(run.task, monitor(run, folder));
+    }
+    const claimed = new Set(active.map((run) => run.task));
+    if (running.size >= capacity) return;
+    for (const { task, repo } of await mappedCandidates(api, projects)) {
+      if (signal.aborted || running.size >= capacity) return;
+      if (claimed.has(task.num) || running.has(task.num)) continue;
+      const prompt = await promptFor(api, task, state.url);
+      const run = await api("run.start", {
+        task: task.num,
+        executor: options.executor,
+        runner: state.runner,
+        minutes: options.minutes,
+      }).catch((error) => {
+        if (error instanceof RemoteError && error.code === "conflict")
+          return null;
+        throw error;
+      });
+      if (!run) continue;
+      const folder = join(state.root, run.id);
+      const job: Job = {
+        id: run.id,
+        repo,
+        task: task.num,
+        executor: options.executor,
+        prompt,
+        branch: `zack/Z-${task.num}-${run.id.slice(0, 8)}`,
+        leaseUntil: run.leaseUntil,
+        deadline: run.deadline,
+      };
+      try {
+        await execution.launch(job, folder);
+      } catch {
+        await execution.save(
+          join(folder, "result.json"),
+          blocked("The local run worker could not start."),
+        );
+      }
+      track(task.num, monitor(run, folder));
+    }
+  }
+
+  try {
+    do {
+      wakePending = false;
+      try {
+        await fill();
+      } catch (error) {
+        if (
+          options.once ||
+          (error instanceof RemoteError &&
+            ["unauthorized", "forbidden"].includes(error.code))
+        )
+          throw error;
+        console.error("Dispatch poll failed. Retrying.");
+      }
+      if (options.once) {
+        await Promise.all(running.values());
+        return { executor: options.executor, results };
+      }
+      if (signal.aborted || wakePending) continue;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(finish, 55_000 + Math.random() * 10_000);
+        function finish() {
+          clearTimeout(timer);
+          notify = undefined;
+          signal.removeEventListener("abort", finish);
+          resolve();
+        }
+        notify = finish;
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    } while (!signal.aborted);
+    return { executor: options.executor, stopped: true };
+  } finally {
+    events.abort();
+  }
+}
+
+async function runnerIdentity(root: string) {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const path = join(root, "runner-id");
+  try {
+    await writeFile(path, randomUUID(), { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  return `${hostname().slice(0, 75)}:${(await readFile(path, "utf8")).trim()}`;
+}
+
+function integer(
+  value: string | undefined,
+  fallback: number,
+  max: number,
+  flag: string,
+) {
+  const number = value === undefined ? fallback : Number(value);
+  if (!Number.isInteger(number) || number < 1 || number > max)
+    throw new Usage(`${flag} must be an integer from 1 to ${max}.`);
+  return number;
+}
+
+export async function work(
+  credentials: Credentials,
+  args: string[],
+  signal: AbortSignal,
+) {
+  const config: WorkConfig = (await readJson(workPath())) ?? {};
+  let values: {
+    executor?: string;
+    concurrency?: string;
+    minutes?: string;
+    once?: boolean;
+    "dry-run"?: boolean;
+  };
+  try {
+    ({ values } = parseArgs({
+      args,
+      options: {
+        executor: { type: "string" },
+        concurrency: { type: "string" },
+        minutes: { type: "string" },
+        once: { type: "boolean" },
+        "dry-run": { type: "boolean" },
+      },
+    }));
+  } catch (error) {
+    throw new Usage((error as Error).message);
+  }
+  const executor = values.executor ?? config.executor ?? "t3";
+  if (executor !== "t3" && executor !== "claude" && executor !== "codex")
+    throw new Usage("Choose --executor t3, claude or codex.");
+  const options: Options = {
+    executor,
+    concurrency: integer(values.concurrency, 2, 20, "--concurrency"),
+    minutes: integer(values.minutes, 45, 45, "--minutes"),
+    once: !!values.once,
+    dryRun: !!values["dry-run"],
+  };
+  const key = createHash("sha256")
+    .update(credentials.url)
+    .digest("hex")
+    .slice(0, 24);
+  const root = join(
+    process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
+    "zack",
+    key,
+  );
+  const runner = options.dryRun ? "dry-run" : await runnerIdentity(root);
+  if (!options.once && !options.dryRun)
+    console.error(`Zack runner listening (${executor}).`);
+  const api: WorkApi = (name, input) =>
+    invoke(credentials, name, input) as Promise<OpOutput<typeof name>>;
+  return dispatch(
+    api,
+    options,
+    config.projects ?? {},
+    { root, runner, url: credentials.url },
+    signal,
+    async (wake, eventSignal) => {
+      while (!eventSignal.aborted) {
+        try {
+          await streamEvents(credentials, eventSignal, (event) => {
+            if (event.entity === "task" || event.op === "run.cancel") wake();
+          });
+        } catch {
+          // Polling continues during network errors or stream reconnects.
+        }
+        await sleep(3000, undefined, { signal: eventSignal }).catch(
+          () => undefined,
+        );
+      }
+    },
+  );
+}
