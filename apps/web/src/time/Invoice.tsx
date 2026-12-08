@@ -111,9 +111,9 @@ export function Invoice({ client }: { client: string }) {
         {draft.positions.map((item) => (
           <div
             key={`${item.project?.slug}-${item.rateCents}`}
-            className="flex items-baseline gap-3 text-body"
+            className="flex flex-wrap items-baseline gap-x-3 text-body"
           >
-            <span className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="flex min-w-0 basis-full items-center gap-2 sm:flex-1 sm:basis-auto">
               <Bead
                 hue={item.project ? projects.hue(item.project.slug) : undefined}
               />
@@ -121,7 +121,7 @@ export function Invoice({ client }: { client: string }) {
                 {item.project?.name ?? "Ohne Projekt"}
               </span>
             </span>
-            <span className="shrink-0 font-mono text-meta tabular-nums text-text-2">
+            <span className="font-mono text-meta tabular-nums text-text-2 max-sm:pl-4">
               {decimal(item.roundedSeconds)} Std. ×{" "}
               {item.rateCents === null ? (
                 <span className="text-bernstein">Satz fehlt</span>
@@ -129,13 +129,13 @@ export function Invoice({ client }: { client: string }) {
                 money(item.rateCents, draft.currency)
               )}
             </span>
-            <span className="w-28 shrink-0 text-right font-mono tabular-nums">
+            <span className="ml-auto w-28 shrink-0 text-right font-mono tabular-nums">
               {money(item.amountCents, draft.currency)}
             </span>
           </div>
         ))}
         <div className="flex items-baseline gap-3 border-t border-line pt-2 text-body font-semibold">
-          <span className="flex-1">Summe netto</span>
+          <span className="flex-1 whitespace-nowrap">Summe netto</span>
           <span className="font-mono text-meta tabular-nums text-text-2">
             {decimal(draft.totals.roundedSeconds)} Std.
           </span>

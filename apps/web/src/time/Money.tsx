@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode } from "react";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { Bead } from "../ui/Bead";
@@ -8,15 +9,20 @@ import { decimal, money } from "./model";
 
 const always = "2000-01-01";
 
-/** The number first: what is open per client, and how far each budget went. */
+/**
+ * The number first: what is open per client, and how far each budget went.
+ * The picked client opens in place, right under its row.
+ */
 export function Money({
   today,
   picked,
   pick,
+  children,
 }: {
   today: string;
   picked: string;
   pick: (client: string) => void;
+  children?: ReactNode;
 }) {
   const { config } = useTimeSettings();
   const currency = config?.currency ?? "EUR";
@@ -50,30 +56,34 @@ export function Money({
         </div>
         <div className="space-y-1">
           {rows.map((row) => (
-            <button
-              key={row.key}
-              type="button"
-              aria-pressed={picked === row.key}
-              onClick={() => pick(picked === row.key ? "" : (row.key ?? ""))}
-              className={cx(
-                "press flex min-h-14 w-full items-center gap-3 rounded-card px-4 py-2.5 text-left",
-                picked === row.key
-                  ? "glass-lit"
-                  : "glass-tile hover-fine:bg-fill-1",
+            <Fragment key={row.key}>
+              <button
+                type="button"
+                aria-pressed={picked === row.key}
+                onClick={() => pick(picked === row.key ? "" : (row.key ?? ""))}
+                className={cx(
+                  "press flex min-h-14 w-full items-center gap-3 rounded-card px-4 py-2.5 text-left",
+                  picked === row.key
+                    ? "glass-lit"
+                    : "glass-tile hover-fine:bg-fill-1",
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-body font-semibold">
+                    {row.label}
+                  </span>
+                  <span className="text-meta text-text-2">
+                    {decimal(row.roundedSeconds)} Std.
+                  </span>
+                </span>
+                <span className="shrink-0 text-lede font-semibold tabular-nums">
+                  {money(row.amountCents ?? 0, currency)}
+                </span>
+              </button>
+              {picked === row.key && (
+                <div className="space-y-3 pt-1 pb-3">{children}</div>
               )}
-            >
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-body font-semibold">
-                  {row.label}
-                </span>
-                <span className="text-meta text-text-2">
-                  {decimal(row.roundedSeconds)} Std.
-                </span>
-              </span>
-              <span className="shrink-0 text-lede font-semibold tabular-nums">
-                {money(row.amountCents ?? 0, currency)}
-              </span>
-            </button>
+            </Fragment>
           ))}
           {open && !rows.length && (
             <p className="px-1 py-2 text-meta text-text-2">
