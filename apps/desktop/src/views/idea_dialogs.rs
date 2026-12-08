@@ -462,7 +462,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
                                     &draft.revisit_trigger,
                                     "decision-revisit-trigger",
                                     "Auslöser",
-                                    "z. B. DATEV-API öffentlich ist",
+                                    "z. B. die Schnittstelle öffentlich ist",
                                 )
                                 .on_edit(|s: &mut State| {
                                     &mut s.ideas.decision.as_mut().unwrap().revisit_trigger
