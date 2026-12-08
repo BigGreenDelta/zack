@@ -6,13 +6,14 @@ import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useTasks } from "../../tasks/queries";
+import { PageTabs } from "../../ui/PageTabs";
 import { FilterBar } from "../../views/FilterBar";
 import {
   type AlleSearch,
   parseAlleSearch,
   toTaskFilter,
 } from "../../views/filters";
-import { type ViewDef, viewById, views } from "../../views/registry";
+import { viewById, views } from "../../views/registry";
 
 export const Route = createFileRoute("/_app/alle")({
   validateSearch: (
@@ -85,7 +86,9 @@ function Alle() {
   const filter = toTaskFilter(
     view.ownsStatus ? { ...search, status: undefined } : search,
   );
-  const listed = useTasks(filter).tasks.length;
+  const listed = useTasks(
+    view.statuses ? { ...filter, statuses: [...view.statuses] } : filter,
+  ).tasks.length;
   const graphed = useGraphSize(filter.project, view.id === "graph");
   const count = view.id === "graph" ? graphed : listed;
   const filtered = Object.keys(search).length > 0;
@@ -111,7 +114,14 @@ function Alle() {
             {view.id === "graph" && " im Graph"}
           </span>
         }
-        actions={<ViewSwitch current={view} onChange={chooseView} />}
+        tabs={
+          <PageTabs
+            label="Ansicht"
+            tabs={views.map((v) => ({ id: v.id as AlleView, label: v.label }))}
+            value={view.id as AlleView}
+            onChange={chooseView}
+          />
+        }
       />
       <div className="pb-5">
         <FilterBar
@@ -122,33 +132,15 @@ function Alle() {
       </div>
       <View
         filter={filter}
-        empty={filtered ? "Nichts passt zu diesen Filtern." : "Alles erledigt."}
+        empty={
+          filtered
+            ? "Nichts passt zu diesen Filtern."
+            : "Keine offenen Aufgaben."
+        }
+        emptyHint={
+          filtered ? undefined : "Hier steht jede offene Aufgabe des Teams."
+        }
       />
     </PageColumn>
-  );
-}
-
-function ViewSwitch({
-  current,
-  onChange,
-}: {
-  current: ViewDef;
-  onChange: (id: AlleView) => void;
-}) {
-  return (
-    <fieldset className="segmented min-w-0">
-      <legend className="sr-only">Ansicht</legend>
-      {views.map((view) => (
-        <button
-          key={view.id}
-          type="button"
-          aria-pressed={view.id === current.id}
-          onClick={() => onChange(view.id)}
-          className="segment outline-none focus-visible:outline-solid max-sm:px-3"
-        >
-          {view.label}
-        </button>
-      ))}
-    </fieldset>
   );
 }

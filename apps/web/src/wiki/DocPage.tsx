@@ -348,109 +348,174 @@ function DocView({
   const previewAuthor = preview ? byHandle.get(preview.actor) : undefined;
 
   return (
-    <article className="mx-auto w-full max-w-[780px] px-[22px] pb-36 sm:px-10">
-      <div className="flex h-14 items-center gap-2 pt-2 max-sm:h-12">
-        {treeButton}
-        <nav
-          aria-label="Pfad"
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-meta font-medium text-text-2"
-        >
-          <Menu
-            label="Projekt wählen"
-            align="start"
-            trigger={
-              <button
-                type="button"
-                className="press -ml-2.5 flex h-8 min-w-0 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
-              >
-                <IconFolder size={14} />
-                <span className="truncate">{project?.name ?? "Allgemein"}</span>
-              </button>
-            }
-            items={[
-              {
-                label: "Allgemein (kein Projekt)",
-                onSelect: () => void actions.setProject(slug, null),
-                disabled: !doc.projectId,
-              },
-              "separator",
-              ...projects.map((p) => ({
-                label: p.name,
-                onSelect: () => void actions.setProject(slug, p.slug),
-                disabled: p.id === doc.projectId,
-              })),
-            ]}
-          />
-          {trail.map((parent) => (
-            <span key={parent.id} className="flex min-w-0 items-center gap-1.5">
-              <span aria-hidden="true">/</span>
-              <Link
-                to="/wiki/$slug"
-                params={{ slug: parent.slug }}
-                className="truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
-              >
-                {parent.title}
-              </Link>
-            </span>
-          ))}
-        </nav>
-        <SaveStatus
-          status={status}
-          uploads={uploads}
-          onRetry={() => void save()}
-        />
-        <Button
-          variant="ghost"
-          square
-          aria-label="Versionen"
-          title="Versionen"
-          icon={<IconHistory />}
-          onClick={async () => {
-            await save();
-            setHistoryOpen(true);
-          }}
-        />
-        <Menu
-          label="Dokument"
-          trigger={
+    <article className="mx-auto w-full max-w-[824px] px-[22px] pb-36 sm:px-8">
+      {/* The shared header position: title at the top left like every
+          destination, actions at the right, the path and the last change on
+          the meta line. The title has its full height on first paint. */}
+      <header className="pt-[30px] pb-5 max-md:pt-5">
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+          <div
+            className={cx("min-w-0 flex-[1_1_auto] pb-1", preview && "hidden")}
+          >
+            <Textarea
+              ref={titleRef}
+              bare
+              value={title}
+              aria-label="Titel"
+              placeholder="Ohne Titel"
+              onChange={(event) => {
+                const next = event.target.value.replace(/\n/g, " ");
+                setTitle(next);
+                latestTitle.current = next;
+                schedule();
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Enter" ||
+                  (event.key === "ArrowDown" && !event.shiftKey)
+                ) {
+                  const field = event.currentTarget;
+                  if (
+                    event.key === "ArrowDown" &&
+                    field.selectionEnd < field.value.length
+                  )
+                    return;
+                  event.preventDefault();
+                  editor?.commands.focus("start");
+                }
+              }}
+              onBlur={() => void save()}
+              data-own-size
+              className="-mb-[3px] w-full pb-[3px] text-page font-semibold text-text [field-sizing:content] max-md:text-[42px] max-md:leading-[46px]"
+            />
+          </div>
+          {preview && (
+            <h1 className="min-w-0 flex-[1_1_auto] pb-1 text-page font-semibold break-words text-text max-md:text-[42px] max-md:leading-[46px]">
+              {preview.title || "Ohne Titel"}
+            </h1>
+          )}
+          <div className="flex shrink-0 items-center gap-1 pt-2 max-md:pt-1.5">
             <Button
               variant="ghost"
               square
-              aria-label="Mehr"
-              icon={<IconMore />}
-            />
-          }
-          items={[
-            {
-              label: "Unterdokument",
-              icon: <IconPlus size={14} />,
-              onSelect: () =>
-                node &&
-                void actions.create({
-                  title: "Neues Dokument",
-                  parent: node,
-                  focus: "title",
-                }),
-            },
-            {
-              label: "Versionen",
-              icon: <IconHistory size={14} />,
-              onSelect: () => setHistoryOpen(true),
-            },
-            "separator",
-            {
-              label: "Archivieren",
-              icon: <IconTrash size={14} />,
-              tone: "danger",
-              onSelect: async () => {
-                if (!node) return;
+              aria-label="Versionen"
+              title="Versionen"
+              icon={<IconHistory />}
+              onClick={async () => {
                 await save();
-                void actions.archive(node, slug);
-              },
-            },
-          ]}
-        />
-      </div>
+                setHistoryOpen(true);
+              }}
+            />
+            <Menu
+              label="Dokument"
+              trigger={
+                <Button
+                  variant="ghost"
+                  square
+                  aria-label="Mehr"
+                  icon={<IconMore />}
+                />
+              }
+              items={[
+                {
+                  label: "Unterdokument",
+                  icon: <IconPlus size={14} />,
+                  onSelect: () =>
+                    node &&
+                    void actions.create({
+                      title: "Neues Dokument",
+                      parent: node,
+                      focus: "title",
+                    }),
+                },
+                {
+                  label: "Versionen",
+                  icon: <IconHistory size={14} />,
+                  onSelect: () => setHistoryOpen(true),
+                },
+                "separator",
+                {
+                  label: "Archivieren",
+                  icon: <IconTrash size={14} />,
+                  tone: "danger",
+                  onSelect: async () => {
+                    if (!node) return;
+                    await save();
+                    void actions.archive(node, slug);
+                  },
+                },
+              ]}
+            />
+            {treeButton}
+          </div>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <nav
+            aria-label="Pfad"
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-meta font-medium text-text-2"
+          >
+            <Menu
+              label="Projekt wählen"
+              align="start"
+              trigger={
+                <button
+                  type="button"
+                  className="press -ml-2.5 flex h-8 min-w-0 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
+                >
+                  <IconFolder size={14} />
+                  <span className="truncate">
+                    {project?.name ?? "Allgemein"}
+                  </span>
+                </button>
+              }
+              items={[
+                {
+                  label: "Allgemein (kein Projekt)",
+                  onSelect: () => void actions.setProject(slug, null),
+                  disabled: !doc.projectId,
+                },
+                "separator",
+                ...projects.map((p) => ({
+                  label: p.name,
+                  onSelect: () => void actions.setProject(slug, p.slug),
+                  disabled: p.id === doc.projectId,
+                })),
+              ]}
+            />
+            {trail.map((parent) => (
+              <span
+                key={parent.id}
+                className="flex min-w-0 items-center gap-1.5"
+              >
+                <span aria-hidden="true">/</span>
+                <Link
+                  to="/wiki/$slug"
+                  params={{ slug: parent.slug }}
+                  className="truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
+                >
+                  {parent.title}
+                </Link>
+              </span>
+            ))}
+          </nav>
+          <p className="flex flex-wrap items-center gap-x-1 text-meta text-text-3">
+            Zuletzt geändert
+            {author && (
+              <>
+                {" "}
+                von{" "}
+                <ActorName actor={author} className="font-medium text-text" />
+              </>
+            )}{" "}
+            am <time suppressHydrationWarning>{editedAt(doc.updatedAt)}</time>
+          </p>
+          <SaveStatus
+            status={status}
+            uploads={uploads}
+            onRetry={() => void save()}
+          />
+        </div>
+      </header>
 
       {conflict && (
         <div
@@ -530,55 +595,8 @@ function DocView({
         </div>
       )}
 
-      <header className={cx("pt-5 pb-5 max-sm:pt-2", preview && "hidden")}>
-        <Textarea
-          ref={titleRef}
-          bare
-          value={title}
-          aria-label="Titel"
-          placeholder="Ohne Titel"
-          onChange={(event) => {
-            const next = event.target.value.replace(/\n/g, " ");
-            setTitle(next);
-            latestTitle.current = next;
-            schedule();
-          }}
-          onKeyDown={(event) => {
-            if (
-              event.key === "Enter" ||
-              (event.key === "ArrowDown" && !event.shiftKey)
-            ) {
-              const field = event.currentTarget;
-              if (
-                event.key === "ArrowDown" &&
-                field.selectionEnd < field.value.length
-              )
-                return;
-              event.preventDefault();
-              editor?.commands.focus("start");
-            }
-          }}
-          onBlur={() => void save()}
-          data-own-size
-          className="text-page font-semibold text-text max-sm:text-[34px] max-sm:leading-[39px]"
-        />
-        <p className="mt-2 flex flex-wrap items-center gap-x-1 text-meta text-text-2">
-          Zuletzt geändert
-          {author && (
-            <>
-              {" "}
-              von <ActorName actor={author} className="font-medium text-text" />
-            </>
-          )}{" "}
-          am <time suppressHydrationWarning>{editedAt(doc.updatedAt)}</time>
-        </p>
-      </header>
-
       {preview && (
-        <section aria-label="Ältere Fassung" className="min-h-[50vh]">
-          <h1 className="pt-5 pb-5 text-page font-semibold break-words text-text max-sm:pt-2 max-sm:text-[34px] max-sm:leading-[39px]">
-            {preview.title || "Ohne Titel"}
-          </h1>
+        <section aria-label="Ältere Fassung" className="min-h-[50vh] pt-5">
           <StaticDoc markdown={preview.bodyMd} />
         </section>
       )}

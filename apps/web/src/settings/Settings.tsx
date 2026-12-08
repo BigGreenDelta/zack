@@ -13,6 +13,7 @@ import { MemorySettings } from "./MemorySettings";
 import { PushSettings } from "./PushSettings";
 import { type Prefs, setPref, usePrefs } from "./prefs";
 import { completeTick, copyTick } from "./sound";
+import { VersionLine } from "./VersionLine";
 
 /** The server's rule for handles (`slug` in packages/core). */
 export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
@@ -47,7 +48,7 @@ export function SettingsDialog() {
       open={isOpen}
       onOpenChange={setOpen}
       title="Einstellungen"
-      className="max-h-[calc(100dvh-var(--safe-top)-24px)] w-[min(460px,calc(100vw-32px))] overflow-y-auto overscroll-contain"
+      className="w-[min(460px,calc(100vw-32px))]"
     >
       {isOpen && <SettingsForm close={() => setOpen(false)} />}
     </Dialog>
@@ -111,7 +112,10 @@ function SettingsForm({ close }: { close: () => void }) {
             value={name}
             maxLength={120}
             autoComplete="name"
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
           />
         </div>
         <div className="flex flex-col gap-1.5">
@@ -188,6 +192,7 @@ function SettingsForm({ close }: { close: () => void }) {
           Abmelden
         </Button>
       </div>
+      <VersionLine />
     </div>
   );
 }

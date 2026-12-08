@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { opQuery } from "../../lib/api";
 import { useActors, useProjects } from "../../shell/data";
+import { NewTaskButton } from "../../shell/NewTaskButton";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
@@ -42,9 +43,11 @@ function Pinnwand() {
         }
       />
       {tasks.length === 0 && (
-        <EmptyState>
-          Die Pinnwand ist leer. Was du hier anlegst, kann sich jede und jeder
-          nehmen.
+        <EmptyState
+          hint="Was du hier anlegst, kann sich jede und jeder nehmen. Agents nehmen nur leichte Aufgaben."
+          action={<NewTaskButton label="Aufgabe an die Pinnwand" />}
+        >
+          Die Pinnwand ist leer.
         </EmptyState>
       )}
       <ul className="grid gap-3 sm:grid-cols-2">

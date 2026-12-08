@@ -1,4 +1,13 @@
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
@@ -8,6 +17,7 @@ import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import { humanAssignment } from "./dispatch-policy.ts";
 import {
   actorRef,
@@ -39,6 +49,9 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
+
+import { closeTaskRequests } from "./requests.ts";
+import { inheritedStand, requireStand, taskStand } from "./task-stand.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
   "todo",
@@ -277,6 +290,8 @@ const taskCardFields = {
   expiresAt: s.task.expiresAt,
   trashedAt: s.task.trashedAt,
   blocker: s.task.blocker,
+  stand: s.task.stand,
+  clarifications: s.task.clarifications,
   updatedAt: s.task.updatedAt,
   voiceFileId: s.source.voiceFileId,
   idea: s.idea.num,
@@ -403,12 +418,14 @@ export async function transition(
   if (task.status === "review" && next === "done" && action !== "approve")
     conflict("Use task.approve to finish work in review.");
   if (next === "done" && ctx.actor.kind === "agent") {
-    const [managed] = await ctx.db
-      .select({ id: s.agentRun.id })
-      .from(s.agentRun)
-      .where(eq(s.agentRun.taskId, task.id))
-      .limit(1);
-    if (managed) conflict("Dispatched tasks require human approval.");
+    const dispatched = await ctx.db.query.event.findFirst({
+      columns: { id: true },
+      where: and(
+        eq(s.event.op, "run.start"),
+        sql`${s.event.after}->>'taskId' = ${task.id}`,
+      ),
+    });
+    if (dispatched) conflict("Dispatched tasks require human approval.");
   }
   if (next === "done" && task.weight === "big" && action !== "approve")
     next = "review";
@@ -417,9 +434,20 @@ export async function transition(
     (assigneeId === undefined || assigneeId === task.assigneeId)
   )
     return task;
+  const recipient = assigneeId === undefined ? task.assigneeId : assigneeId;
+  if (recipient && next !== "done" && next !== "trash") {
+    const former = await ctx.db.query.actor.findFirst({
+      where: and(eq(s.actor.id, recipient), isNotNull(s.actor.removedAt)),
+    });
+    if (former) assigneeId = null;
+  }
   if (next === "done") await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
+    stand:
+      assigneeId !== undefined && assigneeId !== task.assigneeId
+        ? inheritedStand(task)
+        : undefined,
     status: next,
     updatedAt: stamp(ctx),
     plannedOn:
@@ -435,6 +463,8 @@ export async function transition(
     approvedAt: action === "approve" ? stamp(ctx) : null,
     approvedBy: action === "approve" ? ctx.actor.id : null,
   });
+  if (next === "trash" || task.status === "trash")
+    await closeTaskRequests(ctx, task.id);
   if (task.status === "draft")
     await clearTaskInbox(ctx, task, "draft", action ?? "closed");
   if (task.status === "backlog")
@@ -523,7 +553,13 @@ const get = defineOp({
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
     const [card] = await ctx.db
-      .select(taskCardFields)
+      .select({
+        ...taskCardFields,
+        assigneeName: assignee.name,
+        assigneeRemovedAt: assignee.removedAt,
+        creatorName: creator.name,
+        creatorRemovedAt: creator.removedAt,
+      })
       .from(s.task)
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -767,6 +803,12 @@ const setStatus = defineOp({
         validation("note: Keep the proof on one line.");
       checkText(ctx, "comment", note);
     }
+    if (
+      closing ||
+      (status === "review" && task.status !== "review") ||
+      (task.status === "doing" && status !== "doing")
+    )
+      requireStand(ctx, task);
     const result = await transition(ctx, task, status);
     if (note) await addComment(ctx, result, { body: note });
     if (note && result.playbookDocId)
@@ -820,6 +862,7 @@ const release = defineOp({
       );
     if (!claimableStatuses.includes(task.status))
       conflict("Diese Aufgabe kann gerade nicht an die Pinnwand zurück.");
+    requireStand(ctx, task);
     const released = await transition(ctx, task, "todo", { assigneeId: null });
     for (const kind of ["assigned", "answer"] as const)
       await clearTaskInbox(ctx, task, kind, "released");
@@ -845,8 +888,11 @@ const assignTask = defineOp({
       validation("Nur Menschen können große Aufgaben von der Pinnwand nehmen.");
     const assigneeId = person?.id ?? null;
     if (task.assigneeId === assigneeId) return task;
+    // Claiming an unassigned task begins work. Any other agent reassignment leaves work behind.
+    if (task.assigneeId || assigneeId !== ctx.actor.id) requireStand(ctx, task);
     const changed = await ctx.audit.update("task", task, {
       assigneeId,
+      stand: inheritedStand(task),
       plannedOn:
         task.status !== "todo"
           ? undefined
@@ -913,6 +959,7 @@ const decline = defineOp({
     const assigneeId = recipient.id;
     if (assigneeId === ctx.actor.id)
       conflict("There is nothing to hand back.", "Delete or finish the task.");
+    requireStand(ctx, task);
     const comment = reason ? `Zurückgegeben: ${reason}` : "Zurückgegeben.";
     checkText(ctx, "comment", comment);
     const changed =
@@ -920,6 +967,7 @@ const decline = defineOp({
         ? await transition(ctx, task, "todo", { assigneeId })
         : await ctx.audit.update("task", task, {
             assigneeId,
+            stand: inheritedStand(task),
             updatedAt: stamp(ctx),
           });
     for (const kind of ["assigned", "answer"] as const)
@@ -1154,12 +1202,13 @@ const unlink = defineOp({
   summary: "Remove a link between tasks.",
   kind: "destructive",
   positional: ["id", "to"],
-  input: linkInput,
-  async handler(ctx, input) {
+  input: linkInput.extend({ dryRun }),
+  async handler(ctx, { dryRun, ...input }) {
     const { existing } = await linkTarget(ctx, input);
     const link = found(existing, "Task link");
-    await ctx.audit.remove("task_link", link);
-    return { id: link.id };
+    const plan = new Deletion(ctx, link.id, dryRun);
+    plan.remove("task_link", [link]);
+    return plan.finish("Removed task link.");
   },
 });
 const openStatuses = ["draft", "backlog", "todo", "doing", "review"] as const;
@@ -1234,6 +1283,7 @@ export const taskOps = [
   update,
   setStatus,
   claim,
+  taskStand,
   release,
   assignTask,
   decline,

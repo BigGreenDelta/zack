@@ -262,7 +262,7 @@ export async function notify(
   kind:
     | Exclude<
         (typeof s.inboxKind.enumValues)[number],
-        "time_submitted" | "time_rejected" | "memory_digest"
+        "time_submitted" | "time_rejected" | "memory_digest" | "request"
       >
     | "declined"
     | "unblocked"
@@ -333,7 +333,8 @@ export async function reviewers(ctx: RunContext, task: Task) {
     .select()
     .from(s.actor)
     .where(eq(s.actor.id, task.creatorId));
-  return creator?.ownerId ?? creator?.id ?? ctx.actor.id;
+  if (!creator || creator.disabledAt) return ctx.actor.id;
+  return creator.ownerId ?? creator.id;
 }
 export async function addComment(
   ctx: RunContext,

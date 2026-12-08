@@ -13,6 +13,7 @@ export type { MemoryModel } from "./ai/memory.ts";
 export type {
   Envelope,
   ErrorCode,
+  ErrorDetails,
   LiveEvent,
   ManifestEntry,
   OpKind,
@@ -30,6 +31,7 @@ export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
 export type { Actor, OpContext } from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";
+export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";
 export type { OpInput, OpName, OpOutput } from "./ops/index.ts";
 export {
   callOp,
@@ -39,5 +41,16 @@ export {
   normalizeOpError,
   operations,
 } from "./ops/index.ts";
-export { authenticateToken, provisionActor } from "./ops/people.ts";
+export {
+  actorForUser,
+  authenticateToken,
+  loginRemoved,
+  provisionActor,
+} from "./ops/people.ts";
+export { canSeeRequestTask } from "./ops/request-access.ts";
+export { registerRequestSlot } from "./ops/request-slots.ts";
+export {
+  authorizeActionDispatch,
+  consumeRequestApproval,
+} from "./ops/requests.ts";
 export { resumeSources } from "./ops/sources.ts";

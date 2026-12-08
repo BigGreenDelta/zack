@@ -63,6 +63,8 @@ const commentList = defineOp({
       .select({
         ...commentFields,
         author: s.actor.handle,
+        authorName: s.actor.name,
+        authorRemovedAt: s.actor.removedAt,
         actorKind: s.actor.kind,
       })
       .from(s.comment)
@@ -234,6 +236,7 @@ const inboxList = defineOp({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
         taskId: s.inboxItem.taskId,
+        requestId: s.inboxItem.requestId,
         task: s.task.num,
         title: sql<
           string | null

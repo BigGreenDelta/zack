@@ -79,6 +79,7 @@ export async function queryEntries(ctx: OpContext, f: Filters = {}) {
         id: s.actor.id,
         handle: s.actor.handle,
         name: s.actor.name,
+        removedAt: s.actor.removedAt,
         dailyCapacityMinutes: s.actor.dailyCapacityMinutes,
       },
       email: sql<

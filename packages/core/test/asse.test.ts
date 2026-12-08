@@ -428,7 +428,7 @@ it.each(["created", "skipped"])(
     const before = context(owner, "2026-03-26T06:00:00Z");
     const project = await callOp(before, "project.create", {
       slug: `lauf-${outcome}`,
-      name: "Laufprobe",
+      name: `Laufprobe ${outcome}`,
       tier: "firma",
     });
     const routine = await callOp(before, "routine.create", {
@@ -485,7 +485,7 @@ it.each(["link", "win"])(
     const ctx = context();
     const project = await callOp(ctx, "project.create", {
       slug: `original-${kind}`,
-      name: "Projektprobe",
+      name: `Projektprobe ${kind}`,
       tier: "firma",
     });
     const renamed = `umbenannt-${kind}`;

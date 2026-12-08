@@ -19,6 +19,7 @@ const guideName = /^[a-z][a-z0-9-]*\.md$/;
 const stableTitles: Record<string, string> = {
   setup: "Connect a CLI or MCP client",
   time: "Time tracking, reports and Clockify import",
+  deletion: "Delete workspace records safely",
   slack: "Slack integration",
   extraction: "Transcript and voice extraction",
 };

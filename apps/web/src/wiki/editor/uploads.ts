@@ -1,4 +1,5 @@
 import type { Editor } from "@tiptap/core";
+import { errorText } from "../../lib/api";
 import { uploadFile } from "../../lib/upload";
 import { toast } from "../../ui/Toast";
 
@@ -36,9 +37,7 @@ export async function insertFiles(
       if (pos === undefined) chain.focus().insertContent(content).run();
       else chain.insertContentAt(pos, content).run();
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Hochladen fehlgeschlagen.",
-      );
+      toast.error(errorText(error));
     } finally {
       onBusy(-1);
     }

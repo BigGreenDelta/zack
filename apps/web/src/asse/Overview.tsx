@@ -24,7 +24,7 @@ export function Overview({
     return (
       <p className="asse-notice" role={isError ? "alert" : "status"}>
         {isError
-          ? "Der Überblick konnte nicht geladen werden."
+          ? "Der Überblick konnte nicht geladen werden. Lade die Seite neu."
           : "Überblick wird geladen …"}
       </p>
     );

@@ -1,4 +1,9 @@
 export const builtins = {
+  hook: {
+    usage: "hook install | hook remove",
+    summary: "Install or remove local prompt notifications.",
+    example: "zack hook install",
+  },
   login: {
     usage: "login --url <origin>",
     summary: "Save a Zack token privately.",
@@ -60,9 +65,19 @@ export const builtins = {
     summary: "Update the CLI from the configured Zack server.",
     example: "zack update",
   },
+  run: {
+    usage: "run [<file>|-] [--dry-run] [--json]",
+    summary: "Execute a JavaScript or TypeScript program on Zack.",
+    example: "zack run report.ts --json",
+  },
+  types: {
+    usage: "types [--json]",
+    summary: "Print the configured Zack server's TypeScript declarations.",
+    example: "zack types",
+  },
   work: {
     usage:
-      "work [--executor t3|claude|codex] [--once] [--dry-run] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
+      "work [--executor t3|claude|codex] [--once] [--dry-run] [--json] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
     summary: "Run ready easy tasks assigned to this agent.",
     example: "zack work --executor claude --once",
   },
@@ -73,3 +88,21 @@ export const builtins = {
     example: "zack import outline export.zip --dry-run",
   },
 };
+
+// File transfer is local plumbing. Other file actions come from the registry.
+export function isFileTransfer(action: string | undefined) {
+  return action === "upload" || action === "get";
+}
+
+export function isBuiltin(
+  name: string,
+  action?: string,
+): name is keyof typeof builtins {
+  return (
+    Object.hasOwn(builtins, name) &&
+    (name !== "file" ||
+      !action ||
+      action.startsWith("-") ||
+      isFileTransfer(action))
+  );
+}

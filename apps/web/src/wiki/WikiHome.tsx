@@ -1,13 +1,14 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo } from "react";
 import { useProjects } from "../shell/data";
-import { PageHeader } from "../shell/PageHeader";
+import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { timeAgo } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { IconPlus } from "../ui/icons";
+import { useWikiActions } from "./actions";
 import { DocTree, useSections } from "./DocTree";
 import { requestNewDoc, useWide } from "./layout-state";
 import { type MemoryView, MemoryViewPage } from "./MemoryViews";
@@ -22,6 +23,11 @@ export function WikiHome({
   view?: MemoryView;
 }) {
   const navigate = useNavigate({ from: "/wiki/" });
+  const wide = useWide();
+  const actions = useWikiActions();
+  /** A new page right away, its title ready to type over. */
+  const createNow = () =>
+    void actions.create({ title: "Neues Dokument", focus: "title" });
   useEffect(() => {
     if (!requested) return;
     requestNewDoc();
@@ -34,7 +40,6 @@ export function WikiHome({
 
   const { docs } = useSections();
   const { bySlug, hue } = useProjects();
-  const wide = useWide();
   const recent = useMemo(
     () =>
       [...docs]
@@ -44,7 +49,7 @@ export function WikiHome({
   );
 
   return (
-    <div className="mx-auto w-full max-w-[824px] px-[22px] pb-32 sm:px-8">
+    <PageColumn>
       <PageHeader
         title="Wiki"
         meta={docs.length === 1 ? "1 Dokument" : `${docs.length} Dokumente`}
@@ -69,11 +74,7 @@ export function WikiHome({
       ) : docs.length === 0 ? (
         <EmptyState
           action={
-            <Button
-              variant="primary"
-              icon={<IconPlus />}
-              onClick={requestNewDoc}
-            >
+            <Button variant="primary" icon={<IconPlus />} onClick={createNow}>
               Erstes Dokument anlegen
             </Button>
           }
@@ -130,6 +131,6 @@ export function WikiHome({
           </ul>
         </section>
       )}
-    </div>
+    </PageColumn>
   );
 }

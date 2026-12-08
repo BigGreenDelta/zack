@@ -2,7 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
-import { found, validation } from "./errors.ts";
+import { forbidden, found, validation } from "./errors.ts";
 import { Audit } from "./events.ts";
 import type { OpContext, RunContext } from "./ops/define.ts";
 import { stamp } from "./ops/fields.ts";
@@ -28,6 +28,11 @@ export async function storeFile(
   input: { name: string; mime: string; data: Buffer },
 ) {
   const result = await writeTransaction(ctx.db, async (db) => {
+    const current = await db.query.actor.findFirst({
+      where: eq(s.actor.id, ctx.actor.id),
+    });
+    if (!current || current.disabledAt)
+      forbidden("This actor is disabled or no longer exists.");
     const audit = new Audit(db, {
       actorId: ctx.actor.id,
       via: ctx.via,

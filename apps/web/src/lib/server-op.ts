@@ -6,7 +6,7 @@ import {
   normalizeOpError,
   operations,
 } from "@zack/core";
-import { sessionActor } from "../server/auth.server";
+import { sessionIdentity } from "../server/auth.server";
 import { getRuntime } from "../server/runtime.server";
 
 const readOps = new Set<string>(
@@ -27,8 +27,8 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
         ok: false,
         error: { code: "forbidden", message: "Only read operations." },
       };
-    const actor = await sessionActor(getRequestHeaders());
-    if (!actor || actor.disabledAt)
+    const identity = await sessionIdentity(getRequestHeaders());
+    if (!identity || identity.actor.disabledAt)
       return {
         ok: false,
         error: { code: "unauthorized", message: "Bitte anmelden." },
@@ -37,13 +37,13 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
     return {
       ok: true,
       data: await invokeOp(
-        { db, bus, actor, via: "ui", now: new Date() },
+        { db, bus, ...identity, via: "ui", now: new Date() },
         name,
         input,
       ),
     };
   } catch (error) {
-    const { code, message, hint } = normalizeOpError(error);
-    return { ok: false, error: { code, message, hint } };
+    const { code, message, hint, details } = normalizeOpError(error);
+    return { ok: false, error: { code, message, hint, ...details } };
   }
 }

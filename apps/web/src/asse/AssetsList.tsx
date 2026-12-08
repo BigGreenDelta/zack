@@ -145,7 +145,7 @@ export function AssetsList({
       {!assets && (
         <p className="asse-notice" role={isError ? "alert" : "status"}>
           {isError
-            ? "Die Liste konnte nicht geladen werden."
+            ? "Die Liste konnte nicht geladen werden. Lade die Seite neu."
             : "Liste wird geladen …"}
         </p>
       )}

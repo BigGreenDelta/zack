@@ -27,11 +27,20 @@ export async function timeOwner(ctx: OpContext) {
   if (!(await isTimeOwner(ctx)))
     forbidden("Ask the workspace owner to perform this operation.");
 }
-export async function subject(ctx: OpContext, handle?: string, write = false) {
+export async function subject(
+  ctx: OpContext,
+  handle?: string,
+  write = false,
+  allowFormer = false,
+) {
   const own = await humanActor(ctx);
   const person =
     handle === undefined ? own : await getActor(ctx, handle, false);
   if (person.kind !== "human") validation("Choose the handle of a human.");
+  if (write && person.removedAt && !allowFormer)
+    forbidden(
+      "This person has been removed. Restore their access before recording new time.",
+    );
   if (write && own.id !== person.id && own.role !== "owner")
     forbidden("Ask the workspace owner to change another person's time.");
   return person;
@@ -76,14 +85,35 @@ export async function frozenReason(
   entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
   config: Settings,
 ) {
+  return (await frozenTime(ctx, entry, config))[0]?.message ?? null;
+}
+
+export async function frozenTime(
+  ctx: OpContext,
+  entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
+  config: Settings,
+) {
+  const reasons: {
+    message: string;
+    op: string;
+    input: Record<string, unknown>;
+  }[] = [];
   if (entry.invoiceRef)
-    return `Time is frozen by invoice ${entry.invoiceRef}. Remove the invoice reference with time.uninvoice before editing.`;
+    reasons.push({
+      message: `Time is frozen by invoice ${entry.invoiceRef}. Remove the invoice reference with time.uninvoice before editing.`,
+      op: "time.uninvoice",
+      input: { ref: entry.invoiceRef },
+    });
   const zone = timezone(ctx);
   const start = Date.parse(entry.startedAt);
   const end = entry.endedAt ? Date.parse(entry.endedAt) : ctx.now.getTime();
   const day = dayAt(start, zone);
   if (config.lockedUntil && day <= config.lockedUntil)
-    return `Time is locked through ${config.lockedUntil}. Move or clear the lock date with time.settings_update before editing.`;
+    reasons.push({
+      message: `Time is locked through ${config.lockedUntil}. Move or clear the lock date with time.settings_update before editing.`,
+      op: "time.settings_update",
+      input: { lockedUntil: null },
+    });
   const weeks = await ctx.db.query.timeWeek.findMany({
     where: (w, { and, eq, gte, lte }) =>
       and(
@@ -93,10 +123,18 @@ export async function frozenReason(
         lte(w.week, monday(dayAt(Math.max(start, end - 1), zone))),
       ),
   });
-  if (weeks.length)
-    return `The week of ${weeks[0].week} is approved. Reopen it with time.reopen before editing.`;
-  return null;
+  if (weeks.length) {
+    const person = await entryActor(ctx, entry.actorId);
+    for (const { week } of weeks)
+      reasons.push({
+        message: `The week of ${week} is approved. Reopen it with time.reopen before editing.`,
+        op: "time.reopen",
+        input: { actor: person.handle, week },
+      });
+  }
+  return reasons;
 }
+
 export async function linkedWeek(
   ctx: OpContext,
   actorId: string,

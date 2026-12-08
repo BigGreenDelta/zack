@@ -19,13 +19,15 @@ import { z } from "zod";
 import { visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { searchPortfolio } from "./assets.ts";
-import { defineOp } from "./define.ts";
+import { defineOp, type RunContext } from "./define.ts";
 import {
   actorRef,
   datetime,
@@ -35,6 +37,7 @@ import {
   getTask,
   limit,
   notify,
+  owner,
   projectRef,
   recordId,
   searchLike,
@@ -45,7 +48,7 @@ import {
 import { sweepIdeas } from "./ideas.ts";
 import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
 import { buildPrimeBrief, searchMemory, syncDocLinks } from "./memory-core.ts";
-import { publicActor } from "./people.ts";
+import { currentWriteActor, publicActor } from "./people.ts";
 import {
   listLinks,
   listWins,
@@ -53,6 +56,15 @@ import {
 } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { visibleRequestEvent } from "./request-access.ts";
+import { effectiveActionPolicy } from "./request-policy.ts";
+import { expireCredentials } from "./request-secrets.ts";
+import {
+  assignedHandoffs,
+  availableHandoffs,
+  requestBriefing,
+  sweepRequests,
+} from "./requests.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
@@ -96,7 +108,7 @@ const prime = defineOp({
       project || topic || task !== undefined
         ? await buildPrimeBrief(ctx, { project, topic, task, maxTokens })
         : undefined;
-    return writeTransaction(ctx.db, async (db) => {
+    const snapshot = async (db: RunContext["db"]) => {
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
       const [checkpoint] = await db
@@ -110,6 +122,18 @@ const prime = defineOp({
           ),
         )
         .limit(1);
+      const persists =
+        !ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now);
+      // A removed person has no valid credential left: say so before saying the actor is disabled.
+      if (persists && ctx.revalidateCredential)
+        await currentWriteActor(ctx, db);
+      else {
+        const current = await db.query.actor.findFirst({
+          where: eq(s.actor.id, ctx.actor.id),
+        });
+        if (!current || current.disabledAt)
+          forbidden("This actor is disabled or no longer exists.");
+      }
       const from = since === "last" ? checkpoint?.at : since;
       const seen = checkpoint?.after?.seen;
       const recent =
@@ -143,6 +167,7 @@ const prime = defineOp({
             lte(s.event.at, at),
             ne(s.event.op, primeCheckpoint),
             visibleBallotEvent,
+            visibleRequestEvent(ctx),
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -217,36 +242,72 @@ const prime = defineOp({
       ]);
       // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
       const after = { seen: atBoundary.map(({ id }) => id) };
-      if (!ctx.readonly && checkpoint) {
-        if (new Date(checkpoint.at) <= now)
+      if (persists) {
+        if (ctx.deadline) {
+          remainingTime(ctx.deadline);
+          ctx.deadline.onWriteStart?.();
+        }
+        if (checkpoint) {
           await db
             .update(s.event)
             .set({ at, after })
             .where(eq(s.event.id, checkpoint.id));
-      } else if (!ctx.readonly) {
-        await db.insert(s.event).values({
-          at,
-          op: primeCheckpoint,
-          via: ctx.via,
-          entity: "actor",
-          entityId: ctx.actor.id,
-          changes: [],
-          after,
-          summary: "",
-        });
+        } else {
+          await db.insert(s.event).values({
+            at,
+            op: primeCheckpoint,
+            via: ctx.via,
+            entity: "actor",
+            entityId: ctx.actor.id,
+            changes: [],
+            after,
+            summary: "",
+          });
+        }
       }
+      const [requests, handoffs, availableNeeds, actionPolicy] =
+        ctx.actor.kind === "agent"
+          ? await Promise.all([
+              requestBriefing({ ...ctx, now, db }),
+              assignedHandoffs({ ...ctx, now, db }),
+              availableHandoffs({ ...ctx, now, db }),
+              effectiveActionPolicy({ ...ctx, now, db }),
+            ])
+          : [[], [], []];
       return {
+        ...(actionPolicy ? { actionPolicy } : {}),
+        ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
+        ...(requests.length > 20 ? { moreRequests: true } : {}),
+        ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
+        ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
+        ...(availableNeeds.length
+          ? { availableNeeds: availableNeeds.slice(0, 10) }
+          : {}),
+        ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
         actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
         tasks: tasks
           .slice(0, 20)
-          .map(({ num, title, status, project, priority, blocker }) => ({
-            num,
-            title,
-            status,
-            project,
-            priority,
-            blocker,
-          })),
+          .map(
+            ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }) => ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }),
+          ),
         ...(tasks.length > 20 ? { moreTasks: true } : {}),
         inbox: Object.fromEntries(
           inbox.map(({ kind, count }) => [kind, count]),
@@ -278,7 +339,8 @@ const prime = defineOp({
         portfolio: "Portfolio operations: asset.overview and asset.map.",
         skill: { name: "skill", path: "/skills/zack/SKILL.md" },
       };
-    });
+    };
+    return writeTransaction(ctx.db, snapshot, ctx.deadline);
   },
 });
 
@@ -406,6 +468,8 @@ const historyList = defineOp({
         id: s.event.id,
         at: s.event.at,
         actor: s.actor.handle,
+        actorName: s.actor.name,
+        actorRemovedAt: s.actor.removedAt,
         actorId: s.event.actorId,
         actorKind: s.actor.kind,
         via: s.event.via,
@@ -423,6 +487,13 @@ const historyList = defineOp({
         and(
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
+          visibleRequestEvent(ctx),
+          ctx.actor.kind === "agent"
+            ? or(
+                ne(s.event.entity, "request"),
+                sql`coalesce(${s.event.after}->>'requesterId', ${s.event.before}->>'requesterId') = ${ctx.actor.id}`,
+              )
+            : undefined,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -488,6 +559,45 @@ function projectEvents(id: string) {
 const sqlTaskId = (column: typeof s.event.before | typeof s.event.after) =>
   sql<string>`${column}->>'taskId'`;
 
+// A project move may change the project of protected hours while preserving the
+// client, task and every billing value. Undo has the same restriction.
+async function sameClientProjectMove(
+  ctx: RunContext,
+  event: typeof s.event.$inferSelect,
+  change: s.Change,
+) {
+  if (
+    ctx.actor.kind !== "human" ||
+    ctx.actor.role !== "owner" ||
+    !change.before ||
+    !change.after
+  )
+    return false;
+  const from = change.before.projectId;
+  const to = change.after.projectId;
+  if (
+    typeof from !== "string" ||
+    typeof to !== "string" ||
+    from === to ||
+    Object.keys(change.before).some(
+      (key) =>
+        key !== "projectId" &&
+        change.before?.[key] !== change.after?.[key] &&
+        JSON.stringify(change.before?.[key]) !==
+          JSON.stringify(change.after?.[key]),
+    )
+  )
+    return false;
+  const project = event.changes.find(
+    ({ entity, id }) => entity === "project" && id === from,
+  );
+  if (!project?.before || project.after) return false;
+  const target = await ctx.db.query.project.findFirst({
+    where: eq(s.project.id, to),
+  });
+  return target && (project.before.clientId ?? null) === target.clientId;
+}
+
 const revert = defineOp({
   name: "history.revert",
   summary: "Reverse an audited change.",
@@ -526,15 +636,68 @@ const revert = defineOp({
     if (
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||
-        event.changes.some(
-          (c) => c.entity === "actor" || c.entity === "api_token",
+        event.changes.some((c) =>
+          ["actor", "api_token", "project", "client", "removed_login"].includes(
+            c.entity,
+          ),
         ))
     ) {
       forbidden(
         "Agents may only revert agent changes outside actor and token management.",
       );
     }
-    if (event.changes.some((change) => change.entity === "agent_run"))
+    if (
+      event.op === "history.revert" &&
+      event.changes.some(
+        (change) =>
+          change.entity === "actor" &&
+          change.before?.removedAt !== change.after?.removedAt,
+      )
+    )
+      conflict(
+        "Remove the person or agent again through the corresponding operation.",
+      );
+    if (event.op === "idea.round.delete") owner(ctx);
+    if (
+      event.op === "token.revoke" ||
+      event.changes.every((change) => change.irreversible)
+    )
+      conflict(
+        "This action permanently revoked access. Create a new token or register the device again.",
+      );
+    if (
+      event.changes.some(
+        (change) =>
+          change.entity === "removed_login" ||
+          (change.entity === "actor" &&
+            (change.before ?? change.after)?.kind === "human" &&
+            (change.before === null ||
+              change.after === null ||
+              change.before.removedAt !== change.after.removedAt)),
+      )
+    )
+      owner(ctx);
+    for (const change of event.changes) {
+      if (change.entity !== "request" || change.irreversible) continue;
+      const snapshot = change.after ?? change.before;
+      if (
+        ctx.actor.kind === "agent"
+          ? event.actorId !== ctx.actor.id
+          : snapshot?.ownerId !== ctx.actor.id
+      )
+        forbidden(
+          "Only the request owner or original agent author can revert this change.",
+        );
+    }
+    if (
+      event.changes.some(
+        (change) =>
+          change.entity === "agent_run" &&
+          (ctx.actor.kind !== "human" ||
+            (change.before && change.after) ||
+            (change.before ?? change.after)?.state === "running"),
+      )
+    )
       conflict(
         "Use run.cancel to stop active execution. Run history is kept for audit.",
       );
@@ -558,6 +721,7 @@ const revert = defineOp({
       );
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
+      if (change.irreversible) continue;
       if (change.entity === "time_entry") {
         if (!money && event.op === "time.rerate")
           forbidden("Ask the workspace owner to reverse a rate change.");
@@ -566,7 +730,9 @@ const revert = defineOp({
           (event.op !== "time.invoice" && event.op !== "time.uninvoice")
         ) {
           const config = await settings(ctx);
-          await checkTimeChange(ctx, change, config);
+          if (!(await sameClientProjectMove(ctx, event, change))) {
+            await checkTimeChange(ctx, change, config);
+          }
         }
       }
       if (
@@ -697,6 +863,8 @@ const revert = defineOp({
           }
         }
       }
+      if (change.entity === "api_token" && change.before && !change.after)
+        conflict("Revoked credentials cannot be restored. Create a new token.");
       if (change.entity !== "actor" && change.entity !== "api_token") continue;
       const snapshot = change.before ?? change.after;
       const actorId =
@@ -706,6 +874,24 @@ const revert = defineOp({
         .from(s.actor)
         .where(eq(s.actor.id, actorId));
       if (
+        change.entity === "actor" &&
+        (change.before?.autonomyPreset ?? null) !==
+          (change.after?.autonomyPreset ?? null)
+      )
+        conflict("Change autonomy through agent.autonomy.");
+      if (
+        change.entity === "actor" &&
+        ["actionPolicy", "capabilityProfile"].some(
+          (field) =>
+            JSON.stringify(change.before?.[field] ?? null) !==
+            JSON.stringify(change.after?.[field] ?? null),
+        ) &&
+        (ctx.actor.kind !== "human" || person?.ownerId !== ctx.actor.id)
+      )
+        forbidden(
+          "Only the agent owner can reverse an agent policy or profile change.",
+        );
+      if (
         ctx.actor.role !== "owner" &&
         person?.id !== ctx.actor.id &&
         person?.ownerId !== ctx.actor.id &&
@@ -713,11 +899,32 @@ const revert = defineOp({
       )
         forbidden("You cannot restore or remove this actor or token.");
     }
+    if (event.op === "client.delete" || event.op === "history.revert") {
+      const projects = event.changes.filter(
+        ({ entity, before, after }) =>
+          entity === "project" &&
+          before &&
+          after &&
+          before.clientId !== after.clientId,
+      );
+      if (projects.length)
+        await protectTime(
+          ctx,
+          await ctx.db.query.timeEntry.findMany({
+            where: inArray(
+              s.timeEntry.projectId,
+              projects.map(({ id }) => id),
+            ),
+          }),
+        );
+    }
     const [previous] = await ctx.db
       .select({ id: s.event.id })
       .from(s.event)
       .where(eq(s.event.revertsId, id));
     if (previous) conflict("This event has already been reverted.");
+    if (!event.changes.length)
+      conflict("This event changed nothing, so there is nothing to undo.");
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
     // A page's links come from its text and its accepted Verlauf entries.
@@ -731,6 +938,42 @@ const revert = defineOp({
     for (const docId of linkedDocs) await syncDocLinks(ctx, docId);
     for (const { entity, id, before, after } of event.changes) {
       if (!before) continue;
+      if (
+        entity === "task" &&
+        typeof before.assigneeId === "string" &&
+        before.status !== "done" &&
+        before.status !== "trash"
+      ) {
+        const former = await ctx.db.query.actor.findFirst({
+          where: and(
+            eq(s.actor.id, before.assigneeId),
+            isNotNull(s.actor.removedAt),
+          ),
+        });
+        if (former) {
+          const task = await ctx.db.query.task.findFirst({
+            where: eq(s.task.id, id),
+          });
+          if (task?.assigneeId === former.id)
+            await ctx.audit.update("task", task, { assigneeId: null });
+        }
+      }
+      if (
+        entity === "routine" &&
+        !before.removedAt &&
+        typeof before.assigneeId === "string"
+      ) {
+        const former = await ctx.db.query.actor.findFirst({
+          where: and(
+            eq(s.actor.id, before.assigneeId),
+            isNotNull(s.actor.removedAt),
+          ),
+        });
+        if (former)
+          conflict(
+            "Restore the former member's access before undoing removal of their routine.",
+          );
+      }
       try {
         if (
           entity === "doc" &&
@@ -744,7 +987,7 @@ const revert = defineOp({
           await validateDocPlacement(
             ctx.db,
             doc,
-            before.projectId !== after?.projectId,
+            Boolean(after && before.projectId !== after.projectId),
           );
         }
         if (
@@ -877,6 +1120,8 @@ const sweep = defineOp({
     result.notified +=
       ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     await sweepRoutines(ctx);
+    await sweepRequests(ctx);
+    await expireCredentials(ctx);
     await runMemoryUpkeep(ctx, { scheduled: true });
     return result;
   },

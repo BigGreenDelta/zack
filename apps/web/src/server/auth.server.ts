@@ -1,9 +1,17 @@
-import { provisionActor, schema } from "@zack/core";
+import {
+  actorForUser,
+  type Db,
+  loginRemoved,
+  provisionActor,
+  schema,
+  writeTransaction,
+} from "@zack/core";
 import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { getRuntime } from "./runtime.server";
 
 const allowed = (env: string | undefined) =>
@@ -25,8 +33,18 @@ function checkEmail(email: string) {
     });
   }
 }
-function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
+function createAuth(
+  runtime: Awaited<ReturnType<typeof getRuntime>>,
+  readOnly = false,
+) {
   const { db, bus } = runtime;
+  const checkLogin = async (email: string) => {
+    checkEmail(email);
+    if (await loginRemoved(db, email))
+      throw new APIError("FORBIDDEN", {
+        message: "Diese E-Mail-Adresse ist nicht zugelassen.",
+      });
+  };
   const development = process.env.NODE_ENV !== "production";
   const fixedCode = development ? process.env.ZACK_DEV_OTP : undefined;
   if (fixedCode && !/^\d{6}$/.test(fixedCode))
@@ -46,6 +64,8 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
     secret,
     baseURL,
     database: drizzleAdapter(db, { provider: "pg", schema }),
+    // With deferred refresh enabled, even expired GET sessions are read-only.
+    ...(readOnly ? { session: { deferSessionRefresh: true } } : {}),
     rateLimit: { enabled: true },
     logger: { disabled: true },
     hooks: {
@@ -62,15 +82,37 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
           ctx.path === "/email-otp/send-verification-otp" ||
           ctx.path === "/sign-in/email-otp"
         ) {
-          if (typeof ctx.body?.email === "string") checkEmail(ctx.body.email);
+          if (typeof ctx.body?.email === "string")
+            await checkLogin(ctx.body.email);
         }
       }),
     },
     databaseHooks: {
+      session: {
+        create: {
+          after: async (session) => {
+            const removed = await writeTransaction(db, async (tx) => {
+              const person = await tx.query.user.findFirst({
+                where: eq(schema.user.id, session.userId),
+              });
+              if (!person || !(await loginRemoved(tx, person.email)))
+                return false;
+              await tx
+                .delete(schema.session)
+                .where(eq(schema.session.id, session.id));
+              return true;
+            });
+            if (removed)
+              throw new APIError("FORBIDDEN", {
+                message: "Diese E-Mail-Adresse ist nicht zugelassen.",
+              });
+          },
+        },
+      },
       user: {
         create: {
           before: async (user) => {
-            checkEmail(user.email);
+            await checkLogin(user.email);
           },
           after: async (user) => {
             await provisionActor(db, user, bus);
@@ -87,7 +129,7 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
         ...(fixedCode ? { generateOTP: () => fixedCode } : {}),
         async sendVerificationOTP({ email, otp, type }) {
           if (type !== "sign-in") return;
-          checkEmail(email);
+          await checkLogin(email);
           if (fixedCode) return;
           const key = process.env.RESEND_API_KEY;
           const from = process.env.RESEND_FROM;
@@ -118,25 +160,59 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
             });
         },
       }),
-      tanstackStartCookies(),
+      ...(readOnly ? [] : [tanstackStartCookies()]),
     ],
   });
 }
 let auth: ReturnType<typeof createAuth> | undefined;
-export async function getAuth() {
+let readOnlyAuth: ReturnType<typeof createAuth> | undefined;
+export async function getAuth(readOnly = false) {
   const runtime = await getRuntime();
+  if (readOnly) {
+    readOnlyAuth ??= createAuth(runtime, true);
+    return readOnlyAuth;
+  }
   auth ??= createAuth(runtime);
   return auth;
 }
-export async function sessionActor(headers: Headers, revalidate = false) {
-  const auth = await getAuth();
+export async function sessionIdentity(
+  headers: Headers,
+  revalidate = false,
+  readOnly = false,
+) {
+  const runtime = await getRuntime();
+  const auth = await getAuth(readOnly);
   const session = await auth.api.getSession({
     headers,
-    query: revalidate
-      ? { disableCookieCache: true, disableRefresh: true }
-      : undefined,
+    query:
+      revalidate || readOnly
+        ? { disableCookieCache: true, disableRefresh: true }
+        : undefined,
   });
   if (!session) return null;
-  const { db, bus } = await getRuntime();
-  return provisionActor(db, session.user, bus);
+  const { db, bus } = runtime;
+  if (await loginRemoved(db, session.user.email)) return null;
+  const actor = readOnly
+    ? await actorForUser(db, session.user.id)
+    : await provisionActor(db, session.user, bus);
+  if (!actor) return null;
+  const { id, token } = session.session;
+  return {
+    actor,
+    async revalidateCredential(tx: Db) {
+      const [current] = await tx
+        .select({ actor: schema.actor })
+        .from(schema.session)
+        .innerJoin(schema.actor, eq(schema.actor.userId, schema.session.userId))
+        .where(
+          and(
+            eq(schema.session.id, id),
+            eq(schema.session.token, token),
+            gt(schema.session.expiresAt, sql`clock_timestamp()`),
+          ),
+        )
+        .for("share", { of: schema.session });
+      return current?.actor ?? null;
+    },
+  };
 }

@@ -66,7 +66,7 @@ export function AssetDetailSheet({ id, close, ...props }: DetailProps) {
             <div className="asse-sheet-bar">
               <span>
                 {query.isError
-                  ? "Das Ass konnte nicht geladen werden."
+                  ? "Das Ass konnte nicht geladen werden. Lade die Seite neu."
                   : "Ass wird geladen …"}
               </span>
               <Close />

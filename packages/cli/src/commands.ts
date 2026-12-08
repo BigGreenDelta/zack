@@ -104,8 +104,13 @@ function exampleValue(key: string, field: Field): string {
   const example: Record<string, string> = {
     assignee: "alex",
     body: '"Check the tests"',
+    baseCommit: "a".repeat(40),
+    repo: "/path/to/repository",
     bodyMd: '"# Notes"',
     id: "Z-12",
+    handle: "alex",
+    client: '"Example Client"',
+    tag: "release",
     name: '"Team wiki"',
     new: '"updated text"',
     note: '"bun run test passed"',
@@ -142,17 +147,33 @@ export function commandExample(command: Command) {
       !Object.hasOwn(command.defaults ?? {}, key) &&
       command.op.input.required?.includes(key),
   );
-  const positionValues = positionals.flatMap((key) => {
+  // Positions fill in order: once an optional one is left out (the slug of
+  // project.create), later required values go in as flags, or the parser
+  // would read them into the earlier position.
+  const gap = positionals.findIndex(
+    (key) => !required.some((field) => field.key === key),
+  );
+  const placed = gap === -1 ? positionals : positionals.slice(0, gap);
+  const positionValues = placed.flatMap((key) => {
     const position = required.find((field) => field.key === key);
     return position ? [exampleValue(key, position.schema)] : [];
   });
   const flagValues = required
-    .filter(({ key }) => !positionals.includes(key))
+    .filter(({ key }) => !placed.includes(key))
     .flatMap(({ key, flag, schema }) => [
       `--${flag}`,
       exampleValue(key, schema),
     ]);
-  return ["zack", ...command.path, ...positionValues, ...flagValues].join(" ");
+  const preview =
+    command.op.kind === "destructive" &&
+    values.some(({ key }) => key === "dryRun");
+  return [
+    "zack",
+    ...command.path,
+    ...positionValues,
+    ...flagValues,
+    ...(preview ? ["--dry-run"] : []),
+  ].join(" ");
 }
 
 export function commandUsage(command: Command) {

@@ -1,15 +1,22 @@
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { AgentList } from "../../agents/AgentList";
+import { AgentList, allAgentsQuery } from "../../agents/AgentList";
+import { Autonomy } from "../../agents/Autonomy";
 import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
-import { PromptHero } from "../../agents/PromptHero";
+import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
+import { HandoffLog } from "../../inbox/RequestCards";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/agents")({
   validateSearch: (search: Record<string, unknown>): { neu?: true } =>
     search.neu === true ? { neu: true } : {},
-  loader: ({ context }) => context.queryClient.query(tokensQuery()),
+  loader: ({ context }) =>
+    Promise.all([
+      context.queryClient.query(tokensQuery()),
+      context.queryClient.query(allAgentsQuery),
+      context.queryClient.query(promptQuery).catch(() => null),
+    ]),
   head: () => ({ meta: [{ title: "Agents · Zack" }] }),
   component: Agents,
 });
@@ -76,7 +83,11 @@ function Agents() {
           title="Agents"
           hint="Jeder Agent hat ein eigenes Kürzel und eigene Tokens. So siehst du im Verlauf, wer was getan hat."
         >
+          <Autonomy />
           <AgentList requested={neu === true} />
+        </Section>
+        <Section id="agent-handoffs" title="Übergaben">
+          <HandoffLog />
         </Section>
         <Section
           id="my-tokens"

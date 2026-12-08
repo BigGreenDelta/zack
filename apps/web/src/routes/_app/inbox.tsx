@@ -4,12 +4,17 @@ import { CardStack } from "../../inbox/CardStack";
 import { DigestCard, latestDigest } from "../../inbox/InboxDigest";
 import { buildCards } from "../../inbox/model";
 import { PushHint } from "../../inbox/PushHint";
+import { RequestCards } from "../../inbox/RequestCards";
 import { shellQueries } from "../../shell/data";
-import { PageHeader } from "../../shell/PageHeader";
+import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { taskQuery } from "../../tasks/queries";
 import { InboxTime } from "../../time/InboxTime";
 
 export const Route = createFileRoute("/_app/inbox")({
+  validateSearch: (search: Record<string, unknown>): { r?: string } =>
+    typeof search.r === "string" && /^[a-f0-9-]{36}$/i.test(search.r)
+      ? { r: search.r }
+      : {},
   // The first cards render complete, without a second round trip.
   loader: async ({ context: { queryClient } }) => {
     const items = await queryClient.query(shellQueries.inbox);
@@ -28,15 +33,27 @@ export const Route = createFileRoute("/_app/inbox")({
 });
 
 function Inbox() {
+  const { r } = Route.useSearch();
   const items = useQuery(shellQueries.inbox).data ?? [];
   const digest = latestDigest(items);
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-[604px] flex-col overflow-x-clip px-[22px] pb-10">
-      <PageHeader title="Inbox" className="pb-1 max-md:pb-1" />
-      <PushHint unread={items.length} />
-      <InboxTime items={items} />
-      {digest && <DigestCard item={digest} />}
-      <CardStack items={items} />
-    </div>
+    <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
+      <PageHeader
+        title="Inbox"
+        meta={
+          items.length > 0
+            ? `${items.length} ${items.length === 1 ? "Karte wartet" : "Karten warten"} auf dich`
+            : "Was dich braucht, eine Karte nach der anderen"
+        }
+      />
+      <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
+        <PushHint unread={items.length} />
+        <InboxTime items={items} />
+        {digest && !r && <DigestCard item={digest} />}
+        <RequestCards items={items} selected={r} />
+        {((!r && !items.some((item) => item.requestId)) ||
+          buildCards(items).length > 0) && <CardStack items={items} />}
+      </div>
+    </PageColumn>
   );
 }

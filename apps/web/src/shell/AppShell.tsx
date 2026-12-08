@@ -20,7 +20,6 @@ import { QuickPicker } from "../tasks/pickers";
 import { TaskPanel } from "../tasks/TaskPanel";
 import { ShellTimer, TimeProvider } from "../time/Timer";
 import { Orb } from "../ui/Button";
-import { cx } from "../ui/cx";
 import { BottomSheet } from "../ui/Dialog";
 import {
   IconBacklog,
@@ -29,11 +28,10 @@ import {
   IconPlus,
   IconToday,
 } from "../ui/icons";
-import { Kbd } from "../ui/Kbd";
 import { undoVisibleToast } from "../ui/Toast";
 import { useInboxCount } from "./data";
 import { allNav, type NavItem } from "./nav";
-import { useNewTask, useNewTaskPlace } from "./new-task";
+import { useNewTask } from "./new-task";
 import { Rail, toggleRail } from "./Rail";
 import { ShellProvider, useShell } from "./shell-state";
 
@@ -47,12 +45,13 @@ function PortfolioCapture() {
 function GlobalShortcuts() {
   const shell = useShell();
   const actions = useTaskActions();
+  const newTask = useNewTask();
   const both = { scope: "app" } as const;
   useShortcut("palette", () => shell.setPaletteOpen(!shell.paletteOpen), {
     scope: "*",
   });
   useShortcut("search", () => shell.setPaletteOpen(true), both);
-  useShortcut("newTask", () => shell.openComposer(), both);
+  useShortcut("newTask", newTask, both);
   useShortcut("help", () => shell.setHelpOpen(true), both);
   useShortcut("rail", toggleRail, both);
   useShortcut(
@@ -124,7 +123,7 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
       <div className="glass-float relative grid h-16 flex-1 grid-cols-4 rounded-full bg-[rgb(18_22_42/0.66)] p-[5px]">
         <span
           aria-hidden="true"
-          className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[420ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+          className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[280ms] ease-[var(--ease-out)] motion-reduce:transition-none"
           style={{ transform: `translateX(${active * 100}%)` }}
         />
         {tabs.map((tab) => (
@@ -187,41 +186,6 @@ function MoreSheet({
   );
 }
 
-/**
- * The primary action on a wide screen: a drop of glass at the bottom centre
- * of the work surface. The composer rises from it. On pages that are for
- * reading it is not here but in the rail (see `useNewTaskPlace`).
- */
-function NewTaskPill() {
-  const { composer } = useShell();
-  const newTask = useNewTask();
-  const place = useNewTaskPlace();
-  if (place === "rail") return null;
-  const wide = place === "pill";
-  return (
-    <button
-      type="button"
-      onClick={newTask}
-      aria-label="Neue Aufgabe"
-      data-open={composer ? "" : undefined}
-      className={cx(
-        "glass-float group fixed bottom-5 left-[calc(var(--rail)+(100vw-var(--rail))/2)] z-20 hidden h-[54px] -translate-x-1/2 items-center gap-3 rounded-full pr-3.5 pl-2 text-left transition-[background-color,opacity,scale] duration-200 ease-[var(--ease-out)] hover-fine:bg-[rgb(36_41_70/0.62)] active:scale-[0.98] data-[open]:pointer-events-none data-[open]:scale-95 data-[open]:opacity-0 md:flex",
-        wide ? "w-[min(430px,calc(100vw-var(--rail)-48px))]" : "",
-      )}
-    >
-      <span className="chrome-orb grid size-[38px] shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
-        <IconPlus size={18} strokeWidth={1.8} />
-      </span>
-      {wide && (
-        <span className="flex-1 truncate text-title font-medium text-white/85">
-          Neue Aufgabe
-        </span>
-      )}
-      <Kbd shortcut="newTask" />
-    </button>
-  );
-}
-
 /** Tells CSS how much of the bottom the on-screen keyboard covers. */
 function useKeyboardInset() {
   useEffect(() => {
@@ -268,12 +232,11 @@ export function AppShell({ children }: { children: ReactNode }) {
           </aside>
           <main
             id="main"
-            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
+            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
           >
             {children}
           </main>
         </div>
-        <NewTaskPill />
         <ShellTimer mobile />
         <Dock onMore={() => setMore(true)} more={more} />
         <MoreSheet open={more} onOpenChange={setMore} />
