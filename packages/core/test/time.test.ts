@@ -22,6 +22,9 @@ const ctx = (actor = owner, at = "2026-04-20T12:00:00Z") => ({
   now: new Date(at),
   tz: "Europe/Berlin",
 });
+/** What an invoice for these entries bills, as the owner sees it before marking. */
+const revisionOf = async (ids: string[], at = ctx()) =>
+  (await callOp(at, "time.invoice_draft", { ids })).revision;
 beforeAll(async () => {
   database = await createTestDb();
   [owner, member] = await database.db
@@ -270,6 +273,7 @@ it("S15 freezes lock dates, approved weeks and invoiced entries and restores dec
   const invoiced = await invokeOpWithEvents(ctx(), "time.invoice", {
     ref: "INV-001",
     ids: [entry.id],
+    revision: await revisionOf([entry.id]),
   });
   await expect(
     callOp(ctx(member), "time.split", {
@@ -605,6 +609,10 @@ it("audits owner exceptions, agent authorship, long running time and task state"
   await callOp(ctx(owner, "2026-03-23T18:00:00Z"), "time.invoice", {
     ref: "AUDIT-42",
     ids: [recorded.id],
+    revision: await revisionOf(
+      [recorded.id],
+      ctx(owner, "2026-03-23T18:00:00Z"),
+    ),
   });
   // Simulate a historical edit made before all editors respected freezes.
   await database.db
@@ -753,8 +761,16 @@ it("S1, S4, S10, S13 keep invoice totals, select exact lines, and undo submissio
     ...values,
     description: "Other invoice line",
   });
-  await callOp(ctx(), "time.invoice", { ref: "FROZEN-01", ids: [billed.id] });
-  await callOp(ctx(), "time.invoice", { ref: "FROZEN-02", ids: [extra.id] });
+  await callOp(ctx(), "time.invoice", {
+    ref: "FROZEN-01",
+    ids: [billed.id],
+    revision: await revisionOf([billed.id]),
+  });
+  await callOp(ctx(), "time.invoice", {
+    ref: "FROZEN-02",
+    ids: [extra.id],
+    revision: await revisionOf([extra.id]),
+  });
   const submitted = await invokeOpWithEvents(ctx(member), "time.submit", {
     week: values.date,
   });
@@ -1038,6 +1054,7 @@ it("S3 and S7 preserve frozen Clockify records and imported rates", async () => 
   await callOp(ctx(), "time.invoice", {
     ref: "LOCK-IMPORT",
     ids: [invoiced?.id as string],
+    revision: await revisionOf([invoiced?.id as string]),
   });
   await callOp(ctx(member), "time.submit", { week: date });
   await callOp(ctx(), "time.approve", { actor: member.handle, week: date });
@@ -1103,7 +1120,11 @@ it("S26 totals every entry of an invoice independently of the entry cursor", asy
     .values(Array.from({ length: 201 }, () => fields))
     .returning({ id: schema.timeEntry.id });
   const ids = [entry.id, ...copies.map(({ id }) => id)];
-  await callOp(ctx(), "time.invoice", { ref: "PAGED-INVOICE", ids });
+  await callOp(ctx(), "time.invoice", {
+    ref: "PAGED-INVOICE",
+    ids,
+    revision: await revisionOf(ids),
+  });
   const first = await callOp(ctx(), "time.list", {
     invoiceRef: "PAGED-INVOICE",
     finishedOnly: true,

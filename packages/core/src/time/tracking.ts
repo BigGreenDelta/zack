@@ -270,6 +270,15 @@ const add = defineOp({
       .describe(
         "Duration in minutes or as 1h 30m. Pass either duration or end.",
       ),
+    suggestion: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe(
+        "Fingerprint from time.suggest_day when accepting it. A repeat returns the entry already booked with existing: true; time tracked over the interval meanwhile refuses it.",
+      ),
   }),
   async handler(
     ctx,
@@ -284,6 +293,7 @@ const add = defineOp({
       description,
       billable,
       tags,
+      suggestion,
     },
   ) {
     if (Boolean(date) === Boolean(start))
@@ -316,6 +326,33 @@ const add = defineOp({
       : endsNow
         ? stamp(ctx)
         : iso(actualStart + (seconds as number) * 1000);
+    // An accepted suggestion is booked once. A repeat finds its entry, and
+    // time tracked over it since the person looked is checked here, under the
+    // write lock, instead of being recorded as an overlap.
+    const key = suggestion && `suggestion:${person.id}:${suggestion}`;
+    if (key) {
+      const booked = await ctx.db.query.timeEntry.findFirst({
+        where: (t, { eq }) => eq(t.externalRef, key),
+      });
+      if (booked) {
+        const [view] = await viewEntries(
+          ctx,
+          [booked],
+          config,
+          await isTimeOwner(ctx),
+        );
+        return { ...view, existing: true as const };
+      }
+      const tracked = await queryEntries(ctx, {
+        actorIds: [person.id],
+        start: Date.parse(startedAt),
+        end: Date.parse(endedAt),
+      });
+      if (tracked.length)
+        conflict(
+          "Time is already tracked in this interval, so the suggestion was not booked.",
+        );
+    }
     const entry = await createEntry(ctx, config, person, target.project, {
       taskId: target.task?.id ?? null,
       description: description ?? "",
@@ -325,6 +362,7 @@ const add = defineOp({
       endedAt,
       recordedManually: true,
       source: ctx.actor.kind === "agent" ? "agent" : "manual",
+      externalRef: key || null,
     });
     if (dayAt(endedAt, zone) === dayAt(ctx.now, zone)) {
       await clearTimeInbox(ctx, person.id, "time_reminder", "logged");
