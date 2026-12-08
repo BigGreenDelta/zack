@@ -27,7 +27,18 @@ export {
 } from "./db/index.ts";
 export { requestArea } from "./db/record-areas.ts";
 export * as schema from "./db/schema.ts";
-export { readBundledDoc, skillBundle } from "./docs.ts";
+export type {
+  PromptBundleEntry,
+  SkillBundleEntry,
+  SkillSetBundle,
+} from "./docs.ts";
+export {
+  parseFrontmatter,
+  readBundledDoc,
+  skillBundle,
+  skillSetBundle,
+  skillSetDigest,
+} from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";

@@ -125,6 +125,16 @@ it("blocks area reads and writes, preserves data, and restricts switching and un
   ).markdown;
   expect(codeGuide).not.toMatch(/zack\.doc\.(get|update)/);
   expect(codeGuide).toContain("zack.task.update");
+  const baseGuide = (await callOp(ctx(), "docs.get", { name: "skill" }))
+    .markdown;
+  expect(baseGuide).toContain("## Stop rules");
+  expect(baseGuide).not.toContain("references/wiki.md");
+  expect(await callOp(ctx(), "docs.list", {})).not.toContainEqual(
+    expect.objectContaining({ name: "skills/zack-idea" }),
+  );
+  await expect(
+    callOp(ctx(), "docs.get", { name: "skills/zack-idea" }),
+  ).rejects.toMatchObject(disabled);
   const search = await callOp(ctx(), "search", { query: "Workspace notes" });
   expect(search.docs).toEqual([]);
   expect(listener).toHaveBeenCalledWith(
