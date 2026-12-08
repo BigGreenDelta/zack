@@ -117,7 +117,7 @@ const PILL_CLEARANCE: f32 = 104.0;
 
 /// Rows fade into the background over the bottom 96 pt while more of the list hides below, so
 /// text never runs into the pill; the top fades softly once rows scroll under the header.
-fn under_pill() -> rune::ScrollFade {
+pub(super) fn under_pill() -> rune::ScrollFade {
     // The pill covers the bottom ~70 pt of the 96: keep rows almost clear there, then ramp up.
     let end = rune::ScrollFade::strength(96.0).full_at(32.0).stops(&[(0.7, 0.08), (0.85, 0.45)]);
     rune::ScrollFade::strength(16.0).with_end(end)

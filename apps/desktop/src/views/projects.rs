@@ -155,6 +155,10 @@ impl State {
             return;
         };
         let text = stand.text.trim();
+        if text == project.status_text.as_deref().unwrap_or("") {
+            self.close_project_form(tx);
+            return;
+        }
         if stand.text.encode_utf16().count() > 600 {
             self.projects.error = Some("Höchstens 600 Zeichen.".into());
             return;
@@ -244,13 +248,19 @@ impl State {
         }
     }
 
+    pub fn load_project_tasks(&mut self) {
+        if let Some(project) = self.model.current_project() {
+            self.load(crate::api::Page::ProjectTasks(project.slug.clone()));
+        }
+    }
+
     pub fn show_project_tab(&mut self, tab: Tab, tx: &mut Tx) {
         if self.projects.tab != tab {
             self.projects.tab = tab;
             match tab {
                 Tab::Timeline => self.load_timeline(),
                 Tab::Graph => self.load_graph(),
-                Tab::Tasks => {}
+                Tab::Tasks => self.load_project_tasks(),
             }
             tx.scroll_to_instant("project-page-scroll", 0.0, 0.0);
         }
@@ -258,7 +268,10 @@ impl State {
 
     pub fn project_column(&mut self, side: &'static str, tx: &mut Tx) {
         let tasks = self.model.tasks();
-        if let Some(index) = tasks.iter().position(|t| t.side.as_deref().unwrap_or("produkt") == side) {
+        if let Some(index) = tasks
+            .iter()
+            .position(|t| t.side.as_deref().unwrap_or("produkt") == side)
+        {
             let key = tasks[index].row_key();
             self.model.selected = index;
             tx.blur();
@@ -268,12 +281,20 @@ impl State {
 
     pub fn select_project_task(&mut self, delta: isize, tx: &mut Tx) {
         let tasks = self.model.tasks();
-        let Some(current) = tasks.get(self.model.selected) else { return };
+        let Some(current) = tasks.get(self.model.selected) else {
+            return;
+        };
         let side = current.side.as_deref().unwrap_or("produkt");
-        let indices: Vec<_> = tasks.iter().enumerate()
+        let indices: Vec<_> = tasks
+            .iter()
+            .enumerate()
             .filter(|(_, t)| t.side.as_deref().unwrap_or("produkt") == side)
-            .map(|(index, _)| index).collect();
-        let index = indices.iter().position(|i| *i == self.model.selected).unwrap_or(0);
+            .map(|(index, _)| index)
+            .collect();
+        let index = indices
+            .iter()
+            .position(|i| *i == self.model.selected)
+            .unwrap_or(0);
         let next = indices[index.saturating_add_signed(delta).min(indices.len() - 1)];
         let key = tasks[next].row_key();
         self.model.selected = next;
@@ -952,10 +973,14 @@ pub fn view(state: &State, look: Look) -> El {
         }
         Tab::Tasks => project_task_groups(state, data, project, &state.model.tasks(), None, look),
     };
+    let mut surface = super::pages::scroller("project-page-scroll");
+    if state.projects.tab == Tab::Tasks {
+        surface = surface.scroll_fade(super::lists::under_pill());
+    }
     super::pages::page(
         "project-page",
         if product { 1100.0 } else { COLUMN + 32.0 },
-        super::pages::scroller("project-page-scroll")
+        surface
             .gap(12.0)
             .child(crumbs)
             .child(header(&project.name, Some(caption), Some(browser_button())))

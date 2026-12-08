@@ -84,6 +84,13 @@ impl Http {
         Ok(Outcome::default())
     }
 
+    pub(super) fn load_project_tasks(&self, slug: &str) -> Result<Vec<Task>> {
+        self.call(
+            "task.list",
+            json!({"project": slug, "subprojects": true, "limit": 500}),
+        )
+    }
+
     pub(super) fn load_timeline(&self, projects: &[String]) -> Result<Vec<TimelineEntry>> {
         let mut entries = Vec::new();
         for project in projects {

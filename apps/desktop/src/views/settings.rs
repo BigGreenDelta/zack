@@ -17,6 +17,7 @@ pub struct Settings {
     name: TextEdit,
     handle: TextEdit,
     error: Option<String>,
+    device_error: Option<String>,
 }
 
 pub enum NotificationReply {
@@ -78,7 +79,8 @@ impl State {
     fn update_prefs(&mut self, next: Preferences) -> bool {
         if self.mock.is_none() && next.save().is_err() {
             if let Some(settings) = &mut self.settings {
-                settings.failed("Die Einstellungen konnten nicht gespeichert werden.".into());
+                settings.device_error =
+                    Some("Die Einstellungen konnten nicht gespeichert werden.".into());
             }
             return false;
         }
@@ -86,7 +88,7 @@ impl State {
         self.notifications_enabled
             .store(next.notifications, Ordering::Relaxed);
         if let Some(settings) = &mut self.settings {
-            settings.error = None;
+            settings.device_error = None;
         }
         true
     }
@@ -163,8 +165,8 @@ impl State {
             NotificationReply::Test(true) => self.notice("Test gesendet.".into(), tx),
             NotificationReply::Test(false) => {
                 if let Some(settings) = &mut self.settings {
-                    settings
-                        .failed("Die Testbenachrichtigung konnte nicht gesendet werden.".into());
+                    settings.device_error =
+                        Some("Die Testbenachrichtigung konnte nicht gesendet werden.".into());
                 }
             }
         }
@@ -300,6 +302,12 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
                     )
                     .wrap(),
                 )
+                .children(
+                    settings
+                        .error
+                        .as_ref()
+                        .map(|error| label(error, META, glut()).wrap().role("status")),
+                )
                 .child(
                     row().w_full().justify_end().child(
                         primary(
@@ -382,7 +390,7 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
         )
         .children(
             settings
-                .error
+                .device_error
                 .as_ref()
                 .map(|e| label(e, META, glut()).wrap().role("status")),
         )
