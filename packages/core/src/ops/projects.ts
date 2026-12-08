@@ -14,7 +14,12 @@ import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
-import { freeSlug, sameProjectName, slugify } from "../project-identity.ts";
+import {
+  freeSlug,
+  pickProjectColor,
+  sameProjectName,
+  slugify,
+} from "../project-identity.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -215,19 +220,32 @@ const create = defineOp({
         "Lowercase slug with hyphens. Derived from the name when omitted.",
       ),
     ...fields,
+    color: fields.color.describe(
+      "Display color. A top-level project gets a bead no other active one wears when omitted.",
+    ),
   }),
-  async handler(ctx, { parent, client, slug: given, ...values }) {
+  async handler(ctx, { parent, client, slug: given, color, ...values }) {
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
     const parentId = parent ? await validParent(ctx, parent) : null;
     const clientId = client ? (await getClient(ctx, client)).id : null;
     const slug = await newProjectSlug(ctx, values.name, given);
+    const used =
+      color === undefined && !parentId
+        ? await ctx.db
+            .select({ color: s.project.color })
+            .from(s.project)
+            .where(
+              and(isNull(s.project.archivedAt), isNull(s.project.parentId)),
+            )
+        : null;
     return projectView(
       ctx,
       await ctx.audit.insert("project", {
         ...values,
         slug,
+        color: used ? pickProjectColor(used.map((row) => row.color)) : color,
         parentId,
         clientId,
       }),

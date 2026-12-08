@@ -1,7 +1,41 @@
 /**
- * How a project gets its identifier. Pure, so the web client and the server
- * derive the same values.
+ * How a project gets its identifier and its colour. Pure, so the web client,
+ * the desktop app's reference and the server derive the same values.
  */
+
+/**
+ * The bead family (docs/DESIGN.md): light, slightly cool hues that read on
+ * smoked glass and never collide with the state colours (Strom is reserved for
+ * work in progress, Glut and Bernstein for urgency and blockers). Silver is
+ * the quietest bead and comes last.
+ */
+export const projectColors = [
+  "#a78bfa", // violet
+  "#5fd4f5", // cyan
+  "#ff8fb1", // pink
+  "#c8e870", // lime
+  "#8fa8ff", // periwinkle
+  "#62e6b4", // mint
+  "#f0d9a8", // sand
+  "#e58cf0", // orchid
+  "#dfe6f5", // silver
+] as const;
+
+/**
+ * The colour for a new top-level project: the first bead no other active
+ * top-level project wears, else the least used one.
+ */
+export function pickProjectColor(used: readonly (string | null)[]) {
+  const counts = new Map<string, number>(projectColors.map((c) => [c, 0]));
+  for (const color of used) {
+    const key = color?.toLowerCase();
+    if (key && counts.has(key)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  let best: string = projectColors[0];
+  for (const color of projectColors)
+    if ((counts.get(color) ?? 0) < (counts.get(best) ?? 0)) best = color;
+  return best;
+}
 
 /** A slug from a German name: "Kanzlei Müller & Söhne" → "kanzlei-mueller-soehne". */
 export function slugify(name: string) {

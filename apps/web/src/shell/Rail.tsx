@@ -6,7 +6,6 @@ import { ShellTimer } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
-import { projectHue } from "../ui/hue";
 import {
   IconDownload,
   IconKeyboard,
@@ -92,6 +91,7 @@ function ProjectLink({
   project: Project;
   parent?: Project;
 }) {
+  const { hue } = useProjects();
   const focus =
     project.tier === "produkt" && project.focus === "sales" ? "Sales" : null;
   return (
@@ -101,12 +101,16 @@ function ProjectLink({
       className={cx(
         itemClass,
         parent
-          ? "h-7 pl-[34px] text-[14px] font-normal text-white/80"
+          ? "h-7 gap-2.5 pl-[30px] text-[14px] font-normal text-white/80"
           : "h-[30px] gap-3 pl-3.5",
       )}
       title={focus ? `Fokus: ${focus}` : undefined}
     >
-      {!parent && <Bead hue={projectHue(project)} className="mx-px" />}
+      <Bead
+        hue={hue(project.slug)}
+        size={parent ? 7 : undefined}
+        className="mx-px"
+      />
       <span className="flex-1 truncate">{project.name}</span>
       {focus && (
         <span className="shrink-0 text-[11.5px] font-semibold text-text-2">

@@ -1,39 +1,57 @@
-/**
- * Every project has a bead. Its hue is the project's own colour when one is
- * set, and otherwise a stable pick from the seven bead hues.
- */
-const beads = [
-  "#a78bfa", // violet
-  "#6f9dff", // blue
-  "#ff8fb1", // pink
-  "#c8e870", // lime
-  "#5fd4f5", // cyan
-  "#62e6b4", // mint
-] as const;
-const silver = "#dfe6f5";
+import { pickProjectColor, projectColors } from "@zack/core/project-identity";
 
-function hash(text: string) {
-  let value = 2166136261;
-  for (const char of text)
-    value = Math.imul(value ^ char.charCodeAt(0), 16777619) >>> 0;
-  // The low bits of FNV repeat for similar names; the middle ones spread.
-  return value >>> 11;
+/**
+ * Every project has a bead. The server gives a new top-level project a
+ * colour no other active one wears (`@zack/core/project-identity`); people
+ * can change it in the project's settings. Projects from before that have no
+ * colour and get the next free bead in list order. A subproject wears a
+ * lighter or deeper shade of its parent's hue: one family, not one colour.
+ */
+export { projectColors };
+
+const shades = [
+  "color-mix(in oklab, {h} 62%, #fff)",
+  "color-mix(in oklab, {h} 72%, #04050b)",
+  "color-mix(in oklab, {h} 40%, #fff)",
+  "color-mix(in oklab, {h} 55%, #04050b)",
+] as const;
+
+/** The shade of `parentHue` for the `index`-th subproject. */
+export function familyHue(parentHue: string, index: number) {
+  return (shades[index % shades.length] ?? shades[0]).replace("{h}", parentHue);
 }
 
 type Hued = {
-  slug: string;
+  id: string;
   color?: string | null;
-  tier?: string;
   parentId?: string | null;
 };
 
 /**
- * `parent` lets a subproject wear its parent's hue, so a family of projects
- * reads as one.
+ * The hue of every project in `list` (active projects in display order), by
+ * id. Explicit colours win; uncoloured top-level projects take the next bead
+ * nobody wears; subprojects take a shade of their parent.
  */
-export function projectHue(project: Hued, parent?: Hued | null): string {
-  if (project.color) return project.color;
-  if (parent) return projectHue(parent);
-  if (project.tier === "firma") return silver;
-  return beads[hash(project.slug) % beads.length] ?? silver;
+export function projectHues(list: Hued[]) {
+  const hues = new Map<string, string>();
+  const used = list.filter((p) => !p.parentId).map((p) => p.color ?? null);
+  for (const project of list) {
+    if (project.parentId) continue;
+    const hue = project.color ?? pickProjectColor(used);
+    if (!project.color) used.push(hue);
+    hues.set(project.id, hue);
+  }
+  const siblings = new Map<string, number>();
+  for (const project of list) {
+    if (!project.parentId) continue;
+    const index = siblings.get(project.parentId) ?? 0;
+    siblings.set(project.parentId, index + 1);
+    const parent = hues.get(project.parentId);
+    hues.set(
+      project.id,
+      project.color ??
+        (parent ? familyHue(parent, index) : pickProjectColor(used)),
+    );
+  }
+  return hues;
 }
