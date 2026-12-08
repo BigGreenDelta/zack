@@ -1012,6 +1012,8 @@ export const idea = pgTable(
       .notNull()
       .references(() => actor.id),
     projectId: uuid("project_id").references(() => project.id),
+    promotedProjectId: uuid("promoted_project_id").references(() => project.id),
+    promotedSlug: text("promoted_slug"),
     sourceId: uuid("source_id").references(() => source.id),
     sourceQuote: text("source_quote"),
     tags: text("tags").array().notNull().default(sql`'{}'::text[]`),

@@ -1110,40 +1110,32 @@ const ideaPromote = defineOp({
     if (!resolvedReason)
       validation("Provide a decision reason when promoting an idea to Bauen.");
 
-    // S9: Reuse an already-completed promotion only when the request matches the linked project;
-    // refuse conflicting requests with a clear message naming the linked project.
+    // S9: Recognise a completed promotion only via promotedProjectId and an exact target match;
+    // refuse conflicting requests with a clear message naming the promoted project.
     let targetProject: typeof s.project.$inferSelect;
-    const alreadyPromoted =
-      existing.stage === "bauen" && Boolean(existing.projectId);
-    if (alreadyPromoted && existing.projectId) {
-      const [currentProj] = await ctx.db
+    if (existing.promotedProjectId) {
+      const [promotedProj] = await ctx.db
         .select()
         .from(s.project)
-        .where(eq(s.project.id, existing.projectId));
-      const linked = found(currentProj, "Project");
-      const slugMatches = (requested: string) => {
-        if (requested === linked.slug) return true;
-        const suffix = `-i${existing.num}`;
-        const base = requested
-          .slice(0, Math.max(1, 80 - suffix.length))
-          .replace(/-+$/g, "");
-        return (
-          linked.slug === `${base || "idee"}${suffix}` ||
-          linked.slug.startsWith(`${base || "idee"}${suffix}-`)
-        );
-      };
+        .where(eq(s.project.id, existing.promotedProjectId));
+      const promoted = found(promotedProj, "Project");
+      const slugMatches =
+        input.slug === undefined ||
+        input.slug === promoted.slug ||
+        (existing.promotedSlug !== null &&
+          input.slug === existing.promotedSlug);
       const mismatched =
-        (input.project !== undefined && input.project !== linked.slug) ||
-        (input.slug !== undefined && !slugMatches(input.slug)) ||
+        (input.project !== undefined && input.project !== promoted.slug) ||
+        !slugMatches ||
         (input.name !== undefined &&
-          input.name.slice(0, 120) !== linked.name) ||
-        (input.tier !== undefined && input.tier !== linked.tier);
+          input.name.slice(0, 120) !== promoted.name) ||
+        (input.tier !== undefined && input.tier !== promoted.tier);
       if (mismatched) {
         conflict(
-          `Idea I-${existing.num} is already promoted to project '${linked.slug}' (${linked.name}).`,
+          `Idea I-${existing.num} is already promoted to project '${promoted.slug}' (${promoted.name}).`,
         );
       }
-      targetProject = linked;
+      targetProject = promoted;
     } else if (input.project) {
       targetProject = await getProject(ctx, input.project);
     } else if (existing.projectId && !input.slug && !input.name) {
@@ -1181,6 +1173,7 @@ const ideaPromote = defineOp({
       existing.stage !== "bauen" ||
       existing.draft ||
       existing.projectId !== targetProject.id ||
+      existing.promotedProjectId !== targetProject.id ||
       (input.reason !== undefined &&
         input.reason !== existing.decisionReason) ||
       (input.learning !== undefined &&
@@ -1190,6 +1183,10 @@ const ideaPromote = defineOp({
           stage: "bauen",
           draft: false,
           projectId: targetProject.id,
+          promotedProjectId: targetProject.id,
+          promotedSlug: existing.promotedProjectId
+            ? existing.promotedSlug
+            : (input.slug ?? null),
           decisionReason: resolvedReason,
           decisionLearning: enteringBauen
             ? (input.learning ?? null)
