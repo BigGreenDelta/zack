@@ -258,6 +258,7 @@ const prime = defineOp({
         writingRules,
         portfolio:
           "Use asset.overview or zack asset overview for the portfolio. asset.map shows its connections.",
+        skill: { name: "skill", path: "/skills/zack/SKILL.md" },
       };
     });
   },

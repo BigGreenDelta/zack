@@ -3,6 +3,7 @@ import {
   type JsonSchemaType,
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
+import { OpError, operationHint } from "./errors.ts";
 
 // The grouped tool surface shared by MCP and the agent loop: one tool per
 // namespace with an `action` enum, generated from the operation registry.
@@ -33,16 +34,15 @@ const groups = {
 };
 
 function address(name: string) {
-  const parts = name.split(".");
-  const [namespace, action] = parts;
+  const [namespace, ...parts] = name.split(".");
   if (namespace === "suggestion") return ["comment", name];
   if (["actor", "agent", "token"].includes(namespace)) return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];
-  if (namespace === "assumption") return ["idea", name];
-  if (namespace === "idea" && parts.length > 2) return ["idea", name];
+  if (namespace === "assumption" || (namespace === "idea" && parts.length > 1))
+    return ["idea", name];
   if (namespace === "evidence") return ["experiment", name];
-  return [namespace, action ?? name];
+  return [namespace, parts.join(".") || name];
 }
 
 type Field = {
@@ -182,7 +182,12 @@ export function groupedTools(
   include: (op: ManifestEntry) => boolean = () => true,
 ): GroupedTool[] {
   const tools: GroupedTool[] = [];
-  for (const [group, description] of Object.entries(groups)) {
+  const descriptions = new Map<string, string>(Object.entries(groups));
+  for (const op of manifest) {
+    const [group] = address(op.name);
+    if (!descriptions.has(group)) descriptions.set(group, group);
+  }
+  for (const [group, description] of descriptions) {
     const actions = new Map(
       manifest.flatMap((op) => {
         const [family, action] = address(op.name);
@@ -289,7 +294,12 @@ export function groupedTools(
             : "",
           invalid.length ? `Invalid: ${invalid.join("; ")}.` : "",
         ].filter(Boolean);
-        if (errors.length) throw new Error(errors.join(" "));
+        if (errors.length)
+          throw new OpError(
+            "validation",
+            errors.join(" "),
+            operationHint(op.name),
+          );
         return {
           op,
           input: Object.fromEntries(

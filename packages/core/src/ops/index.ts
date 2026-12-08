@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
 import { actor } from "../db/schema.ts";
-import { OpError } from "../errors.ts";
+import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { audit, overview } from "../time/audit.ts";
 import { timeExport } from "../time/export.ts";
@@ -70,14 +70,14 @@ export const manifest: ManifestEntry[] = operations.map((op) => ({
   cli: { positional: op.positional },
 }));
 
-export function normalizeOpError(error: unknown): OpError {
+export function normalizeOpError(error: unknown, name?: string): OpError {
   if (error instanceof OpError) return error;
   if (error instanceof z.ZodError) {
     const issue = error.issues[0];
     return new OpError(
       "validation",
       `${issue.path.join(".") || "Input"}: ${issue.message}`,
-      "Check the operation's input schema.",
+      name ? operationHint(name) : "Check the operation's input schema.",
     );
   }
   const cause =
@@ -121,7 +121,16 @@ export async function invokeOpWithEvents(
   input: unknown,
 ) {
   const operation = byName.get(name);
-  if (!operation) throw new OpError("not_found", "Operation not found.");
+  if (!operation) {
+    const group = name.split(".")[0];
+    throw new OpError(
+      "not_found",
+      "Operation not found.",
+      manifest.some((op) => op.name.startsWith(`${group}.`))
+        ? operationHint(group)
+        : 'Read docs.get with {"name":"operations"} or GET /api/v1/ops to choose an operation.',
+    );
+  }
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
   if (ctx.readonly && operation.kind !== "read")
@@ -170,7 +179,7 @@ export async function invokeOpWithEvents(
     else settle(ctx.db);
     return { data: result.data, events: result.events };
   } catch (error) {
-    const normalized = normalizeOpError(error);
+    const normalized = normalizeOpError(error, name);
     if (normalized.code === "internal") throw error;
     throw normalized;
   }

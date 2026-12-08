@@ -1,5 +1,6 @@
 import { type JsonSchemaType, McpServer } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
+import { OpError } from "./errors.ts";
 import { errorText, groupedTools, resultText } from "./tools.ts";
 
 export const zackVersion = "1.0.0";
@@ -14,7 +15,7 @@ export function createZackMcp(
     { name: "zack", version },
     {
       instructions:
-        'Use zack_docs with action "list" for help or action "get" with a guide name such as "asse", "ideen", "time" or "operations".',
+        'Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits.',
     },
   );
   for (const tool of groupedTools(
@@ -67,6 +68,17 @@ export function createZackMcp(
         } catch (error) {
           return {
             isError: true,
+            ...(error instanceof OpError
+              ? {
+                  structuredContent: {
+                    error: {
+                      code: error.code,
+                      message: error.message,
+                      ...(error.hint ? { hint: error.hint } : {}),
+                    },
+                  },
+                }
+              : {}),
             content: [{ type: "text", text: errorText(error) }],
           };
         }

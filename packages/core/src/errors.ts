@@ -22,3 +22,7 @@ export function found<T>(value: T | undefined, what: string): T {
   if (value === undefined) throw new OpError("not_found", `${what} not found.`);
   return value;
 }
+
+export function operationHint(name: string) {
+  return `Read docs.get with {"name":"operations","operation":"${name}"} for the input schema.`;
+}
