@@ -19,8 +19,10 @@ import {
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
+import { handToAgent } from "../ai/handoff.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
+import { AiUnavailable } from "../ai/run.ts";
 import { audioFormat } from "../audio.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -144,7 +146,11 @@ async function processSource(ctx: OpContext, source: Source) {
 }
 
 async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
-  async function finish(result?: ExtractionResult, error?: string) {
+  async function finish(
+    result?: ExtractionResult,
+    error?: string,
+    handoff = false,
+  ) {
     const afterCommit: ((db: Db) => Promise<void>)[] = [];
     const events = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
@@ -528,6 +534,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           });
         await audit.flush("Quelle in der Timeline erfasst.");
       }
+      if (!result && handoff) await handToAgent(run, current, error ?? "");
       await audit.update("source", current, {
         status: result ? "ready" : "failed",
         error: error ?? null,
@@ -544,7 +551,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
 
   try {
     const { projects, ...work } = await catalog(ctx.db, ctx.now);
-    const extractor = ctx.extractor ?? createExtractor(process.env);
+    const extractor = ctx.extractor ?? createExtractor(ctx.db);
     const result = await extractBatches(extractor, {
       source,
       ...work,
@@ -557,13 +564,13 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
     });
     await finish(result);
   } catch (error) {
-    await finish(
-      undefined,
-      error instanceof OpError &&
-        error.message.startsWith("KI nicht konfiguriert")
-        ? error.message
-        : "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
-    );
+    if (error instanceof AiUnavailable)
+      await finish(undefined, error.message, error.persistent);
+    else
+      await finish(
+        undefined,
+        "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
+      );
   }
 }
 
@@ -594,8 +601,10 @@ const ingest = defineOp({
     project: projectRef.optional(),
     occurredAt: datetime.optional(),
     instruction: z.string().trim().max(4000).optional(),
+    // Not z.json(): its recursive $defs do not survive grouping into the
+    // zack_source MCP tool, which then advertised an unresolvable $ref.
     meta: z
-      .record(z.string(), z.json())
+      .record(z.string(), z.unknown())
       .optional()
       .describe("Source metadata."),
   }),

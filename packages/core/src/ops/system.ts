@@ -711,6 +711,11 @@ const historyList = defineOp({
               )
             : undefined,
           visibleRequestEvent(ctx),
+          // Background AI (budget, models, notices with amounts) is the human
+          // owner's: nobody else, not even the owner's agents, reads it.
+          ctx.actor.kind === "human" && ctx.actor.role === "owner"
+            ? undefined
+            : sql`not (${s.event.entity} in ('workspace_setting', 'ai_tier') or ${s.event.op} like 'ai.%')`,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -960,6 +965,8 @@ const revert = defineOp({
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
       if (change.irreversible) continue;
+      // The AI budget and model choice are the owner's alone.
+      if (["workspace_setting", "ai_tier"].includes(change.entity)) owner(ctx);
       if (change.entity === "time_entry") {
         if (!money && event.op === "time.rerate")
           forbidden("Ask the workspace owner to reverse a rate change.");

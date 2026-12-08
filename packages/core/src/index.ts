@@ -1,9 +1,11 @@
+export { settleStale } from "./ai/budget.ts";
 export type {
   ExtractionInput,
   ExtractionResult,
   Extractor,
 } from "./ai/index.ts";
 export {
+  AiExtractor,
   createExtractor,
   extractionResultSchema,
   FakeExtractor,
@@ -11,6 +13,23 @@ export {
 } from "./ai/index.ts";
 export * from "./area-definitions.ts";
 export { areaDisabled, isAreaOn, readAreas, visibleManifest } from "./areas.ts";
+export type { AiJob, AiTier } from "./ai/jobs.ts";
+export { aiJobs } from "./ai/jobs.ts";
+export type { AiProvider, ModelInfo } from "./ai/provider.ts";
+export {
+  AnthropicProvider,
+  FakeAiProvider,
+  registerAiProvider,
+  textReply,
+} from "./ai/provider.ts";
+export type { AiContext } from "./ai/run.ts";
+export {
+  AiUnavailable,
+  callModel,
+  dataRule,
+  runJob,
+  runJobBatch,
+} from "./ai/run.ts";
 export type {
   Envelope,
   ErrorCode,

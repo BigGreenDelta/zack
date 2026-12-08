@@ -8,6 +8,7 @@ import {
   resumeSources,
   schema,
   sendWorkNotices,
+  settleStale,
 } from "@zack/core";
 import { and, eq, isNull } from "drizzle-orm";
 
@@ -39,6 +40,10 @@ function createRuntime() {
   let slackTimer: ReturnType<typeof setInterval> | undefined;
   const ready = connection.migrate(folder).then(() => {
     const resume = () => {
+      // Reservations a crashed process left open stay booked (unknown outcome).
+      void settleStale(db).catch(() =>
+        console.error("Could not settle open AI reservations."),
+      );
       void resumeSources({ db, bus }).catch(() =>
         console.error("Could not resume Zack source extraction."),
       );
