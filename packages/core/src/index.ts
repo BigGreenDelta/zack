@@ -1,5 +1,11 @@
 export type { Access } from "./access.ts";
-export { browserOnly, levelOf, permits, scopesFor } from "./access.ts";
+export {
+  browserOnly,
+  levelOf,
+  permits,
+  requireAccess,
+  scopesFor,
+} from "./access.ts";
 export type {
   ExtractionInput,
   ExtractionResult,
@@ -45,7 +51,6 @@ export {
   manifest,
   normalizeOpError,
   operations,
-  requireAccess,
 } from "./ops/index.ts";
 export {
   authenticateToken,

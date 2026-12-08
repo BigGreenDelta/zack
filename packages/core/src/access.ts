@@ -1,4 +1,5 @@
 import type { OpKind } from "./contract.ts";
+import { OpError } from "./errors.ts";
 
 /**
  * What an agent connection may do is a list of namespaced scopes, decided in
@@ -6,7 +7,7 @@ import type { OpKind } from "./contract.ts";
  *
  * - `zack:read`  read everything this person may read
  * - `zack:work`  also write (drafts, comments, status, wiki, time)
- * - `zack:admin` also the destructive operations (archive, remove, revert)
+ * - `zack:admin` also the destructive operations (trash, archive, remove, revert)
  *
  * Sessions and classic `zk_` tokens carry no scope list and keep the actor's
  * full rights. The actor's own rules (human-only, owner-only, drafts,
@@ -37,7 +38,8 @@ export const accessLabels: Record<Access, { title: string; detail: string }> = {
   },
   admin: {
     title: "Alles, auch Löschen",
-    detail: "Zusätzlich archivieren, entfernen und Änderungen zurücknehmen.",
+    detail:
+      "Zusätzlich Papierkorb, archivieren, entfernen und Änderungen zurücknehmen.",
   },
 };
 
@@ -97,3 +99,22 @@ export const suggestedCapabilities = [
   "Code schreiben und testen",
 ] as const;
 export const capabilityLimit = { items: 12, length: 80 } as const;
+
+/**
+ * The one access check for anything an agent does: operations and the file
+ * upload endpoint. Read-only MCP and the connection's level both apply.
+ */
+export function requireAccess(
+  ctx: { readonly?: boolean; scopes?: readonly string[] },
+  name: string,
+  kind: OpKind,
+) {
+  if (ctx.readonly && kind !== "read")
+    throw new OpError("forbidden", "Only read operations are available.");
+  if (!permits(ctx.scopes, { kind }))
+    throw new OpError(
+      "forbidden",
+      `This agent connection allows "${accessLabels[levelOf(ctx.scopes ?? []) ?? "read"].title}"; ${name} needs "${accessLabels[requiredAccess(kind)].title}".`,
+      "Ask your human to raise this agent's access under Agents in Zack, or leave this step to them.",
+    );
+}
