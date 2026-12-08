@@ -43,6 +43,7 @@ export type {
   OpContext,
 } from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";
+export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";
 export type { OpInput, OpName, OpOutput } from "./ops/index.ts";
 export {
   callOp,
@@ -58,4 +59,10 @@ export {
   loginRemoved,
   provisionActor,
 } from "./ops/people.ts";
+export { canSeeRequestTask } from "./ops/request-access.ts";
+export { registerRequestSlot } from "./ops/request-slots.ts";
+export {
+  authorizeActionDispatch,
+  consumeRequestApproval,
+} from "./ops/requests.ts";
 export { resumeSources } from "./ops/sources.ts";

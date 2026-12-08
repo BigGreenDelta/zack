@@ -1072,8 +1072,8 @@ fn separator() -> El {
     el().w_full().h(1.0).my(4.0).fill(line())
 }
 
-fn menu(key: &str, anchor: String, look: Look, items: Vec<El>) -> El {
-    float(
+fn menu(key: &str, anchor: String, items: Vec<El>) -> El {
+    floating_overlay(
         col()
             .key(key)
             .role("menu")
@@ -1082,7 +1082,6 @@ fn menu(key: &str, anchor: String, look: Look, items: Vec<El>) -> El {
             .gap(1.0)
             .radius(14.0)
             .anchored(anchor, Side::Bottom, Align::End, 6.0),
-        look.blur,
     )
     .children(items)
 }
@@ -1167,7 +1166,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     }
     let top = cx.chrome_insets();
     let top = if top.trailing > 0.0 { top.height + 6.0 } else { 10.0 };
-    let mut sheet = theme::sheet(
+    let mut sheet = theme::overlay_sheet(
         col()
             .key("wiki-versions-sheet")
             .role("dialog")
@@ -1178,7 +1177,6 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             .radius(22.0)
             .pt(10.0)
             .pb(6.0),
-        look.blur,
     )
     .child(
         row()
@@ -1195,8 +1193,8 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             })),
     )
     .child(list);
-    sheet = if look.reduced { sheet.transition(Transition::opacity()) } else { sheet.transition(Transition::offset(36.0, 0.0).combined(Transition::opacity())) };
-    el().key("wiki-versions-overlay")
+    sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(36.0, 0.0));
+    overlay_fade(el().key("wiki-versions-overlay"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(|s: &mut State, _| {
             if let Some(page) = &mut s.wiki.page {
@@ -1206,7 +1204,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
         .child(sheet)
 }
 
-fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
+fn slash_menu(page: &Page, cx: &Cx<State>) -> Option<El> {
     let slash = page.slash.as_ref()?;
     let caret = cx.caret("wiki-body")?;
     let items = edit::filter(&slash.query);
@@ -1240,7 +1238,7 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
         list = list.child(entry);
     }
     Some(
-        float(
+        floating_overlay(
             col()
                 .key("wiki-slash")
                 .role("listbox")
@@ -1251,7 +1249,6 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
                 .padding(6.0)
                 .radius(14.0)
                 .scroll(ScrollSpec { stick_bottom: false }),
-            look.blur,
         )
         .child(list),
     )
@@ -1262,7 +1259,7 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
 pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
     let mut out = Vec::new();
     if !wide(cx) && state.wiki.drawer {
-        let mut drawer = theme::sheet(
+        let mut drawer = theme::overlay_sheet(
             col()
                 .key("wiki-drawer-sheet")
                 .role("dialog")
@@ -1272,14 +1269,13 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                 .w(320.0)
                 .radius(26.0)
                 .pt(16.0),
-            look.blur,
         )
         .child(tree(state, look));
         if !look.reduced {
-            drawer = drawer.transition(Transition::offset(-36.0, 0.0).combined(Transition::opacity()));
+            drawer = super::sheets::overlay_motion(drawer, look, Transition::offset(-36.0, 0.0));
         }
         out.push(
-            el().key("wiki-drawer-overlay")
+            overlay_fade(el().key("wiki-drawer-overlay"))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex("#020309").alpha(0.6)).on_press_tx(|s: &mut State, _| s.wiki.drawer = false))
                 .child(drawer),
@@ -1294,7 +1290,6 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             out.push(menu(
                 "wiki-row-menu",
                 format!("doc-menu-{slug}"),
-                look,
                 vec![
                     menu_item("wiki-row-add".into(), "Unterdokument", Some(&icons::PLUS), false, true, move |s: &mut State, tx| s.wiki_start_create(Some(add.clone()), None, tx)),
                     separator(),
@@ -1311,7 +1306,6 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             out.push(menu(
                 "wiki-page-menu",
                 "wiki-more".into(),
-                look,
                 vec![
                     menu_item("wiki-page-child".into(), "Unterdokument", Some(&icons::PLUS), false, true, move |s: &mut State, tx| {
                         s.wiki.page_menu = false;
@@ -1348,7 +1342,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             }
             out.push(dismiss());
             out.push(
-                float(
+                floating_overlay(
                     col()
                         .key("wiki-project-menu")
                         .role("menu")
@@ -1360,12 +1354,11 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                         .radius(14.0)
                         .scroll(ScrollSpec { stick_bottom: false })
                         .anchored("wiki-project", Side::Bottom, Align::Start, 6.0),
-                    look.blur,
                 )
                 .children(items),
             );
         }
-        out.extend(slash_menu(page, look, cx));
+        out.extend(slash_menu(page, cx));
         if page.history.is_some() {
             out.push(versions(state, page, look, cx));
         }

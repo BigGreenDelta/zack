@@ -6,6 +6,7 @@ import { readJson, saveJson } from "./client.ts";
 export type ExecutorName = "t3" | "claude" | "codex";
 export type RunResult = {
   outcome: "done" | "blocked" | "needs_input" | "cancelled";
+  infrastructureFailure?: "launch" | "waiter-lost" | "invalid-report";
   bullets: string[];
   evidence: string;
   branch?: string;
@@ -29,6 +30,7 @@ export type Job = {
   id: string;
   task: number;
   repo: string;
+  baseCommit: string;
   executor: ExecutorName;
   prompt: string;
   branch: string;
@@ -165,6 +167,22 @@ export async function repoRoot(repo: string) {
   ]);
 }
 
+export async function resolveCheckout(path: string) {
+  const repo = await repoRoot(path);
+  const baseCommit = await git(repo, AbortSignal.timeout(10_000), [
+    "rev-parse",
+    "--verify",
+    "HEAD^{commit}",
+  ]);
+  return { repo, baseCommit };
+}
+
+function approvedBase(job: Job) {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(job.baseCommit))
+    throw new Error("The job has no approved base commit.");
+  return job.baseCommit;
+}
+
 export function t3Blocked(reason: string, thread?: string, branch?: string) {
   const subject = thread
     ? `T3-Thread ${thread}`
@@ -188,7 +206,7 @@ export async function waitForT3(
   try {
     const schema = join(folder, "schema.json");
     await saveJson(schema, resultSchema);
-    const base = await git(job.repo, deadline, ["rev-parse", "HEAD"]);
+    const base = approvedBase(job);
     const waiter = await command(
       "t3",
       [
@@ -249,13 +267,31 @@ export async function waitForT3(
   );
 }
 
-async function execute(job: Job, folder: string, signal: AbortSignal) {
+async function execute(
+  job: Job,
+  folder: string,
+  signal: AbortSignal,
+): Promise<RunResult> {
   const schema = join(folder, "schema.json");
   await saveJson(schema, resultSchema);
-  const base = await git(job.repo, signal, ["rev-parse", "HEAD"]);
-
   const cwd = join(folder, "checkout");
-  await git(job.repo, signal, ["worktree", "add", "-b", job.branch, cwd, base]);
+  let base: string;
+  try {
+    base = approvedBase(job);
+    await git(job.repo, signal, [
+      "worktree",
+      "add",
+      "-b",
+      job.branch,
+      cwd,
+      base,
+    ]);
+  } catch {
+    return {
+      ...blocked("Could not check out the approved repository and commit."),
+      infrastructureFailure: "launch",
+    };
+  }
   const env = childEnvironment();
   const prompt =
     job.prompt +

@@ -6,6 +6,11 @@ export const builtins = {
       "Connect this agent after one browser approval, then set up skill and MCP and print prime.",
     example: "zack connect --url https://zack.example.com",
   },
+  hook: {
+    usage: "hook install | hook remove",
+    summary: "Install or remove local prompt notifications.",
+    example: "zack hook install",
+  },
   login: {
     usage:
       "login [--url <origin>] [--access read|work|admin] [--wait <s>] | login --url <origin> --token",
@@ -82,7 +87,7 @@ export const builtins = {
   },
   work: {
     usage:
-      "work [--executor t3|claude|codex] [--once] [--dry-run] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
+      "work [--executor t3|claude|codex] [--once] [--dry-run] [--json] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
     summary: "Run ready easy tasks assigned to this agent.",
     example: "zack work --executor claude --once",
   },

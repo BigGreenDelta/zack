@@ -257,9 +257,9 @@ pub fn detail(state: &State, task: &Task) -> Option<El> {
     Some(card)
 }
 
-pub fn created(state: &State, look: Look) -> Option<El> {
+pub fn created(state: &State) -> Option<El> {
     let num = state.voice.created?;
-    Some(float(
+    Some(floating_overlay(
         row()
             .key("created-task-toast")
             .role("status")
@@ -277,6 +277,5 @@ pub fn created(state: &State, look: Look) -> Option<El> {
                     state.open_task(num, tx);
                 },
             )),
-        look.blur,
     ))
 }

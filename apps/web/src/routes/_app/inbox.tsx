@@ -4,12 +4,17 @@ import { InboxConnections } from "../../agents/InboxConnections";
 import { CardStack } from "../../inbox/CardStack";
 import { buildCards } from "../../inbox/model";
 import { PushHint } from "../../inbox/PushHint";
+import { RequestCards } from "../../inbox/RequestCards";
 import { shellQueries } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { taskQuery } from "../../tasks/queries";
 import { InboxTime } from "../../time/InboxTime";
 
 export const Route = createFileRoute("/_app/inbox")({
+  validateSearch: (search: Record<string, unknown>): { r?: string } =>
+    typeof search.r === "string" && /^[a-f0-9-]{36}$/i.test(search.r)
+      ? { r: search.r }
+      : {},
   // The first cards render complete, without a second round trip.
   loader: async ({ context: { queryClient } }) => {
     const items = await queryClient.query(shellQueries.inbox);
@@ -28,6 +33,7 @@ export const Route = createFileRoute("/_app/inbox")({
 });
 
 function Inbox() {
+  const { r } = Route.useSearch();
   const items = useQuery(shellQueries.inbox).data ?? [];
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
@@ -43,7 +49,9 @@ function Inbox() {
         <PushHint unread={items.length} />
         <InboxConnections items={items} />
         <InboxTime items={items} />
-        <CardStack items={items} />
+        <RequestCards items={items} selected={r} />
+        {((!r && !items.some((item) => item.requestId)) ||
+          buildCards(items).length > 0) && <CardStack items={items} />}
       </div>
     </PageColumn>
   );
