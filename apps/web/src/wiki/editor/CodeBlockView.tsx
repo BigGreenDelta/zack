@@ -75,7 +75,7 @@ function Mermaid({ source, onEdit }: { source: string; onEdit: () => void }) {
           {result.error}
         </span>
       ) : (
-        <span className="text-meta text-text-3">
+        <span className="text-meta text-text-2">
           Diagramm wird gezeichnet …
         </span>
       )}
@@ -131,9 +131,9 @@ export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
     >
       <div
         contentEditable={false}
-        className="flex h-8 items-center justify-between border-b border-line pr-1.5 pl-3 select-none"
+        className="flex h-10 items-center justify-between border-b border-line pr-2 pl-4 select-none"
       >
-        <span className="text-eyebrow font-medium text-text-3 uppercase">
+        <span className="text-eyebrow font-semibold text-text-2">
           {kind === "mermaid" ? "Diagramm" : "Artefakt"}
         </span>
         <button
@@ -145,7 +145,7 @@ export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
               editor.commands.blur();
             } else setShowSource(!showSource);
           }}
-          className="press h-6 rounded-[6px] px-2 text-[12px] text-text-2 outline-none transition-colors duration-150 hover-fine:bg-white/[0.06] hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50 aria-pressed:text-text"
+          className="press h-7 rounded-full px-3 text-[12.5px] font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid aria-pressed:bg-fill-3 aria-pressed:text-text"
         >
           Quelltext
         </button>

@@ -1,8 +1,8 @@
 /* React Flow on the Zack tokens. Loaded with the graph chunk only. */
 .zack-graph .react-flow {
   --xy-background-color: transparent;
-  --xy-edge-stroke: rgb(255 255 255 / 0.2);
-  --xy-connectionline-stroke: var(--color-chrome);
+  --xy-edge-stroke: rgb(170 195 255 / 0.34);
+  --xy-connectionline-stroke: var(--color-strom);
   --xy-connectionline-stroke-width: 1.5;
 }
 
@@ -10,7 +10,7 @@
   outline: none;
 }
 .zack-graph .react-flow__node:focus-visible > div {
-  box-shadow: 0 0 0 2px rgb(217 221 227 / 0.5);
+  box-shadow: 0 0 0 2px var(--color-strom);
 }
 
 /* Link handles appear on hover; dragging from one to another node links them. */
@@ -18,7 +18,7 @@
   width: 9px;
   height: 9px;
   border: 1px solid rgb(255 255 255 / 0.3);
-  background: var(--color-raised);
+  background: #1c2242;
   opacity: 0;
   transition: opacity 150ms var(--ease-out);
 }
@@ -29,7 +29,7 @@
   opacity: 1;
 }
 .zack-graph .react-flow__handle.connectingto {
-  border-color: var(--color-chrome);
+  border-color: var(--color-strom);
 }
 .zack-graph .react-flow__nodesselection-rect,
 .zack-graph .react-flow__selection {

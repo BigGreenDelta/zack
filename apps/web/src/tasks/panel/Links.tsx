@@ -61,10 +61,7 @@ export function Links({ task }: { task: TaskDetail }) {
   return (
     <section aria-labelledby="links-heading" className="flex flex-col gap-1.5">
       <div className="flex items-center">
-        <h3
-          id="links-heading"
-          className="text-eyebrow font-medium uppercase text-text-3"
-        >
+        <h3 id="links-heading" className="text-meta font-semibold text-text-2">
           Verknüpft
         </h3>
         {!adding && (
@@ -102,7 +99,7 @@ export function Links({ task }: { task: TaskDetail }) {
               <button
                 type="button"
                 onClick={() => openTask(link.other)}
-                className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text outline-none hover-fine:underline focus-visible:ring-2 focus-visible:ring-chrome/50"
+                className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text outline-none hover-fine:underline focus-visible:outline-solid"
               >
                 <span className="mr-1.5 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
                   {taskId(link.other)}
@@ -188,7 +185,7 @@ function LinkSearch({
               aria-pressed={kind === value}
               onClick={() => setKind(value)}
               className={cx(
-                "rounded-[6px] px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-chrome/50",
+                "rounded-[6px] px-2 py-1 outline-none focus-visible:outline-solid",
                 kind === value ? "bg-white/[0.1] text-text" : "text-text-2",
               )}
             >

@@ -19,7 +19,7 @@ import { TaskRow } from "./TaskRow";
 export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
 
 type Item =
-  | { type: "header"; key: string; label: string }
+  | { type: "header"; key: string; label: string; count: number }
   | { type: "task"; key: string; task: TaskCard; leaving: boolean };
 
 /** Lists longer than this render only the visible rows. */
@@ -56,6 +56,7 @@ function flatten(sections: TaskSection[], ghosts: Map<number, Ghost>) {
         type: "header",
         key: `h-${section.id}`,
         label: section.label,
+        count: section.tasks.length,
       });
     items.push(...rows);
   }
@@ -248,8 +249,9 @@ export function TaskList({
 
   const render = (item: Item) =>
     item.type === "header" ? (
-      <h2 className="px-3.5 pt-6 pb-2 text-eyebrow font-medium uppercase text-text-3">
+      <h2 className="flex items-center gap-2 px-4 pt-5 pb-1.5 text-meta font-medium text-text-2 max-sm:px-3.5">
         {item.label}
+        <span className="tabular font-normal text-text-3">{item.count}</span>
       </h2>
     ) : (
       <TaskRow
@@ -267,6 +269,7 @@ export function TaskList({
         project={
           item.task.project ? projects.bySlug.get(item.task.project) : undefined
         }
+        hue={item.task.project ? projects.hue(item.task.project) : undefined}
         meHandle={me.handle}
         onOpen={onOpen}
         onCheck={onCheck}
@@ -275,7 +278,7 @@ export function TaskList({
     );
 
   return (
-    <div ref={listRef} className="flex flex-col gap-0.5">
+    <div ref={listRef} className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5">
       {virtual ? (
         <div
           className="relative w-full"

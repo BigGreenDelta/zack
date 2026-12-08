@@ -2,28 +2,34 @@ import type { ComponentProps, ReactNode } from "react";
 import type { ShortcutId } from "../keyboard/shortcuts";
 import { cx } from "./cx";
 import { Kbd } from "./Kbd";
-import { useMetalRing } from "./Metal";
+import { useMetalMotion } from "./metal-budget";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 type Size = "sm" | "md" | "lg";
 
+/** Key caps on polished chrome are dark, like the label. */
+export const kbdOnChrome =
+  "[&_kbd]:bg-[rgb(10_16_50/0.12)] [&_kbd]:text-[#1a2038] [&_kbd]:shadow-[inset_0_1px_0_rgb(255_255_255/0.5),inset_0_-1px_0_rgb(10_16_50/0.18)]";
+
 const base =
-  "press inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-control font-medium outline-none select-none transition-[background-color,color,box-shadow,filter] duration-150 ease-out focus-visible:ring-2 focus-visible:ring-chrome/70 focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-45";
+  "press relative inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full select-none transition-[background-color,color,box-shadow,filter,transform] duration-150 ease-out disabled:pointer-events-none disabled:opacity-45 disabled:saturate-50";
 
 const variants: Record<Variant, string> = {
+  // Chrome is what you press: one primary action per view.
   primary:
-    "metal-fill-chrome text-[#0b0d11] shadow-[inset_0_1px_0_rgb(255_255_255/0.9),inset_0_-1px_0_rgb(0_0_0/0.18),0_1px_2px_rgb(0_0_0/0.5)] hover-fine:brightness-[1.06] active:brightness-95",
+    "chrome-face font-semibold hover-fine:brightness-[1.06] hover-fine:saturate-[1.1] active:brightness-[0.92]",
   secondary:
-    "border border-line-strong bg-white/[0.03] text-text hover-fine:bg-white/[0.07] active:bg-white/[0.05]",
+    "bg-[rgb(40_46_78/0.55)] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.16)] hover-fine:bg-[rgb(58_66_104/0.62)] active:bg-[rgb(30_35_62/0.6)]",
   ghost:
-    "text-text-2 hover-fine:bg-white/[0.06] hover-fine:text-text active:bg-white/[0.04]",
-  danger: "text-danger hover-fine:bg-danger/10 active:bg-danger/[0.07]",
+    "font-medium text-text-2 hover-fine:bg-fill-2 hover-fine:text-text active:bg-fill-1",
+  danger:
+    "bg-glut/15 font-semibold text-[#ffd2c6] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.42)] hover-fine:bg-glut/25 active:bg-glut/20",
 };
 
 const sizes: Record<Size, string> = {
-  sm: "h-7 px-2.5 text-meta",
-  md: "h-8 px-3 text-meta",
-  lg: "h-10 px-4 text-body",
+  sm: "h-[30px] px-3 text-meta",
+  md: "h-9 px-4 text-[14.5px]",
+  lg: "h-12 px-6 text-title",
 };
 
 export type ButtonProps = ComponentProps<"button"> & {
@@ -32,7 +38,7 @@ export type ButtonProps = ComponentProps<"button"> & {
   icon?: ReactNode;
   /** Renders the key caps of a registry shortcut inside the button. */
   shortcut?: ShortcutId;
-  /** Primary only: request an animated chrome ring (subject to the budget). */
+  /** Primary only: request a slow sheen (subject to the motion budget). */
   animateMetal?: boolean;
   /** Icon-only button; `aria-label` is required then. */
   square?: boolean;
@@ -54,11 +60,8 @@ export function Button({
   ref,
   ...props
 }: ButtonProps) {
-  const ring = useMetalRing({
-    kind: "chrome",
-    animate: variant === "primary" && animateMetal,
-  });
   const primary = variant === "primary";
+  const motion = useMetalMotion(primary && animateMetal);
   return (
     <button
       ref={ref}
@@ -69,10 +72,10 @@ export function Button({
         sizes[size],
         square && "aspect-square px-0",
         wide && "w-full",
-        primary && ring.className,
+        primary && animateMetal && "metal-sheen",
         className,
       )}
-      {...(primary ? ring.props : {})}
+      data-animated={motion.animate && !motion.paused ? "" : undefined}
       {...props}
     >
       {icon}
@@ -80,13 +83,41 @@ export function Button({
       {shortcut && (
         <Kbd
           shortcut={shortcut}
-          className={cx(
-            "-mr-1",
-            variant === "primary" &&
-              "[&_kbd]:border-black/15 [&_kbd]:bg-black/[0.06] [&_kbd]:text-[#2a2e35] [&_kbd]:shadow-none",
-          )}
+          className={cx("-mr-1.5", primary && kbdOnChrome)}
         />
       )}
     </button>
+  );
+}
+
+const orbSizes = {
+  sm: "size-[34px]",
+  md: "size-[38px]",
+  lg: "size-14",
+  xl: "size-16",
+} as const;
+
+/**
+ * The orb: a drop of chrome. Reserved for "new" and for the voice memo;
+ * `aria-label` is required.
+ */
+export function Orb({
+  size = "md",
+  className,
+  type = "button",
+  ref,
+  ...props
+}: ComponentProps<"button"> & { size?: keyof typeof orbSizes }) {
+  return (
+    <button
+      ref={ref}
+      type={type}
+      className={cx(
+        "chrome-orb relative inline-grid shrink-0 place-items-center rounded-full transition-[transform,filter] duration-150 ease-out select-none hover-fine:brightness-[1.08] active:scale-[0.93] disabled:pointer-events-none disabled:opacity-45 disabled:saturate-50",
+        orbSizes[size],
+        className,
+      )}
+      {...props}
+    />
   );
 }

@@ -1,7 +1,7 @@
 // Zack service worker. It exists so the app can be installed and shows an
 // offline page when a navigation fails. It caches nothing else: no API
 // responses, no app shell, so a deploy is never hidden behind a stale copy.
-const CACHE = "zack-offline-v1";
+const CACHE = "zack-offline-v2";
 const OFFLINE = "/offline.html";
 
 self.addEventListener("install", (event) => {

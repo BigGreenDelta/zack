@@ -3,6 +3,7 @@ import { useEffect, useMemo } from "react";
 import { useProjects } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
 import { timeAgo } from "../tasks/model";
+import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { IconPlus } from "../ui/icons";
@@ -23,7 +24,7 @@ export function WikiHome({ requested }: { requested: boolean }) {
     });
   }, [requested, navigate]);
   const { docs } = useSections();
-  const { bySlug } = useProjects();
+  const { bySlug, hue } = useProjects();
   const wide = useWide();
   const recent = useMemo(
     () =>
@@ -33,7 +34,7 @@ export function WikiHome({ requested }: { requested: boolean }) {
     [docs],
   );
   return (
-    <div className="mx-auto w-full max-w-[824px] px-4 pb-24 sm:px-8">
+    <div className="mx-auto w-full max-w-[824px] px-[22px] pb-32 sm:px-8">
       <PageHeader
         title="Wiki"
         meta={docs.length === 1 ? "1 Dokument" : `${docs.length} Dokumente`}
@@ -42,6 +43,7 @@ export function WikiHome({ requested }: { requested: boolean }) {
             icon={<IconPlus />}
             shortcut="wiki.new"
             onClick={requestNewDoc}
+            className="max-sm:[&_kbd]:hidden"
           >
             Neues Dokument
           </Button>
@@ -69,26 +71,31 @@ export function WikiHome({ requested }: { requested: boolean }) {
         <section aria-labelledby="recent">
           <h2
             id="recent"
-            className="px-3.5 pb-1 text-eyebrow font-medium text-text-3 uppercase"
+            className="pb-2.5 text-eyebrow font-semibold text-text-2"
           >
             Zuletzt geändert
           </h2>
-          <ul className="flex flex-col">
+          <ul className="grid gap-3 sm:grid-cols-2">
             {recent.map((doc) => (
               <li key={doc.id}>
                 <Link
                   to="/wiki/$slug"
                   params={{ slug: doc.slug }}
-                  className="press flex min-h-14 flex-col justify-center rounded-card px-3.5 py-2 outline-none transition-colors duration-150 hover-fine:bg-white/[0.025] focus-visible:ring-2 focus-visible:ring-chrome/50"
+                  className="glass-tile press flex min-h-[92px] flex-col justify-between gap-3 rounded-[18px] px-[18px] py-4 outline-none transition-[filter] duration-150 hover-fine:brightness-125 focus-visible:outline-solid"
                 >
-                  <span className="truncate text-body font-medium text-text">
+                  <span className="line-clamp-2 text-title font-semibold text-balance text-text">
                     {doc.title}
                   </span>
-                  <span className="truncate text-meta text-text-2">
-                    {(doc.project && bySlug.get(doc.project)?.name) ||
-                      "Allgemein"}
-                    <span className="px-1.5 text-text-3">·</span>
-                    <span suppressHydrationWarning>
+                  <span className="flex min-w-0 items-center gap-[7px] text-meta text-text-2">
+                    <Bead hue={doc.project ? hue(doc.project) : "#dfe6f5"} />
+                    <span className="truncate">
+                      {(doc.project && bySlug.get(doc.project)?.name) ||
+                        "Allgemein"}
+                    </span>
+                    <span
+                      suppressHydrationWarning
+                      className="ml-auto shrink-0 text-text-3"
+                    >
                       {timeAgo(
                         new Date(parseTime(doc.updatedAt)).toISOString(),
                       )}

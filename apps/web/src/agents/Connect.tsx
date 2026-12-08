@@ -44,7 +44,7 @@ function SnippetRow({ snippet }: { snippet: Snippet }) {
     <li className="flex flex-col gap-1.5 py-2">
       <span className="text-meta text-text-2">{snippet.label}</span>
       <div className="flex items-center gap-2">
-        <code className="min-w-0 flex-1 overflow-x-auto rounded-control border border-line bg-[#0d1015] px-3 py-2 font-mono text-[12.5px] whitespace-nowrap text-text">
+        <code className="well min-w-0 flex-1 overflow-x-auto rounded-[10px] px-3 py-2 font-mono text-[12.5px] whitespace-nowrap text-text">
           {snippet.value}
         </code>
         <Button
@@ -62,14 +62,14 @@ function SnippetRow({ snippet }: { snippet: Snippet }) {
 export function ConnectionSnippets() {
   const { data: snippets } = useQuery(setupQuery);
   return (
-    <details className="group rounded-card border border-line">
-      <summary className="press flex h-12 cursor-default list-none items-center gap-2.5 rounded-card px-4 text-meta text-text-2 outline-none transition-colors duration-150 select-none hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50 [&::-webkit-details-marker]:hidden">
+    <details className="glass-tile group rounded-[18px]">
+      <summary className="press flex h-12 cursor-default list-none items-center gap-2.5 rounded-[18px] px-4 text-meta font-medium text-text outline-none transition-colors duration-150 select-none hover-fine:text-text focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
         <IconChevron
           size={12}
           className="transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
         />
         Von Hand verbinden
-        <span className="ml-auto text-text-3 max-sm:hidden">
+        <span className="ml-auto font-normal text-text-2 max-sm:hidden">
           MCP-Adressen und CLI
         </span>
       </summary>
@@ -77,13 +77,13 @@ export function ConnectionSnippets() {
         {snippets?.map((snippet) => (
           <SnippetRow key={snippet.label} snippet={snippet} />
         ))}
-        <li className="pt-2 text-[12px] text-text-3">
+        <li className="pt-2 text-[12.5px] text-text-2">
           Die ganze Anleitung für Agents:{" "}
           <a
             href="/setup.md"
             target="_blank"
             rel="noreferrer"
-            className="text-text-2 underline decoration-white/25 underline-offset-2 hover-fine:decoration-text-2"
+            className="text-text underline decoration-white/35 underline-offset-2 hover-fine:decoration-text"
           >
             /setup.md
           </a>
@@ -110,7 +110,7 @@ export function RecentAgentWork() {
   return (
     <div className="flex flex-col">
       {recent?.length === 0 && (
-        <p className="py-3 text-meta text-text-3">
+        <p className="py-3 text-meta text-text-2">
           Noch nichts. Sobald ein Agent arbeitet, steht es hier.
         </p>
       )}
@@ -120,7 +120,7 @@ export function RecentAgentWork() {
           return (
             <li
               key={event.id}
-              className="flex min-h-10 items-center gap-3 border-l border-line py-1.5 pl-3"
+              className="relative flex min-h-10 items-center gap-3 py-1.5 pl-3.5 before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]"
             >
               <span className="min-w-0 flex-1 truncate text-meta text-text">
                 {actor ? (
@@ -145,7 +145,7 @@ export function RecentAgentWork() {
       <Link
         to="/verlauf"
         search={{ agents: true }}
-        className="mt-2 self-start rounded-control text-meta text-text-2 underline decoration-white/25 underline-offset-2 outline-none hover-fine:decoration-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+        className="mt-2 self-start rounded-control text-meta text-text-2 underline decoration-white/25 underline-offset-2 outline-none hover-fine:decoration-text-2 focus-visible:outline-solid"
       >
         Alles im Verlauf
       </Link>

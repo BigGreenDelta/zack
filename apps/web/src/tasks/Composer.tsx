@@ -14,13 +14,15 @@ import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
-import { Button } from "../ui/Button";
+import { Bead } from "../ui/Bead";
+import { Button, kbdOnChrome } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
-import { FieldMessage, Textarea } from "../ui/Input";
-import { IconPlus, WeightGlyph } from "../ui/icons";
+import { FieldMessage, field as fieldStyle, Textarea } from "../ui/Input";
+import { IconFlag, IconPlus, WeightGlyph } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { MetalFill } from "../ui/Metal";
+import { usePhone } from "../ui/media";
 import { toast } from "../ui/Toast";
 import { priorityLabel, sideLabel, taskId, weightLabel } from "./model";
 import {
@@ -87,7 +89,7 @@ function OptionList({
     <div
       id={id}
       role="listbox"
-      className="flex max-h-56 flex-col overflow-y-auto p-1"
+      className="flex max-h-56 flex-col overflow-y-auto overscroll-contain p-1"
     >
       {options.map((option, index) => (
         <div
@@ -102,8 +104,8 @@ function OptionList({
             if (!option.disabled) onPick(option);
           }}
           className={cx(
-            "flex h-8 shrink-0 items-center gap-2.5 rounded-control px-3 text-meta text-text select-none",
-            index === highlight && "bg-white/[0.08]",
+            "flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-3 text-[14.5px] text-text select-none pointer-coarse:h-11",
+            index === highlight && "bg-fill-3",
             option.disabled && "opacity-40",
             option.indent && "pl-7",
           )}
@@ -145,8 +147,8 @@ export function Composer() {
       onOpenChange={(open) => !open && closeComposer()}
       title="Neue Aufgabe"
       hideTitle
-      placement="top"
-      metal
+      placement="dock"
+      className="w-[min(680px,calc(100vw-32px))] rounded-[28px] sm:bottom-6"
     >
       {composer && (
         <ComposerForm
@@ -176,6 +178,7 @@ function ComposerForm({
   const client = useQueryClient();
   const openTask = useOpenTask();
   const mac = useMac();
+  const phone = usePhone();
   const listId = useId();
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const [title, setTitle] = useState("");
@@ -434,9 +437,12 @@ function ComposerForm({
               </span>
             ) : null;
           })(),
-    project: effective.project
-      ? projects.bySlug.get(effective.project)?.name
-      : null,
+    project: effective.project ? (
+      <span className="flex items-center gap-[7px]">
+        <Bead hue={projects.hue(effective.project)} />
+        {projects.bySlug.get(effective.project)?.name}
+      </span>
+    ) : null,
     side:
       product && effective.side ? (
         <span className="flex items-center gap-1.5">
@@ -455,9 +461,12 @@ function ComposerForm({
     ),
     priority: (
       <span className="flex items-center gap-1.5">
-        {effective.priority === "high" && (
-          <MetalFill kind="gold" className="h-3 w-[3px] rounded-full" />
-        )}
+        <IconFlag
+          size={13}
+          className={
+            effective.priority === "high" ? "text-glut" : "text-text-2"
+          }
+        />
         {priorityLabel[effective.priority]}
       </span>
     ),
@@ -465,13 +474,19 @@ function ComposerForm({
 
   const ready = !recording && (parsed.title.length > 0 || audio !== null);
 
+  const optionBox = "well mx-4 mt-2 rounded-[16px]";
   return (
     <div className="flex flex-col">
-      <div className="px-5 pt-5">
+      <span
+        aria-hidden="true"
+        className="mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-white/30 sm:hidden"
+      />
+      <div className="px-6 pt-5 max-sm:px-5">
         <Textarea
           ref={titleRef}
           bare
           autoFocus
+          data-own-size
           aria-label="Titel der Aufgabe"
           role="combobox"
           aria-expanded={!!token}
@@ -490,7 +505,7 @@ function ComposerForm({
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
           onKeyDown={onTitleKey}
           onFocus={() => setActive(null)}
-          className="text-panel font-medium"
+          className="text-[21px] leading-[27px] font-semibold tracking-[-0.015em] max-sm:text-[25px] max-sm:leading-[31px]"
         />
         <Textarea
           bare
@@ -512,7 +527,7 @@ function ComposerForm({
       </div>
 
       {token && (
-        <div className="mx-3 mt-2 rounded-card border border-line bg-raised/80">
+        <div className={optionBox}>
           <OptionList
             id={listId}
             options={options}
@@ -522,12 +537,12 @@ function ComposerForm({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-1.5 px-5 pt-4">
+      <div className="no-scrollbar flex items-center gap-1.5 px-6 pt-3.5 max-sm:overflow-x-auto max-sm:px-5 sm:flex-wrap">
         {tabFields.map((field) => {
           const disabled = field === "side" && !product;
           const focused = active === field;
           return (
-            <div key={field} className="relative">
+            <div key={field} className="relative shrink-0">
               <input
                 aria-label={fieldLabel[field]}
                 role="combobox"
@@ -593,10 +608,10 @@ function ComposerForm({
                 data-composer-field={field}
                 placeholder={focused ? "Suchen …" : undefined}
                 className={cx(
-                  "peer h-7 rounded-full border bg-white/[0.02] px-2.5 text-meta outline-none transition-[border-color,background-color,width] duration-150",
+                  "peer h-[30px] rounded-full px-3 text-meta outline-none pointer-coarse:h-[38px]",
                   focused
-                    ? "w-40 border-white/30 bg-white/[0.06] text-text placeholder:text-text-3"
-                    : "absolute inset-0 w-full cursor-pointer border-transparent text-transparent caret-transparent",
+                    ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)] placeholder:text-text-2"
+                    : "absolute inset-0 w-full cursor-pointer text-transparent caret-transparent opacity-0",
                   disabled && "cursor-not-allowed",
                 )}
               />
@@ -604,10 +619,9 @@ function ComposerForm({
                 <span
                   aria-hidden="true"
                   className={cx(
-                    "pointer-events-none flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-meta whitespace-nowrap",
-                    "border-line-strong peer-hover:border-white/25",
+                    "pointer-events-none flex h-[30px] items-center gap-1.5 rounded-full bg-fill-1 px-3 text-meta font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] transition-colors duration-150 peer-hover:bg-fill-3 pointer-coarse:h-[38px] pointer-coarse:px-4 pointer-coarse:text-body",
                     disabled && "opacity-40",
-                    fieldDisplay[field] ? "text-text" : "text-text-3",
+                    fieldDisplay[field] ? "text-text" : "text-text-2",
                   )}
                 >
                   {fieldDisplay[field] ?? fieldLabel[field]}
@@ -621,8 +635,8 @@ function ComposerForm({
           onClick={() => setWithOptions(!withOptions)}
           aria-pressed={withOptions}
           className={cx(
-            "press flex h-7 items-center gap-1 rounded-full px-2.5 text-meta outline-none focus-visible:ring-2 focus-visible:ring-chrome/50",
-            withOptions ? "text-text" : "text-text-3 hover-fine:text-text-2",
+            "press flex h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 text-meta font-medium whitespace-nowrap outline-none focus-visible:outline-solid pointer-coarse:h-[38px]",
+            withOptions ? "text-text" : "text-text-2 hover-fine:text-text",
           )}
         >
           <IconPlus size={12} />
@@ -631,7 +645,7 @@ function ComposerForm({
       </div>
 
       {active && (
-        <div className="mx-3 mt-2 rounded-card border border-line bg-raised/80">
+        <div className={optionBox}>
           <OptionList
             id={listId}
             options={options}
@@ -652,7 +666,7 @@ function ComposerForm({
       )}
 
       {withOptions && (
-        <div className="grid gap-1.5 px-5 pt-3 sm:grid-cols-2">
+        <div className="grid gap-1.5 px-6 pt-3 max-sm:px-5 sm:grid-cols-2">
           {answers.map((answer, index) => (
             <input
               // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots
@@ -678,13 +692,13 @@ function ComposerForm({
                   void submit(event.metaKey || event.ctrlKey);
                 }
               }}
-              className="h-9 rounded-control border border-line bg-raised px-3 text-meta text-text outline-none placeholder:text-text-3 focus:border-white/25"
+              className={cx(fieldStyle, "h-10 rounded-[12px]")}
             />
           ))}
         </div>
       )}
 
-      <div className="px-5 pt-3">
+      <div className="flex items-center gap-3 px-6 pt-4 pb-5 max-sm:px-5 max-sm:pt-6 max-sm:pb-[max(20px,var(--safe-bottom))]">
         <VoiceRecorder
           key={incomingAudio.revision}
           file={audio}
@@ -692,28 +706,22 @@ function ComposerForm({
           onActive={setRecording}
           busy={create.isPending}
         />
-      </div>
-      <div className="mt-4 flex items-center gap-3 border-t border-line px-5 py-3 text-[12px] text-text-3">
-        <span className="hidden items-center gap-1.5 sm:flex">
+        <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-[12.5px] text-text-3 lg:flex">
           <Kbd keys={["Tab"]} /> Felder
-        </span>
-        <span className="hidden items-center gap-1.5 sm:flex">
-          <span className="font-mono text-text-2">@ # ! /</span> Kürzel
-        </span>
-        <span className="hidden items-center gap-1.5 md:flex">
-          <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} /> und weiter
+          <span className="ml-2 font-mono text-text-2">@ # ! /</span> Kürzel
+          <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} className="ml-2" /> und weiter
         </span>
         <Button
           variant="primary"
-          size="sm"
-          className="ml-auto"
+          size={phone ? "lg" : "md"}
+          className="shrink-0 max-lg:ml-auto"
           disabled={!ready || create.isPending}
           onClick={() => void submit(false)}
         >
-          {audio ? "Speichern" : "Anlegen"}{" "}
+          {audio ? "Speichern" : "Anlegen"}
           <Kbd
             keys={["↵"]}
-            className="[&_kbd]:border-black/15 [&_kbd]:bg-black/[0.06] [&_kbd]:text-[#2a2e35] [&_kbd]:shadow-none"
+            className={cx("-mr-1.5 max-sm:hidden", kbdOnChrome)}
           />
         </Button>
       </div>

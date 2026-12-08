@@ -14,10 +14,10 @@ import {
 } from "../tasks/model";
 import { useTasks } from "../tasks/queries";
 import { Avatar } from "../ui/Avatar";
+import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
 import { IconChevron } from "../ui/icons";
-import { MetalFill } from "../ui/Metal";
 import type { ViewProps } from "./registry";
 import { useTaskKeys } from "./useTaskKeys";
 
@@ -180,15 +180,15 @@ export function TableView({ filter, empty }: ViewProps) {
                 key={column.key}
                 scope="col"
                 aria-sort={ariaSort(sort, column.key)}
-                className="sticky top-0 z-10 border-b border-line bg-bg p-0 text-left font-normal"
+                className="sticky top-0 z-10 bg-[rgb(10_13_30/0.94)] p-0 text-left font-normal shadow-[inset_0_-1px_0_var(--color-line-strong)] first:rounded-l-[12px] last:rounded-r-[12px]"
               >
                 <button
                   type="button"
                   onClick={() => toggle(column.key)}
                   className={cx(
-                    "flex h-9 w-full items-center gap-1 px-2.5 text-eyebrow font-medium uppercase outline-none transition-colors duration-150 hover-fine:text-text-2 focus-visible:text-text",
+                    "flex h-10 w-full items-center gap-1 px-2.5 text-eyebrow font-semibold outline-none transition-colors duration-150 hover-fine:text-text focus-visible:text-text",
                     column.align === "end" && "justify-end",
-                    sort?.key === column.key ? "text-text-2" : "text-text-3",
+                    sort?.key === column.key ? "text-text" : "text-text-2",
                   )}
                 >
                   {column.label}
@@ -219,6 +219,7 @@ export function TableView({ filter, empty }: ViewProps) {
               : undefined;
             const isSelected = task.num === selectedNum;
             const cell = "h-9 truncate border-b border-line px-2.5";
+            const hue = project ? projects.hue(project.slug) : null;
             return (
               <tr
                 key={task.num}
@@ -229,8 +230,9 @@ export function TableView({ filter, empty }: ViewProps) {
                 }}
                 className={cx(
                   "group",
-                  isSelected ? "bg-surface" : "hover-fine:bg-white/[0.02]",
-                  task.status === "draft" && "opacity-70",
+                  "cursor-default",
+                  isSelected ? "bg-fill-2" : "hover-fine:bg-fill-1",
+                  task.status === "draft" && "opacity-[0.85]",
                   task.status === "done" && "text-text-3",
                 )}
               >
@@ -241,10 +243,10 @@ export function TableView({ filter, empty }: ViewProps) {
                   )}
                 >
                   {task.priority === "high" && task.status !== "done" && (
-                    <MetalFill
-                      kind="gold"
-                      label="Hohe Priorität"
-                      className="absolute top-2 bottom-2 left-0 w-[3px] rounded-full"
+                    <span
+                      role="img"
+                      aria-label="Hohe Priorität"
+                      className="edge-glut absolute top-2 bottom-2 left-0 w-[3px] rounded-full"
                     />
                   )}
                   Z-{task.num}
@@ -254,7 +256,7 @@ export function TableView({ filter, empty }: ViewProps) {
                     type="button"
                     tabIndex={isSelected ? 0 : -1}
                     className={cx(
-                      "max-w-full truncate text-left text-body outline-none focus-visible:underline",
+                      "max-w-full truncate text-left text-[14.5px] font-medium outline-none focus-visible:underline",
                       task.status === "done"
                         ? "text-text-3 line-through"
                         : "text-text",
@@ -299,7 +301,14 @@ export function TableView({ filter, empty }: ViewProps) {
                   )}
                 </td>
                 <td className={cx(cell, "text-text-2")}>
-                  {project?.name ?? <span className="text-text-3">–</span>}
+                  {project ? (
+                    <span className="flex min-w-0 items-center gap-[7px]">
+                      <Bead hue={hue} />
+                      <span className="truncate">{project.name}</span>
+                    </span>
+                  ) : (
+                    <span className="text-text-3">–</span>
+                  )}
                 </td>
                 <td className={cx(cell, "text-text-2")}>
                   {weightLabel[task.weight]}

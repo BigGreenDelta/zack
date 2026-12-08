@@ -7,7 +7,19 @@ import { Kbd } from "./Kbd";
 
 /** Shared surface for menus, popovers and pickers. */
 export const popupSurface =
-  "origin-[var(--transform-origin)] rounded-card border border-line-strong bg-raised text-text shadow-float outline-none transition-[transform,opacity] duration-150 ease-[var(--ease-out)] data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0";
+  "glass-sheet origin-[var(--transform-origin)] rounded-[16px] text-text outline-none transition-[transform,opacity] duration-200 ease-[var(--ease-out)] data-[ending-style]:scale-[0.96] data-[ending-style]:opacity-0 data-[ending-style]:duration-100 data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0";
+
+/** One row in a menu or picker; the highlighted one is a lit strip of glass. */
+export const menuItem =
+  "flex h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-[14.5px] font-medium outline-none select-none data-[disabled]:opacity-40 data-[highlighted]:bg-fill-3 data-[highlighted]:shadow-[inset_0_1px_0_rgb(255_255_255/0.16)] pointer-coarse:h-11 pointer-coarse:text-body";
+
+/** The same row inside a cmdk list (pickers, filters), where cmdk marks the selection. */
+export const listItem =
+  "flex h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-[14.5px] font-medium text-text outline-none select-none data-[disabled=true]:opacity-40 data-[selected=true]:bg-fill-3 data-[selected=true]:shadow-[inset_0_1px_0_rgb(255_255_255/0.16)] pointer-coarse:h-11 pointer-coarse:text-body";
+
+/** Group heading inside a cmdk list. */
+export const listHeading =
+  "[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-text-3";
 
 export type MenuEntry =
   | {
@@ -36,14 +48,14 @@ export function Menu({
     <Base.Root>
       <Base.Trigger render={trigger} aria-label={label} />
       <Base.Portal>
-        <Base.Positioner sideOffset={6} align={align} className="z-50">
-          <Base.Popup className={cx(popupSurface, "min-w-52 p-1")}>
+        <Base.Positioner sideOffset={8} align={align} className="z-50">
+          <Base.Popup className={cx(popupSurface, "min-w-56 p-1.5")}>
             {items.map((item, index) =>
               item === "separator" ? (
                 <Base.Separator
                   // biome-ignore lint/suspicious/noArrayIndexKey: separators have no identity
                   key={`separator-${index}`}
-                  className="mx-2 my-1 h-px bg-line"
+                  className="mx-2.5 my-1.5 h-px bg-line"
                 />
               ) : (
                 <Base.Item
@@ -51,12 +63,12 @@ export function Menu({
                   disabled={item.disabled}
                   onClick={item.onSelect}
                   className={cx(
-                    "flex h-8 items-center gap-2.5 rounded-control px-2.5 text-meta outline-none select-none data-[disabled]:opacity-40 data-[highlighted]:bg-white/[0.07]",
-                    item.tone === "danger" ? "text-danger" : "text-text",
+                    menuItem,
+                    item.tone === "danger" ? "text-[#ffb7a3]" : "text-text",
                   )}
                 >
                   {item.icon && (
-                    <span className="flex w-4 justify-center text-text-2">
+                    <span className="flex w-4 justify-center text-current opacity-75">
                       {item.icon}
                     </span>
                   )}
@@ -95,7 +107,7 @@ export function Popover({
       <BasePopover.Trigger render={trigger} />
       <BasePopover.Portal>
         <BasePopover.Positioner
-          sideOffset={6}
+          sideOffset={8}
           align={align}
           side={side}
           className="z-50"

@@ -11,9 +11,10 @@ import { useTaskActions } from "../tasks/actions";
 import type { TaskCard } from "../tasks/model";
 import { useTasks } from "../tasks/queries";
 import { Avatar } from "../ui/Avatar";
+import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { IconCheck, WeightGlyph } from "../ui/icons";
-import { MetalFill } from "../ui/Metal";
+import { StateRing } from "../ui/StateRing";
 import type { ViewProps } from "./registry";
 import { useTaskKeys } from "./useTaskKeys";
 
@@ -177,8 +178,8 @@ function DoneTarget() {
       className={cx(
         "fixed top-24 right-3 bottom-6 z-20 flex w-14 items-center justify-center rounded-panel border border-dashed transition-[opacity,background-color,border-color] duration-150 ease-[var(--ease-out)] starting:opacity-0",
         over
-          ? "border-ok/60 bg-ok/[0.08] text-ok"
-          : "glass border-line-strong text-text-2",
+          ? "border-minze/70 bg-minze/15 text-minze"
+          : "glass-sheet border-line-strong text-text-2",
       )}
     >
       <span className="flex rotate-180 items-center gap-2 text-meta font-medium [writing-mode:vertical-rl]">
@@ -219,26 +220,27 @@ function BoardColumn({
       ref={ref}
       aria-label={columnLabel[status]}
       className={cx(
-        "flex min-h-[60vh] flex-col rounded-panel border p-1.5 transition-[background-color,border-color] duration-150",
+        "flex min-h-[60vh] flex-col rounded-[20px] p-1.5 transition-[background-color,box-shadow] duration-150",
         over
-          ? "border-white/20 bg-white/[0.04]"
-          : "border-transparent bg-white/[0.012]",
+          ? "bg-strom/12 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.55)]"
+          : "bg-[rgb(8_10_24/0.28)] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.04)]",
       )}
     >
-      <h2 className="flex items-center gap-2 px-2.5 pt-2 pb-3 text-meta font-medium text-text-2">
-        {status === "review" ? (
-          <MetalFill kind="gold" className="size-1.5 rounded-full" />
-        ) : (
-          <span
-            aria-hidden="true"
-            className={cx(
-              "size-1.5 rounded-full",
-              status === "doing" ? "bg-chrome" : "bg-text-3",
-            )}
-          />
-        )}
+      <h2 className="flex items-center gap-2 px-2.5 pt-2.5 pb-3 text-meta font-semibold text-text">
+        <StateRing
+          size={15}
+          state={
+            status === "review"
+              ? "review"
+              : status === "doing"
+                ? "doing"
+                : status === "backlog"
+                  ? "draft"
+                  : "open"
+          }
+        />
         {columnLabel[status]}
-        <span className="tabular text-text-3">{tasks.length}</span>
+        <span className="tabular font-normal text-text-3">{tasks.length}</span>
       </h2>
       <div className="flex flex-col gap-1.5">
         {tasks.map((task) => (
@@ -294,26 +296,24 @@ const BoardCard = memo(function BoardCard({
         openTask(task.num);
       }}
       className={cx(
-        "group relative flex w-full flex-col gap-2 rounded-card border bg-surface px-3 py-2.5 text-left outline-none transition-[border-color,opacity] duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50",
-        selected
-          ? "border-white/25"
-          : "border-line hover-fine:border-line-strong",
+        "group relative flex w-full cursor-grab flex-col gap-2 rounded-[14px] px-3.5 pt-3 pb-2.5 text-left outline-none transition-[opacity,filter,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:brightness-125 active:scale-[0.985] active:cursor-grabbing",
+        selected ? "glass-lit" : "glass-tile",
         dragging && "opacity-40",
       )}
     >
       {task.blocker ? (
         <span
           aria-hidden="true"
-          className="absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full bg-warn"
+          className="edge-bernstein absolute top-3 bottom-3 left-0 w-[3px] rounded-full"
         />
       ) : task.priority === "high" ? (
-        <MetalFill
-          kind="gold"
-          label="Hohe Priorität"
-          className="absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
+        <span
+          role="img"
+          aria-label="Hohe Priorität"
+          className="edge-glut absolute top-3 bottom-3 left-0 w-[3px] rounded-full"
         />
       ) : null}
-      <span className="line-clamp-3 text-body font-medium break-words text-text">
+      <span className="line-clamp-3 text-[14.5px] leading-[20px] font-semibold break-words text-text">
         {task.title}
       </span>
       {task.blocker && (
@@ -322,20 +322,22 @@ const BoardCard = memo(function BoardCard({
           {task.blocker}
         </span>
       )}
-      <span className="flex min-w-0 items-center gap-2 text-meta text-text-3">
-        <span className="shrink-0 font-mono whitespace-nowrap text-[12px]">
+      <span className="flex min-h-[22px] min-w-0 items-center gap-[7px] text-[13px] text-text-2">
+        {project && (
+          <>
+            <Bead hue={projects.hue(project.slug)} />
+            <span className="truncate">{project.name}</span>
+          </>
+        )}
+        {task.side === "sales" && (
+          <span className="shrink-0 text-[11px] font-semibold text-text-3">
+            Sales
+          </span>
+        )}
+        <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-text-3">
           Z-{task.num}
         </span>
-        {project && (
-          <span className="truncate text-text-2">{project.name}</span>
-        )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
-          {task.side && (
-            <MetalFill
-              kind={task.side === "sales" ? "rose" : "gunmetal"}
-              className="size-1.5 rounded-full"
-            />
-          )}
           {assignee ? (
             <Avatar
               actor={assignee}
@@ -348,7 +350,7 @@ const BoardCard = memo(function BoardCard({
               title="Niemand zugewiesen"
             />
           )}
-          <WeightGlyph weight={task.weight} />
+          <WeightGlyph weight={task.weight} className="text-text-3" />
         </span>
       </span>
     </button>

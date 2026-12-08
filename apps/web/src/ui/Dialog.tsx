@@ -3,7 +3,7 @@ import { Drawer } from "@base-ui/react/drawer";
 import type { ReactNode, RefObject } from "react";
 import { type Scope, useScope } from "../keyboard/registry";
 import { cx } from "./cx";
-import { useMetalMotion } from "./metal-budget";
+import { usePhone } from "./media";
 
 type DialogProps = {
   open: boolean;
@@ -16,18 +16,36 @@ type DialogProps = {
   className?: string;
   initialFocus?: RefObject<HTMLElement | null>;
   /**
-   * Opening animation. Off for things opened by keyboard many times a day
-   * (palette); a short scale-in for occasional dialogs.
+   * Opening animation. Off for things opened by keyboard many times a day;
+   * a short settle for occasional dialogs.
    */
   animated?: boolean;
-  /** Vertical placement: centered, or near the top like a command bar. */
-  placement?: "center" | "top";
-  /** A slowly turning chrome ring: reserved for the composer. */
+  /**
+   * `center` is a sheet in the middle (from the bottom edge on phones),
+   * `top` hangs near the top like a command bar, `dock` rises from the
+   * bottom centre, where the "new task" control sits.
+   */
+  placement?: "center" | "top" | "dock";
+  /** Kept for callers; the composer no longer wears a ring. */
   metal?: boolean;
 };
 
+const placements = {
+  center:
+    "top-1/2 -translate-y-1/2 origin-center max-sm:top-auto max-sm:bottom-[calc(8px+var(--keyboard))] max-sm:w-[calc(100vw-16px)] max-sm:translate-y-0 max-sm:origin-bottom max-sm:rounded-[30px]",
+  top: "top-[max(10vh,calc(var(--safe-top)+12px))] origin-top max-sm:top-[calc(var(--safe-top)+10px)] max-sm:w-[calc(100vw-16px)]",
+  dock: "bottom-5 origin-bottom max-sm:bottom-[calc(8px+var(--keyboard))] max-sm:w-[calc(100vw-16px)] max-sm:rounded-[30px]",
+} as const;
+
+const motions = {
+  center:
+    "data-[ending-style]:scale-[0.97] data-[starting-style]:scale-[0.97] max-sm:data-[ending-style]:translate-y-8 max-sm:data-[ending-style]:scale-100 max-sm:data-[starting-style]:translate-y-8 max-sm:data-[starting-style]:scale-100",
+  top: "data-[ending-style]:-translate-y-2.5 data-[ending-style]:scale-[0.965] data-[starting-style]:-translate-y-2.5 data-[starting-style]:scale-[0.965]",
+  dock: "data-[ending-style]:translate-y-3 data-[ending-style]:scale-[0.94] data-[starting-style]:translate-y-3 data-[starting-style]:scale-[0.94]",
+} as const;
+
 /**
- * A modal dialog on glass. While open, page shortcuts are muted: the
+ * A modal sheet of glass. While open, page shortcuts are muted: the
  * registry's `modal` scope is active.
  */
 export function Dialog({
@@ -41,44 +59,42 @@ export function Dialog({
   initialFocus,
   animated = true,
   placement = "center",
-  metal = false,
 }: DialogProps) {
   useScope("modal", open);
-  const motion = useMetalMotion(open && metal, 10);
   return (
     <Base.Root open={open} onOpenChange={onOpenChange}>
       <Base.Portal>
         <Base.Backdrop
           className={cx(
-            "fixed inset-0 z-40 bg-black/45",
+            "fixed inset-0 z-40 bg-[rgb(3_4_10/0.5)]",
             animated &&
-              "transition-opacity duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0",
+              "transition-opacity duration-200 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0",
           )}
         />
         <Base.Popup
           initialFocus={initialFocus}
-          data-metal={metal ? "chrome" : undefined}
-          data-animated={
-            metal && motion.animate && !motion.paused ? "" : undefined
-          }
           className={cx(
-            metal && "metal-ring",
-            "glass fixed left-1/2 z-50 w-[min(640px,calc(100vw-32px))] -translate-x-1/2 rounded-panel text-text outline-none",
-            placement === "top" ? "top-[12vh]" : "top-1/2 -translate-y-1/2",
+            "glass-sheet rim fixed left-1/2 z-50 w-[min(640px,calc(100vw-32px))] -translate-x-1/2 rounded-window text-text outline-none",
+            placements[placement],
             animated &&
-              "transition-[transform,opacity] duration-200 ease-[var(--ease-out)] data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 data-[ending-style]:duration-150 data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0 motion-reduce:data-[starting-style]:scale-100",
+              cx(
+                "transition-[translate,scale,opacity] duration-[280ms] ease-[var(--ease-out)] data-[ending-style]:opacity-0 data-[ending-style]:duration-150 data-[starting-style]:opacity-0 motion-reduce:transition-opacity",
+                motions[placement],
+              ),
             className,
           )}
         >
           <Base.Title
             className={
-              hideTitle ? "sr-only" : "px-5 pt-5 text-panel font-medium"
+              hideTitle
+                ? "sr-only"
+                : "px-6 pt-6 text-panel font-semibold text-balance"
             }
           >
             {title}
           </Base.Title>
           {description && (
-            <Base.Description className="px-5 pt-1 text-meta text-text-2">
+            <Base.Description className="px-6 pt-1.5 text-body text-text-2">
               {description}
             </Base.Description>
           )}
@@ -90,8 +106,9 @@ export function Dialog({
 }
 
 /**
- * A panel that slides in from the right (480 px) over a glass backdrop.
- * Becomes a full-width sheet on phones and can be swiped away.
+ * The detail panel: a second sheet of glass. On a wide screen it floats at
+ * the right edge and slides in; on a phone it rises from the bottom and is
+ * dragged down to close.
  */
 export function Sheet({
   open,
@@ -110,19 +127,74 @@ export function Sheet({
   onClosed?: () => void;
 }) {
   useScope(scope, open);
+  const phone = usePhone();
   return (
     <Drawer.Root
       open={open}
       onOpenChange={onOpenChange}
-      swipeDirection="right"
+      swipeDirection={phone ? "down" : "right"}
       onOpenChangeComplete={(next) => {
         if (!next) onClosed?.();
       }}
     >
       <Drawer.Portal>
-        <Drawer.Backdrop className="fixed inset-0 z-30 bg-[rgb(5_6_9/0.55)] opacity-[calc(1-var(--drawer-swipe-progress,0))] backdrop-blur-[2px] transition-opacity duration-300 ease-[var(--ease-drawer)] data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0" />
-        <Drawer.Viewport className="fixed inset-0 z-30 flex justify-end">
-          <Drawer.Popup className="glass relative flex h-full w-full max-w-[480px] flex-col overflow-hidden rounded-none border-y-0 border-r-0 outline-none [transform:translateX(var(--drawer-swipe-movement-x,0px))] transition-transform duration-300 ease-[var(--ease-drawer)] data-[ending-style]:[transform:translateX(100%)] data-[ending-style]:duration-200 data-[starting-style]:[transform:translateX(100%)] data-[swiping]:duration-0 data-[swiping]:select-none sm:rounded-l-panel motion-reduce:transition-opacity motion-reduce:data-[ending-style]:opacity-0 motion-reduce:data-[starting-style]:opacity-0 motion-reduce:data-[ending-style]:[transform:none] motion-reduce:data-[starting-style]:[transform:none]">
+        <Drawer.Backdrop className="fixed inset-0 z-30 bg-[rgb(3_4_10/0.34)] opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0 max-sm:bg-[rgb(2_3_9/0.6)]" />
+        <Drawer.Viewport className="fixed inset-0 z-30 flex justify-end p-2.5 max-sm:items-end max-sm:p-0 max-sm:pt-[calc(var(--safe-top)+10px)]">
+          <Drawer.Popup
+            className={cx(
+              "glass-sheet rim relative flex h-full w-full max-w-[480px] flex-col overflow-hidden rounded-panel bg-[rgb(14_17_31/0.84)] outline-none",
+              "transition-transform duration-[460ms] ease-[var(--ease-out)] data-[ending-style]:duration-[240ms] data-[swiping]:duration-0 data-[swiping]:select-none",
+              "sm:[transform:translateX(var(--drawer-swipe-movement-x,0px))] sm:data-[ending-style]:[transform:translateX(calc(100%+24px))] sm:data-[starting-style]:[transform:translateX(calc(100%+24px))]",
+              "max-sm:max-w-none max-sm:rounded-t-[30px] max-sm:rounded-b-none max-sm:[transform:translateY(var(--drawer-swipe-movement-y,0px))] max-sm:data-[ending-style]:[transform:translateY(100%)] max-sm:data-[starting-style]:[transform:translateY(100%)]",
+              "motion-reduce:transition-opacity motion-reduce:data-[ending-style]:opacity-0 motion-reduce:data-[starting-style]:opacity-0 motion-reduce:data-[ending-style]:[transform:none] motion-reduce:data-[starting-style]:[transform:none]",
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className="relative mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-white/30 sm:hidden"
+            />
+            <Drawer.Title className="sr-only">{title}</Drawer.Title>
+            {children}
+          </Drawer.Popup>
+        </Drawer.Viewport>
+      </Drawer.Portal>
+    </Drawer.Root>
+  );
+}
+
+/**
+ * A sheet that rises from the bottom edge on every screen size: the phone's
+ * "Mehr" navigation and other short lists. Drag it down to close.
+ */
+export function BottomSheet({
+  open,
+  onOpenChange,
+  title,
+  children,
+  className,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  useScope("modal", open);
+  return (
+    <Drawer.Root open={open} onOpenChange={onOpenChange} swipeDirection="down">
+      <Drawer.Portal>
+        <Drawer.Backdrop className="fixed inset-0 z-40 bg-[rgb(2_3_9/0.6)] opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0" />
+        <Drawer.Viewport className="fixed inset-0 z-40 flex items-end justify-center px-2 pt-[calc(var(--safe-top)+10px)] pb-2">
+          <Drawer.Popup
+            className={cx(
+              "glass-sheet rim relative flex max-h-full w-full max-w-[520px] flex-col overflow-hidden rounded-[30px] bg-[rgb(18_21_38/0.86)] outline-none [transform:translateY(var(--drawer-swipe-movement-y,0px))] transition-transform duration-[460ms] ease-[var(--ease-out)] data-[ending-style]:[transform:translateY(calc(100%+16px))] data-[ending-style]:duration-[240ms] data-[starting-style]:[transform:translateY(calc(100%+16px))] data-[swiping]:duration-0 data-[swiping]:select-none motion-reduce:transition-opacity motion-reduce:data-[ending-style]:opacity-0 motion-reduce:data-[starting-style]:opacity-0",
+              className,
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className="mx-auto mt-2.5 h-[5px] w-10 shrink-0 rounded-full bg-white/30"
+            />
             <Drawer.Title className="sr-only">{title}</Drawer.Title>
             {children}
           </Drawer.Popup>

@@ -28,10 +28,10 @@ function Section({
   return (
     <section aria-labelledby={id} className="flex flex-col gap-3">
       <div className="px-1">
-        <h2 id={id} className="text-eyebrow font-medium text-text-3 uppercase">
+        <h2 id={id} className="text-title font-semibold text-text">
           {title}
         </h2>
-        {hint && <p className="mt-1 text-meta text-text-2">{hint}</p>}
+        {hint && <p className="mt-0.5 text-meta text-text-2">{hint}</p>}
       </div>
       {children}
     </section>
@@ -61,7 +61,7 @@ function Agents() {
           title="Deine Tokens"
           hint="Für die CLI oder Skripte, die als du arbeiten."
         >
-          <div className="rounded-card border border-line px-3 py-1.5">
+          <div className="glass-tile rounded-[18px] px-4 py-2">
             <Tokens />
           </div>
         </Section>

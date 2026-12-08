@@ -8,7 +8,7 @@ import { EmptyState } from "../ui/EmptyState";
 const GraphCanvas = lazy(() => import("./GraphCanvas"));
 
 export const graphFrame =
-  "h-[560px] w-full overflow-hidden rounded-panel border border-line max-sm:h-[440px]";
+  "well h-[560px] w-full overflow-hidden rounded-[22px] bg-[radial-gradient(rgb(255_255_255/0.07)_1px,transparent_1.3px)] [background-size:22px_22px] max-sm:h-[440px]";
 
 /** How many tasks the graph shows: linked ones, plus the project's loose ones. */
 export function useGraphSize(project: string | undefined, enabled: boolean) {

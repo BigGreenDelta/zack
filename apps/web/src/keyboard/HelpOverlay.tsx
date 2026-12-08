@@ -22,14 +22,14 @@ export function HelpOverlay() {
       onOpenChange={setHelpOpen}
       title="Tastenkürzel"
       animated={false}
-      className="max-h-[80vh] w-[min(720px,calc(100vw-32px))] overflow-y-auto pb-5"
+      className="max-h-[min(80vh,calc(100dvh-var(--safe-top)-24px))] w-[min(760px,calc(100vw-32px))] overflow-y-auto overscroll-contain pb-6"
     >
-      <div className="grid gap-x-8 gap-y-5 px-5 pt-4 sm:grid-cols-2">
+      <div className="grid gap-x-10 gap-y-6 px-6 pt-5 sm:grid-cols-2">
         {groups.map((group) => (
           <section key={group} aria-labelledby={`help-${group}`}>
             <h3
               id={`help-${group}`}
-              className="pb-1.5 text-eyebrow font-medium uppercase text-text-3"
+              className="pb-1 text-eyebrow font-semibold text-text-3"
             >
               {group}
             </h3>
@@ -39,9 +39,9 @@ export function HelpOverlay() {
                 .map((id) => (
                   <div
                     key={id}
-                    className="flex min-h-8 items-center gap-3 border-b border-line text-meta last:border-0"
+                    className="flex min-h-[34px] items-center gap-3 border-b border-line text-[14.5px] last:border-0"
                   >
-                    <dt className="flex-1 text-text-2">
+                    <dt className="flex-1 font-medium text-text">
                       {shortcuts[id].label}
                     </dt>
                     <dd>
@@ -53,7 +53,7 @@ export function HelpOverlay() {
           </section>
         ))}
       </div>
-      <p className="px-5 pt-4 text-meta text-text-3">
+      <p className="px-6 pt-5 text-meta text-text-2">
         Bei Entwürfen: <Kbd keys={["A"]} /> freigeben, <Kbd keys={["X"]} />{" "}
         verwerfen. Kürzel greifen nie, während du tippst.
       </p>

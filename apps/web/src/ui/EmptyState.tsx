@@ -14,7 +14,7 @@ export function EmptyState({
   return (
     <div
       className={cx(
-        "flex min-h-48 flex-col items-center justify-center gap-4 text-center text-body text-text-2",
+        "flex min-h-48 flex-col items-center justify-center gap-4 px-6 text-center text-[17px] leading-6 font-medium text-balance text-text-2",
         className,
       )}
     >

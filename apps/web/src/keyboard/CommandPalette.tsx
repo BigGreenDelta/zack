@@ -5,6 +5,7 @@ import { type ReactNode, useDeferredValue, useState } from "react";
 import { opQuery } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
+import { useProjects } from "../shell/data";
 import { allNav } from "../shell/nav";
 import { toggleRail } from "../shell/Rail";
 import { useOpenTask, useShell } from "../shell/shell-state";
@@ -13,6 +14,7 @@ import { useTaskActions } from "../tasks/actions";
 import { statusLabel, type TaskCard, taskId, tierLabel } from "../tasks/model";
 import { useTask } from "../tasks/queries";
 import { requestBlocker } from "../tasks/TaskPanel";
+import { Bead } from "../ui/Bead";
 import { Dialog } from "../ui/Dialog";
 import {
   IconAll,
@@ -35,10 +37,11 @@ import {
   IconWiki,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
+import { ringState, StateRing } from "../ui/StateRing";
 import { alleViews, type ShortcutId, shortcuts } from "./shortcuts";
 
 const group =
-  "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:text-text-3";
+  "[&_[cmdk-group-heading]]:px-3.5 [&_[cmdk-group-heading]]:pt-3.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-text-3";
 
 function Item({
   value,
@@ -62,13 +65,19 @@ function Item({
       value={value}
       keywords={keywords}
       onSelect={onSelect}
-      className="flex h-10 items-center gap-3 rounded-control px-3 text-meta text-text outline-none select-none data-[selected=true]:bg-white/[0.07]"
+      className="group/item flex h-[42px] items-center gap-3 rounded-[12px] px-3.5 text-[14.5px] font-medium text-text outline-none select-none data-[selected=true]:bg-[linear-gradient(180deg,rgb(140_175_255/0.24),rgb(111_157_255/0.12))] data-[selected=true]:shadow-[inset_0_0_0_1px_rgb(150_185_255/0.34),inset_0_1px_0_rgb(255_255_255/0.2)] pointer-coarse:h-12"
     >
-      <span className="flex w-4 shrink-0 justify-center text-text-2">
+      <span className="flex w-[18px] shrink-0 justify-center text-text-2 group-data-[selected=true]/item:text-text">
         {icon}
       </span>
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-      {hint && <span className="shrink-0 text-[12px] text-text-3">{hint}</span>}
+      <span className="flex min-w-0 flex-1 items-baseline truncate">
+        {children}
+      </span>
+      {hint && (
+        <span className="shrink-0 text-[12.5px] font-normal text-text-2">
+          {hint}
+        </span>
+      )}
       {shortcut && <Kbd shortcut={shortcut} />}
     </Command.Item>
   );
@@ -88,7 +97,7 @@ export function CommandPalette() {
       hideTitle
       animated={false}
       placement="top"
-      className="overflow-hidden"
+      className="overflow-hidden sm:w-[min(660px,calc(100vw-32px))] sm:rounded-[26px]"
     >
       {paletteOpen && <Palette close={() => setPaletteOpen(false)} />}
     </Dialog>
@@ -97,6 +106,7 @@ export function CommandPalette() {
 
 function Palette({ close }: { close: () => void }) {
   const shell = useShell();
+  const projects = useProjects();
   const navigate = useNavigate();
   const signOut = useSignOut();
   const openTask = useOpenTask();
@@ -136,18 +146,19 @@ function Palette({ close }: { close: () => void }) {
           : defaultFilter(value, search, keywords)
       }
     >
-      <div className="flex items-center gap-3 border-b border-line px-4">
-        <IconSearch size={16} className="shrink-0 text-text-3" />
+      <div className="flex items-center gap-3.5 border-b border-line px-5">
+        <IconSearch size={19} className="shrink-0 text-text-2" />
         <Command.Input
           autoFocus
           value={query}
           onValueChange={setQuery}
           placeholder="Befehl oder Suche …"
-          className="h-13 min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-text-3"
+          data-own-size
+          className="h-[60px] min-w-0 flex-1 bg-transparent text-[18px] font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
         />
-        <Kbd keys={["Esc"]} />
+        <Kbd keys={["Esc"]} className="max-sm:hidden" />
       </div>
-      <Command.List className="max-h-[min(440px,60vh)] scroll-py-2 overflow-y-auto p-1.5">
+      <Command.List className="max-h-[min(440px,56vh)] scroll-py-2 overflow-y-auto overscroll-contain p-2">
         <Command.Empty className="px-3 py-8 text-center text-meta text-text-2">
           Nichts gefunden.
         </Command.Empty>
@@ -287,13 +298,14 @@ function Palette({ close }: { close: () => void }) {
                     key={result.num}
                     value={`task-${result.num} ${result.title}`}
                     keywords={[deferred]}
+                    icon={<StateRing state={ringState(result)} size={16} />}
                     hint={statusLabel[result.status]}
                     onSelect={run(() => openTask(result.num))}
                   >
-                    <span className="mr-2 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
+                    <span className="truncate">{result.title}</span>
+                    <span className="ml-2 shrink-0 font-mono text-[12px] font-normal whitespace-nowrap text-text-3">
                       {taskId(result.num)}
                     </span>
-                    {result.title}
                   </Item>
                 ))}
               </Command.Group>
@@ -305,7 +317,7 @@ function Palette({ close }: { close: () => void }) {
                     key={project.slug}
                     value={`project-${project.slug} ${project.name}`}
                     keywords={[deferred]}
-                    icon={<IconFolder size={14} />}
+                    icon={<Bead hue={projects.hue(project.slug)} />}
                     hint={tierLabel[project.tier]}
                     onSelect={run(
                       () =>
@@ -467,6 +479,16 @@ function Palette({ close }: { close: () => void }) {
           </Item>
         </Command.Group>
       </Command.List>
+      <div className="flex h-10 items-center gap-4 border-t border-line px-5 text-[12.5px] text-text-3 max-sm:hidden">
+        <span className="flex items-center gap-1.5">
+          <Kbd keys={["↑"]} />
+          <Kbd keys={["↓"]} /> wählen
+        </span>
+        <span className="flex items-center gap-1.5">
+          <Kbd keys={["↵"]} /> öffnen
+        </span>
+        <span className="ml-auto">Jede Aktion geht auch per MCP und CLI</span>
+      </div>
     </Command>
   );
 }

@@ -14,8 +14,8 @@ type MetalProps = {
 };
 
 /**
- * A hairline metal ring on an element you render: spread `props` on it and
- * add `className`. Animated rings turn slowly, within the motion budget.
+ * A hairline ring of light on an element you render: spread `props` on it and
+ * add `className`. `chrome` is a silver rim, `gold` the Glut edge.
  */
 export function useMetalRing({
   kind,
@@ -41,7 +41,10 @@ const fills: Record<MetalKind, string> = {
   gunmetal: "metal-fill-gunmetal",
 };
 
-/** A small solid metal surface: a dot, a bar, a pill. Optional slow sheen. */
+/**
+ * A small lit surface. `chrome` is the liquid metal, `gold` the Glut edge
+ * light (urgent), `rose` and `gunmetal` the beads of the two product sides.
+ */
 export function MetalFill({
   kind,
   animate = false,

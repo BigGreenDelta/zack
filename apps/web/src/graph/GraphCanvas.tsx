@@ -32,6 +32,7 @@ import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconClose, IconPlus } from "../ui/icons";
+import { ringState, StateRing } from "../ui/StateRing";
 import { toast } from "../ui/Toast";
 import { layoutGraph, NODE_W } from "./layout";
 import { graphFrame } from "./TaskGraph";
@@ -47,27 +48,6 @@ const kindLabel: Record<Kind, string> = {
   relates: "verbunden",
 };
 
-/** The round status glyph of a task row, without the click target. */
-function StatusGlyph({ status }: { status?: TaskCard["status"] }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cx(
-        "mt-px flex size-3.5 shrink-0 items-center justify-center rounded-full border-[1.5px]",
-        status === "draft"
-          ? "border-dashed border-text-3"
-          : status === "review"
-            ? "border-gold/70"
-            : "border-text-3",
-      )}
-    >
-      {status === "doing" && (
-        <span className="size-1.5 rounded-full bg-[conic-gradient(var(--color-chrome)_0_50%,transparent_50%)]" />
-      )}
-    </span>
-  );
-}
-
 const TaskNodeView = memo(function TaskNodeView({
   data,
   selected,
@@ -77,22 +57,29 @@ const TaskNodeView = memo(function TaskNodeView({
   return (
     <div
       className={cx(
-        "group relative rounded-card border bg-surface px-3 py-2.5 transition-[border-color,background-color] duration-150",
-        draft ? "border-dashed border-text-3/50" : "border-line-strong",
-        selected ? "border-white/30 bg-raised" : "hover-fine:border-white/25",
+        "group relative rounded-[14px] bg-[linear-gradient(180deg,#1c2242,#12162c)] px-3 py-2.5 transition-[box-shadow,filter] duration-150 hover-fine:brightness-110",
+        draft
+          ? "border border-dashed border-white/35"
+          : "shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07),0_12px_26px_-14px_rgb(0_0_10/0.9)]",
+        selected &&
+          "shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_1.5px_var(--color-strom),0_0_24px_rgb(111_157_255/0.35)]",
       )}
       style={{ width: NODE_W }}
     >
-      <div className={cx("flex flex-col gap-2", draft && "opacity-70")}>
+      <div className={cx("flex flex-col gap-2", draft && "opacity-[0.85]")}>
         {task?.blocker ? (
           <span
             aria-hidden="true"
-            className="absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full bg-warn"
+            className="edge-bernstein absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
           />
         ) : null}
         <div className="flex min-w-0 items-start gap-2">
-          <StatusGlyph status={task?.status} />
-          <p className="line-clamp-2 min-h-9 text-meta text-text">
+          <StateRing
+            size={15}
+            state={task ? ringState(task) : "open"}
+            className="mt-[2px]"
+          />
+          <p className="line-clamp-2 min-h-9 text-meta font-medium text-text">
             {task?.title ?? "Nicht geladen"}
           </p>
         </div>
@@ -153,10 +140,10 @@ function LinkEdgeView({
         interactionWidth={18}
         style={{
           stroke: blocks
-            ? "rgb(245 184 74 / 0.55)"
+            ? "rgb(255 196 90 / 0.7)"
             : selected
-              ? "rgb(255 255 255 / 0.45)"
-              : "rgb(255 255 255 / 0.2)",
+              ? "rgb(111 157 255 / 0.95)"
+              : "rgb(170 195 255 / 0.34)",
           strokeWidth: selected ? 1.5 : 1,
         }}
       />
@@ -169,11 +156,11 @@ function LinkEdgeView({
         >
           <span
             className={cx(
-              "rounded-full border bg-bg px-2 py-px text-[11px] leading-4",
+              "rounded-full border bg-[#0e1226] px-2 py-px text-[11px] leading-4 font-medium",
               blocks
-                ? "border-warn/35 text-warn"
-                : "border-line-strong text-text-3",
-              selected && "border-white/30",
+                ? "border-bernstein/45 text-bernstein"
+                : "border-line-strong text-text-2",
+              selected && "border-strom",
             )}
           >
             {data ? kindLabel[data.kind] : ""}
@@ -183,7 +170,7 @@ function LinkEdgeView({
               type="button"
               aria-label="Verknüpfung entfernen"
               onClick={() => data.onRemove(id)}
-              className="press flex size-5 items-center justify-center rounded-full border border-line-strong bg-raised text-text-2 outline-none hover-fine:text-danger focus-visible:ring-2 focus-visible:ring-chrome/50"
+              className="press flex size-5 items-center justify-center rounded-full border border-line-strong bg-raised text-text-2 outline-none hover-fine:text-danger focus-visible:outline-solid"
             >
               <IconClose size={10} />
             </button>
@@ -207,7 +194,7 @@ function ZoomButtons() {
         size="sm"
         square
         aria-label="Vergrößern"
-        className="bg-raised"
+        className="bg-[#1a2040]"
         icon={<IconPlus size={14} />}
         onClick={() => void flow.zoomIn({ duration: 160 })}
       />
@@ -216,7 +203,7 @@ function ZoomButtons() {
         size="sm"
         square
         aria-label="Verkleinern"
-        className="bg-raised"
+        className="bg-[#1a2040]"
         icon={
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
             <path
@@ -455,9 +442,9 @@ export default function GraphCanvas({
     <div>
       {editable && (
         <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-          <fieldset className="flex items-center gap-2 rounded-full border border-line-strong py-0.5 pr-0.5 pl-3 text-meta">
+          <fieldset className="flex h-[34px] items-center gap-1 rounded-full bg-fill-1 pr-[3px] pl-3.5 text-meta shadow-[inset_0_0_0_1px_var(--color-line)]">
             <legend className="sr-only">Neue Verknüpfungen</legend>
-            <span className="text-text-3">Neue Verknüpfung</span>
+            <span className="mr-1 text-text-2">Neue Verknüpfung</span>
             {(["relates", "blocks"] as const).map((kind) => (
               <button
                 key={kind}
@@ -465,25 +452,25 @@ export default function GraphCanvas({
                 aria-pressed={newKind === kind}
                 onClick={() => setNewKind(kind)}
                 className={cx(
-                  "press h-6 rounded-full px-2.5 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50",
+                  "press h-7 rounded-full px-3 font-medium outline-none transition-colors duration-150 focus-visible:outline-solid",
                   newKind === kind
                     ? kind === "blocks"
-                      ? "bg-warn/15 text-warn"
-                      : "bg-white/[0.09] text-text"
-                    : "text-text-3 hover-fine:text-text-2",
+                      ? "bg-bernstein/18 text-bernstein"
+                      : "bg-fill-3 text-text"
+                    : "text-text-2 hover-fine:text-text",
                 )}
               >
                 {kindLabel[kind]}
               </button>
             ))}
           </fieldset>
-          <span className="text-meta text-text-3">
+          <span className="text-meta text-text-2">
             Vom Rand einer Aufgabe zur anderen ziehen. Verknüpfung anklicken zum
             Entfernen.
           </span>
         </div>
       )}
-      <div className={cx(graphFrame, "zack-graph bg-bg")}>
+      <div className={cx(graphFrame, "zack-graph")}>
         <ReactFlow<TaskNode, LinkEdge>
           nodes={nodes}
           edges={edges}

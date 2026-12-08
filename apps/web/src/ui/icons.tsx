@@ -253,3 +253,20 @@ export const IconPin = (p: IconProps) => (
     <path d="m8 2 6 6-2 1-2 3-6-6 3-2zM7 9l-4 4" />
   </Icon>
 );
+export const IconClock = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="8" cy="8" r="5.7" />
+    <path d="M8 5v3l2 1.4" />
+  </Icon>
+);
+export const IconForward = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M9.2 3.6 13.4 8l-4.2 4.4" />
+    <path d="M13.2 8H6.4a3.8 3.8 0 0 0-3.8 3.8v.6" />
+  </Icon>
+);
+export const IconArrowUp = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M8 12.8V3.6M4 7.4l4-4 4 4" />
+  </Icon>
+);
