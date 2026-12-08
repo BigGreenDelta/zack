@@ -47,6 +47,7 @@ export function Connections() {
   const client = useQueryClient();
   const { data } = useQuery(opQuery("connection.list", {}));
   const [confirmAll, setConfirmAll] = useState(false);
+  const [saving, setSaving] = useState<Record<string, Access>>({});
   const rows = (data ?? []) as Connection[];
   const refresh = () =>
     client.invalidateQueries({ queryKey: opKey("connection.list") });
@@ -101,28 +102,44 @@ export function Connections() {
             <div className="flex w-full items-center gap-2 sm:w-auto">
               <fieldset className="contents">
                 <legend className="sr-only">Rechte von @{row.agent}</legend>
-                <div className="segmented min-w-0 flex-1 sm:w-[300px] sm:flex-none">
-                  {accessLevels.map((level) => (
-                    <button
-                      key={level}
-                      type="button"
-                      aria-pressed={row.access === level}
-                      title={accessLabels[level].detail}
-                      onClick={() =>
-                        row.access !== level &&
-                        void run(
-                          op("connection.update", {
-                            id: row.id,
-                            access: level,
-                          }),
-                          `@${row.agent}: ${accessLabels[level].title}`,
-                        )
-                      }
-                      className="segment flex-1 px-2 text-meta outline-none focus-visible:outline-solid"
-                    >
-                      {shortAccess[level]}
-                    </button>
-                  ))}
+                <div
+                  aria-busy={saving[row.id] !== undefined}
+                  className="segmented min-w-0 flex-1 sm:w-[300px] sm:flex-none"
+                >
+                  {accessLevels.map((level) => {
+                    // Until the save and the refresh are done the control
+                    // shows the chosen level and takes no further click:
+                    // a click compared against the stale level was lost.
+                    const shown = saving[row.id] ?? row.access;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        aria-pressed={shown === level}
+                        disabled={saving[row.id] !== undefined}
+                        title={accessLabels[level].detail}
+                        onClick={() => {
+                          if (shown === level) return;
+                          setSaving((current) => ({
+                            ...current,
+                            [row.id]: level,
+                          }));
+                          void run(
+                            op("connection.update", {
+                              id: row.id,
+                              access: level,
+                            }),
+                            `@${row.agent}: ${accessLabels[level].title}`,
+                          ).finally(() =>
+                            setSaving(({ [row.id]: _done, ...rest }) => rest),
+                          );
+                        }}
+                        className="segment flex-1 px-2 text-meta outline-none focus-visible:outline-solid disabled:cursor-wait"
+                      >
+                        {shortAccess[level]}
+                      </button>
+                    );
+                  })}
                 </div>
               </fieldset>
               <Button
