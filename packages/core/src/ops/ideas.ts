@@ -1338,6 +1338,26 @@ const roundStatus = defineOp({
       .orderBy(desc(s.ideaRound.createdAt))
       .limit(1);
     if (!round) return null;
+    if (!round.closedAt) {
+      // Blindness: while open, return only the caller's own ballots.
+      const ownVotes = await ctx.db
+        .select({ ideaNum: s.idea.num })
+        .from(s.ideaRoundVote)
+        .innerJoin(s.idea, eq(s.idea.id, s.ideaRoundVote.ideaId))
+        .where(
+          and(
+            eq(s.ideaRoundVote.roundId, round.id),
+            eq(s.ideaRoundVote.actorId, ctx.actor.id),
+          ),
+        );
+      return {
+        ...round,
+        myVotes: ownVotes.map((v) => v.ideaNum),
+        participants: null as number | null,
+        totalVotesCast: null as number | null,
+        results: null,
+      };
+    }
     const allVotes = await ctx.db
       .select({
         ideaId: s.ideaRoundVote.ideaId,
@@ -1351,10 +1371,7 @@ const roundStatus = defineOp({
       .filter((v) => v.actorId === ctx.actor.id)
       .map((v) => v.ideaNum);
     const participants = new Set(allVotes.map((v) => v.actorId)).size;
-    // Blindness: never reveal per-idea counts before the round is closed!
-    const results = round.closedAt
-      ? await roundResults(ctx.db, round.id)
-      : null;
+    const results = await roundResults(ctx.db, round.id);
     return {
       ...round,
       myVotes,

@@ -189,13 +189,15 @@ export class Audit {
       .returning();
     this.eventIds.push(record.id);
     const taskId = (change.after ?? change.before)?.taskId;
-    this.events.push({
-      entity: record.entity,
-      id: record.entityId,
-      op: record.op,
-      actorId: record.actorId,
-      ...(typeof taskId === "string" ? { taskId } : {}),
-    });
+    if (record.entity !== "idea_round_vote") {
+      this.events.push({
+        entity: record.entity,
+        id: record.entityId,
+        op: record.op,
+        actorId: record.actorId,
+        ...(typeof taskId === "string" ? { taskId } : {}),
+      });
+    }
     this.changes = [];
     return record;
   }

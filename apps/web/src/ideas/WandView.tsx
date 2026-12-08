@@ -244,11 +244,7 @@ export function WandView({
                 <strong className="font-semibold text-text">
                   {remainingRoundVotes} von {round.votesEach}
                 </strong>{" "}
-                Stimmen frei · {round.participants}{" "}
-                {round.participants === 1
-                  ? "Person stimmt"
-                  : "Personen stimmen"}{" "}
-                ab · Ergebnisse erst beim Aufdecken sichtbar.
+                Stimmen frei · Ergebnisse erst beim Aufdecken sichtbar.
               </p>
             </div>
             <Button
