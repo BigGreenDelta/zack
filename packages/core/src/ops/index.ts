@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { accessLabels, levelOf, permits, requiredAccess } from "../access.ts";
-import type { ManifestEntry } from "../contract.ts";
+import type { ManifestEntry, OpKind } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
 import { actor } from "../db/schema.ts";
 import { OpError, operationHint } from "../errors.ts";
@@ -127,6 +127,25 @@ export async function invokeOp(
   return (await invokeOpWithEvents(ctx, name, input)).data;
 }
 
+/**
+ * The one access check for anything an agent does: operations and the file
+ * upload endpoint. Read-only MCP and the connection's level both apply.
+ */
+export function requireAccess(
+  ctx: Pick<OpContext, "readonly" | "scopes">,
+  name: string,
+  kind: OpKind,
+) {
+  if (ctx.readonly && kind !== "read")
+    throw new OpError("forbidden", "Only read operations are available.");
+  if (!permits(ctx.scopes, { kind }))
+    throw new OpError(
+      "forbidden",
+      `This agent connection allows "${accessLabels[levelOf(ctx.scopes ?? []) ?? "read"].title}"; ${name} needs "${accessLabels[requiredAccess(kind)].title}".`,
+      "Ask your human to raise this agent's access under Agents in Zack, or leave this step to them.",
+    );
+}
+
 export async function invokeOpWithEvents(
   ctx: OpContext,
   name: string,
@@ -157,12 +176,7 @@ export async function invokeOpWithEvents(
         Object.keys(own).every(
           (key) => key === "id" || key === "capabilities",
         )));
-  if (!permits(ctx.scopes, operation) && !aboutItself)
-    throw new OpError(
-      "forbidden",
-      `This agent connection allows "${accessLabels[levelOf(ctx.scopes ?? []) ?? "read"].title}"; ${name} needs "${accessLabels[requiredAccess(operation.kind)].title}".`,
-      "Ask your human to raise this agent's access under Agents in Zack, or leave this step to them.",
-    );
+  if (!aboutItself) requireAccess(ctx, name, operation.kind);
   try {
     const identity = (at: string) => ({
       actorId: ctx.via === "system" ? null : ctx.actor.id,

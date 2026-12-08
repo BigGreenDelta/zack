@@ -45,6 +45,7 @@ export {
   manifest,
   normalizeOpError,
   operations,
+  requireAccess,
 } from "./ops/index.ts";
 export {
   authenticateToken,
