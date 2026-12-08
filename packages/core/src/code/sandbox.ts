@@ -20,7 +20,6 @@ type Pending = {
   promise: QuickJSDeferredPromise;
 };
 
-let active = 0;
 const engine = newQuickJSWASMModuleFromVariant(variant);
 
 export async function executeCode(
@@ -40,8 +39,6 @@ export async function executeCode(
   };
   if (Buffer.byteLength(source) > codeLimits.source)
     return fail("limit", "Program exceeds 16 KiB.");
-  if (active >= codeLimits.concurrent)
-    return fail("limit", "Code execution is busy. Retry shortly.");
 
   const methods = new Map<string, CodeMethod>();
   for (const { namespace, methods: entries } of providers) {
@@ -55,9 +52,7 @@ export async function executeCode(
     }
   }
 
-  active++;
   const deadline = performance.now() + codeLimits.wall;
-  let unfinished: Promise<unknown> | undefined;
   const completed: NonNullable<CodeResult["completed"]> = [];
   const queue: Pending[] = [];
   try {
@@ -266,7 +261,6 @@ export async function executeCode(
             writeStarted = true;
           },
         });
-        unfinished = flight.catch(() => undefined);
         const outcome = await Promise.race([
           flight,
           new Promise<typeof timeout>((resolve) => {
@@ -286,7 +280,6 @@ export async function executeCode(
             operation,
             writeStarted ? true : undefined,
           );
-        unfinished = undefined;
         completed.push({ operation, events: outcome.events });
         const payload = JSON.stringify(outcome.data ?? null);
         if (Buffer.byteLength(payload) > codeLimits.reply)
@@ -298,7 +291,6 @@ export async function executeCode(
         using value = vm.newString(payload);
         runGuest(() => promise.resolve(value));
       } catch (error) {
-        unfinished = undefined;
         return error instanceof OpError
           ? fail(error.code, error.message.slice(0, 512), operation)
           : fail("internal", "Operation failed.", operation);
@@ -311,7 +303,5 @@ export async function executeCode(
     return fail("internal", "Code sandbox failed.");
   } finally {
     if (reply.error || reply.nextWrite) reply.completed = completed;
-    if (unfinished) void unfinished.then(() => active--);
-    else active--;
   }
 }
