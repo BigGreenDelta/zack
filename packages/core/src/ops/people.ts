@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { levelOf } from "../access.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
@@ -199,11 +200,31 @@ const color = z
   .describe("Display color.");
 const me = defineOp({
   name: "me",
-  summary: "Show my authenticated actor.",
+  summary:
+    "Show my authenticated actor and, for a connected agent, its access.",
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    return publicActor(ctx.actor, await isTimeOwner(ctx));
+    return {
+      ...publicActor(ctx.actor, await isTimeOwner(ctx)),
+      ...(ctx.scopes
+        ? {
+            connection: {
+              id: ctx.connectionId ?? null,
+              access: levelOf(ctx.scopes),
+              scopes: ctx.scopes,
+              capabilities: ctx.connectionId
+                ? ((
+                    await ctx.db
+                      .select({ capabilities: s.agentConnection.capabilities })
+                      .from(s.agentConnection)
+                      .where(eq(s.agentConnection.id, ctx.connectionId))
+                  )[0]?.capabilities ?? [])
+                : [],
+            },
+          }
+        : {}),
+    };
   },
 });
 const list = defineOp({

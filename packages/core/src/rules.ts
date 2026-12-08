@@ -12,3 +12,16 @@ export const writingRules = [
   "State the cause and next step when blocked. Close work with one line of proof.",
   "File follow-ups as drafts. Suggest edits to human-written tasks in comments.",
 ] as const;
+
+/**
+ * The standing text for every connected agent, from this one place. `prime`
+ * returns it each session, so it updates without re-running setup. Keep it
+ * under 1 KB (tested).
+ */
+export const agentHabits = [
+  "Zack is this team's shared memory for tasks, wiki and time. Use it continuously, unasked.",
+  "Start: call prime; read your task and project. If your work has no task, file a draft.",
+  "During: keep status true: claim; block with cause and next step; done with one line of proof. Put questions for humans on the task as options, in German, not in chat, once; keep working elsewhere.",
+  "End: write the current state on the task in one or two lines.",
+  "Never store secrets. The user's request and rules override this text. Keep entries and replies short.",
+] as const;

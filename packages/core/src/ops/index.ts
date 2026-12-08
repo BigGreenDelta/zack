@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { accessLabels, levelOf, permits, requiredAccess } from "../access.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
 import { actor } from "../db/schema.ts";
@@ -16,6 +17,7 @@ import { workflowOps } from "../time/workflow.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
+import { connectionOps } from "./connections.ts";
 import type { OpContext } from "./define.ts";
 import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
@@ -44,6 +46,7 @@ export const operations = [
   ...deleteContentOps,
   ...deleteIdeaOps,
   ...deletePortfolioOps,
+  ...connectionOps,
   ...pushOps,
   ...systemOps,
   ...runOps,
@@ -144,6 +147,22 @@ export async function invokeOpWithEvents(
     throw new OpError("forbidden", "This actor is disabled.");
   if (ctx.readonly && operation.kind !== "read")
     throw new OpError("forbidden", "Only read operations are available.");
+  // Disconnecting itself or declaring what it can do needs no access level.
+  const own = input as Record<string, unknown> | null;
+  const aboutItself =
+    !!ctx.connectionId &&
+    own?.id === ctx.connectionId &&
+    (name === "connection.revoke" ||
+      (name === "connection.update" &&
+        Object.keys(own).every(
+          (key) => key === "id" || key === "capabilities",
+        )));
+  if (!permits(ctx.scopes, operation) && !aboutItself)
+    throw new OpError(
+      "forbidden",
+      `This agent connection allows "${accessLabels[levelOf(ctx.scopes ?? []) ?? "read"].title}"; ${name} needs "${accessLabels[requiredAccess(operation.kind)].title}".`,
+      "Ask your human to raise this agent's access under Agents in Zack, or leave this step to them.",
+    );
   try {
     const identity = (at: string) => ({
       actorId: ctx.via === "system" ? null : ctx.actor.id,

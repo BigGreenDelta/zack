@@ -22,7 +22,7 @@ import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
-import { writingRules } from "../rules.ts";
+import { agentHabits, writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
@@ -262,6 +262,7 @@ const prime = defineOp({
               moreChanges: changes.length > 20,
             }
           : {}),
+        ...(ctx.actor.kind === "agent" ? { habits: agentHabits } : {}),
         writingRules,
         portfolio: "Portfolio operations: asset.overview and asset.map.",
         skill: { name: "skill", path: "/skills/zack/SKILL.md" },

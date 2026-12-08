@@ -1,7 +1,9 @@
 import { type JsonSchemaType, McpServer } from "@modelcontextprotocol/server";
+import { browserOnly, permits } from "./access.ts";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { formatResult } from "./output.ts";
+import { agentHabits } from "./rules.ts";
 import { errorText, groupedTools, mcpFieldInstructions } from "./tools.ts";
 
 export const zackVersion = "1.0.0";
@@ -9,18 +11,25 @@ export const zackVersion = "1.0.0";
 export function createZackMcp(
   manifest: ManifestEntry[],
   invoke: (name: string, input: unknown) => Promise<unknown>,
-  readonly = false,
+  /** `true` (read-only) or a scope list: advertise only the tools allowed. */
+  restrict: boolean | readonly string[] = false,
   version = zackVersion,
 ) {
   const server = new McpServer(
     { name: "zack", version },
     {
-      instructions: `Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits. ${mcpFieldInstructions}`,
+      instructions: `${agentHabits[0]} Start with zack_prime (action "prime", since "last"); it returns your standing habits. Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits. ${mcpFieldInstructions}`,
     },
   );
+  const scopes =
+    restrict === true
+      ? ["zack:read"]
+      : restrict === false
+        ? undefined
+        : restrict;
   for (const tool of groupedTools(
     manifest,
-    (op) => !readonly || op.kind === "read",
+    (op) => permits(scopes, op) && !browserOnly.has(op.name),
   )) {
     // Advertise the flat schema; validate against the chosen action after dispatch.
     const wireSchema: JsonSchemaType = tool.inputSchema;

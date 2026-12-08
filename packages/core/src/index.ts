@@ -1,3 +1,5 @@
+export type { Access } from "./access.ts";
+export { browserOnly, levelOf, permits, scopesFor } from "./access.ts";
 export type {
   ExtractionInput,
   ExtractionResult,
@@ -28,7 +30,12 @@ export { readBundledDoc, skillBundle } from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
-export type { Actor, OpContext } from "./ops/define.ts";
+export type {
+  Actor,
+  DeviceRequest,
+  GrantService,
+  OpContext,
+} from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";
 export type { OpInput, OpName, OpOutput } from "./ops/index.ts";
 export {
