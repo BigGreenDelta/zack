@@ -9,6 +9,7 @@ import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import {
+  IconChevron,
   IconDownload,
   IconKeyboard,
   IconLogout,
@@ -25,6 +26,7 @@ import { Wordmark } from "../ui/Wordmark";
 import { shellQueries, useInboxCount, useMe, useProjects } from "./data";
 import { type NavItem, navGroups } from "./nav";
 import { useNewTask } from "./new-task";
+import { useClosedTiers } from "./rail-tiers";
 import { useShell } from "./shell-state";
 
 export function toggleRail() {
@@ -41,7 +43,7 @@ export function toggleRail() {
 
 /** A destination. The current one is a lit strip of glass. */
 const itemClass =
-  "group/item relative flex h-8 items-center gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-white/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-white data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
+  "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-white/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-white data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
 
 function NavLink({ item, count }: { item: NavItem; count?: number }) {
   const Icon = item.icon;
@@ -138,21 +140,45 @@ function useKnownProjects() {
   return (slug: string) => known !== null && !known.has(slug);
 }
 
-/** The projects under the "Projekte" entry, by area. */
+/**
+ * The projects under the "Projekte" entry, by area. It scrolls inside its
+ * own bounded region, so the destinations below never leave the screen, and
+ * each area folds (remembered per person, see `rail-tiers`).
+ */
 function ProjectTree() {
   const { tree } = useProjects();
+  const me = useMe();
   const arrived = useKnownProjects();
+  const { closed, toggle } = useClosedTiers(me.id);
+  const more = useMoreBelow();
   return (
-    <div className="flex flex-col pb-1 pl-3 rail-collapsed:hidden">
+    <div
+      ref={more.ref}
+      data-more={more.below || undefined}
+      className="no-scrollbar flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-1 pl-3 [--fade:32px] data-more:fade-bottom rail-collapsed:hidden"
+    >
       {tiers.map((tier) => {
         const roots = tree(tier);
         if (!roots.length) return null;
+        const open = !closed.includes(tier);
         return (
           <section key={tier} aria-label={tierLabel[tier]}>
-            <h3 className="mx-2.5 mt-2 mb-0.5 text-[12px] font-medium text-[rgb(230_236_255/0.62)]">
-              {tierLabel[tier]}
+            <h3 className="mt-1.5">
+              <button
+                type="button"
+                data-tier-toggle={tier}
+                aria-expanded={open}
+                onClick={() => toggle(tier)}
+                className="flex h-6 w-full items-center gap-1 rounded-[8px] px-2.5 text-left text-[12px] font-medium text-[rgb(230_236_255/0.62)] outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-9"
+              >
+                <IconChevron
+                  size={11}
+                  className="-ml-1 shrink-0 rotate-90 transition-[rotate] duration-150"
+                />
+                {tierLabel[tier]}
+              </button>
             </h3>
-            <ul className="flex flex-col">
+            <ul data-tier-list={tier} className="flex flex-col">
               {roots.map((project) => (
                 // Keyed by slug: the optimistic row and the saved one are the
                 // same row, so it rises in once.
@@ -195,7 +221,7 @@ function CurrentUser() {
       trigger={
         <button
           type="button"
-          className="flex w-full items-center gap-[11px] rounded-control p-2 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid data-[popup-open]:bg-fill-2 rail-collapsed:justify-center rail-collapsed:px-0"
+          className="flex w-full items-center gap-[11px] rounded-control p-2 short:py-1 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid data-[popup-open]:bg-fill-2 rail-collapsed:justify-center rail-collapsed:px-0"
         >
           <Avatar actor={me} me size="md" />
           <span className="min-w-0 flex-1 truncate text-[14.5px] font-medium text-text rail-collapsed:sr-only">
@@ -249,7 +275,7 @@ function RailNewTask() {
         type="button"
         onClick={newTask}
         aria-label="Neue Aufgabe"
-        className="press group mt-2 flex h-[46px] w-full shrink-0 items-center gap-2.5 rounded-full bg-[rgb(26_30_52/0.5)] pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-[rgb(36_41_70/0.6)] focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
+        className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-[rgb(26_30_52/0.5)] pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-[rgb(36_41_70/0.6)] focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
       >
         <span className="chrome-orb grid size-9 shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
           <IconPlus size={17} strokeWidth={1.8} />
@@ -301,7 +327,6 @@ export function Rail({
 }) {
   const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
-  const more = useMoreBelow();
   return (
     <nav
       aria-label="Hauptnavigation"
@@ -310,11 +335,11 @@ export function Rail({
         "flex flex-col px-3 pb-3",
         inDrawer
           ? "pt-1"
-          : "h-full w-[240px] pt-3.5 rail-collapsed:w-16 rail-collapsed:items-center rail-collapsed:px-2",
+          : "h-full w-[240px] pt-3.5 short:pt-1.5 rail-collapsed:w-16 rail-collapsed:items-center rail-collapsed:px-2",
       )}
     >
       {!inDrawer && (
-        <div className="flex items-center justify-between px-1.5 pt-3 pb-4 rail-collapsed:flex-col rail-collapsed:gap-3 rail-collapsed:px-0 rail-collapsed:pt-1">
+        <div className="flex items-center justify-between px-1.5 pt-3 pb-4 short:pb-2.5 rail-collapsed:flex-col rail-collapsed:gap-3 rail-collapsed:px-0 rail-collapsed:pt-1">
           <Link
             to="/"
             aria-label="Zack, Heute"
@@ -344,20 +369,19 @@ export function Rail({
         type="button"
         onClick={() => setPaletteOpen(true)}
         aria-label="Suchen und Befehle"
-        className="well mb-3 flex h-[34px] w-full shrink-0 items-center gap-2.5 rounded-[11px] pr-2 pl-2.5 text-left text-[14.5px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-[rgb(0_0_12/0.42)] hover-fine:text-text focus-visible:outline-solid rail-collapsed:size-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede"
+        className="well mb-3 flex h-[34px] short:mb-2 short:h-8 w-full shrink-0 items-center gap-2.5 rounded-[11px] pr-2 pl-2.5 text-left text-[14.5px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-[rgb(0_0_12/0.42)] hover-fine:text-text focus-visible:outline-solid rail-collapsed:size-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede"
       >
         <IconSearch size={17} className="shrink-0" />
         <span className="flex-1 rail-collapsed:sr-only">Suchen</span>
         <Kbd shortcut="palette" className="rail-collapsed:hidden" />
       </button>
 
+      {/* Only the project tree shrinks and scrolls; every destination keeps
+          its place. The whole list scrolls only if even that is not enough. */}
       <div
-        ref={inDrawer ? undefined : more.ref}
-        data-more={more.below || undefined}
         className={cx(
           "-mx-3 flex flex-col px-3 rail-collapsed:-mx-2 rail-collapsed:items-center rail-collapsed:px-2",
-          !inDrawer &&
-            "no-scrollbar min-h-0 flex-1 overflow-y-auto [--fade:44px] data-more:fade-bottom",
+          !inDrawer && "no-scrollbar min-h-0 flex-1 overflow-y-auto",
         )}
       >
         {navGroups.map((group, index) => (
@@ -365,18 +389,28 @@ export function Rail({
             key={group.label ?? group.items[0]?.to}
             aria-label={group.label}
             className={cx(
+              "flex flex-col",
+              group.items.some((item) => item.tree)
+                ? "min-h-[min(150px,100%)] shrink"
+                : "shrink-0",
               index > 0 &&
-                "mt-4 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
+                "mt-4 short:mt-2 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
             )}
           >
             {group.label && (
-              <h2 className="mx-2.5 mb-1 text-eyebrow font-medium text-[rgb(230_236_255/0.62)] rail-collapsed:sr-only">
+              <h2 className="mx-2.5 mb-1 shrink-0 text-eyebrow font-medium text-[rgb(230_236_255/0.62)] rail-collapsed:sr-only">
                 {group.label}
               </h2>
             )}
-            <ul className="flex flex-col rail-collapsed:items-center">
+            <ul className="flex min-h-0 flex-col rail-collapsed:items-center">
               {group.items.map((item) => (
-                <li key={item.to} className="relative">
+                <li
+                  key={item.to}
+                  className={cx(
+                    "relative",
+                    item.tree ? "flex min-h-0 flex-col" : "shrink-0",
+                  )}
+                >
                   <NavLink
                     item={item}
                     count={item.to === "/inbox" ? inbox : undefined}
