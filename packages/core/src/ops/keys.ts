@@ -37,6 +37,7 @@ async function rotationReminder(
 
 const leases = defineOp({
   name: "key.leases",
+  mcp: "code-only",
   kind: "read",
   summary: "List visible requests, decisions, time limits and fetched names.",
   input: z.strictObject({ bundle: slug.optional() }),
@@ -67,6 +68,7 @@ const leases = defineOp({
 });
 const end = defineOp({
   name: "key.end",
+  mcp: "code-only",
   kind: "write",
   summary:
     "End a single grant now and identify fetched names to rotate at their provider.",

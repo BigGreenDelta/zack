@@ -166,6 +166,7 @@ async function setValue(
 }
 const set = defineOp({
   name: "key.set",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Store a technical key via private REST or zack keys set NAME (stdin).",
@@ -179,6 +180,7 @@ const set = defineOp({
 });
 const ingest = defineOp({
   name: "key.import",
+  mcp: "code-only",
   kind: "write",
   summary: "Atomically import project variables using zack keys import <file>.",
   input: z.strictObject({
@@ -239,6 +241,7 @@ const get = defineOp({
 });
 const versions = defineOp({
   name: "key.versions",
+  mcp: "code-only",
   kind: "read",
   summary: "List retained versions and timestamps for a key.",
   positional: ["name"],
@@ -250,6 +253,7 @@ const versions = defineOp({
 });
 const restore = defineOp({
   name: "key.restore",
+  mcp: "code-only",
   kind: "write",
   summary: "Restore a retained version as the latest value.",
   positional: ["name"],
@@ -266,6 +270,7 @@ const restore = defineOp({
 });
 const erase = defineOp({
   name: "key.erase",
+  mcp: "code-only",
   kind: "write",
   summary: "Permanently erase all encrypted versions of one named key.",
   positional: ["name"],
@@ -310,6 +315,7 @@ export async function countAttempt(ctx: RunContext) {
 }
 const reveal = defineOp({
   name: "key.reveal",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Explicitly reveal or copy one value to an authorized person; each action is audited.",
@@ -356,6 +362,7 @@ const reveal = defineOp({
 });
 const rewrap = defineOp({
   name: "key.rewrap",
+  mcp: "code-only",
   kind: "write",
   summary:
     "As workspace owner, rewrap retained data keys under the active server key.",

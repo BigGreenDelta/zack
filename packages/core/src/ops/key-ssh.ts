@@ -30,6 +30,7 @@ function publicEd25519(value: string) {
 }
 const register = defineOp({
   name: "key.ssh-register",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Submit your own public Ed25519 key for workspace-owner fingerprint confirmation.",

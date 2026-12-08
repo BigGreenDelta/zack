@@ -55,6 +55,7 @@ const metadata = {
 };
 const create = defineOp({
   name: "key.create",
+  mcp: "code-only",
   kind: "write",
   summary: "Create a bundle with names and public references only.",
   positional: ["bundle"],
@@ -80,6 +81,7 @@ const create = defineOp({
 });
 const update = defineOp({
   name: "key.update",
+  mcp: "code-only",
   kind: "write",
   summary: "Update bundle metadata and invalidate pending approvals.",
   positional: ["bundle"],
@@ -106,6 +108,7 @@ const update = defineOp({
 });
 const archive = defineOp({
   name: "key.archive",
+  mcp: "code-only",
   kind: "write",
   summary: "Close a bundle to new grants.",
   positional: ["bundle"],
@@ -157,6 +160,7 @@ export async function standing(
 }
 const groups = defineOp({
   name: "key.groups",
+  mcp: "code-only",
   kind: "read",
   summary: "List the named groups used for bundle access.",
   input: z.strictObject({}),
@@ -166,6 +170,7 @@ const groups = defineOp({
 });
 const group = defineOp({
   name: "key.group",
+  mcp: "code-only",
   kind: "write",
   summary: "As workspace owner, set the exact people in a named access group.",
   positional: ["name"],
@@ -226,6 +231,7 @@ async function subject(ctx: RunContext, input: z.output<typeof who>) {
 }
 const grant = defineOp({
   name: "key.grant",
+  mcp: "code-only",
   kind: "write",
   summary: "Grant standing access to a person, role or group.",
   positional: ["bundle", "person"],
@@ -241,6 +247,7 @@ const grant = defineOp({
 });
 const rule = defineOp({
   name: "key.rule",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Preapprove your own agents on a low-risk bundle up to a time limit in minutes. Zero removes the rule.",
@@ -263,6 +270,7 @@ const rule = defineOp({
 });
 const revoke = defineOp({
   name: "key.revoke",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Withdraw standing access and outstanding grants. Rotate upstream values.",

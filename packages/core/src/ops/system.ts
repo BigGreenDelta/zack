@@ -1083,6 +1083,7 @@ const revert = defineOp({
 
 const sweep = defineOp({
   name: "sweep",
+  mcp: "code-only",
   summary: "Move stale tasks and issue expiry notices.",
   kind: "write",
   input: z.strictObject({}),
