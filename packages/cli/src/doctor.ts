@@ -132,7 +132,9 @@ export async function doctor() {
       "version",
       match
         ? `CLI and server are both on ${versionLabel(zackVersion)}.`
-        : `CLI ${versionLabel(zackVersion)}, server ${version ? versionLabel(version) : "unknown"}. They differ.`,
+        : version
+          ? `CLI ${versionLabel(zackVersion)}, server ${versionLabel(version)}. They differ.`
+          : `CLI ${versionLabel(zackVersion)}. The server did not supply a version.`,
       match ? 0 : 5,
       match
         ? undefined
