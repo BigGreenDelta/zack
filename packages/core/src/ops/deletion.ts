@@ -12,6 +12,7 @@ export const dryRun = z
   .describe("Preview counts and examples without writing or creating history.");
 
 type Effect = "deleted" | "moved" | "kept";
+type AuditPrimary = NonNullable<Parameters<RunContext["audit"]["flush"]>[2]>;
 export type DeletionResult = {
   id: string;
   dryRun: boolean;
@@ -54,6 +55,7 @@ export function blocked(
 
 export class Deletion {
   private removesRecords = false;
+  private removalPrimary?: AuditPrimary;
   private steps: (() => Promise<unknown>)[] = [];
   private result: DeletionResult;
 
@@ -95,6 +97,10 @@ export class Deletion {
     irreversible = false,
   ) {
     if (rows.length) this.removesRecords = true;
+    const target = rows.find((row) => row.id === this.result.id);
+    const first = target ?? rows[0];
+    if (entity !== "doc_version" && first && (!this.removalPrimary || target))
+      this.removalPrimary = { entity, id: String(first.id) };
     this.add("deleted", entity, rows.map(ref), async () => {
       for (const row of rows)
         await this.ctx.audit.remove(entity, row, irreversible);
@@ -105,10 +111,7 @@ export class Deletion {
     this.result.irreversible.push(message);
   }
 
-  async finish(
-    summary: string,
-    primary?: Parameters<RunContext["audit"]["flush"]>[2],
-  ) {
+  async finish(summary: string, primary?: AuditPrimary) {
     if (this.removesRecords && this.ctx.deletion) {
       const { operation, parameters } = this.ctx.deletion;
       const payload = {
@@ -120,7 +123,10 @@ export class Deletion {
         ],
       };
       if (this.result.dryRun) this.result.approvalPayload = payload;
-      else await authorizeActionDispatch(this.ctx, payload, { taskId: null });
+      else {
+        await authorizeActionDispatch(this.ctx, payload, { taskId: null });
+        primary ??= this.removalPrimary;
+      }
     }
     if (!this.result.dryRun) {
       for (const step of this.steps) await step();
