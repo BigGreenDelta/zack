@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -53,7 +53,7 @@ export async function instructionPath(harness: Harness) {
   if (harness === "gemini") return join(geminiHome(), "GEMINI.md");
   if (harness === "antigravity") return join(homedir(), ".gemini", "GEMINI.md");
   const override = join(codexHome(), "AGENTS.override.md");
-  return (await stat(override).catch(() => null))?.size
+  return (await readLocal(override))?.trim()
     ? override
     : join(codexHome(), "AGENTS.md");
 }
