@@ -4,7 +4,6 @@ import { OpError } from "../errors.ts";
 import { body, title } from "../ops/fields.ts";
 import { timelineFields } from "../ops/projects.ts";
 import { AnthropicExtractor, defaultModel } from "./anthropic.ts";
-import type { UsageRecord } from "./budget.ts";
 
 const shortBody = body.max(400).refine((text) => {
   const lines = text
@@ -185,20 +184,15 @@ export type ExtractionInput = {
     participants: { name: string; handle?: string; external?: boolean }[];
     previousOpen: { num: number; title: string; assignee: string | null }[];
   };
-  onUsage?: (record: UsageRecord) => void;
 };
 export interface Extractor {
   extract(input: ExtractionInput): Promise<ExtractionResult>;
 }
 export class FakeExtractor implements Extractor {
   readonly inputs: ExtractionInput[] = [];
-  constructor(
-    private result: ExtractionResult,
-    private usage?: UsageRecord,
-  ) {}
+  constructor(private result: ExtractionResult) {}
   async extract(input: ExtractionInput) {
     this.inputs.push(input);
-    if (this.usage) input.onUsage?.(this.usage);
     return structuredClone(this.result);
   }
 }

@@ -258,6 +258,8 @@ const inboxList = defineOp({
         comment: s.comment.body,
         patch: s.comment.patch,
         ideaId: s.inboxItem.ideaId,
+        meetingId: s.inboxItem.meetingId,
+        calendarEventId: s.inboxItem.calendarEventId,
         idea: s.idea.num,
         ideaStage: s.idea.stage,
         ideaQuote: s.idea.sourceQuote,

@@ -1,18 +1,11 @@
 import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { normalizeEvidence } from "../ai/batches.ts";
-import {
-  aiUnavailable,
-  meetingCost,
-  spendByJob,
-  spentThisMonth,
-  workspaceSettings,
-} from "../ai/budget.ts";
 import { extractionResultSchema } from "../ai/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { startMeeting } from "../meetings/arrive.ts";
-import { buildBriefing } from "../meetings/briefing.ts";
+import { type Briefing, buildBriefing } from "../meetings/briefing.ts";
 import { seal } from "../meetings/credentials.ts";
 import {
   googleApi,
@@ -20,11 +13,13 @@ import {
   serviceAccountKey,
 } from "../meetings/google.ts";
 import { meetingHealth } from "../meetings/health.ts";
+import { meetingJobs, meetingModel } from "../meetings/model.ts";
 import {
   applyResult,
   meetingTasks,
   previousMeeting,
 } from "../meetings/process.ts";
+import { meetingSettings } from "../meetings/settings.ts";
 import { syncGoogle } from "../meetings/sync-google.ts";
 import { scrubHistory } from "../meetings/tick.ts";
 import {
@@ -78,11 +73,11 @@ function participantOrOwner(ctx: RunContext, meeting: Meeting) {
 const status = defineOp({
   name: "meeting.status",
   summary:
-    "Show connected meeting platforms, the last arrival, problems, rules and the model budget.",
+    "Show connected meeting platforms, the last arrival, problems, the rules and whether the model can run.",
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    const settings = await workspaceSettings(ctx.db);
+    const settings = await meetingSettings(ctx.db);
     const connections = await ctx.db
       .select({
         provider: s.meetingConnection.provider,
@@ -114,13 +109,11 @@ const status = defineOp({
       .from(s.meeting)
       .where(liveMeeting)
       .groupBy(s.meeting.provider);
-    const spent = await spentThisMonth(ctx.db, ctx.now);
-    const perMeeting = await meetingCost(ctx.db, ctx.now);
-    const unavailable = await aiUnavailable(
+    const model = await meetingModel(
       ctx.db,
+      meetingJobs.read,
       ctx.now,
-      process.env,
-      !!ctx.extractor,
+      ctx.extractor,
     );
     const waitingForAgent = await ctx.db
       .select({ count: sql<number>`count(*)`.mapWith(Number) })
@@ -147,15 +140,10 @@ const status = defineOp({
           meetings: arrival?.count ?? 0,
         };
       }),
+      // Budget, spend per job and the model in use are shown by the AI core.
       model: {
-        problem: unavailable ?? null,
-        budgetCents: settings.aiBudgetCents,
-        spentCents: Math.ceil(spent / 10_000),
-        byJob: await spendByJob(ctx.db, ctx.now),
-        centsPerMeeting:
-          perMeeting?.meetings && perMeeting.micros
-            ? Math.round(perMeeting.micros / perMeeting.meetings / 100) / 100
-            : null,
+        jobs: Object.values(meetingJobs),
+        problem: "reason" in model ? model.reason : null,
         waitingForAgent: waitingForAgent[0]?.count ?? 0,
       },
       settings: {
@@ -164,7 +152,6 @@ const status = defineOp({
         privateRule: settings.privateRule,
         transcriptDays: settings.transcriptDays,
         briefingMinutes: settings.briefingMinutes,
-        aiBudgetDollars: settings.aiBudgetCents / 100,
       },
     };
   },
@@ -288,8 +275,7 @@ const disconnect = defineOp({
 
 const settingsOp = defineOp({
   name: "meeting.settings",
-  summary:
-    "Change meeting rules and the monthly model budget for background jobs. Owner only.",
+  summary: "Change the meeting rules. Owner only.",
   kind: "write",
   input: z.strictObject({
     meetingTasks: z
@@ -314,24 +300,13 @@ const settingsOp = defineOp({
       .max(120)
       .optional()
       .describe("Minutes before a meeting for the briefing; 0 turns it off."),
-    aiBudgetDollars: z
-      .number()
-      .min(0)
-      .max(100_000)
-      .optional()
-      .describe("Monthly model budget for background jobs in US dollars."),
   }),
-  async handler(ctx, { aiBudgetDollars, ...input }) {
+  async handler(ctx, input) {
     owner(ctx);
-    const current = await workspaceSettings(ctx.db);
-    const next = await ctx.audit.update("workspace_setting", current, {
-      ...input,
-      ...(aiBudgetDollars === undefined
-        ? {}
-        : { aiBudgetCents: Math.round(aiBudgetDollars * 100) }),
-    });
-    const { id: _id, createdAt: _createdAt, aiBudgetCents, ...rest } = next;
-    return { ...rest, aiBudgetDollars: aiBudgetCents / 100 };
+    const current = await meetingSettings(ctx.db);
+    const next = await ctx.audit.update("meeting_setting", current, input);
+    const { id: _id, createdAt: _createdAt, ...rest } = next;
+    return rest;
   },
 });
 
@@ -469,13 +444,13 @@ const get = defineOp({
       restricted: meeting.restricted,
       external: meeting.external,
       project: project ?? null,
-      filed: meeting.meta.filedBy
+      filed: (meeting.meta.filedBy
         ? "person"
         : series?.projectId && series.projectId === meeting.projectId
           ? "series"
           : meeting.projectId
             ? "inferred"
-            : null,
+            : null) as "person" | "series" | "inferred" | null,
       people: people(meeting),
       summary: meeting.summary ?? { decisions: [], open: [] },
       tasks: tasks.map(({ id: _id, assigneeId: _a, ...task }) => task),
@@ -876,10 +851,6 @@ async function removeSource(ctx: RunContext, meeting: Meeting) {
     .set({ sourceId: null })
     .where(eq(s.idea.sourceId, sourceId));
   await ctx.db
-    .update(s.aiUsage)
-    .set({ sourceId: null })
-    .where(eq(s.aiUsage.sourceId, sourceId));
-  await ctx.db
     .update(s.meeting)
     .set({ sourceId: null })
     .where(eq(s.meeting.id, meeting.id));
@@ -1041,7 +1012,9 @@ const briefing = defineOp({
       .orderBy(s.calendarEvent.startsAt)
       .limit(1);
     const row = found(event, "Calendar event");
-    const brief = row.briefing ?? (await buildBriefing(ctx.db, row));
+    // Live, so what was finished since the push shows as done.
+    const brief: Briefing | null =
+      (await buildBriefing(ctx.db, row)) ?? (row.briefing as Briefing | null);
     return {
       id: row.id,
       title: row.title,

@@ -193,7 +193,7 @@ export const entity = pgEnum("event_entity", [
   "meeting_connection",
   "meeting_series",
   "calendar_event",
-  "workspace_setting",
+  "meeting_setting",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -1779,12 +1779,12 @@ export const calendarEvent = pgTable(
   },
   (t) => [uniqueIndex().on(t.externalId, t.actorId), index().on(t.startsAt)],
 );
-export const workspaceSettingId = "00000000-0000-4000-8000-000000000002";
-/** Workspace rules for meetings and background model use (one row). */
-export const workspaceSetting = pgTable(
-  "workspace_setting",
+export const meetingSettingId = "00000000-0000-4000-8000-000000000002";
+/** Workspace rules for meetings (one row). */
+export const meetingSetting = pgTable(
+  "meeting_setting",
   {
-    id: uuid("id").default(workspaceSettingId).primaryKey(),
+    id: uuid("id").default(meetingSettingId).primaryKey(),
     createdAt: created(),
     meetingTasks: text("meeting_tasks")
       .$type<"zusagen" | "entwurf">()
@@ -1794,34 +1794,15 @@ export const workspaceSetting = pgTable(
     privateRule: meetingRule("private_rule").notNull().default("skip"),
     transcriptDays: integer("transcript_days").notNull().default(90),
     briefingMinutes: integer("briefing_minutes").notNull().default(10),
-    aiBudgetCents: integer("ai_budget_cents").notNull().default(3000),
   },
   (t) => [
     check(
-      "workspace_setting_singleton",
-      sql`${t.id} = '${sql.raw(workspaceSettingId)}'::uuid`,
+      "meeting_setting_singleton",
+      sql`${t.id} = '${sql.raw(meetingSettingId)}'::uuid`,
     ),
     check(
-      "workspace_setting_values",
-      sql`${t.transcriptDays} between 1 and 3650 and ${t.briefingMinutes} between 0 and 120 and ${t.aiBudgetCents} >= 0`,
+      "meeting_setting_values",
+      sql`${t.transcriptDays} between 1 and 3650 and ${t.briefingMinutes} between 0 and 120`,
     ),
   ],
-);
-/** Every background model call, priced, for the monthly budget. */
-export const aiUsage = pgTable(
-  "ai_usage",
-  {
-    id: id(),
-    at: time("at").notNull().defaultNow(),
-    job: text("job").notNull(),
-    model: text("model").notNull(),
-    inputTokens: integer("input_tokens").notNull(),
-    outputTokens: integer("output_tokens").notNull(),
-    // Millionths of a US dollar.
-    costMicros: bigint("cost_micros", { mode: "number" }).notNull(),
-    sourceId: uuid("source_id").references(() => source.id, {
-      onDelete: "set null",
-    }),
-  },
-  (t) => [index().on(t.at)],
 );

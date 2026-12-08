@@ -1,10 +1,10 @@
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
-import { workspaceSettings } from "../ai/budget.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { Audit, Entity } from "../events.ts";
 import { type MeetingEnv, settleMeetings } from "./arrive.ts";
 import { sendBriefings } from "./briefing.ts";
+import { meetingSettings } from "./settings.ts";
 import { syncGoogle } from "./sync-google.ts";
 
 const googleEvery = 2 * 60_000;
@@ -68,7 +68,7 @@ export async function scrubHistory(
 
 /** Raw meeting text expires; summaries, tasks and timeline entries stay. */
 export async function purgeTranscripts(env: Pick<MeetingEnv, "db" | "now">) {
-  const { transcriptDays } = await workspaceSettings(env.db);
+  const { transcriptDays } = await meetingSettings(env.db);
   const cutoff = new Date(
     env.now.getTime() - transcriptDays * 86_400_000,
   ).toISOString();

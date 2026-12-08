@@ -79,7 +79,7 @@ const tables = {
   meeting_connection: s.meetingConnection,
   meeting_series: s.meetingSeries,
   calendar_event: s.calendarEvent,
-  workspace_setting: s.workspaceSetting,
+  meeting_setting: s.meetingSetting,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;

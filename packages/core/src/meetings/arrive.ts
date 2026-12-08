@@ -1,10 +1,10 @@
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { workspaceSettings } from "../ai/budget.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs, zackAi } from "../ops/sources.ts";
+import { meetingSettings } from "./settings.ts";
 
 export type MeetingDocument = {
   /** The platform's name for the document, so it is read once. */
@@ -154,7 +154,7 @@ function section(document: MeetingDocument) {
 export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
   const participants = await resolveParticipants(env.db, arrival.participants);
   return systemWrite(env, "meeting.receive", async (ctx) => {
-    const settings = await workspaceSettings(ctx.db);
+    const settings = await meetingSettings(ctx.db);
     const [existing] = await ctx.db
       .select()
       .from(s.meeting)

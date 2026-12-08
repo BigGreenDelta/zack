@@ -4,13 +4,7 @@ import {
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
-import {
-  aiUnavailable,
-  recordUsage,
-  type UsageRecord,
-  workspaceSettings,
-} from "../ai/budget.ts";
-import { createExtractor, type ExtractionResult } from "../ai/index.ts";
+import type { ExtractionResult } from "../ai/index.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
@@ -20,7 +14,8 @@ import { checkText, daysAfter, today } from "../ops/fields.ts";
 import { catalog, startJobs, zackAi } from "../ops/sources.ts";
 import { createTask } from "../ops/tasks.ts";
 import { configuredPush, sendPush } from "../push.ts";
-import { devExtractor } from "./rehearsal.ts";
+import { meetingJobs, meetingModel } from "./model.ts";
+import { meetingSettings } from "./settings.ts";
 
 type Source = typeof s.source.$inferSelect;
 type Meeting = typeof s.meeting.$inferSelect;
@@ -123,13 +118,12 @@ export async function extractMeeting(
   attempt?: string,
 ) {
   const meeting = await loadMeeting(ctx.db, source);
-  const usage: UsageRecord[] = [];
-  const given = ctx.extractor ?? devExtractor();
-  let reason = meeting
-    ? await aiUnavailable(ctx.db, ctx.now, process.env, !!given)
-    : "Meeting nicht gefunden.";
+  const model = meeting
+    ? await meetingModel(ctx.db, meetingJobs.read, ctx.now, ctx.extractor)
+    : { reason: "Meeting nicht gefunden." };
+  let reason = "reason" in model ? model.reason : undefined;
   let result: ExtractionResult | undefined;
-  if (!reason && meeting) {
+  if (meeting && "extractor" in model) {
     try {
       const { projects, ...work } = await catalog(ctx.db, ctx.now);
       const previous = await previousMeeting(ctx.db, meeting);
@@ -140,8 +134,7 @@ export async function extractMeeting(
             .from(s.actor)
         ).map((actor) => [actor.id, actor.handle]),
       );
-      const extractor = given ?? createExtractor(process.env);
-      result = await extractBatches(extractor, {
+      result = await extractBatches(model.extractor, {
         source,
         ...work,
         projects: projects.map(({ id: _id, ...project }) => project),
@@ -161,7 +154,6 @@ export async function extractMeeting(
                 .map(({ num, title, assignee }) => ({ num, title, assignee }))
             : [],
         },
-        onUsage: (record) => usage.push(record),
       });
     } catch (error) {
       reason =
@@ -170,9 +162,6 @@ export async function extractMeeting(
           : "Die KI-Auswertung ist fehlgeschlagen.";
     }
   }
-  await recordUsage(ctx.db, "meeting", usage, source.id).catch(() =>
-    console.error("Zack could not record model usage."),
-  );
   await finishMeeting(ctx, source.id, attempt, result, reason);
 }
 
@@ -265,7 +254,7 @@ export async function applyResult(
   result: ExtractionResult,
 ) {
   const db = ctx.db;
-  const settings = await workspaceSettings(db);
+  const settings = await meetingSettings(db);
   const { projects } = await catalog(db, ctx.now);
   const bySlug = new Map(projects.map((project) => [project.slug, project]));
   const actorRows = await db
