@@ -17,6 +17,21 @@ const SOURCE: TextStyle = TextStyle::new(14.0, 450.0).lh(22.0).mono();
 
 static MORE: Icon = Icon { name: "zack-more", view: 16.0, body: r#"<g fill="currentColor"><circle cx="3.6" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.4" cy="8" r="1.2"/></g>"# };
 static PEN: Icon = Icon { name: "zack-pen", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 2.8a1.6 1.6 0 0 1 2.3 2.3L5.4 12.6l-3 .8.8-3z"/><path d="m9.4 4 2.3 2.3"/></g>"# };
+static BOLD: Icon = Icon { name: "zack-wiki-bold", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 2.8h3.9a2.5 2.5 0 0 1 0 5H4.6zM4.6 7.8h4.6a2.7 2.7 0 0 1 0 5.4H4.6z"/></g>"# };
+static ITALIC: Icon = Icon { name: "zack-wiki-italic", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8H7.2M8.8 13.2H4M9.8 2.8 6.2 13.2"/></g>"# };
+static TEXT: Icon = Icon { name: "zack-wiki-text", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.2V3h9.6v1.2M8 3v10M6 13h4"/></g>"# };
+static H1: Icon = Icon { name: "zack-wiki-h1", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.6 7.4l2-1.4v6.6"/></g>"# };
+static H2: Icon = Icon { name: "zack-wiki-h2", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.4 7.2a1.6 1.6 0 0 1 3.1.6c0 1.6-3.1 2.6-3.1 4.8h3.2"/></g>"# };
+static H3: Icon = Icon { name: "zack-wiki-h3", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.4 6.6a1.5 1.5 0 0 1 2.9.6c0 .8-.7 1.5-1.6 1.5 1 0 1.8.7 1.8 1.7a1.6 1.6 0 0 1-3.2.5"/></g>"# };
+static NUMBERS: Icon = Icon { name: "zack-wiki-numbers", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.8 4h7.2M6.8 8h7.2M6.8 12h7.2M2.4 2.8l1-.6v3.6M2.4 9.8a1 1 0 0 1 1.9.4c0 .8-1.9 1.3-1.9 2.4h2"/></g>"# };
+static CHECKS: Icon = Icon { name: "zack-wiki-checks", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m2 4.6 1.3 1.3L6 3.2M2 11l1.3 1.3L6 9.6M8.6 4.4h5.4M8.6 10.8h5.4"/></g>"# };
+static TABLE: Icon = Icon { name: "zack-wiki-table", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.8"/><path d="M2.2 6.4h11.6M2.2 9.8h11.6M8 6.4v6.8"/></g>"# };
+static CODE: Icon = Icon { name: "zack-wiki-code", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5.4 4.4-3.6 3.6 3.6 3.6M10.6 4.4l3.6 3.6-3.6 3.6"/></g>"# };
+static QUOTE: Icon = Icon { name: "zack-wiki-quote", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 3v10M5.6 4.4h7.8M5.6 8h7.8M5.6 11.6h5"/></g>"# };
+static RULE: Icon = Icon { name: "zack-wiki-rule", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h12M5.4 4.4 8 2.4l2.6 2M5.4 11.6 8 13.6l2.6-2"/></g>"# };
+static ATTACH: Icon = Icon { name: "zack-wiki-attach", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m13.6 7.6-5.5 5.5a3.6 3.6 0 0 1-5.1-5.1l5.6-5.6a2.4 2.4 0 0 1 3.4 3.4l-5.6 5.6a1.2 1.2 0 0 1-1.7-1.7l5.1-5.1"/></g>"# };
+static DIAGRAM: Icon = Icon { name: "zack-wiki-diagram", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5.2" height="5.2" rx="1.3"/><rect x="8.8" y="8.8" width="5.2" height="5.2" rx="1.3"/><path d="M4.6 7.2v2.6a1.6 1.6 0 0 0 1.6 1.6h2.6"/></g>"# };
+static WIDGET: Icon = Icon { name: "zack-wiki-widget", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.8"/><path d="M1.8 5.6h12.4M6.6 8.2 5 9.8l1.6 1.6M9.4 8.2 11 9.8l-1.6 1.6"/></g>"# };
 
 fn wide(cx: &Cx<State>) -> bool {
     cx.window_size().0 >= WIDE
@@ -835,45 +850,94 @@ fn reading(state: &State, page: &Page) -> El {
     super::markdown::render(state, &page.body.text, true).min_h(240.0)
 }
 
-fn tool(key: String, caption: &str, glyph: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+/// The icon for a block, shared by the toolbar and the slash menu.
+fn block_icon(block: edit::Block) -> &'static Icon {
+    match block {
+        edit::Block::Text => &TEXT,
+        edit::Block::Heading(1) => &H1,
+        edit::Block::Heading(2) => &H2,
+        edit::Block::Heading(_) => &H3,
+        edit::Block::Bullets => &crate::icons::ALL,
+        edit::Block::Numbers => &NUMBERS,
+        edit::Block::Checklist => &CHECKS,
+        edit::Block::Table => &TABLE,
+        edit::Block::Code => &CODE,
+        edit::Block::Quote => &QUOTE,
+        edit::Block::Rule => &RULE,
+        edit::Block::Upload => &ATTACH,
+        edit::Block::Mermaid => &DIAGRAM,
+        edit::Block::Artifact => &WIDGET,
+    }
+}
+
+/// A shortcut as this platform writes it: "⇧⌘K" on a Mac, "Strg+Umschalt+K" elsewhere.
+fn chord(shift: bool, key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("{}⌘{key}", if shift { "⇧" } else { "" })
+    } else {
+        format!("Strg+{}{key}", if shift { "Umschalt+" } else { "" })
+    }
+}
+
+/// What the toolbar tooltip says for a block: its name and how to get it without the mouse.
+fn block_help(item: &edit::SlashItem) -> String {
+    match item.block {
+        edit::Block::Upload => format!("{} · einfügen, hineinziehen oder /bild", item.title),
+        edit::Block::Checklist => format!("{} · Zeile mit - [ ] beginnen", item.title),
+        _ if !item.hint.is_empty() => format!("{} · Zeile mit {} beginnen", item.title, item.hint),
+        _ => format!("{} · /{}", item.title, item.title.split(['-', ' ']).next().unwrap_or(item.title).to_lowercase()),
+    }
+}
+
+fn tool(key: String, caption: &str, help: String, glyph: &'static Icon, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     el().key(key)
         .role("button")
         .label(caption)
-        .help(caption)
-        .h(30.0)
-        .min_w(30.0)
-        .px(8.0)
+        .help(help)
+        .size(30.0, 30.0)
         .center()
         .radius(8.0)
         .hover_fill(fill_2())
         .press_scale(0.94)
         .motion(rune::tok::motion::SNAPPY)
         .on_press_tx(press)
-        .child(label(glyph, META_STRONG, text_2()))
+        .child(icon(glyph, 16.0, text_2()))
 }
 
+/// Toolbar groups, in the slash menu's order: marks | text and headings | lists | blocks | inserts.
+const TOOL_GROUPS: [std::ops::Range<usize>; 4] = [0..4, 4..7, 7..11, 11..14];
+
 fn toolbar() -> El {
+    let gap = || el().w(1.0).h(18.0).mx(6.0).fill(line());
     let mut bar = row()
         .key("wiki-toolbar")
         .role("toolbar")
-        .label("Blöcke")
+        .label("Format und Blöcke")
         .w_full()
         .gap(2.0)
         .flex_wrap()
         .center_y()
         .pb(8.0);
-    for (key, caption, glyph) in [("bold", "Fett (Mod+B)", "B"), ("italic", "Kursiv (Mod+I)", "I"), ("link", "Link (Mod+Shift+K)", "Link")] {
+    let marks: [(&str, &str, String, &'static Icon); 3] = [
+        ("bold", "Fett", chord(false, "B"), &BOLD),
+        ("italic", "Kursiv", chord(false, "I"), &ITALIC),
+        ("link", "Link", chord(true, "K"), &crate::icons::LINK),
+    ];
+    for (key, caption, keys, glyph) in marks {
         let mark = match key {
             "bold" => "**",
             "italic" => "*",
             _ => "link",
         };
-        bar = bar.child(tool(format!("wiki-tool-{key}"), caption, glyph, move |s: &mut State, tx| s.wiki_mark(mark, tx)));
+        bar = bar.child(tool(format!("wiki-tool-{key}"), caption, format!("{caption} · {keys}"), glyph, move |s: &mut State, tx| s.wiki_mark(mark, tx)));
     }
-    bar = bar.child(el().w(1.0).h(18.0).mx(4.0).fill(line()));
-    for (index, item) in edit::SLASH.iter().enumerate() {
-        let block = item.block;
-        bar = bar.child(tool(format!("wiki-tool-{index}"), item.title, item.glyph, move |s: &mut State, tx| s.wiki_block(block, tx)));
+    for group in TOOL_GROUPS {
+        bar = bar.child(gap());
+        for index in group {
+            let item = &edit::SLASH[index];
+            let block = item.block;
+            bar = bar.child(tool(format!("wiki-tool-{index}"), item.title, block_help(item), block_icon(block), move |s: &mut State, tx| s.wiki_block(block, tx)));
+        }
     }
     bar
 }
@@ -1157,7 +1221,7 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
             .radius(10.0)
             .hover_fill(fill_1())
             .on_press_tx(move |s: &mut State, tx| s.wiki_block(block, tx))
-            .child(el().size(24.0, 24.0).radius(7.0).center().fill(fill_2()).child(label(item.glyph, KEY, text_1())))
+            .child(el().size(24.0, 24.0).radius(7.0).center().fill(fill_2()).child(icon(block_icon(block), 14.0, text_1())))
             .child(label(item.title, META, text_1()).grow(1.0).truncate().min_w(0.0))
             .children((!item.hint.is_empty()).then(|| label(item.hint, KEY, text_3())));
         if index == slash.selected {
@@ -1374,5 +1438,26 @@ pub mod scenes {
         let mut tx = Tx::default();
         state.wiki.clear_demo();
         state.show(Screen::Wiki, &mut tx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_toolbar_tooltip_names_a_shortcut_that_works() {
+        let groups: Vec<usize> = TOOL_GROUPS.iter().cloned().flatten().collect();
+        assert_eq!(groups, (0..edit::SLASH.len()).collect::<Vec<_>>(), "every block has one place in the toolbar");
+        for item in edit::SLASH {
+            let help = block_help(item);
+            let (name, how) = help.split_once(" · ").expect("a tooltip names the action, then how to get it");
+            assert_eq!(name, item.title);
+            if let Some(command) = how.split_whitespace().find_map(|word| word.strip_prefix('/')) {
+                let first = edit::filter(command).first().map(|hit| hit.block);
+                assert_eq!(first, Some(item.block), "/{command} picks {}", item.title);
+            }
+        }
+        assert!(chord(true, "K").contains('K'));
     }
 }

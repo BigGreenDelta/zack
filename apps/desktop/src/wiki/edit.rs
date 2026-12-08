@@ -46,7 +46,6 @@ pub enum Block {
 pub struct SlashItem {
     pub block: Block,
     pub title: &'static str,
-    pub glyph: &'static str,
     /// The Markdown that does the same, shown as a hint.
     pub hint: &'static str,
     pub keywords: &'static [&'static str],
@@ -54,20 +53,20 @@ pub struct SlashItem {
 
 /// The web's slash menu (`apps/web/src/wiki/editor/SlashMenu.tsx`), in its order.
 pub const SLASH: &[SlashItem] = &[
-    SlashItem { block: Block::Text, title: "Text", glyph: "¶", hint: "", keywords: &["absatz", "paragraph"] },
-    SlashItem { block: Block::Heading(1), title: "Überschrift 1", glyph: "H1", hint: "#", keywords: &["heading", "titel", "h1"] },
-    SlashItem { block: Block::Heading(2), title: "Überschrift 2", glyph: "H2", hint: "##", keywords: &["heading", "titel", "h2"] },
-    SlashItem { block: Block::Heading(3), title: "Überschrift 3", glyph: "H3", hint: "###", keywords: &["heading", "titel", "h3"] },
-    SlashItem { block: Block::Bullets, title: "Liste", glyph: "•", hint: "-", keywords: &["bullet", "aufzählung", "punkte"] },
-    SlashItem { block: Block::Numbers, title: "Nummerierte Liste", glyph: "1.", hint: "1.", keywords: &["ordered", "zahlen"] },
-    SlashItem { block: Block::Checklist, title: "Checkliste", glyph: "[ ]", hint: "[ ]", keywords: &["todo", "aufgaben", "task", "checkbox"] },
-    SlashItem { block: Block::Table, title: "Tabelle", glyph: "|·|", hint: "", keywords: &["table", "spalten"] },
-    SlashItem { block: Block::Code, title: "Code", glyph: "{}", hint: "```", keywords: &["codeblock", "snippet"] },
-    SlashItem { block: Block::Quote, title: "Zitat", glyph: "»", hint: ">", keywords: &["quote", "blockquote"] },
-    SlashItem { block: Block::Rule, title: "Trennlinie", glyph: "—", hint: "---", keywords: &["hr", "linie", "divider"] },
-    SlashItem { block: Block::Upload, title: "Bild oder Datei", glyph: "↑", hint: "", keywords: &["image", "upload", "anhang", "foto"] },
-    SlashItem { block: Block::Mermaid, title: "Mermaid-Diagramm", glyph: "A→B", hint: "", keywords: &["diagramm", "flowchart", "graph", "mermaid"] },
-    SlashItem { block: Block::Artifact, title: "HTML-Artefakt", glyph: "</>", hint: "", keywords: &["html", "artefakt", "artifact", "widget"] },
+    SlashItem { block: Block::Text, title: "Text", hint: "", keywords: &["absatz", "paragraph"] },
+    SlashItem { block: Block::Heading(1), title: "Überschrift 1", hint: "#", keywords: &["heading", "titel", "h1"] },
+    SlashItem { block: Block::Heading(2), title: "Überschrift 2", hint: "##", keywords: &["heading", "titel", "h2"] },
+    SlashItem { block: Block::Heading(3), title: "Überschrift 3", hint: "###", keywords: &["heading", "titel", "h3"] },
+    SlashItem { block: Block::Bullets, title: "Liste", hint: "-", keywords: &["bullet", "aufzählung", "punkte"] },
+    SlashItem { block: Block::Numbers, title: "Nummerierte Liste", hint: "1.", keywords: &["ordered", "zahlen"] },
+    SlashItem { block: Block::Checklist, title: "Checkliste", hint: "[ ]", keywords: &["todo", "aufgaben", "task", "checkbox"] },
+    SlashItem { block: Block::Table, title: "Tabelle", hint: "", keywords: &["table", "spalten"] },
+    SlashItem { block: Block::Code, title: "Code", hint: "```", keywords: &["codeblock", "snippet"] },
+    SlashItem { block: Block::Quote, title: "Zitat", hint: ">", keywords: &["quote", "blockquote"] },
+    SlashItem { block: Block::Rule, title: "Trennlinie", hint: "---", keywords: &["hr", "linie", "divider"] },
+    SlashItem { block: Block::Upload, title: "Bild oder Datei", hint: "", keywords: &["image", "upload", "anhang", "foto"] },
+    SlashItem { block: Block::Mermaid, title: "Mermaid-Diagramm", hint: "", keywords: &["diagramm", "flowchart", "graph", "mermaid"] },
+    SlashItem { block: Block::Artifact, title: "HTML-Artefakt", hint: "", keywords: &["html", "artefakt", "artifact", "widget"] },
 ];
 
 /// The slash items matching what was typed after `/`.
