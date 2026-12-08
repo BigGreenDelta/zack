@@ -315,7 +315,11 @@ export async function executeHarness(
 ) {
   const schemaFile = join(session.folder, "schema.json");
   const outputFile = join(session.folder, "last.json");
-  await saveJson(schemaFile, resultSchema);
+  await saveJson(schemaFile, resultSchema).catch(() => {
+    throw new Usage(
+      "Die Startdatei des Harness konnte nicht gespeichert werden.",
+    );
+  });
   const substitutions: Record<string, string> = {
     run: session.run,
     task: `Z-${session.task}`,

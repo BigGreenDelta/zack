@@ -347,8 +347,12 @@ export async function runManaged(
       const executable = harness && (await resolveExecutable(harness.command));
       const t3 = name === "t3" ? config.t3 : undefined;
       if (!harness || (!t3 && !executable))
-        throw new Error("Harness unavailable");
-      await mkdir(folder, { recursive: true, mode: 0o700 });
+        throw new Usage("Der konfigurierte Harness ist nicht verfügbar.");
+      await mkdir(folder, { recursive: true, mode: 0o700 }).catch(() => {
+        throw new Usage(
+          "Der Runner kann das Sitzungsverzeichnis nicht öffnen.",
+        );
+      });
       const prepared = await prepare(runSignal);
       const gitCommonDir =
         harness.format === "codex" && prepared.session.workspace.repo
@@ -358,14 +362,18 @@ export async function runManaged(
                 "--path-format=absolute",
                 "--git-common-dir",
               ]),
-            )
+            ).catch(() => {
+              throw new Usage(
+                "Das gemeinsame Git-Verzeichnis ist nicht erreichbar.",
+              );
+            })
           : undefined;
       if (
         gitCommonDir &&
         !config.allowedDirectories.some((path) => within(path, gitCommonDir))
       )
         throw new Usage(
-          "The Git common directory is outside allowedDirectories.",
+          "Das gemeinsame Git-Verzeichnis liegt außerhalb der erlaubten Verzeichnisse.",
         );
       if (harness.desktop) {
         await requireIdle();
@@ -406,7 +414,7 @@ export async function runManaged(
         runSignal.throwIfAborted();
         started = true;
       };
-      if (!harness.desktop || t3) await beforeLaunch();
+      if (t3) await beforeLaunch();
       const env = childEnvironment();
       delete env.ZACK_TOKEN_FILE;
       delete env.ZACK_PROFILE;
@@ -451,7 +459,7 @@ export async function runManaged(
               runSignal,
               env,
               harness.desktop ? undefined : tail.append,
-              harness.desktop ? beforeLaunch : undefined,
+              beforeLaunch,
             ));
       if (!reply) throw new Error("Harness unavailable");
       if ("stopConfirmed" in reply)
@@ -599,10 +607,6 @@ export async function runManaged(
     for (const waiting of queue.waiting) {
       if (stopping.aborted || running.size >= capacity) return;
       if (!waiting.ready || running.has(waiting.id)) continue;
-      const saved: SessionSettings | null = await readJson(
-        join(root, "runs", waiting.id, "session.json"),
-      );
-      if (!saved) continue;
       if (
         config.harnesses[waiting.harness]?.desktop &&
         (!installed.includes(waiting.harness) ||
@@ -621,13 +625,32 @@ export async function runManaged(
       });
       if (!run?.answer || !run.externalRef) continue;
       track(run, waiting.task, requestStarted, async () => {
+        const saved: SessionSettings | null = await readJson(
+          join(root, "runs", run.id, "session.json"),
+        ).catch(() => {
+          throw new Usage("Die Sitzungsdatei ist nicht lesbar.");
+        });
+        if (
+          typeof saved?.workspace?.cwd !== "string" ||
+          [
+            saved.workspace.repo,
+            saved.workspace.branch,
+            saved.workspace.base,
+            saved.model,
+            saved.effort,
+          ].some((value) => value !== undefined && typeof value !== "string")
+        )
+          throw new Usage("Die Sitzungsdatei fehlt oder ist ungültig.");
         const { workspace } = saved;
         const cwd = await realpath(workspace.cwd).catch(() => {
           throw new Usage(
             "Das Arbeitsverzeichnis der Sitzung ist nicht erreichbar.",
           );
         });
-        const roots = [await realpath(root), ...config.allowedDirectories];
+        const localRoot = await realpath(root).catch(() => {
+          throw new Usage("Das Runner-Verzeichnis ist nicht erreichbar.");
+        });
+        const roots = [localRoot, ...config.allowedDirectories];
         if (
           !roots.some((path) => within(path, cwd)) ||
           (workspace.repo &&
@@ -635,8 +658,8 @@ export async function runManaged(
               within(path, workspace.repo ?? ""),
             ))
         )
-          throw new Error(
-            "The session directory is outside the current allowlist.",
+          throw new Usage(
+            "Das Sitzungsverzeichnis liegt außerhalb der erlaubten Verzeichnisse.",
           );
         return {
           session: { ...saved, workspace: { ...workspace, cwd } },
