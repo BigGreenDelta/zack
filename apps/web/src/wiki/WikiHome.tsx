@@ -80,14 +80,17 @@ export function WikiHome({
         meta={docs.length === 1 ? "1 Seite" : `${docs.length} Seiten`}
         actions={
           <>
-            <Button
-              icon={<IconPlus />}
-              shortcut="wiki.new"
-              onClick={() => void actions.create()}
-              className="max-sm:[&_kbd]:hidden"
-            >
-              Neue Seite
-            </Button>
+            {/* An empty wiki offers "Erste Seite anlegen" instead. */}
+            {docs.length > 0 && (
+              <Button
+                icon={<IconPlus />}
+                shortcut="wiki.new"
+                onClick={() => void actions.create()}
+                className="max-sm:[&_kbd]:hidden"
+              >
+                Neue Seite
+              </Button>
+            )}
             {treeButton}
           </>
         }
