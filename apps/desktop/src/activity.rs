@@ -179,11 +179,12 @@ impl State {
 
     /// The receipt the running undo was started for (the newest one when none runs).
     fn settle_undo(&mut self, remaining: Option<Undo>, done: bool) {
+        let remaining_was_some = remaining.is_some();
         let id = self.activity.running.take().or_else(|| self.activity.undo.last().map(|(id, _)| *id));
         if let Some(at) = self.activity.undo.iter().position(|(receipt, _)| Some(*receipt) == id) {
-            match remaining {
+            match remaining.and_then(|undo| still_open(undo, &self.activity.undo[at].1)) {
                 Some(undo) => self.activity.undo[at].1 = undo,
-                None if done => {
+                None if remaining_was_some || done => {
                     self.activity.undo.remove(at);
                 }
                 None => {}
@@ -239,6 +240,20 @@ impl State {
         }
         changed
     }
+}
+
+/// What an undo left to do, without the events pruned from its receipt meanwhile (reverted in
+/// Verlauf while the undo ran); `None` when nothing is left.
+fn still_open(mut remaining: Undo, receipt: &Undo) -> Option<Undo> {
+    let left = match (&mut remaining, receipt) {
+        (Undo::Wiki(action), Undo::Wiki(current)) => action.keep_events_of(current),
+        (Undo::Remote { events, inverse }, Undo::Remote { events: current, .. }) => {
+            events.retain(|event| current.contains(event));
+            !events.is_empty() || inverse.is_some()
+        }
+        _ => true,
+    };
+    left.then_some(remaining)
 }
 
 #[cfg(test)]
