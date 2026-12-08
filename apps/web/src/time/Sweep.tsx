@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { type KeyboardEvent, useId, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { errorText, opQuery } from "../lib/api";
 import { useActors } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
@@ -135,6 +135,12 @@ function WeekCard({
   const card = useRef<HTMLElement>(null);
   const id = useId();
   const name = person?.name ?? item.person;
+  // The next card takes the keys, unless the person is typing somewhere.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest("article"))
+      card.current?.focus({ preventScroll: true });
+  }, []);
   const capacity =
     sheet?.capacitySeconds.reduce((sum, value) => sum + value, 0) ?? 0;
   const max = Math.max(

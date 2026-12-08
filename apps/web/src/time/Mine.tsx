@@ -128,7 +128,6 @@ export function MyTime({
     if (next < week || next > weekEnd) setWeek(monday(next));
     setPicked(next);
   };
-  useShortcut("time.line", () => line.current?.focus());
   function arrows(event: KeyboardEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement;
     if (
@@ -273,6 +272,11 @@ function Now({
   const entry = timer?.entry ?? null;
   const ran = useRunSeconds(entry, timer?.clock);
   const reminder = useReminder();
+  // `e` is the line: focus it, or open it to switch while a timer runs.
+  useShortcut("time.line", () => {
+    if (timer?.entry && !switching) setSwitching(true);
+    else line.current?.focus();
+  });
   if (!timer) return null;
   if (!entry)
     return (
