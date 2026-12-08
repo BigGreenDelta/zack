@@ -53,7 +53,10 @@ function Zeit() {
   const tab = visible.find(({ id }) => id === search.tab)?.id ?? "tag";
   const setWeek = (next: string) => {
     void navigate({
-      search: (previous) => ({ ...previous, week: next }),
+      search: (previous) => ({
+        ...previous,
+        week: next === monday(today) ? undefined : next,
+      }),
       resetScroll: false,
     });
   };
