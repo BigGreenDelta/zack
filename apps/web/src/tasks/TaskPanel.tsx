@@ -30,7 +30,7 @@ import {
 import { Kbd } from "../ui/Kbd";
 import { Menu, Popover } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
-import { ringState } from "../ui/StateRing";
+import { ringState, StateRing } from "../ui/StateRing";
 import { TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import {
@@ -53,7 +53,6 @@ import {
   useApplyField,
 } from "./pickers";
 import { useTask } from "./queries";
-import { TaskCheck } from "./TaskRow";
 import { VoiceMemo } from "./VoiceMemo";
 
 /** The task panel. Opens on any page when the URL has `?t=<num>`. */
@@ -335,33 +334,37 @@ function PanelContent({ task }: { task: TaskDetail }) {
           />
         }
       >
-        <span
+        {/* The whole pill is the ring's button: click or Tab + Enter. */}
+        <button
+          type="button"
+          disabled={draft}
+          aria-label={`${task.blocker && !closed ? "Blockiert" : statusLabel[task.status]}: ${
+            task.status === "done" ? "wieder öffnen" : "als erledigt markieren"
+          }`}
+          title={
+            draft
+              ? undefined
+              : task.status === "done"
+                ? "Wieder öffnen"
+                : "Als erledigt markieren"
+          }
+          onClick={() =>
+            task.status === "done"
+              ? actions.setStatus(task, "todo", "Wieder geöffnet")
+              : actions.complete(task)
+          }
           className={cx(
-            "flex h-8 shrink-0 items-center gap-1 rounded-full bg-fill-2 pr-3.5 pl-[13px] text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] [--ring:18px] max-sm:[&>button]:[--ring:18px]",
+            "flex h-8 shrink-0 items-center gap-1 rounded-full bg-fill-2 pr-3.5 pl-[13px] text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none [--ring:18px] focus-visible:outline-solid hover-fine:enabled:bg-fill-3",
             task.blocker && !closed && "text-bernstein",
           )}
         >
-          <TaskCheck
-            status={task.status}
-            state={ringState(task)}
-            done={task.status === "done"}
-            label={
-              task.status === "done"
-                ? "Wieder öffnen"
-                : "Als erledigt markieren"
-            }
-            onClick={() =>
-              draft
-                ? undefined
-                : task.status === "done"
-                  ? actions.setStatus(task, "todo", "Wieder geöffnet")
-                  : actions.complete(task)
-            }
+          <StateRing
+            state={task.status === "done" ? "done" : ringState(task)}
           />
-          <span className="pl-1.5">
+          <span aria-hidden="true" className="pl-1.5">
             {task.blocker && !closed ? "Blockiert" : statusLabel[task.status]}
           </span>
-        </span>
+        </button>
         <span className="shrink-0 font-mono whitespace-nowrap text-meta text-text-2">
           {taskId(task.num)}
         </span>
