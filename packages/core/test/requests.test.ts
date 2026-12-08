@@ -1532,8 +1532,17 @@ it("shows request and linked inbox history only to participants", async () => {
     ...ctx(actor, hour),
     via: "ui" as const,
   });
+  const [historyAgent] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      handle: "history-requester",
+      name: "History requester",
+      ownerId: owner.id,
+    })
+    .returning();
   const preview = "Vertraulicher Freigabewert.";
-  const approval = await callOp(ctx(requester, hour), "request.approval", {
+  const approval = await callOp(ctx(historyAgent, hour), "request.approval", {
     deadline: question(hour).deadline,
     payload: {
       kind: "run-task",
