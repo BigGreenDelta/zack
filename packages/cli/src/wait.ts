@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { OpOutput } from "@zack/core";
 import {
@@ -98,13 +100,14 @@ export function sessionResume(args: string[]) {
   };
 }
 
+type AgentPage = Extract<OpOutput<"request.wait">, { events: unknown[] }>;
+type Delivery = AgentPage & { batchId: string };
+
 export async function waitForAgent(
   credentials: Credentials,
   since: string,
   signal: AbortSignal,
-  print: (
-    page: Extract<OpOutput<"request.wait">, { events: unknown[] }>,
-  ) => void | Promise<void>,
+  print: (page: Delivery) => void | Promise<void>,
 ) {
   const identity = await responseData<{ id: string }>(
     await fetchApi(
@@ -123,38 +126,67 @@ export async function waitForAgent(
     .update(JSON.stringify([credentials.url, identity.id, profile()]))
     .digest("hex");
   const path = join(directory, `wait-${key}.json`);
-  const cursor =
-    since === "last" ? ((await readJson(path))?.cursor ?? 0) : Number(since);
-  let retry = 500;
-  while (!signal.aborted) {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  // SQLite's kernel-backed writer lock is released even when the listener is killed.
+  const lock = new DatabaseSync(path + ".lock");
+  try {
     try {
-      const response = await fetchApi(
-        credentials.url,
-        "/api/v1/op/request.wait",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ since: cursor, seconds: 12 }),
-          signal,
-        },
-        credentials.token,
-      );
-      const page =
-        await responseData<
-          Extract<OpOutput<"request.wait">, { events: unknown[] }>
-        >(response);
-      if (page.events.length) {
-        await print(page);
-        await saveJson(path, { cursor: page.cursor });
-        return;
-      }
-      retry = 500;
+      lock.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
     } catch (error) {
-      if (signal.aborted) return;
-      if (!(error instanceof NetworkError)) throw error;
-      await delay(retry, undefined, { signal }).catch(() => undefined);
-      retry = Math.min(10000, retry * 2);
+      if (
+        error instanceof Error &&
+        /database is locked|database is busy/i.test(error.message)
+      )
+        throw new Usage("Another zack wait listener is using this checkpoint.");
+      throw error;
     }
+    const saved = since === "last" ? await readJson(path) : undefined;
+    const cursor = since === "last" ? (saved?.cursor ?? 0) : Number(since);
+    const deliver = async (batch: Delivery) => {
+      await print(batch);
+      await saveJson(path, { cursor: batch.cursor });
+    };
+    if (saved?.pending) return await deliver(saved.pending);
+
+    let retry = 500;
+    while (!signal.aborted) {
+      try {
+        const response = await fetchApi(
+          credentials.url,
+          "/api/v1/op/request.wait",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ since: cursor, seconds: 12 }),
+            signal,
+          },
+          credentials.token,
+        );
+        const page =
+          await responseData<
+            Extract<OpOutput<"request.wait">, { events: unknown[] }>
+          >(response);
+        if (page.events.length) {
+          const batchId = createHash("sha256")
+            .update(
+              JSON.stringify([key, page.events.map((event) => event.cursor)]),
+            )
+            .digest("hex");
+          const batch = { ...page, batchId };
+          await saveJson(path, { cursor, pending: batch });
+          await deliver(batch);
+          return;
+        }
+        retry = 500;
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!(error instanceof NetworkError)) throw error;
+        await delay(retry, undefined, { signal }).catch(() => undefined);
+        retry = Math.min(10000, retry * 2);
+      }
+    }
+  } finally {
+    lock.close();
   }
 }
 
