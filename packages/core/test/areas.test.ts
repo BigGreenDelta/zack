@@ -662,13 +662,11 @@ it.each([
         .update(schema.task)
         .set({ runPreference: preference })
         .where(eq(schema.task.id, task.id));
-      await database.db
-        .insert(schema.workerDelivery)
-        .values({
-          scope: workerId,
-          taskId: task.id,
-          nextAt: ctx().now.toISOString(),
-        });
+      await database.db.insert(schema.workerDelivery).values({
+        scope: workerId,
+        taskId: task.id,
+        nextAt: ctx().now.toISOString(),
+      });
       const snapshot = () =>
         Promise.all([
           database.db.query.worker.findFirst({
