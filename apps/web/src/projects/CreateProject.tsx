@@ -2,29 +2,31 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { ApiError, errorText } from "../lib/api";
+import { useProjects } from "../shell/data";
 import { type Project, type Tier, tierLabel } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
 import { IconPlus } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
-import { allProjectsQuery, existingProject, useProjectActions } from "./data";
+import {
+  archivedProjectsQuery,
+  existingProject,
+  useProjectActions,
+} from "./data";
 
 /**
  * What to do when the name is already a project: restore it from the
- * archive (into this area) or open it. Never an error sentence.
+ * archive (back into its own area) or open it. Never an error sentence.
  */
 function Existing({
   project,
-  tier,
   onDone,
 }: {
   project: Project;
-  tier: Tier;
   onDone: () => void;
 }) {
   const actions = useProjectActions();
   const navigate = useNavigate();
-  const elsewhere = project.tier !== tier;
   return (
     <div
       role="status"
@@ -33,9 +35,8 @@ function Existing({
       <span className="min-w-0 flex-1">
         {project.archivedAt ? (
           <>
-            „{project.name}“ liegt im Archiv
-            {elsewhere ? ` (zuletzt unter ${tierLabel[project.tier]})` : ""}.
-            Zurückgeholt steht es wieder unter {tierLabel[tier]}.
+            „{project.name}“ liegt im Archiv. Zurückgeholt steht es wieder unter{" "}
+            {tierLabel[project.tier]}.
           </>
         ) : (
           <>
@@ -48,7 +49,7 @@ function Existing({
           size="sm"
           onClick={() => {
             onDone();
-            void actions.restore(project, tier).catch(() => {});
+            void actions.restore(project).catch(() => {});
           }}
         >
           Wiederherstellen
@@ -89,8 +90,10 @@ export function CreateProject({
   onCreated: (slug: string) => void;
 }) {
   const actions = useProjectActions();
-  const all = useQuery(allProjectsQuery);
+  const active = useProjects().list;
+  const archived = useQuery(archivedProjectsQuery);
   const [name, setName] = useState("");
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existing, setExisting] = useState<Project | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -127,26 +130,38 @@ export function CreateProject({
     const value = name.trim();
     if (!value) return close();
     setError(null);
-    const known = existingProject(value, all.data ?? []);
+    const place = parent?.id ?? null;
+    const known = existingProject(
+      value,
+      [...active, ...(archived.data ?? [])],
+      place,
+    );
     if (known) return setExisting(known);
     setExisting(null);
-    const created = actions.create({ name: value, tier, parent });
-    created.then(
-      (project) => onCreated(project.slug),
+    // The line stays (disabled) until the server answers, so a failure keeps
+    // the name, the message and the way forward.
+    setPending(true);
+    actions.create({ name: value, tier, parent }).then(
+      (project) => {
+        setPending(false);
+        close();
+        onCreated(project.slug);
+      },
       async (failure) => {
-        setName(value);
-        onOpenChange(true);
+        setPending(false);
         // Someone else may have just archived or created it: look again.
         if (failure instanceof ApiError && failure.code === "conflict") {
-          const fresh = await all.refetch();
-          const found = existingProject(value, fresh.data ?? []);
+          const fresh = await archived.refetch();
+          const found = existingProject(
+            value,
+            [...active, ...(fresh.data ?? [])],
+            place,
+          );
           if (found) return setExisting(found);
         }
         setError(errorText(failure));
       },
     );
-    setName("");
-    onOpenChange(false);
   };
 
   return (
@@ -160,6 +175,7 @@ export function CreateProject({
           // biome-ignore lint/a11y/noAutofocus: opened on purpose to type a name
           autoFocus
           value={name}
+          disabled={pending}
           aria-label={label}
           aria-invalid={error ? true : undefined}
           placeholder={parent ? "Name des Unterprojekts" : "Name des Projekts"}
@@ -182,16 +198,36 @@ export function CreateProject({
               requestAnimationFrame(() => opener.current?.focus());
             }
           }}
-          onBlur={() => !name.trim() && !existing && close()}
+          onBlur={() => !name.trim() && !existing && !pending && close()}
           className="min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-text-3"
         />
         <span className="shrink-0 text-meta text-text-3 max-sm:hidden">
           {tierLabel[tier]}
         </span>
-        <Kbd keys={["Enter"]} />
+        <Kbd keys={["Enter"]} className="pointer-coarse:hidden" />
+      </div>
+      {/* Pointer and touch need buttons too, not only Enter and Esc. */}
+      <div className="mt-1.5 flex justify-end gap-1.5">
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={pending}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={close}
+        >
+          Abbrechen
+        </Button>
+        <Button
+          size="sm"
+          disabled={pending || !name.trim()}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={submit}
+        >
+          Anlegen
+        </Button>
       </div>
       <FieldMessage>{error}</FieldMessage>
-      {existing && <Existing project={existing} tier={tier} onDone={close} />}
+      {existing && <Existing project={existing} onDone={close} />}
     </div>
   );
 }

@@ -34,6 +34,18 @@ export function useActors() {
 
 export type ProjectNode = Project & { children: Project[] };
 
+/**
+ * The projects shown at the top level: those without a parent, and those
+ * whose parent is not in `list` (archived). The rail and the Projekte page
+ * share this rule.
+ */
+export function rootProjects<P extends Pick<Project, "id" | "parentId">>(
+  list: P[],
+) {
+  const ids = new Set(list.map((p) => p.id));
+  return list.filter((p) => !p.parentId || !ids.has(p.parentId));
+}
+
 export function useProjects() {
   const { data } = useQuery(shellQueries.projects);
   return useMemo(() => {
@@ -41,8 +53,8 @@ export function useProjects() {
     const bySlug = new Map<string, Project>(list.map((p) => [p.slug, p]));
     const byId = new Map<string, Project>(list.map((p) => [p.id, p]));
     const tree = (tier: Tier): ProjectNode[] =>
-      list
-        .filter((p) => p.tier === tier && !p.parentId)
+      rootProjects(list)
+        .filter((p) => p.tier === tier)
         .map((p) => ({
           ...p,
           children: list.filter((child) => child.parentId === p.id),

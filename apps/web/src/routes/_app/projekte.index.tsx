@@ -3,23 +3,24 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectArchive, useArchivedProjects } from "../../projects/Archive";
 import { CreateProject } from "../../projects/CreateProject";
-import { allProjectsQuery, useProjectActions } from "../../projects/data";
+import { archivedProjectsQuery, useProjectActions } from "../../projects/data";
 import { ProjectRow } from "../../projects/ProjectRow";
 import { ProjectSettings } from "../../projects/ProjectSettings";
 import { freshness } from "../../projects/time";
-import { useProjects } from "../../shell/data";
+import { rootProjects, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { tierHint } from "../../shell/terms";
 import { type Project, type Tier, tierLabel, tiers } from "../../tasks/model";
 import { Button } from "../../ui/Button";
 import { IconPlus } from "../../ui/icons";
+import { Menu } from "../../ui/Menu";
 
 export const Route = createFileRoute("/_app/projekte/")({
   validateSearch: (search: Record<string, unknown>): { neu?: true } =>
     search.neu === true ? { neu: true } : {},
   // The archive count is in the header; load it with the page so the
   // header does not grow after first paint.
-  loader: ({ context }) => context.queryClient.query(allProjectsQuery),
+  loader: ({ context }) => context.queryClient.query(archivedProjectsQuery),
   head: () => ({ meta: [{ title: "Projekte · Zack" }] }),
   component: Projects,
 });
@@ -28,10 +29,8 @@ type Node = Project & { children: Project[] };
 
 /** Roots per tier; a child whose parent is archived is shown as a root. */
 function buildTree(list: Project[]) {
-  const ids = new Set(list.map((p) => p.id));
   const byTier = new Map<Tier, Node[]>(tiers.map((tier) => [tier, []]));
-  for (const project of list) {
-    if (project.parentId && ids.has(project.parentId)) continue;
+  for (const project of rootProjects(list)) {
     byTier.get(project.tier)?.push({
       ...project,
       children: list.filter((child) => child.parentId === project.id),
@@ -156,14 +155,23 @@ function Projects() {
           </>
         }
         actions={
-          <Button
-            icon={<IconPlus size={14} />}
-            shortcut="project.new"
-            className="max-sm:[&_kbd]:hidden"
-            onClick={() => setCreating(createTier)}
-          >
-            Neues Projekt
-          </Button>
+          // Which area first: each one says what belongs there.
+          <Menu
+            label="Neues Projekt in …"
+            trigger={
+              <Button
+                icon={<IconPlus size={14} />}
+                shortcut="project.new"
+                className="max-sm:[&_kbd]:hidden"
+              >
+                Neues Projekt
+              </Button>
+            }
+            items={tiers.map((tier) => ({
+              label: `In ${tierLabel[tier]}`,
+              onSelect: () => setCreating(tier),
+            }))}
+          />
         }
       />
       <div className="flex flex-col gap-8">

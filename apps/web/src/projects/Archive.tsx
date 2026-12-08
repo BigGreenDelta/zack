@@ -1,22 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
 import { useProjects } from "../shell/data";
 import { type Project, tierLabel } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { IconChevron } from "../ui/icons";
-import { allProjectsQuery, useProjectActions } from "./data";
+import { archivedProjectsQuery, useProjectActions } from "./data";
 import { ago } from "./time";
 
+/** Archived projects, newest first (the server filters and sorts). */
 export function useArchivedProjects() {
-  const { data } = useQuery(allProjectsQuery);
-  return useMemo(
-    () =>
-      (data ?? [])
-        .filter((p) => p.archivedAt)
-        .sort((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "")),
-    [data],
-  );
+  return useQuery(archivedProjectsQuery).data ?? [];
 }
 
 function ArchivedRow({ project }: { project: Project }) {
