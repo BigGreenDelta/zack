@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
 import {
@@ -10,6 +10,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useShortcut } from "../keyboard/registry";
@@ -64,7 +65,17 @@ type TimerAction = {
   label: string;
 };
 
+const clockQueries = new Set([
+  "time.active",
+  "time.list",
+  "time.week",
+  "time.report",
+  "time.audit",
+  "time.overview",
+]);
+
 function useTimerStatus(zone: string) {
+  const client = useQueryClient();
   const { data, refetch } = useQuery({
     queryKey: timerKey,
     queryFn: async () => {
@@ -79,6 +90,7 @@ function useTimerStatus(zone: string) {
     },
   });
   const [day, setDay] = useState<string>();
+  const previousDay = useRef<string>(undefined);
   const clock = data?.clock;
   useEffect(() => {
     let alarm: ReturnType<typeof setTimeout>;
@@ -86,6 +98,13 @@ function useTimerStatus(zone: string) {
       if (!clock) return;
       const now = nowFrom(clock);
       const today = localDate(now, zone);
+      if (previousDay.current && previousDay.current !== today) {
+        void client.invalidateQueries({
+          predicate: ({ queryKey: [kind, name] }) =>
+            kind === "op" && typeof name === "string" && clockQueries.has(name),
+        });
+      }
+      previousDay.current = today;
       setDay(today);
       const midnight = Date.parse(
         dateTime(`${plusDays(today, 1)}T00:00`, zone),
@@ -115,7 +134,7 @@ function useTimerStatus(zone: string) {
       window.removeEventListener("pageshow", resume);
       window.removeEventListener("focus", resume);
     };
-  }, [clock, refetch, zone]);
+  }, [client, clock, refetch, zone]);
   return {
     entry: data?.entry ?? null,
     clock,
