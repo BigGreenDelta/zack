@@ -3,6 +3,7 @@ import { useProjects } from "../shell/data";
 import { type Project, tierLabel } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
+import { projectHues } from "../ui/hue";
 import { IconChevron } from "../ui/icons";
 import { archivedProjectsQuery, useProjectActions } from "./data";
 import { ago } from "./time";
@@ -12,12 +13,18 @@ export function useArchivedProjects() {
   return useQuery(archivedProjectsQuery).data ?? [];
 }
 
-function ArchivedRow({ project }: { project: Project }) {
+function ArchivedRow({
+  project,
+  fallback,
+}: {
+  project: Project;
+  fallback?: string;
+}) {
   const actions = useProjectActions();
   const { hue } = useProjects();
   return (
     <li className="flex min-h-12 items-center gap-3.5 rounded-[14px] py-1.5 pr-1.5 pl-4">
-      <Bead hue={hue(project.slug) ?? project.color ?? undefined} size={9} />
+      <Bead hue={hue(project.slug) ?? fallback} size={9} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-body font-medium text-text-2">
           {project.name}
@@ -58,6 +65,8 @@ export function ProjectArchive({
   onOpenChange: (open: boolean) => void;
 }) {
   const archived = useArchivedProjects();
+  // Same rule as everywhere: a stored colour, else a bead in list order.
+  const hues = projectHues(archived);
   if (!archived.length) return null;
   return (
     <section id="archiv" aria-labelledby="archiv-heading" className="mt-10">
@@ -91,7 +100,11 @@ export function ProjectArchive({
           </p>
           <ul id="archiv-list" className="flex flex-col gap-0.5">
             {archived.map((project) => (
-              <ArchivedRow key={project.id} project={project} />
+              <ArchivedRow
+                key={project.id}
+                project={project}
+                fallback={hues.get(project.id)}
+              />
             ))}
           </ul>
         </>
