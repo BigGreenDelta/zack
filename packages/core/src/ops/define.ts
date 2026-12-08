@@ -18,8 +18,8 @@ export type OpContext = {
   clock?: () => Date;
   readonly?: boolean;
   deadline?: DispatchDeadline;
-  /** Check bearer validity using the transaction that holds the write lock. */
-  revalidateBearer?: (db: Db) => Promise<Actor | null>;
+  /** Check credential validity using the transaction that holds the write lock. */
+  revalidateCredential?: (db: Db) => Promise<Actor | null>;
   origin?: string;
   /**
    * Set when a person approves a change an agent prepared. The event records

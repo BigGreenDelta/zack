@@ -47,7 +47,7 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
-import { publicActor } from "./people.ts";
+import { currentWriteActor, publicActor } from "./people.ts";
 import {
   listLinks,
   listWins,
@@ -209,27 +209,29 @@ const prime = defineOp({
       ]);
       // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
       const after = { seen: atBoundary.map(({ id }) => id) };
-      if (!ctx.readonly && ctx.deadline) {
-        remainingTime(ctx.deadline);
-        ctx.deadline.onWriteStart?.();
-      }
-      if (!ctx.readonly && checkpoint) {
-        if (new Date(checkpoint.at) <= now)
+      if (!ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now)) {
+        if (ctx.revalidateCredential) await currentWriteActor(ctx, db);
+        if (ctx.deadline) {
+          remainingTime(ctx.deadline);
+          ctx.deadline.onWriteStart?.();
+        }
+        if (checkpoint) {
           await db
             .update(s.event)
             .set({ at, after })
             .where(eq(s.event.id, checkpoint.id));
-      } else if (!ctx.readonly) {
-        await db.insert(s.event).values({
-          at,
-          op: primeCheckpoint,
-          via: ctx.via,
-          entity: "actor",
-          entityId: ctx.actor.id,
-          changes: [],
-          after,
-          summary: "",
-        });
+        } else {
+          await db.insert(s.event).values({
+            at,
+            op: primeCheckpoint,
+            via: ctx.via,
+            entity: "actor",
+            entityId: ctx.actor.id,
+            changes: [],
+            after,
+            summary: "",
+          });
+        }
       }
       return {
         actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),

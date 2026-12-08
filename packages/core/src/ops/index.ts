@@ -1,8 +1,6 @@
-import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
-import { actor } from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -24,7 +22,7 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
-import { peopleOps } from "./people.ts";
+import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
@@ -165,18 +163,7 @@ export async function invokeOpWithEvents(
     const result = await writeTransaction(
       ctx.db,
       async (db) => {
-        const current = ctx.revalidateBearer
-          ? await ctx.revalidateBearer(db)
-          : (
-              await db.select().from(actor).where(eq(actor.id, ctx.actor.id))
-            )[0];
-        if (ctx.revalidateBearer && (!current || current.id !== ctx.actor.id))
-          throw new OpError("unauthorized", "Supply a valid Zack token.");
-        if (!current || current.disabledAt)
-          throw new OpError(
-            "forbidden",
-            "This actor is disabled or no longer exists.",
-          );
+        const current = await currentWriteActor(ctx, db);
         const now = ctx.clock?.() ?? ctx.now;
         const audit = new Audit(db, identity(now.toISOString()));
         if (ctx.deadline) {
