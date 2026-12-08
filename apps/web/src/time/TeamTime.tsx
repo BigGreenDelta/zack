@@ -21,9 +21,9 @@ import {
   freezeReason,
   localDate,
   plusDays,
-  weekNumber,
 } from "./model";
 import { RangePicker, useRange } from "./Report";
+import { Sweep } from "./Sweep";
 import { CapacityBar, Quiet, TimeSection } from "./ui";
 import { WeekGrid } from "./Week";
 
@@ -78,7 +78,11 @@ export function TeamTime({
     grouped.set(key, list);
   }
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
+      <Sweep
+        pending={overview.data?.pendingWeeks ?? []}
+        open={(next) => setPicked(next)}
+      />
       <RangePicker model={range} />
       {!range.valid && (
         <FieldMessage>Wähle ein Enddatum nach dem Startdatum.</FieldMessage>
@@ -164,40 +168,6 @@ export function TeamTime({
           </div>
         </TimeSection>
         <div className="space-y-4">
-          <TimeSection title="Zur Freigabe">
-            {overview.data?.pendingWeeks.length === 0 && (
-              <Quiet>Keine Woche wartet auf Freigabe.</Quiet>
-            )}
-            <div className="divide-y divide-line">
-              {overview.data?.pendingWeeks.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 py-2.5"
-                >
-                  <span className="text-meta">
-                    <span className="font-semibold">
-                      {item.person
-                        ? (actors.byHandle.get(item.person)?.name ??
-                          item.person)
-                        : "Unbekannt"}
-                    </span>{" "}
-                    · KW {weekNumber(item.week)}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={!item.person}
-                    onClick={() => {
-                      if (item.person)
-                        setPicked({ actor: item.person, week: item.week });
-                    }}
-                  >
-                    Woche prüfen
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </TimeSection>
           <TimeSection title="Zeit auf Aufgaben">
             {!top.length && <Quiet>Keine Zeit auf Aufgaben im Zeitraum.</Quiet>}
             <div className="divide-y divide-line">
@@ -243,7 +213,6 @@ export function TeamTime({
             <details
               key={handle}
               className="rounded-card border border-line p-3"
-              open
             >
               <summary className="cursor-pointer text-meta font-semibold">
                 {actors.byHandle.get(handle)?.name ?? handle}{" "}

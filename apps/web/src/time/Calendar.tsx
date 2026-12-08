@@ -52,10 +52,13 @@ export function CalendarView({
   week,
   setWeek,
   today,
+  nav = true,
 }: {
   week: string;
   setWeek: (week: string) => void;
   today: string;
+  /** Off where the page already shows the week and its arrows. */
+  nav?: boolean;
 }) {
   const phone = usePhone();
   const me = useMe();
@@ -284,7 +287,9 @@ export function CalendarView({
   };
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 ${nav ? "" : "hidden"}`}
+      >
         <PeriodNav
           label={
             phone
