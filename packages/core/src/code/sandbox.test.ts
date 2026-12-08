@@ -45,6 +45,20 @@ it.each([
   });
 });
 
+it("calls registered hyphenated methods with bracket notation", async () => {
+  const report = await executeCode(
+    'return await zack.agent["action-policy"]()',
+    [
+      provider({
+        name: "agent.action-policy",
+        kind: "read",
+        invoke: async () => ({ data: "ok" }),
+      }),
+    ],
+  );
+  expect(report.result).toBe("ok");
+});
+
 it("has no module loader for path or network imports", async () => {
   for (const specifier of ["node:fs", "https://example.invalid/module.js"]) {
     const source = `return await import(${JSON.stringify(specifier)})`;
@@ -138,6 +152,20 @@ it("previews the first write after real reads without inventing write results", 
   });
   expect(invoke).not.toHaveBeenCalled();
   expect(result.result).toBeUndefined();
+});
+
+it("dispatches a registered hyphenated operation through bracket notation", async () => {
+  const report = await executeCode(
+    'return await zack.worker["set-default"]();',
+    [
+      provider({
+        name: "worker.set-default",
+        kind: "write",
+        invoke: async () => ({ data: "saved" }),
+      }),
+    ],
+  );
+  expect(report.result).toBe("saved");
 });
 
 it("combines a second registered namespace with Zack from TypeScript", async () => {

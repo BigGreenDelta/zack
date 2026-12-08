@@ -24,7 +24,7 @@ pub fn view(state: &State, look: Look) -> El {
                 .filter(|t| t.status != crate::api::Status::Draft)
                 .take(16usize.saturating_sub(done))
             {
-                blocks = blocks.child(day_block(Some(task)));
+                blocks = blocks.child(super::context::task(day_block(Some(task)), task));
             }
             let progress = row()
                 .key("day-blocks")
@@ -155,6 +155,24 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         }
         return list;
     }
+    if screen == Screen::Alle {
+        let keys = std::rc::Rc::new(tasks.iter().map(|task| (task.num, task.row_key())).collect::<Vec<_>>());
+        let keys_for_label = keys.clone();
+        let selected = keys.get(state.model.selected).map(|(_, key)| key.as_str());
+        return list.child(col().key("all-task-rows").w_full().gap(2.0)
+            .growth(rune::GrowthSpec::default())
+            .virtual_selected_row(selected)
+            .virtual_rows(keys.len(), 58.0,
+                move |_: &State, index| keys_for_label[index].1.clone().into(),
+                move |state: &State, index| {
+                    let num = keys[index].0;
+                    let data = state.model.data.as_ref().unwrap();
+                    data.tasks.iter().chain(&state.model.all_done)
+                        .find(|task| task.num == num)
+                        .map_or_else(el, |task| task_row(state, task, index, look))
+                },
+            ));
+    }
     let mut group = 0;
     for (index, task) in tasks.iter().enumerate() {
         let next = state.model.group(task);
@@ -223,6 +241,9 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         .key(task.row_key())
         .role("listitem")
         .label(&task.title)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 1.0, strom().alpha(0.7))
         .a11y_selected(selected)
         .w_full()
         .h(56.0)
@@ -349,12 +370,13 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     }
     item = item.child(right);
     let opened = task.clone();
-    item.on_press_tx(move |state: &mut State, tx| {
+    let item = item.on_press_tx(move |state: &mut State, tx| {
         if let Some(current) = state.model.tasks().iter().position(|task| task.id == opened.id) {
             state.model.selected = current;
         }
         state.open_panel(opened.clone(), tx);
-    })
+    });
+    super::context::task(item, task)
 }
 
 pub fn capsule(caption: &str, color: Color) -> El {
@@ -560,7 +582,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
             if task.priority == Priority::High {
                 card = card.border(1.0, glut().alpha(0.45));
             }
-            column = column.child(card);
+            column = column.child(super::context::task(card, task));
         }
         board = board.child(super::list_tools::target(column, state, status));
     }

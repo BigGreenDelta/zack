@@ -30,7 +30,7 @@ pub fn help(look: Look, (width, height): (f32, f32)) -> El {
         }
         groups = groups.child(group);
     }
-    let sheet = theme::sheet(
+    let sheet = theme::overlay_sheet(
         col()
             .key("keyboard-help")
             .role("dialog")
@@ -42,7 +42,6 @@ pub fn help(look: Look, (width, height): (f32, f32)) -> El {
             .gap(12.0)
             .radius(24.0)
             .modal_trap(),
-        look.blur,
     )
     .child(
         row()
@@ -70,7 +69,7 @@ pub fn help(look: Look, (width, height): (f32, f32)) -> El {
             })
             .child(groups),
     );
-    sheets::scrim("help-overlay", look).child(
+    sheets::scrim("help-overlay").child(
         col()
             .pin(Some(12.0), Some(20.0), Some(12.0), Some(20.0))
             .center()
@@ -137,6 +136,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
         })
         .gap(2.0);
     if let Some(data) = &state.model.data {
+        projects = projects.child(round("rail-new-project", "Neues Projekt", &icons::PLUS, State::new_project_from_rail));
         for project in &data.projects {
             let slug = project.slug.clone();
             let button = round(
@@ -147,7 +147,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
                     state.show_project(&slug, tx);
                 },
             );
-            projects = projects.child(button);
+            projects = projects.child(projects::context_menu(button, project));
         }
     }
     clear(

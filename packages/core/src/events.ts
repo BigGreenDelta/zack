@@ -52,6 +52,7 @@ const tables = {
   file: s.file,
   push_subscription: s.pushSubscription,
   agent_run: s.agentRun,
+  worker: s.worker,
   client: s.client,
   time_settings: s.timeSettings,
   time_entry: s.timeEntry,
@@ -73,6 +74,8 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  request: s.request,
+  request_secret: s.requestSecret,
   invitation: s.invitation,
 };
 export type Entity = keyof typeof tables;
@@ -104,6 +107,19 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     return rest;
   }
   if (entity === "push_subscription") return { id: row.id };
+  if (entity === "agent_run") {
+    const {
+      resumeAnswer: _answer,
+      outputTail: _output,
+      turnLeaseId: _lease,
+      ...rest
+    } = row;
+    return rest;
+  }
+  if (entity === "request_secret") {
+    const { sealed: _sealed, ...rest } = row;
+    return rest;
+  }
   // A restored invitation must not revive its link: send it again instead.
   if (entity === "invitation") {
     const { tokenHash: _tokenHash, ...rest } = row;
@@ -222,24 +238,32 @@ export class Audit {
       })
       .returning();
     this.eventIds.push(record.id);
-    const taskId = (change.after ?? change.before)?.taskId;
     if (record.entity !== "idea_round_vote") {
-      this.events.push({
-        entity: record.entity,
-        id: record.entityId,
-        op: record.op,
-        actorId: record.actorId,
-        ...(typeof taskId === "string" ? { taskId } : {}),
-        ...(this.changes.some(
-          (item) =>
-            (item.entity === "actor" &&
-              (!item.after || Boolean(item.after.disabledAt))) ||
-            (item.entity === "api_token" &&
-              (!item.after || Boolean(item.after.revokedAt))),
-        )
-          ? { accessChanged: true }
-          : {}),
-      });
+      const wake = [
+        change,
+        ...this.changes.filter(
+          (other) => other !== change && other.entity === "request",
+        ),
+      ];
+      const accessChanged = this.changes.some(
+        (item) =>
+          (item.entity === "actor" &&
+            (!item.after || Boolean(item.after.disabledAt))) ||
+          (item.entity === "api_token" &&
+            (!item.after || Boolean(item.after.revokedAt))),
+      );
+      for (const item of wake) {
+        const { taskId, runId } = item.after ?? item.before ?? {};
+        this.events.push({
+          entity: item === change ? record.entity : "request",
+          id: item.id,
+          op: record.op,
+          actorId: record.actorId,
+          ...(typeof taskId === "string" ? { taskId } : {}),
+          ...(typeof runId === "string" ? { runId } : {}),
+          ...(accessChanged ? { accessChanged: true } : {}),
+        });
+      }
     }
     this.changes = [];
     return record;
@@ -265,6 +289,19 @@ export class Audit {
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
     if (change.irreversible) return;
+    if (
+      entity === "request" &&
+      change.after?.consumedAt &&
+      !change.before?.consumedAt
+    )
+      conflict("Consumed approval is irreversible.");
+    if (
+      entity === "request" &&
+      (change.before?.handoff || change.after?.handoff)
+    )
+      conflict("Manage handoffs through request operations.");
+    if (entity === "request_secret")
+      conflict("Credential delivery and expiry are irreversible.");
     if (entity === "push_subscription")
       conflict("Manage push devices through the push operations.");
     const table: Identifiable = tables[entity];

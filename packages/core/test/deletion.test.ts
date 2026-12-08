@@ -389,8 +389,59 @@ it("protects client detachment, supports undo, and forbids project and client de
   const draft = await callOp(ctx(agent), "task.create", {
     title: "My own draft",
   });
+  await expect(
+    callOp(ctx(agent), "task.delete", { id: draft.num }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await op("agent.autonomy", { preset: "approval" });
+  const preview = await callOp(ctx(agent), "task.delete", {
+    id: draft.num,
+    dryRun: true,
+  });
+  const payload = preview.approvalPayload;
+  expect(payload).toMatchObject({ kind: "delete", target: "task.delete" });
+  if (!payload) throw new Error("Missing deletion approval preview.");
+  const approval = await callOp(ctx(agent), "request.approval", {
+    payload,
+    deadline: new Date(+ctx(agent).now + 60_000).toISOString(),
+  });
+  await op("request.answer", { id: approval.id, verdict: "yes" });
+  const otherDraft = await callOp(ctx(agent), "task.create", {
+    title: draft.title,
+  });
+  for (const input of [
+    { id: otherDraft.num },
+    { id: draft.num, time: "detach" as const },
+  ])
+    await expect(
+      callOp(ctx(agent), "task.delete", input),
+    ).rejects.toMatchObject({ code: "conflict" });
+  await op("agent.action-policy", {
+    agent: agentResult.handle,
+    actionKind: "delete",
+    mode: "never",
+  });
+  await expect(
+    callOp(ctx(agent), "task.delete", { id: draft.num }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await op("agent.action-policy", {
+    agent: agentResult.handle,
+    actionKind: "delete",
+    mode: "approval",
+  });
   const gone = await callOp(ctx(agent), "task.delete", { id: draft.num });
   await callOp(ctx(agent), "history.revert", { id: gone.eventId ?? "" });
+  await expect(
+    callOp(ctx(agent), "task.delete", { id: draft.num }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await op("agent.autonomy", { preset: "self" });
+  await op("agent.action-policy", {
+    agent: agentResult.handle,
+    actionKind: "delete",
+    mode: "self",
+  });
+  await expect(
+    callOp(ctx(agent), "task.delete", { id: otherDraft.num }),
+  ).resolves.toMatchObject({ deleted: expect.any(Array) });
   const deleted = await op("client.delete", {
     client: client.id,
     detachProjects: true,
@@ -863,4 +914,57 @@ it("previews, moves and restores Ideen, Asse and routine dependencies with a pro
     expect.objectContaining({ kind: "routine_run", count: 1 }),
   );
   await undo(routineRemoved.eventId);
+});
+
+it("indexes an approved removal by the deleted link and keeps approval spent after undo", async () => {
+  const created = await op("agent.create", { handle: "link-deleter" });
+  const agent = await database.db.query.actor.findFirst({
+    where: eq(s.actor.id, created.id),
+  });
+  if (!agent) throw new Error("Missing agent.");
+  await op("agent.action-policy", {
+    agent: agent.handle,
+    actionKind: "delete",
+    mode: "approval",
+  });
+  const a = await op("project.create", {
+    slug: "link-a",
+    name: "Link A",
+    tier: "firma",
+  });
+  const b = await op("project.create", {
+    slug: "link-b",
+    name: "Link B",
+    tier: "firma",
+  });
+  const link = await callOp(ctx(agent), "link.add", {
+    from: `project:${a.slug}`,
+    to: `project:${b.slug}`,
+    label: "Uses",
+  });
+  const id = link.id;
+  const preview = await callOp(ctx(agent), "link.remove", { id, dryRun: true });
+  if (!preview.approvalPayload) throw new Error("Missing deletion preview.");
+  const approval = await callOp(ctx(agent), "request.approval", {
+    payload: preview.approvalPayload,
+    deadline: new Date(+now + 60_000).toISOString(),
+  });
+  await op("request.answer", { id: approval.id, verdict: "yes" });
+  const removed = await callOp(ctx(agent), "link.remove", { id });
+  const events = await op("history.list", {
+    entity: "portfolio_link",
+    entityId: id,
+  });
+  expect(events).toContainEqual(
+    expect.objectContaining({ id: removed.eventId, op: "link.remove" }),
+  );
+  await callOp(ctx(agent), "history.revert", { id: removed.eventId ?? "" });
+  expect(
+    await database.db.query.portfolioLink.findFirst({
+      where: eq(s.portfolioLink.id, id),
+    }),
+  ).toBeDefined();
+  await expect(callOp(ctx(agent), "link.remove", { id })).rejects.toMatchObject(
+    { code: "conflict" },
+  );
 });
