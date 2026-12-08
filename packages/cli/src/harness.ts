@@ -250,6 +250,7 @@ type Session = {
   session?: string;
   model?: string;
   effort?: string;
+  gitCommonDir?: string;
 };
 
 function decode(
@@ -302,6 +303,12 @@ export async function executeHarness(
     session: session.session ?? "",
   };
   const options = [
+    ...(harness.format === "codex" && session.gitCommonDir
+      ? [
+          "-c",
+          `sandbox_workspace_write.writable_roots=${JSON.stringify([session.gitCommonDir])}`,
+        ]
+      : []),
     ...(harness.modelFlag && session.model
       ? [harness.modelFlag, session.model]
       : []),

@@ -310,6 +310,23 @@ export async function runManaged(
       if (!harness || !executable) throw new Error("Harness unavailable");
       await mkdir(folder, { recursive: true, mode: 0o700 });
       const prepared = await prepare(runSignal);
+      const gitCommonDir =
+        name === "codex" && prepared.session.workspace.repo
+          ? await realpath(
+              await git(prepared.session.workspace.cwd, runSignal, [
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+              ]),
+            )
+          : undefined;
+      if (
+        gitCommonDir &&
+        !config.allowedDirectories.some((path) => within(path, gitCommonDir))
+      )
+        throw new Usage(
+          "The Git common directory is outside allowedDirectories.",
+        );
       await heartbeat(true);
       if (performance.now() >= leaseEnd) active.abort();
       runSignal.throwIfAborted();
@@ -331,6 +348,7 @@ export async function runManaged(
           session: prepared.resume,
           model: session.model,
           effort: session.effort,
+          gitCommonDir,
         },
         runSignal,
         env,
