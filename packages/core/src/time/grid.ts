@@ -350,7 +350,7 @@ const set = defineOp({
     description: description.optional(),
     defaultDescription: description
       .optional()
-      .describe("Description to use when there is no existing one."),
+      .describe("Used when the cell has no description yet."),
   }),
   async handler(ctx, input) {
     const person = await subject(ctx, input.actor, true);

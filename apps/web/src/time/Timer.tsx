@@ -295,57 +295,57 @@ export function TimeProvider({ children }: { children: ReactNode }) {
       {children}
       {enabled && (
         <>
-        <TimerShortcut />
-        {entry && clock && (
-          <RunningTitle startedAt={entry.startedAt} clock={clock} />
-        )}
-        <Dialog
-          open={Boolean(quick)}
-          onOpenChange={(open) => !open && setQuick(undefined)}
-          title={quick?.text ? "Zeit erfassen" : "Woran arbeitest du?"}
-          placement="top"
-          className="overflow-visible"
-        >
-          {quick && (
-            <div className="p-4 pt-3">
-              <TimeLine
-                autoFocus
-                initial={quick.text}
-                day={quick.day}
-                onDone={() => setQuick(undefined)}
+          <TimerShortcut />
+          {entry && clock && (
+            <RunningTitle startedAt={entry.startedAt} clock={clock} />
+          )}
+          <Dialog
+            open={Boolean(quick)}
+            onOpenChange={(open) => !open && setQuick(undefined)}
+            title={quick?.text ? "Zeit erfassen" : "Woran arbeitest du?"}
+            placement="top"
+            className="overflow-visible"
+          >
+            {quick && (
+              <div className="p-4 pt-3">
+                <TimeLine
+                  autoFocus
+                  initial={quick.text}
+                  day={quick.day}
+                  onDone={() => setQuick(undefined)}
+                />
+              </div>
+            )}
+          </Dialog>
+          <Dialog
+            open={asking && Boolean(entry)}
+            onOpenChange={setAsking}
+            title="Was ist passiert?"
+            placement="top"
+          >
+            {asking && entry && (
+              <RunAway entry={entry} onDone={() => setAsking(false)} />
+            )}
+          </Dialog>
+          <Dialog
+            open={Boolean(confirm)}
+            onOpenChange={(open) => {
+              if (!open && !busy) setConfirm(undefined);
+            }}
+            title={confirm?.start ? "Timer wechseln" : "Timer stoppen"}
+          >
+            {confirm?.entry && (
+              <StopDescription
+                entry={confirm.entry}
+                switching={Boolean(confirm.start)}
+                busy={busy}
+                confirm={async (text) => {
+                  await perform(confirm, text);
+                  setConfirm(undefined);
+                }}
               />
-            </div>
-          )}
-        </Dialog>
-        <Dialog
-          open={asking && Boolean(entry)}
-          onOpenChange={setAsking}
-          title="Was ist passiert?"
-          placement="top"
-        >
-          {asking && entry && (
-            <RunAway entry={entry} onDone={() => setAsking(false)} />
-          )}
-        </Dialog>
-        <Dialog
-          open={Boolean(confirm)}
-          onOpenChange={(open) => {
-            if (!open && !busy) setConfirm(undefined);
-          }}
-          title={confirm?.start ? "Timer wechseln" : "Timer stoppen"}
-        >
-          {confirm?.entry && (
-            <StopDescription
-              entry={confirm.entry}
-              switching={Boolean(confirm.start)}
-              busy={busy}
-              confirm={async (text) => {
-                await perform(confirm, text);
-                setConfirm(undefined);
-              }}
-            />
-          )}
-        </Dialog>
+            )}
+          </Dialog>
         </>
       )}
     </TimeContext.Provider>

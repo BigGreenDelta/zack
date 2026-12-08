@@ -23,7 +23,7 @@ cpSync(migrationsFolder, before, { recursive: true });
 const journal = join(before, "meta", "_journal.json");
 const entries = JSON.parse(readFileSync(journal, "utf8"));
 entries.entries = entries.entries.filter(
-  (entry: { tag: string }) => entry.tag < "0015",
+  (entry: { tag: string }) => entry.tag < "0018",
 );
 writeFileSync(journal, JSON.stringify(entries));
 

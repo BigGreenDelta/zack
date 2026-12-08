@@ -83,7 +83,8 @@ export async function sealCredential(
 export const getSecret = defineOp({
   name: "secret.get",
   kind: "write",
-  summary: "One-use delivery via private REST or CLI. MCP shows instructions.",
+  summary:
+    "Fetch a delivered credential once by CLI or private REST. MCP returns the command.",
   positional: ["ref"],
   input: z.strictObject({
     ref: z

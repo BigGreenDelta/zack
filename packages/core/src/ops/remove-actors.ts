@@ -547,7 +547,7 @@ async function removeActor(
 }
 
 async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
-  const [login, sessions, devices, slack] = await Promise.all([
+  const [login, sessions, devices, slack, pins] = await Promise.all([
     actor.userId
       ? ctx.db.query.user.findFirst({ where: eq(s.user.id, actor.userId) })
       : undefined,
@@ -563,6 +563,9 @@ async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
     ctx.db.query.slackMember.findFirst({
       where: eq(s.slackMember.actorId, actor.id),
     }),
+    ctx.db.query.docPin.findMany({
+      where: eq(s.docPin.actorId, actor.id),
+    }),
   ]);
   const emails = [
     ...new Set(
@@ -571,6 +574,14 @@ async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
       ),
     ),
   ];
+  // An invitation allows the address and points at the person: it goes too.
+  plan.remove(
+    "invitation",
+    await ctx.db.query.invitation.findMany({
+      where: eq(s.invitation.actorId, actor.id),
+    }),
+    ({ email }) => email,
+  );
   plan.add(
     "moved",
     "blocked sign-in",
@@ -596,6 +607,7 @@ async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
       "Sessions are revoked permanently. Sign in again after access is restored.",
     );
   plan.remove("push_subscription", devices, undefined, true);
+  plan.remove("doc_pin", pins);
   if (devices.length)
     plan.irreversible("Push devices must be registered again.");
   const slackOn = await isAreaOn(ctx.db, "slack");
