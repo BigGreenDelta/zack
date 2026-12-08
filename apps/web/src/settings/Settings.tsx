@@ -12,6 +12,7 @@ import { toast } from "../ui/Toast";
 import { PushSettings } from "./PushSettings";
 import { type Prefs, setPref, usePrefs } from "./prefs";
 import { completeTick, copyTick } from "./sound";
+import { VersionLine } from "./VersionLine";
 
 /** The server's rule for handles (`slug` in packages/core). */
 export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
@@ -188,6 +189,7 @@ function SettingsForm({ close }: { close: () => void }) {
           Abmelden
         </Button>
       </div>
+      <VersionLine />
     </div>
   );
 }

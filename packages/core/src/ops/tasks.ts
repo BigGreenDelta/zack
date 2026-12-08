@@ -18,7 +18,7 @@ import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
-import { humanAssignment } from "./dispatch-policy.ts";
+import { dispatchableTask } from "./dispatch-policy.ts";
 import {
   actorRef,
   addComment,
@@ -48,6 +48,9 @@ import {
   today,
   workspaceUrl,
 } from "./fields.ts";
+
+import { closeTaskRequests } from "./requests.ts";
+import { inheritedStand, requireStand, taskStand } from "./task-stand.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
   "todo",
@@ -284,6 +287,8 @@ const taskCardFields = {
   expiresAt: s.task.expiresAt,
   trashedAt: s.task.trashedAt,
   blocker: s.task.blocker,
+  stand: s.task.stand,
+  clarifications: s.task.clarifications,
   updatedAt: s.task.updatedAt,
   voiceFileId: s.source.voiceFileId,
   idea: s.idea.num,
@@ -348,11 +353,9 @@ export async function listTasks(
         next || input.dispatchable ? isNull(s.task.blocker) : undefined,
         input.dispatchable
           ? and(
-              eq(s.task.weight, "easy"),
-              humanAssignment(s.task.id),
+              dispatchableTask(ctx.actor.id),
               sql`${s.project.id} is not null`,
-              isNull(s.project.archivedAt),
-              sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,
+              isNull(s.task.runPreference),
             )
           : undefined,
       ),
@@ -436,6 +439,14 @@ export async function transition(
   if (next === "done") await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
+    runPreference:
+      assigneeId !== undefined && assigneeId !== task.assigneeId
+        ? null
+        : undefined,
+    stand:
+      assigneeId !== undefined && assigneeId !== task.assigneeId
+        ? inheritedStand(task)
+        : undefined,
     status: next,
     updatedAt: stamp(ctx),
     plannedOn:
@@ -451,6 +462,8 @@ export async function transition(
     approvedAt: action === "approve" ? stamp(ctx) : null,
     approvedBy: action === "approve" ? ctx.actor.id : null,
   });
+  if (next === "trash" || task.status === "trash")
+    await closeTaskRequests(ctx, task.id);
   if (task.status === "draft")
     await clearTaskInbox(ctx, task, "draft", action ?? "closed");
   if (task.status === "backlog")
@@ -545,6 +558,9 @@ const get = defineOp({
         assigneeRemovedAt: assignee.removedAt,
         creatorName: creator.name,
         creatorRemovedAt: creator.removedAt,
+        agentDelivery: sql<
+          "webhook" | "slack" | null
+        >`${assignee.workerDelivery}->>'mode'`,
       })
       .from(s.task)
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
@@ -789,6 +805,12 @@ const setStatus = defineOp({
         validation("note: Keep the proof on one line.");
       checkText(ctx, "comment", note);
     }
+    if (
+      closing ||
+      (status === "review" && task.status !== "review") ||
+      (task.status === "doing" && status !== "doing")
+    )
+      requireStand(ctx, task);
     const result = await transition(ctx, task, status);
     if (note) await addComment(ctx, result, { body: note });
     return result;
@@ -840,13 +862,14 @@ const release = defineOp({
       );
     if (!claimableStatuses.includes(task.status))
       conflict("Diese Aufgabe kann gerade nicht an die Pinnwand zurück.");
+    requireStand(ctx, task);
     const released = await transition(ctx, task, "todo", { assigneeId: null });
     for (const kind of ["assigned", "answer"] as const)
       await clearTaskInbox(ctx, task, kind, "released");
     return released;
   },
 });
-const assignTask = defineOp({
+export const assignTask = defineOp({
   name: "task.assign",
   summary: "Assign or unassign a task.",
   kind: "write",
@@ -865,8 +888,12 @@ const assignTask = defineOp({
       validation("Nur Menschen können große Aufgaben von der Pinnwand nehmen.");
     const assigneeId = person?.id ?? null;
     if (task.assigneeId === assigneeId) return task;
+    // Claiming an unassigned task begins work. Any other agent reassignment leaves work behind.
+    if (task.assigneeId || assigneeId !== ctx.actor.id) requireStand(ctx, task);
     const changed = await ctx.audit.update("task", task, {
       assigneeId,
+      runPreference: null,
+      stand: inheritedStand(task),
       plannedOn:
         task.status !== "todo"
           ? undefined
@@ -933,6 +960,7 @@ const decline = defineOp({
     const assigneeId = recipient.id;
     if (assigneeId === ctx.actor.id)
       conflict("There is nothing to hand back.", "Delete or finish the task.");
+    requireStand(ctx, task);
     const comment = reason ? `Zurückgegeben: ${reason}` : "Zurückgegeben.";
     checkText(ctx, "comment", comment);
     const changed =
@@ -940,6 +968,8 @@ const decline = defineOp({
         ? await transition(ctx, task, "todo", { assigneeId })
         : await ctx.audit.update("task", task, {
             assigneeId,
+            runPreference: null,
+            stand: inheritedStand(task),
             updatedAt: stamp(ctx),
           });
     for (const kind of ["assigned", "answer"] as const)
@@ -1255,6 +1285,7 @@ export const taskOps = [
   update,
   setStatus,
   claim,
+  taskStand,
   release,
   assignTask,
   decline,

@@ -277,7 +277,7 @@ fn node(state: &State, data: &Snapshot, num: u32, at: [f32; 2], zoom: f32) -> El
     if selected {
         node = lit(node).border(1.0, strom().alpha(0.7));
     }
-    node.child(
+    let node = node.child(
         col()
             .key(format!("graph-open-{num}"))
             .role("button")
@@ -337,7 +337,8 @@ fn node(state: &State, data: &Snapshot, num: u32, at: [f32; 2], zoom: f32) -> El
                     if selected { strom() } else { text_2() },
                 )),
         ),
-    )
+    );
+    super::context::task_number(node, num)
 }
 
 fn details(state: &State, data: &Snapshot, links: &[Link], num: u32) -> El {
@@ -641,7 +642,7 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
             editor.kind == kind,
         ));
     }
-    let sheet = theme::sheet(
+    let sheet = theme::overlay_sheet(
         col()
             .key("graph-link-editor")
             .w_full()
@@ -656,7 +657,6 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
             .modal_tx(true, |s: &mut State, tx| {
                 s.close_graph_editor(tx);
             }),
-        look.blur,
     )
     .child(label(title, PANEL, text_1()).wrap())
     .children(
@@ -692,7 +692,7 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
         },
     )));
     Some(
-        super::sheets::scrim("graph-link-overlay", look).child(
+        super::sheets::scrim("graph-link-overlay").child(
             col()
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .padding(16.0)

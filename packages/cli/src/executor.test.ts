@@ -44,6 +44,9 @@ const fixture = (executor: Job["executor"]): Job => ({
   id: randomUUID(),
   task: 1,
   repo,
+  baseCommit: execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim(),
   executor,
   prompt: "Edit the repo",
   branch: "zack/proof",
@@ -230,5 +233,36 @@ sleep 30
       outcome: "blocked",
       evidence: expect.stringContaining("Zeitlimit erreicht"),
     });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "starts from the approved commit after HEAD advances",
+  async () => {
+    const baseCommit = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    const job = { ...fixture("claude"), baseCommit };
+    execFileSync("git", [
+      "-C",
+      repo,
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "New unreviewed HEAD",
+    ]);
+    await writeFile(
+      join(bin, "claude"),
+      `#!/bin/sh
+git rev-parse HEAD > ../launched-commit
+echo '{"structured_output":{"outcome":"blocked","bullets":[],"evidence":"Fixture","branch":"","pr":null}}'
+`,
+      { mode: 0o755 },
+    );
+    await saveJson(join(folder, "job.json"), job);
+    await worker(folder);
+    expect(
+      (await readFile(join(folder, "launched-commit"), "utf8")).trim(),
+    ).toBe(baseCommit);
   },
 );

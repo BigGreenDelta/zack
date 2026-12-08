@@ -218,7 +218,7 @@ fn recent_tile(doc: &model::DocItem, data: Option<&crate::api::Snapshot>) -> El 
     let project = doc.project.as_ref().and_then(|slug| data.and_then(|d| d.projects.iter().find(|p| &p.slug == slug)));
     let hue = project.map_or(hex("#dfe6f5"), |p| project_hue(data, p));
     let slug = doc.slug.clone();
-    tile(
+    let card = tile(
         col()
             .key(format!("wiki-recent-{}", doc.slug))
             .role("link")
@@ -250,7 +250,8 @@ fn recent_tile(doc: &model::DocItem, data: Option<&crate::api::Snapshot>) -> El 
             .child(label(project.map_or("Allgemein", |p| p.name.as_str()), META, text_2()).truncate().shrink().min_w(0.0))
             .child(el().grow(1.0))
             .children(ago(Some(&doc.updated_at)).map(|age| label(age, META, text_3()))),
-    )
+    );
+    document_menu(card, &doc.id, &doc.slug, None)
 }
 
 // ── Tree ─────────────────────────────────────────────────────────────────────────────────────
@@ -365,18 +366,10 @@ fn creating_row(state: &State, depth: usize) -> El {
                         true
                     }
                     _ => false,
-                })
-                .on_focus_change(|s: &mut State, focused: bool, tx: &mut Tx| {
-                    // Leaving the field creates the document if it has a title, as on the web.
-                    if !focused && s.wiki.creating.is_some() {
-                        if s.wiki.creating.as_ref().is_some_and(|c| !c.title.text.trim().is_empty()) {
-                            s.wiki_submit_create(tx);
-                        } else {
-                            s.wiki.creating = None;
-                        }
-                    }
                 }),
         )
+        .child(round("wiki-create-submit", "Dokument anlegen", &icons::CHECK, State::wiki_submit_create))
+        .child(round("wiki-create-cancel", "Entwurf verwerfen", &icons::CLOSE, State::wiki_cancel_create))
 }
 
 fn rows(state: &State) -> El {
@@ -442,7 +435,12 @@ fn rows(state: &State) -> El {
         if dropping {
             head = head.fill(strom().alpha(0.15));
         }
-        let mut block = col().key(format!("wiki-block-{section_key}")).w_full().gap(1.0).child(head);
+        let head = collection_menu(head.focusable(true).label(&section.label), state, project);
+        let mut block = col()
+            .key(format!("wiki-block-{section_key}"))
+            .w_full()
+            .gap(1.0)
+            .child(head);
         if creating.is_some_and(|c| c.parent.is_none() && c.project == section.project) {
             block = block.child(creating_row(state, 0));
         }
@@ -585,14 +583,107 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
     if active {
         item = lit(item);
     }
-    match zone {
-        Some(Zone::Inside) => item.fill(strom().alpha(0.15)).border(1.5, strom().alpha(0.6)),
+    let item = match zone {
+        Some(Zone::Inside) => item
+            .fill(strom().alpha(0.15))
+            .border(1.5, strom().alpha(0.6)),
         Some(zone) => {
             let line_ = el().h(2.0).radius(1.0).fill(strom()).pin(Some(10.0 + indent), if zone == Zone::Before { Some(-1.0) } else { None }, Some(4.0), if zone == Zone::After { Some(-1.0) } else { None });
             item.child(line_)
         }
         None => item,
-    }
+    };
+    document_menu(item, &doc.id, &doc.slug, kids.then_some(expanded))
+}
+
+fn document_menu(element: El, id: &str, slug: &str, expanded: Option<bool>) -> El {
+    use super::context::{Item, references, with_checked_menu};
+    let (id, slug) = (id.to_owned(), slug.to_owned());
+    let (live_id, live_slug) = (id.clone(), slug.clone());
+    with_checked_menu(
+        element,
+        move |s| {
+            s.wiki
+                .list()
+                .iter()
+                .any(|doc| doc.id == live_id && doc.slug == live_slug)
+        },
+        move |state| {
+            let opened = slug.clone();
+            let mut items = vec![Item::new("Seite öffnen", move |s, tx| {
+                s.wiki_open(&opened, tx)
+            })];
+            if let Some(expanded) = expanded {
+                let id = id.clone();
+                items.push(Item::new(
+                    if expanded {
+                        "Unterdokumente zuklappen"
+                    } else {
+                        "Unterdokumente aufklappen"
+                    },
+                    move |s, _| s.wiki_toggle(&id, None),
+                ));
+            }
+            if !state.wiki.locked {
+                let parent = slug.clone();
+                items.push(Item::new("Unterdokument anlegen …", move |s, tx| {
+                    s.wiki_start_create(Some(parent.clone()), None, tx)
+                }));
+                if state.wiki.current() == Some(slug.as_str()) {
+                    let current = slug.clone();
+                    items.push(Item::new("Versionen", move |s, tx| {
+                        if s.wiki.current() == Some(current.as_str()) {
+                            s.wiki_history(tx);
+                        }
+                    }));
+                }
+            }
+            items.extend(references(id.clone(), format!("/wiki/{slug}")));
+            if !state.wiki.locked {
+                let archived = slug.clone();
+                items.push(
+                    Item::new("Archivieren", move |s, tx| {
+                        s.wiki_archive(&archived, tx);
+                    })
+                    .danger(),
+                );
+            }
+            items
+        },
+    )
+}
+
+fn collection_menu(head: El, state: &State, project: Option<String>) -> El {
+    use super::context::{Item, link_items, references, with_checked_menu};
+    let id = project.as_ref().and_then(|slug| {
+        state.model.data.as_ref()?.projects.iter().find(|p| &p.slug == slug).map(|p| p.id.clone())
+    });
+    let live_project = project.clone().zip(id.clone());
+    with_checked_menu(
+        head,
+        move |s| {
+            live_project.as_ref().is_none_or(|(slug, id)| {
+                s.model.data.as_ref().is_some_and(|data| {
+                    data.projects.iter().any(|p| &p.slug == slug && &p.id == id)
+                })
+            })
+        },
+        move |state| {
+            let mut items = Vec::new();
+            if !state.wiki.locked {
+                let scope = project.clone();
+                items.push(Item::new("Neues Dokument …", move |s, tx| {
+                    s.wiki_start_create(None, scope.clone(), tx)
+                }));
+            }
+            if let Some(id) = &id {
+                items.extend(references(id.clone(), "/wiki".into()));
+            } else {
+                items.extend(link_items("/wiki".into()));
+            }
+            items
+        },
+    )
 }
 
 // ── Page ─────────────────────────────────────────────────────────────────────────────────────
@@ -658,20 +749,20 @@ fn top_bar(state: &State, page: &Page, wide: bool) -> El {
     );
     for parent in model::ancestors(state.wiki.list(), page.doc.parent_id.as_deref()) {
         let slug = parent.slug.clone();
-        trail = trail.child(label("/", META, text_3())).child(
-            label(&parent.title, META_STRONG, text_2())
-                .key(format!("wiki-crumb-{}", parent.slug))
-                .role("link")
-                .label(&parent.title)
-                .focusable(true)
-                .press_on_return()
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-                .radius(4.0)
-                .px(4.0).hover_fill(fill_2())
-                .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx)),
-        );
+        let crumb = label(&parent.title, META_STRONG, text_2())
+            .key(format!("wiki-crumb-{}", parent.slug))
+            .role("link")
+            .label(&parent.title)
+            .focusable(true)
+            .press_on_return()
+            .truncate()
+            .shrink()
+            .min_w(0.0)
+            .radius(4.0)
+            .px(4.0).hover_fill(fill_2())
+            .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx));
+        trail = trail.child(label("/", META, text_3()))
+            .child(document_menu(crumb, &parent.id, &parent.slug, None));
     }
     let edit_button = if page.preview.is_some() || state.wiki.locked {
         el()
@@ -680,6 +771,14 @@ fn top_bar(state: &State, page: &Page, wide: bool) -> El {
     } else {
         ghost("wiki-edit", "Bearbeiten", Some(&PEN), |s: &mut State, tx| s.wiki_edit(true, tx))
     };
+    let page_actions = row().gap(8.0).center_y()
+        .child(status(page))
+        .child(edit_button)
+        .child(round("wiki-versions-open", "Versionen", &icons::HISTORY, |s: &mut State, tx| s.wiki_history(tx)))
+        .child(round("wiki-more", "Mehr", &MORE, |s: &mut State, _| {
+            s.wiki.page_menu = !s.wiki.page_menu;
+            s.wiki.project_menu = false;
+        }));
     row()
         .key("wiki-bar")
         .w_full()
@@ -689,13 +788,7 @@ fn top_bar(state: &State, page: &Page, wide: bool) -> El {
         .center_y()
         .children((!wide).then(drawer_button))
         .child(trail)
-        .child(status(page))
-        .child(edit_button)
-        .child(round("wiki-versions-open", "Versionen", &icons::HISTORY, |s: &mut State, tx| s.wiki_history(tx)))
-        .child(round("wiki-more", "Mehr", &MORE, |s: &mut State, _| {
-            s.wiki.page_menu = !s.wiki.page_menu;
-            s.wiki.project_menu = false;
-        }))
+        .child(document_menu(page_actions, &page.doc.id, page.slug(), None))
 }
 
 fn banner(key: &str, text: El, actions: El, warn: bool) -> El {
@@ -1072,8 +1165,8 @@ fn separator() -> El {
     el().w_full().h(1.0).my(4.0).fill(line())
 }
 
-fn menu(key: &str, anchor: String, look: Look, items: Vec<El>) -> El {
-    float(
+fn menu(key: &str, anchor: String, items: Vec<El>) -> El {
+    floating_overlay(
         col()
             .key(key)
             .role("menu")
@@ -1082,7 +1175,6 @@ fn menu(key: &str, anchor: String, look: Look, items: Vec<El>) -> El {
             .gap(1.0)
             .radius(14.0)
             .anchored(anchor, Side::Bottom, Align::End, 6.0),
-        look.blur,
     )
     .children(items)
 }
@@ -1167,7 +1259,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     }
     let top = cx.chrome_insets();
     let top = if top.trailing > 0.0 { top.height + 6.0 } else { 10.0 };
-    let mut sheet = theme::sheet(
+    let mut sheet = theme::overlay_sheet(
         col()
             .key("wiki-versions-sheet")
             .role("dialog")
@@ -1178,7 +1270,6 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             .radius(22.0)
             .pt(10.0)
             .pb(6.0),
-        look.blur,
     )
     .child(
         row()
@@ -1195,8 +1286,8 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             })),
     )
     .child(list);
-    sheet = if look.reduced { sheet.transition(Transition::opacity()) } else { sheet.transition(Transition::offset(36.0, 0.0).combined(Transition::opacity())) };
-    el().key("wiki-versions-overlay")
+    sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(36.0, 0.0));
+    overlay_fade(el().key("wiki-versions-overlay"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(|s: &mut State, _| {
             if let Some(page) = &mut s.wiki.page {
@@ -1206,7 +1297,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
         .child(sheet)
 }
 
-fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
+fn slash_menu(page: &Page, cx: &Cx<State>) -> Option<El> {
     let slash = page.slash.as_ref()?;
     let caret = cx.caret("wiki-body")?;
     let items = edit::filter(&slash.query);
@@ -1240,7 +1331,7 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
         list = list.child(entry);
     }
     Some(
-        float(
+        floating_overlay(
             col()
                 .key("wiki-slash")
                 .role("listbox")
@@ -1251,7 +1342,6 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
                 .padding(6.0)
                 .radius(14.0)
                 .scroll(ScrollSpec { stick_bottom: false }),
-            look.blur,
         )
         .child(list),
     )
@@ -1262,7 +1352,7 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
 pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
     let mut out = Vec::new();
     if !wide(cx) && state.wiki.drawer {
-        let mut drawer = theme::sheet(
+        let mut drawer = theme::overlay_sheet(
             col()
                 .key("wiki-drawer-sheet")
                 .role("dialog")
@@ -1272,14 +1362,13 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                 .w(320.0)
                 .radius(26.0)
                 .pt(16.0),
-            look.blur,
         )
         .child(tree(state, look));
         if !look.reduced {
-            drawer = drawer.transition(Transition::offset(-36.0, 0.0).combined(Transition::opacity()));
+            drawer = super::sheets::overlay_motion(drawer, look, Transition::offset(-36.0, 0.0));
         }
         out.push(
-            el().key("wiki-drawer-overlay")
+            overlay_fade(el().key("wiki-drawer-overlay"))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex("#020309").alpha(0.6)).on_press_tx(|s: &mut State, _| s.wiki.drawer = false))
                 .child(drawer),
@@ -1294,7 +1383,6 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             out.push(menu(
                 "wiki-row-menu",
                 format!("doc-menu-{slug}"),
-                look,
                 vec![
                     menu_item("wiki-row-add".into(), "Unterdokument", Some(&icons::PLUS), false, true, move |s: &mut State, tx| s.wiki_start_create(Some(add.clone()), None, tx)),
                     separator(),
@@ -1311,7 +1399,6 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             out.push(menu(
                 "wiki-page-menu",
                 "wiki-more".into(),
-                look,
                 vec![
                     menu_item("wiki-page-child".into(), "Unterdokument", Some(&icons::PLUS), false, true, move |s: &mut State, tx| {
                         s.wiki.page_menu = false;
@@ -1348,7 +1435,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             }
             out.push(dismiss());
             out.push(
-                float(
+                floating_overlay(
                     col()
                         .key("wiki-project-menu")
                         .role("menu")
@@ -1360,12 +1447,11 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                         .radius(14.0)
                         .scroll(ScrollSpec { stick_bottom: false })
                         .anchored("wiki-project", Side::Bottom, Align::Start, 6.0),
-                    look.blur,
                 )
                 .children(items),
             );
         }
-        out.extend(slash_menu(page, look, cx));
+        out.extend(slash_menu(page, cx));
         if page.history.is_some() {
             out.push(versions(state, page, look, cx));
         }
