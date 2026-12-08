@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { opQuery } from "../lib/api";
 import { StateRing } from "../ui/StateRing";
-import { useActors, useProjects } from "./data";
+import { useActors, useMe, useProjects } from "./data";
 import { useNewTask } from "./new-task";
 
 const anyTask = opQuery("task.list", {
@@ -11,7 +11,25 @@ const anyTask = opQuery("task.list", {
   limit: 1,
 });
 const docs = opQuery("doc.list", { limit: 1 });
-const DISMISSED = "zack.firstSteps";
+/** Per account in this browser: steps once done, and whether it was put away. */
+type Saved = { done: string[]; hidden: boolean };
+const key = (actorId: string) => `zack.firstSteps.${actorId}`;
+function load(actorId: string): Saved {
+  try {
+    const raw = localStorage.getItem(key(actorId));
+    if (raw) return { done: [], hidden: false, ...JSON.parse(raw) };
+  } catch {
+    // Unavailable or unreadable: start fresh.
+  }
+  return { done: [], hidden: false };
+}
+function save(actorId: string, saved: Saved) {
+  try {
+    localStorage.setItem(key(actorId), JSON.stringify(saved));
+  } catch {
+    // Private mode: it holds for this visit.
+  }
+}
 
 function Step({
   done,
@@ -59,30 +77,42 @@ export function FirstSteps() {
   const tasks = useQuery(anyTask);
   const wiki = useQuery(docs);
   const newTask = useNewTask();
-  const [dismissed, setDismissed] = useState(true);
-  useEffect(() => {
-    try {
-      setDismissed(localStorage.getItem(DISMISSED) === "1");
-    } catch {
-      setDismissed(false);
-    }
-  }, []);
-  if (!tasks.data || !wiki.data) return null;
-  const steps = {
+  const me = useMe();
+  // Read after mount: the server render cannot see this browser's storage.
+  const [saved, setSaved] = useState<Saved | null>(null);
+  useEffect(() => setSaved(load(me.id)), [me.id]);
+  const live = {
     project: projects.length > 0,
-    task: tasks.data.length > 0,
+    task: (tasks.data?.length ?? 0) > 0,
     team: humans.length > 1,
     agent: agents.length > 0,
   };
+  // A step once done stays done: archiving the last project or disabling
+  // the last agent does not bring the card back.
+  const newlyDone = saved
+    ? Object.entries(live)
+        .filter(([step, done]) => done && !saved.done.includes(step))
+        .map(([step]) => step)
+    : [];
+  useEffect(() => {
+    if (!saved || !newlyDone.length) return;
+    const next = { ...saved, done: [...saved.done, ...newlyDone] };
+    save(me.id, next);
+    setSaved(next);
+  }, [saved, newlyDone, me.id]);
+  if (!saved || !tasks.data || !wiki.data) return null;
+  const steps = Object.fromEntries(
+    Object.entries(live).map(([step, done]) => [
+      step,
+      done || saved.done.includes(step),
+    ]),
+  ) as typeof live;
   const all = Object.values(steps).every(Boolean);
-  if (dismissed || all) return null;
+  if (saved.hidden || all) return null;
   const hide = () => {
-    setDismissed(true);
-    try {
-      localStorage.setItem(DISMISSED, "1");
-    } catch {
-      // Private mode: it stays hidden for this visit.
-    }
+    const next = { ...saved, hidden: true };
+    save(me.id, next);
+    setSaved(next);
   };
   return (
     <section
