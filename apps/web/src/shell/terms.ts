@@ -17,6 +17,9 @@ export const terms = {
   wiki: "Wissen des Teams, für Menschen und Agents.",
   verlauf:
     "Jede Änderung, auch von Agents. Was sich zurücknehmen lässt, hat einen Pfeil zurück.",
+  zeit: "Deine Arbeitszeit: Timer, Tag, Woche und Auswertung.",
+  ideen:
+    "Ideen festhalten, die riskanteste Annahme mit einem Experiment prüfen, dann bauen, parken oder verwerfen.",
   agents: "Agents verbinden: Prompt kopieren, Tokens, was sie zuletzt taten.",
   fokus: "Woran ein Produkt gerade vor allem arbeitet: Sales oder Produkt.",
   stand:
@@ -28,6 +31,17 @@ export const terms = {
   verlaengern: "Hält die Aufgabe 7 weitere Tage im Backlog.",
   archiv:
     "Archivierte Projekte sind überall sonst ausgeblendet. Aufgaben und Verlauf bleiben erhalten.",
+} as const;
+
+/** The views of the Ideen page, one line each. */
+export const ideaViewHint = {
+  wand: "Jede Idee als Karte, neu festgehaltene zuerst (Funke).",
+  pipeline: "Ideen nach Stufe: Funke, Auswahl, Validierung, Bauen.",
+  matrix: "Wert gegen Aufwand, aus den Bewertungen des Teams.",
+  experimente:
+    "Laufende Tests einer Annahme. Zählt nur Einsatz (Geld, Termin, echte Daten), keine bloße Meinung.",
+  archiv: "Geparkte und verworfene Ideen, mit Grund.",
+  vorlagen: "Fertige Abläufe für Experimente; sie legen die Aufgaben an.",
 } as const;
 
 /** What each area of projects is for, next to every place it is chosen. */

@@ -24,6 +24,8 @@ import {
 import { WandView } from "../../ideas/WandView";
 import { useShortcut } from "../../keyboard/registry";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { ideaViewHint } from "../../shell/terms";
+import { PageTabs } from "../../ui/PageTabs";
 
 type IdeenSearch = { ansicht?: IdeaView };
 
@@ -94,23 +96,17 @@ function IdeenPage() {
             · {ideas.length} gesamt
           </span>
         }
-        actions={
-          <div className="no-scrollbar max-w-full overflow-x-auto">
-            <fieldset className="segmented min-w-max">
-              <legend className="sr-only">Ansicht</legend>
-              {ideaViews.map((view) => (
-                <button
-                  key={view}
-                  type="button"
-                  aria-pressed={view === ansicht}
-                  onClick={() => setView(view)}
-                  className="segment outline-none focus-visible:outline-solid max-sm:px-3"
-                >
-                  {ideaViewLabel[view]}
-                </button>
-              ))}
-            </fieldset>
-          </div>
+        tabs={
+          <PageTabs
+            label="Ansicht"
+            tabs={ideaViews.map((view) => ({
+              id: view,
+              label: ideaViewLabel[view],
+              hint: ideaViewHint[view],
+            }))}
+            value={ansicht}
+            onChange={setView}
+          />
         }
       />
 

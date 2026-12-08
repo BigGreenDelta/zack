@@ -45,14 +45,14 @@ export const navGroups: NavGroup[] = [
       { to: "/inbox", label: "Inbox", icon: IconInbox, shortcut: "nav.inbox", hint: terms.inbox },
       { to: "/pinnwand", label: "Pinnwand", icon: IconPin, shortcut: "nav.pinnwand", hint: terms.pinnwand },
       { to: "/backlog", label: "Backlog", icon: IconBacklog, shortcut: "nav.backlog", hint: terms.backlog },
-      { to: "/zeit", label: "Zeit", icon: IconClock, shortcut: "nav.zeit" },
+      { to: "/zeit", label: "Zeit", icon: IconClock, shortcut: "nav.zeit", hint: terms.zeit },
     ],
   },
   {
     label: "Überblick",
     items: [
       { to: "/projekte", label: "Projekte", icon: IconFolder, shortcut: "nav.projekte", hint: terms.projekte, tree: true },
-      { to: "/ideen", label: "Ideen", icon: IconBulb, shortcut: "nav.ideen" },
+      { to: "/ideen", label: "Ideen", icon: IconBulb, shortcut: "nav.ideen", hint: terms.ideen },
       { to: "/asse", label: "Asse", icon: IconAsse, shortcut: "nav.asse" },
       { to: "/alle", label: "Alle", icon: IconAll, shortcut: "nav.alle", hint: terms.alle },
       { to: "/team", label: "Team", icon: IconTeam, shortcut: "nav.team", hint: terms.team },

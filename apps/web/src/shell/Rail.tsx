@@ -394,11 +394,11 @@ export function Rail({
                 ? "min-h-[min(150px,100%)] shrink"
                 : "shrink-0",
               index > 0 &&
-                "mt-4 short:mt-2 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
+                "mt-4 short:mt-1.5 short:border-t short:border-line short:pt-1.5 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
             )}
           >
             {group.label && (
-              <h2 className="mx-2.5 mb-1 shrink-0 text-eyebrow font-medium text-[rgb(230_236_255/0.62)] rail-collapsed:sr-only">
+              <h2 className="mx-2.5 mb-1 shrink-0 text-eyebrow font-medium text-[rgb(230_236_255/0.62)] short:sr-only rail-collapsed:sr-only">
                 {group.label}
               </h2>
             )}

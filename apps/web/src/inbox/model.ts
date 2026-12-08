@@ -182,6 +182,6 @@ export function cardLabels(card: Pick<InboxCard, "kind" | "options">) {
   return card.options?.length ? { ...labels, accept: null } : labels;
 }
 
-/** Kinds whose "Später" only moves the card to the back of the stack. */
+/** Kinds whose ← ("Überspringen") only moves the card to the back of the stack. */
 export const skipsOnLater = (kind: InboxKind) =>
   kind !== "assigned" && kind !== "answer";

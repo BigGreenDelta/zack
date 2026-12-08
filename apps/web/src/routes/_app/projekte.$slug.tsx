@@ -114,30 +114,30 @@ function ProjectPage() {
       <div className="mb-6">
         <StandCard project={project} hue={hue(project.slug)} />
         <ProjectTime project={project} />
-      {linkedIdeas.length > 0 && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
-          <span className="text-text-3">Herkunft aus Ideenbörse:</span>
-          {linkedIdeas.map((idea) => (
-            <Link
-              key={idea.id}
-              to="/ideen/$ref"
-              params={{ ref: ideaId(idea.num) }}
-              className="glass-tile inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] text-text transition-colors hover-fine:brightness-120"
-            >
-              <span className="font-mono text-[12px] text-text-3">
-                {ideaId(idea.num)}
-              </span>
-              <span className="max-w-[260px] truncate font-medium">
-                {idea.title}
-              </span>
-              <span className="text-[12px] text-minze">
-                {idea.evidence.einsatz} Einsatz · {idea.evidence.total} Belege
-              </span>
-            </Link>
-          ))}
-        </div>
-      )}
-      <ProjectAssets slug={slug} />
+        {linkedIdeas.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
+            <span className="text-text-3">Herkunft aus Ideenbörse:</span>
+            {linkedIdeas.map((idea) => (
+              <Link
+                key={idea.id}
+                to="/ideen/$ref"
+                params={{ ref: ideaId(idea.num) }}
+                className="glass-tile inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] text-text transition-colors hover-fine:brightness-120"
+              >
+                <span className="font-mono text-[12px] text-text-3">
+                  {ideaId(idea.num)}
+                </span>
+                <span className="max-w-[260px] truncate font-medium">
+                  {idea.title}
+                </span>
+                <span className="text-[12px] text-minze">
+                  {idea.evidence.einsatz} Einsatz · {idea.evidence.total} Belege
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+        <ProjectAssets slug={slug} />
       </div>
       <div role="tabpanel" aria-label={tabs.find((t) => t.id === tab)?.label}>
         {tab === "aufgaben" && (
