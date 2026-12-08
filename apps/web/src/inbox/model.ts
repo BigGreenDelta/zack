@@ -37,6 +37,7 @@ const rank: Record<InboxKind, number> = {
   time_submitted: 7,
   time_rejected: 8,
   memory_digest: 9,
+  notice: 10,
 };
 
 /** Cards in the order things arrived, oldest first. */
@@ -49,24 +50,27 @@ export function buildCards(items: InboxItem[]): InboxCard[] {
       item.task == null &&
       item.idea == null &&
       !item.portfolioSuggestionId &&
-      !digest
+      !digest &&
+      item.kind !== "notice"
     )
       continue;
     const key = digest
       ? `memory_digest:${item.memoryDigestId}`
-      : item.portfolioSuggestionId
-        ? `portfolio:${item.portfolioSuggestionId}`
-        : item.kind === "suggestion" || item.kind === "mention"
-          ? `${item.kind}:${item.commentId}`
-          : item.kind === "experiment_due"
-            ? `experiment_due:${item.experimentId}`
-            : item.kind === "idea_revisit"
-              ? `idea_revisit:${item.ideaId}`
-              : item.kind === "idea_draft"
-                ? `idea_draft:${item.ideaId}`
-                : item.kind === "idea_suggestion"
-                  ? `idea_suggestion:${item.ideaCommentId}`
-                  : `task:${item.taskId}`;
+      : item.kind === "notice"
+        ? `notice:${item.id}`
+        : item.portfolioSuggestionId
+          ? `portfolio:${item.portfolioSuggestionId}`
+          : item.kind === "suggestion" || item.kind === "mention"
+            ? `${item.kind}:${item.commentId}`
+            : item.kind === "experiment_due"
+              ? `experiment_due:${item.experimentId}`
+              : item.kind === "idea_revisit"
+                ? `idea_revisit:${item.ideaId}`
+                : item.kind === "idea_draft"
+                  ? `idea_draft:${item.ideaId}`
+                  : item.kind === "idea_suggestion"
+                    ? `idea_suggestion:${item.ideaCommentId}`
+                    : `task:${item.taskId}`;
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
   const cards = [...groups].map(([key, group]): InboxCard => {
@@ -107,6 +111,7 @@ export const eyebrow: Record<InboxKind, string> = {
   idea_draft: "Ideen-Vorschlag",
   idea_suggestion: "Ideen-Vorschlag",
   memory_digest: "Gedächtnis",
+  notice: "Hinweis",
 };
 
 export type DirectionLabel = { label: string; hint?: string } | null;
@@ -124,6 +129,12 @@ export const directionLabels: Record<
     accept: null,
     pass: null,
     drop: { label: "Erledigt" },
+  },
+  notice: {
+    later: { label: "Später", hint: "Überspringen" },
+    accept: { label: "Einstellungen" },
+    pass: null,
+    drop: { label: "Gelesen" },
   },
   assigned: {
     later: { label: "Backlog", hint: "für später" },

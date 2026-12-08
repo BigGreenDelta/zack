@@ -917,13 +917,24 @@ export function isDocStale(
 }
 
 /** A compact excerpt around the first matching query word. */
+/** Markdown syntax removed, so a snippet reads as plain text. */
+function plainText(markdown: string) {
+  return markdown
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)?/g, "$1")
+    .replace(/^\s*(?:[#>]+|[-*+]|\d+[.)]|- \[[ xX]\])\s+/gm, "")
+    .replace(/[*_`~=]{1,3}|<\/?[A-Za-z][^>]*>/g, "");
+}
+
 export function buildSnippet(
   texts: Array<string | null | undefined>,
   query: string,
   maxLen = 180,
-): string {
+  /** Null instead of the opening text when the query is not in the text. */
+  matchOnly = false,
+): string | null {
   const combined = texts
     .filter((t): t is string => Boolean(t?.trim()))
+    .map(plainText)
     .join(" · ")
     .replace(/\s+/g, " ")
     .trim();
@@ -936,9 +947,11 @@ export function buildSnippet(
     if (at >= 0 && (hit < 0 || at < hit)) hit = at;
   }
   if (hit < 0)
-    return combined.length <= maxLen
-      ? combined
-      : `${combined.slice(0, maxLen - 1).trimEnd()}…`;
+    return matchOnly
+      ? null
+      : combined.length <= maxLen
+        ? combined
+        : `${combined.slice(0, maxLen - 1).trimEnd()}…`;
   const start = Math.max(0, hit - 40);
   const slice = combined.slice(start, start + maxLen).trim();
   return `${start > 0 ? "…" : ""}${slice}${start + maxLen < combined.length ? "…" : ""}`;
@@ -1182,8 +1195,10 @@ export async function searchMemory(
       entityType: d.entityType,
       project: d.project,
       snippet: buildSnippet(
-        [d.standMd, entryByDoc.get(d.id), d.standMd ? null : d.bodyMd],
+        [d.standMd, entryByDoc.get(d.id), d.bodyMd],
         q,
+        180,
+        true,
       ),
       verifiedAt: d.verifiedAt,
       stale: isDocStale(d, settings, ctx.now),

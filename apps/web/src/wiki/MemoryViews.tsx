@@ -4,7 +4,7 @@ import { opQuery } from "../lib/api";
 import { ImportReview } from "./ImportReview";
 import { MemoryArchive } from "./MemoryArchive";
 
-/** The two quiet views behind the page tree: archive and import review. */
+/** The two quiet views behind the page tree: what rests or fades, and import review. */
 export type MemoryView = "archiv" | "import";
 
 export const memoryViews: readonly MemoryView[] = ["archiv", "import"];
@@ -18,12 +18,9 @@ export function MemoryViewLinks() {
   const link =
     "rounded-md px-2.5 py-1 text-meta text-text-3 outline-none transition-colors hover-fine:text-text-2 focus-visible:outline-solid";
   return (
-    <nav
-      aria-label="Weitere Wiki-Ansichten"
-      className="flex flex-wrap gap-1 pt-2"
-    >
+    <nav aria-label="Weitere Wiki-Ansichten" className="flex flex-wrap gap-1">
       <Link to="/wiki" search={{ ansicht: "archiv" }} className={link}>
-        Archiv & Ruhend
+        Ruhend & Verblasst
       </Link>
       {batches.length > 0 && (
         <Link to="/wiki" search={{ ansicht: "import" }} className={link}>

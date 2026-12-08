@@ -3,6 +3,8 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
 import { useCallback } from "react";
 import { ideaId } from "../ideas/model";
+import { op } from "../lib/api";
+import { openSettings } from "../settings/Settings";
 import { shellQueries } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
@@ -52,6 +54,18 @@ export function useResolveCard() {
             input: { id: card.row.id, action: "done" },
             undoLabel: "Tagesübersicht erledigt",
           });
+          return true;
+        } catch {
+          cache(card.items, "show");
+          return false;
+        }
+      }
+      if (card.kind === "notice") {
+        if (dir !== "accept" && dir !== "drop") return false;
+        cache(card.items, "hide");
+        try {
+          await op("inbox.clear", { id: card.row.id, action: "read" });
+          if (dir === "accept") openSettings();
           return true;
         } catch {
           cache(card.items, "show");

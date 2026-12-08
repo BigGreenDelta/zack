@@ -379,6 +379,7 @@ async function prepareDispatch(
 
 const preview = defineOp({
   name: "run.preview",
+  mcp: "code-only",
   summary: "Read the exact action for a runner approval.",
   kind: "read",
   positional: ["task", "executor", "runner"],
@@ -391,6 +392,7 @@ const preview = defineOp({
 
 const start = defineOp({
   name: "run.start",
+  mcp: "code-only",
   summary: "Claim an eligible assigned task with a worker execution lease.",
   kind: "write",
   positional: ["task", "executor", "runner"],
@@ -485,6 +487,7 @@ const start = defineOp({
 
 const heartbeat = defineOp({
   name: "run.heartbeat",
+  mcp: "code-only",
   summary: "Renew a run lease and check for cancellation.",
   kind: "write",
   positional: ["id", "runner"],
@@ -540,6 +543,7 @@ const heartbeat = defineOp({
 
 const finish = defineOp({
   name: "run.finish",
+  mcp: "code-only",
   summary: "Record the outcome and send successful work to human review.",
   kind: "write",
   positional: ["id", "runner", "outcome"],
@@ -810,6 +814,7 @@ const finish = defineOp({
 
 const cancel = defineOp({
   name: "run.cancel",
+  mcp: "code-only",
   summary: "Request cancellation of an active run.",
   kind: "write",
   positional: ["id"],
@@ -866,6 +871,7 @@ async function finishWaitingCancellation(
 
 const resume = defineOp({
   name: "run.resume",
+  mcp: "code-only",
   summary:
     "Queue an answer for the waiting harness session. Use plain text without credentials.",
   kind: "write",
@@ -894,6 +900,7 @@ const resume = defineOp({
 
 const continueRun = defineOp({
   name: "run.continue",
+  mcp: "code-only",
   summary: "Claim a queued answer and renew the lease on its original session.",
   kind: "write",
   positional: ["id", "runner"],

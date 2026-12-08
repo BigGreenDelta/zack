@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   type DragEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -16,7 +17,11 @@ import { useProjects } from "../shell/data";
 import { cx } from "../ui/cx";
 import {
   IconChevron,
+  IconFolder,
+  IconForward,
+  IconLink,
   IconMore,
+  IconPin,
   IconPlus,
   IconSearch,
   IconTrash,
@@ -24,12 +29,21 @@ import {
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { Menu } from "../ui/Menu";
-import { docsQuery, type Target, useWikiActions } from "./actions";
-import { onNewDocRequest } from "./layout-state";
+import { Tooltip } from "../ui/Tooltip";
+import { ArchiveLink, useArchived } from "./Archive";
+import {
+  copyText,
+  docsQuery,
+  pageUrl,
+  type Target,
+  useWikiActions,
+} from "./actions";
 import { MemoryViewLinks } from "./MemoryViews";
+import { MovePicker } from "./MovePicker";
 import {
   ancestors,
   buildSections,
+  matchesTitle,
   type Section,
   type TreeNode,
   visibleRows,
@@ -38,7 +52,6 @@ import {
 const COLLAPSED_KEY = "zack.wiki.collapsed";
 const DRAG_TYPE = "application/x-zack-doc";
 
-type Creating = { parent: TreeNode | null; project: string | null };
 type Drop = { id: string; zone: "before" | "inside" | "after" } | null;
 
 function useCollapsed() {
@@ -51,7 +64,7 @@ function useCollapsed() {
       // Unreadable storage: everything starts expanded.
     }
   }, []);
-  const update = (next: Set<string>) => {
+  const update = (next: ReadonlySet<string>) => {
     setCollapsed(next);
     try {
       localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
@@ -62,7 +75,7 @@ function useCollapsed() {
   return [collapsed, update] as const;
 }
 
-/** The documents as sections and trees, from the cached list. */
+/** The pages as sections and trees, from the cached list. */
 export function useSections() {
   const { data: docs = [] } = useQuery(docsQuery);
   const { list: projects } = useProjects();
@@ -75,84 +88,98 @@ export function useSections() {
 
 const rowBase =
   "group/row relative flex h-[34px] items-center rounded-[10px] text-[14px] font-medium outline-none transition-colors duration-150 pointer-coarse:h-11 pointer-coarse:text-body";
+const rowAction =
+  "press flex size-6 items-center justify-center rounded-control text-text-3 outline-none hover-fine:bg-white/[0.08] hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-9";
 
 /**
- * The document tree: sections per project, nested and collapsible, arrow-key
- * navigable, drag to move (or ⌘⇧ + arrows), inline new documents, search.
+ * The page tree (Seitenbaum): search, "Neue Seite", Angeheftet, then one
+ * section per project. Clicking a title opens the page and unfolds its
+ * children; the chevron only folds. Drag a row before, into or after
+ * another, or use ⌘⇧ + arrows; every move can be undone.
  */
 export function DocTree({
   current,
   searchRef,
   onNavigate,
+  footer,
 }: {
   current?: string;
-  searchRef?: React.RefObject<HTMLInputElement | null>;
-  /** Called after a document link was followed (closes the phone drawer). */
+  searchRef?: RefObject<HTMLInputElement | null>;
+  /** Called after a page link was followed (closes the drawer). */
   onNavigate?: () => void;
+  /** Extra controls at the right of the tree's footer. */
+  footer?: ReactNode;
 }) {
   const { docs, sections } = useSections();
   const actions = useWikiActions();
   const [collapsed, setCollapsed] = useCollapsed();
-  const [creating, setCreating] = useState<Creating | null>(null);
   const [focused, setFocused] = useState<string | undefined>(current);
   const [dragging, setDragging] = useState<TreeNode | null>(null);
   const [drop, setDrop] = useState<Drop>(null);
   const [sectionDrop, setSectionDrop] = useState<string | null | undefined>();
   const [query, setQuery] = useState("");
+  const [moving, setMoving] = useState<TreeNode | null>(null);
+  /** The row whose "⋯" menu is open (also from a right click). */
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const archived = useArchived();
   const treeRef = useRef<HTMLDivElement>(null);
+  const ownSearch = useRef<HTMLInputElement>(null);
+  const searchField = searchRef ?? ownSearch;
 
-  // The open document's ancestors are always expanded.
-  const open = useMemo(() => {
-    const doc = docs.find((d) => d.slug === current);
-    return new Set(doc ? ancestors(docs, doc).map((d) => d.id) : []);
-  }, [docs, current]);
-  const shown = useMemo(
-    () => new Set([...collapsed].filter((id) => !open.has(id))),
-    [collapsed, open],
+  const rows = useMemo(
+    () => visibleRows(sections, collapsed),
+    [sections, collapsed],
   );
-  const rows = useMemo(() => visibleRows(sections, shown), [sections, shown]);
   const bySlug = useMemo(
     () => new Map(rows.map((row) => [row.node.slug, row])),
     [rows],
   );
+  const pinned = useMemo(
+    () =>
+      docs
+        .filter((doc) => doc.pinnedAt)
+        .sort((a, b) => (a.pinnedAt ?? "").localeCompare(b.pinnedAt ?? "")),
+    [docs],
+  );
 
+  // Opening a page shows where it is: its parents and its own children
+  // unfold. Only when the page changes; folding it afterwards is the reader's call.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs per opened page
   useEffect(() => {
-    if (current) setFocused(current);
-  }, [current]);
+    if (!current) return;
+    setFocused(current);
+    const doc = docs.find((d) => d.slug === current);
+    if (!doc) return;
+    const ids = [...ancestors(docs, doc).map((d) => d.id), doc.id];
+    if (ids.some((id) => collapsed.has(id)))
+      setCollapsed(new Set([...collapsed].filter((id) => !ids.includes(id))));
+  }, [current, docs.length]);
 
   const focusRow = (slug: string | undefined) => {
     if (!slug) return;
     setFocused(slug);
-    treeRef.current
-      ?.querySelector<HTMLElement>(`[data-slug="${CSS.escape(slug)}"]`)
-      ?.focus();
+    requestAnimationFrame(() =>
+      treeRef.current
+        ?.querySelector<HTMLElement>(`[data-slug="${CSS.escape(slug)}"]`)
+        ?.focus(),
+    );
   };
   const toggle = (node: TreeNode, expand?: boolean) => {
+    const isCollapsed = collapsed.has(node.id);
+    if ((expand ?? isCollapsed) === !isCollapsed) return;
     const next = new Set(collapsed);
-    const isCollapsed = shown.has(node.id);
-    if (expand ?? isCollapsed) next.delete(node.id);
+    if (isCollapsed) next.delete(node.id);
     else next.add(node.id);
     setCollapsed(next);
   };
 
-  const startCreate = (parent: TreeNode | null, project: string | null) => {
-    if (parent) toggle(parent, true);
-    setCreating({ parent, project: parent ? parent.project : project });
-  };
-  useShortcut("wiki.new", () => {
-    const doc = docs.find((d) => d.slug === current);
-    startCreate(null, doc?.project ?? null);
-  });
-  const startCreateRef = useRef(startCreate);
-  startCreateRef.current = startCreate;
-  useEffect(
-    () =>
-      onNewDocRequest(() => {
-        const doc = docs.find((d) => d.slug === current);
-        startCreateRef.current(null, doc?.project ?? null);
-      }),
-    [docs, current],
-  );
+  const currentDoc = docs.find((d) => d.slug === current);
+  const newPage = (parent?: TreeNode | null, project?: string | null) =>
+    void actions.create({
+      parent: parent ?? null,
+      project: parent ? undefined : (project ?? currentDoc?.project ?? null),
+    });
+
   useShortcut("wiki.move", (event) => {
     const row = bySlug.get(focused ?? current ?? "");
     if (!row) return;
@@ -164,26 +191,16 @@ export function DocTree({
     const index = siblings.findIndex((n) => n.id === node.id);
     let target: Target | undefined;
     if (event.key === "ArrowUp" && index > 0)
-      target = {
-        kind: "before",
-        sibling: siblings[index - 1],
-        parent: parent ?? null,
-      };
+      target = { kind: "before", sibling: siblings[index - 1] };
     if (event.key === "ArrowDown" && index < siblings.length - 1)
-      target = {
-        kind: "after",
-        sibling: siblings[index + 1],
-        parent: parent ?? null,
-      };
+      target = { kind: "after", sibling: siblings[index + 1] };
     if (event.key === "ArrowRight" && index > 0)
       target = { kind: "inside", parent: siblings[index - 1] };
-    if (event.key === "ArrowLeft" && parent) {
-      const grand = bySlug.get(parent.slug)?.parent ?? null;
-      target = { kind: "after", sibling: parent, parent: grand };
-    }
+    if (event.key === "ArrowLeft" && parent)
+      target = { kind: "after", sibling: parent };
     if (!target) return;
     if (target.kind === "inside") toggle(target.parent, true);
-    void actions.move(node, target, sections).then(() => focusRow(node.slug));
+    void actions.move(node, target).then(() => focusRow(node.slug));
   });
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -199,7 +216,8 @@ export function DocTree({
       focusRow(rows[Math.min(rows.length - 1, index + 1)]?.node.slug);
     } else if (event.key === "ArrowUp") {
       handled();
-      focusRow(rows[Math.max(0, index - 1)]?.node.slug);
+      if (index <= 0) searchField.current?.focus();
+      else focusRow(rows[index - 1]?.node.slug);
     } else if (event.key === "Home") {
       handled();
       focusRow(rows[0]?.node.slug);
@@ -208,28 +226,16 @@ export function DocTree({
       focusRow(rows.at(-1)?.node.slug);
     } else if (event.key === "ArrowRight" && row) {
       handled();
-      if (row.node.children.length && shown.has(row.node.id))
+      if (row.node.children.length && collapsed.has(row.node.id))
         toggle(row.node, true);
       else if (row.node.children.length) focusRow(row.node.children[0].slug);
     } else if (event.key === "ArrowLeft" && row) {
       handled();
-      if (
-        row.node.children.length &&
-        !shown.has(row.node.id) &&
-        !open.has(row.node.id)
-      )
+      if (row.node.children.length && !collapsed.has(row.node.id))
         toggle(row.node, false);
       else if (row.parent) focusRow(row.parent.slug);
     }
   };
-
-  const dropTarget = (
-    row: (typeof rows)[number],
-    zone: "before" | "inside" | "after",
-  ): Target =>
-    zone === "inside"
-      ? { kind: "inside", parent: row.node }
-      : { kind: zone, sibling: row.node, parent: row.parent ?? null };
 
   const canDropOn = (node: TreeNode) => {
     if (!dragging) return false;
@@ -241,10 +247,9 @@ export function DocTree({
     walk(dragging);
     return !blocked.has(node.id);
   };
-
-  const onRowDragOver = (event: DragEvent, row: (typeof rows)[number]) => {
+  const onRowDragOver = (event: DragEvent, node: TreeNode) => {
     if (!dragging || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
-    if (!canDropOn(row.node)) {
+    if (!canDropOn(node)) {
       setDrop(null);
       return;
     }
@@ -253,8 +258,8 @@ export function DocTree({
     const rect = event.currentTarget.getBoundingClientRect();
     const y = (event.clientY - rect.top) / rect.height;
     const zone = y < 0.28 ? "before" : y > 0.72 ? "after" : "inside";
-    if (drop?.id !== row.node.id || drop.zone !== zone)
-      setDrop({ id: row.node.id, zone });
+    if (drop?.id !== node.id || drop.zone !== zone)
+      setDrop({ id: node.id, zone });
   };
   const endDrag = () => {
     setDragging(null);
@@ -262,50 +267,189 @@ export function DocTree({
     setSectionDrop(undefined);
   };
 
-  const deferred = useDeferredValue(query.trim());
-  const results = useQuery({
-    ...opQuery("search", { query: deferred, limit: 20 }),
-    enabled: deferred.length > 0,
-    placeholderData: (previous) => previous,
-  }).data;
-
-  const creatingRow = (depth: number) => (
-    <NewDocInput
-      depth={depth}
-      onCancel={(escaped) => {
-        setCreating(null);
-        // Esc: back to the tree row, once the input is gone.
-        if (escaped) requestAnimationFrame(() => focusRow(focused ?? current));
-      }}
-      onSubmit={(title) => {
-        const target = creating;
-        setCreating(null);
-        if (target)
-          void actions.create({
-            title,
-            parent: target.parent,
-            project: target.project,
-          });
-      }}
+  const rowMenu = (node: TreeNode) => (
+    <Menu
+      label={`Aktionen für „${node.title}“`}
+      open={menuFor === node.id}
+      onOpenChange={(open) => setMenuFor(open ? node.id : null)}
+      trigger={
+        <button type="button" tabIndex={-1} className={rowAction}>
+          <IconMore size={14} />
+        </button>
+      }
+      items={[
+        {
+          label: "Neue Unterseite",
+          icon: <IconPlus size={14} />,
+          onSelect: () => newPage(node),
+        },
+        {
+          label: node.pinnedAt ? "Lösen" : "Anheften",
+          icon: <IconPin size={14} />,
+          onSelect: () => void actions.setPinned(node, !node.pinnedAt),
+        },
+        {
+          label: "Link kopieren",
+          icon: <IconLink size={14} />,
+          onSelect: () => void copyText(pageUrl(node.slug), "Link kopiert"),
+        },
+        {
+          label: "Verschieben …",
+          icon: <IconForward size={14} />,
+          onSelect: () => setMoving(node),
+        },
+        "separator",
+        {
+          label: "Archivieren",
+          icon: <IconTrash size={14} />,
+          tone: "danger",
+          onSelect: () => void actions.archive(node, current),
+        },
+      ]}
     />
   );
 
+  const renderRow = (
+    row: (typeof rows)[number],
+    position: number,
+    size: number,
+  ) => {
+    const { node, depth } = row;
+    const active = node.slug === current;
+    const expanded = node.children.length ? !collapsed.has(node.id) : undefined;
+    const indicator = drop?.id === node.id ? drop.zone : null;
+    return (
+      // biome-ignore lint/a11y/noStaticElementInteractions: drag source and drop target; the link inside is the focusable tree item
+      <div
+        key={node.id}
+        className={cx(
+          rowBase,
+          active
+            ? "glass-lit text-text"
+            : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
+          indicator === "inside" &&
+            "bg-strom/15 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.6)]",
+          dragging?.id === node.id && "opacity-40",
+        )}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setMenuFor(node.id);
+        }}
+        draggable
+        onDragStart={(event) => {
+          event.dataTransfer.setData(DRAG_TYPE, node.slug);
+          event.dataTransfer.effectAllowed = "move";
+          setDragging(node);
+        }}
+        onDragEnd={endDrag}
+        onDragOver={(event) => onRowDragOver(event, node)}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (dragging && drop && drop.id === node.id && canDropOn(node)) {
+            const target: Target =
+              drop.zone === "inside"
+                ? { kind: "inside", parent: node }
+                : { kind: drop.zone, sibling: node };
+            if (target.kind === "inside") toggle(node, true);
+            void actions.move(dragging, target);
+          }
+          endDrag();
+        }}
+      >
+        {indicator && indicator !== "inside" && (
+          <span
+            aria-hidden="true"
+            className={cx(
+              "pointer-events-none absolute right-1 h-0.5 rounded-full bg-strom",
+              indicator === "before" ? "-top-px" : "-bottom-px",
+            )}
+            style={{ left: 10 + depth * 14 }}
+          />
+        )}
+        {node.children.length > 0 && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={expanded ? "Zuklappen" : "Aufklappen"}
+            onClick={() => toggle(node)}
+            className="absolute z-[1] flex size-5 items-center justify-center rounded-[5px] text-text-3 outline-none hover-fine:bg-white/[0.08] hover-fine:text-text pointer-coarse:size-8"
+            style={{ left: 4 + depth * 14 }}
+          >
+            <IconChevron
+              size={12}
+              className={cx(
+                "transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none",
+                expanded && "rotate-90",
+              )}
+            />
+          </button>
+        )}
+        <Link
+          to="/wiki/$slug"
+          params={{ slug: node.slug }}
+          role="treeitem"
+          aria-level={depth + 1}
+          aria-expanded={expanded}
+          aria-selected={active}
+          aria-posinset={position}
+          aria-setsize={size}
+          data-slug={node.slug}
+          tabIndex={node.slug === (focused ?? rows[0]?.node.slug) ? 0 : -1}
+          onFocus={() => setFocused(node.slug)}
+          onClick={() => {
+            if (node.children.length) toggle(node, true);
+            onNavigate?.();
+          }}
+          draggable={false}
+          title={node.title.length > 28 ? node.title : undefined}
+          className={cx(
+            "flex h-full min-w-0 flex-1 items-center rounded-control pr-2 outline-none group-hover/row:pr-14 group-focus-within/row:pr-14 focus-visible:outline-solid",
+            active && "pointer-coarse:pr-20",
+          )}
+          style={{ paddingLeft: 26 + depth * 14 }}
+        >
+          <span className={cx("truncate", active && "font-semibold")}>
+            {node.title}
+          </span>
+        </Link>
+        <div
+          className={cx(
+            "absolute right-1 flex items-center opacity-0 transition-opacity duration-150 group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-popup-open]]:opacity-100 motion-reduce:transition-none",
+            // Touch has no hover: only the open page shows its actions.
+            active && "pointer-coarse:opacity-100",
+          )}
+        >
+          <Tooltip content="Neue Unterseite">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={`Neue Unterseite in „${node.title}“`}
+              onClick={() => newPage(node)}
+              className={rowAction}
+            >
+              <IconPlus size={14} />
+            </button>
+          </Tooltip>
+          {rowMenu(node)}
+        </div>
+      </div>
+    );
+  };
+
   const renderSection = (section: Section) => {
-    const sectionRows = rows.filter((row) => {
-      let top = row.node;
-      let parent = row.parent;
-      const seen = new Set([top.id]);
-      while (parent && !seen.has(parent.id)) {
-        seen.add(parent.id);
-        top = parent;
-        parent = bySlug.get(parent.slug)?.parent;
+    const inSection = new Set<string>();
+    const walk = (nodes: TreeNode[]) => {
+      for (const node of nodes) {
+        inSection.add(node.id);
+        walk(node.children);
       }
-      return section.nodes.includes(top);
-    });
+    };
+    walk(section.nodes);
+    const sectionRows = rows.filter((row) => inSection.has(row.node.id));
     const key = section.project ?? "__general";
     return (
       <div key={key} className="flex flex-col gap-px">
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone for dragging a document to the top of a section */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone for dragging a page to the top level of a section */}
         <div
           className={cx(
             "group/section flex h-8 items-center justify-between rounded-[10px] pr-1 pl-2.5",
@@ -321,331 +465,268 @@ export function DocTree({
           onDrop={(event) => {
             event.preventDefault();
             if (dragging)
-              void actions.move(
-                dragging,
-                { kind: "section", project: section.project },
-                sections,
-              );
+              void actions.move(dragging, {
+                kind: "section",
+                project: section.project,
+              });
             endDrag();
           }}
         >
-          <span className="truncate text-eyebrow font-semibold text-text-3">
-            {section.label}
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-eyebrow font-semibold text-text-3">
+            {section.project && <IconFolder size={12} className="shrink-0" />}
+            <span className="truncate">{section.label}</span>
           </span>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={`Neues Dokument in ${section.label}`}
-            onClick={() => startCreate(null, section.project)}
-            className="press flex size-6 items-center justify-center rounded-control text-text-3 opacity-0 outline-none transition-opacity duration-150 group-hover/section:opacity-100 hover-fine:bg-white/[0.06] hover-fine:text-text focus-visible:opacity-100 pointer-coarse:opacity-100"
-          >
-            <IconPlus size={14} />
-          </button>
+          <Tooltip content={`Neue Seite in ${section.label}`}>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={`Neue Seite in ${section.label}`}
+              onClick={() => newPage(null, section.project)}
+              className={cx(
+                rowAction,
+                "opacity-0 transition-opacity duration-150 group-hover/section:opacity-100 focus-visible:opacity-100",
+              )}
+            >
+              <IconPlus size={14} />
+            </button>
+          </Tooltip>
         </div>
-        {creating && !creating.parent && creating.project === section.project
-          ? creatingRow(0)
-          : null}
-        {sectionRows.map((row, index) => {
-          const { node, depth } = row;
-          const active = node.slug === current;
-          const expanded = node.children.length
-            ? !shown.has(node.id)
-            : undefined;
-          const indicator = drop?.id === node.id ? drop.zone : null;
-          return (
-            <div key={node.id}>
-              {/* biome-ignore lint/a11y/noStaticElementInteractions: drag source and drop target; the link inside is the focusable tree item */}
-              <div
-                className={cx(
-                  rowBase,
-                  active
-                    ? "glass-lit text-text"
-                    : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
-                  indicator === "inside" &&
-                    "bg-strom/15 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.6)]",
-                  dragging?.id === node.id && "opacity-40",
-                )}
-                draggable
-                onDragStart={(event) => {
-                  event.dataTransfer.setData(DRAG_TYPE, node.slug);
-                  event.dataTransfer.effectAllowed = "move";
-                  setDragging(node);
-                }}
-                onDragEnd={endDrag}
-                onDragOver={(event) => onRowDragOver(event, row)}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  if (
-                    dragging &&
-                    drop &&
-                    drop.id === node.id &&
-                    canDropOn(node)
-                  ) {
-                    const target = dropTarget(row, drop.zone);
-                    if (target.kind === "inside") toggle(node, true);
-                    void actions.move(dragging, target, sections);
-                  }
-                  endDrag();
-                }}
-              >
-                {indicator && indicator !== "inside" && (
-                  <span
-                    aria-hidden="true"
-                    className={cx(
-                      "pointer-events-none absolute right-1 h-0.5 rounded-full bg-strom",
-                      indicator === "before" ? "-top-px" : "-bottom-px",
-                    )}
-                    style={{ left: 10 + depth * 14 }}
-                  />
-                )}
-                {node.children.length > 0 && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={expanded ? "Zuklappen" : "Aufklappen"}
-                    onClick={() => toggle(node)}
-                    className="absolute z-[1] flex size-5 items-center justify-center rounded-[5px] text-text-3 outline-none hover-fine:bg-white/[0.08] hover-fine:text-text"
-                    style={{ left: 4 + depth * 14 }}
-                  >
-                    <IconChevron
-                      size={12}
-                      className={cx(
-                        "transition-transform duration-150 ease-[var(--ease-out)]",
-                        expanded && "rotate-90",
-                      )}
-                    />
-                  </button>
-                )}
-                <Link
-                  to="/wiki/$slug"
-                  params={{ slug: node.slug }}
-                  role="treeitem"
-                  aria-level={depth + 1}
-                  aria-expanded={expanded}
-                  aria-selected={active}
-                  aria-posinset={index + 1}
-                  aria-setsize={sectionRows.length}
-                  data-slug={node.slug}
-                  tabIndex={
-                    node.slug === (focused ?? rows[0]?.node.slug) ? 0 : -1
-                  }
-                  onFocus={() => setFocused(node.slug)}
-                  onClick={onNavigate}
-                  draggable={false}
-                  title={node.title.length > 28 ? node.title : undefined}
-                  className="flex h-full min-w-0 flex-1 items-center rounded-control pr-2 outline-none group-hover/row:pr-14 group-focus-within/row:pr-14 focus-visible:outline-solid pointer-coarse:pr-16"
-                  style={{ paddingLeft: 26 + depth * 14 }}
-                >
-                  <span className={cx("truncate", active && "font-semibold")}>
-                    {node.title}
-                  </span>
-                </Link>
-                <div className="absolute right-1 flex items-center opacity-0 transition-opacity duration-150 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={`Unterdokument in „${node.title}“`}
-                    onClick={() => startCreate(node, node.project)}
-                    className="press flex size-6 items-center justify-center rounded-control text-text-3 outline-none hover-fine:bg-white/[0.08] hover-fine:text-text"
-                  >
-                    <IconPlus size={14} />
-                  </button>
-                  <Menu
-                    label={`Aktionen für „${node.title}“`}
-                    trigger={
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="press flex size-6 items-center justify-center rounded-control text-text-3 outline-none hover-fine:bg-white/[0.08] hover-fine:text-text"
-                      >
-                        <IconMore size={14} />
-                      </button>
-                    }
-                    items={[
-                      {
-                        label: "Unterdokument",
-                        icon: <IconPlus size={14} />,
-                        onSelect: () => startCreate(node, node.project),
-                      },
-                      "separator",
-                      {
-                        label: "Archivieren",
-                        icon: <IconTrash size={14} />,
-                        tone: "danger",
-                        onSelect: () => void actions.archive(node, current),
-                      },
-                    ]}
-                  />
-                </div>
-              </div>
-              {creating?.parent?.id === node.id && creatingRow(depth + 1)}
-            </div>
-          );
-        })}
+        {sectionRows.map((row, index) =>
+          renderRow(row, index + 1, sectionRows.length),
+        )}
       </div>
     );
   };
 
-  const general = sections.some((s) => s.project === null);
-
+  const trimmed = query.trim();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-1.5 px-3 pb-3">
         <label className="well group/search flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-3 text-text-2 transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.2)] pointer-coarse:h-11">
           <IconSearch size={14} className="shrink-0" />
           <input
-            ref={searchRef}
+            ref={searchField}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
-                setQuery("");
-                event.currentTarget.blur();
+                if (query) setQuery("");
+                else event.currentTarget.blur();
+                event.stopPropagation();
+              }
+              if (event.key === "ArrowDown" || event.key === "Enter") {
+                const first = event.currentTarget
+                  .closest("[data-doc-tree]")
+                  ?.querySelector<HTMLElement>(
+                    query ? "[data-result]" : '[role="treeitem"]',
+                  );
+                if (first) {
+                  event.preventDefault();
+                  if (event.key === "Enter" && query) first.click();
+                  else first.focus();
+                }
               }
             }}
             type="search"
             enterKeyHint="search"
-            placeholder="Im Wiki suchen"
-            aria-label="Im Wiki suchen"
+            placeholder="Seiten suchen"
+            aria-label="Seiten suchen"
             className="min-w-0 flex-1 bg-transparent text-meta text-text outline-none placeholder:text-text-3 pointer-coarse:text-base"
           />
           <Kbd shortcut="search" className="group-focus-within/search:hidden" />
         </label>
-        <button
-          type="button"
-          aria-label="Neues Dokument"
-          title="Neues Dokument (N)"
-          onClick={() => {
-            const doc = docs.find((d) => d.slug === current);
-            startCreate(null, doc?.project ?? null);
-          }}
-          className="press flex size-9 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
-        >
-          <IconPlus />
-        </button>
+        {/* The start page has its own "Neue Seite": one way there, not two. */}
+        {current !== undefined && (
+          <Tooltip content="Neue Seite" shortcut="wiki.new">
+            <button
+              type="button"
+              aria-label="Neue Seite"
+              onClick={() => newPage()}
+              className="press flex size-9 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
+            >
+              <IconPlus />
+            </button>
+          </Tooltip>
+        )}
       </div>
 
-      {deferred ? (
-        <SearchResults
-          results={results?.docs}
-          query={deferred}
-          current={current}
-          onNavigate={() => {
-            setQuery("");
-            onNavigate?.();
-          }}
-        />
-      ) : (
-        <div
-          ref={treeRef}
-          role="tree"
-          aria-label="Dokumente"
-          tabIndex={-1}
-          onKeyDown={onKeyDown}
-          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pb-6"
-        >
-          {!general &&
-            creating &&
-            !creating.parent &&
-            creating.project === null && (
-              <div className="flex flex-col gap-px">{creatingRow(0)}</div>
+      <div data-doc-tree className="flex min-h-0 flex-1 flex-col">
+        {trimmed ? (
+          <SearchResults
+            query={trimmed}
+            current={current}
+            onNavigate={() => {
+              setQuery("");
+              onNavigate?.();
+            }}
+          />
+        ) : (
+          <div
+            ref={treeRef}
+            role="tree"
+            aria-label="Seitenbaum"
+            tabIndex={-1}
+            onKeyDown={onKeyDown}
+            className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pb-6"
+          >
+            {pinned.length > 0 && (
+              <section className="flex flex-col gap-px" aria-label="Angeheftet">
+                <div className="flex h-8 items-center gap-1.5 pl-2.5 text-eyebrow font-semibold text-text-3">
+                  <IconPin size={12} />
+                  Angeheftet
+                </div>
+                {pinned.map((doc) => (
+                  <Link
+                    key={doc.id}
+                    to="/wiki/$slug"
+                    params={{ slug: doc.slug }}
+                    onClick={onNavigate}
+                    className={cx(
+                      rowBase,
+                      "pr-2 pl-[26px] focus-visible:outline-solid",
+                      doc.slug === current
+                        ? "text-text"
+                        : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
+                    )}
+                  >
+                    <span className="truncate">{doc.title}</span>
+                  </Link>
+                ))}
+              </section>
             )}
-          {sections.map(renderSection)}
-          {sections.length === 0 && !creating && (
-            <p className="px-2.5 pt-2 text-meta text-text-3">
-              Noch keine Dokumente.
-            </p>
-          )}
-          <MemoryViewLinks />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function NewDocInput({
-  depth,
-  onSubmit,
-  onCancel,
-}: {
-  depth: number;
-  onSubmit: (title: string) => void;
-  onCancel: (escaped?: boolean) => void;
-}) {
-  const [title, setTitle] = useState("");
-  return (
-    <div className={cx(rowBase, "bg-fill-2")}>
-      <span
-        aria-hidden="true"
-        className="absolute flex size-5 items-center justify-center text-text-3"
-        style={{ left: 4 + depth * 14 }}
-      >
-        <IconWiki size={12} />
-      </span>
-      <input
-        // biome-ignore lint/a11y/noAutofocus: the user just asked for a new document
-        autoFocus
-        value={title}
-        onChange={(event) => setTitle(event.target.value)}
-        onBlur={() => (title.trim() ? onSubmit(title.trim()) : onCancel())}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key === "Enter" && title.trim()) {
-            event.preventDefault();
-            onSubmit(title.trim());
-          }
-          if (event.key === "Escape") onCancel(true);
+            {sections.map(renderSection)}
+            {sections.length === 0 && (
+              <div className="flex flex-col items-start gap-2 px-2.5 pt-2 text-meta text-text-3">
+                Noch keine Seiten.
+                <button
+                  type="button"
+                  onClick={() => newPage()}
+                  className="press rounded-full bg-fill-2 px-3 py-1.5 font-medium text-text outline-none hover-fine:bg-fill-3 focus-visible:outline-solid"
+                >
+                  Erste Seite anlegen
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      {/* Quiet links at the end of the tree (Archiv, Ruhend & Verblasst,
+          Import-Prüfung), never tabs. The docked tree adds its hide button here. */}
+      <div className="flex min-h-12 flex-wrap items-center gap-1 border-t border-line px-3 py-2">
+        {archived.length > 0 && <ArchiveLink count={archived.length} />}
+        <MemoryViewLinks />
+        <span className="flex-1" />
+        {footer}
+      </div>
+      <MovePicker
+        node={moving}
+        onClose={() => setMoving(null)}
+        onMove={(target) => {
+          if (moving) void actions.move(moving, target);
+          setMoving(null);
         }}
-        placeholder="Titel"
-        aria-label="Titel des neuen Dokuments"
-        enterKeyHint="done"
-        className="h-full min-w-0 flex-1 bg-transparent pr-2 text-meta text-text outline-none placeholder:text-text-3 pointer-coarse:text-base"
-        style={{ paddingLeft: 26 + depth * 14 }}
       />
     </div>
   );
 }
 
-function SearchResults({
-  results,
+/**
+ * Search: titles match instantly from the list, then "Im Text" hits from
+ * the server with the sentence they matched in.
+ */
+export function SearchResults({
   query,
   current,
   onNavigate,
 }: {
-  results?: { slug: string; title: string }[];
   query: string;
   current?: string;
   onNavigate?: () => void;
-}): ReactNode {
-  if (!results) return <div className="flex-1" />;
+}) {
+  const { docs } = useSections();
+  const deferred = useDeferredValue(query);
+  const titles = useMemo(
+    () => docs.filter((doc) => matchesTitle(doc.title, query)).slice(0, 12),
+    [docs, query],
+  );
+  const { data } = useQuery({
+    ...opQuery("search", { query: deferred, limit: 20 }),
+    placeholderData: (previous) => previous,
+  });
+  const inText = (data?.docs ?? []).filter(
+    (hit) => hit.snippet && !titles.some((doc) => doc.slug === hit.slug),
+  );
+  const navigate = useNavigate();
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const items = [
+      ...event.currentTarget.querySelectorAll<HTMLElement>("[data-result]"),
+    ];
+    const index = items.indexOf(document.activeElement as HTMLElement);
+    event.preventDefault();
+    if (event.key === "ArrowUp" && index <= 0)
+      (
+        event.currentTarget
+          .closest("[data-doc-tree]")
+          ?.parentElement?.querySelector("input") as HTMLElement | null
+      )?.focus();
+    else items[event.key === "ArrowDown" ? index + 1 : index - 1]?.focus();
+  };
+  const result = (slug: string, title: string, snippet?: string | null) => (
+    <Link
+      key={slug}
+      data-result
+      to="/wiki/$slug"
+      params={{ slug }}
+      onClick={onNavigate}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          onNavigate?.();
+          void navigate({ to: "/wiki/$slug", params: { slug } });
+        }
+      }}
+      className={cx(
+        "flex flex-col gap-0.5 rounded-[10px] px-2.5 py-2 text-[14px] font-medium outline-none transition-colors duration-150 focus-visible:outline-solid",
+        slug === current
+          ? "glass-lit text-text"
+          : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:bg-fill-1",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <IconWiki size={14} className="shrink-0 text-text-3" />
+        <span className="truncate">{title}</span>
+      </span>
+      {snippet && (
+        <span className="line-clamp-2 pl-[22px] text-meta font-normal text-text-3">
+          {snippet}
+        </span>
+      )}
+    </Link>
+  );
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-3 pb-6">
-      <p className="px-2.5 pb-1 text-eyebrow font-semibold text-text-3">
-        Treffer
-      </p>
-      {results.length === 0 && (
-        <p className="px-2.5 pt-1 text-meta text-text-3">
-          Nichts gefunden für „{query}“.
+    // biome-ignore lint/a11y/noStaticElementInteractions: arrow keys move between the result links inside
+    <div
+      onKeyDown={onKeyDown}
+      className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-3 pb-6"
+    >
+      {titles.length > 0 && (
+        <p className="px-2.5 pb-1 text-eyebrow font-semibold text-text-3">
+          Titel
         </p>
       )}
-      {results.map((doc) => (
-        <Link
-          key={doc.slug}
-          to="/wiki/$slug"
-          params={{ slug: doc.slug }}
-          onClick={onNavigate}
-          className={cx(
-            rowBase,
-            "px-2.5 focus-visible:outline-solid",
-            doc.slug === current
-              ? "glass-lit text-text"
-              : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
-          )}
-        >
-          <IconWiki size={14} className="mr-2 shrink-0 text-text-3" />
-          <span className="truncate">{doc.title}</span>
-        </Link>
-      ))}
+      {titles.map((doc) => result(doc.slug, doc.title))}
+      {inText.length > 0 && (
+        <p className="px-2.5 pt-3 pb-1 text-eyebrow font-semibold text-text-3">
+          Im Text
+        </p>
+      )}
+      {inText.map((hit) => result(hit.slug, hit.title, hit.snippet))}
+      {titles.length === 0 && inText.length === 0 && data && (
+        <p className="px-2.5 pt-1 text-meta text-text-3">
+          Nichts gefunden für „{query}“. Versuch ein anderes Wort.
+        </p>
+      )}
     </div>
   );
 }

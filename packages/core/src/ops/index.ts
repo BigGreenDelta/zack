@@ -1,6 +1,9 @@
 import { z } from "zod";
+import { namespaceArea } from "../area-definitions.ts";
+import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
+import { visibleRecordFields } from "../db/record-areas.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -12,6 +15,8 @@ import { masterOps } from "../time/master.ts";
 import { report } from "../time/report.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { aiOps } from "./ai.ts";
+import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
@@ -22,6 +27,7 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { invitationOps } from "./invitations.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
@@ -36,14 +42,18 @@ import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { wikiOps } from "./wiki.ts";
 import { workerOps } from "./workers.ts";
 
 export const operations = [
   ...taskOps,
+  ...areaOps,
   ...collaborationOps,
   ...projectOps,
+  ...wikiOps,
   ...sourceOps,
   ...peopleOps,
+  ...invitationOps,
   ...removeActorOps,
   ...deleteContentOps,
   ...deleteIdeaOps,
@@ -67,6 +77,7 @@ export const operations = [
   ...portfolioEvidenceOps,
   ...routineOps,
   ...memoryOps,
+  ...aiOps,
   ...requestOps,
   getSecret,
   revokeSecret,
@@ -152,8 +163,16 @@ export async function invokeOpWithEvents(
   }
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
-  if (ctx.readonly && operation.kind !== "read")
-    throw new OpError("forbidden", "Only read operations are available.");
+  const area = namespaceArea(name);
+  if (!area) throw new Error(`Unclassified operation: ${name}`);
+  const checkArea = async (db: OpContext["db"]) => {
+    if (ctx.via === "slack" && !(await isAreaOn(db, "slack")))
+      throw areaDisabled("slack");
+    if (area !== "core" && !(await isAreaOn(db, area)))
+      throw areaDisabled(area);
+    if (ctx.readonly && operation.kind !== "read")
+      throw new OpError("forbidden", "Only read operations are available.");
+  };
   try {
     if (ctx.deadline) remainingTime(ctx.deadline);
     const identity = (at: string) => ({
@@ -165,6 +184,7 @@ export async function invokeOpWithEvents(
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
     if (operation.kind === "read") {
+      await checkArea(ctx.db);
       const data = await operation.run(
         { ...ctx, audit: new Audit(ctx.db, identity(stamp(ctx))), afterCommit },
         input,
@@ -175,6 +195,7 @@ export async function invokeOpWithEvents(
       ctx.db,
       async (db) => {
         const current = await currentWriteActor(ctx, db);
+        await checkArea(db);
         const now = ctx.clock?.() ?? ctx.now;
         const opContext = { ...ctx, actor: current, now, db, afterCommit };
         if (ctx.deadline) {
@@ -196,7 +217,18 @@ export async function invokeOpWithEvents(
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
             await recordProjectActivity(tx, audit, now.toISOString());
           await audit.flush(operation.summary);
-          return { data, events: audit.eventIds, liveEvents: audit.events };
+          const result =
+            name.startsWith("task.") &&
+            data &&
+            typeof data === "object" &&
+            "ideaId" in data
+              ? visibleRecordFields(await readAreas(tx), "task", data)
+              : data;
+          return {
+            data: result,
+            events: audit.eventIds,
+            liveEvents: audit.events,
+          };
         };
         if (!prepared.eventIds.length) return run(db);
         // A rejected claim rolls back its own writes but preserves expiry receipts.

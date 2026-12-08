@@ -22,7 +22,13 @@ function WikiIndex() {
   const { neu, ansicht } = Route.useSearch();
   return (
     <WikiLayout>
-      {() => <WikiHome requested={neu === true} view={ansicht} />}
+      {(treeButton) => (
+        <WikiHome
+          requested={neu === true}
+          treeButton={treeButton}
+          view={ansicht}
+        />
+      )}
     </WikiLayout>
   );
 }

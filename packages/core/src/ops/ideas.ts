@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
@@ -244,14 +245,15 @@ export async function notifyIdeaInbox(
       idea_draft: "Neue Idee zur Prüfung",
       idea_suggestion: "Änderungsvorschlag zu Idee",
     };
-    ctx.afterCommit.push((db) =>
-      sendPush(db, push, params.actorId as string, {
+    ctx.afterCommit.push(async (db) => {
+      if (!(await isAreaOn(db, "ideas"))) return;
+      await sendPush(db, push, params.actorId as string, {
         title: titles[params.kind],
         body: `I-${params.ideaNum} · ${params.ideaTitle}`,
         path: `/ideen/I-${params.ideaNum}`,
         tag: `zack-idea-${params.ideaNum}-${params.kind}`,
-      }),
-    );
+      });
+    });
   }
   return ctx.audit.insert("inbox_item", {
     actorId: params.actorId,
@@ -3100,6 +3102,7 @@ const playbookStepSchema = z.strictObject({
 
 const playbookList = defineOp({
   name: "playbook.list",
+  mcp: "code-only",
   summary: "List built-in and custom playbooks.",
   kind: "read",
   input: z.strictObject({
@@ -3128,6 +3131,7 @@ const playbookList = defineOp({
 
 const playbookGet = defineOp({
   name: "playbook.get",
+  mcp: "code-only",
   summary: "Read test criteria and task templates.",
   kind: "read",
   positional: ["slug"],

@@ -10,6 +10,10 @@ type Known = [RegExp, string | ((match: RegExpExecArray) => string)];
 
 const known: Known[] = [
   [
+    /ist in diesem Workspace ausgeschaltet\./,
+    (match) => match.input ?? match[0],
+  ],
+  [
     /^Too many prose (paragraphs|sentences): (\d+) \(limit (\d+)\)/,
     (m) =>
       `Zu viel Fließtext: ${m[2]}/${m[3]} ${m[1] === "paragraphs" ? "Absätze" : "Sätze"}. Als Stichpunkte schreiben.`,
@@ -30,6 +34,27 @@ const known: Known[] = [
   [
     /^Other records depend on this change/,
     "Daran hängt noch etwas anderes. Räum das zuerst auf.",
+  ],
+  [
+    /^This address was removed from the workspace/,
+    "Diese Adresse wurde entfernt. Hol die Person zuerst im Verlauf zurück.",
+  ],
+  [/^@(\S+) already uses Zack/, (m) => `@${m[1]} nutzt Zack schon.`],
+  [
+    /^This address is already invited/,
+    "Diese Adresse ist schon eingeladen. Sende die Einladung erneut.",
+  ],
+  [
+    /^@(\S+) has already signed in/,
+    (m) => `@${m[1]} hat sich schon angemeldet.`,
+  ],
+  [
+    /^The invitation mail could not be sent/,
+    "Die Einladung ließ sich nicht senden. Es wurde nichts gespeichert, versuch es noch mal.",
+  ],
+  [
+    /^Zack cannot send mail here/,
+    "Hier ist kein E-Mail-Versand eingerichtet (RESEND_API_KEY, RESEND_FROM).",
   ],
   [/^Only a product can have a focus/, "Einen Fokus haben nur Produkte."],
   [
@@ -180,6 +205,7 @@ const known: Known[] = [
 const byCode: Record<ErrorCode, string> = {
   unauthorized: "Bitte neu anmelden.",
   forbidden: "Das darfst du hier nicht.",
+  area_disabled: "Dieser Bereich ist in diesem Workspace ausgeschaltet.",
   not_found:
     "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
   conflict: "Das hat sich gerade geändert. Lade neu und versuch es noch mal.",

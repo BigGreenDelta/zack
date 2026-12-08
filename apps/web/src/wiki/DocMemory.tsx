@@ -506,7 +506,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     void runAction(
                       "run-playbook",
                       () =>
-                        op("doc.run_playbook", {
+                        op("doc.playbook", {
                           slug: doc.slug,
                           project: runProject,
                         }),

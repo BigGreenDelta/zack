@@ -21,12 +21,7 @@ export function MemoryArchive() {
     opQuery("project.list", { dormant: true, archived: true }),
   );
   const docsQuery = useQuery(
-    opQuery("doc.list", {
-      faded: true,
-      archived: true,
-      drafts: true,
-      limit: 200,
-    }),
+    opQuery("doc.list", { archived: true, limit: 200 }),
   );
 
   const dormantProjects = (projectsQuery.data ?? []).filter(
@@ -36,7 +31,7 @@ export function MemoryArchive() {
     (p) => p.archivedAt,
   );
   const fadedOrStaleDocs = (docsQuery.data ?? []).filter(
-    (d) => d.faded || d.stale || d.archivedAt || d.draft,
+    (d) => !d.archivedAt && (d.faded || d.stale || d.draft),
   );
 
   const refresh = () => {
@@ -139,15 +134,14 @@ export function MemoryArchive() {
         )}
       </section>
 
-      {/* Faded, stale, draft and archived wiki pages */}
+      {/* Faded, stale and draft wiki pages; archived ones are in the tree's Archiv. */}
       <section aria-labelledby="faded-docs">
         <div className="flex flex-col gap-0.5 pb-2.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2">
           <h2
             id="faded-docs"
             className="text-eyebrow font-semibold text-text-2"
           >
-            Verblasste, veraltete & archivierte Seiten (
-            {fadedOrStaleDocs.length})
+            Verblasste, veraltete & Entwurfsseiten ({fadedOrStaleDocs.length})
           </h2>
           <span className="text-[12.5px] text-text-3">
             Nichts wird gelöscht — bleibt über die Suche erreichbar
@@ -175,13 +169,8 @@ export function MemoryArchive() {
                       {doc.title}
                     </Link>
                     {doc.draft && <Chip tone="draft">Entwurf</Chip>}
-                    {doc.archivedAt && <Chip>Archiviert</Chip>}
-                    {!doc.archivedAt && doc.faded && (
-                      <Chip tone="warn">Ausgeblendet</Chip>
-                    )}
-                    {!doc.archivedAt && !doc.faded && doc.stale && (
-                      <Chip tone="warn">Prüfen</Chip>
-                    )}
+                    {doc.faded && <Chip tone="warn">Ausgeblendet</Chip>}
+                    {!doc.faded && doc.stale && <Chip tone="warn">Prüfen</Chip>}
                   </div>
                   <p className="mt-0.5 text-meta text-text-2">
                     {doc.project ?? "Allgemein"} · zuletzt geändert{" "}
@@ -221,21 +210,6 @@ export function MemoryArchive() {
                         Verwerfen
                       </Button>
                     </>
-                  ) : doc.archivedAt ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        void run(
-                          `restore:${doc.slug}`,
-                          () => op("doc.restore", { slug: doc.slug }),
-                          "Seite wiederhergestellt.",
-                        )
-                      }
-                    >
-                      Wiederherstellen
-                    </Button>
                   ) : (
                     <Button
                       size="sm"

@@ -34,6 +34,7 @@ export const Route = createFileRoute("/_app/inbox")({
 function Inbox() {
   const { r } = Route.useSearch();
   const items = useQuery(shellQueries.inbox).data ?? [];
+  const review = items.find((item) => item.reviewAreas);
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
       <PageHeader
@@ -48,7 +49,7 @@ function Inbox() {
         <PushHint unread={items.length} />
         <InboxTime items={items} />
         <RequestCards items={items} selected={r} />
-        {((!r && !items.some((item) => item.requestId)) ||
+        {((!review && !r && !items.some((item) => item.requestId)) ||
           buildCards(items).length > 0) && <CardStack items={items} />}
       </div>
     </PageColumn>

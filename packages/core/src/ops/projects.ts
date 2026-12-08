@@ -12,6 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
@@ -44,7 +45,7 @@ import {
   title,
   workspaceUrl,
 } from "./fields.ts";
-import { insertMemoryDoc } from "./memory.ts";
+import { insertMemoryDoc, runPlaybook } from "./memory.ts";
 import {
   checkDocPatch,
   createDocSuggestion,
@@ -67,12 +68,25 @@ function publicProject<T extends Project>(project: T, money: boolean) {
   const { hourlyRateCents, ...values } = project;
   return { ...values, ...(money ? { hourlyRateCents } : {}) };
 }
-async function projectView(ctx: RunContext, project: Project) {
-  const client = project.clientId
-    ? await getClient(ctx, project.clientId)
-    : null;
+function withoutProjectTime<T extends Project>(project: T) {
   return {
-    ...publicProject(project, await isTimeOwner(ctx)),
+    ...project,
+    clientId: null,
+    billable: false,
+    hourlyRateCents: null,
+    budgetMinutes: null,
+  };
+}
+
+async function projectView(ctx: RunContext, project: Project) {
+  const time = await isAreaOn(ctx.db, "time");
+  const client =
+    time && project.clientId ? await getClient(ctx, project.clientId) : null;
+  return {
+    ...publicProject(
+      time ? project : withoutProjectTime(project),
+      time && (await isTimeOwner(ctx)),
+    ),
     url: workspaceUrl(ctx, `/projekte/${project.slug}`),
     client: client && { id: client.id, name: client.name },
   };
@@ -174,8 +188,14 @@ const list = defineOp({
         s.project.name,
       )
       .limit(limit ?? 100);
-    const money = await isTimeOwner(ctx);
-    return rows.map((row) => publicProject(row, money));
+    const time = await isAreaOn(ctx.db, "time");
+    const money = time && (await isTimeOwner(ctx));
+    return rows.map((row) =>
+      publicProject(
+        time ? row : { ...withoutProjectTime(row), client: null },
+        money,
+      ),
+    );
   },
 });
 const get = defineOp({
@@ -309,6 +329,15 @@ const create = defineOp({
     ),
   }),
   async handler(ctx, { parent, client, slug: given, color, ...values }) {
+    if (
+      [
+        client,
+        values.billable,
+        values.budgetMinutes,
+        values.hourlyRateCents,
+      ].some((value) => value !== undefined)
+    )
+      requireEnabled(await readAreas(ctx.db), "time");
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
@@ -352,6 +381,15 @@ const update = defineOp({
     newSlug: slug.optional().describe("New project slug."),
   }),
   async handler(ctx, { slug, newSlug, parent, client, ...values }) {
+    if (
+      [
+        client,
+        values.billable,
+        values.budgetMinutes,
+        values.hourlyRateCents,
+      ].some((value) => value !== undefined)
+    )
+      requireEnabled(await readAreas(ctx.db), "time");
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     const project = await getProject(ctx, slug);
     if (newSlug && newSlug !== project.slug) {
@@ -545,6 +583,7 @@ export async function addTimeline(
 }
 const timelineAdd = defineOp({
   name: "timeline.add",
+  mcp: "code-only",
   summary: "Add an entry to a project timeline.",
   kind: "write",
   positional: ["project", "title"],
@@ -553,6 +592,7 @@ const timelineAdd = defineOp({
 });
 const timelineList = defineOp({
   name: "timeline.list",
+  mcp: "code-only",
   summary: "List timeline entries by project or zoom level.",
   kind: "read",
   positional: ["project"],
@@ -592,6 +632,7 @@ const timelineList = defineOp({
 });
 const timelineRemove = defineOp({
   name: "timeline.remove",
+  mcp: "code-only",
   summary: "Remove a timeline entry.",
   kind: "destructive",
   positional: ["id"],
@@ -645,18 +686,6 @@ const docFields = {
     .max(20)
     .optional()
     .describe("Other names."),
-  verifyEveryDays: z
-    .number()
-    .int()
-    .min(7)
-    .max(730)
-    .nullable()
-    .optional()
-    .describe("Review interval."),
-  playbook: docPlaybookSchema
-    .nullable()
-    .optional()
-    .describe("Playbook structure when kind is playbook."),
   project: projectRef.nullable().optional(),
   parent: slug.nullable().optional().describe("Parent document slug."),
   sort: z.number().int().optional().describe("Sort order."),
@@ -670,9 +699,12 @@ async function docPlacement(
   child?: Doc,
 ) {
   const parentDoc = parent ? await getDoc(ctx, parent) : undefined;
+  // A parent decides the project, also when it is in no project (Allgemein).
   const projectId =
     project === undefined
-      ? (parentDoc?.projectId ?? child?.projectId ?? null)
+      ? parentDoc
+        ? parentDoc.projectId
+        : (child?.projectId ?? null)
       : project
         ? (await getProject(ctx, project)).id
         : null;
@@ -723,16 +755,36 @@ export async function validateDocPlacement(
       validation("Move child documents before changing the project.");
   }
 }
-async function docView(ctx: Pick<RunContext, "db" | "origin">, doc: Doc) {
-  const project = doc.projectId
-    ? await ctx.db.query.project.findFirst({
-        columns: { slug: true },
-        where: eq(s.project.id, doc.projectId),
-      })
-    : undefined;
+async function docView(
+  ctx: Pick<RunContext, "db" | "origin" | "actor">,
+  doc: Doc,
+) {
+  const [project, editor, pin] = await Promise.all([
+    doc.projectId
+      ? ctx.db.query.project.findFirst({
+          columns: { slug: true },
+          where: eq(s.project.id, doc.projectId),
+        })
+      : undefined,
+    ctx.db.query.actor.findFirst({
+      columns: { handle: true },
+      where: eq(s.actor.id, doc.updatedBy),
+    }),
+    ctx.db.query.docPin.findFirst({
+      columns: { createdAt: true },
+      where: and(
+        eq(s.docPin.docId, doc.id),
+        eq(s.docPin.actorId, ctx.actor.id),
+      ),
+    }),
+  ]);
   return {
     ...doc,
     project: project?.slug ?? null,
+    /** Handle of whoever changed the page last. */
+    editor: editor?.handle ?? null,
+    /** When the caller pinned the page, or null. */
+    pinnedAt: pin?.createdAt ?? null,
     url: workspaceUrl(ctx, `/wiki/${doc.slug}`),
   };
 }
@@ -744,7 +796,8 @@ async function version(ctx: RunContext, doc: Doc) {
     agentNotes: doc.agentNotes,
     bodyMd: doc.bodyMd,
     actorId: ctx.actor.id,
-    at: stamp(ctx),
+    // The page's own time, which only moves forward: versions sort like it.
+    at: doc.updatedAt,
   });
   return docView(ctx, doc);
 }
@@ -808,16 +861,15 @@ const docList = defineOp({
   input: z.strictObject({
     project: projectRef.optional(),
     kind: z.enum(s.docKind.enumValues).optional(),
-    drafts: z.boolean().optional().describe("Include agent draft pages."),
-    faded: z.boolean().optional().describe("Include faded pages."),
-    archived: z.boolean().optional().describe("Include archived documents."),
+    archived: z
+      .boolean()
+      .optional()
+      .describe("Include archived, faded and draft pages."),
+    pinned: z.boolean().optional().describe("Only your pins, in pin order."),
     limit,
     offset,
   }),
-  async handler(
-    ctx,
-    { project, kind, drafts, faded, archived, limit, offset },
-  ) {
+  async handler(ctx, { project, kind, archived, pinned, limit, offset }) {
     const vis = memoryVisibility(ctx.actor);
     const parent = project ? await getProject(ctx, project) : undefined;
     const settings = await getMemorySettings(ctx);
@@ -840,21 +892,34 @@ const docList = defineOp({
         fadedAt: s.doc.fadedAt,
         createdAt: s.doc.createdAt,
         updatedAt: s.doc.updatedAt,
+        editor: s.actor.handle,
+        pinnedAt: s.docPin.createdAt,
         archivedAt: s.doc.archivedAt,
       })
       .from(s.doc)
       .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
+      .leftJoin(s.actor, eq(s.actor.id, s.doc.updatedBy))
+      .leftJoin(
+        s.docPin,
+        and(eq(s.docPin.docId, s.doc.id), eq(s.docPin.actorId, ctx.actor.id)),
+      )
       .where(
         and(
           vis.canSeeDoc(),
           parent ? eq(s.doc.projectId, parent.id) : undefined,
           kind ? eq(s.doc.kind, kind) : undefined,
-          drafts || archived ? undefined : eq(s.doc.draft, false),
-          faded || archived ? undefined : isNull(s.doc.fadedAt),
+          archived ? undefined : eq(s.doc.draft, false),
+          archived ? undefined : isNull(s.doc.fadedAt),
           archived ? undefined : isNull(s.doc.archivedAt),
+          pinned ? isNotNull(s.docPin.id) : undefined,
         ),
       )
-      .orderBy(s.doc.sort, s.doc.title, s.doc.slug)
+      .orderBy(
+        ...(pinned ? [s.docPin.createdAt] : []),
+        s.doc.sort,
+        s.doc.title,
+        s.doc.slug,
+      )
       .limit(limit ?? 100)
       .offset(offset ?? 0);
     return rows.map((row) => ({
@@ -1056,10 +1121,6 @@ const docCreate = defineOp({
   async handler(ctx, { project, parent, ...input }) {
     const settings = await getMemorySettings(ctx);
     checkDocPatch(ctx, input, settings);
-    if (input.kind === "playbook" && !input.playbook)
-      validation(
-        "Playbook pages require a playbook object (purpose, whenToUse, requires, steps).",
-      );
     // Humans may keep two pages with the same name on purpose; agents are
     // pointed at the existing page instead.
     if (ctx.actor.kind === "agent") {
@@ -1102,8 +1163,6 @@ const docUpdate = defineOp({
     kind: docFields.kind,
     entityType: docFields.entityType,
     aliases: docFields.aliases,
-    verifyEveryDays: docFields.verifyEveryDays,
-    playbook: docFields.playbook,
     owner: actorRef.nullable().optional().describe("New page owner handle."),
     reason: z
       .string()
@@ -1159,6 +1218,35 @@ const docUpdate = defineOp({
     );
   },
 });
+const docPlaybook = defineOp({
+  name: "doc.playbook",
+  summary:
+    "Set a page's playbook (an agent's change is a suggestion), or run it for a project: one task per step.",
+  kind: "write",
+  mcp: "code-only",
+  positional: ["slug"],
+  input: z
+    .strictObject({
+      slug,
+      playbook: docPlaybookSchema
+        .optional()
+        .describe("Purpose, when to use, prerequisites and steps."),
+      project: projectRef.optional().describe("Run it for this project."),
+      reason: z.string().trim().max(300).optional(),
+    })
+    .refine(
+      (input) => input.playbook || input.project,
+      "Pass playbook to set it, project to run it, or both.",
+    ),
+  async handler(ctx, { slug, playbook, project, reason }) {
+    const doc = found(await resolveDocBySlugOrAlias(ctx, slug), "Document");
+    const page = playbook
+      ? await updateDoc(ctx, doc, { kind: "playbook", playbook }, reason)
+      : undefined;
+    const run = project ? await runPlaybook(ctx, doc.slug, project) : undefined;
+    return { ...(page ? { page } : {}), ...(run ? { run } : {}) };
+  },
+});
 const docEdit = defineOp({
   name: "doc.edit",
   summary: "Replace one exact match in a page.",
@@ -1188,6 +1276,29 @@ const docEdit = defineOp({
     return updateDoc(ctx, doc, { bodyMd: nextBody }, reason);
   },
 });
+/** Pages under one parent (or at the top of one project), in tree order. */
+function siblingDocs(
+  ctx: RunContext,
+  parentId: string | null,
+  projectId: string | null,
+) {
+  return ctx.db
+    .select()
+    .from(s.doc)
+    .where(
+      and(
+        parentId
+          ? eq(s.doc.parentId, parentId)
+          : and(
+              isNull(s.doc.parentId),
+              sql`${s.doc.projectId} is not distinct from ${projectId}`,
+            ),
+        isNull(s.doc.archivedAt),
+      ),
+    )
+    .orderBy(s.doc.sort, s.doc.title, s.doc.slug);
+}
+
 const docMove = defineOp({
   name: "doc.move",
   summary: "Move or reorder a wiki document.",
@@ -1198,25 +1309,127 @@ const docMove = defineOp({
     parent: docFields.parent,
     project: docFields.project,
     sort: docFields.sort,
+    before: slug.optional().describe("Place before this sibling."),
+    after: slug.optional().describe("Place after this sibling."),
   }),
-  async handler(ctx, { slug, project, parent, sort }) {
+  async handler(ctx, { slug, project, parent, sort, before, after }) {
     const doc = await getDoc(ctx, slug);
-    return updateDoc(ctx, doc, {
-      ...(await docPlacement(ctx, project, parent, doc)),
-      sort,
+    const anchorSlug = before ?? after;
+    if (before && after) validation("Use before or after, not both.");
+    if (anchorSlug && sort !== undefined)
+      validation("Use sort or before/after, not both.");
+    let placement: { parentId: string | null; projectId: string | null };
+    let order: Doc[] | undefined;
+    if (anchorSlug) {
+      const anchor = await getDoc(ctx, anchorSlug);
+      if (anchor.id === doc.id)
+        validation("A page cannot be placed next to itself.");
+      placement = { parentId: anchor.parentId, projectId: anchor.projectId };
+      const asked = await docPlacement(ctx, project, parent, doc);
+      if (
+        (parent !== undefined && asked.parentId !== placement.parentId) ||
+        (project !== undefined && asked.projectId !== placement.projectId)
+      )
+        validation(
+          "before/after: The page you place next to has a different parent or project.",
+        );
+      await validateDocPlacement(
+        ctx.db,
+        { id: doc.id, ...placement },
+        doc.projectId !== placement.projectId,
+      );
+      const siblings = (
+        await siblingDocs(ctx, placement.parentId, placement.projectId)
+      ).filter((row) => row.id !== doc.id);
+      const index = siblings.findIndex((row) => row.id === anchor.id);
+      siblings.splice(before ? index : index + 1, 0, doc);
+      order = siblings;
+    } else {
+      placement = await docPlacement(ctx, project, parent, doc);
+      const moved =
+        placement.parentId !== doc.parentId ||
+        placement.projectId !== doc.projectId;
+      if (sort === undefined && moved) {
+        // A page moved into a new parent goes to the end of its siblings.
+        const siblings = await siblingDocs(
+          ctx,
+          placement.parentId,
+          placement.projectId,
+        );
+        const last = siblings.filter((row) => row.id !== doc.id).at(-1);
+        sort = last ? last.sort + 10 : 0;
+      }
+    }
+    // An agent moves only its own drafts; a published page's place is a person's call.
+    memoryWriteRoute(
+      ctx,
+      doc,
+      Object.fromEntries(
+        Object.entries(placement).filter(
+          ([key, value]) => value !== doc[key as keyof typeof placement],
+        ),
+      ),
+    );
+    // Moving changes no text: no version, and an open editor keeps its base.
+    const changed = await ctx.audit.update("doc", doc, {
+      ...placement,
+      sort: order ? order.indexOf(doc) * 10 + 10 : (sort ?? doc.sort),
     });
+    for (const [index, sibling] of (order ?? []).entries())
+      if (sibling !== doc && sibling.sort !== index * 10 + 10)
+        await ctx.audit.update("doc", sibling, { sort: index * 10 + 10 });
+    return docView(ctx, changed);
   },
 });
+/** Every page below `root`, parents first. */
+async function docDescendants(ctx: RunContext, root: Doc) {
+  const found: Doc[] = [];
+  const seen = new Set([root.id]);
+  let parents = [root.id];
+  while (parents.length) {
+    const children = await ctx.db
+      .select()
+      .from(s.doc)
+      .where(inArray(s.doc.parentId, parents))
+      .orderBy(s.doc.sort, s.doc.title);
+    parents = [];
+    for (const child of children) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      found.push(child);
+      parents.push(child.id);
+    }
+  }
+  return found;
+}
 const docArchive = defineOp({
   name: "doc.archive",
-  summary: "Archive a wiki document; this rejects an agent's draft.",
+  summary:
+    "Archive a wiki document (children: its subpages too); this rejects an agent's draft.",
   kind: "destructive",
   positional: ["slug"],
-  input: z.strictObject({ slug }),
-  async handler(ctx, { slug }) {
+  input: z.strictObject({
+    slug,
+    children: z.boolean().optional().describe("Archive its subpages too."),
+  }),
+  async handler(ctx, { slug, children }) {
     const doc = await getDoc(ctx, slug);
     if (doc.archivedAt) return docView(ctx, doc);
-    const archived = await updateDoc(ctx, doc, { archivedAt: stamp(ctx) });
+    // The archive time says which pages were archived together (restore and
+    // the Archiv list group by it), so it is never one another archive used.
+    let at = stamp(ctx);
+    while (
+      await ctx.db.query.doc.findFirst({
+        columns: { id: true },
+        where: eq(s.doc.archivedAt, at),
+      })
+    )
+      at = new Date(Date.parse(at) + 1).toISOString();
+    const archived = await updateDoc(ctx, doc, { archivedAt: at });
+    if (children)
+      for (const child of await docDescendants(ctx, doc))
+        if (!child.archivedAt)
+          await ctx.audit.update("doc", child, { archivedAt: at });
     // Archiving an agent's draft is how a person rejects it.
     if (doc.draft && ctx.actor.kind === "human")
       await markDigestLineResolved(ctx, "doc_draft", doc.slug, "rejected");
@@ -1241,7 +1454,11 @@ const docHistory = defineOp({
       .from(s.docVersion)
       .innerJoin(s.actor, eq(s.actor.id, s.docVersion.actorId))
       .where(eq(s.docVersion.docId, doc.id))
-      .orderBy(desc(s.docVersion.at), desc(s.docVersion.createdAt))
+      .orderBy(
+        desc(s.docVersion.at),
+        desc(s.docVersion.createdAt),
+        desc(s.docVersion.id),
+      )
       .limit(limit ?? 100);
   },
 });
@@ -1256,14 +1473,33 @@ const docRestore = defineOp({
   }),
   async handler(ctx, { slug, version }) {
     const doc = await getDoc(ctx, slug);
-    if (!version)
-      return doc.archivedAt || doc.fadedAt || doc.staleFlaggedAt
-        ? updateDoc(ctx, doc, {
-            archivedAt: null,
-            fadedAt: null,
-            staleFlaggedAt: null,
+    if (!version) {
+      if (!doc.archivedAt)
+        return doc.fadedAt || doc.staleFlaggedAt
+          ? updateDoc(ctx, doc, { fadedAt: null, staleFlaggedAt: null })
+          : docView(ctx, doc);
+      // Back under its parent, or to the top of its project when the
+      // parent is gone or still archived.
+      const parent = doc.parentId
+        ? await ctx.db.query.doc.findFirst({
+            columns: { archivedAt: true },
+            where: eq(s.doc.id, doc.parentId),
           })
-        : docView(ctx, doc);
+        : undefined;
+      const restored = await updateDoc(ctx, doc, {
+        archivedAt: null,
+        fadedAt: null,
+        staleFlaggedAt: null,
+        ...(doc.parentId && (!parent || parent.archivedAt)
+          ? { parentId: null }
+          : {}),
+      });
+      // Subpages archived together with it come back with it.
+      for (const child of await docDescendants(ctx, doc))
+        if (child.archivedAt === doc.archivedAt)
+          await ctx.audit.update("doc", child, { archivedAt: null });
+      return restored;
+    }
     const [row] = await ctx.db
       .select()
       .from(s.docVersion)
@@ -1293,6 +1529,7 @@ export const projectOps = [
   docGet,
   docCreate,
   docUpdate,
+  docPlaybook,
   docEdit,
   docMove,
   docArchive,

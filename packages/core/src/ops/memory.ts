@@ -354,7 +354,14 @@ const docVerify = defineOp({
   positional: ["slug"],
   input: z.strictObject({
     slug,
-    verifyEveryDays: z.number().int().min(7).max(730).nullable().optional(),
+    verifyEveryDays: z
+      .number()
+      .int()
+      .min(7)
+      .max(730)
+      .nullable()
+      .optional()
+      .describe("Review interval in days; null for the default."),
   }),
   async handler(ctx, { slug, verifyEveryDays }) {
     human(ctx);
@@ -379,91 +386,89 @@ const docVerify = defineOp({
   },
 });
 
-const docRunPlaybook = defineOp({
-  name: "doc.run_playbook",
-  summary: "Run a playbook: one task per step.",
-  kind: "write",
-  positional: ["slug", "project"],
-  input: z.strictObject({ slug, project: projectRef }),
-  async handler(ctx, { slug, project: projectSlug }) {
-    const doc = await getDoc(ctx, slug);
-    if (doc.kind !== "playbook" || !doc.playbook?.steps.length)
-      validation(
-        "This page is not a playbook with steps.",
-        "Give the page kind playbook and playbook.steps first.",
-      );
-    if (doc.archivedAt || doc.draft)
-      conflict("Approve or restore the playbook before running it.");
-    const project = await getProject(ctx, projectSlug);
-    if (project.archivedAt) conflict("Choose an active project.");
-    const ownerId = await docEffectiveOwnerId(ctx, doc);
-    const [ownerActor] = await ctx.db
-      .select()
-      .from(s.actor)
-      .where(eq(s.actor.id, ownerId));
-    const [ownerAgent] = await ctx.db
-      .select()
-      .from(s.actor)
-      .where(
-        and(
-          eq(s.actor.kind, "agent"),
-          eq(s.actor.ownerId, ownerId),
-          isNull(s.actor.disabledAt),
-        ),
-      )
-      .limit(1);
-    const tasks = [];
-    for (const step of doc.playbook.steps) {
-      const requiresApproval = Boolean(step.requiresApproval);
-      // A step that needs approval is big work: finishing it sends it to the
-      // owner's review instead of closing it.
-      const weight = requiresApproval ? "big" : (step.weight ?? "easy");
-      const assignee =
-        step.defaultAssignee === "owner"
-          ? (ownerActor?.handle ?? null)
-          : step.defaultAssignee === "agent" && weight !== "hard"
-            ? ctx.actor.kind === "agent"
-              ? ctx.actor.handle
-              : (ownerAgent?.handle ?? null)
-            : null;
-      const task = await createTask(ctx, {
-        title: step.title,
-        body: step.body ?? `Playbook: [[${doc.slug}]]`,
-        project: project.slug,
-        weight,
-        assignee,
-        dueOn: step.dayOffset
-          ? daysAfter(new Date(today(ctx)), step.dayOffset)
-              .toISOString()
-              .slice(0, 10)
-          : undefined,
-        tags: [
-          `playbook:${doc.slug}`,
-          ...(requiresApproval ? ["braucht-freigabe"] : []),
-        ],
-        playbookDocId: doc.id,
-      });
-      tasks.push({
-        num: task.num,
-        title: task.title,
-        status: task.status,
-        weight: task.weight,
-        assignee,
-        requiresApproval,
-      });
-    }
-    await ctx.audit.insert("doc_entry", {
-      docId: doc.id,
-      at: stamp(ctx),
-      kind: "note",
-      text: `Gestartet für [[project:${project.slug}]]: ${tasks.map((t) => `[[Z-${t.num}]]`).join(", ")}.`,
-      source: `project:${project.slug}`,
-      actorId: ctx.actor.id,
+/** Runs a playbook page for a project: one task per step. */
+export async function runPlaybook(
+  ctx: RunContext,
+  slug: string,
+  projectSlug: string,
+) {
+  const doc = await getDoc(ctx, slug);
+  if (doc.kind !== "playbook" || !doc.playbook?.steps.length)
+    validation(
+      "This page is not a playbook with steps.",
+      "Set its steps with doc.playbook first.",
+    );
+  if (doc.archivedAt || doc.draft)
+    conflict("Approve or restore the playbook before running it.");
+  const project = await getProject(ctx, projectSlug);
+  if (project.archivedAt) conflict("Choose an active project.");
+  const ownerId = await docEffectiveOwnerId(ctx, doc);
+  const [ownerActor] = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.id, ownerId));
+  const [ownerAgent] = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(
+      and(
+        eq(s.actor.kind, "agent"),
+        eq(s.actor.ownerId, ownerId),
+        isNull(s.actor.disabledAt),
+      ),
+    )
+    .limit(1);
+  const tasks = [];
+  for (const step of doc.playbook.steps) {
+    const requiresApproval = Boolean(step.requiresApproval);
+    // A step that needs approval is big work: finishing it sends it to the
+    // owner's review instead of closing it.
+    const weight = requiresApproval ? "big" : (step.weight ?? "easy");
+    const assignee =
+      step.defaultAssignee === "owner"
+        ? (ownerActor?.handle ?? null)
+        : step.defaultAssignee === "agent" && weight !== "hard"
+          ? ctx.actor.kind === "agent"
+            ? ctx.actor.handle
+            : (ownerAgent?.handle ?? null)
+          : null;
+    const task = await createTask(ctx, {
+      title: step.title,
+      body: step.body ?? `Playbook: [[${doc.slug}]]`,
+      project: project.slug,
+      weight,
+      assignee,
+      dueOn: step.dayOffset
+        ? daysAfter(new Date(today(ctx)), step.dayOffset)
+            .toISOString()
+            .slice(0, 10)
+        : undefined,
+      tags: [
+        `playbook:${doc.slug}`,
+        ...(requiresApproval ? ["braucht-freigabe"] : []),
+      ],
+      playbookDocId: doc.id,
     });
-    await syncDocLinks(ctx, doc.id);
-    return { playbook: doc.slug, project: project.slug, tasks };
-  },
-});
+    tasks.push({
+      num: task.num,
+      title: task.title,
+      status: task.status,
+      weight: task.weight,
+      assignee,
+      requiresApproval,
+    });
+  }
+  await ctx.audit.insert("doc_entry", {
+    docId: doc.id,
+    at: stamp(ctx),
+    kind: "note",
+    text: `Gestartet für [[project:${project.slug}]]: ${tasks.map((t) => `[[Z-${t.num}]]`).join(", ")}.`,
+    source: `project:${project.slug}`,
+    actorId: ctx.actor.id,
+  });
+  await syncDocLinks(ctx, doc.id);
+  return { playbook: doc.slug, project: project.slug, tasks };
+}
 
 const settingFields = {
   projectDormantDays: z.number().int().min(1).max(365),
@@ -1883,7 +1888,6 @@ export async function revertImportBatch(ctx: RunContext, importId: string) {
 export const memoryOps = [
   docRemember,
   docVerify,
-  docRunPlaybook,
   docUpkeep,
   docSettings,
   docImport,

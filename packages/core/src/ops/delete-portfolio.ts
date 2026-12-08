@@ -1,5 +1,7 @@
 import { and, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { readAreas } from "../areas.ts";
+import { recordIsVisible, requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { found } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -26,6 +28,16 @@ export async function planPortfolioReferences(
   { links, wins }: Awaited<ReturnType<typeof portfolioDependencies>>,
   target?: string,
 ) {
+  const areas = await readAreas(ctx.db);
+  for (const link of links)
+    await requireRecordChange(
+      ctx.db,
+      async () => areas,
+      "portfolio_link",
+      link,
+    );
+  for (const win of wins)
+    await requireRecordChange(ctx.db, async () => areas, "win", win);
   if (target) {
     const linksAtTarget = await portfolioDependencies(ctx, [target]);
     const handled = new Set(links.map(({ id }) => id));
@@ -108,17 +120,31 @@ export async function projectDependencies(
   return { ideas, assets, routines, suggestions, ...portfolio };
 }
 
-export function projectDependencyCounts(
+export async function projectDependencyCounts(
+  ctx: RunContext,
   deps: Awaited<ReturnType<typeof projectDependencies>>,
 ) {
+  const areas = await readAreas(ctx.db);
+  const visible = async <T extends s.Snapshot>(
+    entity: string,
+    items: T[],
+    ref: (row: T) => string,
+  ) =>
+    (
+      await Promise.all(
+        items.map(async (row) =>
+          (await recordIsVisible(ctx.db, areas, entity, row)) ? ref(row) : null,
+        ),
+      )
+    ).filter((value) => value !== null);
   return [
     counted(
       "ideas",
-      deps.ideas.map(({ num }) => `I-${num}`),
+      await visible("idea", deps.ideas, ({ num }) => `I-${num}`),
     ),
     counted(
       "assets",
-      deps.assets.map(({ title }) => title),
+      await visible("asset", deps.assets, ({ title }) => title),
     ),
     counted(
       "routines",
@@ -126,12 +152,9 @@ export function projectDependencyCounts(
     ),
     counted(
       "portfolio connections",
-      deps.links.map(({ id }) => id),
+      await visible("portfolio_link", deps.links, ({ id }) => id),
     ),
-    counted(
-      "wins",
-      deps.wins.map(({ id }) => id),
-    ),
+    counted("wins", await visible("win", deps.wins, ({ id }) => id)),
   ].filter(({ count }) => count);
 }
 
@@ -142,6 +165,11 @@ export async function planProjectReferences(
   deps: Awaited<ReturnType<typeof projectDependencies>>,
   target?: typeof s.project.$inferSelect,
 ) {
+  const areas = await readAreas(ctx.db);
+  for (const idea of deps.ideas)
+    await requireRecordChange(ctx.db, async () => areas, "idea", idea);
+  for (const asset of deps.assets)
+    await requireRecordChange(ctx.db, async () => areas, "asset", asset);
   const slugs = new Map(projects.map(({ id, slug }) => [id, slug]));
   const removed = (id: string | null) => id !== null && slugs.has(id);
   plan.add(

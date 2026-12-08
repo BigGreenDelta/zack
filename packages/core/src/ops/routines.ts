@@ -1,5 +1,6 @@
 import { and, count, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -69,6 +70,13 @@ const fields = z.strictObject({
     .describe("Wiki playbook slug linked to this routine."),
 });
 type Routine = typeof s.routine.$inferSelect;
+
+function routineView<T extends Pick<Routine, "assetId">>(
+  row: T,
+  asse: boolean,
+): T {
+  return asse ? row : { ...row, assetId: null };
+}
 export async function getRoutine(ctx: OpContext, id: string) {
   const [row] = await ctx.db
     .select()
@@ -83,6 +91,8 @@ async function checkRoutine(
 ) {
   checkText(ctx, "title", input.title);
   checkText(ctx, "body", input.body);
+  if (input.assetId && !(await isAreaOn(ctx.db, "asse")))
+    throw areaDisabled("asse");
   if (input.assetId && (await getAsset(ctx, input.assetId)).kind !== "hebel")
     validation("A routine can serve a lever.");
   const playbookDoc = input.playbookDoc
@@ -164,6 +174,9 @@ export const routineUpdate = defineOp({
   input: fields.partial().extend({ id: recordId }),
   async handler(ctx, { id, project, assignee, playbookDoc, ...input }) {
     const row = await getRoutine(ctx, id);
+    const asse = await isAreaOn(ctx.db, "asse");
+    // A masked link comes back as null in a round-tripped edit.
+    if (!asse && input.assetId === null) delete input.assetId;
     const resolved = await checkRoutine(
       ctx,
       { ...input, project, assignee, playbookDoc },
@@ -179,7 +192,7 @@ export const routineUpdate = defineOp({
           : (resolved.playbookDoc?.id ?? null),
     };
     const keys = changedText(row, changes, Object.keys(changes));
-    if (!keys.length) return row;
+    if (!keys.length) return routineView(row, asse);
     if (ctx.actor.kind === "agent" && row.scheduledBy !== ctx.actor.id) {
       const patch = routineSuggestionInput(
         { id, project, assignee, ...input },
@@ -207,7 +220,7 @@ export const routineUpdate = defineOp({
     const scheduleChanged = keys.some((key) =>
       ["time", "weekdays", "everyWeeks"].includes(key),
     );
-    return ctx.audit.update("routine", row, {
+    const updated = await ctx.audit.update("routine", row, {
       ...changes,
       ...(titleChanged || bodyChanged
         ? {
@@ -222,6 +235,7 @@ export const routineUpdate = defineOp({
         : {}),
       scheduledBy: ctx.actor.id,
     });
+    return routineView(updated, asse);
   },
 });
 function lifecycle<const N extends "routine.pause" | "routine.resume">(
@@ -238,16 +252,18 @@ function lifecycle<const N extends "routine.pause" | "routine.resume">(
       const row = await getRoutine(ctx, id);
       requireProtectedRemoval(ctx, { textBy: row.scheduledBy });
       const at = stamp(ctx);
-      if (name === "routine.pause")
-        return row.pausedAt
-          ? row
-          : ctx.audit.update("routine", row, { pausedAt: at });
-      return row.pausedAt
-        ? ctx.audit.update("routine", row, {
-            pausedAt: null,
-            scheduledAfter: at,
-          })
-        : row;
+      const updated =
+        name === "routine.pause"
+          ? row.pausedAt
+            ? row
+            : await ctx.audit.update("routine", row, { pausedAt: at })
+          : row.pausedAt
+            ? await ctx.audit.update("routine", row, {
+                pausedAt: null,
+                scheduledAfter: at,
+              })
+            : row;
+      return routineView(updated, await isAreaOn(ctx.db, "asse"));
     },
   });
 }
@@ -354,6 +370,8 @@ export async function listRoutines(
   assetId?: string,
   active?: boolean,
 ) {
+  const asse = await isAreaOn(ctx.db, "asse");
+  if (assetId && !asse) throw areaDisabled("asse");
   const rows = await ctx.db
     .select({
       id: s.routine.id,
@@ -386,7 +404,7 @@ export async function listRoutines(
     .orderBy(s.routine.title, s.routine.id);
   return Promise.all(
     rows.map(async (row) => ({
-      ...row,
+      ...routineView(row, asse),
       recent: await listRuns(ctx, row.id, 4),
     })),
   );
@@ -479,7 +497,10 @@ const remove = defineOp({
       runs.map(({ id }) => id),
     );
     const preview = await plan.finish("Removed routine.");
-    return { ...result, ...preview };
+    return {
+      ...routineView(result, await isAreaOn(ctx.db, "asse")),
+      ...preview,
+    };
   },
 });
 export const routineOps = [
