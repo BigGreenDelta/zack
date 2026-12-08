@@ -20,11 +20,13 @@ type Snippet = { label: string; value: string };
 export function snippetsFrom(setup: string): Snippet[] {
   const mcp = /(https?:\/\/[^\s)`]+\/mcp)(?![\w/])/.exec(setup)?.[1];
   const readonly = /(https?:\/\/[^\s)`]+\/mcp\/readonly)/.exec(setup)?.[1];
-  const cli = /`(npm install -g [^`]+)`/.exec(setup)?.[1];
+  const cli = /`(curl -fsSL [^`]+\/install\.sh \| sh)`/.exec(setup)?.[1];
+  const powershell = /`(irm [^`]+\/install\.ps1 \| iex)`/.exec(setup)?.[1];
   return [
     mcp && { label: "MCP (Streamable HTTP)", value: mcp },
     readonly && { label: "MCP nur lesen", value: readonly },
-    cli && { label: "CLI installieren", value: cli },
+    cli && { label: "CLI installieren (macOS, Linux)", value: cli },
+    powershell && { label: "CLI installieren (Windows)", value: powershell },
   ].filter((s): s is Snippet => Boolean(s));
 }
 

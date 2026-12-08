@@ -1,0 +1,408 @@
+import { and, desc, eq, gt, lte, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import * as s from "../db/schema.ts";
+import { conflict, forbidden, found, validation } from "../errors.ts";
+import { defineOp, type RunContext } from "./define.ts";
+import { assignmentScope, runInstructions } from "./dispatch-policy.ts";
+import {
+  addComment,
+  checkText,
+  getTask,
+  limit,
+  notify,
+  projectRef,
+  recordId,
+  reviewers,
+  stamp,
+  type Task,
+  taskRef,
+} from "./fields.ts";
+import { createTask, transition } from "./tasks.ts";
+
+type Run = typeof s.agentRun.$inferSelect;
+const leaseMs = 120_000;
+const lease = (ctx: RunContext, deadline: string) =>
+  new Date(
+    Math.min(ctx.now.getTime() + leaseMs, Date.parse(deadline)),
+  ).toISOString();
+const leaseExpired = (ctx: RunContext, run: Run) =>
+  Date.parse(run.leaseUntil) <= ctx.now.getTime();
+const live = (ctx: RunContext, run: Run) =>
+  run.state === "running" && !leaseExpired(ctx, run);
+const activeRun = (ctx: RunContext) =>
+  and(
+    eq(s.agentRun.state, "running"),
+    or(eq(s.agentRun.executor, "t3"), gt(s.agentRun.leaseUntil, stamp(ctx))),
+  );
+const shortLine = (cap: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(cap)
+    .regex(/^[^\r\n\u2028\u2029]+$/);
+const runnerName = shortLine(120);
+const clean = (task: Task, agentId: string) =>
+  task.assigneeId === agentId &&
+  task.weight === "easy" &&
+  !task.blocker &&
+  (!task.options?.length || !!task.answer);
+const stillAssigned = (task: Task, run: Run) =>
+  task.status === "doing" && clean(task, run.agentId);
+async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
+  return (
+    !run.scopeEventId ||
+    task.assigneeId !== run.agentId ||
+    (await assignmentScope(ctx, task)).scope !== run.scopeEventId
+  );
+}
+
+async function loseChangedRun(ctx: RunContext, task: Task, run: Run) {
+  const message =
+    "Agent run lost because the task project or assignee changed.";
+  await addComment(ctx, task, { body: message });
+  return ctx.audit.update("agent_run", run, {
+    state: "lost",
+    summary: message,
+    endedAt: stamp(ctx),
+  });
+}
+
+const byRun = z.strictObject({ id: recordId });
+const runnerInput = byRun.extend({ runner: runnerName });
+
+async function getRun(ctx: RunContext, id: string) {
+  const [run] = await ctx.db
+    .select()
+    .from(s.agentRun)
+    .where(eq(s.agentRun.id, id));
+  return found(run, "Run");
+}
+
+async function taskForRun(ctx: RunContext, run: Run) {
+  const [task] = await ctx.db
+    .select()
+    .from(s.task)
+    .where(eq(s.task.id, run.taskId));
+  return found(task, "Task");
+}
+
+function requireRunner(ctx: RunContext, run: Run, runner: string) {
+  if (run.agentId !== ctx.actor.id || run.runner !== runner)
+    forbidden("This run belongs to another runner.");
+}
+
+export async function expireRuns(ctx: RunContext, taskId?: string) {
+  const expired = await ctx.db
+    .select()
+    .from(s.agentRun)
+    .where(
+      and(
+        eq(s.agentRun.state, "running"),
+        lte(s.agentRun.leaseUntil, stamp(ctx)),
+        taskId ? eq(s.agentRun.taskId, taskId) : undefined,
+      ),
+    );
+  for (const run of expired) {
+    const task = await taskForRun(ctx, run);
+    if (await scopeChanged(ctx, task, run)) {
+      await loseChangedRun(ctx, task, run);
+      await ctx.audit.flush("Agent run lost because its task changed.");
+      continue;
+    }
+    const t3 = run.executor === "t3";
+    const cancelled = !!run.cancelRequestedAt;
+    const message = t3
+      ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
+      : cancelled
+        ? "Agent run cancelled after its lease expired."
+        : "Agent run lost its lease.";
+    await ctx.audit.update("agent_run", run, {
+      state: t3 ? "blocked" : cancelled ? "cancelled" : "lost",
+      endedAt: stamp(ctx),
+      summary: message,
+    });
+    if (task.status === "doing" && task.assigneeId === run.agentId) {
+      const queued = await transition(ctx, task, "todo");
+      if (t3 || cancelled)
+        await ctx.audit.update("task", queued, {
+          blocker: task.blocker ?? message,
+        });
+    }
+    await addComment(ctx, task, { body: message });
+    await ctx.audit.flush(message);
+  }
+}
+
+const start = defineOp({
+  name: "run.start",
+  summary: "Claim an assigned easy task with an execution lease.",
+  kind: "write",
+  positional: ["task", "executor", "runner"],
+  input: z.strictObject({
+    task: taskRef,
+    project: projectRef.describe("Expected mapped project slug."),
+    executor: z.enum(s.runExecutor.enumValues),
+    runner: runnerName,
+    minutes: z.number().int().min(1).max(45).default(45),
+  }),
+  async handler(
+    ctx,
+    { task: ref, project: expectedProject, executor, runner, minutes },
+  ) {
+    if (ctx.actor.kind !== "agent") forbidden("An agent token is required.");
+    let task = await getTask(ctx, ref);
+    // Expiry and claim share the operation registry's write lock.
+    await expireRuns(ctx, task.id);
+    task = await getTask(ctx, ref);
+    const [active] = await ctx.db
+      .select()
+      .from(s.agentRun)
+      .where(
+        and(eq(s.agentRun.taskId, task.id), eq(s.agentRun.state, "running")),
+      );
+    if (active) conflict("This task already has an active run.");
+    const [project] = task.projectId
+      ? await ctx.db
+          .select()
+          .from(s.project)
+          .where(eq(s.project.id, task.projectId))
+      : [];
+    if (
+      !project ||
+      project.slug !== expectedProject ||
+      project.archivedAt ||
+      !clean(task, ctx.actor.id) ||
+      !["todo", "doing"].includes(task.status)
+    )
+      conflict("Only assigned, ready easy tasks in an active project can run.");
+    const assignment = await assignmentScope(ctx, task);
+    if (!assignment.human || !assignment.scope)
+      conflict("A human must assign this task to the agent before it can run.");
+    const instructions = await runInstructions(ctx, task);
+    if (
+      !instructions.title &&
+      !instructions.body &&
+      !instructions.answer &&
+      !instructions.comments.length
+    )
+      conflict("A human must write instructions before this task can run.");
+    const deadline = new Date(
+      ctx.now.getTime() + minutes * 60_000,
+    ).toISOString();
+    const run = await ctx.audit.insert("agent_run", {
+      taskId: task.id,
+      agentId: ctx.actor.id,
+      executor,
+      runner,
+      deadline,
+      scopeEventId: assignment.scope,
+      leaseUntil: lease(ctx, deadline),
+    });
+    await transition(ctx, task, "doing");
+    return { ...run, instructions };
+  },
+});
+
+const heartbeat = defineOp({
+  name: "run.heartbeat",
+  summary: "Renew a run lease and check for cancellation.",
+  kind: "write",
+  positional: ["id", "runner"],
+  input: runnerInput.extend({ externalRef: shortLine(200).optional() }),
+  async handler(ctx, { id, runner, externalRef }) {
+    const run = await getRun(ctx, id);
+    requireRunner(ctx, run, runner);
+    if (!live(ctx, run)) conflict("The run lease has ended.");
+    const task = await taskForRun(ctx, run);
+    const cancelRequestedAt =
+      run.cancelRequestedAt ??
+      (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run))
+        ? stamp(ctx)
+        : null);
+    return ctx.audit.update("agent_run", run, {
+      leaseUntil: lease(ctx, run.deadline),
+      cancelRequestedAt,
+      externalRef,
+    });
+  },
+});
+
+const finish = defineOp({
+  name: "run.finish",
+  summary: "Record the outcome and send successful work to human review.",
+  kind: "write",
+  positional: ["id", "runner", "outcome"],
+  input: runnerInput.extend({
+    outcome: z.enum(["done", "blocked", "needs_input", "cancelled"]),
+    bullets: z.array(shortLine(120)).max(5).default([]),
+    evidence: shortLine(450),
+    branch: shortLine(160).optional(),
+    externalRef: shortLine(200).optional(),
+    url: z
+      .url({ protocol: /^https?$/ })
+      .max(400)
+      .optional(),
+  }),
+  async handler(
+    ctx,
+    { id, runner, outcome, bullets, evidence, branch, url, externalRef },
+  ) {
+    const run = await getRun(ctx, id);
+    requireRunner(ctx, run, runner);
+    if (run.state !== "running") return run;
+    const t3 = run.executor === "t3";
+    if (leaseExpired(ctx, run)) {
+      if (!t3) conflict("The run lease has ended.");
+      if (outcome !== "blocked") {
+        await expireRuns(ctx, run.taskId);
+        return getRun(ctx, id);
+      }
+    }
+    const task = await taskForRun(ctx, run);
+    if (await scopeChanged(ctx, task, run))
+      return loseChangedRun(ctx, task, run);
+    const current = stillAssigned(task, run);
+    const cancelled =
+      !(t3 && outcome === "blocked") && (!!run.cancelRequestedAt || !current);
+    if (outcome === "cancelled" && !cancelled)
+      validation("Request cancellation before acknowledging it.");
+    const state = cancelled
+      ? "cancelled"
+      : outcome === "done"
+        ? "succeeded"
+        : outcome;
+    const followUps = bullets.flatMap((line) => {
+      const match = /^Follow-up: (.+)$/i.exec(line);
+      const title = match?.[1]
+        .replace(
+          /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/gu,
+          "",
+        )
+        .trim();
+      return title ? [Array.from(title).slice(0, 100).join("")] : [];
+    });
+    const [project] =
+      task.projectId && followUps.length
+        ? await ctx.db
+            .select()
+            .from(s.project)
+            .where(eq(s.project.id, task.projectId))
+        : [];
+    if (!cancelled) {
+      for (const title of followUps)
+        await createTask(ctx, {
+          title,
+          project: project?.slug,
+          side: task.side,
+        });
+    }
+    const report =
+      t3 && state === "blocked" && !bullets.length && !branch && !url
+        ? [evidence]
+        : [
+            ...bullets.map((line) => `- ${line}`),
+            `- Evidence: ${evidence}`,
+            ...(branch ? [`- Branch: ${branch}`] : []),
+            ...(url ? [`- PR: ${url}`] : []),
+          ];
+    // Use several short comments when the report exceeds one comment's limit.
+    let body = "";
+    for (const line of report) {
+      if (body && Array.from(`${body}\n${line}`).length > 500) {
+        checkText(ctx, "comment", body);
+        await addComment(ctx, task, { body });
+        body = "";
+      }
+      body = body ? `${body}\n${line}` : line;
+    }
+    checkText(ctx, "comment", body);
+    await addComment(ctx, task, { body });
+    if (state === "succeeded") {
+      const review = await transition(ctx, task, "review");
+      await notify(ctx, review, "approval", await reviewers(ctx, review));
+    } else if (current) {
+      const queued = await transition(ctx, task, "todo");
+      await ctx.audit.update("task", queued, {
+        blocker: cancelled ? `Run cancelled. ${evidence}` : evidence,
+      });
+    }
+    return ctx.audit.update("agent_run", run, {
+      state,
+      summary: bullets.join("\n") || evidence,
+      evidence,
+      branch,
+      url,
+      externalRef,
+      endedAt: stamp(ctx),
+    });
+  },
+});
+
+const cancel = defineOp({
+  name: "run.cancel",
+  summary: "Request cancellation of an active run.",
+  kind: "write",
+  positional: ["id"],
+  input: byRun,
+  async handler(ctx, { id }) {
+    const run = await getRun(ctx, id);
+    if (ctx.actor.kind !== "human" && ctx.actor.id !== run.agentId)
+      forbidden("Only a human or the agent running the task can cancel.");
+    if (!live(ctx, run) || run.cancelRequestedAt) return run;
+    return ctx.audit.update("agent_run", run, {
+      cancelRequestedAt: stamp(ctx),
+    });
+  },
+});
+
+const list = defineOp({
+  name: "run.list",
+  summary: "List agent runs and their outcomes.",
+  kind: "read",
+  positional: ["task"],
+  input: z.strictObject({
+    task: taskRef.optional(),
+    active: z.boolean().optional(),
+    mine: z.boolean().optional(),
+    limit,
+  }),
+  async handler(ctx, input) {
+    const task = input.task ? await getTask(ctx, input.task) : undefined;
+    return ctx.db
+      .select({
+        id: s.agentRun.id,
+        active: sql<boolean>`${activeRun(ctx)}`,
+        task: s.task.num,
+        title: s.task.title,
+        handle: s.actor.handle,
+        executor: s.agentRun.executor,
+        runner: s.agentRun.runner,
+        externalRef: s.agentRun.externalRef,
+        state: s.agentRun.state,
+        startedAt: s.agentRun.createdAt,
+        endedAt: s.agentRun.endedAt,
+        leaseUntil: s.agentRun.leaseUntil,
+        deadline: s.agentRun.deadline,
+        cancelRequestedAt: s.agentRun.cancelRequestedAt,
+        summary: s.agentRun.summary,
+        evidence: s.agentRun.evidence,
+        branch: s.agentRun.branch,
+        url: s.agentRun.url,
+      })
+      .from(s.agentRun)
+      .innerJoin(s.task, eq(s.task.id, s.agentRun.taskId))
+      .innerJoin(s.actor, eq(s.actor.id, s.agentRun.agentId))
+      .where(
+        and(
+          task ? eq(s.agentRun.taskId, task.id) : undefined,
+          input.mine ? eq(s.agentRun.agentId, ctx.actor.id) : undefined,
+          input.active ? activeRun(ctx) : undefined,
+        ),
+      )
+      .orderBy(desc(s.agentRun.createdAt), desc(s.agentRun.id))
+      .limit(input.limit ?? 100);
+  },
+});
+
+export const runOps = [start, heartbeat, finish, cancel, list] as const;

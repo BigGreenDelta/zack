@@ -139,7 +139,7 @@ impl ApiError {
 
     pub fn one_line(&self) -> String {
         let message = if self.code == "unauthorized" {
-            "API-Token ungültig oder abgelaufen."
+            "Die Geräteanmeldung ist abgelaufen. Melde dich erneut an."
         } else {
             &self.message
         };

@@ -121,3 +121,18 @@ export function Orb({
     />
   );
 }
+
+/** A link that looks like a button, for downloads and other plain navigation. */
+export function ButtonLink({
+  variant = "secondary",
+  size = "md",
+  className,
+  ...props
+}: ComponentProps<"a"> & { variant?: Variant; size?: Size }) {
+  return (
+    <a
+      className={cx(base, variants[variant], sizes[size], className)}
+      {...props}
+    />
+  );
+}

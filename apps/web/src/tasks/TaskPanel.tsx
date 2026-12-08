@@ -30,6 +30,7 @@ import { Kbd } from "../ui/Kbd";
 import { Menu, Popover } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
 import { ringState } from "../ui/StateRing";
+import { TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import {
   dueLabel,
@@ -643,6 +644,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
 
         <Suggestions task={task} />
         <Links task={task} />
+        <TaskRunHistory task={task.num} />
         <Comments task={task} />
         <History num={task.num} />
       </div>

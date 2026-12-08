@@ -4,6 +4,7 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { humanAssignment } from "./dispatch-policy.ts";
 import {
   actorRef,
   addComment,
@@ -70,6 +71,10 @@ export const taskAssignment = {
 };
 const listInput = z.strictObject({
   ...taskAssignment,
+  dispatchable: z
+    .boolean()
+    .optional()
+    .describe("Only my ready easy tasks in active projects."),
   mine: z.boolean().optional().describe("Only tasks assigned to me."),
   project: projectRef.optional(),
   subprojects: z.boolean().optional().describe("Include active subprojects."),
@@ -201,16 +206,18 @@ export async function listTasks(
   input: z.output<typeof listInput>,
   next = false,
 ) {
-  const statuses =
-    input.statuses ??
-    (input.status
-      ? [input.status]
-      : (["draft", "backlog", "todo", "doing", "review"] as const));
-  const who = input.mine
-    ? ctx.actor
-    : input.assignee
-      ? await getActor(ctx, input.assignee, false)
-      : undefined;
+  const statuses = input.dispatchable
+    ? (["todo", "doing"] as const)
+    : (input.statuses ??
+      (input.status
+        ? [input.status]
+        : (["draft", "backlog", "todo", "doing", "review"] as const)));
+  const who =
+    input.mine || input.dispatchable
+      ? ctx.actor
+      : input.assignee
+        ? await getActor(ctx, input.assignee, false)
+        : undefined;
   const project = input.project
     ? await getProject(ctx, input.project)
     : undefined;
@@ -244,7 +251,16 @@ export async function listTasks(
         input.weight ? eq(s.task.weight, input.weight) : undefined,
         input.priority ? eq(s.task.priority, input.priority) : undefined,
         input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
-        next ? isNull(s.task.blocker) : undefined,
+        next || input.dispatchable ? isNull(s.task.blocker) : undefined,
+        input.dispatchable
+          ? and(
+              eq(s.task.weight, "easy"),
+              humanAssignment(s.task.id),
+              sql`${s.project.id} is not null`,
+              isNull(s.project.archivedAt),
+              sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,
+            )
+          : undefined,
       ),
     )
     .orderBy(
@@ -279,6 +295,14 @@ export async function transition(
   if (next === "draft") validation("Draft status is set when creating a task.");
   if (task.status === "review" && next === "done" && action !== "approve")
     conflict("Use task.approve to finish work in review.");
+  if (next === "done" && ctx.actor.kind === "agent") {
+    const [managed] = await ctx.db
+      .select({ id: s.agentRun.id })
+      .from(s.agentRun)
+      .where(eq(s.agentRun.taskId, task.id))
+      .limit(1);
+    if (managed) conflict("Dispatched tasks require human approval.");
+  }
   if (next === "done" && task.weight === "big" && action !== "approve")
     next = "review";
   if (
