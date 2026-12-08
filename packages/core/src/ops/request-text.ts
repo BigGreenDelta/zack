@@ -1,9 +1,16 @@
 import { z } from "zod";
-import { validation } from "../errors.ts";
+import { maxLengthMessage, validation } from "../errors.ts";
 
 // Reject obvious copied credentials before they reach any audited field.
 const credential =
   /-----BEGIN [^-\n]*PRIVATE KEY-----|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|:\/\/[^\s/:@]+:[^\s/@]+@/i;
+
+// A wake-up still needs to reach the worker when the source text belongs in a private channel.
+export function wakeText(value: string) {
+  return credential.test(value)
+    ? "Update received. Review the source privately before continuing."
+    : value;
+}
 
 export function requestText(value: string) {
   if (credential.test(value))
@@ -18,7 +25,9 @@ export function requestLine(max: number, description?: string) {
     .string()
     .trim()
     .min(1)
-    .max(max)
+    .max(max, {
+      error: ({ input }) => `${maxLengthMessage(max, String(input).length)}.`,
+    })
     .regex(/^[^\r\n]+$/, "Use one line without line breaks.");
   return description ? shape.describe(description) : shape;
 }

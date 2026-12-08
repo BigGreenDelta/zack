@@ -32,7 +32,6 @@ import {
   sourceRetryBlocks,
 } from "./blocks";
 import {
-  type Block,
   SlackApiError,
   type SlackClient,
   type SlackFile,
@@ -41,6 +40,7 @@ import {
   slackClient,
 } from "./client";
 import type { SlackConfig } from "./config";
+import { recordSlackProblem, recordSlackReply } from "./health";
 import { createUserLookup, unmappedHint } from "./identity";
 import { once, postOnce, RetryLater, requireSlackDelivery } from "./outbox";
 
@@ -120,15 +120,26 @@ function readable(text: string, labels: Map<string, string>, botUser?: string) {
 
 function vttText(vtt: string) {
   return vtt
-    .split(/\r?\n/)
-    .filter(
-      (line) =>
-        line.trim() &&
-        !/^WEBVTT/.test(line) &&
-        !/-->/.test(line) &&
-        !/^\d+$/.test(line.trim()),
-    )
-    .join("\n");
+    .split(/\r?\n[ \t]*\r?\n/u)
+    .flatMap((cue) => {
+      const lines = cue.split(/\r?\n/u);
+      const timing = lines.findIndex((line) =>
+        /^\s*[\d:. ,]+ --> [\d:. ,]+/u.test(line),
+      );
+      if (timing < 0 || timing > 1 || /^(?:NOTE|STYLE|REGION)\b/u.test(cue))
+        return [];
+      return lines
+        .slice(timing + 1)
+        .map((line) =>
+          decode(
+            line
+              .replace(/<v(?:\.[^ >]+)? +([^>]+)>/gu, "$1: ")
+              .replace(/<\/v>/gu, ""),
+          ),
+        );
+    })
+    .join("\n")
+    .trim();
 }
 
 const textual = new Set(["text", "markdown", "md", "vtt", "srt", "csv"]);
@@ -136,13 +147,23 @@ async function fileAttachment(
   client: SlackClient,
   file: SlackFile,
 ): Promise<AgentAttachment | undefined> {
+  if (file.huddle_transcript_file_id || !(file.mimetype || file.filetype)) {
+    const id = file.huddle_transcript_file_id ?? file.id;
+    if (!/^F[A-Z0-9]+$/u.test(id)) return;
+    file = (await client.call<{ file: SlackFile }>("files.info", { file: id }))
+      .file;
+  }
   const title = file.title || file.name || "Datei";
   const media =
     file.mimetype?.startsWith("audio/") || file.mimetype?.startsWith("video/");
   if (media || file.transcription) {
     let text = file.transcription?.preview?.content ?? "";
-    if (file.transcription?.preview?.has_more && file.vtt)
-      text = vttText(await client.download(file.vtt));
+    if (file.vtt && (!text || file.transcription?.preview?.has_more))
+      text = vttText(
+        /^\uFEFF?WEBVTT/u.test(file.vtt)
+          ? file.vtt
+          : await client.download(file.vtt),
+      );
     return text.trim()
       ? { id: file.id, kind: "voice", title, text }
       : undefined;
@@ -276,7 +297,7 @@ class StreamWriter {
   }
 
   /** Ends the stream with the answer; `key` marks the final message as ours. */
-  async finish(markdown: string, blocks: Block[], key: string) {
+  async finish(markdown: string, key: string) {
     await this.chain;
     clearTimeout(this.timer);
     await requireSlackDelivery(this.db);
@@ -287,7 +308,6 @@ class StreamWriter {
       channel: this.target.channel,
       ts,
       chunks: [...chunks, { type: "markdown_text", text: markdown }],
-      ...(blocks.length ? { blocks } : {}),
       metadata: { event_type: "zack_post", event_payload: { key } },
     });
   }
@@ -366,7 +386,9 @@ export async function runTurn(
   const { actor: requester } = await lookup(payload.user);
   await requireSlackDelivery(db);
   if (!requester) {
+    await recordSlackProblem(db, job, "unmapped_user");
     await privateReply(db, client, `hint:${job.id}`, payload, unmappedHint);
+    await recordSlackReply(db, job);
     return true;
   }
   const key = sessionKey(payload.team, payload.channel, payload.root);
@@ -383,14 +405,17 @@ export async function runTurn(
       thread_ts: payload.root,
       text: "Neue Sitzung. Ich habe den bisherigen Verlauf vergessen.",
     });
+    await recordSlackReply(db, job);
     return true;
   }
   if (!deps.model) {
+    await recordSlackProblem(db, job, "ai_unavailable");
     await postOnce(db, client, `answer:${job.id}`, {
       channel: payload.channel,
       thread_ts: payload.root,
       text: "Die KI ist nicht eingerichtet: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
     });
+    await recordSlackReply(db, job);
     return true;
   }
   if (!(await lock(db, session.id, job.id))) throw new RetryLater(2);
@@ -494,16 +519,32 @@ export async function runTurn(
         .onConflictDoNothing();
     await requireSlackDelivery(db);
     const answer = linkTasks(result.answer, config);
-    // An earlier attempt (before a manual retry) may have delivered this
-    // answer in its own stream: reconcile its marker before posting anything.
-    if (await deliveredBefore(db, client, payload, turnId)) return true;
+    const final = {
+      channel: payload.channel,
+      text: plainText(answer),
+      blocks: answerBlocks(result.answer, result.cards, config),
+    };
+    const finishReply = async (ts: string) => {
+      await requireSlackDelivery(db);
+      // Slack retains task cards after stopStream. Replace the stopped message
+      // in place, keeping its thread, reply timestamp and delivery marker.
+      await client.update({ ...final, ts });
+      await recordSlackReply(db, job);
+      return true;
+    };
+    // An earlier attempt may already have delivered this answer.
+    const earlier = await deliveredBefore(db, client, payload, turnId);
+    if (earlier) return await finishReply(earlier);
     if (writer.ts) {
       const stopKey = `stop:${attempt}`;
+      const streamTs = writer.ts;
+      let stopped = false;
       try {
-        await once(db, stopKey, payload.channel, () =>
-          writer.finish(answer, cardBlocks(result.cards, config), stopKey),
-        );
-        return true;
+        await once(db, stopKey, payload.channel, async () => {
+          await writer.finish(answer, stopKey);
+          return streamTs;
+        });
+        stopped = true;
       } catch (error) {
         const ended =
           error instanceof SlackApiError &&
@@ -512,30 +553,22 @@ export async function runTurn(
           );
         // Timeouts and 5xx: retry the same stop.
         if (!ended) throw error;
-        // The stream has ended: by an earlier stop we never heard back about,
-        // by expiry or by the person. Look at the message first: if it carries
-        // our final marker, it was delivered. A failed read throws: retried,
-        // never taken as "not delivered".
-        if (await delivered(client, payload, writer.ts, stopKey)) {
+        if (await delivered(client, payload, streamTs, stopKey)) {
           await db
             .update(schema.slackPost)
-            .set({ ts: writer.ts })
+            .set({ ts: streamTs })
             .where(eq(schema.slackPost.key, stopKey));
-          return true;
+          stopped = true;
         }
-        // Otherwise the answer goes out as a normal message, found again
-        // through its metadata on a retry.
       }
+      if (stopped) return await finishReply(streamTs);
     }
     await requireSlackDelivery(db);
     await postOnce(db, client, `answer:${turnId}`, {
-      channel: payload.channel,
+      ...final,
       thread_ts: payload.root,
-      // `text` is mrkdwn and only the notification fallback; the markdown block
-      // renders the answer's Markdown links.
-      text: plainText(answer),
-      blocks: answerBlocks(result.answer, result.cards, config),
     });
+    await recordSlackReply(db, job);
     await client
       .setStatus(payload.channel, payload.root, "active")
       .catch(() => undefined);
@@ -567,7 +600,8 @@ async function deliveredBefore(
       );
     const stop = rows.find((row) => row.key === `stop:${attempt}`);
     const stream = rows.find((row) => row.key === `stream:${attempt}`);
-    if (stop?.ts) return true;
+    if (stop?.ts && stop.ts !== "done") return stop.ts;
+    if (stop?.ts && stream?.ts) return stream.ts;
     if (
       stream?.ts &&
       (await delivered(client, payload, stream.ts, `stop:${attempt}`))
@@ -583,10 +617,9 @@ async function deliveredBefore(
           target: schema.slackPost.key,
           set: { ts: stream.ts },
         });
-      return true;
+      return stream.ts;
     }
   }
-  return false;
 }
 
 /** Whether the streamed message carries the final payload's own marker. */

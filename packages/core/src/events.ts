@@ -8,6 +8,8 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
+import { addressAgentChanges } from "./agent-signals.ts";
+
 import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
@@ -180,9 +182,16 @@ export class Audit {
     values: Insert<E>,
   ): Promise<Row<E>> {
     const table: AnyPgTable = tables[entity];
+    const assignment =
+      entity === "task" && "assigneeId" in values && values.assigneeId
+        ? {
+            assignedBy:
+              "creatorId" in values ? values.creatorId : this.identity.actorId,
+          }
+        : {};
     const [row] = await this.db
       .insert(table)
-      .values({ createdAt: this.identity.at, ...values })
+      .values({ createdAt: this.identity.at, ...values, ...assignment })
       .returning();
     await this.guard(entity, null, row);
     this.remember(entity, null, row);
@@ -196,9 +205,20 @@ export class Audit {
     irreversible = false,
   ): Promise<Row<E>> {
     const table: Identifiable = tables[entity];
+    const assignment =
+      entity === "task" &&
+      "assigneeId" in values &&
+      values.assigneeId !== undefined &&
+      "assigneeId" in before &&
+      values.assigneeId !== before.assigneeId
+        ? {
+            assignedBy: values.assigneeId ? this.identity.actorId : null,
+            assignmentTakenAt: null,
+          }
+        : {};
     const [after] = await this.db
       .update(table)
-      .set(values)
+      .set({ ...values, ...assignment })
       .where(eq(table.id, String(before.id)))
       .returning();
     await this.guard(entity, before, after);
@@ -266,6 +286,7 @@ export class Audit {
         revertsId,
       })
       .returning();
+    await addressAgentChanges(this.db, record);
     this.eventIds.push(record.id);
     if (record.entity !== "idea_round_vote") {
       const wake = [
@@ -317,6 +338,13 @@ export class Audit {
 
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
+    if (
+      entity === "request" &&
+      !change.before?.stoppedAt &&
+      change.after?.stoppedAt &&
+      !change.after.answeredAt
+    )
+      conflict("This request was withdrawn. Create a new request if needed.");
     if (change.irreversible) return;
     await this.guard(entity, change.after, change.before);
     if (
@@ -519,14 +547,17 @@ function sameSnapshot(left: unknown, right: unknown): boolean {
   );
 }
 
-export function publicSnapshot(value: s.Snapshot | null, money = false) {
+export function publicSnapshot(
+  value: s.Snapshot | null,
+  money = false,
+  entity?: string,
+) {
   if (!value) return null;
-  const {
-    tokenHash: _tokenHash,
-    text: _sourceText,
-    email: _emailBlock,
-    ...data
-  } = value;
+  const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
+  const data =
+    !entity || entity === "source"
+      ? (({ text: _sourceText, ...clean }) => clean)(rest)
+      : rest;
   if (money) return data;
   const {
     hourlyRateCents: _hourly,

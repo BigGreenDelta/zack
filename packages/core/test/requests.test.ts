@@ -7,11 +7,13 @@ import {
   callOp,
   EventBus,
   invokeOpWithEvents,
+  manifest,
   type OpContext,
   provisionActor,
   registerRequestSlot,
   schema,
 } from "../src/index.ts";
+import { groupedTools } from "../src/tools.ts";
 
 const start = new Date("2026-12-08T10:00:00Z");
 const at = (hours: number) => new Date(+start + hours * 3_600_000);
@@ -75,6 +77,31 @@ beforeAll(async () => {
 afterAll(async () => {
   vi.unstubAllEnvs();
   await database?.close();
+});
+
+it("reports which takeover field exceeded its limit and by how much", async () => {
+  const tool = groupedTools(manifest).find(
+    ({ name }) => name === "zack_request",
+  );
+  expect(tool).toBeDefined();
+  const input = {
+    instruction: "Prüfe die Vorschau.",
+    where: "https://portal.example.test",
+    deadline: at(1).toISOString(),
+  };
+  for (const field of ["instruction", "where"]) {
+    const invalid = { ...input, [field]: "a".repeat(161) };
+    const message = `${field}: Use at most 160 characters (received 161).`;
+    await expect(
+      callOp(ctx(requester), "request.takeover", invalid),
+    ).rejects.toMatchObject({ code: "validation", message });
+    await expect(
+      tool?.resolve({ action: "takeover", ...invalid }),
+    ).rejects.toMatchObject({
+      code: "validation",
+      message: `Invalid: ${message}`,
+    });
+  }
 });
 
 it("validates the question and keeps fallback and override across sessions", async () => {
@@ -151,7 +178,7 @@ it("wakes a wait after commit and applies an atomic per-agent rate limit", async
   );
   await expect(
     callOp(ctx(requester, 3), "request.ask", question(3)),
-  ).rejects.toThrow("bundle");
+  ).rejects.toThrow(`The next one is possible at ${at(4).toISOString()}`);
   const id = rows[0].id;
   const waiting = callOp(ctx(requester, 3), "request.wait", { id, seconds: 3 });
   await callOp(ctx(owner, 3), "request.answer", { id, reply: "Erster Weg" });
@@ -420,8 +447,8 @@ it("puts clarification in the task and keeps earlier Stand versions while handin
   ).rejects.toThrow("task.stand");
   const stand = {
     id,
-    goal: "Bericht als PDF",
-    done: "Format geklärt",
+    goal: "B".repeat(300),
+    done: "F".repeat(300),
     next: "Vorlage füllen",
     where: "Aufgabenverlauf",
     open: "Nichts",
@@ -1134,14 +1161,469 @@ it("previews and permanently removes linked requests when a human deletes a task
   ).toEqual([]);
 });
 
+it("keeps cross-owner standing consent on the receiving profile, scoped to owner and text capability", async () => {
+  const hour = 42;
+  const [partner] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      handle: "review-partner",
+      name: "Partner",
+      ownerId: outsider.id,
+    })
+    .returning();
+  const [third] = await database.db
+    .insert(schema.actor)
+    .values({ kind: "human", handle: "third-owner", name: "Third" })
+    .returning();
+  const [otherRequester] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      handle: "third-agent",
+      name: "Third agent",
+      ownerId: third.id,
+    })
+    .returning();
+  await callOp(ctx(outsider, hour), "agent.autonomy", { preset: "safe" });
+  const profile = {
+    agent: partner.handle,
+    description: "Review",
+    tags: ["receipt", "second-tag"],
+  };
+  await callOp(ctx(outsider, hour), "agent.profile", profile);
+  await callOp(ctx(outsider, hour), "token.create", {
+    actor: partner.handle,
+    name: "Review",
+  });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, partner.id));
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Review receipt",
+  });
+  const input = {
+    ...handoff(hour, "text"),
+    task: item.num,
+    capability: "receipt",
+  };
+  const privateNeed = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    input,
+  );
+  expect(privateNeed.targetId).toBeNull();
+  await expect(
+    callOp(ctx(partner, hour), "request.claim", { id: privateNeed.id }),
+  ).rejects.toThrow();
+  const share = {
+    ...input,
+    shared: true,
+    deadline: at(hour + 30).toISOString(),
+  };
+  const pending = await callOp(ctx(requester, hour), "request.handoff", share);
+  expect(pending).toMatchObject({ reviewerId: outsider.id, decision: null });
+  const payload = { result: "Review complete", evidence: "Receipt verified" };
+  await expect(
+    callOp(ctx(partner, hour), "request.deliver", {
+      id: pending.id,
+      ...payload,
+    }),
+  ).rejects.toThrow();
+  for (const principal of [owner, requester, partner]) {
+    await expect(
+      callOp(ctx(principal, hour), "agent.profile", {
+        ...profile,
+        shared: [{ ownerId: owner.id, tag: "receipt" }],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      callOp(ctx(principal, hour), "request.decide", {
+        id: pending.id,
+        decision: "always",
+      }),
+    ).rejects.toThrow();
+  }
+  await callOp(ctx(outsider, hour), "request.decide", {
+    id: pending.id,
+    decision: "always",
+  });
+  await callOp(ctx(partner, hour), "request.deliver", {
+    id: pending.id,
+    ...payload,
+  });
+  expect(
+    (await callOp(ctx(outsider, hour), "comment.list", { id: item.num })).some(
+      (c) => c.body.includes(payload.evidence),
+    ),
+  ).toBe(true);
+  const automatic = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    share,
+  );
+  expect(automatic.status).toBe("working");
+  // Exercise an already-routed release after midnight but before its request deadline.
+  const tomorrow = ctx(partner, hour + 24);
+  await expect(
+    callOp(tomorrow, "request.claim", { id: automatic.id }),
+  ).rejects.toThrow("approval");
+  await expect(
+    callOp(tomorrow, "request.deliver", { id: automatic.id, ...payload }),
+  ).rejects.toThrow("approval");
+  expect(
+    (await callOp(tomorrow, "request.list", { id: automatic.id })).requests,
+  ).toEqual([]);
+  expect(
+    (await callOp(tomorrow, "prime", {})).handoffs ?? [],
+  ).not.toContainEqual(expect.objectContaining({ id: automatic.id }));
+  expect(
+    (await callOp(ctx(otherRequester, hour), "request.handoff", share))
+      .decision,
+  ).toBeNull();
+  expect(
+    (
+      await callOp(ctx(requester, hour), "request.handoff", {
+        ...share,
+        capability: "second-tag",
+      })
+    ).decision,
+  ).toBeNull();
+  const credential = await callOp(ctx(requester, hour), "request.handoff", {
+    ...share,
+    form: "credential",
+  });
+  expect(credential.decision).toBeNull();
+  await expect(
+    callOp(ctx(outsider, hour), "request.decide", {
+      id: credential.id,
+      decision: "always",
+    }),
+  ).rejects.toThrow();
+  await expect(
+    callOp(ctx(partner, hour), "request.deliver", {
+      id: credential.id,
+      ...payload,
+      credential: "private-receipt",
+    }),
+  ).rejects.toThrow();
+  await callOp(ctx(outsider, hour), "agent.profile", {
+    ...profile,
+    shared: [],
+  });
+  await expect(
+    callOp(ctx(partner, hour), "request.deliver", {
+      id: automatic.id,
+      ...payload,
+    }),
+  ).rejects.toThrow();
+});
+
+it("escalates an unmatched need once, returns a claimed handoff with its reason and keeps the outcome on the task", async () => {
+  const hour = 44;
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Portable handover",
+    assignee: requester.handle,
+  });
+  const open = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    capability: "missing",
+    task: item.num,
+  });
+  for (const offset of [0.2, 0.3])
+    await callOp(ctx(owner, hour + offset), "sweep", {});
+  expect(
+    (
+      await callOp(ctx(owner, hour + 0.3), "inbox.list", {
+        includeAllKinds: true,
+      })
+    ).filter((c) => c.requestId === open.id),
+  ).toHaveLength(1);
+  await callOp(ctx(owner, hour + 0.3), "request.answer", {
+    id: open.id,
+    reply: "Wieder verfügbar",
+  });
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Review",
+    tags: ["browser"],
+  });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  const routed = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    task: item.num,
+  });
+  expect(
+    (
+      await callOp(ctx(receiver, hour), "request.return", {
+        id: routed.id,
+        reason: "Zugang fehlt",
+      })
+    ).status,
+  ).toBe("rejected");
+  await expect(
+    callOp(ctx(receiver, hour), "request.claim", { id: routed.id }),
+  ).rejects.toThrow();
+  expect(
+    await callOp(ctx(requester, hour), "request.wait", {
+      id: routed.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({ status: "rejected", answer: "Zugang fehlt" });
+  await expect(
+    callOp(ctx(owner, hour), "request.answer", {
+      id: routed.id,
+      reply: "Neue Antwort",
+    }),
+  ).rejects.toThrow();
+  const offered = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    task: item.num,
+    idempotencyKey: "new-attempt",
+  });
+  expect(offered.id).not.toBe(routed.id);
+  const retry = await callOp(ctx(requester, hour + 5), "request.handoff", {
+    ...handoff(hour, "text"),
+    task: item.num,
+    idempotencyKey: "new-attempt",
+  });
+  expect(retry.id).toBe(offered.id);
+  const other = await callOp(ctx(receiver, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    idempotencyKey: "new-attempt",
+  });
+  expect(other.id).not.toBe(offered.id);
+  const receipt = await database.db.query.agentSignal.findMany({
+    where: eq(schema.agentSignal.requestId, routed.id),
+  });
+  expect(
+    receipt.filter((s) => s.kind === "outcome").map((s) => s.message),
+  ).toEqual(["Returned: Zugang fehlt"]);
+  await callOp(ctx(owner, hour), "actor.update", {
+    handle: requester.handle,
+    disabled: true,
+  });
+  const comments = await callOp(ctx(outsider, hour), "comment.list", {
+    id: item.num,
+  });
+  expect(comments.map((c) => c.body).join(" ")).toMatch(/Wieder verfügbar/);
+  expect(comments.map((c) => c.body).join(" ")).toMatch(/Zugang fehlt/);
+  await callOp(ctx(owner, hour), "actor.update", {
+    handle: requester.handle,
+    disabled: false,
+  });
+});
+
+it("replays addressed decisions, assignments, human comments and task answers by cursor", async () => {
+  const hour = 48;
+  const ask = await callOp(ctx(requester, hour), "request.ask", {
+    ...question(hour),
+    multiple: true,
+  });
+  await expect(
+    callOp(ctx(owner, hour), "request.answer", {
+      id: ask.id,
+      selections: ["Unknown"],
+    }),
+  ).rejects.toThrow();
+  await callOp(ctx(owner, hour), "request.answer", {
+    id: ask.id,
+    selections: question(hour).options,
+  });
+  expect(
+    (
+      await callOp(ctx(requester, hour), "request.wait", {
+        id: ask.id,
+        seconds: 0,
+      })
+    ).selections,
+  ).toEqual(question(hour).options);
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Mehrere Ergebnisse",
+    assignee: requester.handle,
+    multiple: true,
+    options: ["PDF", "Text", "Bild"],
+  });
+  await callOp(ctx(owner, hour), "comment.add", {
+    id: item.num,
+    text: "Bitte beide Formate prüfen.",
+  });
+  await callOp(ctx(requester, hour), "task.answer", {
+    id: item.num,
+    selections: ["Text", "PDF"],
+  });
+  expect(
+    (await callOp(ctx(owner, hour), "task.get", { id: item.num })).selections,
+  ).toEqual(["PDF", "Text"]);
+  await callOp(ctx(owner, hour), "task.assign", {
+    id: item.num,
+    assignee: outsider.handle,
+  });
+  const notes = {
+    id: item.num,
+    goal: "Formate liefern",
+    done: "Formate gewählt",
+    next: "Dateien ablegen",
+    where: "Aufgabe",
+    open: "Nichts",
+  };
+  await callOp(ctx(outsider, hour), "task.stand", notes);
+  await callOp(ctx(outsider, hour), "task.assign", {
+    id: item.num,
+    assignee: owner.handle,
+  });
+  const assigned = (await callOp(ctx(owner, hour), "inbox.list", {})).find(
+    (i) => i.kind === "assigned" && i.task === item.num,
+  );
+  expect(assigned?.stand?.next).toBe(notes.next);
+  expect(
+    (await callOp(ctx(owner, hour), "task.stand", notes)).takenOverAt,
+  ).toBeTruthy();
+  expect(
+    (await callOp(ctx(outsider, hour), "prime", {})).takeovers,
+  ).toContainEqual(expect.objectContaining({ task: item.num }));
+  let since = 0;
+  const events = [];
+  for (;;) {
+    const page = await callOp(ctx(requester, hour), "request.wait", {
+      since,
+      seconds: 0,
+    });
+    if (!page.events.length) break;
+    since = page.cursor;
+    events.push(...page.events);
+  }
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      kind: "outcome",
+      requestId: ask.id,
+      outcome: expect.objectContaining({ selections: expect.any(Array) }),
+    }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({ kind: "assignment", task: item.num }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      message: expect.stringContaining("Bitte beide Formate prüfen."),
+      task: item.num,
+    }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      message: expect.stringContaining("task.assign"),
+      task: item.num,
+    }),
+  );
+  expect(
+    (
+      await callOp(ctx(receiver, hour), "request.wait", { seconds: 0 })
+    ).events.some((e) => e.requestId === ask.id),
+  ).toBe(false);
+});
+
+it("wakes a live wait on a new human blocker and replays after disconnect", async () => {
+  const hour = 52;
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Blocked review",
+    assignee: requester.handle,
+  });
+  let cursor = 0;
+  for (;;) {
+    const page = await callOp(ctx(requester, hour), "request.wait", {
+      since: cursor,
+      seconds: 0,
+    });
+    if (!page.events.length) break;
+    cursor = page.cursor;
+  }
+  const pending = callOp(ctx(requester, hour), "request.wait", {
+    since: cursor,
+    seconds: 5,
+  });
+  await callOp(ctx(owner, hour), "task.block", {
+    id: item.num,
+    text: "Bitte den Kommentar prüfen.",
+  });
+  const page = await pending;
+  expect(page.events).toContainEqual(
+    expect.objectContaining({
+      task: item.num,
+      message: expect.stringContaining("task.block"),
+    }),
+  );
+  expect(
+    await callOp(ctx(requester, hour), "request.wait", {
+      since: cursor,
+      seconds: 0,
+    }),
+  ).toEqual(page);
+  expect(
+    (
+      await callOp(ctx(requester, hour), "request.wait", {
+        since: page.cursor,
+        seconds: 0,
+      })
+    ).events,
+  ).toEqual([]);
+});
+
+it("delivers a directed question only to the named active person", async () => {
+  const hour = 82;
+  const ask = { ...question(hour), to: outsider.handle };
+  const row = await callOp(ctx(requester, hour), "request.ask", ask);
+  expect(row.ownerId).toBe(outsider.id);
+  expect(
+    await callOp(ctx(outsider, hour), "inbox.list", { includeAllKinds: true }),
+  ).toContainEqual(expect.objectContaining({ requestId: row.id }));
+  await expect(
+    callOp(ctx(owner, hour), "request.answer", {
+      id: row.id,
+      reply: ask.options[0],
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(outsider, hour), "request.answer", {
+    id: row.id,
+    reply: ask.options[0],
+  });
+  expect(
+    (
+      await callOp(ctx(requester, hour), "request.wait", {
+        id: row.id,
+        seconds: 0,
+      })
+    ).answer,
+  ).toBe(ask.options[0]);
+  await expect(
+    callOp(ctx(requester, hour), "request.ask", {
+      ...ask,
+      to: receiver.handle,
+    }),
+  ).rejects.toMatchObject({ code: "validation" });
+});
+
 it("shows request and linked inbox history only to participants", async () => {
   const hour = 32;
   const signedIn = (actor: Actor) => ({
     ...ctx(actor, hour),
     via: "ui" as const,
   });
+  const [historyAgent] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      handle: "history-requester",
+      name: "History requester",
+      ownerId: owner.id,
+    })
+    .returning();
   const preview = "Vertraulicher Freigabewert.";
-  const approval = await callOp(ctx(requester, hour), "request.approval", {
+  const approval = await callOp(ctx(historyAgent, hour), "request.approval", {
     deadline: question(hour).deadline,
     payload: {
       kind: "run-task",
@@ -1190,4 +1672,244 @@ it("shows request and linked inbox history only to participants", async () => {
   await expect(
     callOp(signedIn(outsider), "history.revert", { id: owned[1][0].id }),
   ).rejects.toMatchObject({ code: "not_found" });
+});
+
+it("acknowledges the actual assigning agent once and delivers a human decline with its reason", async () => {
+  const hour = 75;
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Übernahme prüfen",
+    assignee: requester.handle,
+  });
+  const notes = {
+    id: item.num,
+    goal: "Ergebnis",
+    done: "Begonnen",
+    next: "Übernehmen",
+    where: "Aufgabe",
+    open: "Prüfung",
+  };
+  await callOp(ctx(requester, hour), "task.stand", notes);
+  await callOp(ctx(requester, hour), "task.assign", {
+    id: item.num,
+    assignee: outsider.handle,
+  });
+  await callOp(ctx(owner, hour), "task.stand", notes);
+  expect(await callOp(ctx(outsider, hour), "task.stand", notes)).toMatchObject({
+    takenFrom: requester.id,
+  });
+  await callOp(ctx(owner, hour), "task.stand", notes);
+  await callOp(ctx(outsider, hour), "task.stand", notes);
+  await callOp(ctx(outsider, hour), "task.decline", {
+    id: item.num,
+    reason: "Es fehlt ein Beleg.",
+  });
+  const signals = await database.db.query.agentSignal.findMany({
+    where: eq(schema.agentSignal.taskId, item.id),
+  });
+  expect(
+    signals.filter((s) => s.agentId === requester.id && s.kind === "takeover"),
+  ).toHaveLength(1);
+  expect(signals).toContainEqual(
+    expect.objectContaining({
+      agentId: requester.id,
+      message: "Zurückgegeben: Es fehlt ein Beleg.",
+    }),
+  );
+});
+
+it("withdraws an addressed question for its asker or their owner and wakes both waits", async () => {
+  const hour = 360;
+  for (const by of [owner, requester]) {
+    const row = await callOp(ctx(requester, hour), "request.ask", {
+      ...question(hour),
+      to: outsider.handle,
+      riskyFallback: true,
+    });
+    const list = (actor: Actor) =>
+      callOp(ctx(actor, hour), "request.list", { outgoing: true, id: row.id });
+    expect((await list(owner)).requests.map((r) => r.id)).toEqual([row.id]);
+    expect((await list(outsider)).requests).toEqual([]);
+    for (const actor of [outsider, receiver]) {
+      await expect(
+        callOp(ctx(actor, hour), "request.stop", {
+          id: row.id,
+          reason: "Schon entschieden.",
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    }
+    await expect(
+      callOp(ctx(requester, hour), "request.stop", { id: row.id }),
+    ).rejects.toThrow("reason");
+    await expect(
+      callOp(ctx(requester, hour), "request.stop", {
+        id: row.id,
+        reason: "  ",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    const latest = await database.db.query.agentSignal.findFirst({
+      orderBy: (s, { desc }) => desc(s.cursor),
+    });
+    const waiting = callOp(ctx(requester, hour), "request.wait", {
+      id: row.id,
+      seconds: 3,
+    });
+    const addressed = callOp(ctx(requester, hour), "request.wait", {
+      since: latest?.cursor ?? 0,
+      seconds: 3,
+    });
+    const reason = "Entscheidung liegt vor.";
+    const { data: withdrawn, events } = await invokeOpWithEvents(
+      ctx(by, hour),
+      "request.stop",
+      { id: row.id, reason },
+    );
+    if (!events?.length) throw new Error("Missing withdrawal audit event");
+    if (by.id === requester.id)
+      await expect(
+        callOp(ctx(outsider, hour), "history.revert", { id: events[0] }),
+      ).rejects.toThrow("withdrawn");
+    expect(withdrawn).toMatchObject({
+      state: "withdrawn",
+      status: "canceled",
+      answer: null,
+      answeredAt: null,
+      fallbackAt: null,
+      question: { withdrawal: { by: by.handle, actorId: by.id, reason } },
+    });
+    expect(await waiting).toMatchObject({ state: "withdrawn" });
+    expect(await addressed).toMatchObject({
+      events: expect.arrayContaining([
+        expect.objectContaining({
+          requestId: row.id,
+          outcome: expect.objectContaining({
+            withdrawn: { by: by.handle, actorId: by.id, reason },
+          }),
+        }),
+      ]),
+    });
+    expect((await list(owner)).requests).toEqual([]);
+    expect(
+      (
+        await callOp(ctx(outsider, hour), "request.list", {
+          id: row.id,
+          open: true,
+        })
+      ).requests,
+    ).toEqual([]);
+    const notices = (
+      await callOp(ctx(outsider, hour), "inbox.list", { includeAllKinds: true })
+    ).filter((i) => i.requestId === row.id);
+    expect(notices).toMatchObject([
+      {
+        action: "withdrawn",
+        title: expect.stringContaining(`@${by.handle}: ${reason}`),
+      },
+    ]);
+    await expect(
+      callOp(ctx(outsider, hour), "request.answer", {
+        id: row.id,
+        reply: "Erster Weg",
+      }),
+    ).rejects.toThrow("withdrawn");
+    await expect(
+      callOp(ctx(by, hour), "request.stop", { id: row.id, reason }),
+    ).rejects.toThrow("withdrawn. Read");
+    const push = {
+      origin: "https://zack.example.test",
+      publicKey: "test",
+      send: vi.fn(async () => 201),
+    };
+    await callOp({ ...ctx(owner, hour + 0.05), push }, "sweep", {});
+    await callOp(ctx(owner, hour + 0.2), "sweep", {});
+    expect(
+      await callOp(ctx(requester, hour + 1), "request.wait", {
+        id: row.id,
+        seconds: 0,
+      }),
+    ).toMatchObject({
+      state: "withdrawn",
+      fallbackAt: null,
+      remindedAt: null,
+      answeredAt: null,
+    });
+    expect(
+      (await callOp(ctx(requester, hour + 1), "prime", {})).requests?.some(
+        (r) => r.id === row.id,
+      ),
+    ).toBeFalsy();
+    await expect(
+      callOp(ctx(requester, hour + 1), "request.ack", {
+        id: row.id,
+        outcome: "fallback",
+      }),
+    ).rejects.toThrow("outcome changed");
+  }
+});
+
+it("lets an agent replace a withdrawn clarification without recording an answer", async () => {
+  const hour = 361;
+  const task = await callOp(ctx(owner, hour), "task.create", {
+    title: "Entwurf prüfen",
+    assignee: requester.handle,
+  });
+  const input = {
+    task: task.num,
+    questions: [
+      {
+        question: "Welches Format?",
+        options: ["Text", "Tabelle"],
+        recommended: "Text",
+      },
+    ],
+    deadline: at(hour + 1).toISOString(),
+  };
+  const first = await callOp(ctx(requester, hour), "request.clarify", input);
+  await callOp(ctx(requester, hour), "request.stop", {
+    id: first.id,
+    reason: "Fragestellung geändert.",
+  });
+  const next = await callOp(ctx(requester, hour), "request.clarify", input);
+  expect(next.id).not.toBe(first.id);
+  expect(next.state).toBe("pending");
+});
+
+it("explains answered, expired and closed requests without changing their outcomes", async () => {
+  const hour = 362;
+  const task = await callOp(ctx(owner, hour), "task.create", {
+    title: "Frage zum Entwurf",
+  });
+  const closed = await callOp(ctx(requester, hour), "request.ask", {
+    ...question(hour),
+    task: task.num,
+  });
+  const answered = await callOp(
+    ctx(requester, hour),
+    "request.ask",
+    question(hour),
+  );
+  const expired = await callOp(
+    ctx(requester, hour),
+    "request.ask",
+    question(hour),
+  );
+  await callOp(ctx(owner, hour), "request.answer", {
+    id: answered.id,
+    reply: "Erster Weg",
+  });
+  await callOp(ctx(owner, hour), "task.status", {
+    id: task.num,
+    status: "trash",
+  });
+  for (const [row, status] of [
+    [closed, "closed"],
+    [answered, "answered"],
+    [expired, "fallback"],
+  ] as const) {
+    await expect(
+      callOp(ctx(requester, hour + 1), "request.stop", {
+        id: row.id,
+        reason: "Erledigt.",
+      }),
+    ).rejects.toThrow(`${status}. Read its outcome`);
+  }
 });

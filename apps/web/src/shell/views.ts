@@ -15,9 +15,9 @@ export type ProjectView =
   | (typeof projectTabs)[number]
   | (typeof projectMoreViews)[number];
 
-/** Alle: list, board and table; the graph is in the menu. */
-export const alleTabs = ["list", "board", "table"] as const;
-export const alleMoreViews = ["graph"] as const;
+/** Alle: no tabs; every view sits in the one view menu, which names the open one. */
+export const alleTabs = [] as const;
+export const alleMoreViews = ["list", "board", "table", "graph"] as const;
 
 /** Ideen: the wall and the archive; the rest is in the menu. */
 export const ideaTabs = ["wand", "archiv"] as const;
@@ -31,6 +31,10 @@ export const ideaMoreViews = [
 /** Asse: overview, contacts and proof; products and levers are in the menu. */
 export const asseTabs = ["ueberblick", "kontakte", "erfolge"] as const;
 export const asseMoreViews = ["produkte", "hebel"] as const;
+
+/** Backlog: mine (default), everyone's, and the trash as its own place. */
+export const backlogTabs = ["meine", "alle", "papierkorb"] as const;
+export type BacklogTab = (typeof backlogTabs)[number];
 
 /** Every area's views in one place; a budget test counts `tabs` per area. */
 export const areaViews = {

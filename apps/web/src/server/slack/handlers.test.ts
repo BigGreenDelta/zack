@@ -1,5 +1,5 @@
-import { schema } from "@zack/core";
-import { createTestDb } from "@zack/core/testing";
+import { callOp, provisionActor, schema } from "@zack/core";
+import { createTestDb, enableTestAreas } from "@zack/core/testing";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { receiveSlack } from "./handlers";
 import { signSlackBody, verifySlackSignature } from "./signature";
@@ -138,19 +138,100 @@ it("queues a reply turn for the documented Slack DM after verifying its signatur
   );
 });
 
-it("logs only the validation reason when a signed event ID is malformed", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  onTestFinished(() => {
-    warn.mockRestore();
+it("acknowledges a signed event with a malformed ID", async () => {
+  const body = JSON.stringify({ ...dmEvent, event_id: "Ev0:BAD" });
+  expect((await receiveSlack(request(body), "events")).status).toBe(200);
+});
+
+it("exposes a skipped event with field names and a reason, without its content", async () => {
+  const body = JSON.stringify({
+    ...dmEvent,
+    event_id: "Ev202",
+    event: { type: "message", text: "PRIVATE_SENTINEL", user: "U202" },
   });
-  for (const event_id of ["Ev0:BAD", `Ev${"A".repeat(39)}`]) {
-    const body = JSON.stringify({ ...dmEvent, event_id });
-    expect((await receiveSlack(request(body), "events")).status).toBe(400);
-  }
-  expect(warn.mock.calls).toEqual([
-    ["Slack request rejected", "event_id"],
-    ["Slack request rejected", "event_id"],
-  ]);
+  const result = await receiveSlack(request(body), "events");
+  // Read after acknowledgement, as a separate consumer would.
+  const [user] = await database.db
+    .insert(schema.user)
+    .values({
+      id: "slack-health-owner",
+      email: "owner@example.test",
+      emailVerified: true,
+      name: "Testkonto",
+    })
+    .returning();
+  const actor = await provisionActor(database.db, user);
+  await enableTestAreas(database.db);
+  const areas = await callOp(
+    { db: database.db, actor, via: "mcp", now: new Date() },
+    "area.list",
+    {},
+  );
+  expect(areas.find((area) => area.id === "slack")).toMatchObject({
+    slack: {
+      workspace: "T123ABC456",
+      lastEventAt: expect.any(String),
+      lastProblem: {
+        at: expect.any(String),
+        request: "events",
+        eventType: "message",
+        reason: "message_fields",
+        eventFields: ["text", "type", "user"],
+      },
+    },
+  });
+  expect(JSON.stringify(areas).includes("PRIVATE_SENTINEL")).toBe(false);
+  expect(result.status).toBe(200);
+});
+
+it("acknowledges signed malformed events, interactions and commands without queuing work", async () => {
+  const cases: Array<[Parameters<typeof receiveSlack>[1], string]> = [
+    ["events", "{broken"],
+    ["events", "null"],
+    ["events", JSON.stringify({ ...dmEvent, event: [] })],
+    ["events", JSON.stringify({ ...dmEvent, api_app_id: 0 })],
+    ["events", "x".repeat(256_001)],
+    ["interactions", new URLSearchParams({ payload: "{broken" }).toString()],
+    [
+      "interactions",
+      new URLSearchParams({
+        payload: JSON.stringify({
+          type: "block_actions",
+          team: { id: "T123ABC456" },
+          user: { id: "U123" },
+          actions: [null],
+        }),
+      }).toString(),
+    ],
+    ["commands", "command=%2Fzack&team_id=T123ABC456"],
+  ];
+  const pending = async () =>
+    (await database.db.select().from(schema.slackJob)).filter(
+      (job) => job.payload !== null,
+    ).length;
+  const before = await pending();
+  for (const [mode, body] of cases)
+    expect((await receiveSlack(request(body), mode)).status, mode).toBe(200);
+  expect(await pending()).toBe(before);
+  expect(
+    (await receiveSlack(request(cases[4][1], "different"), "events")).status,
+  ).toBe(401);
+});
+
+it("rejects a signed request for a different app even when action fields are missing", async () => {
+  const command = "command=%2Fzack&team_id=T123ABC456&api_app_id=AOTHER";
+  expect((await receiveSlack(request(command), "commands")).status).toBe(403);
+  const interaction = new URLSearchParams({
+    payload: JSON.stringify({
+      type: "block_actions",
+      team: { id: "T123ABC456" },
+      api_app_id: "AOTHER",
+    }),
+  });
+  expect(
+    (await receiveSlack(request(interaction.toString()), "interactions"))
+      .status,
+  ).toBe(403);
 });
 
 it("uses the receiving workspace for a shared-channel callback", async () => {
@@ -215,7 +296,7 @@ it.each([
           message_ts: "1548261231.000200",
           channel_id: "CBR2V3XEX",
         },
-        actions: [{ action_id: "zack:yes", action_ts: actionTs, value: "1" }],
+        actions: [{ action_id: "zack:yes:1", action_ts: actionTs, value: "1" }],
       }),
     });
     expect(

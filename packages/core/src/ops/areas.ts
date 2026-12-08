@@ -3,6 +3,7 @@ import { z } from "zod";
 import { areaDefinitions, areaIds } from "../area-definitions.ts";
 import { assertAreaCanChange, readAreas } from "../areas.ts";
 import { workspaceArea } from "../db/schema.ts";
+import { readSlackHealth } from "../slack-health.ts";
 import { defineOp } from "./define.ts";
 import { owner } from "./fields.ts";
 
@@ -10,14 +11,20 @@ const list = defineOp({
   name: "area.list",
   mcp: "code-only",
   kind: "read",
-  summary: "Show the workspace's area settings.",
+  summary:
+    "Show the workspace's area settings. Slack includes its configured workspace, last event and reply times, and the last problem with recovery advice for owners and agents.",
   input: z.strictObject({}),
   async handler(ctx) {
     const areas = await readAreas(ctx.db);
+    const slack =
+      ctx.actor.kind === "agent" || ctx.actor.role === "owner"
+        ? await readSlackHealth(ctx.db)
+        : undefined;
     return areaIds.map((id) => ({
       id,
       ...areaDefinitions[id],
       enabled: areas[id],
+      ...(id === "slack" && slack ? { slack } : {}),
     }));
   },
 });

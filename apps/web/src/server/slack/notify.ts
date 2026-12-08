@@ -79,6 +79,7 @@ export async function runNotify(
   let lines: string[] = [];
   let buttons: Button[] = [];
   let options: string[] = [];
+  let multiple: string[] | undefined;
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
   let requestId: string | undefined;
@@ -134,6 +135,7 @@ export async function runNotify(
         .where(eq(schema.request.id, item.requestId));
       if (
         !row ||
+        row.stoppedAt ||
         row.answeredAt ||
         ((row.prompt || row.targetId) && Date.parse(row.deadline) <= Date.now())
       )
@@ -185,14 +187,15 @@ export async function runNotify(
           escapeSlack(row.approval.payload.target),
         ];
       } else if (row.action) options = ["Erledigt"];
-      else if (row.handoff && target) {
+      else if (row.handoff && target?.kind === "agent") {
         handoffDecisions = ["once", "deny"];
         const labels = {
           once: "Einmal erlauben",
           deny: "Ablehnen",
         };
         options = handoffDecisions.map((decision) => labels[decision]);
-      } else options = q.options;
+      } else if (q.multiple) multiple = q.options;
+      else options = q.options;
     } else {
       [task] = item.taskId
         ? await db
@@ -319,7 +322,8 @@ export async function runNotify(
         case "answer":
           if (task.answer || !task.options?.length) return true;
           lines = [`*Frage an dich*${from}: ${ref}`];
-          options = task.options.slice(0, 4);
+          if (task.multiple) multiple = task.options;
+          else options = task.options.slice(0, 4);
           break;
         case "expiry":
           lines = [`*Läuft ab*: ${ref} liegt seit einer Woche im Backlog.`];
@@ -388,6 +392,17 @@ export async function runNotify(
         ).id,
       );
     const group = crypto.randomUUID();
+    if (multiple) {
+      const action = await createAction(db, {
+        kind: "inbox",
+        actorId: recipient.id,
+        op: requestId ? "request.answer" : "task.answer",
+        input: { id: requestId ?? task?.num },
+        label: "Auswahl gesendet",
+        meta: { ...meta, group, options: multiple },
+      });
+      actions.push(action.id);
+    }
     for (const [index, option] of options.entries())
       actions.push(
         (
@@ -433,6 +448,27 @@ export async function runNotify(
       type: "section",
       text: { type: "mrkdwn", text: lines.join("\n") },
     });
+    if (multiple)
+      blocks.push({
+        type: "actions",
+        block_id: `act:${state.group}`,
+        elements: [
+          {
+            type: "checkboxes",
+            action_id: "zack:choices",
+            options: multiple.map((value) => ({
+              text: { type: "plain_text", text: value.slice(0, 75) },
+              value,
+            })),
+          },
+          {
+            type: "button",
+            action_id: "zack:submit-choices",
+            text: { type: "plain_text", text: "Auswahl senden" },
+            value: ids[0],
+          },
+        ],
+      });
     if (options.length)
       blocks.push({
         type: "actions",
