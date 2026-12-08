@@ -574,6 +574,14 @@ async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
       ),
     ),
   ];
+  // An invitation allows the address and points at the person: it goes too.
+  plan.remove(
+    "invitation",
+    await ctx.db.query.invitation.findMany({
+      where: eq(s.invitation.actorId, actor.id),
+    }),
+    ({ email }) => email,
+  );
   plan.add(
     "moved",
     "blocked sign-in",

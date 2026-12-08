@@ -27,6 +27,7 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { invitationOps } from "./invitations.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -50,6 +51,7 @@ export const operations = [
   ...wikiOps,
   ...sourceOps,
   ...peopleOps,
+  ...invitationOps,
   ...removeActorOps,
   ...deleteContentOps,
   ...deleteIdeaOps,

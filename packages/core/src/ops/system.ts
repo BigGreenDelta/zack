@@ -893,6 +893,7 @@ const revert = defineOp({
             "client",
             "removed_login",
             "worker",
+            "invitation",
           ].includes(c.entity),
         ))
     ) {
@@ -943,6 +944,7 @@ const revert = defineOp({
       event.changes.some(
         (change) =>
           change.entity === "removed_login" ||
+          change.entity === "invitation" ||
           (change.entity === "actor" &&
             (change.before ?? change.after)?.kind === "human" &&
             (change.before === null ||

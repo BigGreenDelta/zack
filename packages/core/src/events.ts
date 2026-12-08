@@ -82,6 +82,7 @@ const tables = {
   ai_tier: s.aiTier,
   request: s.request,
   request_secret: s.requestSecret,
+  invitation: s.invitation,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -123,6 +124,11 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   }
   if (entity === "request_secret") {
     const { sealed: _sealed, ...rest } = row;
+    return rest;
+  }
+  // A restored invitation must not revive its link: send it again instead.
+  if (entity === "invitation") {
+    const { tokenHash: _tokenHash, ...rest } = row;
     return rest;
   }
   if (entity === "file") {

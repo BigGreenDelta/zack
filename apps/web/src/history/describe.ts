@@ -79,6 +79,7 @@ const entityLabel: Record<string, string> = {
   win: "einen Erfolg",
   routine: "eine Routine",
   routine_run: "einen Routinendurchlauf",
+  invitation: "eine Einladung",
 };
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
@@ -488,6 +489,21 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     }
     case "token.revoke":
       return { text: `hat den Token ${quote(row.name)} widerrufen` };
+    // The address never reaches the history; the invited person's name does.
+    case "invite.create":
+    case "invite.resend":
+    case "invite.withdraw": {
+      const name = lookup.actor(row.actorId)?.name;
+      const to = name ? `die Einladung an ${name}` : "eine Einladung";
+      return {
+        text:
+          event.op === "invite.create"
+            ? `hat ${name ?? "jemanden"} eingeladen`
+            : event.op === "invite.resend"
+              ? `hat ${to} erneut gesendet`
+              : `hat ${to} zurückgezogen`,
+      };
+    }
     case "history.revert": {
       const original = event.revertsId
         ? lookup.event(event.revertsId)
