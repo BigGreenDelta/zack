@@ -29,7 +29,7 @@ enum Outcome {
     CodeSent(String),
     SignedIn(Config),
     RevocationUnconfirmed,
-    SignedOut { local_only: bool },
+    SignedOut { local_only: bool, cleanup_error: Option<String> },
 }
 
 fn client() -> Result<Client, String> {
@@ -222,8 +222,7 @@ impl State {
                 if revoke(&config).is_err() {
                     return Ok(Outcome::RevocationUnconfirmed);
                 }
-                config.remove()?;
-                Ok(Outcome::SignedOut { local_only: false })
+                Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
             });
         }
     }
@@ -231,8 +230,7 @@ impl State {
     pub fn finish_device_revocation(&mut self) {
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
-                config.remove()?;
-                Ok(Outcome::SignedOut { local_only: false })
+                Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
             });
         }
     }
@@ -245,7 +243,7 @@ impl State {
         {
             self.auth_job(move || {
                 config.remove()?;
-                Ok(Outcome::SignedOut { local_only: true })
+                Ok(Outcome::SignedOut { local_only: true, cleanup_error: None })
             });
         }
     }
@@ -280,7 +278,7 @@ impl State {
                 self.sign_in.local_sign_out_available = true;
                 self.error = Some("Zum Abmelden braucht Zack eine Verbindung zum Server.".into());
             }
-            Ok(Outcome::SignedOut { local_only }) => {
+            Ok(Outcome::SignedOut { local_only, cleanup_error }) => {
                 self.sign_in = SignIn::default();
                 self.config = None;
                 self.worker = None;
@@ -306,8 +304,8 @@ impl State {
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);
-                self.error =
-                    local_only.then(|| "Widerrufe den Geräte-Token unter Agents.".into());
+                self.error = cleanup_error.map(|error| format!("Abgemeldet. {error}"))
+                    .or_else(|| local_only.then(|| "Widerrufe den Geräte-Token unter Agents.".into()));
                 self.focus_login(tx);
             }
             Ok(Outcome::Loaded(None)) => self.focus_login(tx),
