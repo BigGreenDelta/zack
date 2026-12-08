@@ -55,18 +55,18 @@ export function buildCards(items: InboxItem[]): InboxCard[] {
     const key = notice
       ? `agent_connected:${item.id}`
       : item.portfolioSuggestionId
-      ? `portfolio:${item.portfolioSuggestionId}`
-      : item.kind === "suggestion" || item.kind === "mention"
-        ? `${item.kind}:${item.commentId}`
-        : item.kind === "experiment_due"
-          ? `experiment_due:${item.experimentId}`
-          : item.kind === "idea_revisit"
-            ? `idea_revisit:${item.ideaId}`
-            : item.kind === "idea_draft"
-              ? `idea_draft:${item.ideaId}`
-              : item.kind === "idea_suggestion"
-                ? `idea_suggestion:${item.ideaCommentId}`
-                : `task:${item.taskId}`;
+        ? `portfolio:${item.portfolioSuggestionId}`
+        : item.kind === "suggestion" || item.kind === "mention"
+          ? `${item.kind}:${item.commentId}`
+          : item.kind === "experiment_due"
+            ? `experiment_due:${item.experimentId}`
+            : item.kind === "idea_revisit"
+              ? `idea_revisit:${item.ideaId}`
+              : item.kind === "idea_draft"
+                ? `idea_draft:${item.ideaId}`
+                : item.kind === "idea_suggestion"
+                  ? `idea_suggestion:${item.ideaCommentId}`
+                  : `task:${item.taskId}`;
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
   const cards = [...groups].map(([key, group]): InboxCard => {
