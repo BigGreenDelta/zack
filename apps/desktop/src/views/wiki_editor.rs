@@ -857,15 +857,27 @@ fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, widt
                 .on_press_tx(move |s: &mut State, tx| s.wiki_open_file(&open, tx));
             (shown_h, img_el)
         }
-        Some((_, crate::wiki::Image::Failed(msg))) => (
+        Some((id, crate::wiki::Image::Ready(picture))) if picture.error().is_some() => (
             68.0,
-            tile(row().w_full().h(64.0).px(14.0).radius(12.0).center_y())
+            tile(row().key(format!("wiki-image-{id}")).w_full().h(64.0).px(14.0).radius(12.0).center_y())
+                .child(label("Dieses Bildformat zeigt Zack hier nicht an.", META, text_3())),
+        ),
+        Some((id, crate::wiki::Image::Failed(msg))) => (
+            68.0,
+            tile(row().key(format!("wiki-image-{id}")).w_full().h(64.0).px(14.0).radius(12.0).center_y())
                 .child(label(msg, META, text_3())),
         ),
         _ => (
             110.0,
-            tile(row().w_full().h(106.0).radius(12.0).center())
-                .child(label("Bild wird geladen …", META, text_3())),
+            tile(
+                row()
+                    .key(format!("wiki-image-{}", id.unwrap_or("external")))
+                    .w_full()
+                    .h(106.0)
+                    .radius(12.0)
+                    .center(),
+            )
+            .child(label("Bild wird geladen …", META, text_3())),
         ),
     };
 
