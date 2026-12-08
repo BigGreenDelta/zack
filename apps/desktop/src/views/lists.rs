@@ -38,7 +38,11 @@ pub fn view(state: &State, look: Look) -> El {
                         .child(label(done.to_string(), META_STRONG, text_1()))
                         .child(label(format!("von {total} erledigt"), META, text_2())),
                 );
-            header("Heute", Some(long_date(today_date())), Some(progress))
+            header("Heute", Some(long_date(today_date())), Some(
+                col().gap(8.0).items_end()
+                    .child(super::capture::button())
+                    .child(progress),
+            ))
         }
         Screen::Pinnwand => header(
             "Pinnwand",
@@ -153,6 +157,9 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
             list = list.child(section(state.model.group_title(next), Some(count)));
         }
         list = list.child(task_row(state, task, index, look));
+        if screen == Screen::Pinnwand {
+            list = list.children(super::memo::player(state, task, "pinnwand").map(|player| row().pl(40.0).pb(8.0).child(player)));
+        }
     }
     list
 }
@@ -160,6 +167,9 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
 fn meta_line(state: &State, task: &Task) -> El {
     let data = state.model.data.as_ref();
     let mut meta = row().gap(6.0).center_y().min_w(0.0);
+    if task.voice_file_id.is_some() {
+        meta = meta.child(icon(&icons::MIC, 13.0, text_3()).label("Sprachnotiz"));
+    }
     if let Some(project) = data.and_then(|d| d.project(task)) {
         meta = meta
             .child(bead(project_hue(data, project), 6.0))

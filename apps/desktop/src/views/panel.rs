@@ -59,6 +59,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     if let Some(text) = task.body.as_ref().filter(|b| !b.trim().is_empty()) {
         body = body.child(label(text, BODY, text_2()).w_full().wrap().selectable(true));
     }
+    body = body.children(super::memo::detail(state, task));
     if let Some(blocker) = &task.blocker {
         let unblock = task.clone();
         body = body.child(

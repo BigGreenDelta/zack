@@ -282,6 +282,8 @@ impl State {
                 self.sign_in = SignIn::default();
                 self.config = None;
                 self.worker = None;
+                self.capture = crate::transcripts::Capture::default();
+                self.voice = crate::voice::Voice::default();
                 self.model = Model::default();
                 self.panel = None;
                 self.composer = false;
