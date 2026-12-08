@@ -186,7 +186,7 @@ export async function runNotify(
           escapeSlack(row.approval.payload.target),
         ];
       } else if (row.action) options = ["Erledigt"];
-      else if (row.handoff && target) {
+      else if (row.handoff && target?.kind === "agent") {
         handoffDecisions = ["once", "deny"];
         const labels = {
           once: "Einmal erlauben",

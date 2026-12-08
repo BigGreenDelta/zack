@@ -58,9 +58,9 @@ export function humanAssignment(taskId: string | SQLWrapper) {
   )`;
 }
 
-function originalHandoff(now: Date) {
+function originalHandoff(now: Date, runId?: string) {
   return and(
-    releasedHandoff(now),
+    releasedHandoff(now, runId),
     latestChange(
       s.task.id,
       ["assigneeId", "projectId", "runPreference", "uncertainRunId"],
@@ -84,11 +84,12 @@ export const assignmentEvent = (taskId: string | SQLWrapper) =>
 export async function assignmentScope(
   ctx: Pick<OpContext, "db" | "now">,
   task: Task,
+  runId?: string,
 ) {
   const [record] = await ctx.db
     .select({
       human: humanAssignment(task.id),
-      handoff: sql<boolean>`${originalHandoff(ctx.now)}`,
+      handoff: sql<boolean>`${originalHandoff(ctx.now, runId)}`,
       scope: sql<string | null>`${assignmentEvent(task.id)}`,
     })
     .from(s.task)

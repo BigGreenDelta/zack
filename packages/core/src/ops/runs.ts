@@ -113,7 +113,7 @@ const stillAssigned = (task: Task, run: Run) =>
   task.status === "doing" && clean(task, run.agentId);
 async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
   if (!run.scopeEventId || task.assigneeId !== run.agentId) return true;
-  const assignment = await assignmentScope(ctx, task);
+  const assignment = await assignmentScope(ctx, task, run.id);
   return (
     (!assignment.human && !assignment.handoff) ||
     assignment.scope !== run.scopeEventId
@@ -496,6 +496,7 @@ const start = defineOp({
         ),
       );
     if (active) conflict("This task already has an active run.");
+    await checkHandoffText(ctx, task.id, [runner, executor, repo, baseCommit]);
     const dispatch = await prepareDispatch(ctx, task, input);
     const legacy = s.runExecutor.enumValues.find((name) => name === executor);
     if (workerId) {
@@ -547,6 +548,22 @@ const start = defineOp({
   },
 });
 
+async function checkHandoffText(
+  ctx: RunContext,
+  taskId: string,
+  fields: (string | undefined)[],
+) {
+  if (
+    fields.some(Boolean) &&
+    (await ctx.db.query.request.findFirst({
+      where: workRequestFor(taskId),
+      columns: { id: true },
+    }))
+  ) {
+    for (const field of fields) if (field) requestText(field);
+  }
+}
+
 const heartbeat = defineOp({
   name: "run.heartbeat",
   mcp: "code-only",
@@ -566,6 +583,7 @@ const heartbeat = defineOp({
     requireRunner(ctx, run, runner);
     requireTurn(run, turnLeaseId);
     if (!live(ctx, run)) conflict("The run lease has ended.");
+    await checkHandoffText(ctx, run.taskId, [externalRef, outputTail]);
     const task = await taskForRun(ctx, run);
     const cancelRequestedAt =
       run.cancelRequestedAt ??
@@ -599,6 +617,7 @@ const heartbeat = defineOp({
         await ctx.audit.update("agent_run", run, {
           leaseUntil,
           launchedAt,
+          firstLaunchedAt: run.firstLaunchedAt ?? launchedAt,
           outputTail: launchedAt ? null : outputTail,
           cancelRequestedAt,
           externalRef,
@@ -666,24 +685,16 @@ const finish = defineOp({
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     requireTurn(run, turnLeaseId);
-    if (
-      await ctx.db.query.request.findFirst({
-        where: workRequestFor(run.taskId),
-        columns: { id: true },
-      })
-    ) {
-      for (const field of [
-        ...bullets,
-        evidence,
-        branch,
-        url,
-        externalRef,
-        finalMessage,
-        providerRunId,
-        outputTail,
-      ])
-        if (field) requestText(field);
-    }
+    await checkHandoffText(ctx, run.taskId, [
+      ...bullets,
+      evidence,
+      branch,
+      url,
+      externalRef,
+      finalMessage,
+      providerRunId,
+      outputTail,
+    ]);
     if (
       run.state === "needs_input" &&
       suspendedT3(run) &&
@@ -1017,6 +1028,7 @@ const resume = defineOp({
     const task = await taskForRun(ctx, run);
     if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
       conflict("The task changed after the session started.");
+    await checkHandoffText(ctx, run.taskId, [answer]);
     await ctx.audit.update("agent_run", run, { resumeAnswer: answer });
     return { id, queued: true };
   },

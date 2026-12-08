@@ -174,11 +174,7 @@ export async function addressAgentChanges(
           "Handoff released · read request.list",
         );
     } else if (change.entity === "task") {
-      if (
-        entry.op === "task.stand" &&
-        row.assignmentTakenAt &&
-        !before?.assignmentTakenAt
-      )
+      if (row.assignmentTakenAt && !before?.assignmentTakenAt)
         add(
           row.assignedBy ?? row.creatorId,
           change.id,

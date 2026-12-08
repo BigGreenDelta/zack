@@ -92,16 +92,15 @@ export const workRequestFor = (id: string | SQLWrapper) =>
 
 /** Only the server-created assignment can use the requesting agent's frozen
  * instructions. Recheck both identities, consent, tag, project and deadline. */
-export function releasedHandoff(now: Date) {
+export function releasedHandoff(now: Date, runId?: string) {
   return sql`exists(
     select 1 from ${s.request} r
     join ${s.actor} recipient on recipient.id=r.target_id
     join ${s.actor} owner on owner.id=recipient.owner_id
     left join ${s.task} origin on origin.id=r.task_id
     where r.handoff->>'workTaskId'=${s.task.id}::text and r.target_id=${s.task.assigneeId}
-      and r.requester_id=${s.task.creatorId} and ${authorizedRelease(now, sql`r.id`)}
+      and r.requester_id=${s.task.creatorId} and ${authorizedRelease(now, sql`r.id`, runId)}
       and (owner.id<>r.owner_id or coalesce(owner.autonomy_preset,'safe')<>'approval')
-      and r.answered_at is null and r.stopped_at is null and r.closed_at is null and r.fallback_at is null and r.deadline > ${now.toISOString()}
       and origin.status is distinct from 'trash' and origin.project_id is not distinct from ${s.task.projectId}
   )`;
 }

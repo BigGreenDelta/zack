@@ -623,6 +623,7 @@ export const agentRun = pgTable(
     resumeAnswer: text("resume_answer"),
     turnLeaseId: uuid("turn_lease_id"),
     launchedAt: time("launched_at"),
+    firstLaunchedAt: time("first_launched_at"),
     finalMessage: text("final_message"),
     outputTail: text("output_tail"),
     state: runState("state").notNull().default("running"),

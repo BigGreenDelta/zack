@@ -145,6 +145,13 @@ function HandoffReview({ row }: { row: Request }) {
   });
   if (row.state === "fallback")
     return <p>Frist abgelaufen · {row.question.fallback}</p>;
+  if (row.targetId === me.id && row.handoff?.recoveredRunId) {
+    return row.handoff.form === "credential" ? (
+      <CredentialReply id={row.id} disabled={false} />
+    ) : (
+      <QuestionReply row={row} />
+    );
+  }
   if (row.decision) return <p>Erlaubt · wartet auf @{row.to}</p>;
   if ((row.reviewerId ?? row.ownerId) !== me.id)
     return <p>Wartet auf Freigabe für @{row.to}.</p>;

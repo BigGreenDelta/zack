@@ -323,53 +323,58 @@ async function applyRecovery(
     conflict("This recovery card is stale. Review the current task.");
   const assignee =
     reply === "Selbst übernehmen" ? ctx.actor.handle : reply.slice(1);
-  if (assignee !== ctx.actor.handle) {
-    const [active] = await ctx.db
-      .select()
-      .from(actor)
-      .where(
-        and(
-          eq(actor.handle, assignee),
-          eq(actor.ownerId, ctx.actor.id),
-          isNull(actor.disabledAt),
-          recentlyConnected(ctx, actor.id),
-        ),
-      )
-      .limit(1);
-    if (!active)
-      conflict("The selected agent is offline. Choose another recipient.");
-    const original = await ctx.db.query.request.findFirst({
-      where: workRequestFor(linked.id),
+  const active =
+    assignee === ctx.actor.handle
+      ? ctx.actor
+      : (
+          await ctx.db
+            .select()
+            .from(actor)
+            .where(
+              and(
+                eq(actor.handle, assignee),
+                eq(actor.ownerId, ctx.actor.id),
+                isNull(actor.disabledAt),
+                recentlyConnected(ctx, actor.id),
+              ),
+            )
+            .limit(1)
+        )[0];
+  if (!active)
+    conflict("The selected agent is offline. Choose another recipient.");
+  const original = await ctx.db.query.request.findFirst({
+    where: workRequestFor(linked.id),
+  });
+  if (original?.handoff) {
+    if (
+      original.targetId !== row.requesterId ||
+      original.stoppedAt ||
+      original.closedAt ||
+      state(original, ctx.now) !== "pending" ||
+      !original.decision ||
+      original.decision === "denied" ||
+      active.id === original.requesterId ||
+      (active.kind === "agent" &&
+        original.handoff.capability &&
+        !active.capabilityProfile?.tags.includes(
+          original.handoff.capability,
+        )) ||
+      !(await canSeeRequestTask({ ...ctx, actor: active }, original.taskId))
+    )
+      conflict(
+        "The replacement needs access and the exact capability for this open handoff.",
+      );
+    const transferred = await ctx.audit.update("request", original, {
+      targetId: active.id,
+      reviewerId: ctx.actor.id,
+      decision: "once",
+      decidedAt: ctx.now.toISOString(),
+      handoff: {
+        ...original.handoff,
+        recoveredRunId: row.recoveryRunId ?? undefined,
+      },
     });
-    if (original?.handoff) {
-      if (
-        original.targetId !== row.requesterId ||
-        original.stoppedAt ||
-        original.closedAt ||
-        state(original, ctx.now) !== "pending" ||
-        !original.decision ||
-        original.decision === "denied" ||
-        active.id === original.requesterId ||
-        (original.handoff.capability &&
-          !active.capabilityProfile?.tags.includes(
-            original.handoff.capability,
-          )) ||
-        !(await canSeeRequestTask({ ...ctx, actor: active }, original.taskId))
-      )
-        conflict(
-          "The replacement needs access and the exact capability for this open handoff.",
-        );
-      await ctx.audit.update("request", original, {
-        targetId: active.id,
-        reviewerId: ctx.actor.id,
-        decision: "once",
-        decidedAt: ctx.now.toISOString(),
-        handoff: {
-          ...original.handoff,
-          recoveredRunId: row.recoveryRunId ?? undefined,
-        },
-      });
-    }
+    if (active.kind === "human") await notifyOwner(ctx, transferred, true);
   }
   await ctx.audit.update("task", linked, {
     uncertainRunId: null,
@@ -714,6 +719,16 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
   }
 }
 
+function tookOverHandoff(ctx: OpContext, row: Request) {
+  return (
+    ctx.actor.kind === "human" &&
+    row.targetId === ctx.actor.id &&
+    row.reviewerId === ctx.actor.id &&
+    row.decision === "once" &&
+    !!row.handoff?.recoveredRunId
+  );
+}
+
 const answer = defineOp({
   name: "request.answer",
   kind: "write",
@@ -732,11 +747,21 @@ const answer = defineOp({
   }),
   async handler(ctx, { id, reply, credential, verdict, selections }) {
     const row = await requestById(ctx, id, true);
-    if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
+    if (
+      ctx.actor.kind !== "human" ||
+      (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
+    )
       forbidden("Only the addressed person can answer this question.");
     if (row.handoff?.returnedAt && !row.targetId)
       conflict("This handoff was returned. Reoffer it as a new request.");
-    if (row.handoff && row.targetId)
+    if (tookOverHandoff(ctx, row)) {
+      if (state(row, ctx.now) === "fallback")
+        conflict("This delivery has expired.");
+      if ((row.handoff?.form === "credential") !== !!credential)
+        validation(
+          "Deliver the requested form. Use the private credential field for credentials.",
+        );
+    } else if (row.handoff && row.targetId)
       conflict("Use request.decide to review an agent handoff.");
     if (row.approval) {
       if (
@@ -1070,8 +1095,50 @@ export async function requestBriefing(ctx: OpContext) {
   return rows.map((row) => presentation(row, ctx.now));
 }
 
+async function reviewExpiredReleases(ctx: RunContext, filter?: SQLWrapper) {
+  const owner = alias(actor, "receiving_owner");
+  const queued = await ctx.db
+    .select({ row: request, receivingOwner: owner })
+    .from(request)
+    .innerJoin(actor, eq(actor.id, request.targetId))
+    .innerJoin(owner, eq(owner.id, actor.ownerId))
+    .where(
+      and(
+        filter,
+        isNull(owner.disabledAt),
+        isNull(actor.disabledAt),
+        eq(request.decision, "standing"),
+        isNull(request.answeredAt),
+        isNull(request.stoppedAt),
+        isNull(request.closedAt),
+        isNull(request.fallbackAt),
+        gt(request.deadline, ctx.now.toISOString()),
+        requestTaskAvailable(request.taskId),
+        sql`not ${authorizedRelease(ctx.now, request.id)}`,
+        sql`not exists (select 1 from ${task} work where work.id::text=${request.handoff}->>'workTaskId' and
+        (work.uncertain_run_id is not null or exists(select 1 from ${agentRun} active where active.task_id=work.id
+          and active.ended_at is null and active.first_launched_at is not null and active.state in ('running','needs_input'))))`,
+      ),
+    )
+    .limit(100);
+  for (const { row, receivingOwner } of queued) {
+    if (
+      !(await canSeeRequestTask({ ...ctx, actor: receivingOwner }, row.taskId))
+    )
+      continue;
+    const held = await ctx.audit.update("request", row, {
+      reviewerId: receivingOwner.id,
+      decision: null,
+      decidedAt: null,
+      autonomy: null,
+    });
+    await notifyOwner(ctx, held, true);
+  }
+}
+
 export async function sweepRequests(ctx: RunContext) {
   const runner = await isAreaOn(ctx.db, "runner");
+  await reviewExpiredReleases(ctx);
   await rerouteUnavailableHandoffs(ctx);
   const unmatched = await ctx.db
     .select()
@@ -1173,6 +1240,10 @@ export async function rerouteUnavailableHandoffs(
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
         requestTaskAvailable(request.taskId),
+        sql`exists(select 1 from ${actor} assignee where assignee.id=${request.targetId} and assignee.kind='agent')`,
+        targetId
+          ? undefined
+          : sql`not (${request.decision} is null and ${request.reviewerId} is not null and ${request.handoff}->>'workTaskId' is not null)`,
         // An active run or its recovery card owns this work. Clearing the route here
         // would discard the original request before the owner can choose a successor.
         sql`not exists (
@@ -1435,15 +1506,32 @@ const claim = defineOp({
       row.handoff.capability,
       row.handoff.shared && row.handoff.form === "text",
     );
+    let handoff = row.handoff;
+    if (handoff.workTaskId) {
+      const existing = await ctx.db.query.task.findFirst({
+        where: eq(task.id, handoff.workTaskId),
+      });
+      if (
+        !existing ||
+        existing.assigneeId !== ctx.actor.id ||
+        existing.status === "trash"
+      ) {
+        if (existing && existing.status !== "trash") {
+          const { transition } = await import("./tasks.ts");
+          await transition(ctx, existing, "trash");
+        }
+        handoff = {
+          ...handoff,
+          workTaskId: undefined,
+          workTaskNumber: undefined,
+        };
+      }
+    }
     const claimed = await deliverWorkTask(
       ctx,
       await ctx.audit.update("request", row, {
         ...route,
-        handoff: {
-          ...row.handoff,
-          workTaskId: undefined,
-          workTaskNumber: undefined,
-        },
+        handoff,
         question: { ...row.question, blocker: "Ein Agent kann übernehmen." },
       }),
     );
@@ -1472,6 +1560,7 @@ const decide = defineOp({
     decision: z.enum(["once", "always", "deny"]),
   }),
   async handler(ctx, { id, decision }) {
+    await reviewExpiredReleases(ctx, eq(request.id, id));
     const row = await requestById(ctx, id, true);
     if (
       ctx.actor.kind !== "human" ||
@@ -1564,6 +1653,7 @@ const decide = defineOp({
 });
 
 export async function routeWorkerNeeds(ctx: RunContext) {
+  await reviewExpiredReleases(ctx, eq(request.targetId, ctx.actor.id));
   const pending = await ctx.db
     .select()
     .from(request)
@@ -1652,7 +1742,7 @@ const deliver = defineOp({
       forbidden("Only the approved recipient can deliver this handoff.");
     if (state(row, ctx.now) !== "pending")
       conflict("This handoff is closed or has expired.");
-    await assertHandoffRelease(ctx, row);
+    if (!tookOverHandoff(ctx, row)) await assertHandoffRelease(ctx, row);
     if ((row.handoff.form === "credential") !== !!credential)
       validation(
         "Deliver the requested form. Use the private credential field for credentials.",
@@ -1681,6 +1771,7 @@ const deliver = defineOp({
         : `Übergabe erledigt · ${result} · ${evidence}`,
     );
     await queueRequestOutcome(ctx, completed);
+    await clearInbox(ctx, id);
     return presentation(completed, ctx.now);
   },
 });
