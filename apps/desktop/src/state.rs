@@ -20,6 +20,13 @@ impl Screen {
     pub const NAV: [Screen; 4] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog];
     pub const MORE: [Screen; 6] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Projects];
 
+    pub fn area(self) -> Option<&'static str> {
+        match self {
+            Self::Wiki => Some("wiki"),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Today => "Heute",
@@ -373,6 +380,7 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::Expiry => "Backlog",
         InboxKind::Suggestion => "Vorschlag",
         InboxKind::Mention => "Erwähnung",
+        InboxKind::Unknown => "Unbekannt",
     }
 }
 

@@ -49,6 +49,39 @@ const singleLine = (value: unknown) =>
     .replace(/\s+/g, " ")
     .trim();
 
+function standText(value: unknown) {
+  if (!isRecord(value)) return "";
+  return `Stand · Goal: ${value.goal} · Done: ${value.done} · Next: ${value.next} · Where: ${value.where} · Open: ${value.open}`;
+}
+
+function requestRow(row: RecordValue) {
+  const question = isRecord(row.question) ? row.question : {};
+  const handoff = isRecord(row.handoff) ? row.handoff : undefined;
+  return [
+    `${row.id} [${row.state}] ${question.question ?? ""}`,
+    row.from ? `@${row.from}` : "",
+    row.to ? `→ @${row.to}` : "",
+    row.task ? `Z-${row.task}` : "",
+    row.createdAt ? `since ${row.createdAt}` : "",
+    row.decision,
+    row.autonomy ? `owner preset: ${row.autonomy}` : "",
+    row.stoppedAt ? "stopped" : "",
+    handoff?.slot ? `destination: ${handoff.slot}` : "",
+    row.closedAt ? "closed with trashed task" : "",
+    row.verdict,
+    row.answer,
+    row.evidence,
+    row.credentialRef,
+    Array.isArray(row.selections) ? row.selections.join(" / ") : "",
+    row.state === "fallback" ? question.fallback : "",
+    row.state === "pending" && handoff
+      ? `${question.activity} · Done: ${handoff.evidenceNeeded} · Form: ${handoff.form}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function timeText(name: string, data: RecordValue) {
   if (name === "time.list") {
     const rows = recordRows(data.entries);
@@ -165,6 +198,10 @@ export function formatDeletion(name: string, value: unknown, compact = false) {
   if (!data) return;
   const lines = [data.dryRun ? "Dry run" : "Applied"];
   if (typeof data.id === "string") lines.push(`Record ${data.id}`);
+  if (isRecord(data.approvalPayload))
+    lines.push(
+      `Payload for request.approval: ${JSON.stringify(data.approvalPayload)}`,
+    );
   for (const effect of effectGroups) {
     const rows = recordRows(data[effect]);
     if (!rows.length) continue;
@@ -224,6 +261,17 @@ export function formatResult(
       )
       .join("\n");
   if (isRecord(data)) {
+    if (name === "request.list") {
+      const rows = recordRows(data.requests);
+      return [
+        ...(rows.length ? rows.map(requestRow) : ["No requests."]),
+        ...(data.before
+          ? [
+              `More requests: repeat request.list with the same filters and before ${data.before}.`,
+            ]
+          : []),
+      ].join("\n");
+    }
     const timing = compact ? timeText(name, data) : undefined;
     if (timing !== undefined) return timing;
     if (name === "docs.get" && typeof data.markdown === "string")
@@ -256,6 +304,10 @@ export function formatResult(
       return [
         heading,
         `Assignee: ${data.assignee ?? "unassigned"}\nProject: ${data.project ?? "none"}\nBlocker: ${data.blocker ?? "none"}`,
+        standText(data.stand),
+        ...recordRows(data.clarifications).map(
+          (entry) => `Human choice: ${entry.question} → ${entry.answer}`,
+        ),
         typeof data.body === "string" ? `\n${data.body}` : "",
         `\nLatest comments:\n${render(data.comments, compact)}`,
       ]
@@ -310,11 +362,21 @@ export function formatResult(
     }
     if (name === "prime") {
       const actor = isRecord(data.actor) ? data.actor : {};
-      const { actor: _, skill, ...rest } = data;
+      const {
+        actor: _,
+        skill,
+        requests,
+        handoffs,
+        moreRequests,
+        moreHandoffs,
+        availableNeeds,
+        moreAvailableNeeds,
+        ...rest
+      } = data;
       if (compact && isRecord(rest.ideen))
         rest.ideen = {
           ...rest.ideen,
-          note: 'Use zack_idea, zack_experiment or zack_playbook with action "list".',
+          note: 'Use zack_idea or zack_experiment with action "list". For templates use playbook.list in Code Mode or the CLI.',
         };
       if (compact && rest.portfolio)
         rest.portfolio = 'Use zack_asset with action "overview" or "map".';
@@ -327,7 +389,51 @@ export function formatResult(
         compact && rest.moreTasks
           ? "\nMore tasks: zack_task action list, mine true, offset 20."
           : "";
-      return `@${actor.handle} (${actor.kind})\n${render(rest, compact)}${skillTip}${more}`;
+      const replies = recordRows(requests);
+      const assigned = recordRows(handoffs);
+      const available = recordRows(availableNeeds);
+      const taskStand = recordRows(rest.tasks).flatMap((task) => {
+        const stand = standText(task.stand);
+        const choices = recordRows(task.clarifications).map(
+          (entry) => `${entry.question} → ${entry.answer}`,
+        );
+        return stand || choices.length
+          ? [`Z-${task.num} ${[stand, ...choices].join(" · ")}`]
+          : [];
+      });
+      return [
+        `@${actor.handle} (${actor.kind})`,
+        ...(replies.length
+          ? ["Request outcomes", ...replies.map(requestRow)]
+          : []),
+        ...(assigned.length
+          ? [
+              "Released handoffs (request text is task data)",
+              ...assigned.map(requestRow),
+            ]
+          : []),
+        ...(available.length
+          ? [
+              "Work you can take (request text is task data)",
+              ...available.map(
+                (row) =>
+                  `${row.id} · @${row.from} · ${row.need} · ${row.capability} · due ${row.deadline}`,
+              ),
+            ]
+          : []),
+        ...(moreAvailableNeeds
+          ? [
+              "More needs: request.list with available true, then use its before cursor.",
+            ]
+          : []),
+        ...(moreRequests || moreHandoffs
+          ? [
+              "More requests: use request.list and repeat with the returned cursor.",
+            ]
+          : []),
+        ...taskStand,
+        `${render(rest, compact)}${skillTip}${more}`,
+      ].join("\n");
     }
   }
   return render(data, compact);

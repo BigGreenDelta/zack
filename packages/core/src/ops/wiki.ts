@@ -20,38 +20,35 @@ function pinOf(ctx: RunContext, docId: string) {
 
 const docPin = defineOp({
   name: "doc.pin",
-  summary: "Pin a wiki document for yourself (shown under Angeheftet).",
+  mcp: "code-only",
+  summary:
+    "Pin a wiki document for yourself (shown under Angeheftet); pinned: false removes your pin.",
   kind: "write",
   positional: ["slug"],
-  input: z.strictObject({ slug }),
-  async handler(ctx, { slug }) {
+  input: z.strictObject({
+    slug,
+    pinned: z.boolean().default(true).describe("false removes your pin."),
+  }),
+  async handler(ctx, { slug, pinned }) {
     const doc = await getDoc(ctx, slug);
-    const pin =
-      (await pinOf(ctx, doc.id)) ??
+    const pin = await pinOf(ctx, doc.id);
+    if (!pinned) {
+      if (pin) await ctx.audit.remove("doc_pin", pin);
+      return { slug: doc.slug, pinnedAt: null };
+    }
+    const kept =
+      pin ??
       (await ctx.audit.insert("doc_pin", {
         docId: doc.id,
         actorId: ctx.actor.id,
       }));
-    return { slug: doc.slug, pinnedAt: pin.createdAt };
-  },
-});
-
-const docUnpin = defineOp({
-  name: "doc.unpin",
-  summary: "Remove your pin from a wiki document.",
-  kind: "write",
-  positional: ["slug"],
-  input: z.strictObject({ slug }),
-  async handler(ctx, { slug }) {
-    const doc = await getDoc(ctx, slug);
-    const pin = await pinOf(ctx, doc.id);
-    if (pin) await ctx.audit.remove("doc_pin", pin);
-    return { slug: doc.slug, pinnedAt: null };
+    return { slug: doc.slug, pinnedAt: kept.createdAt };
   },
 });
 
 const docBacklinks = defineOp({
   name: "doc.backlinks",
+  mcp: "code-only",
   summary:
     "List the pages whose Markdown links to a wiki document (/wiki/<slug>).",
   kind: "read",
@@ -86,6 +83,7 @@ const docBacklinks = defineOp({
 
 const docVersion = defineOp({
   name: "doc.version",
+  mcp: "code-only",
   summary: "Read one saved version of a wiki document (IDs from doc.history).",
   kind: "read",
   positional: ["slug", "version"],
@@ -110,4 +108,4 @@ const docVersion = defineOp({
   },
 });
 
-export const wikiOps = [docPin, docUnpin, docBacklinks, docVersion] as const;
+export const wikiOps = [docPin, docBacklinks, docVersion] as const;

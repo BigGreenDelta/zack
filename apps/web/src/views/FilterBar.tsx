@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { Command } from "cmdk";
 import { type ReactNode, useMemo, useState } from "react";
 import { opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -13,144 +12,29 @@ import {
   weightHint,
   weightLabel,
 } from "../tasks/model";
-import { Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
-import { IconCheck, IconChevron, WeightGlyph } from "../ui/icons";
-import { listHeading, listItem, Popover } from "../ui/Menu";
-import { type AlleSearch, NOBODY, type StatusFilter } from "./filters";
+import { IconCheck, IconChevron } from "../ui/icons";
+import { Menu, Popover } from "../ui/Menu";
+import {
+  type AlleSearch,
+  NOBODY,
+  type Origin,
+  originLabel,
+  origins,
+  type Sort,
+  type StatusFilter,
+  sortLabel,
+  sorts,
+} from "./filters";
 
-type Option = {
-  value: string;
-  label: string;
-  group?: string;
-  icon?: ReactNode;
-  hint?: string;
-};
-
-/** A quiet chip that opens a filterable list; the first entry clears it. */
-function FilterChip({
-  label,
-  value,
-  options,
-  onChange,
-  icon,
-  searchable = false,
-  allLabel = "Alle",
-}: {
-  label: string;
-  /** The "no filter" row; say what it really shows. */
-  allLabel?: string;
-  value?: string;
-  options: Option[];
-  onChange: (value: string | undefined) => void;
-  icon?: ReactNode;
-  searchable?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const current = options.find((option) => option.value === value);
-  const groups = [...new Set(options.map((option) => option.group))];
-  const choose = (next: string | undefined) => {
-    setOpen(false);
-    onChange(next);
-  };
-  return (
-    <Popover
-      open={open}
-      onOpenChange={setOpen}
-      className="w-[272px] overflow-hidden"
-      trigger={
-        <button
-          type="button"
-          className={cx(
-            "press inline-flex h-8 max-w-56 shrink-0 items-center gap-1.5 rounded-full pr-2.5 pl-3 text-meta font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-solid pointer-coarse:h-10 pointer-coarse:pr-3 pointer-coarse:pl-3.5 pointer-coarse:text-body",
-            current
-              ? "bg-[rgb(111_157_255/0.2)] text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55),inset_0_1px_0_rgb(255_255_255/0.14)]"
-              : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text data-[popup-open]:bg-fill-2 data-[popup-open]:text-text",
-          )}
-        >
-          {current?.icon ?? icon}
-          <span className="truncate">{current?.label ?? label}</span>
-          <IconChevron size={12} className="shrink-0 rotate-90 opacity-60" />
-        </button>
-      }
-    >
-      <Command label={label} loop>
-        {searchable && (
-          <Command.Input
-            autoFocus
-            placeholder={`${label} …`}
-            className="h-11 w-full border-b border-line bg-transparent px-3.5 text-[14.5px] text-text outline-none placeholder:text-text-3"
-          />
-        )}
-        <Command.List className="max-h-[min(320px,50vh)] overflow-y-auto p-1.5">
-          <Command.Empty className="px-3 py-5 text-center text-meta text-text-2">
-            Nichts gefunden.
-          </Command.Empty>
-          <Item
-            id=""
-            label={allLabel}
-            selected={!current}
-            onSelect={() => choose(undefined)}
-          />
-          {groups.map((group) => (
-            <Command.Group
-              key={group ?? "none"}
-              heading={group}
-              className={listHeading}
-            >
-              {options
-                .filter((option) => option.group === group)
-                .map((option) => (
-                  <Item
-                    key={option.value}
-                    id={option.value}
-                    label={option.label}
-                    icon={option.icon}
-                    hint={option.hint}
-                    selected={option.value === value}
-                    onSelect={() => choose(option.value)}
-                  />
-                ))}
-            </Command.Group>
-          ))}
-        </Command.List>
-      </Command>
-    </Popover>
-  );
-}
-
-function Item({
-  id,
-  label,
-  icon,
-  hint,
-  selected,
-  onSelect,
-}: {
-  id: string;
-  label: string;
-  icon?: ReactNode;
-  hint?: string;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <Command.Item
-      value={`${id} ${label}`}
-      onSelect={onSelect}
-      className={listItem}
-    >
-      {icon && (
-        <span className="flex w-5 shrink-0 items-center justify-center">
-          {icon}
-        </span>
-      )}
-      <span className="flex-1 truncate">{label}</span>
-      {hint && <span className="shrink-0 text-[12px] text-text-3">{hint}</span>}
-      {selected && <IconCheck size={14} className="shrink-0 text-strom" />}
-    </Command.Item>
-  );
-}
+const chip =
+  "press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-solid pointer-coarse:h-10 pointer-coarse:px-3.5 pointer-coarse:text-body";
+const chipIdle =
+  "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text data-[popup-open]:bg-fill-2 data-[popup-open]:text-text";
+const chipOn =
+  "bg-[rgb(111_157_255/0.2)] text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55),inset_0_1px_0_rgb(255_255_255/0.14)]";
+const select =
+  "well select-field h-10 w-full rounded-[10px] px-3 text-body text-text outline-none focus-visible:outline-solid max-sm:text-[16px]";
 
 const statusOptions: StatusFilter[] = [
   "todo",
@@ -162,146 +46,326 @@ const statusOptions: StatusFilter[] = [
   "alle",
 ];
 
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: wraps the select it is given
+    <label className="flex flex-col gap-1.5 text-meta font-medium text-text-2">
+      {label}
+      {children}
+    </label>
+  );
+}
+
+/** The keys of a search that count as "a filter is on" (not the order). */
+const filterKeys = [
+  "projekt",
+  "ebene",
+  "gewicht",
+  "prio",
+  "status",
+  "tag",
+  "urheber",
+  "blockiert",
+] as const satisfies readonly (keyof AlleSearch)[];
+
 /**
- * One quiet row of filters: person, project or tier, weight, priority,
- * status (also done) and tag. Every value lives in the URL.
+ * One quiet row for every task list: "Meine" in one click, the order, and a
+ * "Filter" button that holds the rest (who, what state, who made it, project,
+ * weight, priority, tag). Three controls, always the same three.
+ *
+ * Used by /alle (the values live in the URL) and by a project's task list
+ * (`showProject` off: the project is fixed). The caller keeps the values.
  */
 export function FilterBar({
   search,
   onChange,
   showStatus,
+  showProject = true,
+  showSort = true,
 }: {
   search: AlleSearch;
   onChange: (patch: Partial<AlleSearch>) => void;
+  /** A view that shows statuses itself (board columns) hides the state choice. */
   showStatus: boolean;
+  /** Off where the project is fixed (a project's own list). */
+  showProject?: boolean;
+  /** Off where the view sorts itself (table headers). */
+  showSort?: boolean;
 }) {
   const actors = useActors();
   const me = useMe();
   const projects = useProjects();
-  const open = useQuery(opQuery("task.list", { limit: 500 })).data;
+  const [open, setOpen] = useState(false);
+  const all = useQuery(opQuery("task.list", { limit: 500 })).data;
   const tags = useMemo(() => {
-    const all = new Set(open?.flatMap((task) => task.tags) ?? []);
-    if (search.tag) all.add(search.tag);
-    return [...all].sort((a, b) => a.localeCompare(b, "de"));
-  }, [open, search.tag]);
+    const found = new Set(all?.flatMap((task) => task.tags) ?? []);
+    if (search.tag) found.add(search.tag);
+    return [...found].sort((a, b) => a.localeCompare(b, "de"));
+  }, [all, search.tag]);
 
-  const people: Option[] = [
-    ...actors.humans.map((actor) => ({
-      value: actor.handle,
-      label: actor.handle === me.handle ? `${actor.name} (ich)` : actor.name,
-      group: "Menschen",
-      icon: <Avatar actor={actor} size="xs" />,
-    })),
-    ...actors.agents.map((actor) => ({
-      value: actor.handle,
-      label: actor.handle,
-      group: "Agents",
-      icon: <Avatar actor={actor} size="xs" />,
-    })),
-    { value: NOBODY, label: "Niemand", group: "Sonst" },
-  ];
-  const places: Option[] = tiers.flatMap((tier) => [
-    {
-      value: `ebene:${tier}`,
-      label: `Alle in ${tierLabel[tier]}`,
-      group: tierLabel[tier],
-    },
-    ...projects.tree(tier).flatMap((project) => [
-      { value: project.slug, label: project.name, group: tierLabel[tier] },
-      ...project.children.map((child) => ({
-        value: child.slug,
-        label: `${project.name} › ${child.name}`,
-        group: tierLabel[tier],
-      })),
-    ]),
-  ]);
-  const active = Object.keys(search).length > 0;
+  const mine = search.wer === me.handle;
+  const count =
+    filterKeys.filter((key) => search[key] !== undefined).length +
+    (search.wer && !mine ? 1 : 0);
+  const order = search.ordnung ?? "prio";
+  const reset = () =>
+    onChange({
+      wer: undefined,
+      projekt: undefined,
+      ebene: undefined,
+      gewicht: undefined,
+      prio: undefined,
+      status: undefined,
+      tag: undefined,
+      urheber: undefined,
+      blockiert: undefined,
+      ordnung: undefined,
+    });
 
   return (
-    <div className="no-scrollbar -mx-[22px] flex items-center gap-2 overflow-x-auto px-[22px] py-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
-      <FilterChip
-        label="Person"
-        value={search.wer}
-        options={people}
-        searchable
-        onChange={(wer) => onChange({ wer })}
-      />
-      <FilterChip
-        label="Projekt"
-        value={
-          search.projekt ?? (search.ebene ? `ebene:${search.ebene}` : undefined)
-        }
-        options={places}
-        searchable
-        onChange={(value) =>
-          value?.startsWith("ebene:")
-            ? onChange({
-                ebene: value.slice(6) as AlleSearch["ebene"],
-                projekt: undefined,
-              })
-            : onChange({ projekt: value, ebene: undefined })
-        }
-      />
-      <FilterChip
-        label="Gewicht"
-        value={search.gewicht}
-        options={(["big", "hard", "easy"] as Weight[]).map((weight) => ({
-          value: weight,
-          label: weightLabel[weight],
-          hint: weightHint[weight],
-          icon: <WeightGlyph weight={weight} className="text-text-2" />,
-        }))}
-        onChange={(gewicht) => onChange({ gewicht: gewicht as Weight })}
-      />
-      <FilterChip
-        label="Prio"
-        value={search.prio}
-        options={(["high", "mid", "low"] as Priority[]).map((priority) => ({
-          value: priority,
-          label: priorityLabel[priority],
-        }))}
-        onChange={(prio) => onChange({ prio: prio as Priority })}
-      />
-      {showStatus && (
-        <FilterChip
-          label="Status"
-          allLabel="Alle offenen"
-          value={search.status}
-          options={statusOptions.map((status) => ({
-            value: status,
-            label: status === "alle" ? "Auch erledigte" : statusLabel[status],
-          }))}
-          onChange={(status) => onChange({ status: status as StatusFilter })}
-        />
-      )}
-      {tags.length > 0 && (
-        <FilterChip
-          label="Tag"
-          value={search.tag}
-          options={tags.map((tag) => ({ value: tag, label: `#${tag}` }))}
-          searchable={tags.length > 8}
-          onChange={(tag) => onChange({ tag })}
-        />
-      )}
-      {active && (
-        <button
-          type="button"
-          onClick={() =>
-            onChange({
-              wer: undefined,
-              projekt: undefined,
-              ebene: undefined,
-              gewicht: undefined,
-              prio: undefined,
-              status: undefined,
-              tag: undefined,
-            })
+    <div className="no-scrollbar -mx-[22px] flex items-center gap-2 overflow-x-auto px-[22px] py-1 sm:mx-0 sm:overflow-visible sm:px-0">
+      <button
+        type="button"
+        aria-pressed={mine}
+        onClick={() => onChange({ wer: mine ? undefined : me.handle })}
+        className={cx(chip, mine ? chipOn : chipIdle)}
+      >
+        Meine
+      </button>
+
+      {showSort && (
+        <Menu
+          align="start"
+          label={`Sortieren, jetzt nach ${sortLabel[order]}`}
+          trigger={
+            <button type="button" className={cx(chip, chipIdle, "pr-2.5")}>
+              Nach {sortLabel[order]}
+              <IconChevron
+                size={12}
+                className="shrink-0 rotate-90 opacity-60"
+              />
+            </button>
           }
-          className="h-8 shrink-0 rounded-full px-2.5 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-10"
-        >
-          Zurücksetzen
-        </button>
+          items={sorts.map((sort: Sort) => ({
+            label: sortLabel[sort],
+            icon: order === sort ? <IconCheck size={14} /> : undefined,
+            onSelect: () =>
+              onChange({ ordnung: sort === "prio" ? undefined : sort }),
+          }))}
+        />
       )}
+
+      <Popover
+        open={open}
+        onOpenChange={setOpen}
+        align="start"
+        className="w-[min(320px,calc(100vw-32px))] p-4"
+        trigger={
+          <button
+            type="button"
+            className={cx(chip, count > 0 ? chipOn : chipIdle, "pr-2.5")}
+          >
+            Filter
+            {count > 0 && (
+              <span className="tabular rounded-full bg-fill-3 px-1.5 text-[12px]">
+                {count}
+              </span>
+            )}
+            <IconChevron size={12} className="shrink-0 rotate-90 opacity-60" />
+          </button>
+        }
+      >
+        <div className="flex flex-col gap-3.5">
+          <Field label="Zeigen">
+            <select
+              className={select}
+              value={search.blockiert ? "blockiert" : (search.status ?? "")}
+              onChange={(event) => {
+                const value = event.target.value;
+                onChange(
+                  value === "blockiert"
+                    ? { blockiert: true, status: undefined }
+                    : {
+                        blockiert: undefined,
+                        status: (value || undefined) as
+                          | StatusFilter
+                          | undefined,
+                      },
+                );
+              }}
+            >
+              <option value="">Alles Offene</option>
+              <option value="blockiert">Blockiert</option>
+              {showStatus &&
+                statusOptions.map((status) => (
+                  <option key={status} value={status}>
+                    {status === "alle" ? "Auch erledigte" : statusLabel[status]}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <Field label="Gemacht von">
+            <select
+              className={select}
+              value={search.urheber ?? ""}
+              onChange={(event) =>
+                onChange({
+                  urheber: (event.target.value || undefined) as
+                    | Origin
+                    | undefined,
+                })
+              }
+            >
+              <option value="">Allen</option>
+              {origins.map((origin) => (
+                <option key={origin} value={origin}>
+                  {originLabel[origin]}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Zuständig">
+            <select
+              className={select}
+              value={search.wer ?? ""}
+              onChange={(event) =>
+                onChange({ wer: event.target.value || undefined })
+              }
+            >
+              <option value="">Allen</option>
+              <option value={NOBODY}>Niemand</option>
+              <optgroup label="Menschen">
+                {actors.humans.map((actor) => (
+                  <option key={actor.id} value={actor.handle}>
+                    {actor.handle === me.handle
+                      ? `${actor.name} (ich)`
+                      : actor.name}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Agents">
+                {actors.agents.map((actor) => (
+                  <option key={actor.id} value={actor.handle}>
+                    {actor.handle}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </Field>
+          {showProject && (
+            <Field label="Projekt">
+              <select
+                className={select}
+                value={
+                  search.projekt ??
+                  (search.ebene ? `ebene:${search.ebene}` : "")
+                }
+                onChange={(event) => {
+                  const value = event.target.value;
+                  onChange(
+                    value.startsWith("ebene:")
+                      ? {
+                          ebene: value.slice(6) as AlleSearch["ebene"],
+                          projekt: undefined,
+                        }
+                      : { projekt: value || undefined, ebene: undefined },
+                  );
+                }}
+              >
+                <option value="">Allen</option>
+                {tiers.map((tier) => (
+                  <optgroup key={tier} label={tierLabel[tier]}>
+                    <option value={`ebene:${tier}`}>
+                      Alle in {tierLabel[tier]}
+                    </option>
+                    {projects.tree(tier).flatMap((project) => [
+                      <option key={project.slug} value={project.slug}>
+                        {project.name}
+                      </option>,
+                      ...project.children.map((child) => (
+                        <option key={child.slug} value={child.slug}>
+                          {project.name} › {child.name}
+                        </option>
+                      )),
+                    ])}
+                  </optgroup>
+                ))}
+              </select>
+            </Field>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Gewicht">
+              <select
+                className={select}
+                value={search.gewicht ?? ""}
+                onChange={(event) =>
+                  onChange({
+                    gewicht: (event.target.value || undefined) as
+                      | Weight
+                      | undefined,
+                  })
+                }
+              >
+                <option value="">Alle</option>
+                {(["big", "hard", "easy"] as Weight[]).map((weight) => (
+                  <option key={weight} value={weight}>
+                    {weightLabel[weight]} · {weightHint[weight]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Priorität">
+              <select
+                className={select}
+                value={search.prio ?? ""}
+                onChange={(event) =>
+                  onChange({
+                    prio: (event.target.value || undefined) as
+                      | Priority
+                      | undefined,
+                  })
+                }
+              >
+                <option value="">Alle</option>
+                {(["high", "mid", "low"] as Priority[]).map((priority) => (
+                  <option key={priority} value={priority}>
+                    {priorityLabel[priority]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          {tags.length > 0 && (
+            <Field label="Tag">
+              <select
+                className={select}
+                value={search.tag ?? ""}
+                onChange={(event) =>
+                  onChange({ tag: event.target.value || undefined })
+                }
+              >
+                <option value="">Alle</option>
+                {tags.map((tag) => (
+                  <option key={tag} value={tag}>
+                    #{tag}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <button
+            type="button"
+            disabled={count === 0 && !search.wer && !search.ordnung}
+            onClick={() => {
+              reset();
+              setOpen(false);
+            }}
+            className="press h-9 self-start rounded-full px-3 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid disabled:opacity-40 pointer-coarse:h-11"
+          >
+            Zurücksetzen
+          </button>
+        </div>
+      </Popover>
     </div>
   );
 }

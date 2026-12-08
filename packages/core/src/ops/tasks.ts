@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -18,7 +19,7 @@ import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
-import { humanAssignment } from "./dispatch-policy.ts";
+import { dispatchableTask } from "./dispatch-policy.ts";
 import {
   actorRef,
   addComment,
@@ -48,6 +49,9 @@ import {
   today,
   workspaceUrl,
 } from "./fields.ts";
+
+import { closeTaskRequests } from "./requests.ts";
+import { inheritedStand, requireStand, taskStand } from "./task-stand.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
   "todo",
@@ -102,16 +106,25 @@ const listInput = z.strictObject({
   mine: z.boolean().optional().describe("Only tasks assigned to me."),
   project: projectRef.optional(),
   subprojects: z.boolean().optional().describe("Include active subprojects."),
-  tier: z.enum(s.tier.enumValues).optional().describe("Project tier."),
+  tier: z.enum(s.tier.enumValues).optional(),
   status: status.optional(),
-  statuses: z.array(status).optional().describe("Only these statuses."),
+  statuses: z.array(status).optional(),
   weight: details.weight,
   priority: details.priority,
-  tag: z.string().optional().describe("Only tasks with this tag."),
-  idea: ideaRef.optional().describe("Only tasks linked to this idea."),
-  experiment: recordId
+  tag: z.string().optional(),
+  idea: ideaRef.optional(),
+  experiment: recordId.optional(),
+  blocked: z
+    .boolean()
     .optional()
-    .describe("Only tasks linked to this experiment."),
+    .describe("Only tasks with a blocker (true) or without one (false)."),
+  creatorKind: z.enum(["human", "agent"]).optional(),
+  sort: z
+    .enum(["priority", "due", "changed"])
+    .optional()
+    .describe(
+      "Order: priority (default), due date (undated last) or last change.",
+    ),
   limit,
   offset,
 });
@@ -150,6 +163,13 @@ async function resolveTaskIdeaLinks(
     experimentId?: string | null;
   },
 ): Promise<{ ideaId: string | null; experimentId: string | null }> {
+  if (
+    [input.idea, input.ideaId, input.experiment, input.experimentId].some(
+      (value) => value !== undefined,
+    )
+  )
+    requireEnabled(await readAreas(ctx.db), "ideas");
+  else return current;
   const hasExplicitIdea =
     input.idea !== undefined || input.ideaId !== undefined;
   let ideaId =
@@ -284,6 +304,8 @@ const taskCardFields = {
   expiresAt: s.task.expiresAt,
   trashedAt: s.task.trashedAt,
   blocker: s.task.blocker,
+  stand: s.task.stand,
+  clarifications: s.task.clarifications,
   updatedAt: s.task.updatedAt,
   voiceFileId: s.source.voiceFileId,
   idea: s.idea.num,
@@ -294,6 +316,9 @@ export async function listTasks(
   input: z.output<typeof listInput>,
   next = false,
 ) {
+  const areas = await readAreas(ctx.db);
+  if (input.dispatchable) requireEnabled(areas, "runner");
+  if (input.idea || input.experiment) requireEnabled(areas, "ideas");
   const statuses = input.dispatchable
     ? (["todo", "doing"] as const)
     : (input.statuses ??
@@ -345,28 +370,38 @@ export async function listTasks(
         input.weight ? eq(s.task.weight, input.weight) : undefined,
         input.priority ? eq(s.task.priority, input.priority) : undefined,
         input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
-        next || input.dispatchable ? isNull(s.task.blocker) : undefined,
+        next || input.dispatchable || input.blocked === false
+          ? isNull(s.task.blocker)
+          : input.blocked
+            ? isNotNull(s.task.blocker)
+            : undefined,
+        input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
           ? and(
-              eq(s.task.weight, "easy"),
-              humanAssignment(s.task.id),
+              dispatchableTask(ctx.actor.id),
               sql`${s.project.id} is not null`,
-              isNull(s.project.archivedAt),
-              sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,
+              isNull(s.task.runPreference),
             )
           : undefined,
       ),
     )
     .orderBy(
+      ...(input.sort === "due"
+        ? [sql`${s.task.dueOn} asc nulls last`]
+        : input.sort === "changed"
+          ? [desc(s.task.updatedAt)]
+          : []),
       desc(s.task.priority),
       ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
       s.task.num,
     )
     .limit(input.limit ?? 100)
     .offset(input.offset ?? 0);
-  const entries = await queryEntries(ctx, {
-    taskIds: cards.map((card) => card.id),
-  });
+  const entries = areas.time
+    ? await queryEntries(ctx, {
+        taskIds: cards.map((card) => card.id),
+      })
+    : [];
   const time = new Map<string, { trackedSeconds: number; timing: string[] }>();
   for (const { entry, person } of entries) {
     if (!entry.taskId) continue;
@@ -381,6 +416,7 @@ export async function listTasks(
   }
   return cards.map((card) => ({
     ...card,
+    ...(!areas.ideas ? { idea: null, experimentId: null } : {}),
     ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
   }));
 }
@@ -433,9 +469,18 @@ export async function transition(
     });
     if (former) assigneeId = null;
   }
-  if (next === "done") await stopTaskTimer(ctx, task);
+  if (next === "done" && (await isAreaOn(ctx.db, "time")))
+    await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
+    runPreference:
+      assigneeId !== undefined && assigneeId !== task.assigneeId
+        ? null
+        : undefined,
+    stand:
+      assigneeId !== undefined && assigneeId !== task.assigneeId
+        ? inheritedStand(task)
+        : undefined,
     status: next,
     updatedAt: stamp(ctx),
     plannedOn:
@@ -451,6 +496,8 @@ export async function transition(
     approvedAt: action === "approve" ? stamp(ctx) : null,
     approvedBy: action === "approve" ? ctx.actor.id : null,
   });
+  if (next === "trash" || task.status === "trash")
+    await closeTaskRequests(ctx, task.id);
   if (task.status === "draft")
     await clearTaskInbox(ctx, task, "draft", action ?? "closed");
   if (task.status === "backlog")
@@ -538,6 +585,7 @@ const get = defineOp({
   input: byId,
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
+    const areas = await readAreas(ctx.db);
     const [card] = await ctx.db
       .select({
         ...taskCardFields,
@@ -545,6 +593,9 @@ const get = defineOp({
         assigneeRemovedAt: assignee.removedAt,
         creatorName: creator.name,
         creatorRemovedAt: creator.removedAt,
+        agentDelivery: sql<
+          "webhook" | "slack" | null
+        >`${assignee.workerDelivery}->>'mode'`,
       })
       .from(s.task)
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
@@ -566,7 +617,9 @@ const get = defineOp({
       .innerJoin(from, eq(from.id, s.taskLink.fromId))
       .innerJoin(to, eq(to.id, s.taskLink.toId))
       .where(or(eq(s.taskLink.fromId, task.id), eq(s.taskLink.toId, task.id)));
-    const entries = await queryEntries(ctx, { taskIds: [task.id] });
+    const entries = areas.time
+      ? await queryEntries(ctx, { taskIds: [task.id] })
+      : [];
     const byActor: Record<string, number> = Object.create(null);
     const running = [];
     let seconds = 0;
@@ -607,8 +660,14 @@ const get = defineOp({
     return {
       ...task,
       ...card,
+      ...(!areas.ideas ? { idea: null, ideaId: null, experimentId: null } : {}),
+      ...(!areas.runner
+        ? { runPreference: null, uncertainRunId: null, agentDelivery: null }
+        : {}),
       links,
-      routine: routine ?? null,
+      routine: routine
+        ? { ...routine, assetId: areas.asse ? routine.assetId : null }
+        : null,
       comments,
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),
@@ -789,6 +848,12 @@ const setStatus = defineOp({
         validation("note: Keep the proof on one line.");
       checkText(ctx, "comment", note);
     }
+    if (
+      closing ||
+      (status === "review" && task.status !== "review") ||
+      (task.status === "doing" && status !== "doing")
+    )
+      requireStand(ctx, task);
     const result = await transition(ctx, task, status);
     if (note) await addComment(ctx, result, { body: note });
     return result;
@@ -840,13 +905,14 @@ const release = defineOp({
       );
     if (!claimableStatuses.includes(task.status))
       conflict("Diese Aufgabe kann gerade nicht an die Pinnwand zurück.");
+    requireStand(ctx, task);
     const released = await transition(ctx, task, "todo", { assigneeId: null });
     for (const kind of ["assigned", "answer"] as const)
       await clearTaskInbox(ctx, task, kind, "released");
     return released;
   },
 });
-const assignTask = defineOp({
+export const assignTask = defineOp({
   name: "task.assign",
   summary: "Assign or unassign a task.",
   kind: "write",
@@ -865,8 +931,12 @@ const assignTask = defineOp({
       validation("Nur Menschen können große Aufgaben von der Pinnwand nehmen.");
     const assigneeId = person?.id ?? null;
     if (task.assigneeId === assigneeId) return task;
+    // Claiming an unassigned task begins work. Any other agent reassignment leaves work behind.
+    if (task.assigneeId || assigneeId !== ctx.actor.id) requireStand(ctx, task);
     const changed = await ctx.audit.update("task", task, {
       assigneeId,
+      runPreference: null,
+      stand: inheritedStand(task),
       plannedOn:
         task.status !== "todo"
           ? undefined
@@ -933,6 +1003,7 @@ const decline = defineOp({
     const assigneeId = recipient.id;
     if (assigneeId === ctx.actor.id)
       conflict("There is nothing to hand back.", "Delete or finish the task.");
+    requireStand(ctx, task);
     const comment = reason ? `Zurückgegeben: ${reason}` : "Zurückgegeben.";
     checkText(ctx, "comment", comment);
     const changed =
@@ -940,6 +1011,8 @@ const decline = defineOp({
         ? await transition(ctx, task, "todo", { assigneeId })
         : await ctx.audit.update("task", task, {
             assigneeId,
+            runPreference: null,
+            stand: inheritedStand(task),
             updatedAt: stamp(ctx),
           });
     for (const kind of ["assigned", "answer"] as const)
@@ -955,7 +1028,7 @@ const decline = defineOp({
 const block = defineOp({
   name: "task.block",
   summary:
-    "Record a blocker without changing status. Mention a person to notify them.",
+    "Say why you are stuck, a broken environment included. Status stays; mention a person to notify them.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
@@ -1255,6 +1328,7 @@ export const taskOps = [
   update,
   setStatus,
   claim,
+  taskStand,
   release,
   assignTask,
   decline,

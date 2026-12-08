@@ -72,8 +72,9 @@ describe("wiki pins", () => {
       (await callOp(context(), "doc.get", { slug: "pin-a" })).pinnedAt,
     ).toBeTruthy();
 
-    const unpin = await invokeOpWithEvents(context(), "doc.unpin", {
+    const unpin = await invokeOpWithEvents(context(), "doc.pin", {
       slug: "pin-b",
+      pinned: false,
     });
     expect(unpin.data).toEqual({ slug: "pin-b", pinnedAt: null });
     expect(
@@ -87,6 +88,26 @@ describe("wiki pins", () => {
         (d) => d.slug,
       ),
     ).toEqual(["pin-b", "pin-a"]);
+  });
+
+  it("keeps pin events to the person who pinned", async () => {
+    await create("pin-private");
+    const pin = await invokeOpWithEvents(context(owner, 4), "doc.pin", {
+      slug: "pin-private",
+    });
+    const event = pin.events?.[0] ?? "";
+    const pinEvents = async (actor: Actor) =>
+      (await callOp(context(actor), "history.list", { entity: "doc_pin" })).map(
+        (event) => event.id,
+      );
+    expect(await pinEvents(owner)).toContain(event);
+    expect(await pinEvents(member)).not.toContain(event);
+    await expect(
+      callOp(context(member), "history.revert", { id: event }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(
+      (await callOp(context(), "doc.get", { slug: "pin-private" })).pinnedAt,
+    ).toBeTruthy();
   });
 
   it("removes pins with the page they point to", async () => {
@@ -164,6 +185,23 @@ describe("wiki order", () => {
     expect(undo.events).toHaveLength(1);
   });
 
+  it("moves a project page into a page that is in no project", async () => {
+    const project = await callOp(context(), "project.create", {
+      name: "Umzug",
+      tier: "produkt",
+    });
+    await create("general-parent");
+    await create("project-page", { project: project.slug });
+    await callOp(context(), "doc.move", {
+      slug: "project-page",
+      parent: "general-parent",
+    });
+    expect(
+      await callOp(context(), "doc.get", { slug: "project-page" }),
+    ).toMatchObject({ project: null });
+    expect(await order("general-parent")).toEqual(["project-page"]);
+  });
+
   it("refuses contradictory placements", async () => {
     await create("bad-root");
     await create("bad-child", { parent: "bad-root" });
@@ -235,10 +273,16 @@ describe("wiki links", () => {
           "[c](https://x.test/wiki/four?x=1)",
           "~~~\n[d](/wiki/five)\n~~~",
           "``[e](/wiki/six)``",
+          // Not links: an indented code block and an image.
+          "    [g](/wiki/nine)",
+          "![h](/wiki/ten)",
+          // Shown as a link: a bare address and a nested list item.
+          "Siehe https://x.test/wiki/seven dort.",
+          "- Liste\n    - [f](/wiki/eight)",
         ].join("\n\n"),
         "https://x.test/",
       ),
-    ]).toEqual(["one", "two", "three", "four"]);
+    ]).toEqual(["one", "two", "three", "four", "seven", "eight"]);
   });
 });
 
@@ -266,6 +310,24 @@ describe("wiki archive", () => {
     expect(
       (await callOp(context(), "doc.get", { slug: "arch-page" })).parentId,
     ).toBe((await callOp(context(), "doc.get", { slug: "arch-root" })).id);
+  });
+
+  it("keeps a subpage archived on its own in the same millisecond apart", async () => {
+    await create("same-page");
+    await create("same-child", { parent: "same-page" });
+    await callOp(context(owner, 1), "doc.archive", { slug: "same-child" });
+    await callOp(context(owner, 1), "doc.archive", {
+      slug: "same-page",
+      children: true,
+    });
+    await callOp(context(owner, 2), "doc.restore", { slug: "same-page" });
+    const archived = await callOp(context(), "doc.list", {
+      limit: 500,
+      archived: true,
+    });
+    expect(
+      archived.find((doc) => doc.slug === "same-child")?.archivedAt,
+    ).toBeTruthy();
   });
 
   it("restores to the top level when the parent is gone", async () => {
@@ -314,6 +376,21 @@ describe("wiki versions and search", () => {
         version: otherVersion.id,
       }),
     ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("lists versions saved in the same millisecond newest first", async () => {
+    await callOp(context(), "doc.create", { slug: "tie-doc", title: "Eins" });
+    for (const title of ["Zwei", "Drei"])
+      await callOp(context(owner, 5), "doc.update", { slug: "tie-doc", title });
+    const history = await callOp(context(), "doc.history", { slug: "tie-doc" });
+    expect(history.map((version) => version.title)).toEqual([
+      "Drei",
+      "Zwei",
+      "Eins",
+    ]);
+    expect(history[0].at).toBe(
+      (await callOp(context(), "doc.get", { slug: "tie-doc" })).updatedAt,
+    );
   });
 
   it("shows where a page matched in its text", async () => {

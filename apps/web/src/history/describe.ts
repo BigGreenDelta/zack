@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { areaDefinitions } from "@zack/core/area-definitions";
 import {
   type Actor,
   type Project,
@@ -52,7 +53,7 @@ const entityLabel: Record<string, string> = {
   task: "eine Aufgabe",
   comment: "einen Kommentar",
   project: "ein Projekt",
-  doc: "ein Dokument",
+  doc: "eine Wiki-Seite",
   timeline: "einen Timeline-Eintrag",
   actor: "ein Profil",
   source: "eine Quelle",
@@ -78,6 +79,7 @@ const entityLabel: Record<string, string> = {
   win: "einen Erfolg",
   routine: "eine Routine",
   routine_run: "einen Routinendurchlauf",
+  invitation: "eine Einladung",
 };
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
@@ -122,6 +124,17 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     (typeof row.slug === "string"
       ? ({ slug: row.slug, name: str(row.name) } as Project)
       : undefined);
+
+  if (
+    event.entity === "workspace_area" &&
+    typeof row.area === "string" &&
+    Object.hasOwn(areaDefinitions, row.area)
+  ) {
+    const area = areaDefinitions[row.area as keyof typeof areaDefinitions];
+    return {
+      text: `hat ${area.name} ${row.enabled ? "eingeschaltet" : "ausgeschaltet"}`,
+    };
+  }
 
   switch (event.op) {
     case "task.create":
@@ -363,12 +376,10 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       return { text: `hat das Projekt ${name} geändert`, target };
     }
     case "doc.pin":
-    case "doc.unpin":
       return {
-        text:
-          event.op === "doc.pin"
-            ? "hat eine Wiki-Seite angeheftet"
-            : "hat eine Wiki-Seite vom Anheften gelöst",
+        text: after
+          ? "hat eine Wiki-Seite angeheftet"
+          : "hat eine Wiki-Seite vom Anheften gelöst",
       };
     case "timeline.add":
     case "timeline.remove": {
@@ -391,7 +402,7 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     case "doc.restore": {
       const title = quote(row.title);
       const verbs: Record<string, string> = {
-        "doc.create": `hat das Dokument ${title} angelegt`,
+        "doc.create": `hat die Seite ${title} angelegt`,
         "doc.update": `hat ${title} bearbeitet`,
         "doc.edit": `hat ${title} bearbeitet`,
         "doc.move": `hat ${title} verschoben`,
@@ -478,6 +489,21 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     }
     case "token.revoke":
       return { text: `hat den Token ${quote(row.name)} widerrufen` };
+    // The address never reaches the history; the invited person's name does.
+    case "invite.create":
+    case "invite.resend":
+    case "invite.withdraw": {
+      const name = lookup.actor(row.actorId)?.name;
+      const to = name ? `die Einladung an ${name}` : "eine Einladung";
+      return {
+        text:
+          event.op === "invite.create"
+            ? `hat ${name ?? "jemanden"} eingeladen`
+            : event.op === "invite.resend"
+              ? `hat ${to} erneut gesendet`
+              : `hat ${to} zurückgezogen`,
+      };
+    }
     case "history.revert": {
       const original = event.revertsId
         ? lookup.event(event.revertsId)

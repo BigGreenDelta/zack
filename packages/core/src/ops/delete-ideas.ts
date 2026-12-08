@@ -42,6 +42,7 @@ async function detachTasks(
 
 const ideaDelete = defineOp({
   name: "idea.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete an archived idea and its discussion, evidence and experiments. Linked tasks are kept. Preview with dryRun.",
   kind: "destructive",
@@ -149,6 +150,7 @@ const ideaDelete = defineOp({
 
 const experimentDelete = defineOp({
   name: "experiment.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete an experiment while keeping its evidence and generated tasks, detached from the experiment. Preview with dryRun.",
   kind: "destructive",
@@ -218,6 +220,7 @@ const ideaCommentDelete = defineOp({
 
 const roundDelete = defineOp({
   name: "idea.round.delete",
+  mcp: "code-only",
   summary:
     "Owner only. Delete an entire revealed voting round. Preview with dryRun.",
   kind: "destructive",
@@ -275,6 +278,7 @@ const ideaUnrate = defineOp({
 
 const playbookDelete = defineOp({
   name: "playbook.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete an archived custom playbook and keep the experiments that used it. Preview with dryRun.",
   kind: "destructive",

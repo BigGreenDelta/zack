@@ -1,14 +1,33 @@
 import { useRouter } from "@tanstack/react-router";
-import type { Editor } from "@tiptap/core";
+import { type Editor, Extension } from "@tiptap/core";
 import { FileHandler } from "@tiptap/extension-file-handler";
 import { Placeholder } from "@tiptap/extensions";
-import { ReactNodeViewRenderer, useEditor } from "@tiptap/react";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import {
+  EditorContent,
+  ReactNodeViewRenderer,
+  useEditor,
+  useEditorState,
+} from "@tiptap/react";
 import { renderToReactElement } from "@tiptap/static-renderer/pm/react";
-import { useMemo, useRef, useSyncExternalStore } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { usePhone } from "../../ui/media";
+import { BlockHandle } from "./BlockHandle";
+import {
+  LinkBar,
+  LinkEditor,
+  PhoneBar,
+  SelectionToolbar,
+  TableBar,
+} from "./Chrome";
 import { CodeBlockView } from "./CodeBlockView";
 import { documentExtensions, parseMarkdown, WikiCodeBlock } from "./extensions";
-import { SlashCommand } from "./SlashMenu";
+import { allowedHref } from "./nodes";
+import { LinkPicker, type PickItem, SlashCommand } from "./SlashMenu";
 import { insertFiles, pickFiles } from "./uploads";
+import { viewExtensions } from "./views";
 
 /** False during SSR and the hydration render, true afterwards. */
 export function useHydrated() {
@@ -18,8 +37,6 @@ export function useHydrated() {
     () => false,
   );
 }
-
-export const proseClass = "wiki-prose";
 
 /**
  * The document as static markup, for the server render and the first client
@@ -60,71 +77,219 @@ export function StaticDoc({ markdown }: { markdown: string }) {
 }
 
 /**
- * The Tiptap editor of a wiki document: Markdown in, slash menu, Markdown
- * input rules, file drop and paste (uploaded through `/api/v1/files`),
- * ⌘/Ctrl+click follows links, Esc leaves the editor.
+ * Applies a newer server version in place: only the changed range is
+ * replaced, so the cursor, scroll and undo history of the reader stay.
  */
-export function useWikiEditor({
-  markdown,
-  onChange,
-  onUploads,
-  onLeaveTop,
-}: {
-  markdown: string;
+export function applyMarkdown(editor: Editor, markdown: string) {
+  const next = editor.schema.nodeFromJSON(parseMarkdown(markdown));
+  const current = editor.state.doc;
+  const start = current.content.findDiffStart(next.content);
+  if (start === null) return false;
+  const end = current.content.findDiffEnd(next.content);
+  let endA = end?.a ?? current.content.size;
+  let endB = end?.b ?? next.content.size;
+  const overlap = start - Math.min(endA, endB);
+  if (overlap > 0) {
+    endA += overlap;
+    endB += overlap;
+  }
+  const tr = editor.state.tr.replace(start, endA, next.slice(start, endB));
+  tr.setMeta("addToHistory", false);
+  tr.setMeta("preventUpdate", true);
+  editor.view.dispatch(tr);
+  return true;
+}
+
+/** Moves the top-level block with the cursor up or down (⌘⇧↑/↓). */
+function moveBlock(editor: Editor, direction: -1 | 1) {
+  const { state } = editor;
+  const { $from } = state.selection;
+  if ($from.depth < 1) return false;
+  const index = $from.index(0);
+  const target = index + direction;
+  if (target < 0 || target >= state.doc.childCount) return true;
+  const start = $from.before(1);
+  const node = state.doc.child(index);
+  const other = state.doc.child(target);
+  const offset = state.selection.from - start;
+  const tr = state.tr.delete(start, start + node.nodeSize);
+  const at = direction < 0 ? start - other.nodeSize : start + other.nodeSize;
+  tr.insert(at, node);
+  tr.setSelection(
+    Selection.near(tr.doc.resolve(Math.min(at + offset, tr.doc.content.size))),
+  );
+  editor.view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+const person = /(^|[\s(])@([a-z0-9][a-z0-9_-]{1,40})/gi;
+/** `@handle` of a known person or agent reads as a name (title shows it). */
+function PersonMarks(names: () => Map<string, string>) {
+  const key = new PluginKey<DecorationSet>("wikiPeople");
+  const decorate = (doc: PMNode) => {
+    const known = names();
+    const found: Decoration[] = [];
+    doc.descendants((node, pos, parent) => {
+      if (!node.isText || !node.text || parent?.type.spec.code) return;
+      if (node.marks.some((mark) => mark.type.name === "code")) return;
+      for (const match of node.text.matchAll(person)) {
+        const name = known.get(match[2].toLowerCase());
+        if (!name) continue;
+        const from = pos + (match.index ?? 0) + match[1].length;
+        found.push(
+          Decoration.inline(from, from + match[2].length + 1, {
+            class: "wiki-person",
+            title: name,
+          }),
+        );
+      }
+    });
+    return DecorationSet.create(doc, found);
+  };
+  return Extension.create({
+    name: "wikiPeople",
+    addProseMirrorPlugins() {
+      return [
+        new Plugin<DecorationSet>({
+          key,
+          state: {
+            init: (_, state) => decorate(state.doc),
+            apply: (tr, set) => (tr.docChanged ? decorate(tr.doc) : set),
+          },
+          props: { decorations: (state) => key.getState(state) },
+        }),
+      ];
+    },
+  });
+}
+
+const markdownish =
+  /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s|```|~~~|\|.*\|)|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\)/;
+const richBlocks = /<(h[1-6]|ul|ol|li|table|blockquote|pre|p)[\s>]/i;
+
+type Callbacks = {
   onChange: (editor: Editor) => void;
   onUploads: (delta: number) => void;
-  /** ↑ in the first line: move focus to the title. */
   onLeaveTop: () => void;
-}) {
+  onNewSubpage: (editor: Editor) => void;
+  lookup: (query: string) => Promise<PickItem[]>;
+  people: () => Map<string, string>;
+  openLink: () => void;
+  navigate: (href: string) => void;
+};
+
+/**
+ * The Tiptap editor of a wiki page: Markdown in and out, block menu,
+ * `[[`/`@` link picker, Markdown typing and paste, file drop and paste,
+ * ⌘K for links, ⌘⇧↑/↓ to move a block, Esc leaves the text.
+ */
+export function useWikiEditor(
+  options: Omit<Callbacks, "openLink" | "navigate"> & { markdown: string },
+) {
   const hydrated = useHydrated();
   const router = useRouter();
-  const callbacks = useRef({ onChange, onUploads, onLeaveTop, router });
-  callbacks.current = { onChange, onUploads, onLeaveTop, router };
+  const callbacks = useRef<Callbacks>({
+    ...options,
+    openLink: () => {},
+    navigate: (href) => router.history.push(href),
+  });
+  Object.assign(callbacks.current, options);
+  const editorRef = useRef<Editor | null>(null);
 
-  return useEditor(
+  const editor = useEditor(
     {
       immediatelyRender: hydrated,
       shouldRerenderOnTransaction: false,
-      content: parseMarkdown(markdown),
+      content: parseMarkdown(options.markdown),
       extensions: [
         ...documentExtensions({
           codeBlock: WikiCodeBlock.extend({
             addNodeView: () => ReactNodeViewRenderer(CodeBlockView),
           }),
+          ...viewExtensions,
         }),
         Placeholder.configure({
-          placeholder: ({ editor }) =>
-            editor.isEmpty ? "Schreib los, oder / für Blöcke" : "/ für Blöcke",
+          includeChildren: true,
+          placeholder: ({ editor: e, node }) => {
+            if (node.type.name === "heading")
+              return `Überschrift ${node.attrs.level}`;
+            if (node.type.name === "detailsSummary") return "Titel";
+            if (node.type.name !== "paragraph") return "";
+            return e.isEmpty
+              ? "Schreib los, oder tippe / für Blöcke"
+              : "Tippe / für Blöcke";
+          },
         }),
         FileHandler.configure({
-          onDrop: (editor, files, pos) =>
-            void insertFiles(editor, files, pos, (d) =>
+          onDrop: (e, files, pos) =>
+            void insertFiles(e, files, pos, (d) =>
               callbacks.current.onUploads(d),
             ),
-          onPaste: (editor, files) =>
-            void insertFiles(editor, files, undefined, (d) =>
+          onPaste: (e, files) =>
+            void insertFiles(e, files, undefined, (d) =>
               callbacks.current.onUploads(d),
             ),
         }),
-        SlashCommand((editor) =>
-          pickFiles(editor, (d) => callbacks.current.onUploads(d)),
-        ),
+        SlashCommand({
+          upload: (e) => pickFiles(e, (d) => callbacks.current.onUploads(d)),
+          newSubpage: (e) => callbacks.current.onNewSubpage(e),
+        }),
+        LinkPicker((query) => callbacks.current.lookup(query)),
+        PersonMarks(() => callbacks.current.people()),
+        Extension.create({
+          name: "wikiKeys",
+          addKeyboardShortcuts() {
+            return {
+              "Mod-k": () => {
+                callbacks.current.openLink();
+                return true;
+              },
+              "Mod-Shift-ArrowUp": ({ editor: e }) => moveBlock(e, -1),
+              "Mod-Shift-ArrowDown": ({ editor: e }) => moveBlock(e, 1),
+            };
+          },
+        }),
       ],
       editorProps: {
         attributes: {
           class: "wiki-prose",
-          "aria-label": "Dokument",
+          "aria-label": "Text der Seite",
+          "aria-multiline": "true",
+          role: "textbox",
           "data-file-drop": "editor",
         },
         handleClick: (_view, _pos, event) => {
-          if (!(event.metaKey || event.ctrlKey)) return false;
           const link = (event.target as HTMLElement).closest("a");
           const href = link?.getAttribute("href");
-          if (!href) return false;
-          event.preventDefault();
-          if (href.startsWith("/") && !href.startsWith("/api/"))
-            callbacks.current.router.history.push(href);
-          else window.open(href, "_blank", "noopener,noreferrer");
+          if (!href || !allowedHref(href)) return false;
+          const internal = href.startsWith("/") && !href.startsWith("/api/");
+          if (internal) {
+            event.preventDefault();
+            if (event.metaKey || event.ctrlKey)
+              window.open(href, "_blank", "noopener");
+            else callbacks.current.navigate(href);
+            return true;
+          }
+          if (event.metaKey || event.ctrlKey) {
+            event.preventDefault();
+            window.open(href, "_blank", "noopener,noreferrer");
+            return true;
+          }
+          return false;
+        },
+        handlePaste: (view, event) => {
+          const text = event.clipboardData?.getData("text/plain") ?? "";
+          const html = event.clipboardData?.getData("text/html") ?? "";
+          if (!text || !markdownish.test(text)) return false;
+          if (html && richBlocks.test(html)) return false;
+          if (view.state.selection.$from.parent.type.spec.code) return false;
+          const doc = parseMarkdown(text);
+          const e = editorRef.current;
+          if (!e) return false;
+          e.chain()
+            .focus()
+            .insertContent(doc.content ?? [])
+            .run();
           return true;
         },
         handleKeyDown: (view, event) => {
@@ -142,8 +307,66 @@ export function useWikiEditor({
           return false;
         },
       },
-      onUpdate: ({ editor }) => callbacks.current.onChange(editor),
+      onUpdate: ({ editor: e }) => callbacks.current.onChange(e),
     },
     [],
+  );
+  editorRef.current = editor;
+  return { editor, callbacks };
+}
+
+/**
+ * The page text with everything around it: the block handle, the
+ * Formatleiste over a selection, the link field (⌘K) and link bar, the table
+ * bar and, on phones, the bar on the keyboard.
+ */
+export function WikiEditor({
+  editor,
+  callbacks,
+}: {
+  editor: Editor;
+  callbacks: React.RefObject<Callbacks>;
+}) {
+  const frame = useRef<HTMLDivElement>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const phone = usePhone();
+  const focused = useEditorState({
+    editor,
+    selector: ({ editor: e }) => e.isFocused,
+  });
+  callbacks.current.openLink = () => setLinkOpen(true);
+  return (
+    <div ref={frame} className="wiki-frame relative">
+      <EditorContent editor={editor} />
+      <BlockHandle editor={editor} frame={frame} />
+      <SelectionToolbar
+        editor={editor}
+        hidden={linkOpen}
+        onLink={() => setLinkOpen(true)}
+      />
+      <LinkEditor
+        editor={editor}
+        open={linkOpen}
+        onClose={() => setLinkOpen(false)}
+      />
+      <LinkBar
+        editor={editor}
+        hidden={linkOpen}
+        onEdit={() => setLinkOpen(true)}
+        onOpen={(href) =>
+          !allowedHref(href)
+            ? undefined
+            : href.startsWith("/") && !href.startsWith("/api/")
+              ? callbacks.current.navigate(href)
+              : window.open(href, "_blank", "noopener,noreferrer")
+        }
+      />
+      <TableBar editor={editor} />
+      <PhoneBar
+        editor={editor}
+        visible={phone && (focused || linkOpen)}
+        onLink={() => setLinkOpen(true)}
+      />
+    </div>
   );
 }

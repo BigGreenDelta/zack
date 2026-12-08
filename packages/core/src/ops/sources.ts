@@ -19,7 +19,10 @@ import {
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
+import { handToAgent } from "../ai/handoff.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/run.ts";
+import { isAreaOn, readAreas } from "../areas.ts";
 import { audioFormat } from "../audio.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -134,6 +137,7 @@ async function processSource(ctx: OpContext, source: Source) {
       metaString(current, "processingAttempt") !== attempt
     )
       return;
+    if (current.meta?.slackJobId && !(await isAreaOn(ctx.db, "slack"))) return;
     if (current.kind === "voice") await processVoice(ctx, current);
     else await extractSource(ctx, current, attempt);
   } finally {
@@ -142,7 +146,11 @@ async function processSource(ctx: OpContext, source: Source) {
 }
 
 async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
-  async function finish(result?: ExtractionResult, error?: string) {
+  async function finish(
+    result?: ExtractionResult,
+    error?: string,
+    handoff = false,
+  ) {
     const afterCommit: ((db: Db) => Promise<void>)[] = [];
     const events = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
@@ -156,6 +164,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         return [];
       // A stopped turn gets no drafts: Stop and this result serialise on the
       // session row, so a turn reported stopped never gains drafts later.
+      if (current.meta?.slackJobId && !(await isAreaOn(db, "slack"))) return [];
       const origin = agentOrigin(current.meta);
       if (origin) {
         const [session] = await db
@@ -239,7 +248,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             return true;
           });
 
-        const ideaDrafts = [...(result.ideas ?? [])]
+        const areas = await readAreas(db);
+        const ideaDrafts = (areas.ideas ? [...(result.ideas ?? [])] : [])
           .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
           .filter((draft) => {
             if (!hasEvidence(normalizedSource, draft.evidence)) return false;
@@ -255,7 +265,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           string,
           NonNullable<ExtractionResult["wins"]>[number]
         >();
-        if (source.kind === "transcript")
+        if (areas.asse && source.kind === "transcript")
           for (const win of result.wins ?? []) {
             const key = normalizeEvidence(win.evidence);
             if (
@@ -524,6 +534,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           });
         await audit.flush("Quelle in der Timeline erfasst.");
       }
+      if (!result && handoff) await handToAgent(run, current, error ?? "");
       await audit.update("source", current, {
         status: result ? "ready" : "failed",
         error: error ?? null,
@@ -540,7 +551,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
 
   try {
     const { projects, ...work } = await catalog(ctx.db, ctx.now);
-    const extractor = ctx.extractor ?? createExtractor(process.env);
+    const extractor = ctx.extractor ?? createExtractor(ctx.db);
     const result = await extractBatches(extractor, {
       source,
       ...work,
@@ -553,13 +564,13 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
     });
     await finish(result);
   } catch (error) {
-    await finish(
-      undefined,
-      error instanceof OpError &&
-        error.message.startsWith("KI nicht konfiguriert")
-        ? error.message
-        : "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
-    );
+    if (error instanceof AiUnavailable)
+      await finish(undefined, error.message, error.persistent);
+    else
+      await finish(
+        undefined,
+        "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
+      );
   }
 }
 
@@ -590,8 +601,10 @@ const ingest = defineOp({
     project: projectRef.optional(),
     occurredAt: datetime.optional(),
     instruction: z.string().trim().max(4000).optional(),
+    // Not z.json(): its recursive $defs do not survive grouping into the
+    // zack_source MCP tool, which then advertised an unresolvable $ref.
     meta: z
-      .record(z.string(), z.json())
+      .record(z.string(), z.unknown())
       .optional()
       .describe("Source metadata."),
   }),
@@ -852,7 +865,55 @@ const get = defineOp({
     return found(row, "Source");
   },
 });
-export const sourceOps = [ingest, voice, list, get, retry] as const;
+/**
+ * Dictation for any text field: the words of a recording you just uploaded,
+ * nothing created. The recording is removed afterwards; only the text stays,
+ * wherever the caller puts it.
+ */
+const transcribe = defineOp({
+  name: "source.transcribe",
+  summary:
+    "Turn your own uploaded audio file into text, for dictating into a field. Creates nothing and removes the file.",
+  kind: "write",
+  // A web field helper; an agent already has the words it would dictate.
+  mcp: "code-only",
+  positional: ["fileId"],
+  input: z.strictObject({
+    fileId: recordId.describe("ID of your uploaded audio file."),
+  }),
+  async handler(ctx, { fileId }) {
+    const provider = transcriberFor(ctx);
+    if (!provider)
+      validation(
+        "Transcription is not configured on this server.",
+        "Ask the owner to set a transcription key (Mistral, OpenAI or Cloudflare).",
+      );
+    const [file] = await ctx.db
+      .select()
+      .from(s.file)
+      .where(and(eq(s.file.id, fileId), isNull(s.file.deletedAt)));
+    const audio = found(file, "File");
+    if (audio.createdBy !== ctx.actor.id)
+      forbidden("Only your own recording can be transcribed.");
+    if (!audio.size || !audioFormat(audio))
+      validation(
+        "Choose an audio file in WebM, MP4, M4A, MP3, WAV, Ogg or FLAC format.",
+      );
+    let text: string;
+    try {
+      text = (await provider.transcribe(audio)).trim();
+    } catch {
+      throw new OpError("internal", "Transcription failed. Try again.");
+    }
+    await ctx.db
+      .update(s.file)
+      .set({ deletedAt: stamp(ctx) })
+      .where(eq(s.file.id, fileId));
+    return { text };
+  },
+});
+
+export const sourceOps = [ingest, voice, transcribe, list, get, retry] as const;
 
 export function startJobs(jobs: ((db: Db) => Promise<void>)[], ctx: OpContext) {
   for (const job of jobs) {

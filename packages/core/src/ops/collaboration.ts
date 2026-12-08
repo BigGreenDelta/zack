@@ -1,7 +1,10 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { visibleInboxItems } from "../db/inbox.ts";
+import { areaReviewAction } from "../area-definitions.ts";
+import { readAreas } from "../areas.ts";
+import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
+import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -122,6 +125,13 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       if (portfolio) {
         if (portfolio.recipientId !== ctx.actor.id)
           forbidden("This proposal belongs to another inbox.");
+        await requireRecordChange(
+          ctx.db,
+          () => readAreas(ctx.db),
+          "portfolio_suggestion",
+          portfolio,
+          portfolio,
+        );
         if (portfolio.resolvedAt)
           conflict("This suggestion has already been resolved.");
         if (apply && portfolio.op === "win.add")
@@ -205,25 +215,45 @@ const weekPerson = alias(s.actor, "week_person");
 const ideaCreator = alias(s.actor, "idea_creator");
 const ideaCommentAuthor = alias(s.actor, "idea_comment_author");
 const portfolioAuthor = alias(s.actor, "portfolio_author");
+// These are the only kinds the installed desktop's InboxKind can deserialize.
+export const defaultInboxKinds = [
+  "assigned",
+  "draft",
+  "expiry",
+  "answer",
+  "approval",
+  "suggestion",
+  "mention",
+] as const;
+
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
   kind: "read",
   input: z.strictObject({
     cleared: z.boolean().optional().describe("Include cleared items."),
+    includeAllKinds: z
+      .boolean()
+      .optional()
+      .describe("Include newer kinds (requests, time reviews, ideas, etc.)."),
     limit,
   }),
-  async handler(ctx, { cleared, limit }) {
+  async handler(ctx, { cleared, includeAllKinds, limit }) {
     const rows = await ctx.db
       .select({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
+        reviewAreas: sql<boolean>`coalesce(${s.inboxItem.action} = ${areaReviewAction}, false)`,
         taskId: s.inboxItem.taskId,
+        requestId: s.inboxItem.requestId,
         task: s.task.num,
         title: sql<
           string | null
         >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
         timeWeekId: s.inboxItem.timeWeekId,
+        timeEntryId: s.inboxItem.timeEntryId,
+        projectId: s.inboxItem.projectId,
+        meta: s.inboxItem.meta,
         week: s.timeWeek.week,
         weekNote: s.timeWeek.note,
         weekActor: weekPerson.handle,
@@ -302,7 +332,14 @@ const inboxList = defineOp({
       .where(
         and(
           eq(s.inboxItem.actorId, ctx.actor.id),
+          ctx.actor.role === "owner"
+            ? undefined
+            : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
           visibleInboxItems(true),
+          visibleInboxAreas(await readAreas(ctx.db)),
+          includeAllKinds
+            ? undefined
+            : inArray(s.inboxItem.kind, defaultInboxKinds),
           cleared ? undefined : isNull(s.inboxItem.clearedAt),
         ),
       )
@@ -350,6 +387,13 @@ const inboxClear = defineOp({
         and(eq(s.inboxItem.id, id), eq(s.inboxItem.actorId, ctx.actor.id)),
       );
     const item = found(row, "Inbox item");
+    await requireRecordChange(
+      ctx.db,
+      () => readAreas(ctx.db),
+      "inbox_item",
+      item,
+      item,
+    );
     if (item.kind === "expiry" && !item.clearedAt)
       conflict(
         "Use task.extend or task.status trash to answer an expiry notice.",

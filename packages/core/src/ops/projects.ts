@@ -12,6 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
@@ -45,15 +46,30 @@ import {
 
 type Project = typeof s.project.$inferSelect;
 function publicProject<T extends Project>(project: T, money: boolean) {
-  const { hourlyRateCents, ...values } = project;
-  return { ...values, ...(money ? { hourlyRateCents } : {}) };
+  const { hourlyRateCents, budgetCents, ...values } = project;
+  return { ...values, ...(money ? { hourlyRateCents, budgetCents } : {}) };
 }
-async function projectView(ctx: RunContext, project: Project) {
-  const client = project.clientId
-    ? await getClient(ctx, project.clientId)
-    : null;
+function withoutProjectTime<T extends Project>(project: T) {
   return {
-    ...publicProject(project, await isTimeOwner(ctx)),
+    ...project,
+    clientId: null,
+    billable: false,
+    hourlyRateCents: null,
+    budgetMinutes: null,
+    budgetCents: null,
+    budgetMonthly: false,
+  };
+}
+
+async function projectView(ctx: RunContext, project: Project) {
+  const time = await isAreaOn(ctx.db, "time");
+  const client =
+    time && project.clientId ? await getClient(ctx, project.clientId) : null;
+  return {
+    ...publicProject(
+      time ? project : withoutProjectTime(project),
+      time && (await isTimeOwner(ctx)),
+    ),
     url: workspaceUrl(ctx, `/projekte/${project.slug}`),
     client: client && { id: client.id, name: client.name },
   };
@@ -79,6 +95,11 @@ const fields = {
     .nullable()
     .optional()
     .describe("Project time budget in minutes."),
+  budgetCents: cents
+    .nullable()
+    .optional()
+    .describe("Money budget in cents, owner only."),
+  budgetMonthly: z.boolean().optional().describe("Reset budgets monthly."),
   note: z.string().max(2000).nullable().optional().describe("Project note."),
   name: z.string().trim().min(1).max(120).describe("Project name."),
   tier: z.enum(s.tier.enumValues).describe("Project tier."),
@@ -148,8 +169,14 @@ const list = defineOp({
         s.project.name,
       )
       .limit(limit ?? 100);
-    const money = await isTimeOwner(ctx);
-    return rows.map((row) => publicProject(row, money));
+    const time = await isAreaOn(ctx.db, "time");
+    const money = time && (await isTimeOwner(ctx));
+    return rows.map((row) =>
+      publicProject(
+        time ? row : { ...withoutProjectTime(row), client: null },
+        money,
+      ),
+    );
   },
 });
 const get = defineOp({
@@ -283,7 +310,22 @@ const create = defineOp({
     ),
   }),
   async handler(ctx, { parent, client, slug: given, color, ...values }) {
-    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
+    if (
+      [
+        client,
+        values.billable,
+        values.budgetMinutes,
+        values.hourlyRateCents,
+        values.budgetCents,
+        values.budgetMonthly,
+      ].some((value) => value !== undefined)
+    )
+      requireEnabled(await readAreas(ctx.db), "time");
+    if (
+      values.hourlyRateCents !== undefined ||
+      values.budgetCents !== undefined
+    )
+      await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
     const parentProject = parent ? await validParent(ctx, parent) : null;
@@ -325,7 +367,22 @@ const update = defineOp({
     newSlug: slug.optional().describe("New project slug."),
   }),
   async handler(ctx, { slug, newSlug, parent, client, ...values }) {
-    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
+    if (
+      [
+        client,
+        values.billable,
+        values.budgetMinutes,
+        values.hourlyRateCents,
+        values.budgetCents,
+        values.budgetMonthly,
+      ].some((value) => value !== undefined)
+    )
+      requireEnabled(await readAreas(ctx.db), "time");
+    if (
+      values.hourlyRateCents !== undefined ||
+      values.budgetCents !== undefined
+    )
+      await timeOwner(ctx);
     const project = await getProject(ctx, slug);
     if (newSlug && newSlug !== project.slug) {
       const [holder] = await ctx.db
@@ -504,6 +561,7 @@ export async function addTimeline(
 }
 const timelineAdd = defineOp({
   name: "timeline.add",
+  mcp: "code-only",
   summary: "Add an entry to a project timeline.",
   kind: "write",
   positional: ["project", "title"],
@@ -512,6 +570,7 @@ const timelineAdd = defineOp({
 });
 const timelineList = defineOp({
   name: "timeline.list",
+  mcp: "code-only",
   summary: "List timeline entries by project or zoom level.",
   kind: "read",
   positional: ["project"],
@@ -551,6 +610,7 @@ const timelineList = defineOp({
 });
 const timelineRemove = defineOp({
   name: "timeline.remove",
+  mcp: "code-only",
   summary: "Remove a timeline entry.",
   kind: "destructive",
   positional: ["id"],
@@ -589,9 +649,12 @@ async function docPlacement(
   child?: Doc,
 ) {
   const parentDoc = parent ? await getDoc(ctx, parent) : undefined;
+  // A parent decides the project, also when it is in no project (Allgemein).
   const projectId =
     project === undefined
-      ? (parentDoc?.projectId ?? child?.projectId ?? null)
+      ? parentDoc
+        ? parentDoc.projectId
+        : (child?.projectId ?? null)
       : project
         ? (await getProject(ctx, project)).id
         : null;
@@ -681,7 +744,8 @@ async function version(ctx: RunContext, doc: Doc) {
     title: doc.title,
     bodyMd: doc.bodyMd,
     actorId: ctx.actor.id,
-    at: stamp(ctx),
+    // The page's own time, which only moves forward: versions sort like it.
+    at: doc.updatedAt,
   });
   return docView(ctx, doc);
 }
@@ -709,10 +773,7 @@ const docList = defineOp({
   input: z.strictObject({
     project: projectRef.optional(),
     archived: z.boolean().optional().describe("Include archived documents."),
-    pinned: z
-      .boolean()
-      .optional()
-      .describe("Only documents you pinned, in the order you pinned them."),
+    pinned: z.boolean().optional().describe("Only your pins, in pin order."),
     limit,
     offset,
   }),
@@ -882,12 +943,8 @@ const docMove = defineOp({
     parent: docFields.parent,
     project: docFields.project,
     sort: docFields.sort,
-    before: slug
-      .optional()
-      .describe("Place directly before this page, under its parent."),
-    after: slug
-      .optional()
-      .describe("Place directly after this page, under its parent."),
+    before: slug.optional().describe("Place before this sibling."),
+    after: slug.optional().describe("Place after this sibling."),
   }),
   async handler(ctx, { slug, project, parent, sort, before, after }) {
     const doc = await getDoc(ctx, slug);
@@ -971,21 +1028,26 @@ async function docDescendants(ctx: RunContext, root: Doc) {
 }
 const docArchive = defineOp({
   name: "doc.archive",
-  summary:
-    "Archive a wiki document; children=true also archives its subpages (one undoable change).",
+  summary: "Archive a wiki document (children: its subpages too).",
   kind: "destructive",
   positional: ["slug"],
   input: z.strictObject({
     slug,
-    children: z
-      .boolean()
-      .optional()
-      .describe("Also archive every subpage that is not archived yet."),
+    children: z.boolean().optional().describe("Archive its subpages too."),
   }),
   async handler(ctx, { slug, children }) {
     const doc = await getDoc(ctx, slug);
     if (doc.archivedAt) return docView(ctx, doc);
-    const at = stamp(ctx);
+    // The archive time says which pages were archived together (restore and
+    // the Archiv list group by it), so it is never one another archive used.
+    let at = stamp(ctx);
+    while (
+      await ctx.db.query.doc.findFirst({
+        columns: { id: true },
+        where: eq(s.doc.archivedAt, at),
+      })
+    )
+      at = new Date(Date.parse(at) + 1).toISOString();
     const archived = await updateDoc(ctx, doc, { archivedAt: at });
     if (children)
       for (const child of await docDescendants(ctx, doc))
@@ -1012,14 +1074,17 @@ const docHistory = defineOp({
       .from(s.docVersion)
       .innerJoin(s.actor, eq(s.actor.id, s.docVersion.actorId))
       .where(eq(s.docVersion.docId, doc.id))
-      .orderBy(desc(s.docVersion.at), desc(s.docVersion.createdAt))
+      .orderBy(
+        desc(s.docVersion.at),
+        desc(s.docVersion.createdAt),
+        desc(s.docVersion.id),
+      )
       .limit(limit ?? 100);
   },
 });
 const docRestore = defineOp({
   name: "doc.restore",
-  summary:
-    "Restore a wiki version, or unarchive a document with the subpages archived together with it.",
+  summary: "Restore a wiki version or unarchive a document.",
   kind: "write",
   positional: ["slug", "version"],
   input: z.strictObject({

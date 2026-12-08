@@ -1,13 +1,11 @@
 use super::*;
-use crate::update::{Status, VERSION};
+use crate::update::Status;
 
 pub fn settings_line(state: &State) -> El {
-    let caption = match (&state.update.version, state.update.status == Status::Idle) {
-        (Some(version), false) => format!("Version {VERSION} · Update verfügbar ({version})"),
-        _ if state.update.error.is_some() => {
-            format!("Version {VERSION} · Updateprüfung fehlgeschlagen")
-        }
-        _ => format!("Version {VERSION}, aktuell"),
+    let version = env!("CARGO_PKG_VERSION");
+    let caption = match option_env!("ZACK_DESKTOP_COMMIT").and_then(|sha| sha.get(..8)) {
+        Some(sha) => format!("Version {version} · {sha}"),
+        None => format!("Version {version}"),
     };
     col()
         .gap(6.0)
@@ -17,20 +15,20 @@ pub fn settings_line(state: &State) -> El {
 
 pub fn notice(state: &State) -> Option<El> {
     let update = &state.update;
-    let mut group = col().key("desktop-update").gap(6.0);
-    if let Some(version) = &update.version {
-        let caption = format!("Update verfügbar · {version}");
+    let mut group = overlay_sheet(col().key("desktop-update").gap(6.0).padding(10.0).radius(14.0));
+    if update.version.is_some() {
+        let caption = "Update verfügbar";
         group = match update.status {
             Status::Ready => group.child(
-                ghost("update-restart", &caption, None, State::restart_for_update)
+                ghost("update-restart", caption, None, State::restart_for_update)
                     .help("Update installieren und Zack neu starten"),
             ),
             Status::Manual => group.child(
-                ghost("update-download", &caption, None, State::download_page)
+                ghost("update-download", caption, None, State::download_page)
                     .help("Installer öffnen"),
             ),
             Status::Preparing => group
-                .child(label(&caption, META_STRONG, text_1()))
+                .child(label(caption, META_STRONG, text_1()))
                 .child(label("Wird im Hintergrund geladen …", META, text_3()).role("status")),
             Status::Restarting => {
                 group.child(label("Zack wird aktualisiert …", META, text_1()).role("status"))

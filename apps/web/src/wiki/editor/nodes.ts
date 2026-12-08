@@ -12,6 +12,7 @@ import {
   DetailsSummary,
 } from "@tiptap/extension-details";
 import Image from "@tiptap/extension-image";
+import type { DOMOutputSpec } from "@tiptap/pm/model";
 
 /**
  * Wiki blocks beyond the starter kit, each with the Markdown an agent reads
@@ -33,6 +34,14 @@ export const calloutLabels: Record<CalloutKind, string> = {
   important: "Wichtig",
   warning: "Warnung",
   caution: "Achtung",
+};
+/** One glyph per kind; the colour comes from the existing lights (CSS). */
+export const calloutGlyph: Record<CalloutKind, string> = {
+  note: "i",
+  tip: "✓",
+  important: "!",
+  warning: "!",
+  caution: "×",
 };
 const calloutKind = (value: unknown): CalloutKind =>
   CALLOUT_KINDS.includes(value as CalloutKind)
@@ -69,15 +78,29 @@ export const Callout = Node.create({
     };
   },
   parseHTML() {
-    return [{ tag: 'aside[data-type="callout"]' }];
+    return [
+      {
+        tag: 'aside[data-type="callout"]',
+        contentElement: ".wiki-callout-body",
+      },
+    ];
   },
-  renderHTML({ HTMLAttributes }) {
+  renderHTML({ node, HTMLAttributes }) {
     return [
       "aside",
       mergeAttributes(HTMLAttributes, {
         "data-type": "callout",
         class: "wiki-callout",
       }),
+      [
+        "span",
+        { class: "wiki-callout-mark" },
+        [
+          "span",
+          { class: "wiki-callout-glyph" },
+          calloutGlyph[calloutKind(node.attrs.kind)],
+        ],
+      ],
       ["div", { class: "wiki-callout-body" }, 0],
     ];
   },
@@ -321,6 +344,42 @@ export const RawInline = Mark.create({
 
 const widthTitle = /^=(\d{2,4})$/;
 
+const openable = new Set(["http", "https", "mailto", "tel"]);
+/**
+ * Whether a link may be opened: an address here (no scheme), the web, mail
+ * or phone. Anything else (`javascript:`, `data:` …) is shown, not opened.
+ */
+export function allowedHref(href: unknown): href is string {
+  if (typeof href !== "string") return false;
+  // A browser drops control characters and spaces ("java\tscript:").
+  const plain = Array.from(href)
+    .filter((char) => char > " ")
+    .join("");
+  const scheme = /^([a-z][a-z\d+.-]*):/i.exec(plain);
+  return !scheme || openable.has(scheme[1].toLowerCase());
+}
+/**
+ * Only the workspace's own files load by themselves: an image from anywhere
+ * else would tell that server who reads the page. Those stay a link.
+ */
+export function attachmentSrc(src: unknown): src is string {
+  return typeof src === "string" && /^\/api\/v1\/files\/[\w-]+$/.test(src);
+}
+/** The line shown instead of an image from elsewhere. */
+export function externalImage(src: unknown): DOMOutputSpec {
+  const href = String(src ?? "");
+  return [
+    "a",
+    {
+      class: "wiki-image-external",
+      ...(allowedHref(href) ? { href } : {}),
+      target: "_blank",
+      rel: "noopener noreferrer nofollow",
+    },
+    `Externes Bild: ${href}`,
+  ];
+}
+
 /** Markdown-safe image text and URL. */
 function imageAlt(text: string) {
   return text.replace(/([\\[\]])/g, "\\$1").replace(/\n/g, " ");
@@ -350,6 +409,26 @@ export const WikiImage = Image.extend({
           attributes.width ? { width: attributes.width } : {},
       },
     };
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const { width, ...rest } = HTMLAttributes;
+    return [
+      "figure",
+      { class: "wiki-figure" },
+      [
+        "div",
+        {
+          class: "wiki-image-frame",
+          ...(node.attrs.width ? { style: `width:${node.attrs.width}px` } : {}),
+        },
+        attachmentSrc(rest.src)
+          ? ["img", mergeAttributes(this.options.HTMLAttributes, rest)]
+          : externalImage(rest.src),
+      ],
+      ...(node.attrs.alt
+        ? [["figcaption", { class: "wiki-caption" }, node.attrs.alt]]
+        : []),
+    ] as DOMOutputSpec;
   },
   parseMarkdown: (token: MarkdownToken, helpers) => {
     const title = typeof token.title === "string" ? token.title : "";

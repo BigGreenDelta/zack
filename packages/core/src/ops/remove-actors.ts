@@ -1,5 +1,8 @@
 import { and, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
+import { isAreaOn, readAreas } from "../areas.ts";
+import { visibleInboxAreas } from "../db/inbox.ts";
+import { recordIsVisible } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
@@ -13,6 +16,8 @@ import {
   reviewers,
   stamp,
 } from "./fields.ts";
+
+import { rerouteUnavailableHandoffs } from "./requests.ts";
 
 const taskRef = (task: { num: number }) => `Z-${task.num}`;
 
@@ -38,32 +43,43 @@ async function assignmentPlan(
     columns: { id: true },
     where: inArray(s.timeWeek.actorId, ids),
   });
-  const cards = await ctx.db.query.inboxItem.findMany({
-    where: or(
-      inArray(s.inboxItem.actorId, ids),
+  const cards = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
       and(
-        eq(s.inboxItem.kind, "approval"),
-        inArray(
-          s.inboxItem.taskId,
-          tasks
-            .filter(({ status }) => status === "review" && !assignee)
-            .map(({ id }) => id),
-        ),
-      ),
+        visibleInboxAreas(await readAreas(ctx.db)),
+        or(
+          inArray(s.inboxItem.actorId, ids),
+          and(
+            eq(s.inboxItem.kind, "approval"),
+            inArray(
+              s.inboxItem.taskId,
+              tasks
+                .filter(({ status }) => status === "review" && !assignee)
+                .map(({ id }) => id),
+            ),
+          ),
 
-      inArray(
-        s.inboxItem.timeWeekId,
-        weeks.map(({ id }) => id),
-      ),
-      and(
-        inArray(
-          s.inboxItem.taskId,
-          tasks.map(({ id }) => id),
+          inArray(
+            s.inboxItem.timeWeekId,
+            weeks.map(({ id }) => id),
+          ),
+          and(
+            inArray(
+              s.inboxItem.taskId,
+              tasks.map(({ id }) => id),
+            ),
+            inArray(s.inboxItem.kind, [
+              "assigned",
+              "answer",
+              "draft",
+              "expiry",
+            ]),
+          ),
         ),
-        inArray(s.inboxItem.kind, ["assigned", "answer", "draft", "expiry"]),
       ),
-    ),
-  });
+    );
   plan.remove("inbox_item", cards);
   plan.add("moved", "task", tasks.map(taskRef), async () => {
     for (const task of tasks) {
@@ -100,16 +116,21 @@ async function assignmentPlan(
     }
   });
   plan.add("kept", "task", retained.map(taskRef));
+  const ideasOn = await isAreaOn(ctx.db, "ideas");
   const [ideas, experiments, routines] = await Promise.all([
-    ctx.db.query.idea.findMany({
-      where: and(inArray(s.idea.ownerId, ids), isNull(s.idea.archivedAt)),
-    }),
-    ctx.db.query.experiment.findMany({
-      where: and(
-        inArray(s.experiment.ownerId, ids),
-        notInArray(s.experiment.state, ["beendet"]),
-      ),
-    }),
+    ideasOn
+      ? ctx.db.query.idea.findMany({
+          where: and(inArray(s.idea.ownerId, ids), isNull(s.idea.archivedAt)),
+        })
+      : [],
+    ideasOn
+      ? ctx.db.query.experiment.findMany({
+          where: and(
+            inArray(s.experiment.ownerId, ids),
+            notInArray(s.experiment.state, ["beendet"]),
+          ),
+        })
+      : [],
     ctx.db.query.routine.findMany({
       where: and(
         inArray(s.routine.assigneeId, ids),
@@ -387,7 +408,6 @@ export async function actorHistory(
       where: or(eq(s.asset.createdBy, id), eq(s.asset.textBy, id)),
     }),
     ctx.db.query.win.findMany({
-      columns: { id: true },
       where: or(eq(s.win.createdBy, id), eq(s.win.textBy, id)),
     }),
     ctx.db.query.assetMetric.findMany({
@@ -395,11 +415,17 @@ export async function actorHistory(
       where: eq(s.assetMetric.createdBy, id),
     }),
     ctx.db.query.portfolioLink.findMany({
-      columns: { id: true },
       where: eq(s.portfolioLink.createdBy, id),
     }),
+    ctx.db.query.request.findMany({
+      where: or(
+        eq(s.request.ownerId, id),
+        eq(s.request.requesterId, id),
+        eq(s.request.targetId, id),
+        eq(s.request.reviewerId, id),
+      ),
+    }),
     ctx.db.query.portfolioSuggestion.findMany({
-      columns: { id: true },
       where: or(
         eq(s.portfolioSuggestion.authorId, id),
         eq(s.portfolioSuggestion.recipientId, id),
@@ -408,6 +434,7 @@ export async function actorHistory(
     }),
   ]);
   const [tasks, ...rest] = rows;
+  const areas = await readAreas(ctx.db);
   const refs = [
     "comment",
     "event",
@@ -437,6 +464,7 @@ export async function actorHistory(
     "win",
     "asset_metric",
     "portfolio_link",
+    "request",
     "portfolio_suggestion",
   ];
   return [
@@ -455,12 +483,21 @@ export async function actorHistory(
         )
         .map(taskRef),
     },
-    ...rest.map((items, i) => ({
-      kind: refs[i],
-      refs: items.map((row) =>
-        refs[i] === "idea_round_vote" ? "private ballot" : row.id,
-      ),
-    })),
+    ...(await Promise.all(
+      rest.map(async (items, i) => ({
+        kind: refs[i],
+        hasReferences: items.length > 0,
+        refs: (
+          await Promise.all(
+            items.map(async (row) =>
+              (await recordIsVisible(ctx.db, areas, refs[i], row))
+                ? row.id
+                : null,
+            ),
+          )
+        ).filter((id) => id !== null),
+      })),
+    )),
   ];
 }
 
@@ -469,17 +506,43 @@ async function removeActor(
   plan: Deletion,
   actor: Actor,
   reassigned: Set<string>,
+  retainedIntegration = false,
 ) {
   const history = await actorHistory(ctx, actor.id, reassigned);
   for (const { kind, refs } of history)
     if (kind !== "idea_round_vote") plan.add("kept", kind, refs);
-  if (history.some(({ refs }) => refs.length) || actor.id === ctx.actor.id) {
-    plan.add("kept", "former actor", [actor.handle], () =>
-      ctx.audit.update("actor", actor, {
+  const areas = await readAreas(ctx.db);
+  const items = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(eq(s.inboxItem.actorId, actor.id));
+  const hiddenInbox = (
+    await Promise.all(
+      items.map((row) => recordIsVisible(ctx.db, areas, "inbox_item", row)),
+    )
+  ).some((visible) => !visible);
+  const worker = await ctx.db.query.worker.findFirst({
+    where: eq(s.worker.agentId, actor.id),
+    columns: { id: true },
+  });
+  if (
+    history.some(
+      (group) =>
+        group.refs.length || ("hasReferences" in group && group.hasReferences),
+    ) ||
+    retainedIntegration ||
+    hiddenInbox ||
+    worker ||
+    actor.id === ctx.actor.id
+  ) {
+    plan.add("kept", "former actor", [actor.handle], async () => {
+      await ctx.audit.update("actor", actor, {
         disabledAt: actor.disabledAt ?? stamp(ctx),
         removedAt: stamp(ctx),
-      }),
-    );
+      });
+      if (actor.kind === "agent")
+        await rerouteUnavailableHandoffs(ctx, actor.id);
+    });
   } else plan.remove("actor", [actor], ({ handle }) => handle);
 }
 
@@ -511,6 +574,14 @@ async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
       ),
     ),
   ];
+  // An invitation allows the address and points at the person: it goes too.
+  plan.remove(
+    "invitation",
+    await ctx.db.query.invitation.findMany({
+      where: eq(s.invitation.actorId, actor.id),
+    }),
+    ({ email }) => email,
+  );
   plan.add(
     "moved",
     "blocked sign-in",
@@ -539,12 +610,14 @@ async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
   plan.remove("doc_pin", pins);
   if (devices.length)
     plan.irreversible("Push devices must be registered again.");
-  if (slack) {
+  const slackOn = await isAreaOn(ctx.db, "slack");
+  if (slack && slackOn) {
     plan.add("deleted", "Slack preferences", [actor.handle], () =>
       ctx.db.delete(s.slackMember).where(eq(s.slackMember.actorId, actor.id)),
     );
     plan.irreversible("Slack notification preferences must be set up again.");
   }
+  return !!slack && !slackOn;
 }
 
 async function activeHuman(
@@ -561,6 +634,7 @@ async function activeHuman(
 
 const personRemove = defineOp({
   name: "person.remove",
+  mcp: "code-only",
   summary:
     "Owner only. Remove a member, revoke credentials, and reassign open tasks to assignee (default: Pinnwand). Transfer agents with transferAgentsTo. Preview with dryRun.",
   kind: "destructive",
@@ -643,7 +717,7 @@ const personRemove = defineOp({
       transfer ? "agent" : "disabled agent",
       agents.map(({ handle }) => handle),
       async () => {
-        for (const agent of agents)
+        for (const agent of agents) {
           await ctx.audit.update("actor", agent, {
             ownerId: transfer?.id ?? null,
             disabledAt: transfer
@@ -653,11 +727,13 @@ const personRemove = defineOp({
               ? agent.removedAt
               : (agent.removedAt ?? stamp(ctx)),
           });
+          await rerouteUnavailableHandoffs(ctx, agent.id);
+        }
       },
     );
     await credentials(ctx, plan, [person.id, ...agents.map(({ id }) => id)]);
-    await accessCleanup(ctx, plan, person);
-    await removeActor(ctx, plan, person, assignments);
+    const retainedIntegration = await accessCleanup(ctx, plan, person);
+    await removeActor(ctx, plan, person, assignments, retainedIntegration);
     return plan.finish(`Removed @${person.handle}.`, {
       entity: "actor",
       id: person.id,
@@ -667,6 +743,7 @@ const personRemove = defineOp({
 
 const agentDelete = defineOp({
   name: "agent.delete",
+  mcp: "code-only",
   summary:
     "Remove an agent you own, revoke its tokens and return open tasks to the Pinnwand. Preview with dryRun.",
   kind: "destructive",
@@ -690,8 +767,8 @@ const agentDelete = defineOp({
     const plan = new Deletion(ctx, agent.id, input.dryRun);
     const assignments = await assignmentPlan(ctx, plan, [agent.id], null);
     await credentials(ctx, plan, [agent.id]);
-    await accessCleanup(ctx, plan, agent);
-    await removeActor(ctx, plan, agent, assignments);
+    const retainedIntegration = await accessCleanup(ctx, plan, agent);
+    await removeActor(ctx, plan, agent, assignments, retainedIntegration);
     return plan.finish(`Removed @${agent.handle}.`, {
       entity: "actor",
       id: agent.id,

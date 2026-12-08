@@ -17,7 +17,16 @@ import { Trash, trashFilter } from "../../views/Trash";
 const backlog: TaskFilter = { statuses: ["backlog"], limit: 500 };
 const WEEK = 7 * 86_400_000;
 
+type BacklogSearch = { papierkorb?: true };
+
 export const Route = createFileRoute("/_app/backlog")({
+  validateSearch: (search: Record<string, unknown>): BacklogSearch => ({
+    ...(search.papierkorb === true ||
+    search.papierkorb === "1" ||
+    search.papierkorb === "true"
+      ? { papierkorb: true }
+      : {}),
+  }),
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.query(opQuery("task.list", backlog)),
@@ -42,6 +51,7 @@ function backlogSections(tasks: TaskCard[]): TaskSection[] {
 }
 
 function Backlog() {
+  const { papierkorb } = Route.useSearch();
   const { tasks } = useTasks(backlog);
   const sections = useMemo(() => backlogSections(tasks), [tasks]);
   const shell = useShell();
@@ -160,7 +170,7 @@ function Backlog() {
           />
         )}
       />
-      <Trash />
+      <Trash defaultOpen={Boolean(papierkorb)} />
     </PageColumn>
   );
 }

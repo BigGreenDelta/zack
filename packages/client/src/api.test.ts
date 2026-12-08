@@ -14,9 +14,22 @@ it("keeps the generated client and discovery signatures in sync with the registr
 it("uses the typed client to issue ordinary API calls", async () => {
   const client = createZackClient(async (path, body) => ({ path, body }));
   expect(await client.me()).toEqual({ path: "/api/v1/op/me", body: {} });
+  const policy = {
+    agent: "worker",
+    actionKind: "delete",
+    mode: "never",
+  } as const;
+  expect(await client.agent["action-policy"](policy)).toEqual({
+    path: "/api/v1/op/agent.action-policy",
+    body: policy,
+  });
   expect(await client.task.list({ priority: "low" })).toEqual({
     path: "/api/v1/op/task.list",
     body: { priority: "low" },
+  });
+  expect(await client.worker["delivery-settings"]()).toEqual({
+    path: "/api/v1/op/worker.delivery-settings",
+    body: {},
   });
 });
 

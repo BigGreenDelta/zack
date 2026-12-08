@@ -21,6 +21,10 @@ pub struct Activity {
 impl Edit {
     pub fn undo_caption(&self) -> Option<String> {
         let (num, action) = match self {
+            Self::Area(_, name, enabled) => {
+                return Some(format!("{name} {}", if *enabled { "eingeschaltet" } else { "ausgeschaltet" }));
+            }
+
             Self::Status(task, status, _) => (
                 task.num,
                 match status {
@@ -36,6 +40,7 @@ impl Edit {
                     Status::Todo if task.status == Status::Done => "Wieder geöffnet",
                     Status::Todo => "In Heute geholt",
                     Status::Draft => "Entwurf",
+                    Status::Unknown => "Status geändert",
                 }
                 .into(),
             ),

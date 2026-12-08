@@ -5,12 +5,14 @@ export type ManifestEntry = {
   name: string;
   summary: string;
   kind: OpKind;
+  mcp?: "default" | "code-only";
   input: z.core.JSONSchema.JSONSchema;
   cli: { positional?: string[] };
 };
 export type ErrorCode =
   | "unauthorized"
   | "forbidden"
+  | "area_disabled"
   | "not_found"
   | "conflict"
   | "validation"
@@ -31,4 +33,5 @@ export type LiveEvent = {
   actorId: string | null;
   taskId?: string;
   accessChanged?: boolean;
+  runId?: string;
 };

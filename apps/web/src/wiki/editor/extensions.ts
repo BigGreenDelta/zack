@@ -17,6 +17,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { tidyMarkdown } from "../model";
 import { escapeText } from "./escape";
 import {
+  allowedHref,
   Callout,
   RawBlock,
   RawInline,
@@ -204,6 +205,8 @@ const WikiLink = Link.extend({
       : `[${text}](${target})`;
   },
 }).configure({
+  // One rule for what a link may open, here and in the link bar.
+  isAllowedUri: (url) => allowedHref(url),
   openOnClick: false,
   autolink: true,
   linkOnPaste: true,
@@ -242,6 +245,14 @@ export function documentExtensions(
     views.details ??
       WikiDetails.configure({
         HTMLAttributes: { class: "wiki-details" },
+        renderToggleButton: ({ element, isOpen }) => {
+          element.setAttribute(
+            "aria-label",
+            isOpen ? "Zuklappen" : "Aufklappen",
+          );
+          element.setAttribute("aria-expanded", String(isOpen));
+          element.className = "wiki-details-toggle";
+        },
       }),
     WikiDetailsSummary,
     WikiDetailsContent,
@@ -378,4 +389,77 @@ export function serializeMarkdown(json: JSONContent) {
   if (sameDocument(parseMarkdown(minimal), json)) return minimal;
   const strict = render(json, "strict");
   return sameDocument(parseMarkdown(strict), json) ? strict : minimal;
+}
+
+/**
+ * The Markdown to store after an edit of a page whose stored text is
+ * `original`: top-level blocks the edit left alone keep their text as
+ * written (reference definitions, `*` bullets, setext headings …), only the
+ * changed run of blocks is written fresh. When the stored text does not
+ * line up block by block, the whole document is written fresh.
+ */
+export function writeBack(original: string, json: JSONContent): string {
+  const fresh = serializeMarkdown(json);
+  // What the fresh text reads as (no trailing empty line, …): the result
+  // has to read the same.
+  const target = parseMarkdown(fresh);
+  const schema = documentSchema();
+  const tokens = markdown().instance.lexer(original);
+  if (tokens.map((token) => token.raw).join("") !== original) return fresh;
+  const pieces: { start: number; end: number; blocks: number }[] = [];
+  let at = 0;
+  for (const token of tokens) {
+    const start = at;
+    at += token.raw.length;
+    // Definitions show nothing; every other block is one node.
+    if (token.type !== "space")
+      pieces.push({ start, end: at, blocks: token.type === "def" ? 0 : 1 });
+  }
+  /** The stored text of pieces `from` to `to`, with its own spacing. */
+  const written = (from: number, to: number) =>
+    from < to
+      ? original
+          .slice(pieces[from].start, pieces[to - 1].end)
+          .replace(/^\n+/, "")
+          .trimEnd()
+      : "";
+  const before = schema.nodeFromJSON(parseMarkdown(original));
+  const after = schema.nodeFromJSON(target);
+  if (
+    pieces.reduce((sum, piece) => sum + piece.blocks, 0) !== before.childCount
+  )
+    return fresh;
+  const same = (from: number, to: number) =>
+    to < after.childCount && before.child(from).eq(after.child(to));
+
+  let head = 0;
+  let old = 0;
+  while (head < pieces.length && (!pieces[head].blocks || same(old, old))) {
+    old += pieces[head].blocks;
+    head++;
+  }
+  let tail = pieces.length;
+  let oldEnd = before.childCount;
+  let newEnd = after.childCount;
+  while (tail > head) {
+    const { blocks } = pieces[tail - 1];
+    if (blocks && (newEnd <= old || !same(oldEnd - 1, newEnd - 1))) break;
+    oldEnd -= blocks;
+    newEnd -= blocks;
+    tail--;
+  }
+  const changed: JSONContent[] = [];
+  for (let i = old; i < newEnd; i++) changed.push(after.child(i).toJSON());
+  const text = [
+    written(0, head),
+    changed.length ? serializeMarkdown({ type: "doc", content: changed }) : "",
+    // Definitions between changed blocks stay; links may still use them.
+    ...pieces
+      .map((piece, index) => (piece.blocks ? "" : written(index, index + 1)))
+      .slice(head, tail),
+    written(tail, pieces.length),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return sameDocument(parseMarkdown(text), target) ? text : fresh;
 }

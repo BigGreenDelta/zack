@@ -17,6 +17,7 @@ const roots = {
   "claude-code": ".claude/skills",
   codex: ".codex/skills",
   cursor: ".cursor/skills",
+  gemini: ".gemini/skills",
 };
 export const skillClients = Object.keys(roots) as (keyof typeof roots)[];
 const marker = ".zack-skill.json";
