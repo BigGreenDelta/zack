@@ -89,7 +89,8 @@ describe("the hand-off", () => {
     const task = await callOp(ctx(mia), "task.get", {
       id: `Z-${first.claim?.num}`,
     });
-    expect(JSON.stringify(task)).not.toMatch(/€|\d+,\d\d|300/);
+    // Only the text a person reads: ids and timestamps can contain "300" by chance.
+    expect(`${task.title}\n${task.body}`).not.toMatch(/€|\d+,\d\d|300/);
     expect(task.body).toContain("time.invoice_draft");
 
     // Held: no edits, no new rate, no other invoice.
