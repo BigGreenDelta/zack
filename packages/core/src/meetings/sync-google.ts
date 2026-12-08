@@ -6,6 +6,7 @@ import { unseal } from "./credentials.ts";
 import {
   type CalendarEvent,
   type GoogleApi,
+  GoogleError,
   type GoogleParticipant,
   googleApi,
   googleProblem,
@@ -107,110 +108,120 @@ export async function syncGoogle(env: MeetingEnv) {
         )
           continue;
         const read = new Set(Object.keys(previous?.documents ?? {}));
-        const [code, people, transcripts, notes] = await Promise.all([
-          api.meetingCode(user.email, record.space).catch(() => undefined),
-          api.participants(user.email, record.name),
-          api.transcripts(user.email, record.name),
-          api.smartNotes(user.email, record.name).catch(() => []),
-        ]);
-        calendar ??= await api
-          .events(
-            user.email,
-            new Date(
-              env.now.getTime() - lookbackDays * 86_400_000 - 86_400_000,
-            ).toISOString(),
-            env.now.toISOString(),
-          )
-          .catch(() => []);
-        const event = calendar.find(
-          (item) => code && item.conferenceData?.conferenceId === code,
-        );
-        const names = new Map(
-          people.map((person) => [person.name, participantName(person)]),
-        );
-        const documents: MeetingDocument[] = [];
-        let pending = 0;
-        for (const transcript of transcripts) {
-          if (transcript.state !== "FILE_GENERATED") {
-            pending++;
-            continue;
-          }
-          if (read.has(transcript.name)) continue;
-          const entries = await api.entries(user.email, transcript.name);
-          documents.push({
-            name: transcript.name,
-            kind: "transcript",
-            text: entries
-              .filter((entry) => entry.text?.trim())
-              .map(
-                (entry) =>
-                  `${names.get(entry.participant ?? "") ?? "Unbekannt"}: ${entry.text?.trim()}`,
-              )
-              .join("\n"),
-          });
-        }
-        for (const note of notes) {
-          if (note.state !== "FILE_GENERATED") {
-            pending++;
-            continue;
-          }
-          if (read.has(note.name) || !note.docsDestination?.document) continue;
-          documents.push({
-            name: note.name,
-            kind: "notes",
-            text: await api.exportText(
+        try {
+          const [code, people, transcripts, notes] = await Promise.all([
+            api.meetingCode(user.email, record.space).catch(() => undefined),
+            api.participants(user.email, record.name),
+            api.transcripts(user.email, record.name),
+            api.smartNotes(user.email, record.name).catch(() => []),
+          ]);
+          calendar ??= await api
+            .events(
               user.email,
-              note.docsDestination.document,
-            ),
-          });
+              new Date(
+                env.now.getTime() - lookbackDays * 86_400_000 - 86_400_000,
+              ).toISOString(),
+              env.now.toISOString(),
+            )
+            .catch(() => []);
+          const event = calendar.find(
+            (item) => code && item.conferenceData?.conferenceId === code,
+          );
+          const names = new Map(
+            people.map((person) => [person.name, participantName(person)]),
+          );
+          const documents: MeetingDocument[] = [];
+          let pending = 0;
+          for (const transcript of transcripts) {
+            if (transcript.state !== "FILE_GENERATED") {
+              pending++;
+              continue;
+            }
+            if (read.has(transcript.name)) continue;
+            const entries = await api.entries(user.email, transcript.name);
+            documents.push({
+              name: transcript.name,
+              kind: "transcript",
+              text: entries
+                .filter((entry) => entry.text?.trim())
+                .map(
+                  (entry) =>
+                    `${names.get(entry.participant ?? "") ?? "Unbekannt"}: ${entry.text?.trim()}`,
+                )
+                .join("\n"),
+            });
+          }
+          for (const note of notes) {
+            if (note.state !== "FILE_GENERATED") {
+              pending++;
+              continue;
+            }
+            if (read.has(note.name) || !note.docsDestination?.document)
+              continue;
+            documents.push({
+              name: note.name,
+              kind: "notes",
+              text: await api.exportText(
+                user.email,
+                note.docsDestination.document,
+              ),
+            });
+          }
+          const attendeeEmails = (event?.attendees ?? [])
+            .filter((attendee) => !attendee.resource && attendee.email)
+            .map((attendee) => attendee.email?.toLowerCase() ?? "");
+          const participants: MeetingArrival["participants"] = people.map(
+            (person) => {
+              const member = person.signedinUser
+                ? byId.get(person.signedinUser.user)
+                : undefined;
+              return {
+                name: member?.name ?? participantName(person),
+                ...(member ? { email: member.email } : {}),
+                // Anyone not in the directory (guest, phone, anonymous) is external.
+                ...(member ? {} : { external: true }),
+              };
+            },
+          );
+          for (const email of attendeeEmails)
+            if (
+              domain &&
+              !email.endsWith(`@${domain}`) &&
+              !participants.some((p) => p.email === email)
+            )
+              participants.push({ name: email, email, external: true });
+          const arrival: MeetingArrival = {
+            provider: "google",
+            externalId: record.name,
+            ...(code
+              ? {
+                  series: {
+                    key: code,
+                    title: eventTitle(event, record.startTime),
+                  },
+                }
+              : {}),
+            title: eventTitle(event, record.startTime),
+            startedAt: record.startTime,
+            endedAt: record.endTime,
+            participants,
+            private:
+              event?.visibility === "private" ||
+              event?.visibility === "confidential",
+            documents,
+            pending,
+            meta: { organizer: user.email },
+          };
+          await receiveMeeting(env, arrival);
+          meetings++;
+        } catch (error) {
+          // A record or document that vanished must not stop everyone else's meetings.
+          if (!(error instanceof GoogleError && error.status === 404))
+            throw error;
+          console.warn(
+            "Zack skipped a Google meeting it could not read (404).",
+          );
         }
-        const attendeeEmails = (event?.attendees ?? [])
-          .filter((attendee) => !attendee.resource && attendee.email)
-          .map((attendee) => attendee.email?.toLowerCase() ?? "");
-        const participants: MeetingArrival["participants"] = people.map(
-          (person) => {
-            const member = person.signedinUser
-              ? byId.get(person.signedinUser.user)
-              : undefined;
-            return {
-              name: member?.name ?? participantName(person),
-              ...(member ? { email: member.email } : {}),
-              // Anyone not in the directory (guest, phone, anonymous) is external.
-              ...(member ? {} : { external: true }),
-            };
-          },
-        );
-        for (const email of attendeeEmails)
-          if (
-            domain &&
-            !email.endsWith(`@${domain}`) &&
-            !participants.some((p) => p.email === email)
-          )
-            participants.push({ name: email, email, external: true });
-        const arrival: MeetingArrival = {
-          provider: "google",
-          externalId: record.name,
-          ...(code
-            ? {
-                series: {
-                  key: code,
-                  title: eventTitle(event, record.startTime),
-                },
-              }
-            : {}),
-          title: eventTitle(event, record.startTime),
-          startedAt: record.startTime,
-          endedAt: record.endTime,
-          participants,
-          private:
-            event?.visibility === "private" ||
-            event?.visibility === "confidential",
-          documents,
-          pending,
-          meta: { organizer: user.email },
-        };
-        await receiveMeeting(env, arrival);
-        meetings++;
       }
     }
     await syncCalendars(env, api, users);

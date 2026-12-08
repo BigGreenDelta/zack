@@ -41,6 +41,8 @@ export class FakeGoogleWorkspace {
   private key?: KeyObject;
   private tokens = new Map<string, string>();
   private counter = 0;
+  // Real record IDs never repeat; neither do the fake's across restarts.
+  private readonly run = Math.random().toString(36).slice(2, 8);
 
   constructor(readonly domain = "example.test") {}
 
@@ -70,7 +72,7 @@ export class FakeGoogleWorkspace {
     transcriptState?: string;
     notesState?: string;
   }) {
-    const id = `rec${++this.counter}`;
+    const id = `rec${this.run}${++this.counter}`;
     const participants = input.people.map((person, index) => {
       const member = this.users.find((user) => user.email === person);
       return member
@@ -188,7 +190,7 @@ export class FakeGoogleWorkspace {
       });
     }
     const meeting = this.meetings.find((item) =>
-      path.startsWith(`/meet/v2/${item.record.name}`),
+      path.startsWith(`/meet/v2/${item.record.name}/`),
     );
     const rest = meeting
       ? path.slice(`/meet/v2/${meeting.record.name}`.length)
