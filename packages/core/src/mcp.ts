@@ -3,8 +3,9 @@ import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { formatResult } from "./output.ts";
 import { errorText, groupedTools, mcpFieldInstructions } from "./tools.ts";
+import { zackVersion } from "./version.ts";
 
-export const zackVersion = "1.0.0";
+export { zackVersion };
 
 export function createZackMcp(
   manifest: ManifestEntry[],
