@@ -259,6 +259,9 @@ impl State {
                 self.config = Some(config);
                 self.connect();
                 tx.blur();
+                if let Some(target) = self.link.take() {
+                    self.go_to(target, tx);
+                }
             }
             Ok(Outcome::CodeSent(email)) => {
                 self.sign_in.sent_to = Some(email);
@@ -279,7 +282,14 @@ impl State {
                 self.pending = None;
                 self.undo = None;
                 self.flight = None;
+                self.palette = None;
+                self.picker = None;
+                self.history = None;
+                self.docs = None;
+                self.doc = None;
+                self.finishing.clear();
                 self.sync_error = None;
+                crate::desktop::badge(0);
                 self.error =
                     local_only.then(|| "Widerrufe den Geräte-Token im Web unter Agents.".into());
                 self.focus_login(tx);
