@@ -948,17 +948,50 @@ const docMove = defineOp({
     return docView(ctx, changed);
   },
 });
+/** Every page below `root`, parents first. */
+async function docDescendants(ctx: RunContext, root: Doc) {
+  const found: Doc[] = [];
+  const seen = new Set([root.id]);
+  let parents = [root.id];
+  while (parents.length) {
+    const children = await ctx.db
+      .select()
+      .from(s.doc)
+      .where(inArray(s.doc.parentId, parents))
+      .orderBy(s.doc.sort, s.doc.title);
+    parents = [];
+    for (const child of children) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      found.push(child);
+      parents.push(child.id);
+    }
+  }
+  return found;
+}
 const docArchive = defineOp({
   name: "doc.archive",
-  summary: "Archive a wiki document.",
+  summary:
+    "Archive a wiki document; children=true also archives its subpages (one undoable change).",
   kind: "destructive",
   positional: ["slug"],
-  input: z.strictObject({ slug }),
-  async handler(ctx, { slug }) {
+  input: z.strictObject({
+    slug,
+    children: z
+      .boolean()
+      .optional()
+      .describe("Also archive every subpage that is not archived yet."),
+  }),
+  async handler(ctx, { slug, children }) {
     const doc = await getDoc(ctx, slug);
-    return doc.archivedAt
-      ? docView(ctx, doc)
-      : updateDoc(ctx, doc, { archivedAt: stamp(ctx) });
+    if (doc.archivedAt) return docView(ctx, doc);
+    const at = stamp(ctx);
+    const archived = await updateDoc(ctx, doc, { archivedAt: at });
+    if (children)
+      for (const child of await docDescendants(ctx, doc))
+        if (!child.archivedAt)
+          await ctx.audit.update("doc", child, { archivedAt: at });
+    return archived;
   },
 });
 const docHistory = defineOp({
@@ -985,7 +1018,8 @@ const docHistory = defineOp({
 });
 const docRestore = defineOp({
   name: "doc.restore",
-  summary: "Restore a wiki version or unarchive a document.",
+  summary:
+    "Restore a wiki version, or unarchive a document with the subpages archived together with it.",
   kind: "write",
   positional: ["slug", "version"],
   input: z.strictObject({
@@ -994,10 +1028,28 @@ const docRestore = defineOp({
   }),
   async handler(ctx, { slug, version }) {
     const doc = await getDoc(ctx, slug);
-    if (!version)
-      return doc.archivedAt
-        ? updateDoc(ctx, doc, { archivedAt: null })
-        : docView(ctx, doc);
+    if (!version) {
+      if (!doc.archivedAt) return docView(ctx, doc);
+      // Back under its parent, or to the top of its project when the
+      // parent is gone or still archived.
+      const parent = doc.parentId
+        ? await ctx.db.query.doc.findFirst({
+            columns: { archivedAt: true },
+            where: eq(s.doc.id, doc.parentId),
+          })
+        : undefined;
+      const restored = await updateDoc(ctx, doc, {
+        archivedAt: null,
+        ...(doc.parentId && (!parent || parent.archivedAt)
+          ? { parentId: null }
+          : {}),
+      });
+      // Subpages archived together with it come back with it.
+      for (const child of await docDescendants(ctx, doc))
+        if (child.archivedAt === doc.archivedAt)
+          await ctx.audit.update("doc", child, { archivedAt: null });
+      return restored;
+    }
     const [row] = await ctx.db
       .select()
       .from(s.docVersion)

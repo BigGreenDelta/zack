@@ -81,7 +81,7 @@ describe("wiki pins", () => {
         (d) => d.slug,
       ),
     ).toEqual(["pin-a"]);
-    await callOp(context(), "history.revert", { id: unpin.events[0] });
+    await callOp(context(), "history.revert", { id: unpin.events?.[0] ?? "" });
     expect(
       (await callOp(context(), "doc.list", { pinned: true })).map(
         (d) => d.slug,
@@ -149,7 +149,7 @@ describe("wiki order", () => {
       "nest-b",
       "nest-loose",
     ]);
-    await callOp(context(), "history.revert", { id: move.events[0] });
+    await callOp(context(), "history.revert", { id: move.events?.[0] ?? "" });
     expect(await order("nest-root")).toEqual(["nest-a", "nest-b"]);
 
     // Placing next to a page takes its parent; outdent = after the parent.
@@ -239,6 +239,44 @@ describe("wiki links", () => {
         "https://x.test/",
       ),
     ]).toEqual(["one", "two", "three", "four"]);
+  });
+});
+
+describe("wiki archive", () => {
+  it("archives a page with its subpages and restores them together", async () => {
+    await create("arch-root");
+    await create("arch-page", { parent: "arch-root" });
+    await create("arch-child", { parent: "arch-page" });
+    await create("arch-earlier", { parent: "arch-page" });
+    await callOp(context(owner, 1), "doc.archive", { slug: "arch-earlier" });
+    await callOp(context(owner, 2), "doc.archive", {
+      slug: "arch-page",
+      children: true,
+    });
+    const visible = async () =>
+      (await callOp(context(), "doc.list", { limit: 500 })).map((d) => d.slug);
+    expect(await visible()).not.toContain("arch-child");
+
+    await callOp(context(owner, 3), "doc.restore", { slug: "arch-page" });
+    expect(await visible()).toEqual(
+      expect.arrayContaining(["arch-page", "arch-child"]),
+    );
+    // Archived on its own earlier: stays archived.
+    expect(await visible()).not.toContain("arch-earlier");
+    expect(
+      (await callOp(context(), "doc.get", { slug: "arch-page" })).parentId,
+    ).toBe((await callOp(context(), "doc.get", { slug: "arch-root" })).id);
+  });
+
+  it("restores to the top level when the parent is gone", async () => {
+    await create("orphan-root");
+    await create("orphan-page", { parent: "orphan-root" });
+    await callOp(context(owner, 1), "doc.archive", { slug: "orphan-page" });
+    await callOp(context(owner, 2), "doc.archive", { slug: "orphan-root" });
+    const restored = await callOp(context(owner, 3), "doc.restore", {
+      slug: "orphan-page",
+    });
+    expect(restored).toMatchObject({ parentId: null, archivedAt: null });
   });
 });
 
