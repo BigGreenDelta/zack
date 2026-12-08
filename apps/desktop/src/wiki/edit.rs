@@ -330,7 +330,7 @@ pub fn insert_block(text: &str, selection: (usize, usize), block: Block, remove:
     } else {
         let (body, select): (String, (usize, usize)) = match block {
             Block::Table => {
-                let table = "| Spalte 1 | Spalte 2 | Spalte 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |".to_string();
+                let table = "| Spalte 1 | Spalte 2 | Spalte 3 |\n| -------- | -------- | -------- |\n|          |          |          |\n|          |          |          |".to_string();
                 (table, (2, 10))
             }
             Block::Code => ("```\n\n```".into(), (4, 4)),
@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(slash, (7, "tab".to_string()));
         let s = insert_block(text, (11, 11), Block::Table, Some((7, 11)));
         let out = run(text, &s);
-        assert_eq!(out, "Absatz\n\n| Spalte 1 | Spalte 2 | Spalte 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |");
+        assert_eq!(out, "Absatz\n\n| Spalte 1 | Spalte 2 | Spalte 3 |\n| -------- | -------- | -------- |\n|          |          |          |\n|          |          |          |");
         assert_eq!(&out[s.caret.0..s.caret.1], "Spalte 1");
         let text = "Erst\n\nDann";
         let s = insert_block(text, (4, 4), Block::Mermaid, None);
