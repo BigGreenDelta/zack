@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { OpInput } from "@zack/core";
+import type { OpInput, OpOutput } from "@zack/core";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -17,14 +17,15 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
-import { IconChevron, IconMore } from "../ui/icons";
+import { IconChevron, IconClose, IconMore } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { usePhone } from "../ui/media";
 import { toast } from "../ui/Toast";
+import { Away, awayLabels } from "./Away";
 import { type Step, useTimeSettings, useTimeWrite } from "./actions";
 import { CalendarView } from "./Calendar";
 import { Split } from "./Day";
-import { type LineHandle, TimeLine } from "./Line";
+import { type LineHandle, phraseOf, TimeLine, usePin } from "./Line";
 import {
   clockTime,
   dateTime,
@@ -41,13 +42,7 @@ import {
   weekNumber,
 } from "./model";
 import { type Choice, TaskChoice } from "./TaskChoice";
-import {
-  LiveDigits,
-  longRunSeconds,
-  RunAway,
-  useRunSeconds,
-  useTimer,
-} from "./Timer";
+import { LiveDigits, RunAway, useTimer } from "./Timer";
 import { WeekGrid } from "./Week";
 
 const short = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
@@ -69,7 +64,7 @@ const layouts: [Layout, string][] = [
 const layoutKey = "zeit.layout";
 const gapSeconds = 30 * 60;
 const weekdayIndex = (day: string) => (new Date(day).getUTCDay() + 6) % 7;
-const monthName = (day: string) =>
+const _monthName = (day: string) =>
   new Intl.DateTimeFormat("de-DE", { month: "short", timeZone: "UTC" }).format(
     new Date(day),
   );
@@ -91,6 +86,7 @@ export function MyTime({
   const [picked, setPicked] = useState(today);
   const day = picked >= week && picked <= weekEnd ? picked : week;
   const [chosen, setLayoutState] = useState<Layout>("liste");
+  const [away, setAway] = useState<string>();
   // A phone has room for the list only; the line does what dragging does.
   const layout = usePhone() ? "liste" : chosen;
   useEffect(() => {
@@ -186,10 +182,12 @@ export function MyTime({
               <span className="font-mono text-meta tabular-nums text-text-2">
                 <span className="text-text">
                   {duration(sheet.totalSeconds)}
-                </span>{" "}
-                von{" "}
-                {duration(
-                  sheet.capacitySeconds.reduce((sum, item) => sum + item, 0),
+                </span>
+                {sheet.target && (
+                  <Saldo
+                    week={week}
+                    target={sheet.target.reduce((sum, item) => sum + item, 0)}
+                  />
                 )}
                 {sheet.state !== "open" && (
                   <span
@@ -225,6 +223,24 @@ export function MyTime({
                 </button>
               ))}
             </div>
+            <Menu
+              label="Woche"
+              trigger={
+                <Button
+                  size="sm"
+                  square
+                  variant="ghost"
+                  aria-label="Mehr zur Woche"
+                  icon={<IconMore size={16} />}
+                />
+              }
+              items={[
+                {
+                  label: "Urlaub oder Abwesenheit eintragen",
+                  onSelect: () => setAway(day),
+                },
+              ]}
+            />
           </div>
         </div>
         {sheet?.approval?.note && sheet.state === "rejected" && (
@@ -246,13 +262,54 @@ export function MyTime({
           entries={entries}
           bounds={[dayStart, dayEnd]}
           loading={list.isPending}
-          capacity={sheet?.capacitySeconds[weekdayIndex(day)] ?? 0}
+          workday={(sheet?.capacitySeconds[weekdayIndex(day)] ?? 0) > 0}
+          target={sheet?.target?.[weekdayIndex(day)] ?? 0}
+          off={
+            sheet?.holidays[weekdayIndex(day)] ??
+            (sheet?.absences[weekdayIndex(day)]
+              ? awayLabels[sheet.absences[weekdayIndex(day)]?.kind ?? "other"]
+              : null)
+          }
+          away={(date) => setAway(date)}
           approved={sheet?.state === "approved"}
           week={week}
           fill={(text) => line.current?.fill(text)}
         />
       )}
+      <Dialog
+        open={Boolean(away)}
+        onOpenChange={(open) => !open && setAway(undefined)}
+        title="Urlaub oder Abwesenheit"
+      >
+        {away && <Away day={away} close={() => setAway(undefined)} />}
+      </Dialog>
     </div>
+  );
+}
+
+/** Only for people with target hours: "von 40:00 · Saldo +3:20". */
+function Saldo({ week, target }: { week: string; target: number }) {
+  const me = useMe();
+  const person = useQuery(
+    opQuery("time.balance", {
+      from: week,
+      to: plusDays(week, 6),
+      actor: me.handle,
+    }),
+  ).data?.people[0];
+  const balance = person?.target ? person.balanceSeconds : undefined;
+  return (
+    <>
+      {" "}
+      von {duration(target)}
+      {balance !== undefined && (
+        <span className={balance < 0 ? "text-bernstein" : "text-text-2"}>
+          {" "}
+          · Saldo {balance < 0 ? "−" : "+"}
+          {duration(Math.abs(balance))}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -270,7 +327,6 @@ function Now({
   const { zone } = useTimeSettings();
   const [switching, setSwitching] = useState(false);
   const entry = timer?.entry ?? null;
-  const ran = useRunSeconds(entry, timer?.clock);
   const reminder = useReminder();
   // `e` is the line: focus it, or open it to switch while a timer runs.
   useShortcut("time.line", () => {
@@ -292,7 +348,7 @@ function Now({
         }
       />
     );
-  const overdue = ran > longRunSeconds && !timer.kept(entry.id);
+  const overdue = Boolean(timer.runaway);
   return (
     <div className="space-y-3">
       <section
@@ -373,22 +429,27 @@ function Now({
   );
 }
 
-/** Inside working hours with nothing running: since when. */
+/**
+ * Inside the person's working hours (`time.preferences`) with nothing running
+ * for longer than they chose: since when.
+ */
 function useReminder() {
   const me = useMe();
   const timer = useTimer();
   const { zone } = useTimeSettings();
   const today = timer?.today ?? localDate(new Date(), zone);
+  const prefs = useQuery(opQuery("time.preferences", {})).data;
   const entries =
     useQuery(opQuery("time.list", { actor: me.handle, from: today, to: today }))
       .data?.entries ?? [];
   const last = entries.find((entry) => entry.endedAt);
-  if (timer?.entry || !last?.endedAt) return null;
+  if (timer?.entry || !last?.endedAt || !prefs?.reminderEnabled) return null;
   const now = Date.now();
-  const hour = Number(clockTime(new Date(now).toISOString(), zone).slice(0, 2));
+  const clock = clockTime(new Date(now).toISOString(), zone);
   const weekday = new Date(today).getUTCDay();
-  if (weekday === 0 || weekday === 6 || hour < 8 || hour >= 18) return null;
-  return now - Date.parse(last.endedAt) > 20 * 60000
+  if (weekday === 0 || weekday === 6) return null;
+  if (clock < prefs.workStart || clock >= prefs.workEnd) return null;
+  return now - Date.parse(last.endedAt) > prefs.reminderAfterMinutes * 60000
     ? clockTime(last.endedAt, zone)
     : null;
 }
@@ -409,24 +470,24 @@ function Strip({
     <div className="grid grid-cols-7 gap-1.5">
       {days.map((date, i) => {
         const seconds = sheet?.dayTotals[i] ?? 0;
-        const target = sheet?.capacitySeconds[i] ?? 0;
-        const missing = target > 0 && date < today && seconds === 0;
-        const future = date > today;
-        const ratio = target ? Math.min(1, seconds / target) : seconds ? 1 : 0;
+        const target = sheet?.target?.[i] ?? 0;
+        const absence = sheet?.absences[i];
+        // Facts only: a holiday or an absence has a name; nothing is "missing".
+        const off =
+          sheet?.holidays[i] ??
+          (absence
+            ? `${awayLabels[absence.kind]}${absence.halfDay ? " ½" : ""}`
+            : null);
         return (
           <button
             key={date}
             type="button"
             aria-pressed={date === day}
-            aria-label={`${long[i]}, ${dayLabel(date)}: ${duration(seconds)} Std.${missing ? ", nichts erfasst" : ""}`}
+            aria-label={`${long[i]}, ${dayLabel(date)}: ${duration(seconds)} Std.${off ? `, ${off}` : ""}`}
             onClick={() => pick(date)}
             className={cx(
-              "press relative flex min-w-0 flex-col gap-1.5 rounded-card px-2 pt-2 pb-2.5 text-left",
-              date === day
-                ? "glass-lit"
-                : missing
-                  ? "border border-dashed border-line-strong hover-fine:bg-fill-1"
-                  : "hover-fine:bg-fill-1",
+              "press flex min-w-0 flex-col gap-1 rounded-card px-2 pt-2 pb-2 text-left",
+              date === day ? "glass-lit" : "hover-fine:bg-fill-1",
             )}
           >
             <span
@@ -443,30 +504,20 @@ function Strip({
             <span
               className={cx(
                 "font-mono text-[14px] tabular-nums",
-                seconds
-                  ? "text-text"
-                  : future || !target
-                    ? "text-text-3"
-                    : "text-text-2",
+                seconds ? "text-text" : "text-text-3",
               )}
             >
-              {seconds ? duration(seconds) : missing ? "fehlt" : "–"}
+              {seconds ? duration(seconds) : "–"}
+              {target > 0 && (
+                <span className="text-[11.5px] text-text-3 max-sm:hidden">
+                  {" "}
+                  / {duration(target)}
+                </span>
+              )}
             </span>
-            <span
-              className="h-1 overflow-hidden rounded-full bg-fill-2"
-              aria-hidden
-            >
-              <span
-                className="block h-full rounded-full bg-strom"
-                style={{ width: `${100 * ratio}%` }}
-              />
+            <span className="min-h-4 truncate text-[11.5px] leading-4 text-text-3">
+              {off ?? ""}
             </span>
-            {missing && (
-              <span
-                aria-hidden
-                className="absolute top-2 right-2 size-1.5 rounded-full bg-glut sm:hidden"
-              />
-            )}
           </button>
         );
       })}
@@ -475,8 +526,8 @@ function Strip({
 }
 
 /**
- * A finished week offers itself: complete → one click hands it in; a workday
- * without time → one click shows that day.
+ * The last open week with time offers itself: one click hands it in. Never
+ * gated by a target; an empty workday is one quiet line.
  */
 function HandIn({
   today,
@@ -493,66 +544,58 @@ function HandIn({
   const { write, busy } = useTimeWrite();
   if (!sheet || (sheet.state !== "open" && sheet.state !== "rejected"))
     return null;
-  if (!sheet.totalSeconds) return null;
-  const workdays = sheet.days.filter((_, i) => sheet.capacitySeconds[i] > 0);
-  const missing = workdays.filter(
-    (date) => !sheet.dayTotals[sheet.days.indexOf(date)],
+  if (!sheet.totalSeconds || candidate >= current) return null;
+  // A workday here is a fact (no weekend, holiday or absence), not a target.
+  const empty = sheet.days.filter(
+    (date, i) =>
+      sheet.capacitySeconds[i] > 0 && !sheet.dayTotals[i] && date < today,
   );
   const label = `KW ${weekNumber(candidate)}`;
   return (
     <section
       aria-label="Woche einreichen"
-      className="glass-tile flex flex-wrap items-center justify-between gap-3 rounded-panel border border-line px-4 py-3.5 sm:px-5"
+      className="glass-tile flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel border border-line px-4 py-3 sm:px-5"
     >
-      {missing.length ? (
-        <>
-          <p className="text-body">
-            <span className="font-semibold">{label}</span>
-            <span className="text-text-2">
-              {" "}
-              · {long[weekdayIndex(missing[0])]}, {Number(missing[0].slice(8))}.{" "}
-              {monthName(missing[0])} fehlt noch
-              {missing.length > 1 ? ` (und ${missing.length - 1} mehr)` : ""}
-            </span>
-          </p>
-          <Button
-            variant="secondary"
-            onClick={() => show(candidate, missing[0])}
+      <p className="min-w-0 text-body">
+        <span className="font-semibold">{label}</span>
+        <span className="font-mono text-text-2 tabular-nums">
+          {" "}
+          · {duration(sheet.totalSeconds)} Std.
+        </span>
+        {empty.length > 0 && (
+          <button
+            type="button"
+            className="ml-2 text-meta text-text-3 underline-offset-2 hover-fine:underline"
+            onClick={() => show(candidate, empty[0])}
           >
-            Tag füllen
-          </Button>
-        </>
-      ) : (
-        <>
-          <p className="text-body">
-            <span className="font-semibold">{label} ist vollständig</span>
-            <span className="font-mono text-text-2 tabular-nums">
-              {" "}
-              · {duration(sheet.totalSeconds)} Std.
-            </span>
-          </p>
-          <Button
-            variant="primary"
-            disabled={busy}
-            onClick={() => {
-              void write(
-                "time.submit",
-                { week: candidate },
-                `${label} eingereicht`,
-              ).catch((error) => toast.error(errorText(error)));
-            }}
-          >
-            Woche einreichen
-          </Button>
-        </>
-      )}
+            {empty.length === 1
+              ? `${long[weekdayIndex(empty[0])]} ist leer`
+              : `${empty.length} Tage leer`}
+          </button>
+        )}
+      </p>
+      <Button
+        variant="primary"
+        disabled={busy}
+        onClick={() => {
+          void write(
+            "time.submit",
+            { week: candidate },
+            `${label} eingereicht`,
+          ).catch((error) => toast.error(errorText(error)));
+        }}
+      >
+        Woche einreichen
+      </Button>
     </section>
   );
 }
 
+type Suggestion = OpOutput<"time.suggest_day">["suggestions"][number];
 type Row =
   | { kind: "entry"; entry: Entry; start: number; end: number }
-  | { kind: "gap"; start: number; end: number; before?: Entry };
+  | { kind: "gap"; start: number; end: number; before?: Entry }
+  | { kind: "suggestion"; item: Suggestion; start: number; end: number };
 
 function DayList({
   day,
@@ -560,7 +603,10 @@ function DayList({
   entries,
   bounds: [dayStart, dayEnd],
   loading,
-  capacity,
+  workday,
+  target,
+  off,
+  away,
   approved,
   week,
   fill,
@@ -570,7 +616,10 @@ function DayList({
   entries: Entry[];
   bounds: [number, number];
   loading: boolean;
-  capacity: number;
+  workday: boolean;
+  target: number;
+  off: string | null;
+  away: (day: string) => void;
   approved: boolean;
   week: string;
   fill: (text: string) => void;
@@ -584,6 +633,13 @@ function DayList({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [choosing, setChoosing] = useState(false);
   const [split, setSplit] = useState<Entry>();
+  const pin = usePin();
+  // What Zack saw you do that day and nobody tracked yet: dashed, never saved unasked.
+  const suggestions =
+    useQuery({
+      ...opQuery("time.suggest_day", { date: day }),
+      enabled: day <= today,
+    }).data?.suggestions ?? [];
   const sorted = [...entries].sort((a, b) =>
     a.startedAt.localeCompare(b.startedAt),
   );
@@ -618,6 +674,33 @@ function DayList({
       end: now,
       before: previous.entry,
     });
+  for (const item of suggestions)
+    rows.push({
+      kind: "suggestion",
+      item,
+      start: Date.parse(item.startedAt),
+      end: Date.parse(item.endedAt),
+    });
+  rows.sort((a, b) => a.start - b.start || (a.kind === "gap" ? -1 : 0));
+  const accept = (items: Suggestion[]) =>
+    void writeAll(
+      items
+        .filter((item) => item.project || item.task)
+        .map(
+          (item): Step => ({
+            name: "time.add",
+            input: {
+              project: item.task ? undefined : item.project?.slug,
+              task: item.task?.num,
+              start: item.startedAt,
+              end: item.endedAt,
+              description: item.description,
+              billable: item.billable,
+            },
+          }),
+        ),
+      items.length === 1 ? "Vorschlag übernommen" : "Vorschläge übernommen",
+    );
   const total = rows.reduce(
     (sum, row) =>
       sum + (row.kind === "entry" ? (row.end - row.start) / 1000 : 0),
@@ -631,7 +714,7 @@ function DayList({
       to: lastWeekSame,
       finishedOnly: true,
     }),
-    enabled: !entries.length && !loading && day <= today && capacity > 0,
+    enabled: !entries.length && !loading && day <= today && workday,
   }).data?.entries;
   const lock = (entry: Entry) =>
     freezeReason(entry, config, zone, approved ? [week] : []);
@@ -713,19 +796,31 @@ function DayList({
               {choosing ? "Fertig" : "Auswählen"}
             </Button>
           )}
+          {suggestions.length > 1 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => accept(suggestions)}
+            >
+              Alle {suggestions.length} übernehmen
+            </Button>
+          )}
           <span className="font-mono text-meta tabular-nums text-text-2">
             {duration(total)}
-            {capacity > 0 && ` von ${duration(capacity)}`}
+            {target > 0 && ` von ${duration(target)}`}
           </span>
         </div>
       </div>
       {loading ? (
         <p className="px-1 py-4 text-meta text-text-2">Zeit wird geladen …</p>
-      ) : !entries.length ? (
+      ) : !entries.length && !suggestions.length ? (
         <EmptyDay
           day={day}
           today={today}
-          capacity={capacity}
+          workday={workday}
+          off={off}
+          away={() => away(day)}
           lastWeek={lastWeek ?? []}
           copy={() =>
             void writeAll(
@@ -739,6 +834,23 @@ function DayList({
       ) : (
         <div ref={list} className="space-y-1">
           {rows.map((row) => {
+            if (row.kind === "suggestion")
+              return (
+                <SuggestionRow
+                  key={`s-${row.item.fingerprint}`}
+                  item={row.item}
+                  time={`${at(row.start)}–${at(row.end)}`}
+                  busy={busy}
+                  accept={() => accept([row.item])}
+                  dismiss={() =>
+                    void write(
+                      "time.suggestion_dismiss",
+                      { date: day, fingerprint: row.item.fingerprint },
+                      "Vorschlag verworfen",
+                    ).catch((error) => toast.error(errorText(error)))
+                  }
+                />
+              );
             if (row.kind === "gap")
               return (
                 <div
@@ -851,18 +963,14 @@ function DayList({
                         onSelect: () => setSplit(entry),
                       },
                       {
+                        label: "Anheften",
+                        onSelect: () => pin({ from: entry.id }),
+                      },
+                      {
                         label: "Auf anderen Tag kopieren",
                         disabled: running,
-                        onSelect: () =>
-                          timer?.log({
-                            date: today,
-                            project: entry.project?.slug,
-                            task: entry.task?.num,
-                            taskTitle: entry.task?.title,
-                            description: entry.description,
-                            billable: entry.billable,
-                            duration: duration(entry.seconds, true),
-                          }),
+                        // The line takes it from here: add "gestern", "Montag" or "3.12." and Enter.
+                        onSelect: () => timer?.openLine(phraseOf(entry)),
                       },
                       {
                         label: "Löschen",
@@ -885,7 +993,6 @@ function DayList({
       {selected.size > 0 && (
         <BulkBar
           ids={[...selected]}
-          entries={entries}
           clear={() => {
             setSelected(new Set());
             setChoosing(false);
@@ -1008,7 +1115,9 @@ function EntryRow({
 function EmptyDay({
   day,
   today,
-  capacity,
+  workday,
+  off,
+  away,
   lastWeek,
   copy,
   fill,
@@ -1016,22 +1125,32 @@ function EmptyDay({
 }: {
   day: string;
   today: string;
-  capacity: number;
+  workday: boolean;
+  off: string | null;
+  away: () => void;
   lastWeek: Entry[];
   copy: () => void;
   fill: () => void;
   busy: boolean;
 }) {
+  const quiet = "px-1 py-4 text-meta text-text-2";
+  if (off) return <p className={quiet}>{off}.</p>;
+  if (!workday) return <p className={quiet}>Frei.</p>;
   if (day > today)
-    return <p className="px-1 py-4 text-meta text-text-2">Noch nicht.</p>;
-  if (!capacity)
-    return <p className="px-1 py-4 text-meta text-text-2">Frei.</p>;
-  if (day === today)
     return (
-      <p className="px-1 py-4 text-meta text-text-2">
-        Noch nichts heute. Oben steht, wie es geht.
+      <p className={quiet}>
+        Noch nicht.{" "}
+        <button
+          type="button"
+          className="text-text underline-offset-2 hover-fine:underline"
+          onClick={away}
+        >
+          Urlaub eintragen
+        </button>
       </p>
     );
+  if (day === today)
+    return <p className={quiet}>Noch nichts heute. Tippen und Enter, oben.</p>;
   const sum = lastWeek.reduce((total, entry) => total + entry.seconds, 0);
   return (
     <div className="rounded-panel border border-dashed border-line-strong p-4 sm:p-5">
@@ -1045,12 +1164,75 @@ function EmptyDay({
         <Button variant="ghost" onClick={fill}>
           Selbst eintragen
         </Button>
+        <Button variant="ghost" onClick={away}>
+          Urlaub oder krank
+        </Button>
       </div>
       {lastWeek.length > 0 && (
         <p className="mt-2 text-meta text-text-3">
           {[...new Set(lastWeek.map(entryLabel))].slice(0, 4).join(", ")}
         </p>
       )}
+    </div>
+  );
+}
+
+/** A dashed row: something Zack saw, not yet time. One click makes it time. */
+function SuggestionRow({
+  item,
+  time,
+  busy,
+  accept,
+  dismiss,
+}: {
+  item: Suggestion;
+  time: string;
+  busy: boolean;
+  accept: () => void;
+  dismiss: () => void;
+}) {
+  const projects = useProjects();
+  const usable = Boolean(item.project || item.task);
+  return (
+    <div className="flex min-h-12 items-center gap-3 rounded-card border border-dashed border-line-strong px-3 py-2">
+      <span className="w-[92px] shrink-0 font-mono text-[12.5px] tabular-nums text-text-3 max-sm:hidden">
+        {time}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <Bead
+            hue={item.project ? projects.hue(item.project.slug) : undefined}
+          />
+          <span className="truncate text-body text-text-2">
+            {item.description}
+          </span>
+        </span>
+        <span className="mt-0.5 block truncate pl-[18px] text-meta text-text-3">
+          <span className="font-mono sm:hidden">{time} · </span>
+          {item.evidence}
+        </span>
+      </span>
+      <span className="shrink-0 font-mono text-body tabular-nums text-text-3">
+        {duration(item.seconds)}
+      </span>
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={busy || !usable}
+        title={usable ? undefined : "Ohne Projekt: erst bearbeiten"}
+        onClick={accept}
+      >
+        Übernehmen
+      </Button>
+      <Button
+        size="sm"
+        square
+        variant="ghost"
+        aria-label="Vorschlag verwerfen"
+        disabled={busy}
+        icon={<IconClose size={14} />}
+        onClick={dismiss}
+      />
     </div>
   );
 }
@@ -1183,20 +1365,17 @@ function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
 }
 
 /** Several entries at once: project, billable or gone, as one undoable step. */
-function BulkBar({
-  ids,
-  entries,
-  clear,
-}: {
-  ids: string[];
-  entries: Entry[];
-  clear: () => void;
-}) {
+function BulkBar({ ids, clear }: { ids: string[]; clear: () => void }) {
   const projects = useProjects();
-  const { writeAll, busy } = useTimeWrite();
-  const chosen = entries.filter((entry) => ids.includes(entry.id));
-  const run = (steps: Step[], label: string) =>
-    void writeAll(steps, label).then(clear);
+  const { write, busy } = useTimeWrite();
+  // One server step each, so one undo brings the whole selection back.
+  const update = (
+    patch: Omit<OpInput<"time.bulk_update">, "ids">,
+    label: string,
+  ) =>
+    void write("time.bulk_update", { ids, ...patch }, label)
+      .then(clear)
+      .catch((error) => toast.error(errorText(error)));
   return (
     <div
       role="toolbar"
@@ -1212,15 +1391,8 @@ function BulkBar({
         value=""
         disabled={busy}
         onChange={(event) =>
-          run(
-            chosen.map((entry) => ({
-              name: "time.update",
-              input: {
-                id: entry.id,
-                project: event.target.value || null,
-                task: null,
-              },
-            })),
+          update(
+            { project: event.target.value || null, task: null },
             "Projekt geändert",
           )
         }
@@ -1239,11 +1411,8 @@ function BulkBar({
           variant="ghost"
           disabled={busy}
           onClick={() =>
-            run(
-              chosen.map((entry) => ({
-                name: "time.update",
-                input: { id: entry.id, billable },
-              })),
+            update(
+              { billable },
               billable ? "Abrechenbar gemacht" : "Intern gemacht",
             )
           }
@@ -1256,13 +1425,13 @@ function BulkBar({
         variant="ghost"
         disabled={busy}
         onClick={() =>
-          run(
-            chosen.map((entry) => ({
-              name: "time.delete",
-              input: { id: entry.id },
-            })),
-            `${chosen.length} Einträge gelöscht`,
+          void write(
+            "time.bulk_delete",
+            { ids },
+            `${ids.length} Einträge gelöscht`,
           )
+            .then(clear)
+            .catch((error) => toast.error(errorText(error)))
         }
       >
         Löschen

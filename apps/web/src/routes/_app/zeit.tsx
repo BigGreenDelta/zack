@@ -73,7 +73,7 @@ function Zeit() {
     <PageColumn wide={tab === "auswertung" || tab === "team" || Boolean(other)}>
       <PageHeader
         title="Zeit"
-        actions={owner ? <TimeSettingsButton /> : undefined}
+        actions={<TimeSettingsButton />}
         meta={terms.zeit}
         tabs={
           visible.length > 1 ? (

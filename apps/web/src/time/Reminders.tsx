@@ -1,13 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import type { GermanState } from "@zack/core";
 import { type FormEvent, useId, useState } from "react";
-import type { InboxItem } from "../inbox/model";
 import { errorText, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { FieldMessage, Input } from "../ui/Input";
-import { IconClock, IconPlay } from "../ui/icons";
-import { toast } from "../ui/Toast";
 import { useTimeSettings, useTimeWrite } from "./actions";
 import { ChoiceField } from "./Report";
 import { Quiet, TimeSection } from "./ui";
@@ -50,7 +47,7 @@ export function ReminderSettings() {
   return (
     <TimeSection title="Erinnerungen, Schutz und Bundesland">
       <ReminderForm
-        key={`${pref.actor}:${pref.workStart}:${pref.workEnd}:${pref.reminderEnabled}:${pref.reminderAfterMinutes}:${pref.reminderMaxPerDay}:${pref.cutoffTime ?? ""}:${pref.longRunMinutes}:${pref.holidayState ?? ""}:${config.holidayState}`}
+        key={`${pref.actor}:${pref.targetMinutes ?? ""}:${pref.workStart}:${pref.workEnd}:${pref.reminderEnabled}:${pref.reminderAfterMinutes}:${pref.reminderMaxPerDay}:${pref.cutoffTime ?? ""}:${pref.longRunMinutes}:${pref.holidayState ?? ""}:${config.holidayState}`}
         pref={pref}
         workspaceState={config.holidayState}
         isOwner={me.role === "owner"}
@@ -73,6 +70,7 @@ function ReminderForm({
     cutoffTime: string | null;
     longRunMinutes: number;
     holidayState: string | null;
+    targetMinutes: number | null;
     effectiveHolidayState: GermanState;
   };
   workspaceState: string;
@@ -88,6 +86,16 @@ function ReminderForm({
     String(Math.round((pref.longRunMinutes / 60) * 10) / 10),
   );
   const [personState, setPersonState] = useState(pref.holidayState ?? "");
+  // Empty means no target: no "von", no Saldo anywhere.
+  const [target, setTarget] = useState(
+    pref.targetMinutes === null
+      ? ""
+      : String(Math.round((pref.targetMinutes / 60) * 100) / 100).replace(
+          ".",
+          ",",
+        ),
+  );
+  const idTarget = useId();
   const [wsState, setWsState] = useState(workspaceState);
   const [error, setError] = useState("");
   const { write, busy } = useTimeWrite();
@@ -112,10 +120,23 @@ function ReminderForm({
       );
       return;
     }
+    const targetMinutes = target.trim()
+      ? Math.round(Number(target.replace(",", ".")) * 60)
+      : null;
+    if (
+      targetMinutes !== null &&
+      (!Number.isFinite(targetMinutes) ||
+        targetMinutes < 0 ||
+        targetMinutes > 1440)
+    )
+      return setError(
+        "Gib Sollstunden zwischen 0 und 24 ein, oder lass es leer.",
+      );
     try {
       await write(
         "time.preferences_update",
         {
+          targetMinutes,
           reminderEnabled: enabled,
           workStart,
           workEnd,
@@ -141,6 +162,21 @@ function ReminderForm({
 
   return (
     <form className="space-y-3" onSubmit={(event) => void submit(event)}>
+      <label htmlFor={idTarget} className="time-field">
+        Sollstunden pro Arbeitstag
+        <Input
+          id={idTarget}
+          inputMode="decimal"
+          placeholder="Keine"
+          value={target}
+          onChange={(event) => setTarget(event.target.value)}
+          className="max-w-[140px]"
+        />
+        <span className="text-meta text-text-3">
+          Leer lassen, wenn du kein Soll hast. Dann zeigt Zeit nur, was du
+          gearbeitet hast.
+        </span>
+      </label>
       <label className="time-toggle">
         <input
           type="checkbox"
@@ -245,89 +281,5 @@ function ReminderForm({
         Schutz & Erinnerungen speichern
       </Button>
     </form>
-  );
-}
-
-export function ReminderInboxLines({ items }: { items: InboxItem[] }) {
-  const { write, busy } = useTimeWrite();
-  const reminders = items.filter((item) => item.kind === "time_reminder");
-  if (!reminders.length) return null;
-  return (
-    <section aria-label="Timer-Erinnerungen" className="my-3 space-y-2.5">
-      {reminders.map((item) => {
-        const meta = (item.meta ?? {}) as {
-          idleMinutes?: number;
-          lastTaskNum?: number | null;
-          lastTaskTitle?: string | null;
-          lastProjectSlug?: string | null;
-          lastProjectName?: string | null;
-          lastEntryId?: string | null;
-        };
-        const hint = meta.lastTaskTitle
-          ? `Z-${meta.lastTaskNum} · ${meta.lastTaskTitle}`
-          : (meta.lastProjectName ?? "Letzte Aufgabe");
-        const canStart = Boolean(
-          meta.lastEntryId || meta.lastTaskNum || meta.lastProjectSlug,
-        );
-        return (
-          <article
-            key={item.id}
-            className="glass-tile flex flex-wrap items-start gap-3 rounded-panel border border-line p-4"
-          >
-            <span className="mt-1 text-strom">
-              <IconClock size={18} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <h2 className="text-title font-semibold">
-                {item.title ?? "Kein Timer läuft"}
-              </h2>
-              <p className="text-meta text-text-2">
-                {meta.idleMinutes
-                  ? `Seit ${meta.idleMinutes} Min. läuft nichts`
-                  : "Kein laufender Timer"}
-                {canStart ? ` · ${hint}` : ""}
-              </p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                {canStart && (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<IconPlay size={14} />}
-                    disabled={busy}
-                    onClick={() => {
-                      void write(
-                        "time.start",
-                        meta.lastEntryId
-                          ? { from: meta.lastEntryId }
-                          : meta.lastTaskNum
-                            ? { task: meta.lastTaskNum }
-                            : { project: meta.lastProjectSlug ?? undefined },
-                        "Timer gestartet",
-                      ).catch((err) => toast.error(errorText(err)));
-                    }}
-                  >
-                    Timer starten
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    void write(
-                      "inbox.clear",
-                      { id: item.id, action: "read" },
-                      "Erinnerung ausgeblendet",
-                    ).catch((err) => toast.error(errorText(err)));
-                  }}
-                >
-                  Gelesen
-                </Button>
-              </div>
-            </div>
-          </article>
-        );
-      })}
-    </section>
   );
 }

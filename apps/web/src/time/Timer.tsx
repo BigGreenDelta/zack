@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { OpInput } from "@zack/core";
+import type { OpInput, OpOutput } from "@zack/core";
 import {
   createContext,
   type FormEvent,
@@ -24,7 +24,6 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconClock, IconPause } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { timerKey, useTimeSettings, useTimeWrite } from "./actions";
-import { EntryForm, type EntrySeed } from "./EntryForm";
 import { TimeLine } from "./Line";
 import {
   clockTime,
@@ -38,7 +37,6 @@ import {
   monday,
   plusDays,
 } from "./model";
-import { RunawayTimer } from "./RunawayTimer";
 import type { Choice } from "./TaskChoice";
 
 type Timer = {
@@ -53,25 +51,17 @@ type Timer = {
     billable?: boolean,
     description?: string,
   ) => Promise<void>;
-  log: (seed?: EntrySeed) => void;
+  /** Open the line (the `Shift+T` dialog), optionally with words in it. */
+  openLine: (text?: string, day?: string) => void;
   continueEntry: (id: string) => void;
   /** Start from a ready `time.start` input, e.g. what `time.parse` returned. */
   startInput: (input: OpInput<"time.start">, label?: string) => Promise<void>;
+  /** Set when the running timer passed the cut-off or the long-run limit. */
+  runaway: Runaway | null;
   /** Ask what really happened to a timer that ran too long. */
   ask: () => void;
-  keep: (id: string) => void;
-  kept: (id: string) => boolean;
 };
-/** A timer past this many hours is asked about, never stopped silently. */
-export const longRunSeconds = 10 * 3600;
-const keptKey = "zeit.kept";
-function readKept(): string[] {
-  try {
-    return JSON.parse(localStorage.getItem(keptKey) ?? "[]");
-  } catch {
-    return [];
-  }
-}
+export type Runaway = NonNullable<OpOutput<"time.status">["runaway"]>;
 const TimeContext = createContext<Timer | undefined>(undefined);
 export const useTimer = () => use(TimeContext);
 
@@ -97,10 +87,13 @@ function useTimerStatus(zone: string) {
   const client = useQueryClient();
   const { data, refetch } = useQuery({
     queryKey: timerKey,
+    // The cut-off and the long-run limit pass while the page sits open.
+    refetchInterval: 60_000,
     queryFn: async () => {
       const status = await op("time.status", {});
       return {
         entry: status.entry,
+        runaway: status.runaway,
         clock: {
           server: Date.parse(status.serverNow),
           received: performance.now(),
@@ -156,21 +149,18 @@ function useTimerStatus(zone: string) {
   }, [client, clock, refetch, zone]);
   return {
     entry: data?.entry ?? null,
+    runaway: data?.runaway ?? null,
     clock,
     today: day ?? localDate(new Date(), zone),
   };
 }
 
 export function TimeProvider({ children }: { children: ReactNode }) {
-  const [quick, setQuick] = useState(false);
-  const [draft, setDraft] = useState<EntrySeed>();
+  const [quick, setQuick] = useState<{ text?: string; day?: string }>();
   const [confirm, setConfirm] = useState<TimerAction>();
   const [asking, setAsking] = useState(false);
-  const [kept, setKept] = useState<string[]>(() =>
-    typeof localStorage === "undefined" ? [] : readKept(),
-  );
   const { config, zone } = useTimeSettings();
-  const { entry, clock, today } = useTimerStatus(zone);
+  const { entry, runaway, clock, today } = useTimerStatus(zone);
   const { write, busy } = useTimeWrite();
   const perform = useCallback(
     async (action: TimerAction, text?: string) => {
@@ -227,24 +217,13 @@ export function TimeProvider({ children }: { children: ReactNode }) {
       }),
     [entry, request],
   );
-  const overdue = useCallback(
-    () =>
-      Boolean(
-        entry &&
-          clock &&
-          !kept.includes(entry.id) &&
-          (nowFrom(clock) - Date.parse(entry.startedAt)) / 1000 >
-            longRunSeconds,
-      ),
-    [entry, clock, kept],
-  );
   const stop = useCallback(() => {
     if (!entry) return;
-    if (overdue()) return setAsking(true);
+    if (runaway) return setAsking(true);
     void request({ entry, label: "Timer gestoppt" }).catch((error) =>
       toast.error(errorText(error)),
     );
-  }, [entry, request, overdue]);
+  }, [entry, request, runaway]);
   const startInput = useCallback(
     (input: OpInput<"time.start">, label?: string) =>
       request({
@@ -254,16 +233,6 @@ export function TimeProvider({ children }: { children: ReactNode }) {
       }),
     [entry, request],
   );
-  const keep = useCallback((id: string) => {
-    setKept((current) => {
-      const next = [...current.filter((item) => item !== id), id].slice(-20);
-      try {
-        localStorage.setItem(keptKey, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  }, []);
-  const isKept = useCallback((id: string) => kept.includes(id), [kept]);
   const ask = useCallback(() => setAsking(true), []);
   const continueEntry = useCallback(
     (id: string) => {
@@ -275,8 +244,11 @@ export function TimeProvider({ children }: { children: ReactNode }) {
     },
     [entry, request],
   );
-  const openStart = useCallback(() => setQuick(true), []);
-  const log = useCallback((seed?: EntrySeed) => setDraft(seed ?? {}), []);
+  const openStart = useCallback(() => setQuick({}), []);
+  const openLine = useCallback(
+    (text?: string, day?: string) => setQuick({ text, day }),
+    [],
+  );
   const state = useMemo(
     () => ({
       entry,
@@ -286,12 +258,11 @@ export function TimeProvider({ children }: { children: ReactNode }) {
       start,
       stop,
       openStart,
-      log,
+      openLine,
       continueEntry,
       startInput,
+      runaway,
       ask,
-      keep,
-      kept: isKept,
     }),
     [
       entry,
@@ -301,32 +272,35 @@ export function TimeProvider({ children }: { children: ReactNode }) {
       start,
       stop,
       openStart,
-      log,
+      openLine,
       continueEntry,
       startInput,
+      runaway,
       ask,
-      keep,
-      isKept,
     ],
   );
   return (
     <TimeContext.Provider value={state}>
       {children}
       <TimerShortcut />
-      <RunawayTimer />
       {entry && clock && (
         <RunningTitle startedAt={entry.startedAt} clock={clock} />
       )}
       <Dialog
-        open={quick}
-        onOpenChange={setQuick}
-        title="Woran arbeitest du?"
+        open={Boolean(quick)}
+        onOpenChange={(open) => !open && setQuick(undefined)}
+        title={quick?.text ? "Zeit erfassen" : "Woran arbeitest du?"}
         placement="top"
         className="overflow-visible"
       >
         {quick && (
           <div className="p-4 pt-3">
-            <TimeLine autoFocus onDone={() => setQuick(false)} />
+            <TimeLine
+              autoFocus
+              initial={quick.text}
+              day={quick.day}
+              onDone={() => setQuick(undefined)}
+            />
           </div>
         )}
       </Dialog>
@@ -357,24 +331,6 @@ export function TimeProvider({ children }: { children: ReactNode }) {
               setConfirm(undefined);
             }}
           />
-        )}
-      </Dialog>
-      <Dialog
-        open={Boolean(draft)}
-        onOpenChange={(open) => {
-          if (!open) setDraft(undefined);
-        }}
-        title="Zeit nachtragen"
-        className="max-h-[min(88vh,720px)] overflow-y-auto"
-      >
-        {draft && (
-          <div className="p-5">
-            <EntryForm
-              seed={draft}
-              onDone={() => setDraft(undefined)}
-              onCancel={() => setDraft(undefined)}
-            />
-          </div>
         )}
       </Dialog>
     </TimeContext.Provider>
@@ -494,7 +450,6 @@ export function ShellTimer({
 }) {
   const timer = useTimer();
   const openTask = useOpenTask();
-  const run = useRunSeconds(timer?.entry ?? null, timer?.clock);
   if (!timer) return null;
   const { entry } = timer;
   if (!entry) {
@@ -517,7 +472,7 @@ export function ShellTimer({
     );
   }
   const label = entry.task?.title ?? entry.project?.name ?? "Timer läuft";
-  const overdue = !timer.kept(entry.id) && run > longRunSeconds;
+  const overdue = Boolean(timer.runaway);
   if (collapsed)
     return (
       <Button
@@ -599,10 +554,10 @@ export function TaskTimerButton({
   const timer = useTimer();
   if (!timer) return null;
   const mine = timer.entry?.task?.num === task.num;
+  // A task without a project is tracked too; the project is asked for at hand-in.
   if (
     !mine &&
-    (!task.project ||
-      task.status === "draft" ||
+    (task.status === "draft" ||
       task.status === "trash" ||
       task.status === "done")
   )
@@ -673,7 +628,8 @@ export function TodayTime() {
   if (!data) return null;
   const i = data.days.indexOf(day);
   const seconds = data.dayTotals[i] ?? 0;
-  const capacity = data.capacitySeconds[i] ?? 0;
+  // A target shows only for people who set one.
+  const capacity = data.target?.[i] ?? 0;
   return (
     <Link
       to="/zeit"
@@ -704,7 +660,8 @@ export function useRunSeconds(entry: Entry | null, clock: Clock | undefined) {
 
 /**
  * A timer that ran too long is asked about, never silently stopped: end it at
- * the time it really ended, keep it, or throw it away.
+ * the time it really ended (the server suggests one), keep it, or throw it
+ * away. One `time.resolve_runaway` either way.
  */
 export function RunAway({
   entry,
@@ -721,14 +678,10 @@ export function RunAway({
   const id = useId();
   const day = localDate(entry.startedAt, zone);
   const from = clockTime(entry.startedAt, zone);
-  const [end, setEnd] = useState(() => {
-    if (from < "17:00") return "18:00";
-    const later = clockTime(
-      new Date(Date.parse(entry.startedAt) + 2 * 3600000).toISOString(),
-      zone,
-    );
-    return later > from ? later : "23:59";
-  });
+  const suggested = timer?.runaway?.suggestedEndAt;
+  const [end, setEnd] = useState(() =>
+    suggested ? clockTime(suggested, zone) : "18:00",
+  );
   const [message, setMessage] = useState("");
   const ran = useRunSeconds(entry, timer?.clock);
   const today = timer?.today ?? localDate(new Date(), zone);
@@ -738,14 +691,22 @@ export function RunAway({
       : day === plusDays(today, -1)
         ? `gestern ${from}`
         : `${dayLabel(day, true)}, ${from}`;
-  async function cut() {
+  async function resolve(decision: "cut" | "keep" | "discard") {
     setMessage("");
     try {
-      const at = dateTime(
-        `${end <= from ? plusDays(day, 1) : day}T${end}`,
-        zone,
+      const at =
+        decision === "cut"
+          ? dateTime(`${end <= from ? plusDays(day, 1) : day}T${end}`, zone)
+          : undefined;
+      await write(
+        "time.resolve_runaway",
+        { id: entry.id, decision, ...(at ? { end: at } : {}) },
+        decision === "cut"
+          ? `Timer um ${end} beendet`
+          : decision === "keep"
+            ? "Timer läuft weiter"
+            : "Timer verworfen",
       );
-      await write("time.stop", { id: entry.id, at }, `Timer um ${end} beendet`);
       onDone?.();
     } catch (error) {
       setMessage(errorText(error));
@@ -772,28 +733,21 @@ export function RunAway({
         <Button
           variant="primary"
           disabled={busy || !end}
-          onClick={() => void cut()}
+          onClick={() => void resolve("cut")}
         >
           Um {end || "…"} beenden
         </Button>
         <Button
           variant="ghost"
           disabled={busy}
-          onClick={() => {
-            timer?.keep(entry.id);
-            onDone?.();
-          }}
+          onClick={() => void resolve("keep")}
         >
           Läuft wirklich noch
         </Button>
         <Button
           variant="ghost"
           disabled={busy}
-          onClick={() => {
-            void write("time.delete", { id: entry.id }, "Timer verworfen")
-              .then(onDone)
-              .catch((error) => setMessage(errorText(error)));
-          }}
+          onClick={() => void resolve("discard")}
         >
           Verwerfen
         </Button>
