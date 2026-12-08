@@ -246,7 +246,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   /** Still on its way, as opposed to confirmed missing or failed. */
   const lookup = (id: string) => singles[missing.indexOf(id)];
   const unresolved = (id: string) =>
-    !byId.has(id) && ((rows.length > 0 && open.isPending) || lookup(id)?.isPending !== false);
+    !byId.has(id) &&
+    ((rows.length > 0 && open.isPending) || lookup(id)?.isPending !== false);
   /** The lookup itself failed: that says nothing about the request. */
   const failed = (id: string) => !byId.has(id) && !!lookup(id)?.isError;
   const retry = (id: string): CardOption => ({
