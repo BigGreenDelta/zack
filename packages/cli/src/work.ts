@@ -256,6 +256,14 @@ export async function dispatch(
         }
       } catch (error) {
         if (ended(error)) return;
+        if (error instanceof RemoteError && error.code === "area_disabled") {
+          if (run.executor !== "t3")
+            await execution.save(join(folder, "control.json"), {
+              leaseUntil,
+              cancelled: true,
+            });
+          return;
+        }
         if (error instanceof RemoteError && error.code === "validation")
           throw error;
       }
@@ -359,7 +367,7 @@ export async function dispatch(
         if (
           options.once ||
           (error instanceof RemoteError &&
-            ["unauthorized", "forbidden"].includes(error.code))
+            ["unauthorized", "forbidden", "area_disabled"].includes(error.code))
         )
           throw error;
         console.error("Dispatch poll failed. Retrying.");
@@ -512,7 +520,12 @@ export async function work(
         while (!eventSignal.aborted) {
           try {
             await streamEvents(credentials, eventSignal, (event) => {
-              if (event.entity === "task" || event.op === "run.cancel") wake();
+              if (
+                event.entity === "task" ||
+                event.entity === "workspace_area" ||
+                event.op === "run.cancel"
+              )
+                wake();
             });
           } catch {
             // Polling continues during network errors or stream reconnects.

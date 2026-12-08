@@ -11,6 +11,7 @@ export type ManifestEntry = {
 export type ErrorCode =
   | "unauthorized"
   | "forbidden"
+  | "area_disabled"
   | "not_found"
   | "conflict"
   | "validation"

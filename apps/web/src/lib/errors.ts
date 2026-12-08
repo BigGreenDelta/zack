@@ -10,6 +10,10 @@ type Known = [RegExp, string | ((match: RegExpExecArray) => string)];
 
 const known: Known[] = [
   [
+    /ist in diesem Workspace ausgeschaltet\./,
+    (match) => match.input ?? match[0],
+  ],
+  [
     /^Too many prose (paragraphs|sentences): (\d+) \(limit (\d+)\)/,
     (m) =>
       `Zu viel Fließtext: ${m[2]}/${m[3]} ${m[1] === "paragraphs" ? "Absätze" : "Sätze"}. Als Stichpunkte schreiben.`,
@@ -180,6 +184,7 @@ const known: Known[] = [
 const byCode: Record<ErrorCode, string> = {
   unauthorized: "Bitte neu anmelden.",
   forbidden: "Das darfst du hier nicht.",
+  area_disabled: "Dieser Bereich ist in diesem Workspace ausgeschaltet.",
   not_found:
     "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
   conflict: "Das hat sich gerade geändert. Lade neu und versuch es noch mal.",

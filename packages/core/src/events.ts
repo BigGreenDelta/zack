@@ -8,6 +8,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
+import { areaForEntity, readAreas, requireEnabled } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
@@ -38,6 +39,7 @@ export class EventBus {
 
 const tables = {
   actor: s.actor,
+  workspace_area: s.workspaceArea,
   removed_login: s.removedLogin,
   api_token: s.apiToken,
   project: s.project,
@@ -195,6 +197,18 @@ export class Audit {
     primary?: { entity: (typeof s.event.$inferSelect)["entity"]; id: string },
   ) {
     if (!this.changes.length) return;
+    // Core writes can have dependent records in optional areas. A disabled
+    // dependency must survive the whole transaction, including cascaded edits.
+    const affected = new Set(
+      this.changes.flatMap(({ entity }) => {
+        const area = areaForEntity(entity);
+        return area ? [area] : [];
+      }),
+    );
+    if (affected.size) {
+      const areas = await readAreas(this.db);
+      for (const area of affected) requireEnabled(areas, area);
+    }
     const change = primary
       ? this.changes.find(
           (item) => item.entity === primary.entity && item.id === primary.id,

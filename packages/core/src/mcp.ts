@@ -1,4 +1,6 @@
-import { type JsonSchemaType, McpServer } from "@modelcontextprotocol/server";
+import { McpServer, type Tool } from "@modelcontextprotocol/server";
+import { type AreaState, namespaceArea } from "./area-definitions.ts";
+import { requireEnabled, visibleManifest } from "./areas.ts";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { formatResult } from "./output.ts";
@@ -11,6 +13,8 @@ export function createZackMcp(
   invoke: (name: string, input: unknown) => Promise<unknown>,
   readonly = false,
   version = zackVersion,
+  areaState?: () => Promise<AreaState>,
+  catalog?: () => Promise<ManifestEntry[]>,
 ) {
   const server = new McpServer(
     { name: "zack", version },
@@ -18,66 +22,71 @@ export function createZackMcp(
       instructions: `Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits. ${mcpFieldInstructions}`,
     },
   );
-  for (const tool of groupedTools(
-    manifest,
-    (op) => !readonly || op.kind === "read",
-  )) {
-    // Advertise the flat schema; validate against the chosen action after dispatch.
-    const wireSchema: JsonSchemaType = tool.inputSchema;
-    const inputSchema = {
-      "~standard": {
-        version: 1 as const,
-        vendor: "zack",
-        jsonSchema: { input: () => wireSchema, output: () => wireSchema },
-        validate(input: unknown) {
-          if (!input || typeof input !== "object" || Array.isArray(input))
-            return { issues: [{ message: "Pass an object with an action." }] };
-          return { value: input as Record<string, unknown> };
-        },
-      },
+
+  const include = (op: ManifestEntry) => !readonly || op.kind === "read";
+  const activeTools = (areas?: AreaState, entries = manifest) =>
+    groupedTools(areas ? visibleManifest(entries, areas) : entries, include);
+  server.server.registerCapabilities({ tools: {} });
+  server.server.setRequestHandler("tools/list", async () => {
+    const tools = activeTools(await areaState?.(), await catalog?.());
+    return {
+      tools: tools.map(
+        ({ name, description, inputSchema, readOnly, destructive }) => ({
+          name,
+          description,
+          inputSchema: inputSchema as Tool["inputSchema"],
+          annotations: { readOnlyHint: readOnly, destructiveHint: destructive },
+        }),
+      ),
     };
-    server.registerTool(
-      tool.name,
-      {
-        description: tool.description,
-        inputSchema,
-        annotations: {
-          readOnlyHint: tool.readOnly,
-          destructiveHint: tool.destructive,
-        },
-      },
-      async (args) => {
-        try {
-          const { op, input } = await tool.resolve(
-            args as Record<string, unknown>,
-          );
-          const data = await invoke(op.name, input);
-          const structuredContent = JSON.parse(JSON.stringify({ data }));
-          const text = formatResult(op.name, data, { compact: true });
-          return {
-            structuredContent,
-            content: [{ type: "text", text }],
-          };
-        } catch (error) {
-          const failure =
-            error instanceof OpError
-              ? error
-              : new OpError("internal", "An internal error occurred.");
-          return {
-            isError: true,
-            structuredContent: {
-              error: {
-                code: failure.code,
-                message: failure.message,
-                hint: failure.hint,
-                ...failure.details,
-              },
-            },
-            content: [{ type: "text", text: errorText(failure) }],
-          };
+  });
+  server.server.setRequestHandler("tools/call", async (request) => {
+    try {
+      const { name, arguments: args = {} } = request.params;
+      const areas = await areaState?.();
+      const tool = activeTools(areas, await catalog?.()).find(
+        (item) => item.name === name,
+      );
+      if (areas && !tool) {
+        if (name.startsWith("zack_")) {
+          const namespace = name.slice("zack_".length);
+          const area = namespaceArea(namespace);
+          if (area && area !== "core") requireEnabled(areas, area);
         }
-      },
-    );
-  }
+      }
+      if (!tool) throw new OpError("not_found", "Tool not found.");
+      const { op, input } = await tool.resolve(args);
+      const data = await invoke(op.name, input);
+      return server.server.projectCallToolResult(
+        {
+          structuredContent: JSON.parse(JSON.stringify({ data })),
+          content: [
+            {
+              type: "text",
+              text: formatResult(op.name, data, { compact: true }),
+            },
+          ],
+        },
+        undefined,
+      );
+    } catch (error) {
+      const failure =
+        error instanceof OpError
+          ? error
+          : new OpError("internal", "An internal error occurred.");
+      return {
+        isError: true,
+        structuredContent: {
+          error: {
+            code: failure.code,
+            message: failure.message,
+            hint: failure.hint,
+            ...failure.details,
+          },
+        },
+        content: [{ type: "text", text: errorText(failure) }],
+      };
+    }
+  });
   return server;
 }

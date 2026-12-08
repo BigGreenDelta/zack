@@ -9,6 +9,8 @@ export {
   FakeExtractor,
   registerExtractor,
 } from "./ai/index.ts";
+export * from "./area-definitions.ts";
+export { areaDisabled, isAreaOn, readAreas, visibleManifest } from "./areas.ts";
 export type {
   Envelope,
   ErrorCode,

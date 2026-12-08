@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
@@ -911,15 +912,24 @@ const tagDelete = defineOp({
   input: z.strictObject({ tag: z.string().min(1).max(120), dryRun }),
   async handler(ctx, { tag, dryRun }) {
     human(ctx);
+    const areas = await readAreas(ctx.db);
     const [tasks, time, ideas, assets] = await Promise.all([
       ctx.db.query.task.findMany({ where: sql`${tag} = any(${s.task.tags})` }),
-      ctx.db.query.timeEntry.findMany({
-        where: sql`${tag} = any(${s.timeEntry.tags})`,
-      }),
-      ctx.db.query.idea.findMany({ where: sql`${tag} = any(${s.idea.tags})` }),
-      ctx.db.query.asset.findMany({
-        where: sql`${tag} = any(${s.asset.tags})`,
-      }),
+      areas.time
+        ? ctx.db.query.timeEntry.findMany({
+            where: sql`${tag} = any(${s.timeEntry.tags})`,
+          })
+        : [],
+      areas.ideas
+        ? ctx.db.query.idea.findMany({
+            where: sql`${tag} = any(${s.idea.tags})`,
+          })
+        : [],
+      areas.asse
+        ? ctx.db.query.asset.findMany({
+            where: sql`${tag} = any(${s.asset.tags})`,
+          })
+        : [],
     ]);
     if (time.length) owner(ctx);
     await protectTime(ctx, time);

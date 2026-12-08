@@ -1,7 +1,12 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { visibleInboxItems } from "../db/inbox.ts";
+import { readAreas, requireEnabled } from "../areas.ts";
+import {
+  inboxArea,
+  visibleInboxAreas,
+  visibleInboxItems,
+} from "../db/inbox.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -303,6 +308,7 @@ const inboxList = defineOp({
         and(
           eq(s.inboxItem.actorId, ctx.actor.id),
           visibleInboxItems(true),
+          visibleInboxAreas(await readAreas(ctx.db)),
           cleared ? undefined : isNull(s.inboxItem.clearedAt),
         ),
       )
@@ -350,6 +356,8 @@ const inboxClear = defineOp({
         and(eq(s.inboxItem.id, id), eq(s.inboxItem.actorId, ctx.actor.id)),
       );
     const item = found(row, "Inbox item");
+    const area = inboxArea(item);
+    if (area) requireEnabled(await readAreas(ctx.db), area);
     if (item.kind === "expiry" && !item.clearedAt)
       conflict(
         "Use task.extend or task.status trash to answer an expiry notice.",

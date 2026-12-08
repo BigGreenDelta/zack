@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
@@ -122,6 +123,7 @@ export async function provisionActor(
       .from(s.actor)
       .where(eq(s.actor.kind, "human"))
       .limit(1);
+    if (!first) await initializeAreas(tx);
     const handle = await availableHandle(
       user.email.split("@")[0],
       async (handle) =>
@@ -220,7 +222,10 @@ const me = defineOp({
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    return publicActor(ctx.actor, await isTimeOwner(ctx));
+    return publicActor(
+      ctx.actor,
+      (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx)),
+    );
   },
 });
 const list = defineOp({
@@ -258,7 +263,7 @@ const list = defineOp({
       )
       .orderBy(s.actor.handle);
     const actors = await (limit === undefined ? rows : rows.limit(limit));
-    const money = await isTimeOwner(ctx);
+    const money = (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx));
     return actors.map((actor) => publicActor(actor, money));
   },
 });
@@ -297,7 +302,13 @@ const update = defineOp({
       values.hourlyRateCents !== undefined ||
       values.costRateCents !== undefined ||
       values.dailyCapacityMinutes !== undefined;
-    if (timeFields) await timeOwner(ctx);
+    const time = await isAreaOn(ctx.db, "time");
+    if (timeFields) {
+      if (!time) throw areaDisabled("time");
+      await timeOwner(ctx);
+    }
+    if (values.slackUserId !== undefined && !(await isAreaOn(ctx.db, "slack")))
+      throw areaDisabled("slack");
     const timeOnly =
       timeFields &&
       newHandle === undefined &&
@@ -326,7 +337,7 @@ const update = defineOp({
         disabledAt:
           disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
       }),
-      await isTimeOwner(ctx),
+      time && (await isTimeOwner(ctx)),
     );
   },
 });

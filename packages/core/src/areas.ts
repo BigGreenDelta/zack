@@ -1,0 +1,70 @@
+import { eq } from "drizzle-orm";
+import {
+  type Area,
+  type AreaState,
+  areaEntities,
+  areaIds,
+  disabledAreaMessage,
+  namespaceArea,
+} from "./area-definitions.ts";
+import type { ManifestEntry } from "./contract.ts";
+import type { Db } from "./db/index.ts";
+import { workspaceArea } from "./db/schema.ts";
+import { OpError } from "./errors.ts";
+
+export function defaultAreas(value: string | undefined) {
+  const requested = value?.split(",").map((key) => key.trim()) ?? [];
+  return areaIds.filter((area) => requested.includes(area));
+}
+
+export async function initializeAreas(
+  db: Db,
+  value = process.env.ZACK_DEFAULT_AREAS,
+) {
+  const enabled = defaultAreas(value);
+  for (const area of areaIds) {
+    await db
+      .update(workspaceArea)
+      .set({ enabled: enabled.includes(area) })
+      .where(eq(workspaceArea.area, area));
+  }
+}
+
+export async function readAreas(db: Db): Promise<AreaState> {
+  const rows = await db
+    .select({ area: workspaceArea.area, enabled: workspaceArea.enabled })
+    .from(workspaceArea);
+  const values = new Map(rows.map(({ area, enabled }) => [area, enabled]));
+  return Object.fromEntries(
+    areaIds.map((id) => [id, values.get(id) ?? true]),
+  ) as AreaState;
+}
+
+export async function isAreaOn(db: Db, area: Area) {
+  const [row] = await db
+    .select({ enabled: workspaceArea.enabled })
+    .from(workspaceArea)
+    .where(eq(workspaceArea.area, area));
+  return row?.enabled ?? true;
+}
+
+export function requireEnabled(areas: AreaState, area: Area) {
+  if (!areas[area]) throw areaDisabled(area);
+}
+
+export function areaDisabled(area: Area) {
+  return new OpError("area_disabled", disabledAreaMessage(area));
+}
+
+export function visibleManifest(manifest: ManifestEntry[], areas: AreaState) {
+  return manifest.filter(({ name }) => {
+    const area = namespaceArea(name);
+    return area === "core" || (area !== undefined && areas[area]);
+  });
+}
+
+export function areaForEntity(entity: string) {
+  return areaIds.find((area) =>
+    (areaEntities[area] as readonly string[]).includes(entity),
+  );
+}

@@ -1,6 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
+import type { AreaState } from "../area-definitions.ts";
+import { isAreaOn, readAreas, visibleManifest } from "../areas.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
@@ -117,6 +119,19 @@ export const agentTools: AgentToolSpec[] = [
   })),
   extractTool,
 ];
+
+function availableAgentTools(areas: AreaState): AgentToolSpec[] {
+  return [
+    ...groupedTools(visibleManifest(manifest, areas), agentMayUse).map(
+      (tool) => ({
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.inputSchema as Record<string, unknown>,
+      }),
+    ),
+    extractTool,
+  ];
+}
 
 const maxResult = 5_000;
 function compact(value: unknown): unknown {
@@ -426,6 +441,7 @@ export async function runAgentTurn(options: {
     !!options.signal?.aborted ||
     turnStopped({ stopRequestedAt: row.at, meta: row.meta }, options.turnId);
   const stopped = async () => {
+    if (via === "slack" && !(await isAreaOn(db, "slack"))) return true;
     const [row] = await db
       .select({ at: s.agentSession.stopRequestedAt, meta: s.agentSession.meta })
       .from(s.agentSession)
@@ -984,7 +1000,7 @@ export async function runAgentTurn(options: {
       reply = await model.respond(
         {
           system: agentSystemPrompt,
-          tools: agentTools,
+          tools: availableAgentTools(await readAreas(runtime.db)),
           messages: windowed({ ...session, messages }),
           toolChoice: steps >= maxSteps - 1 ? "none" : "auto",
           maxTokens: 8_000,
