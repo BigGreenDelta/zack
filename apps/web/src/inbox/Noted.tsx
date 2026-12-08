@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useActors, useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -12,7 +13,9 @@ const text = {
   keepAll: "Alle festschreiben",
   readAll: "Alle abhaken",
   open: "Öffnen",
-  agent: "Agent",
+  review: "Durchsehen",
+  fold: "Zuklappen",
+  adoptAll: "Alle übernehmen",
 };
 
 /** The option a row's main button runs: the card's right-hand one. */
@@ -25,7 +28,8 @@ const dropOf = (card: Card): CardOption | undefined =>
  * Records and notes: things nobody waits for. A different form from the
  * pile on purpose: flat rows, grouped by who wrote them, with a sentence that
  * says what this is, one action for all and one per row. It sits under the
- * pile, never in it, and is not counted.
+ * pile, never in it, and is not counted. A harvest of many proposals is one
+ * row ("44 Vorschläge aus der Ernte") with "Durchsehen", not 44 rows.
  */
 export function Noted({
   cards,
@@ -37,10 +41,17 @@ export function Noted({
   onKeepAll: () => void;
 }) {
   const actors = useActors();
-  const projects = useProjects();
   if (!cards.length) return null;
+  const batches = new Map<string, Card[]>();
   const groups = new Map<string, Card[]>();
   for (const card of cards) {
+    if (card.batch) {
+      batches.set(card.batch.key, [
+        ...(batches.get(card.batch.key) ?? []),
+        card,
+      ]);
+      continue;
+    }
     const key = card.from?.handle ?? "";
     groups.set(key, [...(groups.get(key) ?? []), card]);
   }
@@ -51,7 +62,7 @@ export function Noted({
     <section
       aria-label={text.title}
       data-noted
-      className="mt-10 w-full rounded-[18px] max-md:mb-24 border border-dashed border-line p-4"
+      className="mt-10 w-full rounded-[18px] border border-dashed border-line p-4 max-md:mb-24"
     >
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -74,6 +85,9 @@ export function Noted({
         </button>
       </header>
       <div className="mt-3 grid gap-3">
+        {[...batches].map(([key, rows]) => (
+          <Batch key={key} rows={rows} onChoose={onChoose} />
+        ))}
         {[...groups].map(([handle, rows]) => {
           const actor = actors.byHandle.get(handle);
           return (
@@ -83,54 +97,9 @@ export function Noted({
                 {handle || text.title}
               </p>
               <ul className="grid">
-                {rows.map((card) => {
-                  const keep = keepOf(card);
-                  const drop = dropOf(card);
-                  const project = card.project
-                    ? projects.bySlug.get(card.project)
-                    : undefined;
-                  return (
-                    <li
-                      key={card.key}
-                      className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/60 py-2 first:border-t-0"
-                    >
-                      <div className="min-w-0 flex-1 basis-48">
-                        <p className="truncate text-[15px] leading-5 text-text">
-                          {card.title}
-                        </p>
-                        <p className="flex items-center gap-1.5 text-meta text-text-2">
-                          {timeAgo(card.at)}
-                          {project && (
-                            <>
-                              <Bead hue={projects.hue(project.slug)} />
-                              <span className="truncate">{project.name}</span>
-                            </>
-                          )}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {card.open && (
-                          <RowButton onClick={() => card.open?.()}>
-                            {text.open}
-                          </RowButton>
-                        )}
-                        {drop && (
-                          <RowButton onClick={() => onChoose(card, drop)}>
-                            {drop.label}
-                          </RowButton>
-                        )}
-                        {keep && (
-                          <RowButton
-                            strong
-                            onClick={() => onChoose(card, keep)}
-                          >
-                            {keep.label}
-                          </RowButton>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
+                {rows.map((card) => (
+                  <Row key={card.key} card={card} onChoose={onChoose} />
+                ))}
               </ul>
             </div>
           );
@@ -140,18 +109,108 @@ export function Noted({
   );
 }
 
+function Batch({
+  rows,
+  onChoose,
+}: {
+  rows: Card[];
+  onChoose: (card: Card, option: CardOption) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const label = rows[0]?.batch?.label(rows.length) ?? "";
+  return (
+    <div className="rounded-[14px] bg-fill-1 px-3 py-1">
+      <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1">
+        <p className="min-w-0 flex-1 basis-48 text-[15px] leading-5 text-text">
+          {label}
+        </p>
+        <div className="flex shrink-0 items-center gap-1">
+          <RowButton onClick={() => setOpen(!open)} expanded={open}>
+            {open ? text.fold : text.review}
+          </RowButton>
+          <RowButton
+            strong
+            onClick={() => {
+              for (const card of rows) {
+                const keep = keepOf(card);
+                if (keep) onChoose(card, keep);
+              }
+            }}
+          >
+            {text.adoptAll}
+          </RowButton>
+        </div>
+      </div>
+      {open && (
+        <ul className="grid border-t border-line/60">
+          {rows.map((card) => (
+            <Row key={card.key} card={card} onChoose={onChoose} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Row({
+  card,
+  onChoose,
+}: {
+  card: Card;
+  onChoose: (card: Card, option: CardOption) => void;
+}) {
+  const projects = useProjects();
+  const keep = keepOf(card);
+  const drop = dropOf(card);
+  const project = card.project ? projects.bySlug.get(card.project) : undefined;
+  return (
+    <li className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/60 py-2 first:border-t-0">
+      <div className="min-w-0 flex-1 basis-48">
+        <p className="truncate text-[15px] leading-5 text-text">{card.title}</p>
+        <p className="flex items-center gap-1.5 text-meta text-text-2">
+          {timeAgo(card.at)}
+          {project && (
+            <>
+              <Bead hue={projects.hue(project.slug)} />
+              <span className="truncate">{project.name}</span>
+            </>
+          )}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {card.open && (
+          <RowButton onClick={() => card.open?.()}>{text.open}</RowButton>
+        )}
+        {drop && (
+          <RowButton onClick={() => onChoose(card, drop)}>
+            {drop.label}
+          </RowButton>
+        )}
+        {keep && (
+          <RowButton strong onClick={() => onChoose(card, keep)}>
+            {keep.label}
+          </RowButton>
+        )}
+      </div>
+    </li>
+  );
+}
+
 function RowButton({
   children,
   strong,
+  expanded,
   onClick,
 }: {
   children: React.ReactNode;
   strong?: boolean;
+  expanded?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      aria-expanded={expanded}
       onClick={onClick}
       className={cx(
         "press min-h-11 rounded-control px-3 text-meta font-semibold outline-none focus-visible:outline-2 focus-visible:outline-strom",

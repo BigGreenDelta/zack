@@ -18,6 +18,8 @@ export type Roster = ReadonlyMap<
 export function isRecord(item: InboxItem, roster: Roster) {
   // Hearing that someone mentioned you needs nothing from you.
   if (item.kind === "mention") return true;
+  // Proposals harvested from a source: reviewed in bulk, never one by one.
+  if (item.kind === "draft" && item.sourceId) return true;
   if (item.kind !== "draft" || item.fromKind !== "agent") return false;
   const maker = item.from ? roster.get(item.from) : undefined;
   const target = item.assignee ? roster.get(item.assignee) : undefined;

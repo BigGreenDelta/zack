@@ -1,9 +1,11 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
 import type { ShortcutId } from "../keyboard/shortcuts";
+import { ApiError } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
-import { useMe } from "../shell/data";
+import { shellQueries, useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
 import { PickerCommand } from "../tasks/pickers";
 import { cx } from "../ui/cx";
@@ -81,6 +83,7 @@ export function Stack({
   const actions = useTaskActions();
   const cache = useInboxCache();
   const me = useMe();
+  const client = useQueryClient();
 
   const [view, setViewState] = useState<View>("stack");
   useEffect(() => setViewState(readView(me.id)), [me.id]);
@@ -204,8 +207,15 @@ export function Stack({
     cache(card.items, "hide");
     setArmed(null);
     setOpened(null);
-    void run().catch(() => {
+    void run().catch((error) => {
       history.current = history.current.filter((entry) => entry !== step);
+      // Already decided elsewhere (a second window, an agent): it is gone, not back.
+      if (error instanceof ApiError && error.code === "conflict") {
+        void client.invalidateQueries({
+          queryKey: shellQueries.inbox.queryKey,
+        });
+        return;
+      }
       cache(card.items, "show");
       setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
     });
@@ -327,13 +337,16 @@ export function Stack({
     const card = current();
     if (card?.replies?.length) replyEls.current.get(0)?.focus();
   });
-  useShortcut("inbox.detail", () => {
+  useShortcut("inbox.detail", (event) => {
     if (inList) {
       if (selectedCard) setOpened(selectedCard.key);
       return;
     }
     const card = current();
-    if (card) toggleDetail(card);
+    if (!card) return;
+    // On a question Enter is the recommended answer, like → ; D opens details.
+    if (event.key === "Enter" && card.question) void direct("right");
+    else toggleDetail(card);
   });
   useShortcut("inbox.open", () => current()?.open?.());
   useShortcut(

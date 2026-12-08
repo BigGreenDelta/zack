@@ -9,6 +9,7 @@ import { useTaskActions } from "../../tasks/actions";
 import { taskId } from "../../tasks/model";
 import { toast } from "../../ui/Toast";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
+import { deliveryLine } from "../delivery";
 import type { InboxItem } from "../model";
 
 /**
@@ -37,7 +38,7 @@ const text = {
     label: "Ändern",
     placeholder: "Was soll sich ändern?",
   },
-  reply: { label: "Antworten", placeholder: "Eigene Antwort" },
+  reply: { label: "Senden", placeholder: "Etwas anderes …" },
   secret: { label: "Zugangsdaten übergeben", placeholder: "Zugangsdaten" },
   done: "Erledigt",
   seen: "Gesehen",
@@ -45,7 +46,6 @@ const text = {
   deny: ["Ablehnen", undefined],
   recommended: "Empfohlen",
   undo: {
-    answered: "Beantwortet",
     approved: "Freigegeben",
     denied: "Abgelehnt",
     change: "Änderung erbeten",
@@ -380,7 +380,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                 answer(
                   row,
                   { selections: [...chosen, choice] },
-                  text.undo.answered,
+                  deliveryLine(row.from, row),
                 )
             : async () =>
                 setPicked({ ...picked, [row.id]: [...chosen, choice] }),
@@ -482,7 +482,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
               hint: option === q.recommended ? text.recommended : undefined,
               tone: option === q.recommended ? "primary" : undefined,
               swipe: option === q.recommended ? "right" : undefined,
-              run: () => answer(row, { reply: option }, text.undo.answered),
+              run: () =>
+                answer(row, { reply: option }, deliveryLine(row.from, row)),
             })),
         replies: terminalOnly
           ? undefined
@@ -491,7 +492,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                 ...text.reply,
                 maxLength: 240,
                 run: (value: string) =>
-                  answer(row, { reply: value }, text.undo.answered),
+                  answer(row, { reply: value }, deliveryLine(row.from, row)),
               },
               ...secretReply,
             ],

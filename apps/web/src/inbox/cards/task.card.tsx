@@ -57,6 +57,10 @@ const text = {
     idea_suggestion: "Änderung an der Idee übernehmen?",
     question: "Welche Option?",
   },
+  harvest: (count: number) =>
+    count === 1
+      ? "1 Vorschlag aus der Ernte"
+      : `${count} Vorschläge aus der Ernte`,
   why: {
     draft: (who: string) => `${who} schlägt dir diese Aufgabe vor.`,
     note: (who: string) =>
@@ -688,6 +692,13 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       body: body || undefined,
       ask,
       why,
+      batch:
+        kind === "draft" && lead.sourceId
+          ? {
+              key: `harvest:${lead.sourceId}`,
+              label: text.harvest,
+            }
+          : undefined,
       askTone: left !== null && left <= 1 ? "danger" : undefined,
       meta: [
         kind === "expiry" ? `Im Backlog seit ${timeAgo(oldest.createdAt)}` : "",

@@ -137,8 +137,8 @@ export const shortcuts = {
     group: "Inbox",
   },
   "inbox.detail": {
-    keys: ["Enter"],
-    label: "Details in der Karte",
+    keys: ["Enter", "d"],
+    label: "Empfohlene Antwort · sonst Details in der Karte",
     group: "Inbox",
   },
   "inbox.open": { keys: ["o"], label: "Aufgabe öffnen", group: "Inbox" },
