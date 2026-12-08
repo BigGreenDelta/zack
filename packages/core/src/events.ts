@@ -338,6 +338,13 @@ export class Audit {
 
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
+    if (
+      entity === "request" &&
+      !change.before?.stoppedAt &&
+      change.after?.stoppedAt &&
+      !change.after.answeredAt
+    )
+      conflict("This request was withdrawn. Create a new request if needed.");
     if (change.irreversible) return;
     await this.guard(entity, change.after, change.before);
     if (
@@ -540,14 +547,17 @@ function sameSnapshot(left: unknown, right: unknown): boolean {
   );
 }
 
-export function publicSnapshot(value: s.Snapshot | null, money = false) {
+export function publicSnapshot(
+  value: s.Snapshot | null,
+  money = false,
+  entity?: string,
+) {
   if (!value) return null;
-  const {
-    tokenHash: _tokenHash,
-    text: _sourceText,
-    email: _emailBlock,
-    ...data
-  } = value;
+  const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
+  const data =
+    !entity || entity === "source"
+      ? (({ text: _sourceText, ...clean }) => clean)(rest)
+      : rest;
   if (money) return data;
   const {
     hourlyRateCents: _hourly,

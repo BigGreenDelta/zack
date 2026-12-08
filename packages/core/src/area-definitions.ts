@@ -103,6 +103,7 @@ export const operationNamespaces = {
     "tag",
     "task",
     "timeline",
+    "todo",
     "token",
   ],
   time: ["client", "time"],

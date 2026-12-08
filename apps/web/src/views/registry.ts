@@ -1,6 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import type { Status, TaskFilter } from "../tasks/model";
-import { BoardView, columns } from "./BoardView";
+import { BoardView, openBoardStatuses } from "./BoardView";
 import { GraphView } from "./GraphView";
 import { ListView } from "./ListView";
 import { TableView } from "./TableView";
@@ -32,7 +32,7 @@ export const views = [
     label: "Board",
     component: BoardView,
     ownsStatus: true,
-    statuses: columns,
+    statuses: openBoardStatuses,
   },
   { id: "table", label: "Tabelle", component: TableView },
   { id: "graph", label: "Graph", component: GraphView, ownsStatus: true },

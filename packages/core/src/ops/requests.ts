@@ -96,7 +96,10 @@ const questionFields = {
   ),
 };
 
+const unanswered = and(isNull(request.answeredAt), isNull(request.stoppedAt));
+
 function state(row: Request, now: Date) {
+  if (row.question.withdrawal) return "withdrawn";
   if (row.answeredAt) return "answered";
   if (row.fallbackAt || Date.parse(row.deadline) <= +now) return "fallback";
   return "pending";
@@ -154,6 +157,8 @@ async function requestById(ctx: OpContext, id: string, actionable = false) {
   const area = requestArea(result);
   if (area && !(await isAreaOn(ctx.db, area))) throw areaDisabled(area);
   if (actionable) {
+    if (result.question.withdrawal)
+      conflict("This request was withdrawn. Create a new request if needed.");
     if (result.stoppedAt) conflict("This handoff was stopped.");
     if (result.closedAt)
       conflict("This request was closed when its task was trashed.");
@@ -189,8 +194,10 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
     .select()
     .from(actor)
     .where(eq(actor.id, recipientId));
-  if (!recipient || recipient.disabledAt)
+  if (!recipient || recipient.disabledAt) {
+    if (row.question.withdrawal) return;
     forbidden("This request has no active human recipient.");
+  }
   await assertRequestTaskVisible({ ...ctx, actor: recipient }, row.taskId);
   const [existing] = rerouted
     ? await ctx.db
@@ -198,11 +205,19 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
         .from(inboxItem)
         .where(eq(inboxItem.requestId, row.id))
     : [];
+  const withdrawn = row.question.withdrawal;
+  const notice = withdrawn
+    ? {
+        action: "withdrawn",
+        title: `Zurückgezogen · ${row.question.question} · @${withdrawn.by}: ${withdrawn.reason}`,
+      }
+    : undefined;
   const delivery = existing
     ? await ctx.audit.update("inbox_item", existing, {
         actorId: recipientId,
         clearedAt: null,
         action: `request-rerouted:${randomUUID()}`,
+        ...notice,
         createdAt: ctx.now.toISOString(),
       })
     : await ctx.audit.insert("inbox_item", {
@@ -211,7 +226,9 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
         taskId: row.taskId,
         requestId: row.id,
         title: row.question.question,
+        ...notice,
       });
+  if (withdrawn) return;
   const push = ctx.push ?? configuredPush;
   if (push)
     ctx.afterCommit.push(async (db) => {
@@ -423,7 +440,7 @@ const ask = defineOp({
   name: "request.ask",
   kind: "write",
   summary:
-    "Ask your person one question with options and your recommendation; it appears in their Inbox. Up to 6 requests per hour.",
+    "Ask your person one Inbox question with options and a recommendation.",
   input: z.strictObject({
     ...questionFields,
     to: actorRef.optional(),
@@ -540,8 +557,7 @@ function claimableNeeds(ctx: OpContext) {
     ne(request.requesterId, agent.id),
     isNull(request.targetId),
     isNull(request.routedAt),
-    isNull(request.answeredAt),
-    isNull(request.stoppedAt),
+    unanswered,
     gt(request.deadline, ctx.now.toISOString()),
     recentlyConnected(ctx, sql`${agent.id}::uuid`),
     requestTaskAvailable(request.taskId),
@@ -589,6 +605,10 @@ const list = defineOp({
     task: taskRef.optional(),
     open: z.boolean().optional(),
     handoffs: z.boolean().optional(),
+    outgoing: z
+      .boolean()
+      .optional()
+      .describe("Open questions and handoffs from you or your agents."),
     available: z.boolean().optional().describe("Needs you can claim."),
     before: recordId
       .optional()
@@ -596,6 +616,8 @@ const list = defineOp({
     limit: z.number().int().min(1).max(50).optional(),
   }),
   async handler(ctx, input) {
+    if (input.outgoing && input.available)
+      validation("Choose outgoing or available requests.");
     const runner = await isAreaOn(ctx.db, "runner");
     const taskId =
       input.task === undefined
@@ -619,7 +641,25 @@ const list = defineOp({
       .leftJoin(target, eq(target.id, request.targetId))
       .where(
         and(
-          input.available ? claimableNeeds(ctx) : requestParticipant(ctx),
+          input.outgoing
+            ? and(
+                or(
+                  eq(request.requesterId, ctx.actor.id),
+                  eq(actor.ownerId, ctx.actor.id),
+                ),
+                unanswered,
+                isNull(request.closedAt),
+                isNull(request.fallbackAt),
+                gt(request.deadline, ctx.now.toISOString()),
+                isNull(request.action),
+                isNull(request.approval),
+                isNull(request.prompt),
+                isNull(request.recoveryRunId),
+                requestTaskAvailable(request.taskId),
+              )
+            : input.available
+              ? claimableNeeds(ctx)
+              : requestParticipant(ctx),
           requestTaskVisibility(ctx, request.taskId),
           input.handoffs ? isNotNull(request.handoff) : undefined,
           runner ? undefined : coreRequest(),
@@ -627,7 +667,7 @@ const list = defineOp({
           taskId ? eq(request.taskId, taskId) : undefined,
           input.open
             ? and(
-                isNull(request.answeredAt),
+                unanswered,
                 requestTaskAvailable(request.taskId),
                 or(
                   gt(request.deadline, ctx.now.toISOString()),
@@ -693,7 +733,7 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
         eq(request.taskId, taskId),
         isNull(request.closedAt),
         or(
-          isNull(request.answeredAt),
+          unanswered,
           and(eq(request.verdict, "yes"), isNull(request.consumedAt)),
         ),
       ),
@@ -927,7 +967,12 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
 }
 
 export async function queueRequestOutcome(ctx: RunContext, row: Request) {
-  if (!row.runId || row.wokeAt || (!row.answeredAt && !row.fallbackAt)) return;
+  if (
+    !row.runId ||
+    row.wokeAt ||
+    (!row.answeredAt && !row.fallbackAt && !row.question.withdrawal)
+  )
+    return;
   const run = await ctx.db.query.agentRun.findFirst({
     where: and(
       eq(agentRun.id, row.runId),
@@ -1000,8 +1045,7 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
-  summary:
-    "Wait up to 12 seconds (seconds) for an answer or addressed events; call again to keep waiting.",
+  summary: "Poll up to 12s for answers or addressed events.",
   positional: ["id"],
   input: z.strictObject({
     id: recordId.optional(),
@@ -1075,7 +1119,7 @@ export async function requestBriefing(ctx: OpContext) {
         requestTaskVisibility(ctx, request.taskId),
         or(
           and(
-            isNull(request.answeredAt),
+            unanswered,
             lte(request.deadline, now),
             or(
               isNull(request.acknowledged),
@@ -1110,8 +1154,7 @@ async function reviewExpiredReleases(ctx: RunContext, filter?: SQLWrapper) {
         isNull(owner.disabledAt),
         isNull(actor.disabledAt),
         eq(request.decision, "standing"),
-        isNull(request.answeredAt),
-        isNull(request.stoppedAt),
+        unanswered,
         isNull(request.closedAt),
         isNull(request.fallbackAt),
         gt(request.deadline, ctx.now.toISOString()),
@@ -1153,7 +1196,7 @@ export async function sweepRequests(ctx: RunContext) {
       and(
         isNotNull(request.handoff),
         isNull(request.targetId),
-        isNull(request.answeredAt),
+        unanswered,
         isNull(request.fallbackAt),
         sql`${request.handoff}->>'ownerNotifiedAt' is null and ${request.handoff}->>'capability' is not null`,
         sql`${ctx.now.toISOString()}::timestamptz >= least(${request.createdAt} + interval '10 minutes', ${request.createdAt} + (${request.deadline} - ${request.createdAt}) / 2)`,
@@ -1172,7 +1215,7 @@ export async function sweepRequests(ctx: RunContext) {
           eq(request.riskyFallback, true),
           runner ? undefined : coreRequest(),
           isNull(request.remindedAt),
-          isNull(request.answeredAt),
+          unanswered,
           gt(request.deadline, ctx.now.toISOString()),
           lte(request.deadline, new Date(+ctx.now + 5 * 60_000).toISOString()),
           lte(request.createdAt, new Date(+ctx.now - 2 * 60_000).toISOString()),
@@ -1194,14 +1237,18 @@ export async function sweepRequests(ctx: RunContext) {
         remindedAt: ctx.now.toISOString(),
       });
       await ctx.audit.flush("Scheduled one deadline reminder.");
-      ctx.afterCommit.push((db) =>
-        sendPush(db, push, row.ownerId, {
+      ctx.afterCommit.push(async (db) => {
+        const current = await db.query.request.findFirst({
+          where: and(eq(request.id, row.id), unanswered),
+        });
+        if (!current) return;
+        await sendPush(db, push, row.ownerId, {
           title: "Frage läuft bald ab",
           body: row.question.question,
           path: `/inbox?r=${row.id}`,
           tag: `zack-request-${row.id}`,
-        }),
-      );
+        });
+      });
     }
   }
   const due = await ctx.db
@@ -1209,7 +1256,7 @@ export async function sweepRequests(ctx: RunContext) {
     .from(request)
     .where(
       and(
-        isNull(request.answeredAt),
+        unanswered,
         isNull(request.fallbackAt),
         runner ? undefined : coreRequest(),
         lte(request.deadline, ctx.now.toISOString()),
@@ -1243,7 +1290,7 @@ export async function rerouteUnavailableHandoffs(
     .where(
       and(
         targetId ? eq(request.targetId, targetId) : isNotNull(request.targetId),
-        isNull(request.answeredAt),
+        unanswered,
         gt(request.deadline, ctx.now.toISOString()),
         requestTaskAvailable(request.taskId),
         sql`exists(select 1 from ${actor} assignee where assignee.id=${request.targetId} and assignee.kind='agent')`,
@@ -1348,7 +1395,7 @@ async function handoffRoute(
 const handoff = defineOp({
   name: "request.handoff",
   kind: "write",
-  summary: "File a need; an exact capability can match an agent later.",
+  summary: "File a need; match agents by exact capability.",
   input: z.strictObject({
     idempotencyKey: z
       .string()
@@ -1668,7 +1715,7 @@ export async function routeWorkerNeeds(ctx: RunContext) {
         eq(request.targetId, ctx.actor.id),
         inArray(request.decision, releasedRequestDecisions),
         authorizedRelease(ctx.now, request.id),
-        isNull(request.answeredAt),
+        unanswered,
         gt(request.deadline, ctx.now.toISOString()),
         sql`${request.handoff}->>'workTaskId' is null`,
       ),
@@ -1832,16 +1879,98 @@ async function deliverCredential(ctx: RunContext, row: Request, value: string) {
   return null;
 }
 
+function withdrawalState(row: Request, now: Date) {
+  if (row.question.withdrawal) return "withdrawn";
+  if (row.closedAt) return "closed";
+  if (row.stoppedAt) return "stopped";
+  if (row.handoff?.returnedAt) return "returned";
+  if (row.decision === "denied") return "denied";
+  if (row.answeredAt && row.handoff) return "delivered";
+  return state(row, now);
+}
+
+async function withdraw(ctx: RunContext, row: Request, reason: string) {
+  const asker = await ctx.db.query.actor.findFirst({
+    where: eq(actor.id, row.requesterId),
+  });
+  if (
+    row.requesterId !== ctx.actor.id &&
+    !(asker?.kind === "agent" && asker.ownerId === ctx.actor.id)
+  )
+    forbidden(
+      "Only the asker or the owner of the asking agent can withdraw this request.",
+    );
+  const terminal = withdrawalState(row, ctx.now);
+  if (terminal !== "pending")
+    conflict(
+      `This request is ${terminal}. Read its outcome with request.list or create a new request.`,
+    );
+  if (row.action || row.approval || row.prompt || row.recoveryRunId)
+    conflict(
+      "This workflow is waiting for its own decision. Open its Inbox card.",
+    );
+  const withdrawal = {
+    actorId: ctx.actor.id,
+    by: ctx.actor.handle,
+    reason: requestText(reason),
+  };
+  if (row.handoff?.workTaskId) {
+    const work = await ctx.db.query.task.findFirst({
+      where: eq(task.id, row.handoff.workTaskId),
+    });
+    const started = await ctx.db.query.agentRun.findFirst({
+      where: and(
+        eq(agentRun.taskId, row.handoff.workTaskId),
+        isNotNull(agentRun.firstLaunchedAt),
+      ),
+      columns: { id: true },
+    });
+    if (
+      started ||
+      work?.assignmentTakenAt ||
+      row.handoff.recoveredRunId ||
+      work?.status === "doing" ||
+      work?.status === "review" ||
+      work?.status === "done"
+    )
+      conflict(
+        "This handoff is already in progress. Let the recipient finish or ask an involved owner to stop it explicitly.",
+      );
+    if (work && work.status !== "trash") {
+      const { transition } = await import("./tasks.ts");
+      await transition(ctx, work, "trash");
+    }
+  }
+  const changed = await ctx.audit.update("request", row, {
+    stoppedAt: ctx.now.toISOString(),
+    question: { ...row.question, withdrawal },
+  });
+  await taskReceipt(
+    ctx,
+    row,
+    `Zurückgezogen von @${withdrawal.by}: ${withdrawal.reason}`,
+  );
+  await notifyOwner(ctx, changed, true);
+  await queueRequestOutcome(ctx, changed);
+  return presentation(changed, ctx.now);
+}
+
 const stop = defineOp({
   name: "request.stop",
   kind: "write",
-  summary: "Stop a handoff or revoke its delivery.",
+  summary:
+    "Withdraw with a reason as soon as you no longer need the answer; owners can stop a handoff or revoke delivery without a reason.",
   positional: ["id"],
-  input: z.strictObject({ id: recordId }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({
+    id: recordId,
+    reason: line(240, "Why it is no longer needed.").optional(),
+  }),
+  async handler(ctx, { id, reason }) {
     const row = await requestById(ctx, id);
+    if (reason) return withdraw(ctx, row, reason);
+    if (!row.handoff || ctx.actor.id === row.requesterId)
+      validation("Provide a short reason to withdraw the request.");
     if (
-      !row.handoff ||
       ctx.actor.kind !== "human" ||
       ![row.ownerId, row.reviewerId].includes(ctx.actor.id)
     )
@@ -1903,7 +2032,7 @@ const setAutonomy = defineOp({
         and(
           preset === "approval" ? undefined : eq(request.ownerId, ctx.actor.id),
           isNotNull(request.handoff),
-          isNull(request.answeredAt),
+          unanswered,
           gt(request.deadline, ctx.now.toISOString()),
           preset === "approval"
             ? inArray(request.decision, ["preset", "standing"])
@@ -2061,7 +2190,7 @@ export const capabilityProfile = defineOp({
         and(
           eq(request.targetId, current.id),
           eq(request.decision, "standing"),
-          isNull(request.answeredAt),
+          unanswered,
           gt(request.deadline, ctx.now.toISOString()),
         ),
       );
@@ -2101,7 +2230,7 @@ export async function assignedHandoffs(ctx: OpContext) {
         requestTaskAvailable(request.taskId),
         authorizedRelease(ctx.now, request.id),
         inArray(request.decision, releasedRequestDecisions),
-        isNull(request.answeredAt),
+        unanswered,
         gt(request.deadline, ctx.now.toISOString()),
       ),
     )
@@ -2213,15 +2342,13 @@ const approval = defineOp({
 const takeover = defineOp({
   name: "request.takeover",
   kind: "write",
-  summary: "Request one human action.",
+  summary: "Send one action to your human owner's Inbox.",
   input: z.strictObject({
-    instruction: line(160),
+    instruction: line(160, "Action and result location (160 chars max)."),
     previousRunId: recordId
       .optional()
-      .describe(
-        "Deduplicate a runner request to make a lost branch available.",
-      ),
-    where: line(160),
+      .describe("Retry key for lost-branch recovery."),
+    where: line(160, "URL or location (160 chars max)."),
     task: taskRef.optional(),
     deadline: datetime,
   }),
@@ -2313,7 +2440,7 @@ const clarify = defineOp({
       .where(
         and(
           eq(request.taskId, linked.id),
-          isNull(request.answeredAt),
+          unanswered,
           gt(request.deadline, ctx.now.toISOString()),
           sql`${request.clarify} is not null`,
         ),

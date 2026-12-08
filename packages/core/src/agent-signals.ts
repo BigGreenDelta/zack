@@ -26,6 +26,7 @@ export function outcomeData(
   >,
 ) {
   return {
+    withdrawn: row.question.withdrawal,
     answer:
       row.selections ??
       row.answer ??
@@ -83,6 +84,7 @@ export async function wakeTaskSession(
               ? eq(request.id, run.waitingRequestId)
               : undefined,
             or(
+              isNotNull(request.stoppedAt),
               isNotNull(request.answeredAt),
               isNotNull(request.fallbackAt),
               and(
@@ -150,6 +152,19 @@ export async function addressAgentChanges(
     if (!row) continue;
     const before = change.before;
     if (change.entity === "request") {
+      const withdrawn = row.stoppedAt && !before?.stoppedAt && !row.answeredAt;
+      if (
+        withdrawn &&
+        before?.targetId &&
+        ["once", "standing", "preset"].includes(String(before.decision))
+      )
+        add(
+          before.targetId,
+          null,
+          change.id,
+          "withdrawn",
+          "Handoff withdrawn. No work is needed.",
+        );
       if (
         (row.answeredAt !== before?.answeredAt && row.answeredAt) ||
         (row.fallbackAt !== before?.fallbackAt && row.fallbackAt) ||
@@ -161,9 +176,11 @@ export async function addressAgentChanges(
           row.taskId,
           change.id,
           "outcome",
-          entry.op === "request.return"
-            ? `Returned: ${row.answer}`
-            : `${entry.op} · read request.wait`,
+          withdrawn
+            ? "Request withdrawn · read request.wait"
+            : entry.op === "request.return"
+              ? `Returned: ${row.answer}`
+              : `${entry.op} · read request.wait`,
         );
       if (
         row.targetId &&
