@@ -1110,18 +1110,42 @@ const ideaPromote = defineOp({
     if (!resolvedReason)
       validation("Provide a decision reason when promoting an idea to Bauen.");
 
-    // S9: Reuse an already-completed promotion on retry (even when web resends `name`/`slug`).
+    // S9: Reuse an already-completed promotion only when the request matches the linked project;
+    // refuse conflicting requests with a clear message naming the linked project.
     let targetProject: typeof s.project.$inferSelect;
     const alreadyPromoted =
       existing.stage === "bauen" && Boolean(existing.projectId);
-    if (input.project) {
-      targetProject = await getProject(ctx, input.project);
-    } else if (alreadyPromoted && existing.projectId) {
+    if (alreadyPromoted && existing.projectId) {
       const [currentProj] = await ctx.db
         .select()
         .from(s.project)
         .where(eq(s.project.id, existing.projectId));
-      targetProject = found(currentProj, "Project");
+      const linked = found(currentProj, "Project");
+      const slugMatches = (requested: string) => {
+        if (requested === linked.slug) return true;
+        const suffix = `-i${existing.num}`;
+        const base = requested
+          .slice(0, Math.max(1, 80 - suffix.length))
+          .replace(/-+$/g, "");
+        return (
+          linked.slug === `${base || "idee"}${suffix}` ||
+          linked.slug.startsWith(`${base || "idee"}${suffix}-`)
+        );
+      };
+      const mismatched =
+        (input.project !== undefined && input.project !== linked.slug) ||
+        (input.slug !== undefined && !slugMatches(input.slug)) ||
+        (input.name !== undefined &&
+          input.name.slice(0, 120) !== linked.name) ||
+        (input.tier !== undefined && input.tier !== linked.tier);
+      if (mismatched) {
+        conflict(
+          `Idea I-${existing.num} is already promoted to project '${linked.slug}' (${linked.name}).`,
+        );
+      }
+      targetProject = linked;
+    } else if (input.project) {
+      targetProject = await getProject(ctx, input.project);
     } else if (existing.projectId && !input.slug && !input.name) {
       const [currentProj] = await ctx.db
         .select()
