@@ -1,10 +1,15 @@
 import { createECDH, createHash } from "node:crypto";
-import { and, count, eq, isNull } from "drizzle-orm";
+import { and, count, eq, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { sendNotification, WebPushError } from "web-push";
 import { readAreas } from "./areas.ts";
 import { visibleInboxAreas, visibleInboxItems } from "./db/inbox.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
+import { inboxRoleSql } from "./ops/records.ts";
+
+const badgeCreator = alias(s.actor, "badge_creator");
+const badgeAssignee = alias(s.actor, "badge_assignee");
 
 type Subscription = typeof s.pushSubscription.$inferSelect;
 type Message = { title: string; body: string; path: string; tag: string };
@@ -146,11 +151,15 @@ export async function sendPush(
     .select({ unread: count() })
     .from(s.inboxItem)
     .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+    .leftJoin(badgeCreator, eq(badgeCreator.id, s.task.creatorId))
+    .leftJoin(badgeAssignee, eq(badgeAssignee.id, s.task.assigneeId))
     .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
     .where(
       and(
         eq(s.inboxItem.actorId, actorId),
         isNull(s.inboxItem.clearedAt),
+        // The badge counts what waits for this person; records do not.
+        sql`${inboxRoleSql(s.inboxItem.kind, s.task, badgeCreator, badgeAssignee)} = 'blocker'`,
         visibleInboxItems(),
         visibleInboxAreas(await readAreas(db)),
       ),

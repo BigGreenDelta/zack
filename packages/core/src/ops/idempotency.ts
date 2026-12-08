@@ -42,13 +42,20 @@ export function fingerprint(
       : value && typeof value === "object"
         ? Object.fromEntries(
             Object.entries(value)
-              .filter(([name]) => name !== "idempotencyKey")
               .sort(([a], [b]) => (a < b ? -1 : 1))
               .map(([name, item]) => [name, sorted(item)]),
           )
         : value;
+  // Only the call's own replay key; a nested field of that name is input.
+  const top = parsed.data;
+  const data =
+    top && typeof top === "object" && !Array.isArray(top)
+      ? Object.fromEntries(
+          Object.entries(top).filter(([name]) => name !== "idempotencyKey"),
+        )
+      : top;
   return createHash("sha256")
-    .update(JSON.stringify(sorted(parsed.data) ?? null))
+    .update(JSON.stringify(sorted(data) ?? null))
     .digest("hex");
 }
 

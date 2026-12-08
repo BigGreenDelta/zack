@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import {
@@ -340,6 +340,113 @@ describe("one decision for blocker or record", () => {
     expect(result.mentions.notified).toEqual([owner.handle]);
     expect(await inbox()).toContainEqual(
       expect.objectContaining({ kind: "mention", task: task.num }),
+    );
+  });
+
+  it("still reaches its person when the blocker mentions only another agent", async () => {
+    const task = await callOp(context(helper), "task.create", {
+      title: "Renew the staging certificate",
+      assignee: owner.handle,
+      confirmed: true,
+    });
+    const result = await callOp(context(helper), "task.block", {
+      id: task.num,
+      text: `@${builder.handle} the certificate request fails; the DNS record is missing.`,
+    });
+    expect(result.mentions.notified).toEqual([builder.handle, owner.handle]);
+    expect(await inbox()).toContainEqual(
+      expect.objectContaining({ kind: "mention", task: task.num }),
+    );
+  });
+
+  it("never answers a task for another person's agent with that agent's own record", async () => {
+    const theirs = await callOp(context(stranger), "task.create", {
+      title: "Rotate the deploy keys",
+    });
+    const mine = await callOp(context(helper), "task.create", {
+      title: "Rotate the deploy keys",
+      assignee: stranger.handle,
+    });
+    expect(mine).not.toHaveProperty("duplicate");
+    expect(mine.num).not.toBe(theirs.num);
+    expect(
+      (await inbox(colleague)).find((item) => item.task === mine.num)?.role,
+    ).toBe("blocker");
+  });
+
+  it("lets an undo move a draft across the line only for a person", async () => {
+    const note = await callOp(context(helper), "task.create", {
+      title: "Tidy the release notes",
+    });
+    await callOp(context(owner), "task.assign", {
+      id: note.num,
+      assignee: owner.handle,
+    });
+    // An assignment an agent made before the rule existed, when records
+    // had no expiry yet.
+    const [event] = await database.db
+      .select()
+      .from(schema.event)
+      .where(eq(schema.event.op, "task.assign"))
+      .orderBy(desc(schema.event.at))
+      .limit(1);
+    await database.db
+      .update(schema.event)
+      .set({
+        actorId: helper.id,
+        changes: event.changes.map((change) =>
+          change.entity === "task" && change.before
+            ? { ...change, before: { ...change.before, expiresAt: null } }
+            : change,
+        ),
+      })
+      .where(eq(schema.event.id, event.id));
+    await expect(
+      callOp(context(helper), "history.revert", { id: event.id }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await callOp(context(owner, days(1)), "history.revert", { id: event.id });
+    const back = await callOp(context(), "task.get", { id: note.num });
+    expect(back).toMatchObject({ status: "draft", assigneeId: helper.id });
+    expect(Date.parse(back.expiresAt ?? "")).toBe(+days(8));
+  });
+
+  it("sweeps a record at its own deadline and a blocker after two weeks", async () => {
+    const record = await callOp(context(helper), "task.create", {
+      title: "Recheck the slow report query",
+    });
+    const blocker = await callOp(context(helper), "task.create", {
+      title: "Approve the report change",
+      assignee: owner.handle,
+    });
+    // An old record the migration gave a fresh week.
+    await database.db
+      .update(schema.task)
+      .set({ expiresAt: days(20).toISOString() })
+      .where(eq(schema.task.id, record.id));
+    await callOp(context(owner, days(15)), "sweep", {});
+    await expect(
+      callOp(context(), "task.get", { id: record.num }),
+    ).resolves.toMatchObject({ status: "draft" });
+    await expect(
+      callOp(context(), "task.get", { id: blocker.num }),
+    ).resolves.toMatchObject({ status: "trash" });
+  });
+
+  it("moves a removed agent's record under the same rules as an assignment", async () => {
+    const temp = await agent("temp", owner);
+    const note = await callOp(context(temp), "task.create", {
+      title: "Archive the old exports",
+    });
+    expect(note.expiresAt).not.toBeNull();
+    await callOp(context(owner), "agent.delete", { handle: temp.handle });
+    const moved = await callOp(context(), "task.get", { id: note.num });
+    expect(moved).toMatchObject({
+      status: "draft",
+      assigneeId: null,
+      expiresAt: null,
+    });
+    expect((await inbox()).find((item) => item.task === note.num)?.role).toBe(
+      "blocker",
     );
   });
 });

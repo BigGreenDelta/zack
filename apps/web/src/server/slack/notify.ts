@@ -1,6 +1,7 @@
 import {
   type Actor,
   canSeeRequestTask,
+  inboxRoleSql,
   invokeOp,
   isAreaOn,
   requestArea,
@@ -8,7 +9,8 @@ import {
   taskIsRecord,
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
 import { type Block, escapeSlack, slackClient } from "./client";
 import type { SlackConfig } from "./config";
@@ -23,8 +25,24 @@ const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
   timeZone: tz(),
 });
 
+const queuedCreator = alias(schema.actor, "queued_creator");
+const queuedAssignee = alias(schema.actor, "queued_assignee");
+
 /** Queues one DM job per new inbox item or resolved blocker; the job id dedupes. */
 export async function scanNotifications(runtime: Runtime) {
+  // An agent's own record waits for nobody, so it is never queued.
+  const records = runtime.db
+    .select({ id: schema.inboxItem.id })
+    .from(schema.inboxItem)
+    .innerJoin(schema.task, eq(schema.task.id, schema.inboxItem.taskId))
+    .innerJoin(queuedCreator, eq(queuedCreator.id, schema.task.creatorId))
+    .leftJoin(queuedAssignee, eq(queuedAssignee.id, schema.task.assigneeId))
+    .where(
+      and(
+        isNull(schema.inboxItem.clearedAt),
+        sql`${inboxRoleSql(schema.inboxItem.kind, schema.task, queuedCreator, queuedAssignee)} = 'record'`,
+      ),
+    );
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
     select case
@@ -38,6 +56,7 @@ export async function scanNotifications(runtime: Runtime) {
     where i.cleared_at is null
       and i.created_at > now() - interval '2 hours'
       and a.kind = 'human' and a.disabled_at is null
+      and i.id not in (${records})
     on conflict do nothing`);
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)

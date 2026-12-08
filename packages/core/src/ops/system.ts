@@ -70,7 +70,7 @@ import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
-import { inboxRoleSql } from "./records.ts";
+import { inboxRoleSql, recordDays, recordSql } from "./records.ts";
 import { visibleRequestEvent } from "./request-access.ts";
 import { effectiveActionPolicy } from "./request-policy.ts";
 import { expireCredentials } from "./request-secrets.ts";
@@ -84,7 +84,9 @@ import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
   listTasks,
+  moveDraft,
   requireBigTaskDowngradeOwner,
+  settleDraft,
   transition,
 } from "./tasks.ts";
 
@@ -1319,6 +1321,30 @@ const revert = defineOp({
     if (previous) conflict("This event has already been reverted.");
     if (!event.changes.length)
       conflict("This event changed nothing, so there is nothing to undo.");
+    // Undo moves a draft back under the same rule as assignment: only a
+    // person takes it across the record line, and it takes that role's expiry.
+    const drafts: string[] = [];
+    for (const { entity, id, before } of event.changes) {
+      if (entity !== "task" || before?.status !== "draft") continue;
+      const [current] = await ctx.db
+        .select()
+        .from(s.task)
+        .where(eq(s.task.id, id));
+      if (!current) continue;
+      const assignee =
+        typeof before.assigneeId === "string"
+          ? ((await ctx.db.query.actor.findFirst({
+              columns: { id: true, kind: true, ownerId: true },
+              where: eq(s.actor.id, before.assigneeId),
+            })) ?? null)
+          : null;
+      await moveDraft(ctx, current, {
+        status: "draft",
+        sourceId: typeof before.sourceId === "string" ? before.sourceId : null,
+        assignee,
+      });
+      drafts.push(id);
+    }
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
     for (const { entity, id, before, after } of event.changes) {
@@ -1409,6 +1435,7 @@ const revert = defineOp({
         throw error;
       }
     }
+    for (const draft of drafts) await settleDraft(ctx, draft);
     const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
       entity: event.entity,
       id: event.entityId,
@@ -1489,19 +1516,22 @@ const sweep = defineOp({
         result.trashed++;
       }
     }
+    // A record ends at its own deadline (recordDays, set when it became
+    // one); a blocker waits 14 days for its person.
+    const record = recordSql(s.task, recordCreator, recordAssignee);
     const drafts = await ctx.db
-      .select()
+      .select({ task: s.task })
       .from(s.task)
+      .innerJoin(recordCreator, eq(recordCreator.id, s.task.creatorId))
+      .leftJoin(recordAssignee, eq(recordAssignee.id, s.task.assigneeId))
       .where(
         and(
           eq(s.task.status, "draft"),
-          or(
-            lt(s.task.createdAt, daysAfter(ctx.now, -14).toISOString()),
-            // Abandoned records expire sooner (recordDays).
-            lt(s.task.expiresAt, stamp(ctx)),
-          ),
+          sql`case when ${record} then coalesce(${s.task.expiresAt} < ${stamp(ctx)}, ${s.task.createdAt} < ${daysAfter(ctx.now, -recordDays).toISOString()})
+            else ${s.task.createdAt} < ${daysAfter(ctx.now, -14).toISOString()} end`,
         ),
-      );
+      )
+      .then((rows) => rows.map((row) => row.task));
     for (const task of drafts) {
       await transition(ctx, task, "trash", { action: "sweep" });
       await ctx.audit.flush(`Trashed stale draft Z-${task.num}.`);

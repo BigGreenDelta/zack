@@ -13,12 +13,14 @@ type Db = OpContext["db"];
  * another person's agent or the shared board, or extracted from a source)
  * asks a person for their time and is a blocker.
  *
- * The Inbox list, prime's counts, web push, Slack messages and the Slack
- * digest, the sweep's expiry and draft reassignment all use these helpers.
+ * Creation and duplicate matching (arrival), assignment, undo and actor
+ * removal (moveDraft), the sweep, the Inbox list, prime, push and its badge,
+ * the chat agent's approval buttons, Slack's queue, DMs and digest all ask
+ * these helpers.
  */
 export const recordDays = 7;
 
-type Who = { id: string; kind: string; ownerId: string | null };
+export type Who = { id: string; kind: string; ownerId: string | null };
 type Draftish = { status: string; sourceId: string | null };
 
 export function isRecord(
