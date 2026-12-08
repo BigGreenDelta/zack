@@ -159,7 +159,9 @@ async function setCell(
   const manual = candidates.filter(
     (entry) =>
       entry.endedAt &&
-      (entry.source === "manual" || entry.cellDate === day) &&
+      (entry.recordedManually ||
+        entry.source === "manual" ||
+        entry.cellDate === day) &&
       !entry.invoiceRef &&
       Date.parse(entry.startedAt) >= localStart &&
       Date.parse(entry.endedAt) <= localEnd,
@@ -189,13 +191,26 @@ async function setCell(
   }
   const delta = desired - current;
   if (!delta && (text === undefined || !manual.length)) return current;
+  const fitsExtension = (entry: (typeof entries)[number]) => {
+    const oldEnd = spanEnd(entry, ctx.now);
+    const newEnd = oldEnd + delta * 1000;
+    return (
+      newEnd <= end &&
+      entries.every(
+        (other) =>
+          other.id === entry.id ||
+          Date.parse(other.startedAt) >= newEnd ||
+          spanEnd(other, ctx.now) <= oldEnd,
+      )
+    );
+  };
   const previous =
     manual.find(
       (entry) => entry.cellDate === day && seconds(entry) + delta >= 0,
     ) ??
     (delta <= 0
       ? manual.find((entry) => seconds(entry) + delta >= 0)
-      : undefined);
+      : manual.find(fitsExtension));
   if (delta < 0 && !previous)
     conflict(
       "Reducing this cell would change multiple entries or fixed time. Edit the entries individually.",
@@ -218,7 +233,7 @@ async function setCell(
     .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   let start = previous ? Date.parse(previous.startedAt) : localStart;
   // Shortening an existing interval preserves its start even if it overlaps other time.
-  if (!previous || delta > 0) {
+  if (!previous || (delta > 0 && !fitsExtension(previous))) {
     const fits =
       start + length <= end &&
       other.every(
@@ -255,6 +270,7 @@ async function setCell(
     await createEntry(ctx, config, person, target.project, {
       ...values,
       tags: [],
+      recordedManually: true,
       source: ctx.actor.kind === "agent" ? "agent" : "manual",
     });
   }

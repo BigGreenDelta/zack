@@ -29,6 +29,7 @@ import {
   timezone,
 } from "./calendar.ts";
 import {
+  calculations,
   entryView,
   getEntry,
   queryEntries,
@@ -228,6 +229,7 @@ const add = defineOp({
       tags: [...new Set(tags ?? [])],
       startedAt,
       endedAt,
+      recordedManually: true,
       source: ctx.actor.kind === "agent" ? "agent" : "manual",
     });
     return (await viewEntries(ctx, [entry], config, await isTimeOwner(ctx)))[0];
@@ -335,13 +337,33 @@ const split = defineOp({
       importFingerprint: ____,
       ...values
     } = entry;
+    const [invoiceRow] = entry.invoicedAt
+      ? await queryEntries(ctx, { entryIds: [id] })
+      : [];
+    const amounts = (start: number, end: number) => {
+      if (!invoiceRow) return {};
+      const { roundedSeconds, amountCents } = calculations(
+        ctx,
+        config,
+        invoiceRow,
+        true,
+        start,
+        end,
+      );
+      return {
+        invoiceBilledSeconds: roundedSeconds,
+        invoiceAmountCents: amountCents,
+      };
+    };
     const first = await ctx.audit.update("time_entry", entry, {
+      ...amounts(Date.parse(entry.startedAt), middle),
       endedAt: iso(at),
       cellDate: null,
       updatedAt: stamp(ctx),
     });
     const second = await ctx.audit.insert("time_entry", {
       ...values,
+      ...amounts(middle, Date.parse(entry.endedAt)),
       startedAt: iso(at),
       cellDate: null,
       updatedAt: stamp(ctx),
@@ -368,6 +390,13 @@ const list = defineOp({
     client: clientRef.optional(),
     task: taskRef.optional(),
     billable: placementFields.billable,
+    invoiceRef: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe("Filter by this invoice reference."),
     invoiced: z.boolean().optional().describe("Filter by invoiced status."),
     tag: z.string().optional().describe("Filter by exact tag."),
     limit,

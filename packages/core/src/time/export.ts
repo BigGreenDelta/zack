@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { validation } from "../errors.ts";
 import { saveAuditedFile } from "../files.ts";
 import { defineOp } from "../ops/define.ts";
+import { recordId } from "../ops/fields.ts";
 import { isTimeOwner, settings } from "./access.ts";
 import { dayAt, spanEnd, timezone } from "./calendar.ts";
 import { calculations, queryEntries } from "./entries.ts";
@@ -66,13 +68,13 @@ export function csv(sheet: Sheet, germanNumbers = false) {
       })
       .join(";");
   return `${[
-    sheet.title,
-    ...(sheet.header ?? []),
+    values([sheet.title]),
+    ...(sheet.header ?? []).map((text) => values([text])),
     "",
     values(sheet.table.columns),
     ...sheet.table.rows.map(({ cells }) => values(cells)),
     "",
-    ...(sheet.signature ?? []),
+    ...(sheet.signature ?? []).map((text) => values([text])),
   ].join("\r\n")}\r\n`;
 }
 const mimeByFormat = {
@@ -87,6 +89,21 @@ export const timeExport = defineOp({
   summary: "Generate a downloadable time report or invoice attachment.",
   input: z.strictObject({
     ...reportFields,
+    from: reportFields.from.optional(),
+    to: reportFields.to.optional(),
+    invoiceRef: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe("Export exactly the entries of this invoice."),
+    ids: z
+      .array(recordId)
+      .min(1)
+      .max(500)
+      .optional()
+      .describe("Export exactly these finished entry UUIDs."),
     kind: z
       .enum(["detailed", "summary", "leistungsnachweis"])
       .describe("Report layout."),
@@ -119,6 +136,8 @@ export const timeExport = defineOp({
       showAmounts,
       showTimes = true,
       ref,
+      invoiceRef,
+      ids,
       groupBy,
       rounding,
       ...filters
@@ -127,14 +146,51 @@ export const timeExport = defineOp({
     const config = await settings(ctx);
     const zone = timezone(ctx);
     const money = (showAmounts ?? true) && (await isTimeOwner(ctx));
-    const bounds = period(ctx, from, to);
-    const dataset = await queryEntries(ctx, {
-      ...bounds,
-      ...filters,
-      onlyFinished: true,
-      billable:
-        filters.billable ?? (kind === "leistungsnachweis" ? true : undefined),
-    });
+    if (ids && invoiceRef)
+      validation("Choose either entry IDs or an invoice reference.");
+    const exact = Boolean(ids || invoiceRef);
+    if (
+      exact &&
+      (from ||
+        to ||
+        Object.values(filters).some((value) => value !== undefined))
+    )
+      validation("Use an exact selection without dates or other filters.");
+    if (!exact && (!from || !to))
+      validation("Pass both dates, entry IDs or an invoice reference.");
+    const given = from && to ? period(ctx, from, to) : undefined;
+    const dataset = await queryEntries(
+      ctx,
+      exact
+        ? {
+            invoiceRef,
+            entryIds: ids,
+            onlyFinished: true,
+          }
+        : {
+            ...given,
+            ...filters,
+            onlyFinished: true,
+            billable:
+              filters.billable ??
+              (kind === "leistungsnachweis" ? true : undefined),
+          },
+    );
+    if (
+      exact &&
+      (!dataset.length || (ids && new Set(ids).size !== dataset.length))
+    )
+      validation("Choose an existing invoice or finished entries.");
+    const bounds =
+      given ??
+      dataset.reduce(
+        (range, { entry }) => ({
+          start: Math.min(range.start, Date.parse(entry.startedAt)),
+          end: Math.max(range.end, spanEnd(entry, ctx.now)),
+        }),
+        { start: Infinity, end: -Infinity },
+      );
+    const printedRef = ref ?? invoiceRef;
     const data = dataset
       .map((row) => {
         const start = Math.max(bounds.start, Date.parse(row.entry.startedAt));
@@ -382,7 +438,7 @@ export const timeExport = defineOp({
           ),
           ...metadata,
           ...(projects.length ? [`Projekte: ${projects.join(", ")}`] : []),
-          ...(ref ? [`Rechnungsnummer: ${ref}`] : []),
+          ...(printedRef ? [`Rechnungsnummer: ${printedRef}`] : []),
         ],
         table: {
           columns,

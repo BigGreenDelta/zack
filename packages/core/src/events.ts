@@ -309,6 +309,9 @@ export function publicSnapshot(value: s.Snapshot | null, money = false) {
     defaultRateCents: _default,
     inviteEmail: _email,
     importFingerprint: _fingerprint,
+    importRateCents: _importRate,
+    importCostRateCents: _importCost,
+    invoiceAmountCents: _invoiceAmount,
     ...visible
   } = data;
   return visible;

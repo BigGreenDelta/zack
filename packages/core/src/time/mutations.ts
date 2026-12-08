@@ -86,7 +86,7 @@ export async function createEntry(
     Entry,
     "taskId" | "description" | "startedAt" | "endedAt" | "tags" | "source"
   > &
-    Partial<Pick<Entry, "billable" | "cellDate">>,
+    Partial<Pick<Entry, "billable" | "cellDate" | "recordedManually">>,
 ) {
   const projectId = project?.id ?? null;
   const interval = {
@@ -124,16 +124,31 @@ export async function stopEntry(
     endedAt,
     description,
     updatedAt: stamp(ctx),
-    ...rates(
-      config,
-      await entryActor(ctx, entry.actorId),
-      await projectById(ctx, entry.projectId),
-    ),
+    ...(entry.source === "import"
+      ? {}
+      : rates(
+          config,
+          await entryActor(ctx, entry.actorId),
+          await projectById(ctx, entry.projectId),
+        )),
   });
 }
 
-export async function stopTaskTimer(ctx: RunContext, taskId: string) {
+export async function stopTaskTimer(
+  ctx: RunContext,
+  task: { id: string; title: string },
+) {
   const entry = await activeEntry(ctx, (await humanActor(ctx)).id);
-  if (entry?.taskId === taskId)
-    await stopEntry(ctx, await settings(ctx), entry, stamp(ctx));
+  if (entry?.taskId === task.id) {
+    const config = await settings(ctx);
+    await stopEntry(
+      ctx,
+      config,
+      entry,
+      stamp(ctx),
+      config.requireDescription && !entry.description.trim()
+        ? task.title
+        : undefined,
+    );
+  }
 }

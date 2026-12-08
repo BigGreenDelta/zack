@@ -15,7 +15,13 @@ import {
   stamp,
 } from "../ops/fields.ts";
 import { availableHandle } from "../ops/people.ts";
-import { linkedWeek, rates, settings, timeOwner } from "./access.ts";
+import {
+  frozenReason,
+  linkedWeek,
+  rates,
+  settings,
+  timeOwner,
+} from "./access.ts";
 import { iso } from "./calendar.ts";
 import { cents, clientRef, getClient } from "./master.ts";
 import { activeEntry } from "./mutations.ts";
@@ -151,6 +157,7 @@ class PreviewResult extends Error {
 
 async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
   const config = await settings(ctx);
+  const conflicts: { clockifyId: string; reason: string }[] = [];
   const clients = new Map<string, typeof s.client.$inferSelect>();
   const projects = new Map<string, typeof s.project.$inferSelect>();
   const people = new Map<string, typeof s.actor.$inferSelect>();
@@ -165,6 +172,7 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
     unchanged: 0,
     staleRunning: 0,
     runningConflict: 0,
+    frozenConflict: 0,
   };
   const money = (
     value: { amount: number; currency: string } | null | undefined,
@@ -360,6 +368,12 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       counts.unchanged++;
       continue;
     }
+    const locked = prior && (await frozenReason(ctx, prior, config));
+    if (locked) {
+      counts.frozenConflict++;
+      conflicts.push({ clockifyId: row.id, reason: locked });
+      continue;
+    }
     if (!endedAt) {
       const current = await activeEntry(ctx, person.id);
       if ((current && current.id !== prior?.id) || prior?.invoicedAt) {
@@ -368,6 +382,12 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       }
     }
     const currentRates = rates(config, person, project ?? null);
+    const samePlacement =
+      prior &&
+      prior.actorId === person.id &&
+      prior.projectId === (project?.id ?? null);
+    const importRateCents = money(row.rate) ?? null;
+    const importCostRateCents = money(row.cost) ?? null;
     const values = {
       actorId: person.id,
       projectId: project?.id ?? null,
@@ -378,8 +398,18 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       tags,
       externalRef,
       importFingerprint: fingerprint,
-      rateCents: money(row.rate) ?? currentRates.rateCents,
-      costRateCents: money(row.cost) ?? currentRates.costRateCents,
+      importRateCents,
+      importCostRateCents,
+      rateCents:
+        importRateCents ??
+        (samePlacement && prior.importRateCents === null
+          ? prior.rateCents
+          : currentRates.rateCents),
+      costRateCents:
+        importCostRateCents ??
+        (samePlacement && prior.importCostRateCents === null
+          ? prior.costRateCents
+          : currentRates.costRateCents),
       source: "import" as const,
       updatedAt: stamp(ctx),
       weekId: await linkedWeek(ctx, person.id, startedAt),
@@ -395,7 +425,7 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       counts.created++;
     }
   }
-  return { plan, counts };
+  return { plan, counts, conflicts };
 }
 
 const clockifyImport = defineOp({

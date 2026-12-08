@@ -22,7 +22,7 @@ import {
   taskRef,
 } from "../ops/fields.ts";
 import { type Entry, type Settings, subject } from "./access.ts";
-import { elapsed, iso, spanEnd } from "./calendar.ts";
+import { elapsed, iso, spanEnd, timezone } from "./calendar.ts";
 import { clientRef, getClient } from "./master.ts";
 
 const array = <T extends z.ZodType>(item: T, description: string) =>
@@ -45,6 +45,7 @@ export type Filters = z.infer<z.ZodObject<typeof filterFields>> & {
   taskIds?: string[];
   actorIds?: string[];
   entryIds?: string[];
+  invoiceRef?: string;
   onlyRunning?: boolean;
 };
 
@@ -113,11 +114,18 @@ export async function queryEntries(ctx: OpContext, f: Filters = {}) {
     .leftJoin(s.project, eq(s.timeEntry.projectId, s.project.id))
     .leftJoin(s.client, eq(s.project.clientId, s.client.id))
     .leftJoin(s.task, eq(s.timeEntry.taskId, s.task.id))
-    .leftJoin(s.timeWeek, eq(s.timeEntry.weekId, s.timeWeek.id))
+    .leftJoin(
+      s.timeWeek,
+      and(
+        eq(s.timeEntry.actorId, s.timeWeek.actorId),
+        sql`${s.timeWeek.week} = date_trunc('week', timezone(${timezone(ctx)}, ${s.timeEntry.startedAt}))::date`,
+      ),
+    )
     .where(
       and(
         actors ? inArray(s.timeEntry.actorId, actors) : undefined,
         f.entryIds ? inArray(s.timeEntry.id, f.entryIds) : undefined,
+        f.invoiceRef ? eq(s.timeEntry.invoiceRef, f.invoiceRef) : undefined,
         projects ? inArray(s.timeEntry.projectId, projects) : undefined,
         clients ? inArray(s.project.clientId, clients) : undefined,
         tasks ? inArray(s.timeEntry.taskId, tasks) : undefined,
@@ -163,23 +171,27 @@ export function calculations(
   const fullEnd = spanEnd(row.entry, ctx.now);
   const actual = elapsed(fullStart, fullEnd);
   const seconds = elapsed(Math.max(start, fullStart), Math.min(end, fullEnd));
-  const step = rounding
-    ? (row.client?.roundingMinutes ?? config.roundingMinutes) * 60
-    : 0;
-  const totalRounded = step
-    ? step *
-      (config.roundingMode === "up"
-        ? Math.ceil(actual / step)
-        : Math.round(actual / step))
-    : actual;
+  const minutes =
+    row.entry.invoiceRoundingMinutes ??
+    (rounding ? (row.client?.roundingMinutes ?? config.roundingMinutes) : 0);
+  const mode = row.entry.invoiceRoundingMode ?? config.roundingMode;
+  const step = minutes * 60;
+  const totalRounded =
+    row.entry.invoiceBilledSeconds ??
+    (step
+      ? step *
+        (mode === "up" ? Math.ceil(actual / step) : Math.round(actual / step))
+      : actual);
   const roundedRatio = (x: number, y: number, denominator: number) =>
     Number(
       (BigInt(x) * BigInt(y) + BigInt(Math.floor(denominator / 2))) /
         BigInt(denominator),
     );
-  const totalAmount = row.entry.billable
-    ? roundedRatio(totalRounded, row.entry.rateCents ?? 0, 3600)
-    : 0;
+  const totalAmount =
+    row.entry.invoiceAmountCents ??
+    (row.entry.billable
+      ? roundedRatio(totalRounded, row.entry.rateCents ?? 0, 3600)
+      : 0);
   const totalCost = roundedRatio(actual, row.entry.costRateCents ?? 0, 3600);
   // Allocate whole-entry cents and billed seconds over clipped ranges, conserving totals.
   const allocate = (total: number) =>
@@ -213,6 +225,9 @@ export function entryView(
     rateCents,
     costRateCents,
     importFingerprint: _,
+    importRateCents: _importRate,
+    importCostRateCents: _importCost,
+    invoiceAmountCents,
     ...entry
   } = row.entry;
   const { seconds, roundedSeconds, amountCents, costCents } = calculations(
@@ -223,6 +238,7 @@ export function entryView(
   const { roundingMinutes: __, ...client } = row.client ?? {};
   return {
     ...entry,
+    weekId: row.week?.id ?? null,
     startedAt: iso(entry.startedAt),
     endedAt: entry.endedAt ? iso(entry.endedAt) : null,
     person: row.person,

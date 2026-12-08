@@ -166,7 +166,7 @@ export function EntryForm({
   return (
     <form className="space-y-3.5" onSubmit={(event) => void submit(event)}>
       {!entry && (
-        <div className="flex gap-1" role="group" aria-label="Erfassungsart">
+        <div className="flex gap-1">
           <Button
             size="sm"
             variant={mode === "duration" ? "secondary" : "ghost"}

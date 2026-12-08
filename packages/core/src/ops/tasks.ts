@@ -337,7 +337,7 @@ export async function transition(
     (assigneeId === undefined || assigneeId === task.assigneeId)
   )
     return task;
-  if (next === "done") await stopTaskTimer(ctx, task.id);
+  if (next === "done") await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
     status: next,

@@ -69,18 +69,22 @@ export async function checkEditable(
   if (own.role === "owner") return;
   if (own.id !== entry.actorId)
     forbidden("Ask the workspace owner to change another person's time.");
+  const reason = await frozenReason(ctx, entry, config);
+  if (reason) conflict(reason);
+}
+export async function frozenReason(
+  ctx: OpContext,
+  entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
+  config: Settings,
+) {
   if (entry.invoiceRef)
-    conflict(
-      `Time is frozen by invoice ${entry.invoiceRef}. Ask the workspace owner to edit it.`,
-    );
+    return `Time is frozen by invoice ${entry.invoiceRef}. Ask the workspace owner to edit it.`;
   const zone = timezone(ctx);
   const start = Date.parse(entry.startedAt);
   const end = entry.endedAt ? Date.parse(entry.endedAt) : ctx.now.getTime();
   const day = dayAt(start, zone);
   if (config.lockedUntil && day <= config.lockedUntil)
-    conflict(
-      `Time is locked through ${config.lockedUntil}. Ask the workspace owner to edit it.`,
-    );
+    return `Time is locked through ${config.lockedUntil}. Ask the workspace owner to edit it.`;
   const weeks = await ctx.db.query.timeWeek.findMany({
     where: (w, { and, eq, gte, lte }) =>
       and(
@@ -91,9 +95,8 @@ export async function checkEditable(
       ),
   });
   if (weeks.length)
-    conflict(
-      `The week of ${weeks[0].week} is approved. Ask the workspace owner to reopen it.`,
-    );
+    return `The week of ${weeks[0].week} is approved. Ask the workspace owner to reopen it.`;
+  return null;
 }
 export async function linkedWeek(
   ctx: OpContext,

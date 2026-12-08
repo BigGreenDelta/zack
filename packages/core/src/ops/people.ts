@@ -46,7 +46,7 @@ export async function availableHandle(
 
 export async function provisionActor(
   db: Db,
-  user: { id: string; email: string; name: string },
+  user: { id: string; email: string; name: string; emailVerified?: boolean },
   bus?: EventBus,
 ) {
   const existing = await actorForUser(db, user.id);
@@ -64,6 +64,8 @@ export async function provisionActor(
           sql`lower(${s.actor.inviteEmail}) = lower(${user.email})`,
         ),
       );
+    if (invite && user.emailVerified !== true)
+      forbidden("Verify your email address to claim the invited person.");
     const [first] = await tx
       .select()
       .from(s.actor)

@@ -39,6 +39,9 @@ type Field = {
   description?: string;
   enum?: unknown[];
   items?: Field;
+  properties?: Fields;
+  required?: string[];
+  additionalProperties?: boolean | Field;
   anyOf?: Field[];
 };
 type Fields = Record<string, Field>;
@@ -89,12 +92,56 @@ function publicField(field: Field): Field {
     field.anyOf?.find((item) => item.type === "string") ??
     field.anyOf?.find((item) => item.type !== "null") ??
     field;
-  const { type, enum: values, items } = variant;
+  const {
+    type,
+    enum: values,
+    items,
+    properties,
+    required,
+    additionalProperties,
+  } = variant;
   return {
     type,
     enum: values,
     items: items ? publicField(items) : undefined,
+    properties,
+    required,
+    additionalProperties,
     description: field.description ?? variant.description,
+  };
+}
+
+function mergeFields(previous: Field, next: Field): Field {
+  if (
+    previous.type === "array" &&
+    next.type === "array" &&
+    previous.items &&
+    next.items
+  )
+    return { ...previous, items: mergeFields(previous.items, next.items) };
+  if (
+    previous.type !== next.type ||
+    (previous.type === "object" &&
+      JSON.stringify(previous.properties) !== JSON.stringify(next.properties))
+  ) {
+    const variants = [
+      ...(previous.anyOf ?? [previous]),
+      ...(next.anyOf ?? [next]),
+    ];
+    return {
+      anyOf: [
+        ...new Map(
+          variants.map((variant) => [JSON.stringify(variant), variant]),
+        ).values(),
+      ],
+    };
+  }
+  return {
+    ...previous,
+    enum:
+      previous.enum && next.enum
+        ? [...new Set([...previous.enum, ...next.enum])]
+        : undefined,
   };
 }
 
@@ -136,14 +183,7 @@ export function groupedTools(
         const field = publicField(schema);
         const fieldKey = wireKey(key);
         const previous = fields[fieldKey];
-        if (!previous) fields[fieldKey] = field;
-        else if (previous.type !== field.type)
-          fields[fieldKey] = {
-            anyOf: [...(previous.anyOf ?? [previous]), field],
-          };
-        else if (previous.enum && field.enum)
-          previous.enum = [...new Set([...previous.enum, ...field.enum])];
-        else if (!field.enum) delete previous.enum;
+        fields[fieldKey] = previous ? mergeFields(previous, field) : field;
       }
     }
     if (nullable)

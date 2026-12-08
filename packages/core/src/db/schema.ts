@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  bigint,
   boolean,
   check,
   customType,
@@ -554,6 +555,13 @@ export const timeEntry = pgTable(
     updatedAt: time("updated_at").notNull().defaultNow(),
     invoiceRef: text("invoice_ref"),
     invoicedAt: time("invoiced_at"),
+    invoiceBilledSeconds: bigint("invoice_billed_seconds", { mode: "number" }),
+    invoiceAmountCents: bigint("invoice_amount_cents", { mode: "number" }),
+    invoiceRoundingMinutes: integer("invoice_rounding_minutes"),
+    invoiceRoundingMode: roundingMode("invoice_rounding_mode"),
+    recordedManually: boolean("recorded_manually").notNull().default(false),
+    importRateCents: integer("import_rate_cents"),
+    importCostRateCents: integer("import_cost_rate_cents"),
     weekId: uuid("week_id").references(() => timeWeek.id),
     // Generated timesheet adjustments can be distinguished from timed work.
     cellDate: date("cell_date"),

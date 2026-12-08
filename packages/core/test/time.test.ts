@@ -128,8 +128,8 @@ it("restricts money and acting on behalf, including agent tokens and history", a
     actorId: member.id,
     seconds: 5400,
   });
+  expect(entry).not.toHaveProperty("rateCents");
   for (const actor of [member, memberAgent]) {
-    expect(entry).not.toHaveProperty("rateCents");
     expect(
       await callOp(ctx(actor), "project.get", { slug: "time-test" }),
     ).not.toHaveProperty("hourlyRateCents");
@@ -480,7 +480,20 @@ it("previews, imports, updates and atomically reverses Clockify batches", async 
     (actor) => actor.handle === "future",
   );
   expect(invited).toMatchObject({ signedIn: false });
-  expect(await provisionActor(database.db, signup)).toMatchObject({
+  await expect(provisionActor(database.db, signup)).rejects.toThrow(
+    "Verify your email",
+  );
+  expect(
+    (await callOp(ctx(), "actor.list", {})).find(
+      ({ handle }) => handle === "future",
+    )?.signedIn,
+  ).toBe(false);
+  const [verified] = await database.db
+    .update(schema.user)
+    .set({ emailVerified: true })
+    .where(eq(schema.user.id, signup.id))
+    .returning();
+  expect(await provisionActor(database.db, verified)).toMatchObject({
     id: invited?.id,
     userId: signup.id,
   });
@@ -610,11 +623,11 @@ it("preserves descriptive manual entries when increasing a grid cell", async () 
     from: "2026-04-09",
     to: "2026-04-09",
   });
-  expect(entries).toHaveLength(2);
+  expect(entries).toHaveLength(1);
   expect(entries).toContainEqual(
     expect.objectContaining({
       id: entry.id,
-      seconds: 3600,
+      seconds: 5400,
       description: "Original work",
       tags: ["keep"],
     }),
@@ -653,4 +666,205 @@ it("reports agent run wall time separately and keeps the billing currency attach
   await expect(
     callOp(ctx(), "time.settings_update", { currency: "USD" }),
   ).rejects.toThrow("frozen rate or invoice");
+});
+
+it("S1, S4, S10, S13 keep invoice totals, select exact lines, and undo submission across an invoice", async () => {
+  const values = {
+    project: "time-test",
+    actor: member.handle,
+    date: "2026-02-02",
+    duration: 7,
+  };
+  await callOp(ctx(), "time.settings_update", {
+    roundingMinutes: 6,
+    companyName: "=SUM(1,2)",
+  });
+  const billed = await callOp(ctx(), "time.add", {
+    ...values,
+    description: "Exact selection test",
+  });
+  const extra = await callOp(ctx(), "time.add", {
+    ...values,
+    description: "Other invoice line",
+  });
+  await callOp(ctx(), "time.invoice", { ref: "FROZEN-01", ids: [billed.id] });
+  await callOp(ctx(), "time.invoice", { ref: "FROZEN-02", ids: [extra.id] });
+  const submitted = await invokeOpWithEvents(ctx(member), "time.submit", {
+    week: values.date,
+  });
+  await callOp(ctx(member), "history.revert", {
+    id: submitted.events?.[0] as string,
+  });
+  await callOp(ctx(), "time.settings_update", { roundingMinutes: 15 });
+  const report = await callOp(ctx(), "time.report", {
+    from: values.date,
+    to: values.date,
+    groupBy: ["project"],
+    invoiced: true,
+  });
+  expect(report.totals).toMatchObject({
+    seconds: 840,
+    roundedSeconds: 1440,
+    amountCents: 4800,
+  });
+  for (const filter of [{ invoiceRef: "FROZEN-01" }, { ids: [billed.id] }]) {
+    const attachment = await callOp(ctx(), "time.export", {
+      kind: "leistungsnachweis",
+      format: "csv",
+      ...filter,
+    });
+    expect(attachment.text).toContain("Exact selection test");
+    expect(attachment.text).not.toContain("Other invoice line");
+    expect(attachment.text).toContain("'=SUM(1,2)");
+  }
+  expect(
+    (await callOp(ctx(member), "time.list", { invoiceRef: "FROZEN-01" }))
+      .entries[0],
+  ).not.toHaveProperty("invoiceAmountCents");
+  await callOp(ctx(), "time.settings_update", {
+    roundingMinutes: 0,
+    companyName: null,
+  });
+});
+
+it("S2 and S9 extend and clear agent-entered manual time", async () => {
+  await callOp(ctx(), "time.settings_update", { roundingMinutes: 6 });
+  const cell = { date: "2026-02-10", project: "time-test" };
+  const entry = await callOp(ctx(memberAgent), "time.add", {
+    ...cell,
+    duration: 7,
+  });
+  await callOp(ctx(member), "time.set", { ...cell, duration: 8 });
+  const { entries } = await callOp(ctx(), "time.list", {
+    from: cell.date,
+    to: cell.date,
+  });
+  expect(entries).toMatchObject([
+    { id: entry.id, seconds: 480, roundedSeconds: 720 },
+  ]);
+  await callOp(ctx(member), "time.set", { ...cell, duration: 0 });
+  expect(
+    (await callOp(ctx(), "time.list", { from: cell.date, to: cell.date }))
+      .entries,
+  ).toHaveLength(0);
+  await callOp(ctx(), "time.settings_update", { roundingMinutes: 0 });
+});
+
+it("S3 and S7 preserve frozen Clockify records and imported rates", async () => {
+  const date = "2026-02-16";
+  const project = "import-rates";
+  await callOp(ctx(), "project.create", {
+    slug: project,
+    name: "Import rates",
+    tier: "firma",
+    hourlyRateCents: 8100,
+  });
+  const base = {
+    people: [
+      {
+        id: "rate-person",
+        name: "Rates Test",
+        email: "rates-test@example.test",
+      },
+    ],
+    projects: [{ id: "rate-project", name: "Import rates", billable: true }],
+    map: { people: { "rate-person": member.handle } },
+  };
+  const work = {
+    actorId: "rate-person",
+    projectId: "rate-project",
+    billable: true,
+    description: "Before",
+    tags: [],
+  };
+  const fallback = {
+    ...work,
+    id: "rate-fallback",
+    start: `${date}T08:00:00Z`,
+    end: `${date}T09:00:00Z`,
+  };
+  const approved = {
+    ...work,
+    id: "rate-approved",
+    start: `${date}T09:00:00Z`,
+    end: `${date}T10:00:00Z`,
+  };
+  const running = {
+    ...work,
+    id: "rate-running",
+    start: "2026-04-20T08:00:00Z",
+    end: null,
+    rate: { amount: 5000, currency: "EUR" },
+    cost: { amount: 2000, currency: "EUR" },
+  };
+  await callOp(ctx(), "time.import", {
+    ...base,
+    entries: [fallback, approved, running],
+  });
+  await callOp(ctx(), "project.update", {
+    slug: project,
+    hourlyRateCents: 9900,
+  });
+  expect(
+    await callOp(ctx(), "time.stop", { actor: member.handle }),
+  ).toMatchObject({ rateCents: 5000, costRateCents: 2000 });
+  await callOp(ctx(), "time.import", {
+    ...base,
+    entries: [{ ...fallback, description: "Changed upstream" }],
+  });
+  const { entries } = await callOp(ctx(), "time.list", {
+    project,
+    from: date,
+    to: date,
+  });
+  const invoiced = entries.find(
+    (entry) => entry.description === "Changed upstream",
+  );
+  expect(invoiced?.rateCents).toBe(8100);
+  await callOp(ctx(), "time.invoice", {
+    ref: "LOCK-IMPORT",
+    ids: [invoiced?.id as string],
+  });
+  await callOp(ctx(member), "time.submit", { week: date });
+  await callOp(ctx(), "time.approve", { actor: member.handle, week: date });
+  for (const dryRun of [true, false]) {
+    const result = await callOp(ctx(), "time.import", {
+      ...base,
+      dryRun,
+      entries: [
+        { ...fallback, description: "Do not replace" },
+        { ...approved, description: "Also locked" },
+      ],
+    });
+    expect(result).toMatchObject({
+      counts: { frozenConflict: 2, updated: 0 },
+      eventId: null,
+    });
+    expect(result.conflicts.map(({ reason }) => reason)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("LOCK-IMPORT"),
+        expect.stringContaining("approved"),
+      ]),
+    );
+  }
+});
+
+it("S11 completes a task when its timer still needs a description", async () => {
+  const task = await callOp(ctx(), "task.create", {
+    title: "Complete with a timer",
+    project: "time-test",
+    assignee: member.handle,
+  });
+  await callOp(ctx(), "time.settings_update", { requireDescription: true });
+  await callOp(ctx(member), "time.start", {
+    task: task.num,
+    at: "2026-04-20T09:00:00Z",
+  });
+  expect(
+    await callOp(ctx(member), "task.status", { id: task.num, status: "done" }),
+  ).toMatchObject({ status: "done" });
+  expect(
+    (await callOp(ctx(), "time.list", { task: task.num })).entries[0],
+  ).toMatchObject({ description: task.title, seconds: 10800 });
+  await callOp(ctx(), "time.settings_update", { requireDescription: false });
 });

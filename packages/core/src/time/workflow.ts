@@ -21,7 +21,7 @@ import {
   timeBound,
   timezone,
 } from "./calendar.ts";
-import { getEntry, queryEntries } from "./entries.ts";
+import { calculations, getEntry, queryEntries } from "./entries.ts";
 import { assertMonday, findWeek, weekDate } from "./grid.ts";
 import { clientRef } from "./master.ts";
 import { projectById } from "./mutations.ts";
@@ -81,12 +81,6 @@ const submit = defineOp({
           actorId: person.id,
           week,
         });
-    for (const { entry } of entries)
-      if (
-        entry.weekId !== saved.id &&
-        monday(dayAt(entry.startedAt, timezone(ctx))) === week
-      )
-        await ctx.audit.update("time_entry", entry, { weekId: saved.id });
     await clearWeekCards(ctx, saved.id, "submitted");
     const owners = await ctx.db
       .select({ id: s.actor.id })
@@ -211,20 +205,24 @@ const invoice = defineOp({
         "Pass entry IDs or a from and to range with optional client or project.",
       );
     const bounds = from && to ? period(ctx, from, to) : undefined;
-    const entries = ids
-      ? await Promise.all([...new Set(ids)].map((id) => getEntry(ctx, id)))
-      : (
-          await queryEntries(ctx, {
+    if (ids) for (const id of new Set(ids)) await getEntry(ctx, id);
+    const config = await settings(ctx);
+    const rows = await queryEntries(
+      ctx,
+      ids
+        ? { entryIds: ids }
+        : {
             ...bounds,
             clients: client ? [client] : undefined,
             projects: project ? [project] : undefined,
             billable: true,
             invoiced: false,
             onlyFinished: true,
-          })
-        ).map(({ entry }) => entry);
+          },
+    );
     const changed = [];
-    for (const entry of entries) {
+    for (const row of rows) {
+      const { entry } = row;
       if (!entry.endedAt || !entry.billable || entry.invoiceRef) {
         if (entry.invoiceRef === ref) continue;
         conflict("Choose finished, billable, uninvoiced entries.");
@@ -237,7 +235,13 @@ const invoice = defineOp({
         conflict(
           "The range cuts through an entry. Split the entry or expand the range before invoicing.",
         );
+      const totals = calculations(ctx, config, row);
       await ctx.audit.update("time_entry", entry, {
+        invoiceBilledSeconds: totals.roundedSeconds,
+        invoiceAmountCents: totals.amountCents,
+        invoiceRoundingMinutes:
+          row.client?.roundingMinutes ?? config.roundingMinutes,
+        invoiceRoundingMode: config.roundingMode,
         invoiceRef: ref,
         invoicedAt: stamp(ctx),
       });
@@ -268,6 +272,10 @@ const uninvoice = defineOp({
       await ctx.audit.update("time_entry", entry, {
         invoiceRef: null,
         invoicedAt: null,
+        invoiceBilledSeconds: null,
+        invoiceAmountCents: null,
+        invoiceRoundingMinutes: null,
+        invoiceRoundingMode: null,
       });
       changed.push(entry.id);
     }
