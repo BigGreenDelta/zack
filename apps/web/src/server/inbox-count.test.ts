@@ -198,6 +198,12 @@ it("shows one number for the pile everywhere", async () => {
       title: "Export: 90 % des Budgets",
     },
     { actorId: owner.id, kind: "draft", taskId: harvested.id },
+    // 8. An agent this person connected: told, nothing to decide.
+    {
+      actorId: owner.id,
+      kind: "agent_connected",
+      title: "Claude Code ist verbunden",
+    },
   ]);
 
   // The web: the rows the Inbox loads, counted as header, rail and badge count.
@@ -219,6 +225,7 @@ it("shows one number for the pile everywhere", async () => {
   expect(role((row) => row.requestId === ended.id)).toBe("record");
   expect(role((row) => row.kind === "notice")).toBe("record");
   expect(role((row) => row.kind === "time_budget")).toBe("record");
+  expect(role((row) => row.kind === "agent_connected")).toBe("record");
   const answer = rows.filter((row) => row.title === "Pick the export format");
   expect(answer.map((row) => row.kind).sort()).toEqual(["answer", "assigned"]);
   expect(new Set(answer.map((row) => row.card)).size).toBe(1);
