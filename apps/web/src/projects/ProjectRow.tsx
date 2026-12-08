@@ -1,30 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { memo } from "react";
+import { useProjects } from "../shell/data";
 import { type Project, sideLabel } from "../tasks/model";
+import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconMore, IconPlus, IconTrash } from "../ui/icons";
 import { Menu } from "../ui/Menu";
-import { MetalFill } from "../ui/Metal";
 import { StandSnippet } from "./Stand";
-
-/** Rose gold dot for Sales, gunmetal for Produkt, a quiet dot otherwise. */
-export function ProjectMark({ project }: { project: Project }) {
-  if (project.tier === "produkt" && project.focus)
-    return (
-      <MetalFill
-        kind={project.focus === "sales" ? "rose" : "gunmetal"}
-        label={`Fokus ${sideLabel[project.focus]}`}
-        className="size-1.5 shrink-0 rounded-full"
-      />
-    );
-  return (
-    <span
-      aria-hidden="true"
-      className="size-1.5 shrink-0 rounded-full bg-text-3/60"
-    />
-  );
-}
 
 /** Open tasks of a product per side; the focus side reads brighter. */
 function SideSplit({
@@ -35,29 +18,32 @@ function SideSplit({
   focus: Project["focus"];
 }) {
   return (
-    <span className="flex items-center gap-4 text-meta tabular max-sm:gap-3">
-      {(["sales", "produkt"] as const).map((side) => (
-        <span
-          key={side}
-          className={cx(
-            "flex items-center gap-1.5 whitespace-nowrap",
-            focus === side || !focus ? "text-text-2" : "text-text-3",
-          )}
-        >
-          <MetalFill
-            kind={side === "sales" ? "rose" : "gunmetal"}
+    <>
+      <span className="text-meta tabular whitespace-nowrap text-text-2 sm:hidden">
+        {count.total ? `${count.total} offen` : "nichts offen"}
+      </span>
+      <span className="flex items-center gap-4 text-meta tabular max-sm:hidden">
+        {(["sales", "produkt"] as const).map((side) => (
+          <span
+            key={side}
             className={cx(
-              "h-3 w-[3px] shrink-0 rounded-full",
-              focus && focus !== side && "opacity-40",
+              "flex items-baseline gap-1.5 whitespace-nowrap",
+              focus === side || !focus ? "text-text-2" : "text-text-3",
             )}
-          />
-          <span className="max-sm:sr-only">{sideLabel[side]}</span>
-          <span className={focus === side ? "text-text" : undefined}>
-            {count[side]}
+          >
+            {sideLabel[side]}
+            <span
+              className={cx(
+                "font-semibold",
+                focus === side || !focus ? "text-text" : "text-text-2",
+              )}
+            >
+              {count[side]}
+            </span>
           </span>
-        </span>
-      ))}
-    </span>
+        ))}
+      </span>
+    </>
   );
 }
 
@@ -88,19 +74,18 @@ export const ProjectRow = memo(function ProjectRow({
   const count = project.open;
   const product = project.tier === "produkt";
   const pending = project.id.startsWith("temp-");
+  const { hue } = useProjects();
   return (
     <div
       data-project={project.slug}
       onPointerDown={() => onSelect(project)}
       className={cx(
-        "group relative flex min-h-[60px] items-center gap-3 rounded-card border py-2.5 pr-2 pl-3.5",
-        selected
-          ? "border-line-strong bg-surface"
-          : "border-transparent hover-fine:bg-white/[0.025]",
+        "group relative flex min-h-[64px] items-center gap-3.5 rounded-[16px] py-2.5 pr-2 pl-4 transition-[background-color] duration-150",
+        selected ? "glass-lit" : "hover-fine:bg-fill-1",
         pending && "opacity-60",
       )}
     >
-      <ProjectMark project={project} />
+      <Bead hue={hue(project.slug)} size={nested ? 8 : 11} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2">
           <Link
@@ -110,14 +95,14 @@ export const ProjectRow = memo(function ProjectRow({
             disabled={pending}
             onFocus={() => onSelect(project)}
             className={cx(
-              "min-w-0 truncate text-body font-medium text-text outline-none after:absolute after:inset-0 after:rounded-card focus-visible:after:ring-2 focus-visible:after:ring-chrome/50",
-              nested && "font-normal",
+              "min-w-0 truncate text-title font-semibold text-text outline-none after:absolute after:inset-0 after:rounded-[16px] focus-visible:after:outline-2 focus-visible:after:outline-strom",
+              nested && "text-body font-medium",
             )}
           >
             {project.name}
           </Link>
           {product && project.focus && (
-            <span className="shrink-0 text-meta whitespace-nowrap text-text-3">
+            <span className="shrink-0 text-[12.5px] font-medium whitespace-nowrap text-text-2 max-sm:hidden">
               Fokus {sideLabel[project.focus]}
             </span>
           )}

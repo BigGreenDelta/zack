@@ -132,8 +132,8 @@ export function History({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="Versionen">
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-5">
-        <h2 className="text-body font-medium">Versionen</h2>
+      <div className="flex h-[60px] shrink-0 items-center justify-between px-6 max-sm:h-14">
+        <h2 className="text-panel font-semibold">Versionen</h2>
         <SheetClose
           render={
             <Button
@@ -155,12 +155,12 @@ export function History({
                 aria-hidden="true"
                 className={
                   current
-                    ? "size-2 shrink-0 rounded-full bg-chrome"
-                    : "size-2 shrink-0 rounded-full border border-line-strong"
+                    ? "size-2.5 shrink-0 rounded-full bg-strom shadow-[0_0_10px_rgb(111_157_255/0.8)]"
+                    : "size-2.5 shrink-0 rounded-full border border-white/35"
                 }
               />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-meta text-text">
+                <span className="block truncate text-[14.5px] font-medium text-text">
                   <time
                     dateTime={new Date(parseTime(version.at)).toISOString()}
                     title={editedAt(version.at)}
@@ -170,7 +170,7 @@ export function History({
                   </time>
                   {current && <span className="text-text-3"> · aktuell</span>}
                 </span>
-                <span className="block truncate text-[12px] text-text-3">
+                <span className="block truncate text-[12.5px] text-text-2">
                   {actor ? <ActorName actor={actor} /> : `@${version.actor}`}
                   {version.title && <span> · {version.title}</span>}
                 </span>
@@ -183,7 +183,7 @@ export function History({
           return (
             <li key={version.id}>
               {current ? (
-                <div className="flex min-h-14 items-center gap-3 rounded-card px-3 py-2">
+                <div className="glass-lit flex min-h-14 items-center gap-3 rounded-[14px] px-3 py-2">
                   {content}
                 </div>
               ) : (
@@ -191,7 +191,7 @@ export function History({
                   type="button"
                   disabled={loading !== null}
                   onClick={() => void preview(version)}
-                  className="flex min-h-14 w-full items-center gap-3 rounded-card px-3 py-2 text-left outline-none transition-colors duration-150 hover-fine:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-chrome/50"
+                  className="flex min-h-14 w-full items-center gap-3 rounded-[14px] px-3 py-2 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid"
                 >
                   {content}
                 </button>

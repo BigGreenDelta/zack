@@ -147,7 +147,7 @@ function EntryDetail({
           <button
             type="button"
             onClick={() => openTask(taskNum)}
-            className="rounded-[4px] font-mono text-[12px] text-text-2 outline-none hover-fine:text-text hover-fine:underline focus-visible:ring-2 focus-visible:ring-chrome/50"
+            className="rounded-[4px] font-mono text-[12px] text-text-2 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid"
           >
             {taskId(taskNum)} öffnen
           </button>
@@ -221,7 +221,7 @@ const Row = memo(function Row({
           {showDate ? shortDate(entry.at) : ""}
         </span>
         <span
-          className="absolute flex -translate-x-1/2 items-center justify-center rounded-full border bg-bg"
+          className="absolute flex -translate-x-1/2 items-center justify-center rounded-full bg-[#0b0e20]"
           style={{
             left: SPINE_X,
             width: level === 3 ? 20 : 26,
@@ -232,9 +232,9 @@ const Row = memo(function Row({
             className={cx(
               "absolute inset-0 rounded-full border transition-colors duration-150",
               level === 1
-                ? "border-white/30 bg-raised"
-                : "border-line-strong bg-surface",
-              "group-hover:border-white/35",
+                ? "border-strom/70 bg-[rgb(111_157_255/0.2)] shadow-[0_0_14px_rgb(111_157_255/0.4)]"
+                : "border-line-strong bg-fill-1",
+              "group-hover:border-white/40",
             )}
           />
           <KindIcon
@@ -251,16 +251,16 @@ const Row = memo(function Row({
           />
         </span>
         <span
-          className="flex min-w-0 flex-1 items-baseline gap-2 rounded-control py-1 pr-2 transition-colors duration-150 group-hover:bg-white/[0.025] group-focus-visible:ring-2 group-focus-visible:ring-chrome/50"
+          className="flex min-w-0 flex-1 items-baseline gap-2 rounded-control py-1.5 pr-2.5 transition-colors duration-150 group-hover:bg-fill-1 group-focus-visible:ring-2 group-focus-visible:ring-strom"
           style={{ marginLeft: CONTENT_X - DATE_W - 8, paddingLeft: 8 }}
         >
           <span
             className={cx(
               "min-w-0 truncate",
               level === 1
-                ? "text-body font-medium text-text"
+                ? "text-title font-semibold text-text"
                 : level === 2
-                  ? "text-body text-text"
+                  ? "text-body font-medium text-text"
                   : "text-meta text-text-2",
             )}
           >
@@ -304,7 +304,7 @@ function GapMark({ gap, onZoomIn }: { gap: Gap; onZoomIn: () => void }) {
       {silent && (
         <span
           aria-hidden="true"
-          className="absolute inset-y-1 flex w-[5px] -translate-x-1/2 justify-center bg-bg"
+          className="absolute inset-y-1 flex w-[5px] -translate-x-1/2 justify-center bg-[#0b0e20]"
           style={{ left: SPINE_X }}
         >
           <span className="h-full w-0 border-l border-dashed border-white/20" />
@@ -318,7 +318,7 @@ function GapMark({ gap, onZoomIn }: { gap: Gap; onZoomIn: () => void }) {
           <button
             type="button"
             onClick={onZoomIn}
-            className="press rounded-full border border-line-strong bg-bg px-2.5 py-0.5 text-text-2 outline-none transition-colors duration-150 hover-fine:border-white/25 hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50"
+            className="press rounded-full bg-fill-2 px-3 py-1 font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid"
           >
             {gap.hidden} {gap.hidden === 1 ? "weiterer" : "weitere"}
           </button>
@@ -350,7 +350,7 @@ function ZoomControl({
   return (
     <div className="flex items-center gap-2">
       <Kbd shortcut="timeline.zoomOut" className="max-md:hidden" />
-      <fieldset className="flex items-center rounded-full border border-line-strong p-0.5">
+      <fieldset className="segmented">
         <legend className="sr-only">Zoom</legend>
         {([1, 2, 3] as const).map((level) => (
           <button
@@ -358,12 +358,7 @@ function ZoomControl({
             type="button"
             aria-pressed={zoom === level}
             onClick={() => onZoom(level)}
-            className={cx(
-              "press h-7 rounded-full px-3 text-meta whitespace-nowrap outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50 max-sm:px-2.5",
-              zoom === level
-                ? "bg-white/[0.08] text-text"
-                : "text-text-3 hover-fine:text-text-2",
-            )}
+            className="segment max-sm:px-2.5"
           >
             {levelLabel[level]}
           </button>
@@ -625,7 +620,7 @@ export function Timeline({
         >
           <span
             aria-hidden="true"
-            className="absolute top-3 bottom-0 w-px -translate-x-1/2 bg-[linear-gradient(to_bottom,var(--color-line-strong)_85%,transparent)]"
+            className="absolute top-3 bottom-0 w-px -translate-x-1/2 bg-[linear-gradient(to_bottom,rgb(111_157_255/0.7),var(--color-line-strong)_22%,var(--color-line-strong)_85%,transparent)]"
             style={{ left: SPINE_X }}
           />
           <div
@@ -633,14 +628,14 @@ export function Timeline({
             style={{ height: NOW_HEIGHT }}
           >
             <span
-              className="pr-1 text-right text-meta font-medium text-text-2"
+              className="pr-1 text-right text-meta font-semibold text-text"
               style={{ width: DATE_W }}
             >
               Heute
             </span>
             <span
               aria-hidden="true"
-              className="absolute size-2 -translate-x-1/2 rounded-full bg-text-2"
+              className="absolute size-2.5 -translate-x-1/2 rounded-full bg-strom shadow-[0_0_12px_var(--color-strom)]"
               style={{ left: SPINE_X }}
             />
           </div>

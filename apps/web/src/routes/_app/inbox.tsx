@@ -4,6 +4,7 @@ import { CardStack } from "../../inbox/CardStack";
 import { buildCards } from "../../inbox/model";
 import { PushHint } from "../../inbox/PushHint";
 import { shellQueries } from "../../shell/data";
+import { PageHeader } from "../../shell/PageHeader";
 import { taskQuery } from "../../tasks/queries";
 
 export const Route = createFileRoute("/_app/inbox")({
@@ -25,8 +26,8 @@ export const Route = createFileRoute("/_app/inbox")({
 function Inbox() {
   const items = useQuery(shellQueries.inbox).data ?? [];
   return (
-    <div className="flex min-h-full flex-col items-center justify-center overflow-x-clip px-4 py-10 max-sm:py-6">
-      <h1 className="sr-only">Inbox</h1>
+    <div className="mx-auto flex min-h-full w-full max-w-[604px] flex-col overflow-x-clip px-[22px] pb-10">
+      <PageHeader title="Inbox" className="pb-1 max-md:pb-1" />
       <PushHint unread={items.length} />
       <CardStack items={items} />
     </div>

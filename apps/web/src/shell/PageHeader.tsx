@@ -2,39 +2,46 @@ import type { ReactNode } from "react";
 import { cx } from "../ui/cx";
 
 /**
- * Page title (28 px) with an optional quiet meta line and actions on the
- * right. Sits at the top of the centered 760 px column.
+ * Page title (46 px, lit from above) with an optional quiet meta line, an
+ * `aside` at the right end of that line (the day blocks on Heute) and actions
+ * at the top right. Sits at the top of the centred column.
  */
 export function PageHeader({
   title,
   meta,
+  aside,
   actions,
   className,
 }: {
   title: ReactNode;
   meta?: ReactNode;
+  aside?: ReactNode;
   actions?: ReactNode;
   className?: string;
 }) {
   return (
-    <header
-      className={cx(
-        "flex items-end gap-4 pt-10 pb-6 max-sm:pt-6 max-sm:pb-4",
-        className,
-      )}
-    >
-      <div className="min-w-0 flex-1">
-        <h1 className="truncate text-page font-medium">{title}</h1>
-        {meta && <p className="mt-1 text-meta text-text-2">{meta}</p>}
+    <header className={cx("pt-[30px] pb-5 max-md:pt-5 max-md:pb-4", className)}>
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+        <h1 className="text-lit min-w-max flex-1 pb-1 text-page font-semibold max-md:text-[42px] max-md:leading-[46px]">
+          {title}
+        </h1>
+        {actions && (
+          <div className="flex shrink-0 items-center gap-2 pt-2 max-md:pt-1.5">
+            {actions}
+          </div>
+        )}
       </div>
-      {actions && (
-        <div className="flex shrink-0 items-center gap-2">{actions}</div>
+      {(meta || aside) && (
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-body text-text-2 max-md:text-lede">
+          {meta && <p className="min-w-0">{meta}</p>}
+          {aside}
+        </div>
       )}
     </header>
   );
 }
 
-/** The centered content column used by list pages. */
+/** The centred content column used by list pages. */
 export function PageColumn({
   children,
   wide = false,
@@ -45,7 +52,7 @@ export function PageColumn({
   return (
     <div
       className={cx(
-        "mx-auto w-full px-4 pb-24 sm:px-8",
+        "mx-auto w-full px-[22px] pb-32 sm:px-8",
         wide ? "max-w-[1264px]" : "max-w-[824px]",
       )}
     >

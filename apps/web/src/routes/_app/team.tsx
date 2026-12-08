@@ -8,8 +8,8 @@ import { TeamRuns } from "../../tasks/AgentRuns";
 import type { Actor, TaskCard, TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { Avatar } from "../../ui/Avatar";
+import { Bead } from "../../ui/Bead";
 import { cx } from "../../ui/cx";
-import { MetalFill } from "../../ui/Metal";
 
 const open: TaskFilter = {
   statuses: ["backlog", "todo", "doing", "review"],
@@ -128,11 +128,14 @@ function Counts({ work, handle }: { work: Work; handle: string }) {
     <Link
       to="/alle"
       search={{ wer: handle }}
-      className="tabular shrink-0 rounded-control px-1.5 py-0.5 text-meta text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50"
+      className="tabular shrink-0 rounded-full bg-fill-1 px-3 py-1 text-meta font-medium text-text outline-none transition-colors duration-150 hover-fine:bg-fill-3 focus-visible:outline-solid"
     >
       {work.open} offen
       {work.backlog > 0 && (
-        <span className="text-text-3"> · {work.backlog} im Backlog</span>
+        <span className="font-normal text-text-2 max-sm:hidden">
+          {" "}
+          · {work.backlog} im Backlog
+        </span>
       )}
     </Link>
   );
@@ -154,20 +157,20 @@ function PersonBlock({
   return (
     <section
       aria-label={agent ? person.handle : person.name}
-      className="mb-4 break-inside-avoid rounded-panel border border-line bg-white/[0.012] p-5 max-sm:p-4"
+      className="glass-tile mb-4 break-inside-avoid rounded-[22px] p-5 max-sm:p-[18px]"
     >
       <header className="flex items-center gap-3 pb-4">
         <Avatar actor={person} size="lg" me={me} />
         <div className="min-w-0 flex-1">
           <h2
             className={cx(
-              "truncate text-body font-medium",
-              agent && "font-mono text-[14px]",
+              "truncate text-title font-semibold",
+              agent && "font-mono text-[14.5px]",
             )}
           >
             {agent ? person.handle : person.name}
           </h2>
-          <p className="truncate text-meta text-text-3">
+          <p className="truncate text-meta text-text-2">
             {work.doing.length
               ? agent
                 ? "Agent"
@@ -190,12 +193,12 @@ function PersonBlock({
         <Group label="Blockiert" tasks={work.blocked} tone="warn" />
         <Group label="Wartet auf Freigabe" tasks={work.review} tone="gold" />
         {!work.open && (
-          <p className="text-meta text-text-3">Keine offenen Aufgaben.</p>
+          <p className="text-meta text-text-2">Keine offenen Aufgaben.</p>
         )}
       </div>
 
       {agents.length > 0 && (
-        <div className="mt-5 flex flex-col gap-3 border-t border-line pt-4">
+        <div className="relative mt-5 flex flex-col gap-3 rounded-[14px] bg-[rgb(8_10_24/0.32)] p-3.5 before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]">
           {agents.map(({ agent: bot, work: botWork }) => (
             <AgentLine key={bot.id} agent={bot} work={botWork} />
           ))}
@@ -212,13 +215,13 @@ function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-2.5">
         <Avatar actor={agent} size="sm" />
-        <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-text">
+        <span className="min-w-0 flex-1 truncate font-mono text-[13.5px] font-medium text-text">
           {agent.handle}
         </span>
         <Counts work={work} handle={agent.handle} />
       </div>
       {now ? (
-        <div className="pl-[34px]">
+        <div className="pl-[36px]">
           <TaskLine
             task={now}
             prefix={
@@ -232,7 +235,7 @@ function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
           />
         </div>
       ) : (
-        <p className="pl-[34px] text-meta text-text-3">Wartet auf Arbeit.</p>
+        <p className="pl-[36px] text-meta text-text-2">Wartet auf Arbeit.</p>
       )}
     </div>
   );
@@ -254,11 +257,11 @@ function Group({
     <div>
       <h3
         className={cx(
-          "pb-1 text-eyebrow font-medium uppercase",
+          "pb-1 text-eyebrow font-semibold",
           tone === "warn"
-            ? "text-warn"
+            ? "text-bernstein"
             : tone === "gold"
-              ? "text-gold"
+              ? "text-[#ff9a7e]"
               : "text-text-3",
         )}
       >
@@ -275,7 +278,7 @@ function Group({
         <Link
           to="/alle"
           search={{ wer: more.handle, status: "todo" }}
-          className="mt-0.5 inline-block rounded-control px-2 py-1 text-meta text-text-3 outline-none hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+          className="mt-0.5 -ml-2 inline-block rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid"
         >
           {more.count} weitere
         </Link>
@@ -300,30 +303,33 @@ function TaskLine({
     <button
       type="button"
       onClick={() => openTask(task.num)}
-      className="press group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-control px-2 py-1.5 text-left outline-none transition-colors duration-150 hover-fine:bg-white/[0.035] focus-visible:ring-2 focus-visible:ring-chrome/50"
+      className="press group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-[10px] px-2 py-[7px] text-left outline-none transition-colors duration-150 hover-fine:bg-fill-2 focus-visible:outline-solid"
     >
       <span className="flex w-full min-w-0 items-center gap-2">
         {task.priority === "high" && !task.blocker && (
-          <MetalFill
-            kind="gold"
-            label="Hohe Priorität"
-            className="h-3 w-[3px] shrink-0 rounded-full"
+          <span
+            role="img"
+            aria-label="Hohe Priorität"
+            className="edge-glut h-3.5 w-[3px] shrink-0 rounded-full"
           />
         )}
         {prefix && (
-          <span className="shrink-0 text-meta text-text-3">{prefix}</span>
+          <span className="shrink-0 text-meta text-text-2">{prefix}</span>
         )}
-        <span className="min-w-0 flex-1 truncate text-body text-text">
+        <span className="min-w-0 flex-1 truncate text-body font-medium text-text">
           {task.title}
         </span>
         {project && (
-          <span className="max-w-[40%] shrink-0 truncate text-meta text-text-3 max-sm:hidden">
-            {project.name}
+          <span className="flex max-w-[40%] shrink-0 items-center gap-1.5 text-meta text-text-2 max-sm:hidden">
+            <Bead hue={projects.hue(project.slug)} />
+            <span className="truncate">{project.name}</span>
           </span>
         )}
       </span>
       {task.blocker && tone === "warn" && (
-        <span className="truncate text-meta text-warn">{task.blocker}</span>
+        <span className="truncate text-meta text-bernstein">
+          {task.blocker}
+        </span>
       )}
     </button>
   );

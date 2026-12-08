@@ -59,7 +59,7 @@ async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
 
 async function loseChangedRun(ctx: RunContext, task: Task, run: Run) {
   const message =
-    "Agent run lost because the task project or assignee changed.";
+    "Lauf beendet: Projekt oder Zuständigkeit der Aufgabe haben sich geändert.";
   await addComment(ctx, task, { body: message });
   return ctx.audit.update("agent_run", run, {
     state: "lost",
@@ -107,7 +107,7 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     const task = await taskForRun(ctx, run);
     if (await scopeChanged(ctx, task, run)) {
       await loseChangedRun(ctx, task, run);
-      await ctx.audit.flush("Agent run lost because its task changed.");
+      await ctx.audit.flush("Lauf beendet: Die Aufgabe hat sich geändert.");
       continue;
     }
     const t3 = run.executor === "t3";
@@ -115,8 +115,8 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     const message = t3
       ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
       : cancelled
-        ? "Agent run cancelled after its lease expired."
-        : "Agent run lost its lease.";
+        ? "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
+        : "Lauf verloren: Der Runner hat sich nicht mehr gemeldet.";
     await ctx.audit.update("agent_run", run, {
       state: t3 ? "blocked" : cancelled ? "cancelled" : "lost",
       endedAt: stamp(ctx),
@@ -220,11 +220,23 @@ const heartbeat = defineOp({
       (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run))
         ? stamp(ctx)
         : null);
-    return ctx.audit.update("agent_run", run, {
-      leaseUntil: lease(ctx, run.deadline),
-      cancelRequestedAt,
-      externalRef,
-    });
+    const leaseUntil = lease(ctx, run.deadline);
+    if (
+      cancelRequestedAt !== run.cancelRequestedAt ||
+      (externalRef !== undefined && externalRef !== run.externalRef)
+    )
+      return ctx.audit.update("agent_run", run, {
+        leaseUntil,
+        cancelRequestedAt,
+        externalRef,
+      });
+    // A plain renewal is not history: one entry per heartbeat would bury the rest.
+    const [renewed] = await ctx.db
+      .update(s.agentRun)
+      .set({ leaseUntil })
+      .where(eq(s.agentRun.id, run.id))
+      .returning();
+    return renewed;
   },
 });
 

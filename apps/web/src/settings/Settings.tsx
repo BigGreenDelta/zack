@@ -46,7 +46,7 @@ export function SettingsDialog() {
       open={isOpen}
       onOpenChange={setOpen}
       title="Einstellungen"
-      className="max-h-[calc(100dvh-32px)] w-[min(440px,calc(100vw-32px))] overflow-y-auto"
+      className="max-h-[calc(100dvh-var(--safe-top)-24px)] w-[min(460px,calc(100vw-32px))] overflow-y-auto overscroll-contain"
     >
       {isOpen && <SettingsForm close={() => setOpen(false)} />}
     </Dialog>
@@ -99,10 +99,10 @@ function SettingsForm({ close }: { close: () => void }) {
   };
 
   return (
-    <div className="flex flex-col gap-6 px-5 pt-5 pb-5">
+    <div className="flex flex-col gap-7 px-6 pt-5 pb-6">
       <form onSubmit={save} className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
-          <label htmlFor={nameId} className="text-meta text-text-2">
+          <label htmlFor={nameId} className="text-meta font-medium text-text-2">
             Name
           </label>
           <Input
@@ -114,7 +114,10 @@ function SettingsForm({ close }: { close: () => void }) {
           />
         </div>
         <div className="flex flex-col gap-1.5">
-          <label htmlFor={handleId} className="text-meta text-text-2">
+          <label
+            htmlFor={handleId}
+            className="text-meta font-medium text-text-2"
+          >
             Kürzel
           </label>
           <div className="relative">
@@ -148,10 +151,7 @@ function SettingsForm({ close }: { close: () => void }) {
       </form>
 
       <section aria-labelledby="sound" className="flex flex-col gap-1">
-        <h3
-          id="sound"
-          className="pb-1 text-eyebrow font-medium text-text-3 uppercase"
-        >
+        <h3 id="sound" className="pb-1 text-eyebrow font-semibold text-text-3">
           Töne auf diesem Gerät
         </h3>
         <Toggle
@@ -203,8 +203,8 @@ function Toggle({
   return (
     <label className="flex min-h-12 cursor-default items-center gap-4 rounded-control py-1.5">
       <span className="min-w-0 flex-1">
-        <span className="block text-body text-text">{label}</span>
-        <span className="block text-meta text-text-3">{hint}</span>
+        <span className="block text-body font-medium text-text">{label}</span>
+        <span className="block text-meta text-text-2">{hint}</span>
       </span>
       <input
         type="checkbox"
@@ -217,16 +217,16 @@ function Toggle({
       <span
         aria-hidden="true"
         className={cx(
-          "relative h-[22px] w-[38px] shrink-0 rounded-full border transition-colors duration-150 ease-[var(--ease-out)] peer-focus-visible:ring-2 peer-focus-visible:ring-chrome/60 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-bg",
+          "relative h-[26px] w-[44px] shrink-0 rounded-full transition-[background-color,box-shadow] duration-200 ease-[var(--ease-out)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-strom",
           checked
-            ? "border-transparent bg-text-2"
-            : "border-line-strong bg-white/[0.04]",
+            ? "bg-strom shadow-[inset_0_1px_0_rgb(255_255_255/0.3),0_0_14px_rgb(111_157_255/0.45)]"
+            : "bg-fill-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
         )}
       >
         <span
           className={cx(
-            "absolute top-1/2 left-[2px] size-4 -translate-y-1/2 rounded-full transition-transform duration-150 ease-[var(--ease-out)]",
-            checked ? "translate-x-4 bg-bg" : "bg-text-3",
+            "absolute top-[3px] left-[3px] size-5 rounded-full shadow-[0_1px_3px_rgb(0_0_12/0.5)] transition-[translate,background-color] duration-200 ease-[var(--ease-out)]",
+            checked ? "translate-x-[18px] bg-white" : "bg-text-2",
           )}
         />
       </span>

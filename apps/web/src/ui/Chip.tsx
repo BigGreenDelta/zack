@@ -3,19 +3,23 @@ import { cx } from "./cx";
 
 type Tone = "default" | "draft" | "gold" | "warn" | "danger" | "ok";
 
+const hair = "shadow-[inset_0_0_0_1px_var(--color-line)]";
 const tones: Record<Tone, string> = {
-  default: "border-line-strong text-text-2",
-  draft: "border-dashed border-text-3 text-text-2",
-  gold: "metal-ring border-transparent text-gold",
-  warn: "border-warn/35 text-warn",
-  danger: "border-danger/40 text-danger",
-  ok: "border-ok/35 text-ok",
+  default: cx("bg-fill-1 text-text-2", hair),
+  // Not yet real: dashed until a human approves it.
+  draft: "border border-dashed border-white/35 text-text-2",
+  // Needs the owner: lit by Glut.
+  gold: "bg-glut/15 text-[#ffd9cd] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
+  warn: "bg-bernstein/12 text-bernstein shadow-[inset_0_0_0_1px_rgb(255_196_90/0.36)]",
+  danger:
+    "bg-glut/15 text-[#ffd9cd] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
+  ok: "bg-minze/12 text-minze shadow-[inset_0_0_0_1px_rgb(98_230_180/0.34)]",
 };
 
 const chip =
-  "inline-flex h-6 max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-meta leading-none whitespace-nowrap";
+  "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full leading-none font-medium whitespace-nowrap";
 
-/** A small status pill. Gold is reserved for "needs the owner". */
+/** A small status pill. The Glut tone is reserved for "needs the owner". */
 export function Chip({
   tone = "default",
   icon,
@@ -29,8 +33,12 @@ export function Chip({
 }) {
   return (
     <span
-      className={cx(chip, tones[tone], className)}
-      data-metal={tone === "gold" ? "gold" : undefined}
+      className={cx(
+        chip,
+        "h-[26px] px-2.5 text-[13px]",
+        tones[tone],
+        className,
+      )}
     >
       {icon}
       <span className="truncate">{children}</span>
@@ -62,8 +70,8 @@ export function FieldChip({
       aria-label={empty ? label : undefined}
       className={cx(
         chip,
-        "press border-line-strong bg-white/[0.02] outline-none transition-[background-color,border-color,color] duration-150 hover-fine:border-white/25 hover-fine:bg-white/[0.06] focus-visible:border-chrome/70 focus-visible:ring-2 focus-visible:ring-chrome/25 data-[popup-open]:border-white/25 data-[popup-open]:bg-white/[0.07]",
-        empty ? "text-text-3" : "text-text",
+        "press h-[30px] gap-[7px] bg-fill-1 pr-3 pl-2.5 text-meta shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] transition-[background-color,box-shadow,color,transform] duration-150 ease-out hover-fine:bg-fill-3 data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)] pointer-coarse:h-[38px] pointer-coarse:pr-4 pointer-coarse:pl-3 pointer-coarse:text-body",
+        empty ? "text-text-2" : "text-text",
         className,
       )}
       {...props}

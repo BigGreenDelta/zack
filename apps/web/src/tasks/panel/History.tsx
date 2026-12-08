@@ -90,6 +90,14 @@ function describe(event: Event, byId: Map<string, Actor>) {
       return "hat einen Vorschlag übernommen";
     case "suggestion.dismiss":
       return "hat einen Vorschlag verworfen";
+    case "run.start":
+      return "hat die Arbeit begonnen";
+    case "run.heartbeat":
+      return "arbeitet weiter";
+    case "run.finish":
+      return "hat die Arbeit beendet";
+    case "run.cancel":
+      return "hat den Abbruch angefordert";
     case "history.revert":
       return "hat eine Änderung rückgängig gemacht";
     case "sweep":
@@ -136,7 +144,7 @@ export function History({ num }: { num: number }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="press -mx-2 flex items-center gap-1.5 rounded-control px-2 py-1 text-eyebrow font-medium uppercase text-text-3 outline-none hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+        className="press -mx-2 flex items-center gap-1.5 rounded-control px-2 py-1 text-meta font-semibold text-text-2 outline-none hover-fine:text-text-2 focus-visible:outline-solid"
       >
         <IconChevron
           size={12}
@@ -185,7 +193,7 @@ export function History({ num }: { num: number }) {
                       type="button"
                       aria-expanded={isOpen}
                       onClick={() => toggle(event.id)}
-                      className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50"
+                      className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid"
                     >
                       {line}
                     </button>

@@ -77,10 +77,27 @@ function watchTyping() {
   };
 }
 
+/**
+ * Enter on a focused control inside a task row belongs to that control: it
+ * cancels the run, ticks the ring or opens the row's menu. Only the row's own
+ * button (`data-row-open`) leaves Enter to the list, which opens the selected
+ * row.
+ */
+function rowControl(event: KeyboardEvent) {
+  return (
+    event.key === "Enter" &&
+    event.target instanceof Element &&
+    event.target.matches(
+      "[data-task] :is(button, a[href]):not([data-row-open])",
+    )
+  );
+}
+
 /** Runs the active handler of a shortcut; false when none took the event. */
 function dispatch(id: ShortcutId, event: KeyboardEvent) {
   const def: ShortcutDef = shortcuts[id];
   if (event.repeat && !def.repeat) return false;
+  if (rowControl(event)) return false;
   if (!def.inInputs && typingIn(event.target)) return false;
   if (!def.inInputs && quietLetter(event)) return false;
   const scope = activeScope();

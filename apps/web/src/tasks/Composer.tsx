@@ -14,13 +14,15 @@ import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
-import { Button } from "../ui/Button";
+import { Bead } from "../ui/Bead";
+import { Button, kbdOnChrome } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
-import { FieldMessage, Textarea } from "../ui/Input";
-import { IconPlus, WeightGlyph } from "../ui/icons";
+import { FieldMessage, field as fieldStyle, Textarea } from "../ui/Input";
+import { IconFlag, IconPlus, WeightGlyph } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { MetalFill } from "../ui/Metal";
+import { usePhone } from "../ui/media";
 import { toast } from "../ui/Toast";
 import { priorityLabel, sideLabel, taskId, weightLabel } from "./model";
 import {
@@ -87,7 +89,7 @@ function OptionList({
     <div
       id={id}
       role="listbox"
-      className="flex max-h-56 flex-col overflow-y-auto p-1"
+      className="flex max-h-56 flex-col overflow-y-auto overscroll-contain p-1"
     >
       {options.map((option, index) => (
         <div
@@ -102,8 +104,8 @@ function OptionList({
             if (!option.disabled) onPick(option);
           }}
           className={cx(
-            "flex h-8 shrink-0 items-center gap-2.5 rounded-control px-3 text-meta text-text select-none",
-            index === highlight && "bg-white/[0.08]",
+            "flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-3 text-[14.5px] text-text select-none pointer-coarse:h-11",
+            index === highlight && "bg-fill-3",
             option.disabled && "opacity-40",
             option.indent && "pl-7",
           )}
@@ -129,6 +131,10 @@ function OptionList({
   );
 }
 
+/** Brings a picker's options into view where the sheet scrolls (phones). */
+const reveal = (element: HTMLElement | null) =>
+  element?.scrollIntoView({ block: "nearest" });
+
 /**
  * New task: a single input over glass. Enter creates, Ctrl/⌘+Enter creates
  * and stays open. Tab walks Wer, Projekt, Seite, Gewicht, Prio. Inline tokens
@@ -145,8 +151,10 @@ export function Composer() {
       onOpenChange={(open) => !open && closeComposer()}
       title="Neue Aufgabe"
       hideTitle
-      placement="top"
-      metal
+      placement="dock"
+      // On a phone the sheet ends below the status bar and above the
+      // keyboard; the fields scroll inside it.
+      className="w-[min(680px,calc(100vw-32px))] rounded-[28px] max-sm:flex max-sm:max-h-[calc(100dvh-var(--keyboard)-var(--safe-top)-16px)] max-sm:flex-col sm:bottom-6"
     >
       {composer && (
         <ComposerForm
@@ -176,6 +184,7 @@ function ComposerForm({
   const client = useQueryClient();
   const openTask = useOpenTask();
   const mac = useMac();
+  const phone = usePhone();
   const listId = useId();
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const [title, setTitle] = useState("");
@@ -434,9 +443,12 @@ function ComposerForm({
               </span>
             ) : null;
           })(),
-    project: effective.project
-      ? projects.bySlug.get(effective.project)?.name
-      : null,
+    project: effective.project ? (
+      <span className="flex items-center gap-[7px]">
+        <Bead hue={projects.hue(effective.project)} />
+        {projects.bySlug.get(effective.project)?.name}
+      </span>
+    ) : null,
     side:
       product && effective.side ? (
         <span className="flex items-center gap-1.5">
@@ -455,9 +467,12 @@ function ComposerForm({
     ),
     priority: (
       <span className="flex items-center gap-1.5">
-        {effective.priority === "high" && (
-          <MetalFill kind="gold" className="h-3 w-[3px] rounded-full" />
-        )}
+        <IconFlag
+          size={13}
+          className={
+            effective.priority === "high" ? "text-glut" : "text-text-2"
+          }
+        />
         {priorityLabel[effective.priority]}
       </span>
     ),
@@ -465,226 +480,238 @@ function ComposerForm({
 
   const ready = !recording && (parsed.title.length > 0 || audio !== null);
 
+  const optionBox = "well mx-4 mt-2 rounded-[16px]";
   return (
-    <div className="flex flex-col">
-      <div className="px-5 pt-5">
-        <Textarea
-          ref={titleRef}
-          bare
-          autoFocus
-          aria-label="Titel der Aufgabe"
-          role="combobox"
-          aria-expanded={!!token}
-          aria-controls={token ? listId : undefined}
-          aria-activedescendant={
-            token && options.length ? `${listId}-${highlight}` : undefined
-          }
-          aria-invalid={!!error}
-          placeholder="Was steht an?"
-          value={title}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            setCaret(event.target.selectionStart);
-            setError(null);
-          }}
-          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-          onKeyDown={onTitleKey}
-          onFocus={() => setActive(null)}
-          className="text-panel font-medium"
-        />
-        <Textarea
-          bare
-          aria-label="Beschreibung"
-          placeholder="Details (optional)"
-          value={body}
-          onChange={(event) => setBody(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              void submit(true);
+    <div className="flex min-h-0 flex-col">
+      <span
+        aria-hidden="true"
+        className="mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-white/30 sm:hidden"
+      />
+      <div className="min-h-0 max-sm:overflow-y-auto max-sm:overscroll-contain">
+        <div className="px-6 pt-5 max-sm:px-5">
+          <Textarea
+            ref={titleRef}
+            bare
+            autoFocus
+            data-own-size
+            aria-label="Titel der Aufgabe"
+            role="combobox"
+            aria-expanded={!!token}
+            aria-controls={token ? listId : undefined}
+            aria-activedescendant={
+              token && options.length ? `${listId}-${highlight}` : undefined
             }
-          }}
-          onFocus={() => setActive(null)}
-          tabIndex={-1}
-          className="mt-1 max-h-40 overflow-y-auto text-body text-text-2"
-        />
-        <FieldMessage>{error}</FieldMessage>
-      </div>
-
-      {token && (
-        <div className="mx-3 mt-2 rounded-card border border-line bg-raised/80">
-          <OptionList
-            id={listId}
-            options={options}
-            highlight={highlight}
-            onPick={acceptToken}
-          />
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-1.5 px-5 pt-4">
-        {tabFields.map((field) => {
-          const disabled = field === "side" && !product;
-          const focused = active === field;
-          return (
-            <div key={field} className="relative">
-              <input
-                aria-label={fieldLabel[field]}
-                role="combobox"
-                aria-expanded={focused}
-                aria-controls={focused ? listId : undefined}
-                aria-activedescendant={
-                  focused && options.length
-                    ? `${listId}-${highlight}`
-                    : undefined
-                }
-                disabled={disabled}
-                value={focused ? query : ""}
-                onFocus={() => {
-                  setActive(field);
-                  setQuery("");
-                }}
-                onBlur={() =>
-                  setActive((current) => (current === field ? null : current))
-                }
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === "Enter" &&
-                    (event.metaKey || event.ctrlKey)
-                  ) {
-                    event.preventDefault();
-                    void submit(true);
-                    return;
-                  }
-                  const advance = () => {
-                    const order = [...tabFields].filter(
-                      (f) => f !== "side" || product,
-                    );
-                    const next = order[order.indexOf(field) + 1];
-                    if (next)
-                      document
-                        .querySelector<HTMLInputElement>(
-                          `[data-composer-field="${next}"]`,
-                        )
-                        ?.focus();
-                    else titleRef.current?.focus();
-                  };
-                  if (
-                    listKeys(event, (option) => {
-                      pick(field, option.value === NONE ? null : option.value);
-                      setQuery("");
-                      advance();
-                    })
-                  )
-                    return;
-                  if (
-                    event.key === "Backspace" &&
-                    !query &&
-                    field === "project"
-                  ) {
-                    pick("project", null);
-                  }
-                  if (event.key === "Escape" && query) {
-                    event.stopPropagation();
-                    setQuery("");
-                  }
-                }}
-                data-composer-field={field}
-                placeholder={focused ? "Suchen …" : undefined}
-                className={cx(
-                  "peer h-7 rounded-full border bg-white/[0.02] px-2.5 text-meta outline-none transition-[border-color,background-color,width] duration-150",
-                  focused
-                    ? "w-40 border-white/30 bg-white/[0.06] text-text placeholder:text-text-3"
-                    : "absolute inset-0 w-full cursor-pointer border-transparent text-transparent caret-transparent",
-                  disabled && "cursor-not-allowed",
-                )}
-              />
-              {!focused && (
-                <span
-                  aria-hidden="true"
-                  className={cx(
-                    "pointer-events-none flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-meta whitespace-nowrap",
-                    "border-line-strong peer-hover:border-white/25",
-                    disabled && "opacity-40",
-                    fieldDisplay[field] ? "text-text" : "text-text-3",
-                  )}
-                >
-                  {fieldDisplay[field] ?? fieldLabel[field]}
-                </span>
-              )}
-            </div>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setWithOptions(!withOptions)}
-          aria-pressed={withOptions}
-          className={cx(
-            "press flex h-7 items-center gap-1 rounded-full px-2.5 text-meta outline-none focus-visible:ring-2 focus-visible:ring-chrome/50",
-            withOptions ? "text-text" : "text-text-3 hover-fine:text-text-2",
-          )}
-        >
-          <IconPlus size={12} />
-          Antwortoptionen
-        </button>
-      </div>
-
-      {active && (
-        <div className="mx-3 mt-2 rounded-card border border-line bg-raised/80">
-          <OptionList
-            id={listId}
-            options={options}
-            highlight={highlight}
-            current={
-              active === "assignee"
-                ? effective.assignee === null
-                  ? NONE
-                  : (effective.assignee ?? me.handle)
-                : (effective[active] ?? NONE)
-            }
-            onPick={(option) => {
-              pick(active, option.value === NONE ? null : option.value);
-              setQuery("");
+            aria-invalid={!!error}
+            placeholder="Was steht an?"
+            value={title}
+            onChange={(event) => {
+              setTitle(event.target.value);
+              setCaret(event.target.selectionStart);
+              setError(null);
             }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+            onKeyDown={onTitleKey}
+            onFocus={() => setActive(null)}
+            className="text-[21px] leading-[27px] font-semibold tracking-[-0.015em] max-sm:text-[25px] max-sm:leading-[31px]"
           />
+          {/* Right under the title, where the caret is: a long description
+              below never pushes the suggestions out of sight, and nothing
+              scrolls, so the caret line stays where it is. */}
+          {token && (
+            <div className="well -mx-2 mt-2 mb-1 rounded-[16px] max-sm:-mx-1">
+              <OptionList
+                id={listId}
+                options={options}
+                highlight={highlight}
+                onPick={acceptToken}
+              />
+            </div>
+          )}
+          <Textarea
+            bare
+            aria-label="Beschreibung"
+            placeholder="Details (optional)"
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                void submit(true);
+              }
+            }}
+            onFocus={() => setActive(null)}
+            tabIndex={-1}
+            className="mt-1 max-h-40 overflow-y-auto text-body text-text-2"
+          />
+          <FieldMessage>{error}</FieldMessage>
         </div>
-      )}
 
-      {withOptions && (
-        <div className="grid gap-1.5 px-5 pt-3 sm:grid-cols-2">
-          {answers.map((answer, index) => (
-            <input
-              // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots
-              key={index}
-              aria-label={`Option ${index + 1}`}
-              placeholder={`Option ${index + 1}`}
-              maxLength={120}
-              value={answer}
-              onChange={(event) => {
-                const next = [...answers];
-                next[index] = event.target.value;
-                if (
-                  index === next.length - 1 &&
-                  next.length < 4 &&
-                  event.target.value
-                )
-                  next.push("");
-                setAnswers(next);
+        <div className="no-scrollbar flex items-center gap-1.5 px-6 pt-3.5 max-sm:overflow-x-auto max-sm:px-5 sm:flex-wrap">
+          {tabFields.map((field) => {
+            const disabled = field === "side" && !product;
+            const focused = active === field;
+            return (
+              <div key={field} className="relative shrink-0">
+                <input
+                  aria-label={fieldLabel[field]}
+                  role="combobox"
+                  aria-expanded={focused}
+                  aria-controls={focused ? listId : undefined}
+                  aria-activedescendant={
+                    focused && options.length
+                      ? `${listId}-${highlight}`
+                      : undefined
+                  }
+                  disabled={disabled}
+                  value={focused ? query : ""}
+                  onFocus={() => {
+                    setActive(field);
+                    setQuery("");
+                  }}
+                  onBlur={() =>
+                    setActive((current) => (current === field ? null : current))
+                  }
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      (event.metaKey || event.ctrlKey)
+                    ) {
+                      event.preventDefault();
+                      void submit(true);
+                      return;
+                    }
+                    const advance = () => {
+                      const order = [...tabFields].filter(
+                        (f) => f !== "side" || product,
+                      );
+                      const next = order[order.indexOf(field) + 1];
+                      if (next)
+                        document
+                          .querySelector<HTMLInputElement>(
+                            `[data-composer-field="${next}"]`,
+                          )
+                          ?.focus();
+                      else titleRef.current?.focus();
+                    };
+                    if (
+                      listKeys(event, (option) => {
+                        pick(
+                          field,
+                          option.value === NONE ? null : option.value,
+                        );
+                        setQuery("");
+                        advance();
+                      })
+                    )
+                      return;
+                    if (
+                      event.key === "Backspace" &&
+                      !query &&
+                      field === "project"
+                    ) {
+                      pick("project", null);
+                    }
+                    if (event.key === "Escape" && query) {
+                      event.stopPropagation();
+                      setQuery("");
+                    }
+                  }}
+                  data-composer-field={field}
+                  placeholder={focused ? "Suchen …" : undefined}
+                  className={cx(
+                    "peer h-[30px] rounded-full px-3 text-meta outline-none pointer-coarse:h-[38px]",
+                    focused
+                      ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)] placeholder:text-text-2"
+                      : "absolute inset-0 w-full cursor-pointer text-transparent caret-transparent opacity-0",
+                    disabled && "cursor-not-allowed",
+                  )}
+                />
+                {!focused && (
+                  <span
+                    aria-hidden="true"
+                    className={cx(
+                      "pointer-events-none flex h-[30px] items-center gap-1.5 rounded-full bg-fill-1 px-3 text-meta font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] transition-colors duration-150 peer-hover:bg-fill-3 pointer-coarse:h-[38px] pointer-coarse:px-4 pointer-coarse:text-body",
+                      disabled && "opacity-40",
+                      fieldDisplay[field] ? "text-text" : "text-text-2",
+                    )}
+                  >
+                    {fieldDisplay[field] ?? fieldLabel[field]}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setWithOptions(!withOptions)}
+            aria-pressed={withOptions}
+            className={cx(
+              "press flex h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 text-meta font-medium whitespace-nowrap outline-none focus-visible:outline-solid pointer-coarse:h-[38px]",
+              withOptions ? "text-text" : "text-text-2 hover-fine:text-text",
+            )}
+          >
+            <IconPlus size={12} />
+            Antwortoptionen
+          </button>
+        </div>
+
+        {active && (
+          <div key={active} ref={reveal} className={optionBox}>
+            <OptionList
+              id={listId}
+              options={options}
+              highlight={highlight}
+              current={
+                active === "assignee"
+                  ? effective.assignee === null
+                    ? NONE
+                    : (effective.assignee ?? me.handle)
+                  : (effective[active] ?? NONE)
+              }
+              onPick={(option) => {
+                pick(active, option.value === NONE ? null : option.value);
+                setQuery("");
               }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void submit(event.metaKey || event.ctrlKey);
-                }
-              }}
-              className="h-9 rounded-control border border-line bg-raised px-3 text-meta text-text outline-none placeholder:text-text-3 focus:border-white/25"
             />
-          ))}
-        </div>
-      )}
+          </div>
+        )}
 
-      <div className="px-5 pt-3">
+        {withOptions && (
+          <div className="grid gap-1.5 px-6 pt-3 max-sm:px-5 sm:grid-cols-2">
+            {answers.map((answer, index) => (
+              <input
+                // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots
+                key={index}
+                aria-label={`Option ${index + 1}`}
+                placeholder={`Option ${index + 1}`}
+                maxLength={120}
+                value={answer}
+                onChange={(event) => {
+                  const next = [...answers];
+                  next[index] = event.target.value;
+                  if (
+                    index === next.length - 1 &&
+                    next.length < 4 &&
+                    event.target.value
+                  )
+                    next.push("");
+                  setAnswers(next);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void submit(event.metaKey || event.ctrlKey);
+                  }
+                }}
+                className={cx(fieldStyle, "h-10 rounded-[12px]")}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-3 px-6 pt-4 pb-5 max-sm:flex-wrap max-sm:px-5 max-sm:pt-6 max-sm:pb-[max(20px,var(--safe-bottom))]">
         <VoiceRecorder
           key={incomingAudio.revision}
           file={audio}
@@ -692,28 +719,22 @@ function ComposerForm({
           onActive={setRecording}
           busy={create.isPending}
         />
-      </div>
-      <div className="mt-4 flex items-center gap-3 border-t border-line px-5 py-3 text-[12px] text-text-3">
-        <span className="hidden items-center gap-1.5 sm:flex">
+        <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-[12.5px] text-text-3 lg:flex">
           <Kbd keys={["Tab"]} /> Felder
-        </span>
-        <span className="hidden items-center gap-1.5 sm:flex">
-          <span className="font-mono text-text-2">@ # ! /</span> Kürzel
-        </span>
-        <span className="hidden items-center gap-1.5 md:flex">
-          <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} /> und weiter
+          <span className="ml-2 font-mono text-text-2">@ # ! /</span> Kürzel
+          <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} className="ml-2" /> und weiter
         </span>
         <Button
           variant="primary"
-          size="sm"
-          className="ml-auto"
+          size={phone ? "lg" : "md"}
+          className="shrink-0 max-lg:ml-auto"
           disabled={!ready || create.isPending}
           onClick={() => void submit(false)}
         >
-          {audio ? "Speichern" : "Anlegen"}{" "}
+          {audio ? "Speichern" : "Anlegen"}
           <Kbd
             keys={["↵"]}
-            className="[&_kbd]:border-black/15 [&_kbd]:bg-black/[0.06] [&_kbd]:text-[#2a2e35] [&_kbd]:shadow-none"
+            className={cx("-mr-1.5 max-sm:hidden", kbdOnChrome)}
           />
         </Button>
       </div>

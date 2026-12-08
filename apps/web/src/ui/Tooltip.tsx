@@ -44,7 +44,7 @@ export function Tooltip({
       />
       <Base.Portal>
         <Base.Positioner side={side} sideOffset={8} className="z-50">
-          <Base.Popup className="flex origin-[var(--transform-origin)] items-center gap-2 rounded-control border border-line-strong bg-raised px-2 py-1 text-meta text-text shadow-float transition-[transform,opacity] duration-150 ease-[var(--ease-out)] data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[instant]:transition-none data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0">
+          <Base.Popup className="glass-float flex origin-[var(--transform-origin)] items-center gap-2 rounded-[10px] bg-[rgb(24_28_48/0.86)] px-2.5 py-1.5 text-meta font-medium text-text transition-[transform,opacity] duration-150 ease-[var(--ease-out)] data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[instant]:transition-none data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0">
             {content}
             {shortcut && <Kbd shortcut={shortcut} />}
           </Base.Popup>

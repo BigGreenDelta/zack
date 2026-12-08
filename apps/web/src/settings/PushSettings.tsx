@@ -75,13 +75,10 @@ export function PushSettings() {
 
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-2">
-      <h3
-        id={titleId}
-        className="text-eyebrow font-medium text-text-3 uppercase"
-      >
+      <h3 id={titleId} className="text-eyebrow font-semibold text-text-3">
         Benachrichtigungen
       </h3>
-      {status && <p className="text-meta text-text-3">{status}</p>}
+      {status && <p className="text-meta text-text-2">{status}</p>}
       {publicKey &&
         support === "supported" &&
         !blocked &&
@@ -108,6 +105,7 @@ export function PushSettings() {
                 {publicKey && (
                   <Button
                     variant="ghost"
+                    size="sm"
                     disabled={mutation.isPending}
                     aria-label={`Test senden an ${device.device}`}
                     onClick={() =>
@@ -119,6 +117,7 @@ export function PushSettings() {
                 )}
                 <Button
                   variant="ghost"
+                  size="sm"
                   disabled={mutation.isPending}
                   aria-label={`${device.device} ausschalten`}
                   onClick={() =>

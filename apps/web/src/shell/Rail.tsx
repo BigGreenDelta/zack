@@ -3,11 +3,14 @@ import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
 import { type Project, tierLabel, tiers } from "../tasks/model";
 import { ActorName, Avatar } from "../ui/Avatar";
-import { Button } from "../ui/Button";
+import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
+import { projectHue } from "../ui/hue";
 import {
+  IconDownload,
   IconKeyboard,
   IconLogout,
+  IconMore,
   IconPlus,
   IconSearch,
   IconSettings,
@@ -15,10 +18,11 @@ import {
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { Menu } from "../ui/Menu";
-import { MetalFill } from "../ui/Metal";
 import { Tooltip } from "../ui/Tooltip";
+import { Wordmark } from "../ui/Wordmark";
 import { useInboxCount, useMe, useProjects } from "./data";
 import { type NavItem, primaryNav, projectsNav, secondaryNav } from "./nav";
+import { useNewTask, useNewTaskPlace } from "./new-task";
 import { useShell } from "./shell-state";
 
 export function toggleRail() {
@@ -33,8 +37,9 @@ export function toggleRail() {
   }
 }
 
+/** A destination. The current one is a lit strip of glass. */
 const itemClass =
-  "group/item press flex h-8 items-center gap-2.5 rounded-control px-2.5 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-white/[0.05] hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50 data-[status=active]:bg-white/[0.07] data-[status=active]:text-text rail-collapsed:w-9 rail-collapsed:justify-center rail-collapsed:px-0";
+  "group/item relative flex h-8 items-center gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-white/90 outline-none transition-[background-color,box-shadow] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-white data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
 
 function NavLink({ item, count }: { item: NavItem; count?: number }) {
   const Icon = item.icon;
@@ -44,12 +49,15 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
       activeOptions={{ exact: item.to === "/" }}
       className={itemClass}
     >
-      <Icon className="shrink-0" />
+      <Icon
+        size={17}
+        className="shrink-0 opacity-85 group-data-[status=active]/item:opacity-100"
+      />
       <span className="flex-1 truncate rail-collapsed:sr-only">
         {item.label}
       </span>
       {count ? (
-        <span className="tabular flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-white/[0.09] px-1.5 text-[11px] text-text rail-collapsed:absolute rail-collapsed:mt-[-18px] rail-collapsed:ml-[18px] rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]">
+        <span className="chrome-face tabular flex h-5 min-w-[22px] items-center justify-center rounded-full px-1.5 text-[12px] font-bold rail-collapsed:absolute rail-collapsed:-top-0.5 rail-collapsed:-right-0.5 rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]">
           {count}
           <span className="sr-only"> ungelesen</span>
         </span>
@@ -63,42 +71,34 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
   );
 }
 
-function ProjectDot({ project }: { project: Project }) {
-  if (project.tier === "produkt" && project.focus)
-    return (
-      <MetalFill
-        kind={project.focus === "sales" ? "rose" : "gunmetal"}
-        className="size-1.5 shrink-0 rounded-full"
-      />
-    );
-  return (
-    <span
-      className="size-1.5 shrink-0 rounded-full bg-text-3/60"
-      aria-hidden="true"
-    />
-  );
-}
-
 function ProjectLink({
   project,
-  nested,
+  parent,
 }: {
   project: Project;
-  nested?: boolean;
+  parent?: Project;
 }) {
+  const focus =
+    project.tier === "produkt" && project.focus === "sales" ? "Sales" : null;
   return (
     <Link
       to="/projekte/$slug"
       params={{ slug: project.slug }}
-      className={cx(itemClass, "h-7 font-normal", nested && "pl-7")}
-      title={
-        project.tier === "produkt" && project.focus
-          ? `Fokus: ${project.focus === "sales" ? "Sales" : "Produkt"}`
-          : undefined
-      }
+      className={cx(
+        itemClass,
+        parent
+          ? "h-7 pl-[34px] text-[14px] font-normal text-white/80"
+          : "h-[30px] gap-3 pl-3.5",
+      )}
+      title={focus ? `Fokus: ${focus}` : undefined}
     >
-      <ProjectDot project={project} />
-      <span className="truncate">{project.name}</span>
+      {!parent && <Bead hue={projectHue(project)} className="mx-px" />}
+      <span className="flex-1 truncate">{project.name}</span>
+      {focus && (
+        <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
+          {focus}
+        </span>
+      )}
     </Link>
   );
 }
@@ -106,24 +106,24 @@ function ProjectLink({
 function ProjectTree() {
   const { tree } = useProjects();
   return (
-    <div className="flex flex-col gap-4 rail-collapsed:hidden">
+    <div className="flex flex-col rail-collapsed:hidden">
       {tiers.map((tier) => {
         const roots = tree(tier);
         if (!roots.length) return null;
         return (
           <section key={tier} aria-label={tierLabel[tier]}>
-            <h2 className="px-2.5 pb-1 text-eyebrow font-medium uppercase text-text-3">
+            <h2 className="mx-2.5 mt-3.5 mb-1 text-eyebrow font-medium text-[rgb(230_236_255/0.68)]">
               {tierLabel[tier]}
             </h2>
-            <ul className="flex flex-col gap-px">
+            <ul className="flex flex-col">
               {roots.map((project) => (
                 <li key={project.id}>
                   <ProjectLink project={project} />
                   {project.children.length > 0 && (
-                    <ul className="flex flex-col gap-px">
+                    <ul className="flex flex-col">
                       {project.children.map((child) => (
                         <li key={child.id}>
-                          <ProjectLink project={child} nested />
+                          <ProjectLink project={child} parent={project} />
                         </li>
                       ))}
                     </ul>
@@ -150,17 +150,13 @@ function CurrentUser() {
       trigger={
         <button
           type="button"
-          className="press flex w-full items-center gap-2.5 rounded-control p-1.5 text-left outline-none hover-fine:bg-white/[0.05] focus-visible:ring-2 focus-visible:ring-chrome/50 rail-collapsed:justify-center"
+          className="flex w-full items-center gap-[11px] rounded-control p-2 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid data-[popup-open]:bg-fill-2 rail-collapsed:justify-center rail-collapsed:px-0"
         >
-          <Avatar actor={me} me animateRing size="md" />
-          <span className="min-w-0 flex-1 leading-tight rail-collapsed:sr-only">
-            <span className="block truncate text-meta font-medium text-text">
-              <ActorName actor={me} />
-            </span>
-            <span className="block truncate text-[12px] text-text-3">
-              @{me.handle}
-            </span>
+          <Avatar actor={me} me size="md" />
+          <span className="min-w-0 flex-1 truncate text-[14.5px] font-medium text-text rail-collapsed:sr-only">
+            <ActorName actor={me} />
           </span>
+          <IconMore className="shrink-0 text-text-2 rail-collapsed:hidden" />
         </button>
       }
       items={[
@@ -177,6 +173,7 @@ function CurrentUser() {
         },
         {
           label: "Desktop-App",
+          icon: <IconDownload />,
           onSelect: () => void navigate({ to: "/desktop-app" }),
         },
         "separator",
@@ -190,84 +187,94 @@ function CurrentUser() {
   );
 }
 
-/** The left rail: logo, compose, destinations, projects by tier, current user. */
+/**
+ * "Neue Aufgabe" on pages that are for reading: the same chrome orb as the
+ * floating pill, parked in the rail so it never lies over content.
+ */
+function RailNewTask() {
+  const newTask = useNewTask();
+  const place = useNewTaskPlace();
+  if (place !== "rail") return null;
+  return (
+    <Tooltip content="Neue Aufgabe" shortcut="newTask" side="right">
+      <button
+        type="button"
+        onClick={newTask}
+        aria-label="Neue Aufgabe"
+        className="press group mt-2 flex h-[46px] w-full shrink-0 items-center gap-2.5 rounded-full bg-[rgb(26_30_52/0.5)] pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-[rgb(36_41_70/0.6)] focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
+      >
+        <span className="chrome-orb grid size-9 shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
+          <IconPlus size={17} strokeWidth={1.8} />
+        </span>
+        <span className="flex-1 truncate text-[14.5px] font-medium text-white/90 rail-collapsed:sr-only">
+          Neue Aufgabe
+        </span>
+        <Kbd shortcut="newTask" className="rail-collapsed:hidden" />
+      </button>
+    </Tooltip>
+  );
+}
+
+/** The left rail: wordmark, search, destinations, projects by tier, current user. */
 export function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
-  const { openComposer, setPaletteOpen } = useShell();
+  const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
   return (
     <nav
       aria-label="Hauptnavigation"
       data-rail-expanded={inDrawer ? "" : undefined}
       className={cx(
-        "flex h-full flex-col gap-4 px-3 pt-4 pb-3",
-        !inDrawer && "w-[220px] rail-collapsed:w-[60px] rail-collapsed:px-2",
+        "flex flex-col px-3 pb-3",
+        inDrawer
+          ? "pt-1"
+          : "h-full w-[240px] pt-3.5 rail-collapsed:w-16 rail-collapsed:items-center rail-collapsed:px-2",
       )}
     >
-      <div className="flex items-center gap-2.5 px-1 rail-collapsed:flex-col rail-collapsed:px-0">
-        <Link
-          to="/"
-          aria-label="Zack, Heute"
-          className="flex items-center gap-2.5 rounded-control outline-none focus-visible:ring-2 focus-visible:ring-chrome/50"
-        >
-          <MetalFill
-            kind="chrome"
-            animate
-            className="flex size-7 items-center justify-center rounded-[8px] text-[15px] font-semibold text-[#0b0d11] shadow-[inset_0_1px_0_rgb(255_255_255/0.9),0_1px_2px_rgb(0_0_0/0.5)]"
+      {!inDrawer && (
+        <div className="flex items-center justify-between px-1.5 pt-3 pb-4 rail-collapsed:flex-col rail-collapsed:gap-3 rail-collapsed:px-0 rail-collapsed:pt-1">
+          <Link
+            to="/"
+            aria-label="Zack, Heute"
+            className="rounded-[6px] outline-none focus-visible:outline-solid"
           >
-            Z
-          </MetalFill>
-          <span className="text-[17px] font-semibold tracking-[-0.01em] rail-collapsed:sr-only">
-            Zack
-          </span>
-        </Link>
-        {!inDrawer && (
+            <Wordmark height={28} className="rail-collapsed:hidden" />
+            <Wordmark
+              mark
+              height={24}
+              className="hidden rail-collapsed:block"
+            />
+          </Link>
           <Tooltip content="Seitenleiste" shortcut="rail" side="right">
             <button
               type="button"
               onClick={toggleRail}
               aria-label="Seitenleiste ein- oder ausklappen"
-              className="press ml-auto flex size-7 items-center justify-center rounded-control text-text-3 outline-none hover-fine:bg-white/[0.06] hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50 rail-collapsed:ml-0"
+              className="flex size-8 items-center justify-center rounded-[10px] text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid active:scale-[0.92]"
             >
               <IconSidebar />
             </button>
           </Tooltip>
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => setPaletteOpen(true)}
+        aria-label="Suchen und Befehle"
+        className="well mb-3 flex h-[34px] w-full shrink-0 items-center gap-2.5 rounded-[11px] pr-2 pl-2.5 text-left text-[14.5px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-[rgb(0_0_12/0.42)] hover-fine:text-text focus-visible:outline-solid rail-collapsed:size-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede"
+      >
+        <IconSearch size={17} className="shrink-0" />
+        <span className="flex-1 rail-collapsed:sr-only">Suchen</span>
+        <Kbd shortcut="palette" className="rail-collapsed:hidden" />
+      </button>
+
+      <div
+        className={cx(
+          "-mx-3 flex flex-col px-3 rail-collapsed:-mx-2 rail-collapsed:items-center rail-collapsed:px-2",
+          !inDrawer && "no-scrollbar min-h-0 flex-1 overflow-y-auto",
         )}
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <Button
-          variant="primary"
-          wide
-          className="rail-collapsed:size-9 rail-collapsed:px-0"
-          onClick={() => openComposer()}
-          aria-label="Neue Aufgabe"
-          animateMetal
-          icon={<IconPlus />}
-        >
-          <span className="flex-1 text-left rail-collapsed:hidden">
-            Neue Aufgabe
-          </span>
-          <Kbd
-            shortcut="newTask"
-            className="rail-collapsed:hidden [&_kbd]:border-black/15 [&_kbd]:bg-black/[0.06] [&_kbd]:text-[#2a2e35] [&_kbd]:shadow-none"
-          />
-        </Button>
-        <button
-          type="button"
-          onClick={() => setPaletteOpen(true)}
-          className={cx(itemClass, "font-normal")}
-          aria-label="Suchen und Befehle"
-        >
-          <IconSearch className="shrink-0" />
-          <span className="flex-1 text-left rail-collapsed:sr-only">
-            Suchen
-          </span>
-          <Kbd shortcut="palette" className="rail-collapsed:hidden" />
-        </button>
-      </div>
-
-      <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 rail-collapsed:-mx-2 rail-collapsed:items-center rail-collapsed:px-2">
-        <ul className="flex flex-col gap-px">
+      >
+        <ul className="flex flex-col">
           {primaryNav.map((item) => (
             <li key={item.to} className="relative">
               <NavLink
@@ -278,7 +285,7 @@ export function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
           ))}
         </ul>
         <ProjectTree />
-        <ul className="flex flex-col gap-px">
+        <ul className="mt-3 flex flex-col">
           <li className="hidden rail-collapsed:block">
             <NavLink item={projectsNav} />
           </li>
@@ -290,7 +297,10 @@ export function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
         </ul>
       </div>
 
-      <CurrentUser />
+      {!inDrawer && <RailNewTask />}
+      <div className={inDrawer ? "mt-3" : "mt-2"}>
+        <CurrentUser />
+      </div>
     </nav>
   );
 }

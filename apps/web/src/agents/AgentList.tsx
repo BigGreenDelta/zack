@@ -55,7 +55,7 @@ export function AgentList({ requested }: { requested: boolean }) {
     <div className="flex flex-col gap-3">
       {visible.length === 0 && !adding && (
         <EmptyState
-          className="min-h-32 rounded-card border border-dashed border-line"
+          className="min-h-32 rounded-[18px] border border-dashed border-line-strong"
           action={
             <Button
               icon={<IconPlus />}
@@ -74,15 +74,15 @@ export function AgentList({ requested }: { requested: boolean }) {
         return (
           <article
             key={agent.id}
-            className="rounded-card border border-line bg-surface/60 px-3 pt-3 pb-1.5"
+            className="glass-tile rounded-[18px] px-3 pt-3.5 pb-2"
           >
             <header className="flex items-center gap-3 px-2 pb-2">
               <Avatar actor={agent} size="md" />
               <div className="min-w-0 flex-1">
-                <p className="truncate font-mono text-[14px] text-text">
+                <p className="truncate font-mono text-[14.5px] font-medium text-text">
                   {agent.handle}
                 </p>
-                <p className="truncate text-meta text-text-3">
+                <p className="truncate text-meta text-text-2">
                   {agent.name !== agent.handle && <>{agent.name} · </>}
                   {owner && owner.id !== me.id
                     ? `gehört ${owner.name}`
@@ -158,11 +158,11 @@ function NewAgent({ onDone }: { onDone: () => void }) {
   return (
     <form
       onSubmit={submit}
-      className="flex flex-col gap-3 rounded-card border border-line-strong bg-white/[0.02] p-4"
+      className="glass-tile flex flex-col gap-3 rounded-[18px] p-4"
     >
       <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
         <div className="flex flex-col gap-1.5">
-          <label htmlFor={nameId} className="text-meta text-text-2">
+          <label htmlFor={nameId} className="text-meta font-medium text-text-2">
             Name
           </label>
           <Input
@@ -176,7 +176,10 @@ function NewAgent({ onDone }: { onDone: () => void }) {
           />
         </div>
         <div className="flex flex-col gap-1.5">
-          <label htmlFor={handleId} className="text-meta text-text-2">
+          <label
+            htmlFor={handleId}
+            className="text-meta font-medium text-text-2"
+          >
             Kürzel
           </label>
           <Input

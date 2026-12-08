@@ -56,16 +56,16 @@ export function WikiLayout({
   return (
     <div className="flex min-h-full">
       {wide && (
-        <aside className="sticky top-0 hidden h-dvh w-[260px] shrink-0 flex-col border-r border-line pt-4 lg:flex">
+        <aside className="sticky top-0 hidden h-dvh w-[264px] shrink-0 flex-col border-r border-line bg-[rgb(8_10_24/0.26)] pt-5 lg:flex">
           <DocTree current={current} searchRef={searchRef} />
         </aside>
       )}
       <div className="min-w-0 flex-1">{children(treeButton)}</div>
       <Drawer.Root open={drawer} onOpenChange={setDrawer} swipeDirection="left">
         <Drawer.Portal>
-          <Drawer.Backdrop className="fixed inset-0 z-40 bg-black/55 transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
-          <Drawer.Viewport className="fixed inset-0 z-40 flex">
-            <Drawer.Popup className="flex h-full w-[300px] max-w-[85vw] flex-col border-r border-line bg-bg pt-[calc(16px+env(safe-area-inset-top))] pb-[env(safe-area-inset-bottom)] outline-none [transform:translateX(var(--drawer-swipe-movement-x,0px))] transition-transform duration-300 ease-[var(--ease-drawer)] data-[ending-style]:[transform:translateX(-100%)] data-[starting-style]:[transform:translateX(-100%)] data-[swiping]:duration-0">
+          <Drawer.Backdrop className="fixed inset-0 z-40 bg-[rgb(2_3_9/0.6)] opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0" />
+          <Drawer.Viewport className="fixed inset-0 z-40 flex p-2">
+            <Drawer.Popup className="glass-sheet rim relative flex h-full w-[320px] max-w-[88vw] flex-col overflow-hidden rounded-[26px] bg-[rgb(14_17_31/0.86)] pt-[calc(16px+var(--safe-top))] pb-[var(--safe-bottom)] outline-none [transform:translateX(var(--drawer-swipe-movement-x,0px))] transition-transform duration-[420ms] ease-[var(--ease-out)] data-[ending-style]:[transform:translateX(calc(-100%-16px))] data-[ending-style]:duration-[240ms] data-[starting-style]:[transform:translateX(calc(-100%-16px))] data-[swiping]:duration-0 motion-reduce:transition-none">
               <Drawer.Title className="sr-only">Dokumente</Drawer.Title>
               <DocTree current={current} onNavigate={() => setDrawer(false)} />
             </Drawer.Popup>
