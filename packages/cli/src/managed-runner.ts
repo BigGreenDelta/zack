@@ -396,7 +396,7 @@ export async function runManaged(
           deferDesktop("Die Mac-Steuerung ist pausiert.");
         localStop = setInterval(() => {
           void desktopPaused(root).then((paused) => {
-            if (paused && !localCancellation) {
+            if (started && paused && !localCancellation) {
               localCancellation = api("run.cancel", { id })
                 .then(() => {
                   cancelled = true;
