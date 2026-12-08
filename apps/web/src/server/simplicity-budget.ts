@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { type ManifestEntry, manifest, visibleManifest } from "@zack/core";
+import { callOp, type ManifestEntry, manifest, schema, visibleManifest } from "@zack/core";
 import {
   type Area,
   type AreaState,
@@ -9,7 +9,10 @@ import {
   placeArea,
 } from "@zack/core/area-definitions";
 import { createZackMcp, zackVersion } from "@zack/core/mcp";
+import { formatResult } from "@zack/core/output";
+import { createTestDb } from "@zack/core/testing";
 import ts from "typescript";
+import { defaultInboxKinds } from "../../../../packages/core/src/ops/collaboration";
 import { groupedAddress } from "../../../../packages/core/src/tools";
 import { shortcuts } from "../keyboard/shortcuts";
 import { allNav, type NavItem } from "../shell/nav";
@@ -208,6 +211,14 @@ function inboxBoxes() {
     throw new Error(
       "Count new Inbox boxes as sections or extend the Inbox counter.",
     );
+  return pagePanels(markup);
+}
+
+function agentSections() {
+  return pagePanels(componentMarkup(parse("routes/_app/agents.tsx"), "Agents"));
+}
+
+function pagePanels(markup: ts.Node) {
   const boxes: string[] = [];
   function visit(node: ts.Node) {
     const opening = ts.isJsxElement(node) ? node.openingElement : node;
@@ -425,6 +436,76 @@ const defaultNav = allNav.filter(({ to }) => {
   return !area || defaultAreaState[area];
 });
 
+async function freshAgentBrief(): Promise<Measure> {
+  const { db, close } = await createTestDb();
+  try {
+    const now = new Date("2026-04-20T10:00:00Z");
+    const [owner] = await db
+      .insert(schema.actor)
+      .values({
+        kind: "human",
+        role: "owner",
+        name: "Demo Owner",
+        handle: "demo-owner",
+      })
+      .returning();
+    const [agent] = await db
+      .insert(schema.actor)
+      .values({
+        kind: "agent",
+        name: "Demo Agent",
+        handle: "demo-agent",
+        ownerId: owner.id,
+      })
+      .returning();
+    const [project] = await db
+      .insert(schema.project)
+      .values({
+        tier: "firma",
+        slug: "demo",
+        name: "Demo",
+        statusText: "Prepare the sample release.",
+        statusAt: now.toISOString(),
+      })
+      .returning();
+    const [task] = await db
+      .insert(schema.task)
+      .values([
+        {
+          title: "Check the sample release",
+          status: "todo",
+          projectId: project.id,
+          creatorId: owner.id,
+          assigneeId: agent.id,
+        },
+        {
+          title: "Review the setup guide",
+          status: "doing",
+          projectId: project.id,
+          creatorId: owner.id,
+          assigneeId: agent.id,
+          blocker: "Waiting for the example screenshots.",
+        },
+      ])
+      .returning();
+    await db.insert(schema.inboxItem).values({
+      kind: "assigned",
+      actorId: agent.id,
+      taskId: task.id,
+    });
+
+    const brief = await callOp(
+      { db, actor: agent, now, via: "mcp", readonly: true, tz: "UTC" },
+      "prime",
+      { since: "last" },
+    );
+    const size = bytes(formatResult("prime", brief, { compact: true }));
+    return { now: size, names: { "Fresh agent briefing": size } };
+  } finally {
+    await close();
+  }
+}
+
 function unexpectedCall(): never {
   throw new Error("A budget check only lists tools.");
 }
@@ -433,7 +514,7 @@ export async function measureSimplicity(
   operations: readonly ManifestEntry[],
   destinations: readonly NavItem[],
 ) {
-  const [grouped, code, setupMarkdown] = await Promise.all([
+  const [grouped, code, setupMarkdown, primeBrief] = await Promise.all([
     listTools(() => createZackMcp(operations, unexpectedCall), "/mcp"),
     listTools(
       () =>
@@ -446,6 +527,7 @@ export async function measureSimplicity(
       "/mcp/code",
     ),
     setupText(),
+    freshAgentBrief(),
   ]);
   const tabs = pageTabs();
   // Main renders the same destination links in both rail widths.
@@ -459,6 +541,14 @@ export async function measureSimplicity(
     "Keyboard help shortcuts": helpShortcuts(),
     "Inbox stacks and boxes": inboxBoxes(),
     "Member settings sections": memberSettings(),
+    "Agents page sections": agentSections(),
+    "Prime brief bytes": primeBrief,
+    // Desktop startup checks this allowlist against the published decoder fixture.
+    "Desktop blocker kinds": count(
+      defaultInboxKinds.filter(
+        (kind: string) => kind === "request" || kind.startsWith("request_"),
+      ),
+    ),
     Operations: count(operations.map(({ name }) => name)),
     "Grouped MCP tools": count(grouped.tools.map(({ name }) => name)),
     "Grouped MCP bytes": toolListBytes(grouped),
@@ -523,7 +613,11 @@ New or expanded: ${changed.join(", ") || "no new names (check the existing UI or
       ];
     },
   );
-  if (failures.length)
+  if (failures.some((failure) => failure.startsWith("Operations")))
+    failures.push(
+      "If your branch adds operations, mark infrequent ones code-only, fold overlapping actions together, or raise each affected limit by exactly the excess and explain why in one line of the PR.",
+    );
+  else if (failures.length)
     failures.push(
       'Fold it behind "more", make it a tab of an existing place, or mark the operation code-only.',
     );
