@@ -179,6 +179,10 @@ const handoff = (hour: number, form: "text" | "credential" = "credential") => ({
 
 it("gates handoffs until owner approval and stops standing dispatch on revocation", async () => {
   const hour = 5;
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
   await callOp(ctx(owner, hour), "agent.profile", {
     agent: receiver.handle,
     description: "Browser am Laptop",
@@ -253,6 +257,10 @@ it("gates handoffs until owner approval and stops standing dispatch on revocatio
 
 it("encrypts, expires and redeems an approved credential only once despite concurrent requests", async () => {
   const hour = 7;
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
   const row = await callOp(
     ctx(requester, hour),
     "request.handoff",
@@ -581,6 +589,10 @@ it("allows only the agent owner to reverse profile or action policy changes", as
 
 it("closes actionable requests when their task is trashed and retains their history", async () => {
   const hour = 19;
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
   await callOp(ctx(owner, hour), "agent.profile", {
     agent: receiver.handle,
     description: "Browser",
@@ -650,4 +662,76 @@ it("closes actionable requests when their task is trashed and retains their hist
       payload: input.payload,
     }),
   ).rejects.toMatchObject({ code: "conflict" });
+});
+
+it("routes only recently connected agents and returns unreachable handoffs to the owner", async () => {
+  const hour = 21;
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Browser",
+    tags: ["browser"],
+  });
+  const input = {
+    ...handoff(hour, "text"),
+    deadline: at(hour + 2).toISOString(),
+  };
+  const offline = await callOp(ctx(requester, hour), "request.handoff", input);
+  expect(offline.targetId).toBeNull();
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  const live = await callOp(ctx(requester, hour), "request.handoff", input);
+  expect(live.targetId).toBe(receiver.id);
+  await callOp(ctx(owner, hour), "request.decide", {
+    id: live.id,
+    decision: "once",
+  });
+  await callOp(ctx(owner, hour + 0.1), "actor.update", {
+    handle: receiver.handle,
+    disabled: true,
+  });
+  const rerouted = (
+    await callOp(ctx(owner, hour + 0.1), "request.list", { id: live.id })
+  ).requests[0];
+  expect(rerouted).toMatchObject({
+    targetId: null,
+    decision: null,
+    state: "pending",
+  });
+  expect(await callOp(ctx(owner, hour + 0.1), "inbox.list", {})).toContainEqual(
+    expect.objectContaining({ requestId: live.id }),
+  );
+  await callOp(ctx(owner, hour + 0.1), "request.answer", {
+    id: live.id,
+    reply: "Ich habe die Probe abgelegt.",
+  });
+  expect(
+    await callOp(ctx(requester, hour + 0.1), "request.wait", {
+      id: live.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({ answer: "Ich habe die Probe abgelegt." });
+  await callOp(ctx(owner, hour + 1), "actor.update", {
+    handle: receiver.handle,
+    disabled: false,
+  });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour + 1).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  const delayed = await callOp(
+    ctx(requester, hour + 1),
+    "request.handoff",
+    input,
+  );
+  await callOp(ctx(owner, hour + 1), "request.decide", {
+    id: delayed.id,
+    decision: "once",
+  });
+  await callOp(ctx(owner, hour + 1.6), "sweep", {});
+  expect(
+    (await callOp(ctx(owner, hour + 1.6), "request.list", { id: delayed.id }))
+      .requests[0],
+  ).toMatchObject({ targetId: null, decision: null, state: "pending" });
 });

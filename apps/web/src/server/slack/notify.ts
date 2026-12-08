@@ -19,7 +19,8 @@ const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
 export async function scanNotifications(runtime: Runtime) {
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
-    select 'notify:' || i.id, jsonb_build_object('kind', 'notify', 'item', i.id)
+    select case when i.action = 'request-rerouted' then 'notify:reroute:' else 'notify:' end || i.id,
+           jsonb_build_object('kind', 'notify', 'item', i.id)
     from ${schema.inboxItem} i
     join ${schema.actor} a on a.id = i.actor_id
     where i.cleared_at is null
@@ -348,7 +349,7 @@ export async function runNotify(
   // Post and recover in the DM channel itself; history does not take a user id.
   const channel = await client.openDm(slackUser);
 
-  const key = `notify:${payload.item ?? `event:${payload.event}`}`;
+  const key = job.id;
   // Buttons are created once per job, so a retried job reuses them.
   let state = job.state as { actions?: string[]; group?: string } | null;
   if (!state?.actions) {

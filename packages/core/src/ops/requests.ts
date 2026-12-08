@@ -4,10 +4,12 @@ import {
   eq,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lte,
   ne,
   or,
+  type SQLWrapper,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -107,7 +109,7 @@ async function insertRequest(
   return ctx.audit.insert("request", { ...input, runId: run?.id ?? null });
 }
 
-async function notifyOwner(ctx: RunContext, row: Request) {
+async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
   if (row.taskId) {
     const [recipient] = await ctx.db
       .select()
@@ -117,13 +119,27 @@ async function notifyOwner(ctx: RunContext, row: Request) {
       forbidden("This request has no active human recipient.");
     await assertRequestTaskVisible({ ...ctx, actor: recipient }, row.taskId);
   }
-  await ctx.audit.insert("inbox_item", {
-    kind: "request",
-    actorId: row.ownerId,
-    taskId: row.taskId,
-    requestId: row.id,
-    title: row.question.question,
-  });
+  const [existing] = rerouted
+    ? await ctx.db
+        .select()
+        .from(inboxItem)
+        .where(eq(inboxItem.requestId, row.id))
+    : [];
+  if (existing) {
+    await ctx.audit.update("inbox_item", existing, {
+      clearedAt: null,
+      action: "request-rerouted",
+      createdAt: ctx.now.toISOString(),
+    });
+  } else {
+    await ctx.audit.insert("inbox_item", {
+      kind: "request",
+      actorId: row.ownerId,
+      taskId: row.taskId,
+      requestId: row.id,
+      title: row.question.question,
+    });
+  }
   const push = ctx.push ?? configuredPush;
   if (push)
     ctx.afterCommit.push((db) =>
@@ -699,6 +715,7 @@ export async function requestBriefing(ctx: OpContext) {
 }
 
 export async function sweepRequests(ctx: RunContext) {
+  await rerouteUnavailableHandoffs(ctx);
   const push = ctx.push ?? configuredPush;
   if (push) {
     const near = await ctx.db
@@ -754,6 +771,56 @@ export async function sweepRequests(ctx: RunContext) {
   for (const row of due) await persistFallback(ctx, row);
 }
 
+const connectionWindowMs = 30 * 60_000;
+
+function recentlyConnected(ctx: OpContext, agentId: SQLWrapper) {
+  const cutoff = new Date(+ctx.now - connectionWindowMs).toISOString();
+  return sql`exists (
+    select 1 from ${apiToken} where ${apiToken.actorId} = ${agentId}
+      and ${apiToken.revokedAt} is null and ${apiToken.lastUsedAt} >= ${cutoff}
+  )`;
+}
+
+export async function rerouteUnavailableHandoffs(
+  ctx: RunContext,
+  targetId?: string,
+) {
+  const unavailable = await ctx.db
+    .select({ row: request, recipient: actor })
+    .from(request)
+    .innerJoin(actor, eq(actor.id, request.ownerId))
+    .where(
+      and(
+        targetId ? eq(request.targetId, targetId) : isNotNull(request.targetId),
+        isNull(request.answeredAt),
+        gt(request.deadline, ctx.now.toISOString()),
+        requestTaskAvailable(request.taskId),
+        sql`not exists (
+        select 1 from ${actor} target where target.id = ${request.targetId} and target.disabled_at is null
+          and ${recentlyConnected(ctx, sql`target.id`)}
+      )`,
+      ),
+    )
+    .limit(100);
+  for (const { row, recipient } of unavailable) {
+    const rerouted = await ctx.audit.update("request", row, {
+      targetId: null,
+      decision: null,
+      decidedAt: null,
+      question: {
+        ...row.question,
+        blocker:
+          "Der gewählte Agent ist nicht erreichbar. Du kannst direkt antworten.",
+      },
+    });
+    if (
+      !recipient.disabledAt &&
+      (await canSeeRequestTask({ ...ctx, actor: recipient }, row.taskId))
+    )
+      await notifyOwner(ctx, rerouted, true);
+  }
+}
+
 const handoff = defineOp({
   name: "request.handoff",
   kind: "write",
@@ -792,7 +859,7 @@ const handoff = defineOp({
           isNull(actor.disabledAt),
           input.target ? eq(actor.handle, input.target) : undefined,
           tag ? sql`${actor.capabilityProfile}->'tags' ? ${tag}` : undefined,
-          sql`exists (select 1 from ${apiToken} where ${apiToken.actorId} = ${actor.id} and ${apiToken.revokedAt} is null)`,
+          recentlyConnected(ctx, actor.id),
         ),
       )
       .orderBy(
@@ -867,6 +934,7 @@ const decide = defineOp({
             eq(actor.id, row.targetId),
             eq(actor.ownerId, ctx.actor.id),
             isNull(actor.disabledAt),
+            recentlyConnected(ctx, actor.id),
           ),
         );
       if (!target) conflict("The selected agent is unavailable.");
@@ -1031,6 +1099,7 @@ export async function assignedHandoffs(ctx: OpContext) {
     .where(
       and(
         eq(request.targetId, ctx.actor.id),
+        recentlyConnected(ctx, request.targetId),
         requestTaskVisibility(ctx, request.taskId),
         requestTaskAvailable(request.taskId),
         inArray(request.decision, ["standing", "once"]),
