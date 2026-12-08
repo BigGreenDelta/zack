@@ -530,38 +530,78 @@ const ideaUpdate = defineOp({
     const canDirectEditText =
       existing.draft && existing.creatorId === ctx.actor.id;
     if (ctx.actor.kind === "agent" && hasTextChanges && !canDirectEditText) {
+      // Apply non-text metadata directly while filing text changes as a suggestion in one audited op.
+      const nonTextPatch: Partial<typeof s.idea.$inferInsert> = {};
+      const applied: string[] = [];
+      if (
+        fields.tags !== undefined &&
+        JSON.stringify(fields.tags) !== JSON.stringify(existing.tags)
+      ) {
+        nonTextPatch.tags = fields.tags;
+        applied.push("tags");
+      }
+      if (owner !== undefined) {
+        const nextOwnerId =
+          owner === null ? null : await resolveOwnerId(ctx, owner);
+        if (nextOwnerId !== existing.ownerId) {
+          nonTextPatch.ownerId = nextOwnerId;
+          applied.push("owner");
+        }
+      }
+      if (project !== undefined) {
+        const nextProjectId =
+          project === null ? null : (await getProject(ctx, project)).id;
+        if (nextProjectId !== existing.projectId) {
+          nonTextPatch.projectId = nextProjectId;
+          applied.push("project");
+        }
+      }
+      const currentIdea =
+        applied.length > 0
+          ? await ctx.audit.update("idea", existing, {
+              ...nonTextPatch,
+              updatedAt: stamp(ctx),
+            })
+          : existing;
+
       const patch: s.IdeaPatch = { base: {} };
-      const changedLabels: string[] = [];
+      const waiting: string[] = [];
       for (const key of ideaTextFields) {
         if (fields[key] !== undefined && fields[key] !== existing[key]) {
           (patch as Record<string, unknown>)[key] = fields[key];
           if (patch.base)
             (patch.base as Record<string, unknown>)[key] = existing[key];
-          changedLabels.push(key);
+          waiting.push(key);
         }
       }
       const comment = await ctx.audit.insert("idea_comment", {
-        ideaId: existing.id,
+        ideaId: currentIdea.id,
         authorId: ctx.actor.id,
         kind: "suggestion",
-        body: `Änderungsvorschlag für ${changedLabels.join(", ")}`,
+        body: `Änderungsvorschlag für ${waiting.join(", ")}`,
         patch,
       });
       const recipientId = await resolveHumanRecipient(
         ctx,
-        existing.ownerId,
-        existing.creatorId,
+        currentIdea.ownerId,
+        currentIdea.creatorId,
         ctx.actor.ownerId,
       );
       await notifyIdeaInbox(ctx, {
         kind: "idea_suggestion",
         actorId: recipientId,
-        ideaId: existing.id,
-        ideaNum: existing.num,
-        ideaTitle: existing.title,
+        ideaId: currentIdea.id,
+        ideaNum: currentIdea.num,
+        ideaTitle: currentIdea.title,
         ideaCommentId: comment.id,
       });
-      return { suggested: true as const, comment, idea: existing };
+      return {
+        suggested: true as const,
+        applied,
+        waiting,
+        comment,
+        idea: currentIdea,
+      };
     }
 
     const patch: Partial<typeof s.idea.$inferInsert> = {
