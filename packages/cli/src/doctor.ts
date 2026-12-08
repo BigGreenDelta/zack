@@ -9,6 +9,8 @@ import {
   RemoteError,
   refreshManifest,
 } from "./client.ts";
+import { detectHarnesses } from "./connect.ts";
+import { inspectConnection } from "./connect-install.ts";
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
 import { inspectRunner } from "./runner-service.ts";
@@ -29,6 +31,17 @@ export async function doctor() {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
+  try {
+    checks.push(...(await inspectConnection(await detectHarnesses())));
+  } catch {
+    checks.push({
+      name: "connected harnesses",
+      advisory: true,
+      ok: false,
+      detail: "Could not read the Zack setup ledger or harness settings.",
+      fix: "Check config syntax and permissions, then rerun zack doctor.",
+    });
+  }
   const runner = await inspectRunner();
   if (runner) {
     const local = runner.local;
