@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { callOp, createDb, EventBus, resumeSources, schema } from "@zack/core";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { slackConfig } from "./slack/config";
 import { scanSlack } from "./slack/worker";
@@ -47,7 +48,13 @@ function createRuntime() {
       slackTimer.unref();
     }
     const sweep = async () => {
-      const [actor] = await db.select().from(schema.actor).limit(1);
+      const [actor] = await db
+        .select()
+        .from(schema.actor)
+        .where(
+          and(eq(schema.actor.kind, "human"), isNull(schema.actor.disabledAt)),
+        )
+        .limit(1);
       if (actor)
         await callOp(
           { db, bus, actor, via: "system", now: new Date() },
@@ -55,9 +62,11 @@ function createRuntime() {
           {},
         );
     };
-    timer = setInterval(() => {
+    const tick = () => {
       void sweep().catch(() => console.error("Zack sweep failed."));
-    }, 15 * 60_000);
+    };
+    tick();
+    timer = setInterval(tick, 60_000);
     timer.unref();
   });
   return {

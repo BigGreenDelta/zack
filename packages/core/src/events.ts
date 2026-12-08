@@ -70,6 +70,8 @@ const tables = {
   portfolio_link: s.portfolioLink,
   win: s.win,
   portfolio_suggestion: s.portfolioSuggestion,
+  routine: s.routine,
+  routine_run: s.routineRun,
 };
 type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;

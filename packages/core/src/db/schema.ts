@@ -181,6 +181,8 @@ export const entity = pgEnum("event_entity", [
   "portfolio_link",
   "win",
   "portfolio_suggestion",
+  "routine",
+  "routine_run",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -1416,3 +1418,63 @@ export const portfolioSuggestion = pgTable("portfolio_suggestion", {
   resolvedAt: time("resolved_at"),
   resolvedBy: uuid("resolved_by").references(() => actor.id),
 });
+
+export const routine = pgTable(
+  "routine",
+  {
+    id: id(),
+    createdAt: created(),
+    ...authorship(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id),
+    assigneeId: uuid("assignee_id")
+      .notNull()
+      .references(() => actor.id),
+    weight: weight("weight").notNull().default("easy"),
+    time: text("time").notNull(),
+    weekdays: integer("weekdays")
+      .array()
+      .notNull()
+      .default(sql`'{1,2,3,4,5,6,7}'::integer[]`),
+    everyWeeks: integer("every_weeks").notNull().default(1),
+    anchor: date("anchor").notNull(),
+    scheduledAfter: time("scheduled_after").notNull(),
+    scheduledBy: uuid("scheduled_by")
+      .notNull()
+      .references(() => actor.id),
+    pausedAt: time("paused_at"),
+    removedAt: time("removed_at"),
+    assetId: uuid("asset_id").references(() => asset.id),
+  },
+  (t) => [
+    index().on(t.assetId),
+    check("routine_interval", sql`${t.everyWeeks} between 1 and 52`),
+  ],
+);
+
+export const routineRun = pgTable(
+  "routine_run",
+  {
+    id: id(),
+    createdAt: created(),
+    routineId: uuid("routine_id")
+      .notNull()
+      .references(() => routine.id),
+    scheduledOn: date("scheduled_on"),
+    taskId: uuid("task_id")
+      .unique()
+      .references(() => task.id),
+    skipped: text("skipped").$type<"previous-open" | "unavailable">(),
+  },
+  (t) => [
+    uniqueIndex().on(t.routineId, t.scheduledOn),
+    index().on(t.routineId, t.createdAt),
+    check(
+      "routine_run_result",
+      sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
+    ),
+  ],
+);

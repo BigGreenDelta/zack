@@ -46,6 +46,7 @@ import {
 import { sweepIdeas } from "./ideas.ts";
 import { publicActor } from "./people.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
   listTasks,
@@ -853,6 +854,7 @@ const sweep = defineOp({
     const ideaSweep = await sweepIdeas(ctx);
     result.notified +=
       ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
+    await sweepRoutines(ctx);
     return result;
   },
 });

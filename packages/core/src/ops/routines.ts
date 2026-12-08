@@ -1,0 +1,415 @@
+import { and, count, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
+import { z } from "zod";
+import * as s from "../db/schema.ts";
+import { conflict, found, validation } from "../errors.ts";
+import { Audit } from "../events.ts";
+import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import {
+  actorRef,
+  checkText,
+  getActor,
+  getProject,
+  projectRef,
+  recordId,
+  stamp,
+} from "./fields.ts";
+import {
+  agentWritten,
+  authorship,
+  changedText,
+  getAsset,
+  line,
+  proposePortfolio,
+  requireProtectedRemoval,
+} from "./portfolio-fields.ts";
+import { berlinDay, latestSlot } from "./routine-schedule.ts";
+import { createTask } from "./tasks.ts";
+
+const fields = z.strictObject({
+  title: line(120, "Task title template."),
+  body: z.string().max(800).optional().describe("Task body template."),
+  project: projectRef,
+  assignee: actorRef,
+  weight: z
+    .enum(s.weight.enumValues)
+    .optional()
+    .describe("Task weight. Use easy for agent dispatch."),
+  time: z
+    .string()
+    .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+    .describe("Berlin wall time (HH:mm)."),
+  weekdays: z
+    .array(z.number().int().min(1).max(7))
+    .min(1)
+    .max(7)
+    .optional()
+    .describe("ISO weekdays 1 (Mon) to 7 (Sun). Default daily."),
+  everyWeeks: z
+    .number()
+    .int()
+    .min(1)
+    .max(52)
+    .optional()
+    .describe("Repeat interval in weeks (default 1)."),
+  assetId: recordId
+    .nullable()
+    .optional()
+    .describe("Lever this routine serves."),
+});
+type Routine = typeof s.routine.$inferSelect;
+export async function getRoutine(ctx: OpContext, id: string) {
+  const [row] = await ctx.db
+    .select()
+    .from(s.routine)
+    .where(and(eq(s.routine.id, id), isNull(s.routine.removedAt)));
+  return found(row, "Routine");
+}
+async function checkRoutine(
+  ctx: OpContext,
+  input: Partial<z.output<typeof fields>>,
+  current?: Routine,
+) {
+  checkText(ctx, "title", input.title);
+  checkText(ctx, "body", input.body);
+  if (input.assetId && (await getAsset(ctx, input.assetId)).kind !== "hebel")
+    validation("A routine can serve a lever.");
+  const [project, assignee] = await Promise.all([
+    input.project ? getProject(ctx, input.project) : undefined,
+    input.assignee
+      ? getActor(ctx, input.assignee)
+      : current
+        ? ctx.db
+            .select()
+            .from(s.actor)
+            .where(eq(s.actor.id, current.assigneeId))
+            .then(([row]) => row)
+        : undefined,
+  ]);
+  if (project?.archivedAt) conflict("Choose an active project.");
+  if (
+    assignee?.kind === "agent" &&
+    (input.weight ?? current?.weight ?? "easy") !== "easy"
+  )
+    validation("An agent routine must create easy tasks.");
+  return { project, assignee };
+}
+const create = defineOp({
+  name: "routine.create",
+  summary: "Schedule a recurring task in Europe/Berlin.",
+  kind: "write",
+  positional: ["title"],
+  input: fields,
+  async handler(ctx, { project: _project, assignee: _assignee, ...input }) {
+    const { project, assignee } = await checkRoutine(ctx, {
+      ...input,
+      project: _project,
+      assignee: _assignee,
+    });
+    return ctx.audit.insert("routine", {
+      ...input,
+      projectId: found(project, "Project").id,
+      assigneeId: found(assignee, "Assignee").id,
+      anchor: berlinDay(ctx.now),
+      scheduledAfter: stamp(ctx),
+      scheduledBy: ctx.actor.id,
+      ...authorship(ctx),
+    });
+  },
+});
+export const routineUpdate = defineOp({
+  name: "routine.update",
+  summary: "Edit a routine or its schedule.",
+  kind: "write",
+  positional: ["id"],
+  input: fields.partial().extend({ id: recordId }),
+  async handler(ctx, { id, project, assignee, ...input }) {
+    const row = await getRoutine(ctx, id);
+    const resolved = await checkRoutine(
+      ctx,
+      { ...input, project, assignee },
+      row,
+    );
+    const changes = {
+      ...input,
+      projectId: resolved.project?.id,
+      assigneeId: assignee ? resolved.assignee?.id : undefined,
+    };
+    const keys = changedText(row, changes, Object.keys(changes));
+    if (!keys.length) return row;
+    if (ctx.actor.kind === "agent" && row.scheduledBy !== ctx.actor.id) {
+      return proposePortfolio(ctx, {
+        op: "routine.update",
+        input: { id, project, assignee, ...input },
+        base: Object.fromEntries(
+          [...keys, "scheduledBy", "textBy"].map((key) => [
+            key,
+            row[key as keyof Routine],
+          ]),
+        ),
+        title: row.title,
+        preview: keys
+          .map(
+            (key) =>
+              `${key}: ${String(changes[key as keyof typeof changes] ?? "∅")}`,
+          )
+          .join("\n"),
+      });
+    }
+    const templateChanged = keys.includes("title") || keys.includes("body");
+    // Previously inferred templates keep their provenance until the human replaces both fields.
+    const agentTemplate =
+      agentWritten(ctx) ||
+      (row.agentWritten &&
+        !(input.title !== undefined && input.body !== undefined));
+    const scheduleChanged = keys.some((key) =>
+      ["time", "weekdays", "everyWeeks"].includes(key),
+    );
+    return ctx.audit.update("routine", row, {
+      ...changes,
+      ...(templateChanged
+        ? { textBy: ctx.actor.id, agentWritten: agentTemplate }
+        : {}),
+      ...(scheduleChanged
+        ? { scheduledAfter: stamp(ctx), anchor: berlinDay(ctx.now) }
+        : {}),
+      scheduledBy: ctx.actor.id,
+    });
+  },
+});
+function lifecycle<
+  const N extends "routine.pause" | "routine.resume" | "routine.remove",
+>(name: N, summary: string) {
+  return defineOp({
+    name,
+    summary,
+    kind: name === "routine.remove" ? "destructive" : "write",
+    positional: ["id"],
+    input: z.strictObject({ id: recordId }),
+    async handler(ctx, { id }) {
+      const row = await getRoutine(ctx, id);
+      requireProtectedRemoval(ctx, { textBy: row.scheduledBy });
+      const at = stamp(ctx);
+      if (name === "routine.remove")
+        return ctx.audit.update("routine", row, { removedAt: at });
+      if (name === "routine.pause")
+        return row.pausedAt
+          ? row
+          : ctx.audit.update("routine", row, { pausedAt: at });
+      return row.pausedAt
+        ? ctx.audit.update("routine", row, {
+            pausedAt: null,
+            scheduledAfter: at,
+          })
+        : row;
+    },
+  });
+}
+
+async function makeRun(
+  ctx: RunContext,
+  row: Routine,
+  scheduledOn: string | null,
+) {
+  const [[project], [assignee], [open]] = await Promise.all([
+    ctx.db.select().from(s.project).where(eq(s.project.id, row.projectId)),
+    ctx.db.select().from(s.actor).where(eq(s.actor.id, row.assigneeId)),
+    ctx.db
+      .select({ id: s.task.id })
+      .from(s.routineRun)
+      .innerJoin(s.task, eq(s.task.id, s.routineRun.taskId))
+      .where(
+        and(
+          eq(s.routineRun.routineId, row.id),
+          notInArray(s.task.status, ["done", "trash"]),
+        ),
+      )
+      .limit(1),
+  ]);
+  const skipped = open
+    ? "previous-open"
+    : project.archivedAt || assignee.disabledAt || ctx.actor.disabledAt
+      ? "unavailable"
+      : null;
+  if (skipped)
+    return ctx.audit.insert("routine_run", {
+      routineId: row.id,
+      scheduledOn,
+      skipped,
+    });
+  const task = await createTask(ctx, {
+    title: row.title,
+    body: row.body,
+    project: project.slug,
+    assignee: assignee.handle,
+    weight: row.weight,
+    status: row.agentWritten ? "draft" : "todo",
+  });
+  const result = await ctx.audit.insert("routine_run", {
+    routineId: row.id,
+    scheduledOn,
+    taskId: task.id,
+  });
+  return { ...result, task: task.num };
+}
+
+export async function sweepRoutines(ctx: RunContext) {
+  const rows = await ctx.db
+    .select()
+    .from(s.routine)
+    .where(and(isNull(s.routine.removedAt), isNull(s.routine.pausedAt)));
+  for (const row of rows) {
+    const scheduledOn = latestSlot(row, ctx.now);
+    if (!scheduledOn) continue;
+    const [existing] = await ctx.db
+      .select({ id: s.routineRun.id })
+      .from(s.routineRun)
+      .where(
+        and(
+          eq(s.routineRun.routineId, row.id),
+          eq(s.routineRun.scheduledOn, scheduledOn),
+        ),
+      );
+    if (existing) continue;
+    const [actor] = await ctx.db
+      .select()
+      .from(s.actor)
+      .where(eq(s.actor.id, row.scheduledBy));
+    const audit = new Audit(ctx.db, {
+      actorId: actor.id,
+      at: stamp(ctx),
+      via: "system",
+      op: "routine.run",
+      proposed: row.agentWritten,
+    });
+    const result = await makeRun({ ...ctx, actor, audit }, row, scheduledOn);
+    await audit.flush(
+      `Ran routine ${row.title}.`,
+      undefined,
+      result.taskId
+        ? { entity: "task", id: result.taskId }
+        : { entity: "routine_run", id: result.id },
+    );
+    ctx.audit.events.push(...audit.events);
+    ctx.audit.eventIds.push(...audit.eventIds);
+  }
+}
+function routineScope(assetId?: string, active?: boolean) {
+  return and(
+    isNull(s.routine.removedAt),
+    active ? isNull(s.routine.pausedAt) : undefined,
+    assetId ? eq(s.routine.assetId, assetId) : undefined,
+  );
+}
+export async function listRoutines(
+  ctx: OpContext,
+  assetId?: string,
+  active?: boolean,
+) {
+  const rows = await ctx.db
+    .select({
+      id: s.routine.id,
+      title: s.routine.title,
+      body: s.routine.body,
+      time: s.routine.time,
+      weekdays: s.routine.weekdays,
+      everyWeeks: s.routine.everyWeeks,
+      pausedAt: s.routine.pausedAt,
+      assetId: s.routine.assetId,
+      weight: s.routine.weight,
+      agentWritten: s.routine.agentWritten,
+      assignee: s.actor.handle,
+      assigneeKind: s.actor.kind,
+      project: s.project.slug,
+      total: count(s.routineRun.id),
+      completed:
+        sql<number>`count(${s.task.id}) filter (where ${s.task.status} = 'done')`.mapWith(
+          Number,
+        ),
+      since: sql<string | null>`min(${s.routineRun.createdAt})::text`,
+    })
+    .from(s.routine)
+    .innerJoin(s.actor, eq(s.actor.id, s.routine.assigneeId))
+    .innerJoin(s.project, eq(s.project.id, s.routine.projectId))
+    .leftJoin(s.routineRun, eq(s.routineRun.routineId, s.routine.id))
+    .leftJoin(s.task, eq(s.task.id, s.routineRun.taskId))
+    .where(routineScope(assetId, active))
+    .groupBy(s.routine.id, s.actor.id, s.project.id)
+    .orderBy(s.routine.title, s.routine.id);
+  return Promise.all(
+    rows.map(async (row) => ({
+      ...row,
+      recent: await listRuns(ctx, row.id, 4),
+    })),
+  );
+}
+function listRuns(ctx: OpContext, id: string, limit = 100) {
+  const evidence = ctx.db
+    .select({ body: s.comment.body })
+    .from(s.comment)
+    .where(
+      and(
+        eq(s.comment.taskId, s.task.id),
+        eq(s.comment.kind, "comment"),
+        eq(s.comment.authorId, s.task.assigneeId),
+      ),
+    )
+    .orderBy(desc(s.comment.createdAt), desc(s.comment.id))
+    .limit(1);
+  return ctx.db
+    .select({
+      id: s.routineRun.id,
+      at: s.routineRun.createdAt,
+      scheduledOn: s.routineRun.scheduledOn,
+      skipped: s.routineRun.skipped,
+      task: s.task.num,
+      taskStatus: s.task.status,
+      evidence: sql<string | null>`(${evidence})`,
+    })
+    .from(s.routineRun)
+    .leftJoin(s.task, eq(s.task.id, s.routineRun.taskId))
+    .where(eq(s.routineRun.routineId, id))
+    .orderBy(desc(s.routineRun.createdAt), desc(s.routineRun.id))
+    .limit(limit);
+}
+const list = defineOp({
+  name: "routine.list",
+  summary: "List routines and recent outcomes.",
+  kind: "read",
+  input: z.strictObject({
+    assetId: recordId.optional(),
+    active: z.boolean().optional().describe("Only active routines."),
+  }),
+  async handler(ctx, { assetId, active }) {
+    return listRoutines(ctx, assetId, active);
+  },
+});
+const runs = defineOp({
+  name: "routine.runs",
+  summary: "Read a routine's run history.",
+  kind: "read",
+  positional: ["id"],
+  input: z.strictObject({ id: recordId }),
+  async handler(ctx, { id }) {
+    return listRuns(ctx, id);
+  },
+});
+const run = defineOp({
+  name: "routine.run",
+  summary: "Run a routine now, including while paused.",
+  kind: "write",
+  positional: ["id"],
+  input: z.strictObject({ id: recordId }),
+  async handler(ctx, { id }) {
+    return makeRun(ctx, await getRoutine(ctx, id), null);
+  },
+});
+export const routineOps = [
+  create,
+  routineUpdate,
+  lifecycle("routine.pause", "Pause a routine."),
+  lifecycle("routine.resume", "Resume a routine."),
+  lifecycle("routine.remove", "Remove a routine."),
+  list,
+  runs,
+  run,
+] as const;

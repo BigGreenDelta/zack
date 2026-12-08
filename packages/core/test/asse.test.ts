@@ -172,3 +172,43 @@ it("connects evidence, filters the wall, and reports a same-metric trend", async
     (await callOp(ctx, "asset.get", { id: product.id })).links,
   ).toContainEqual(expect.objectContaining({ id: connection.id }));
 });
+
+it("runs at Berlin wall time across DST, skips open work and keeps agent dispatch human-authorized", async () => {
+  const friday = context(owner, "2026-03-27T09:00:00Z");
+  await callOp(friday, "project.create", {
+    slug: "newsletter",
+    name: "Newsletter",
+    tier: "firma",
+  });
+  const routine = (await invokeOp(friday, "routine.create", {
+    title: "Wochenbrief vorbereiten",
+    project: "newsletter",
+    assignee: agent.handle,
+    time: "02:30",
+    weekdays: [7, 1],
+  })) as { id: string };
+  const morning = (at: string) => context(owner, at);
+  const runs = () => invokeOp(friday, "routine.runs", { id: routine.id });
+  await callOp(morning("2026-03-29T01:15:00Z"), "sweep", {});
+  expect(await runs()).toEqual([]);
+  await callOp(morning("2026-03-29T01:30:00Z"), "sweep", {});
+  expect(await runs()).toMatchObject([
+    { scheduledOn: "2026-03-29", taskStatus: "todo" },
+  ]);
+  expect(
+    await callOp(context(agent), "task.list", { dispatchable: true }),
+  ).toContainEqual(
+    expect.objectContaining({ title: "Wochenbrief vorbereiten" }),
+  );
+  await callOp(morning("2026-03-30T00:31:00Z"), "sweep", {});
+  await callOp(morning("2026-03-30T01:10:00Z"), "sweep", {});
+  expect(await runs()).toMatchObject([
+    { scheduledOn: "2026-03-30", skipped: "previous-open" },
+    { scheduledOn: "2026-03-29" },
+  ]);
+  await invokeOp(morning("2026-03-30T01:10:00Z"), "routine.pause", {
+    id: routine.id,
+  });
+  await callOp(morning("2026-04-05T00:31:00Z"), "sweep", {});
+  expect(await runs()).toHaveLength(2);
+});

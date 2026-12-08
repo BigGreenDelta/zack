@@ -33,6 +33,7 @@ import {
   protectPortfolioText,
   requireProtectedRemoval,
 } from "./portfolio-fields.ts";
+import { listRoutines } from "./routines.ts";
 
 const kind = z.enum(s.assetKind.enumValues).describe("Portfolio category.");
 const status = z
@@ -287,42 +288,45 @@ const get = defineOp({
   async handler(ctx, { id }) {
     const asset = await getAsset(ctx, id, true);
     const of = `asset:${id}`;
-    const [links, wins, numbers, openTasks, project] = await Promise.all([
-      listLinks(ctx, of),
-      listWins(ctx, {
-        of,
-        contactId: asset.kind === "kontakt" ? id : undefined,
-      }),
-      metrics(ctx, [id]),
-      asset.projectId
-        ? ctx.db
-            .select({
-              num: s.task.num,
-              title: s.task.title,
-              status: s.task.status,
-            })
-            .from(s.task)
-            .where(
-              and(
-                eq(s.task.projectId, asset.projectId),
-                notInArray(s.task.status, ["done", "trash", "draft"]),
-              ),
-            )
-            .orderBy(s.task.num)
-        : [],
-      asset.projectId
-        ? ctx.db
-            .select({ slug: s.project.slug, name: s.project.name })
-            .from(s.project)
-            .where(eq(s.project.id, asset.projectId))
-        : [],
-    ]);
+    const [links, wins, numbers, openTasks, project, routines] =
+      await Promise.all([
+        listLinks(ctx, of),
+        listWins(ctx, {
+          of,
+          contactId: asset.kind === "kontakt" ? id : undefined,
+        }),
+        metrics(ctx, [id]),
+        asset.projectId
+          ? ctx.db
+              .select({
+                num: s.task.num,
+                title: s.task.title,
+                status: s.task.status,
+              })
+              .from(s.task)
+              .where(
+                and(
+                  eq(s.task.projectId, asset.projectId),
+                  notInArray(s.task.status, ["done", "trash", "draft"]),
+                ),
+              )
+              .orderBy(s.task.num)
+          : [],
+        asset.projectId
+          ? ctx.db
+              .select({ slug: s.project.slug, name: s.project.name })
+              .from(s.project)
+              .where(eq(s.project.id, asset.projectId))
+          : [],
+        listRoutines(ctx, id),
+      ]);
     return {
       ...asset,
       links,
       wins,
       metrics: numbers,
       openTasks,
+      routines,
       project: project[0] ?? null,
     };
   },
@@ -394,12 +398,14 @@ const overview = defineOp({
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    const [products, contacts, latestWins, pinnedWins] = await Promise.all([
-      listAssets(ctx, { kind: "produkt" }),
-      listAssets(ctx, { kind: "kontakt" }),
-      listWins(ctx, { max: 8 }),
-      listWins(ctx, { pinned: true, max: 8 }),
-    ]);
+    const [products, contacts, latestWins, pinnedWins, routines] =
+      await Promise.all([
+        listAssets(ctx, { kind: "produkt" }),
+        listAssets(ctx, { kind: "kontakt" }),
+        listWins(ctx, { max: 8 }),
+        listWins(ctx, { pinned: true, max: 8 }),
+        listRoutines(ctx, undefined, true),
+      ]);
     const numbers = await metrics(
       ctx,
       products.map(({ id }) => id),
@@ -425,6 +431,7 @@ const overview = defineOp({
       products: productsWithNumbers,
       latestWins,
       pinnedWins,
+      routines,
       contacts: contacts
         .sort((a, b) => b.confidence - a.confidence || b.value - a.value)
         .slice(0, 6),

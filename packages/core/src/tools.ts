@@ -29,6 +29,7 @@ const groups = {
   asset: "Portfolio products, contacts and levers",
   link: "Portfolio connections",
   win: "Portfolio proof points",
+  routine: "Recurring tasks and run evidence",
 };
 
 function address(name: string) {

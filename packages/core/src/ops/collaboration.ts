@@ -22,6 +22,8 @@ import {
 import { getWin, winUpdate } from "./portfolio-evidence.ts";
 import { closePortfolioSuggestion, getAsset } from "./portfolio-fields.ts";
 
+import { getRoutine, routineUpdate } from "./routines.ts";
+
 const commentAdd = defineOp({
   name: "comment.add",
   summary: "Comment on a task.",
@@ -98,11 +100,17 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
         if (apply) {
           const targetId = recordId.parse(portfolio.input.id);
           const operation =
-            portfolio.op === "asset.update" ? assetUpdate : winUpdate;
+            portfolio.op === "asset.update"
+              ? assetUpdate
+              : portfolio.op === "routine.update"
+                ? routineUpdate
+                : winUpdate;
           const row =
             portfolio.op === "asset.update"
               ? await getAsset(ctx, targetId)
-              : await getWin(ctx, targetId);
+              : portfolio.op === "routine.update"
+                ? await getRoutine(ctx, targetId)
+                : await getWin(ctx, targetId);
           const snapshot: s.Snapshot = row;
           if (
             Object.entries(portfolio.base).some(

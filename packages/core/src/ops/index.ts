@@ -23,6 +23,7 @@ import { peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
+import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
@@ -50,6 +51,7 @@ export const operations = [
   ...ideaOps,
   ...assetOps,
   ...portfolioEvidenceOps,
+  ...routineOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
