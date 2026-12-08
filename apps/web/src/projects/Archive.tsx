@@ -65,8 +65,18 @@ export function ProjectArchive({
   onOpenChange: (open: boolean) => void;
 }) {
   const archived = useArchivedProjects();
-  // Same rule as everywhere: a stored colour, else a bead in list order.
-  const hues = projectHues(archived);
+  const active = useProjects();
+  // Same rule as everywhere: a stored colour, else a bead in list order. A
+  // subproject whose parent is still active keeps a shade of that parent.
+  const parents = new Map(
+    archived.flatMap((project) => {
+      const parent = project.parentId && active.byId.get(project.parentId);
+      return parent
+        ? [[parent.id, { ...parent, color: active.hue(parent.slug) }] as const]
+        : [];
+    }),
+  );
+  const hues = projectHues([...parents.values(), ...archived]);
   if (!archived.length) return null;
   return (
     <section id="archiv" aria-labelledby="archiv-heading" className="mt-10">

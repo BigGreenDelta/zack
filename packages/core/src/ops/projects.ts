@@ -349,7 +349,10 @@ const update = defineOp({
           : null;
     const tier =
       values.tier ?? (parent && destination ? destination.tier : project.tier);
-    if (destination) sameAreaAsParent(tier, destination);
+    // Only a write that moves the project is held to the rule, so a child
+    // that sits in another area from before the rule can still be renamed.
+    if (destination && (parent !== undefined || tier !== project.tier))
+      sameAreaAsParent(tier, destination);
     const focus = values.focus === undefined ? project.focus : values.focus;
     if (focus && tier !== "produkt")
       validation(
