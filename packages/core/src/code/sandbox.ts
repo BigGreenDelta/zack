@@ -221,6 +221,8 @@ export async function executeCode(
         return fail("program", "A promise continuation failed.");
       }
       if (reply.error) return reply;
+      if (performance.now() >= deadline || cpu >= codeLimits.cpu)
+        return fail("limit", "Code execution timed out.");
       const state = vm.getPromiseState(result);
       if (state.type === "rejected") {
         state.error.dispose();

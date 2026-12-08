@@ -1,3 +1,5 @@
+import { performance } from "node:perf_hooks";
+import { QuickJSRuntime } from "quickjs-emscripten-core";
 import { expect, it, vi } from "vitest";
 import { OpError } from "../errors.ts";
 import { type CodeMethod, type CodeProvider, codeLimits } from "./contract.ts";
@@ -160,3 +162,35 @@ it("combines a second registered namespace with Zack from TypeScript", async () 
   );
   expect(report).toEqual({ output: [], result: 4 });
 });
+
+it.each([
+  ["result", "await Promise.resolve(); return 1;"],
+  ["write", "await Promise.resolve(); await zack.write();"],
+])(
+  "checks the CPU budget after guest jobs before accepting a %s",
+  async (_, source) => {
+    const write = vi.fn(async () => ({ data: 1 }));
+    const jobs = QuickJSRuntime.prototype.executePendingJobs;
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const continuation = vi
+      .spyOn(QuickJSRuntime.prototype, "executePendingJobs")
+      .mockImplementation(function (this: QuickJSRuntime, maxJobs) {
+        const result = jobs.call(this, maxJobs);
+        // Simulate crossing the budget inside one job, after its final engine interrupt check.
+        now += codeLimits.cpu + 1;
+        return result;
+      });
+    try {
+      const report = await executeCode(source, [
+        provider({ name: "write", kind: "write", invoke: write }),
+      ]);
+      expect(report.error?.code).toBe("limit");
+      expect(report.result).toBeUndefined();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      continuation.mockRestore();
+      clock.mockRestore();
+    }
+  },
+);
