@@ -3,11 +3,13 @@ import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useTimeSettings } from "../../time/actions";
 import { BillingView } from "../../time/Billing";
+import { CalendarView } from "../../time/Calendar";
 import { DayView } from "../../time/Day";
 import { localDate, monday } from "../../time/model";
 import { ReportView } from "../../time/Report";
 import { TeamTime } from "../../time/TeamTime";
 import { useTimer } from "../../time/Timer";
+import { TimeSettingsButton } from "../../time/TimeSettings";
 import { WeekView } from "../../time/Week";
 import { Button } from "../../ui/Button";
 import { IconClock } from "../../ui/icons";
@@ -15,6 +17,7 @@ import { IconClock } from "../../ui/icons";
 const tabs = [
   { id: "tag", label: "Tag" },
   { id: "woche", label: "Woche" },
+  { id: "kalender", label: "Kalender" },
   { id: "auswertung", label: "Auswertung" },
   { id: "team", label: "Team", owner: true },
   { id: "abrechnung", label: "Abrechnung", owner: true },
@@ -59,13 +62,16 @@ function Zeit() {
       <PageHeader
         title="Zeit"
         actions={
-          <Button
-            variant="secondary"
-            icon={<IconClock size={17} />}
-            onClick={timer?.entry ? timer.stop : timer?.openStart}
-          >
-            {timer?.entry ? "Timer stoppen" : "Timer starten"}
-          </Button>
+          <>
+            <Button
+              variant="secondary"
+              icon={<IconClock size={17} />}
+              onClick={timer?.entry ? timer.stop : timer?.openStart}
+            >
+              {timer?.entry ? "Timer stoppen" : "Timer starten"}
+            </Button>
+            <TimeSettingsButton />
+          </>
         }
       />
       <nav
@@ -84,6 +90,9 @@ function Zeit() {
           </Link>
         ))}
       </nav>
+      {tab === "kalender" && (
+        <CalendarView week={week} setWeek={setWeek} today={today} />
+      )}
       {tab === "team" && (
         <TeamTime
           today={today}

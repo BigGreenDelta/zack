@@ -146,15 +146,22 @@ function QuickStart({ onDone }: { onDone: () => void }) {
   const defaultBillable = choice?.project
     ? (projects.bySlug.get(choice.project)?.billable ?? false)
     : false;
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!choice) return setMessage("Wähle eine Aufgabe oder ein Projekt.");
+  async function start(selected?: Choice) {
+    if (!selected) return setMessage("Wähle eine Aufgabe oder ein Projekt.");
     try {
-      await timer?.start(choice, billable, description.trim() || undefined);
+      await timer?.start(
+        selected,
+        selected === choice ? billable : undefined,
+        description.trim() || undefined,
+      );
       onDone();
     } catch (error) {
       setMessage(errorText(error));
     }
+  }
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void start(choice);
   }
   return (
     <form
@@ -163,6 +170,7 @@ function QuickStart({ onDone }: { onDone: () => void }) {
     >
       <TaskChoice
         autoFocus
+        onEnterChoice={(choice) => void start(choice)}
         value={choice}
         onChange={(next) => {
           setChoice(next);

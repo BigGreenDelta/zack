@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { toDate } from "../projects/time";
 
 export type Entry = OpOutput<"time.list">["entries"][number];
 export type Timesheet = OpOutput<"time.week">;
@@ -23,7 +24,9 @@ function parts(at: Date | string | number, zone: string) {
     });
     dateFormatter.set(zone, formatter);
   }
-  return formatter.format(new Date(at)).replace(" ", "T");
+  return formatter
+    .format(typeof at === "string" ? toDate(at) : new Date(at))
+    .replace(" ", "T");
 }
 export function localDate(
   at: Date | string | number = new Date(),
@@ -66,14 +69,20 @@ export function weekNumber(date: string) {
     ) + 1
   );
 }
+const shortDay = new Intl.DateTimeFormat("de-DE", {
+  timeZone: "UTC",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+const fullDay = new Intl.DateTimeFormat("de-DE", {
+  timeZone: "UTC",
+  weekday: "long",
+  day: "numeric",
+  month: "short",
+});
 export function dayLabel(day: string, full = false) {
-  return new Intl.DateTimeFormat("de-DE", {
-    timeZone: "UTC",
-    weekday: full ? "long" : undefined,
-    day: "numeric",
-    month: "short",
-    year: full ? undefined : "numeric",
-  }).format(new Date(day));
+  return (full ? fullDay : shortDay).format(new Date(day));
 }
 const pad = (n: number) => String(n).padStart(2, "0");
 export function duration(seconds = 0, live = false) {
@@ -84,16 +93,20 @@ export function durationInput(value: string) {
   const clean = value.trim();
   return /^\d+[,.]\d+$/.test(clean) ? `${clean}h` : clean;
 }
-export const decimal = (seconds: number) =>
-  new Intl.NumberFormat("de-DE", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(seconds / 3600);
-export const money = (cents: number, currency = "EUR") =>
-  new Intl.NumberFormat("de-DE", {
-    style: "currency",
-    currency,
-  }).format(cents / 100);
+const germanHours = new Intl.NumberFormat("de-DE", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const currencyFormats = new Map<string, Intl.NumberFormat>();
+export const decimal = (seconds: number) => germanHours.format(seconds / 3600);
+export function money(cents: number, currency = "EUR") {
+  let formatter = currencyFormats.get(currency);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("de-DE", { style: "currency", currency });
+    currencyFormats.set(currency, formatter);
+  }
+  return formatter.format(cents / 100);
+}
 export const entryLabel = (entry: Entry) =>
   entry.description ||
   entry.task?.title ||
@@ -160,4 +173,44 @@ export function gridMove(row: number, col: number, key: string, rows: number) {
     row: Math.min(rows - 1, Math.max(0, row + step[0])),
     col: Math.min(6, Math.max(0, col + step[1])),
   };
+}
+
+export function findingText({ kind, numbers, date }: Finding) {
+  const time = duration(Number(numbers.seconds ?? 0));
+  switch (kind) {
+    case "overlap":
+      return `Zwei Einträge überschneiden sich um ${Number(numbers.seconds) < 60 ? `${numbers.seconds} Sek.` : `${time} Std.`}`;
+    case "long_entry":
+      return `Ein Eintrag dauert ${time} Std. (über 10 Std.)`;
+    case "long_timer":
+      return `Der Timer läuft seit ${time} Std. (über 12 Std.)`;
+    case "missing_day":
+      return `Keine Zeit erfasst am ${date ?? "Arbeitstag"}`;
+    case "long_day":
+      return `${time} Std. an einem Tag (über 10 Std.)`;
+    case "low_capacity":
+      return `${time} von ${duration(Number(numbers.capacitySeconds))} Std. an einem Arbeitstag`;
+    case "billable_without_description":
+      return "Abrechenbare Zeit ohne Beschreibung";
+    case "archived_project":
+      return "Zeit auf einem archivierten Projekt";
+    case "trashed_task":
+      return "Zeit auf einer Aufgabe im Papierkorb";
+    case "late_change":
+      return `Eintrag ${numbers.lateDays} Tage später erfasst oder geändert`;
+    case "changed_after_approval":
+      return "Eintrag nach der Wochenfreigabe geändert";
+    case "changed_after_invoice":
+      return `Eintrag nach Rechnung ${numbers.invoiceRef} geändert`;
+    case "duplicate":
+      return `${numbers.count} identische Einträge`;
+    case "weekend":
+      return `${time} Std. am Wochenende`;
+    case "task_over_weight":
+      return `${time} Std. auf einer Aufgabe (Richtwert ${duration(Number(numbers.thresholdSeconds))} Std.)`;
+    case "after_done":
+      return `${time} Std. nach Erledigung der Aufgabe erfasst`;
+    case "agent_written":
+      return "Zeit von einem Agenten erfasst";
+  }
 }

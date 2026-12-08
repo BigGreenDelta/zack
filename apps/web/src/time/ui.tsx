@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconChevron } from "../ui/icons";
-import { duration, type Finding } from "./model";
 
 export function TimeSection({
   title,
@@ -52,7 +51,7 @@ export function PeriodNav({
         variant="ghost"
         square
         aria-label="Zurück"
-        icon={<IconChevron className="rotate-90" size={16} />}
+        icon={<IconChevron className="rotate-180" size={16} />}
         onClick={onBack}
       />
       <span className="px-1 text-[14px] font-semibold text-text">{label}</span>
@@ -61,7 +60,7 @@ export function PeriodNav({
         variant="ghost"
         square
         aria-label="Weiter"
-        icon={<IconChevron className="-rotate-90" size={16} />}
+        icon={<IconChevron size={16} />}
         onClick={onNext}
       />
       {onToday && (
@@ -98,44 +97,4 @@ export function CapacityBar({
 }
 export function Quiet({ children }: { children: ReactNode }) {
   return <p className="py-4 text-meta text-text-2">{children}</p>;
-}
-
-export function findingText({ kind, numbers, date }: Finding) {
-  const time = duration(Number(numbers.seconds ?? 0));
-  switch (kind) {
-    case "overlap":
-      return `Zwei Einträge überschneiden sich um ${Number(numbers.seconds) < 60 ? `${numbers.seconds} Sek.` : `${time} Std.`}`;
-    case "long_entry":
-      return `Ein Eintrag dauert ${time} Std. (über 10 Std.)`;
-    case "long_timer":
-      return `Der Timer läuft seit ${time} Std. (über 12 Std.)`;
-    case "missing_day":
-      return `Keine Zeit erfasst am ${date ?? "Arbeitstag"}`;
-    case "long_day":
-      return `${time} Std. an einem Tag (über 10 Std.)`;
-    case "low_capacity":
-      return `${time} von ${duration(Number(numbers.capacitySeconds))} Std. an einem Arbeitstag`;
-    case "billable_without_description":
-      return "Abrechenbare Zeit ohne Beschreibung";
-    case "archived_project":
-      return "Zeit auf einem archivierten Projekt";
-    case "trashed_task":
-      return "Zeit auf einer Aufgabe im Papierkorb";
-    case "late_change":
-      return `Eintrag ${numbers.lateDays} Tage später erfasst oder geändert`;
-    case "changed_after_approval":
-      return "Eintrag nach der Wochenfreigabe geändert";
-    case "changed_after_invoice":
-      return `Eintrag nach Rechnung ${numbers.invoiceRef} geändert`;
-    case "duplicate":
-      return `${numbers.count} identische Einträge`;
-    case "weekend":
-      return `${time} Std. am Wochenende`;
-    case "task_over_weight":
-      return `${time} Std. auf einer Aufgabe (Richtwert ${duration(Number(numbers.thresholdSeconds))} Std.)`;
-    case "after_done":
-      return `${time} Std. nach Erledigung der Aufgabe erfasst`;
-    case "agent_written":
-      return "Zeit von einem Agenten erfasst";
-  }
 }

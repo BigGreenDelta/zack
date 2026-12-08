@@ -1199,16 +1199,24 @@
 
 @utility time-toggle {
   @apply flex min-h-11 items-center gap-2 text-meta text-text-2;
-  input { @apply size-4 accent-strom; }
+  input {
+    @apply size-4 accent-strom;
+  }
 }
 
 @utility time-grid-label {
-  @apply sticky left-0 z-[1] w-40 max-w-40 bg-ink px-3 py-2.5 sm:w-56 sm:max-w-56;
+  @apply w-36 max-w-36 px-3 py-2.5 max-sm:sticky max-sm:left-0 max-sm:z-[1] max-sm:bg-ink sm:w-56 sm:max-w-56;
 }
 
 @utility time-table {
   @apply w-full border-collapse text-meta;
-  th { @apply px-2 py-2.5 text-left text-text-2; }
-  td { @apply px-2 py-2.5 text-right font-mono tabular-nums; }
-  thead th:not(:first-child) { @apply text-right; }
+  th {
+    @apply px-2 py-2.5 text-left text-text-2;
+  }
+  td {
+    @apply px-2 py-2.5 text-right font-mono tabular-nums;
+  }
+  thead th:not(:first-child) {
+    @apply text-right;
+  }
 }

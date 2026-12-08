@@ -448,47 +448,56 @@ function StackedChart({ rows, range }: { rows: ReportRow[]; range: Range }) {
   const max = Math.max(...rows.map((row) => row.seconds), 3600);
   return (
     <div className="space-y-3">
-      <div className="overflow-x-auto">
+      <div className="flex items-start gap-2">
         <div
-          className="grid gap-1 border-b border-line px-1"
-          style={{
-            gridTemplateColumns: `repeat(${chartDays.length}, minmax(${chartDays.length > 14 ? 20 : 32}px, 1fr))`,
-          }}
+          className="flex h-[114px] shrink-0 flex-col justify-between font-mono text-[11px] text-text-3"
+          aria-hidden="true"
         >
-          {chartDays.map((day, index) => {
-            const row = byDay.get(day);
-            const segments = row?.rows.length
-              ? row.rows
-              : row
-                ? [{ ...row, label: "Zeit" }]
-                : [];
-            return (
-              <div
-                key={day}
-                className="grid grid-rows-[114px_auto] items-end text-center"
-                role="img"
-                aria-label={`${dayLabel(day)}: ${duration(row?.seconds)} Stunden`}
-              >
-                <div className="mx-auto flex h-full w-[58%] max-w-12 flex-col-reverse justify-start overflow-hidden rounded-t-[5px]">
-                  {segments.map((item) => (
-                    <span
-                      key={item.key ?? "unassigned"}
-                      title={`${item.label} · ${duration(item.seconds)} Std.`}
-                      style={{
-                        height: `${(100 * item.seconds) / max}%`,
-                        backgroundColor: colors.get(item.label),
-                      }}
-                    />
-                  ))}
+          <span>{duration(max)}</span>
+          <span>0:00</span>
+        </div>
+        <div className="min-w-0 flex-1 overflow-x-auto">
+          <div
+            className="grid gap-1 border-b border-line px-1"
+            style={{
+              gridTemplateColumns: `repeat(${chartDays.length}, minmax(${chartDays.length > 14 ? 20 : 32}px, 1fr))`,
+            }}
+          >
+            {chartDays.map((day, index) => {
+              const row = byDay.get(day);
+              const segments = row?.rows.length
+                ? row.rows
+                : row
+                  ? [{ ...row, label: "Zeit" }]
+                  : [];
+              return (
+                <div
+                  key={day}
+                  className="grid grid-rows-[114px_auto] items-end text-center"
+                  role="img"
+                  aria-label={`${dayLabel(day)}: ${duration(row?.seconds)} Stunden`}
+                >
+                  <div className="mx-auto flex h-full w-[58%] max-w-12 flex-col-reverse justify-start overflow-hidden rounded-t-[5px]">
+                    {segments.map((item) => (
+                      <span
+                        key={item.key ?? "unassigned"}
+                        title={`${item.label} · ${duration(item.seconds)} Std.`}
+                        style={{
+                          height: `${(100 * item.seconds) / max}%`,
+                          backgroundColor: colors.get(item.label),
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <span className="min-h-6 pt-1 font-mono text-[10px] text-text-3">
+                    {chartDays.length <= 14 || index % 4 === 0
+                      ? day.slice(8)
+                      : ""}
+                  </span>
                 </div>
-                <span className="min-h-6 pt-1 font-mono text-[10px] text-text-3">
-                  {chartDays.length <= 14 || index % 4 === 0
-                    ? day.slice(8)
-                    : ""}
-                </span>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </div>
       <ul className="flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-text-2">
@@ -516,11 +525,12 @@ function ReportTable({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const showMoney = report.totals.amountCents !== undefined;
   const billed = report.totals.roundedSeconds !== report.totals.seconds;
+  const hours = showMoney ? decimal : duration;
   const cells = (row: typeof report.totals) => (
     <>
-      <td>{duration(row.seconds)}</td>
-      <td>{duration(row.billableSeconds)}</td>
-      {billed && <td>{duration(row.roundedSeconds)}</td>}
+      <td>{hours(row.seconds)}</td>
+      <td>{hours(row.billableSeconds)}</td>
+      {billed && <td>{hours(row.roundedSeconds)}</td>}
       {showMoney && (
         <>
           <td>{money(row.amountCents ?? 0, row.currency)}</td>
@@ -543,7 +553,7 @@ function ReportTable({
               style={{ "--depth": path.length } as CSSProperties}
             >
               <div className="flex items-center gap-1 pl-[calc(var(--depth)*12px)]">
-                {row.rows.length > 0 && (
+                {row.rows.length > 0 ? (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -562,6 +572,8 @@ function ReportTable({
                   >
                     {folded ? "+" : "−"}
                   </Button>
+                ) : (
+                  <span aria-hidden="true" className="w-8 shrink-0" />
                 )}
                 <button
                   type="button"

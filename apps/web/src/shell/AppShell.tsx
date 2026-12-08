@@ -27,6 +27,7 @@ import {
   IconToday,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
+import { undoVisibleToast } from "../ui/Toast";
 import { useInboxCount } from "./data";
 import { allNav, type NavItem } from "./nav";
 import { useNewTask, useNewTaskPlace } from "./new-task";
@@ -44,7 +45,13 @@ function GlobalShortcuts() {
   useShortcut("newTask", () => shell.openComposer(), both);
   useShortcut("help", () => shell.setHelpOpen(true), both);
   useShortcut("rail", toggleRail, both);
-  useShortcut("undo", actions.undo, { scope: ["app", "panel"] });
+  useShortcut(
+    "undo",
+    () => {
+      if (!undoVisibleToast()) actions.undo();
+    },
+    { scope: ["app", "panel"] },
+  );
   return (
     <>
       {alleViews.map((view) => (

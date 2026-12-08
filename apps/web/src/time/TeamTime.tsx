@@ -17,13 +17,14 @@ import {
   dayLabel,
   duration,
   type Finding,
+  findingText,
   freezeReason,
   localDate,
   plusDays,
   weekNumber,
 } from "./model";
 import { RangePicker, useRange } from "./Report";
-import { CapacityBar, findingText, Quiet, TimeSection } from "./ui";
+import { CapacityBar, Quiet, TimeSection } from "./ui";
 import { WeekGrid } from "./Week";
 
 type Review = { actor: string; week: string };

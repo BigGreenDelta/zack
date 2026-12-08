@@ -21,6 +21,7 @@ import {
   type Entry,
   entryLabel,
   type Finding,
+  findingText,
   freezeReason,
   localDate,
   localInput,
@@ -29,7 +30,7 @@ import {
   weekNumber,
 } from "./model";
 import { useTimer } from "./Timer";
-import { CapacityBar, findingText, PeriodNav, Quiet, TimeSection } from "./ui";
+import { CapacityBar, PeriodNav, Quiet, TimeSection } from "./ui";
 
 export function DayView({
   week,
@@ -296,7 +297,7 @@ export function EntryLine({
                       taskTitle: entry.task?.title,
                       description: entry.description,
                       billable: entry.billable,
-                      duration: duration(entry.seconds),
+                      duration: duration(entry.seconds, true),
                     }),
                 },
                 {
@@ -342,7 +343,7 @@ export function EntryLine({
 
 function Split({ entry, close }: { entry: Entry; close: () => void }) {
   const { zone } = useTimeSettings();
-  const [at, setAt] = useState(
+  const [at, setAt] = useState(() =>
     localInput(
       new Date(
         (Date.parse(entry.startedAt) +

@@ -11,12 +11,14 @@ export function TaskChoice({
   value,
   onChange,
   autoFocus = false,
+  onEnterChoice,
   project,
   label = "Aufgabe oder #Projekt",
 }: {
   value?: Choice;
   onChange: (choice?: Choice) => void;
   autoFocus?: boolean;
+  onEnterChoice?: (choice: Choice) => void;
   project?: string;
   label?: string;
 }) {
@@ -109,7 +111,9 @@ export function TaskChoice({
           }
           if (event.key === "Enter") {
             event.preventDefault();
-            pick(choices[Math.min(index, choices.length - 1)]);
+            const selected = choices[Math.min(index, choices.length - 1)];
+            if (onEnterChoice) onEnterChoice(selected);
+            else pick(selected);
           }
           if (event.key === "Escape") {
             event.stopPropagation();
