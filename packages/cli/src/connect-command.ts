@@ -127,7 +127,10 @@ Never ask your human for a password, API key or code.`);
     );
     return;
   }
-  const report = await finishConnect(result, { start: flags.start });
+  const report = await finishConnect(result, {
+    start: flags.start,
+    runner: flags.runner,
+  });
   const mcpReady = report.mcp.filter(({ state }) =>
     ["added", "current"].includes(state),
   );
@@ -164,6 +167,7 @@ Never ask your human for a password, API key or code.`);
     report.bridge.ok
       ? `Check: zack mcp answers with ${report.bridge.tools} tools.`
       : `Check FAILED: zack mcp · ${report.bridge.detail}`,
+    `Runner: ${report.runner.state} · ${report.runner.detail}`,
     `Can: ${report.capabilities.join(", ") || "nothing declared"} (add with --can "<text>"; your human edits it under Agents).`,
     "",
     `Tell your human: ${tell}`,

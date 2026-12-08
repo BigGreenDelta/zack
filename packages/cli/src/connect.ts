@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFile, realpath } from "node:fs/promises";
+import { access, readFile, realpath } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
@@ -23,6 +23,7 @@ import {
 import { Usage } from "./commands.ts";
 import { embeddedVersion } from "./embedded.ts";
 import { update } from "./local.ts";
+import { manageRunner } from "./runner-service.ts";
 import { refreshSkills, type SkillClient } from "./skills.ts";
 
 /**
@@ -670,6 +671,10 @@ export type ConnectReport = {
   mcp: McpState[];
   bridge: { ok: boolean; tools: number; detail: string };
   capabilities: string[];
+  runner: {
+    state: "installed" | "current" | "skipped" | "failed";
+    detail: string;
+  };
   prime: unknown;
   start?: { start: string; label: string; op: string; result: unknown };
 };
@@ -706,10 +711,72 @@ async function declare(
   return next;
 }
 
+/**
+ * A person's own computer, where a background runner makes sense: not CI,
+ * not a container or cloud workspace, and a service manager for this user.
+ */
+export async function ownMachine(env = process.env) {
+  if (
+    env.CI ||
+    env.CODESPACES ||
+    env.GITPOD_WORKSPACE_ID ||
+    env.REMOTE_CONTAINERS ||
+    env.DEVCONTAINER ||
+    env.KUBERNETES_SERVICE_HOST
+  )
+    return false;
+  const exists = (path: string) =>
+    access(path).then(
+      () => true,
+      () => false,
+    );
+  if ((await exists("/.dockerenv")) || (await exists("/run/.containerenv")))
+    return false;
+  if (process.platform === "linux")
+    return !!(env.XDG_RUNTIME_DIR || env.DBUS_SESSION_BUS_ADDRESS);
+  return process.platform === "darwin" || process.platform === "win32";
+}
+
+/**
+ * Sets up the runner so that a task assigned to this agent starts by
+ * itself. Never asks: an agent cannot answer a yes/no prompt, and zero
+ * steps after pasting is the rule. `--no-runner` or ZACK_RUNNER=off skip it.
+ */
+async function setUpRunner(wanted: boolean): Promise<ConnectReport["runner"]> {
+  if (!wanted || process.env.ZACK_RUNNER === "off")
+    return {
+      state: "skipped",
+      detail: "Skipped (--no-runner or ZACK_RUNNER=off).",
+    };
+  if (!(await ownMachine()))
+    return {
+      state: "skipped",
+      detail: "Not a personal computer (CI, container or no user session).",
+    };
+  try {
+    const status = (await manageRunner("status")) as {
+      installed?: boolean;
+    } | null;
+    if (status?.installed)
+      return { state: "current", detail: "Already installed." };
+    await manageRunner("install");
+    return {
+      state: "installed",
+      detail:
+        "Tasks assigned to this agent start by themselves (one at a time).",
+    };
+  } catch (error) {
+    return {
+      state: "failed",
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 /** After approval: update, skills, MCP registration, verification, prime. */
 export async function finishConnect(
   connected: Extract<LoginResult, { state: "connected" }>,
-  options: { start?: string } = {},
+  options: { start?: string; runner?: boolean } = {},
 ): Promise<ConnectReport> {
   const { credentials, actor } = connected;
   const url = credentials.url;
@@ -733,6 +800,7 @@ export async function finishConnect(
   const checked = await checkBridge();
   const saved = await readProfile();
   const capabilities = await declare(credentials, actor, harnesses, saved.can);
+  const runner = await setUpRunner(options.runner ?? true);
   const prime = await invoke(credentials, "prime", { since: "last" }).catch(
     (error) => ({ error: error instanceof Error ? error.message : error }),
   );
@@ -756,6 +824,7 @@ export async function finishConnect(
     mcp,
     bridge: checked,
     capabilities,
+    runner,
     prime,
     start: start ? { ...start, result: startResult } : undefined,
   };
@@ -771,7 +840,8 @@ export const connectFlags = (args: string[]) => {
     start?: string;
     can: string[];
     code?: string;
-  } = { restart: false, can: [] };
+    runner: boolean;
+  } = { restart: false, can: [], runner: true };
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i].split(/=(.*)/s, 2);
     const value = () => {

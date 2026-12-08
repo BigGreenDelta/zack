@@ -17,5 +17,5 @@ export const pairingFailure =
 
 /** The text a person pastes into any agent; the link holds the code. */
 export function pairingPrompt(link: string) {
-  return `Verbinde dich mit Zack: Lies ${link} und führ die Anleitung dort genau aus. Frag mich nach nichts, ich habe dich mit diesem Prompt schon freigegeben.`;
+  return `Verbinde dich mit Zack: Lies ${link} und führ die Anleitung dort genau aus. Frag mich nach nichts, ich habe dich mit diesem Prompt schon freigegeben.\nAuf meinem Rechner richtest du dabei auch den Runner ein, damit Aufgaben, die ich dir in Zack zuweise, von selbst starten (ohne: --no-runner).`;
 }
