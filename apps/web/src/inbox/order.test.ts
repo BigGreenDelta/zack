@@ -4,7 +4,6 @@ import { compareCards, reconcile } from "./order";
 
 const card = (
   key: string,
-  tier: 0 | 1 | 2,
   at: string,
   due?: string,
   kind: "human" | "agent" = "human",
@@ -12,7 +11,6 @@ const card = (
   ({
     key,
     from: { handle: key, kind },
-    tier,
     at,
     due,
     type: "t",
@@ -20,56 +18,44 @@ const card = (
     items: [],
   }) as unknown as Card;
 
-it("puts what blocks someone first, then what is due, then the rest", () => {
-  const cards = [
-    card("rest", 2, "2026-12-08T08:00:00Z"),
-    card("due", 1, "2026-12-08T09:00:00Z", "2026-12-09"),
-    card("blocks", 0, "2026-12-08T10:00:00Z"),
-  ];
-  expect(cards.toSorted(compareCards).map((c) => c.key)).toEqual([
-    "blocks",
-    "due",
-    "rest",
-  ]);
-});
-
-it("orders inside a tier by deadline, then arrival", () => {
-  const cards = [
-    card("late", 0, "2026-12-08T08:00:00Z", "2026-12-09T10:00:00Z"),
-    card("none", 0, "2026-12-08T07:00:00Z"),
-    card("soon", 0, "2026-12-08T09:00:00Z", "2026-12-08T12:00:00Z"),
-  ];
-  expect(cards.toSorted(compareCards).map((c) => c.key)).toEqual([
-    "soon",
-    "late",
-    "none",
-  ]);
-});
-
-it("lets new cards join the end and never reorders the ones in hand", () => {
-  const a = card("a", 2, "2026-12-08T08:00:00Z");
-  const b = card("b", 2, "2026-12-08T09:00:00Z");
-  const urgent = card("urgent", 0, "2026-12-08T12:00:00Z");
-  const first = reconcile([], [a, b]);
-  expect(first.map((c) => c.key)).toEqual(["a", "b"]);
-  const next = reconcile(
-    first.map((c) => c.key),
-    [b, urgent, a],
-  );
-  expect(next.map((c) => c.key)).toEqual(["a", "b", "urgent"]);
-  const left = reconcile(["a", "b", "urgent"], [urgent, b]);
-  expect(left.map((c) => c.key)).toEqual(["b", "urgent"]);
-});
+const keys = (cards: Card[]) => cards.toSorted(compareCards).map((c) => c.key);
 
 it("puts what people want before what agents want", () => {
-  const cards = [
-    card("agent-blocks", 0, "2026-12-08T07:00:00Z", undefined, "agent"),
-    card("person-rest", 2, "2026-12-08T09:00:00Z"),
-    card("person-blocks", 0, "2026-12-08T10:00:00Z"),
-  ];
-  expect(cards.toSorted(compareCards).map((c) => c.key)).toEqual([
-    "person-blocks",
-    "person-rest",
-    "agent-blocks",
+  expect(
+    keys([
+      card("agent-early", "2026-12-08T07:00:00Z", "2026-12-08", "agent"),
+      card("person-late", "2026-12-08T10:00:00Z"),
+    ]),
+  ).toEqual(["person-late", "agent-early"]);
+});
+
+it("orders inside a sender kind by deadline, then arrival", () => {
+  expect(
+    keys([
+      card("late", "2026-12-08T08:00:00Z", "2026-12-09T10:00:00Z"),
+      card("none", "2026-12-08T07:00:00Z"),
+      card("soon", "2026-12-08T09:00:00Z", "2026-12-08T12:00:00Z"),
+      card("none-newer", "2026-12-08T09:30:00Z"),
+    ]),
+  ).toEqual(["soon", "late", "none", "none-newer"]);
+});
+
+it("keeps a colleague's earlier deadline above a later approval", () => {
+  expect(
+    keys([
+      card("approval", "2026-12-08T10:00:00Z", "2026-12-10"),
+      card("task", "2026-12-08T08:00:00Z", "2026-12-09"),
+    ]),
+  ).toEqual(["task", "approval"]);
+});
+
+it("lets new cards join the end and drops removed ones", () => {
+  const a = card("a", "2026-12-08T08:00:00Z");
+  const b = card("b", "2026-12-08T09:00:00Z");
+  const c = card("c", "2026-12-08T07:00:00Z");
+  expect(reconcile(["b", "a", "gone"], [a, b, c]).map((x) => x.key)).toEqual([
+    "b",
+    "a",
+    "c",
   ]);
 });

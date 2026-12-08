@@ -4,14 +4,7 @@ import { ideaId } from "../../ideas/model";
 import { useActors } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import {
-  addDays,
-  daysLeft,
-  dueLabel,
-  isoDate,
-  taskId,
-  timeAgo,
-} from "../../tasks/model";
+import { daysLeft, dueLabel, taskId, timeAgo } from "../../tasks/model";
 import { isRecord } from "../classify";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import type { InboxItem, InboxKind } from "../model";
@@ -241,8 +234,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const openTask = useOpenTask();
   const navigate = useNavigate();
   const actors = useActors();
-  const now = new Date();
-  const soon = isoDate(addDays(now, 2));
 
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
@@ -656,9 +647,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         : isIdea
           ? ideaId(num)
           : taskId(num);
-    const blocks =
-      !!question?.length || kind === "approval" || kind === "answer";
-    const dueSoon = !!due && due <= soon;
     const who = sender?.kind === "human" ? sender.name : (handle ?? "");
     const whyOf = text.why[proof ? "proof" : (kind as keyof typeof text.why)];
     const why =
@@ -672,7 +660,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     return {
       key,
       type: "task",
-      tier: blocks ? 0 : dueSoon || kind === "expiry" ? 1 : 2,
       due: due ?? undefined,
       at: oldest.createdAt,
       eyebrow: proof
@@ -692,6 +679,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       body: body || undefined,
       ask,
       why,
+      question: !!question?.length,
       batch:
         kind === "draft" && lead.sourceId
           ? {

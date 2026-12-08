@@ -19,8 +19,9 @@ const text = {
 };
 
 /** The option a row's main button runs: the card's right-hand one. */
-const keepOf = (card: Card): CardOption | undefined =>
-  card.options.find((option) => option.swipe === "right");
+export const keepOf = (card: Card): CardOption | undefined =>
+  card.options.find((option) => option.swipe === "right") ??
+  (card.options.length === 1 ? card.options[0] : undefined);
 const dropOf = (card: Card): CardOption | undefined =>
   card.options.find((option) => option.swipe === "left");
 
@@ -128,25 +129,30 @@ function Batch({
           <RowButton onClick={() => setOpen(!open)} expanded={open}>
             {open ? text.fold : text.review}
           </RowButton>
-          <RowButton
-            strong
-            onClick={() => {
-              for (const card of rows) {
-                const keep = keepOf(card);
-                if (keep) onChoose(card, keep);
-              }
-            }}
-          >
-            {text.adoptAll}
-          </RowButton>
         </div>
       </div>
       {open && (
-        <ul className="grid border-t border-line/60">
-          {rows.map((card) => (
-            <Row key={card.key} card={card} onChoose={onChoose} />
-          ))}
-        </ul>
+        <>
+          <ul className="grid border-t border-line/60">
+            {rows.map((card) => (
+              <Row key={card.key} card={card} onChoose={onChoose} />
+            ))}
+          </ul>
+          {/* Only after they were shown: accepting in a group is a decision about what is on screen. */}
+          <div className="flex justify-end border-t border-line/60 py-1">
+            <RowButton
+              strong
+              onClick={() => {
+                for (const card of rows) {
+                  const keep = keepOf(card);
+                  if (keep) onChoose(card, keep);
+                }
+              }}
+            >
+              {text.adoptAll}
+            </RowButton>
+          </div>
+        </>
       )}
     </div>
   );

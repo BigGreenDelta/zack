@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
 import { useState } from "react";
@@ -11,6 +11,7 @@ import { toast } from "../../ui/Toast";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import { deliveryLine } from "../delivery";
 import type { InboxItem } from "../model";
+import { TaskDetail } from "../TaskDetail";
 
 /**
  * What agents ask of a person: questions, approvals ("Freigabe"), short
@@ -52,7 +53,7 @@ const text = {
     done: "Erledigt",
     seen: "Gesehen",
   },
-  facts: { kind: "Art der Aktion" },
+  facts: { kind: "Art der Aktion", target: "Ziel" },
   kinds: {
     "move-money": "Geld bewegen",
     "send-external": "Extern senden",
@@ -74,6 +75,7 @@ const text = {
   },
   detail: {
     why: "Warum du das siehst",
+    current: "Die Frage jetzt",
     question: "Die Frage",
     reason: "Warum gefragt",
     blocker: "Was blockiert ist",
@@ -81,6 +83,12 @@ const text = {
     fallback: "Ohne Antwort",
     deadline: "Bis",
     task: "Aufgabe",
+  },
+  loading: "Die Anfrage wird geladen …",
+  destination: {
+    slot: (slot: string) => `Die Zugangsdaten gehen nur an: ${slot}`,
+    private: (from: string) =>
+      `Die Zugangsdaten gehen nur an @${from}, privat, und werden nicht gespeichert.`,
   },
   noPayload: "Bitte lass die Freigabe erneut anfragen.",
   expiredApproval: "Freigabe abgelaufen. Der Schritt bleibt angehalten.",
@@ -153,31 +161,42 @@ function settledLines(row: Request) {
   ].filter(Boolean);
 }
 
-function RequestDetail({ row, why }: { row: Request; why: string }) {
+function RequestDetail({
+  row,
+  why,
+  current,
+}: {
+  row: Request;
+  why: string;
+  current?: string;
+}) {
   const q = row.question;
   const parts: [string, string | null | undefined][] = [
     [text.detail.why, why],
+    [text.detail.current, current],
     [text.detail.question, q.question],
     [text.detail.reason, q.reason],
     [text.detail.blocker, q.blocker],
     [text.detail.activity, q.activity],
     [text.detail.fallback, q.fallback],
     [text.detail.deadline, fullDate(row.deadline)],
-    [text.detail.task, row.task == null ? null : taskId(row.task)],
   ];
   return (
-    <dl className="grid gap-3 text-[15px] leading-[22px]">
-      {parts.map(([name, value]) =>
-        value ? (
-          <div key={name} className="grid gap-0.5">
-            <dt className="text-meta font-semibold text-text-2">{name}</dt>
-            <dd className="break-words whitespace-pre-line text-text">
-              {value}
-            </dd>
-          </div>
-        ) : null,
-      )}
-    </dl>
+    <div className="grid gap-4">
+      <dl className="grid gap-3 text-[15px] leading-[22px]">
+        {parts.map(([name, value]) =>
+          value ? (
+            <div key={name} className="grid gap-0.5">
+              <dt className="text-meta font-semibold text-text-2">{name}</dt>
+              <dd className="break-words whitespace-pre-line text-text">
+                {value}
+              </dd>
+            </div>
+          ) : null,
+        )}
+      </dl>
+      {row.task != null && <TaskDetail num={row.task} />}
+    </div>
   );
 }
 
@@ -197,15 +216,32 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   });
   const focusId = env.focus;
   const focusInStack = rows.some((item) => item.requestId === focusId);
-  const focused = useQuery({
-    ...opQuery("request.list", { id: focusId ?? "" }),
-    enabled: !!focusId && !focusInStack,
+  // Every request the Inbox points at that the first page of open ones does
+  // not hold (more than 50 open, or one that arrived a moment ago) is loaded
+  // by its id, so none turns into a bare "Gesehen".
+  const listed = new Set((open.data?.requests ?? []).map((row) => row.id));
+  const missing = [
+    ...new Set([
+      ...rows.map((item) => item.requestId as string),
+      ...(focusId ? [focusId] : []),
+    ]),
+  ].filter((id) => !listed.has(id));
+  const singles = useQueries({
+    queries: missing.map((id) => ({
+      ...opQuery("request.list", { id }),
+      enabled: open.isSuccess,
+    })),
   });
   const byId = new Map<string, Request>(
-    [...(open.data?.requests ?? []), ...(focused.data?.requests ?? [])].map(
-      (row) => [row.id, row],
-    ),
+    [
+      ...(open.data?.requests ?? []),
+      ...singles.flatMap((query) => query.data?.requests ?? []),
+    ].map((row) => [row.id, row]),
   );
+  /** Still on its way, as opposed to confirmed missing. */
+  const unresolved = (id: string) =>
+    !byId.has(id) &&
+    (!open.isSuccess || singles[missing.indexOf(id)]?.isPending !== false);
 
   const answer = (
     row: Request,
@@ -233,19 +269,19 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const row = byId.get(item.requestId);
     const key = `request:${item.requestId}`;
     if (!row) {
-      // The list is in but does not know this request (expired, gone): the
-      // row must still be clearable, or it would count and never show.
-      if (open.isSuccess)
-        cards.push({
-          key,
-          type: "request",
-          tier: 0,
-          at: item.createdAt,
-          eyebrow: text.eyebrow.settled,
-          title: item.title ?? text.eyebrow.settled,
-          options: [dismiss(item)],
-          items: [item],
-        });
+      // Not loaded yet: the card is there, waiting for its text. Only a
+      // request the server confirms is gone becomes a plain "Gesehen".
+      cards.push({
+        key,
+        type: "request",
+        at: item.createdAt,
+        eyebrow: text.eyebrow.settled,
+        title: item.title ?? text.eyebrow.settled,
+        project: item.project ?? undefined,
+        body: unresolved(item.requestId) ? text.loading : undefined,
+        options: unresolved(item.requestId) ? [] : [dismiss(item)],
+        items: [item],
+      });
       continue;
     }
     if (row.state === "answered") continue;
@@ -267,12 +303,12 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const base = {
       key,
       type: "request",
-      tier: 0 as const,
       due: row.deadline,
       at: row.createdAt,
       eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
       chip: kind === "approval" ? ("gold" as const) : undefined,
       why: text.why[kind](row.from, q.activity),
+      project: item.project ?? undefined,
       detail: (
         <RequestDetail row={row} why={text.why[kind](row.from, q.activity)} />
       ),
@@ -294,6 +330,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       const payload = row.approval?.payload;
       const facts = payload
         ? [
+            { name: text.facts.target, value: payload.target },
             { name: text.facts.kind, value: text.kinds[payload.kind] },
             ...payload.values.map(({ name, value }) => ({
               name,
@@ -363,6 +400,13 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       cards.push({
         ...base,
         question: true,
+        detail: (
+          <RequestDetail
+            row={row}
+            why={text.why.clarify(row.from)}
+            current={`${current.question}\n${current.options.join(" · ")}`}
+          />
+        ),
         title: current.question,
         body: lines(q.question, q.activity),
         ask:
@@ -437,27 +481,26 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       });
     } else {
       const terminalOnly = !!row.prompt && (!row.prompt.interactive || expired);
-      const secretReply =
-        !row.prompt && q.options.length === 0
-          ? [
-              {
-                ...text.secret,
-                secret: true,
-                maxLength: 8192,
-                undo: "none" as const,
-                // Straight to the server: the raw value never lives in a cache.
-                run: async (credential: string) => {
-                  try {
-                    await op("request.answer", { id: row.id, credential });
-                    await client.invalidateQueries({ queryKey: ["op"] });
-                  } catch (error) {
-                    toast.error(errorText(error));
-                    throw error;
-                  }
-                },
-              },
-            ]
-          : [];
+      // A credential is asked for by the request itself (its credential form):
+      // then the card has one private field and nothing else to type into,
+      // and says where the value goes before it is sent.
+      const credentialAsked = !row.prompt && row.handoff?.form === "credential";
+      const secretReply = {
+        ...text.secret,
+        secret: true,
+        maxLength: 8192,
+        undo: "none" as const,
+        // Straight to the server: the raw value never lives in a cache.
+        run: async (credential: string) => {
+          try {
+            await op("request.answer", { id: row.id, credential });
+            await client.invalidateQueries({ queryKey: ["op"] });
+          } catch (error) {
+            toast.error(errorText(error));
+            throw error;
+          }
+        },
+      };
       cards.push({
         ...base,
         question: !terminalOnly && q.options.length > 0,
@@ -465,6 +508,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         body: lines(
           q.blocker,
           q.reason,
+          credentialAsked &&
+            (row.handoff?.slot
+              ? text.destination.slot(row.handoff.slot)
+              : text.destination.private(row.from)),
           ...promptLines(row),
           terminalOnly && text.terminal,
         ),
@@ -487,15 +534,16 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             })),
         replies: terminalOnly
           ? undefined
-          : [
-              {
-                ...text.reply,
-                maxLength: 240,
-                run: (value: string) =>
-                  answer(row, { reply: value }, deliveryLine(row.from, row)),
-              },
-              ...secretReply,
-            ],
+          : credentialAsked
+            ? [secretReply]
+            : [
+                {
+                  ...text.reply,
+                  maxLength: 240,
+                  run: (value: string) =>
+                    answer(row, { reply: value }, deliveryLine(row.from, row)),
+                },
+              ],
       });
     }
   }
@@ -516,7 +564,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     cards.push({
       key: `request:${settled.id}`,
       type: "request",
-      tier: 0,
       at: settled.createdAt,
       eyebrow: text.eyebrow.settled,
       from: { handle: settled.from, kind: "agent" },

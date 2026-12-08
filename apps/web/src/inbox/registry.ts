@@ -1,6 +1,8 @@
 /// <reference types="vite/client" />
 import { useActors } from "../shell/data";
-import { isRecord, type Roster } from "./classify";
+import { useOpenTask } from "../shell/shell-state";
+import { useTaskActions } from "../tasks/actions";
+import { isRecord } from "./classify";
 import type { Card, CardEnv, CardType } from "./contract";
 import type { InboxItem } from "./model";
 
@@ -26,25 +28,45 @@ export function cardKeyOf(item: InboxItem) {
   return null;
 }
 
-/**
- * How many cards wait for a person: what the counter and the badge show.
- * Records (see `classify.ts`) are not waiting and are not counted.
- */
-export function countCards(items: readonly InboxItem[], roster: Roster) {
-  return new Set(
-    items
-      .filter((item) => !isRecord(item, roster))
-      .map(cardKeyOf)
-      .filter(Boolean),
-  ).size;
-}
-
 /** Every card of every type. The registry is constant, so the hooks never change order. */
 export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
   const { byHandle } = useActors();
+  const actions = useTaskActions();
+  const openTask = useOpenTask();
   const cards: Card[] = [];
   // biome-ignore lint/correctness/useHookAtTopLevel: the list of card types is a constant
   for (const type of cardTypes) cards.push(...type.useCards(items, env));
+  // A row no card type knows is still shown, never silently dropped: its
+  // title and a way to open its task, and one action to take note of it. It
+  // is not a decision (the client cannot read what it would decide).
+  for (const item of items) {
+    if (cardKeyOf(item)) continue;
+    const task = item.task;
+    cards.push({
+      key: `item:${item.id}`,
+      type: "unknown",
+      at: item.createdAt,
+      eyebrow: item.kind,
+      title: item.title ?? item.kind,
+      group: "noted",
+      from: item.from
+        ? { handle: item.from, kind: item.fromKind ?? null }
+        : null,
+      open: task == null ? undefined : () => openTask(task),
+      options: [
+        {
+          label: "Gesehen",
+          run: () =>
+            actions.run({
+              name: "inbox.clear",
+              input: { id: item.id, action: "seen" },
+              undoLabel: "Gesehen",
+            }),
+        },
+      ],
+      items: [item],
+    });
+  }
   // A card of records only is "noted", not a blocker; a type may say so itself.
   return cards.map((card) => ({
     ...card,
@@ -54,4 +76,14 @@ export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
         ? "noted"
         : "pile"),
   }));
+}
+
+const idle: CardEnv = { pickAssignee: async () => undefined };
+
+/** How many cards wait for a person: what the counter and the badge show. */
+export function usePileCount(items: InboxItem[]) {
+  const cards = useAllCards(items, idle);
+  return new Set(
+    cards.filter((card) => card.group !== "noted").map((card) => card.key),
+  ).size;
 }

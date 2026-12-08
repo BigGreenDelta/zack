@@ -91,7 +91,6 @@ function useCards(items: InboxItem[]): Card[] {
     if (!submitted)
       return {
         ...base,
-        tier: 2,
         eyebrow: text.rejected.eyebrow,
         body: item.weekNote ?? undefined,
         ask: text.rejected.ask,
@@ -113,7 +112,6 @@ function useCards(items: InboxItem[]): Card[] {
       };
     return {
       ...base,
-      tier: 0,
       eyebrow: text.submitted.eyebrow,
       body: total === undefined ? undefined : text.hours(duration(total)),
       ask: text.submitted.ask,

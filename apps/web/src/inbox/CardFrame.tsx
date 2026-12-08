@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -82,6 +82,19 @@ export function CardFrame({
         : source === "other"
           ? text.source.other(owner?.name ?? "")
           : text.source.system;
+
+  const factList = card.facts && (
+    <dl className="grid gap-2.5 pt-1 pb-3 text-[15px] leading-[22px]">
+      {card.facts.map(({ name, value }) => (
+        <div key={name} className="grid gap-0.5">
+          <dt className="text-meta font-semibold text-text-2">{name}</dt>
+          <dd className="font-mono text-[13.5px] break-words whitespace-pre-wrap text-text">
+            {value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
 
   return (
     <div
@@ -187,7 +200,10 @@ export function CardFrame({
         )}
       >
         {detailOpen && card.detail ? (
-          card.detail
+          <>
+            {factList}
+            {card.detail}
+          </>
         ) : (
           <>
             {card.body && (
@@ -195,20 +211,7 @@ export function CardFrame({
                 {card.body}
               </p>
             )}
-            {card.facts && (
-              <dl className="grid gap-2.5 pt-1 text-[15px] leading-[22px]">
-                {card.facts.map(({ name, value }) => (
-                  <div key={name} className="grid gap-0.5">
-                    <dt className="text-meta font-semibold text-text-2">
-                      {name}
-                    </dt>
-                    <dd className="font-mono text-[13.5px] break-words whitespace-pre-wrap text-text">
-                      {value}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            )}
+            {factList}
           </>
         )}
       </div>
@@ -233,7 +236,7 @@ export function CardFrame({
               className="press -my-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
             >
               {detailOpen ? text.less : text.details}
-              <Kbd shortcut="inbox.detail" />
+              <Kbd keys={["D"]} />
             </button>
           )}
         </div>
@@ -390,13 +393,34 @@ function ReplyRow({
   onSubmit: (value: string) => void;
 }) {
   const [value, setValue] = useState("");
+  // A secret is never held in React state: only whether something is typed.
+  // It is read from the field at submit, sent exactly as typed, and wiped.
+  const [filled, setFilled] = useState(false);
+  const field = useRef<HTMLInputElement | null>(null);
+  const secret = !!reply.secret;
+  // The card went behind another or away: nothing typed stays in the field.
+  useEffect(() => {
+    if (secret && disabled && field.current) {
+      field.current.value = "";
+      setFilled(false);
+    }
+  }, [secret, disabled]);
   return (
     <form
       className="flex h-12 items-center gap-2"
       onSubmit={(event) => {
         event.preventDefault();
+        if (disabled) return;
+        if (secret) {
+          const exact = field.current?.value ?? "";
+          if (!exact || !field.current) return;
+          field.current.value = "";
+          setFilled(false);
+          onSubmit(exact);
+          return;
+        }
         const trimmed = value.trim();
-        if (!trimmed || disabled) return;
+        if (!trimmed) return;
         setValue("");
         onSubmit(trimmed);
       }}
@@ -404,16 +428,23 @@ function ReplyRow({
       <label className="relative flex min-w-0 flex-1 items-center">
         <span className="sr-only">{reply.label}</span>
         <input
-          ref={inputRef}
-          type={reply.secret ? "password" : "text"}
+          ref={(element) => {
+            field.current = element;
+            inputRef?.(element);
+          }}
+          type={secret ? "password" : "text"}
           autoComplete="off"
           disabled={disabled}
           tabIndex={disabled ? -1 : 0}
-          value={value}
+          {...(secret ? {} : { value })}
           maxLength={reply.maxLength ?? 240}
           placeholder={reply.placeholder}
-          title={reply.secret ? text.secret : undefined}
-          onChange={(event) => setValue(event.target.value)}
+          title={secret ? text.secret : undefined}
+          onChange={(event) =>
+            secret
+              ? setFilled(!!event.currentTarget.value)
+              : setValue(event.currentTarget.value)
+          }
           onKeyDown={(event) => {
             // Esc gives the keyboard back to the stack; nothing else may leak out.
             if (event.key === "Escape") {
@@ -428,15 +459,14 @@ function ReplyRow({
           className="well h-12 w-full min-w-0 rounded-[15px] pr-12 pl-4 text-base text-text outline-none transition-[box-shadow,background-color] duration-150 ease-out placeholder:text-text-3 focus:bg-[rgb(0_0_12/0.42)] focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]"
         />
         {first && (
-          <Kbd
-            shortcut="inbox.reply"
-            className="pointer-events-none absolute right-3"
-          />
+          <Kbd keys={["R"]} className="pointer-events-none absolute right-3" />
         )}
       </label>
+      {/* MICROPHONE: the shared answer component (from ux-erfassen) goes here,
+          between the field and the send button; its text lands in `value`. */}
       <button
         type="submit"
-        disabled={disabled || !value.trim()}
+        disabled={disabled || (secret ? !filled : !value.trim())}
         className="press h-12 shrink-0 rounded-[15px] bg-fill-2 px-4 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
       >
         {reply.label}

@@ -18,13 +18,15 @@ export type Roster = ReadonlyMap<
 export function isRecord(item: InboxItem, roster: Roster) {
   // Hearing that someone mentioned you needs nothing from you.
   if (item.kind === "mention") return true;
-  // Proposals harvested from a source: reviewed in bulk, never one by one.
-  if (item.kind === "draft" && item.sourceId) return true;
   if (item.kind !== "draft" || item.fromKind !== "agent") return false;
   const maker = item.from ? roster.get(item.from) : undefined;
-  const target = item.assignee ? roster.get(item.assignee) : undefined;
-  // Nobody named: the agent's own bookkeeping. A person named: a blocker of
-  // the kind "may I put this on your plan".
-  if (!target) return true;
-  return target.kind === "agent" && !!maker && target.ownerId === maker.ownerId;
+  // Nobody named: the agent's own bookkeeping, or a harvested proposal (those
+  // are one line in Notiert, reviewed together).
+  if (!item.assignee) return true;
+  // Somebody named, and the client cannot place them: a blocker, never a record.
+  const target = roster.get(item.assignee);
+  if (!target || !maker) return false;
+  // A person's time is asked for: a blocker. Another agent of the same owner:
+  // the agent's own work.
+  return target.kind === "agent" && target.ownerId === maker.ownerId;
 }
