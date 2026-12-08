@@ -59,6 +59,7 @@ pub struct Attachment {
 }
 
 pub struct Recording {
+    pub(crate) id: crate::DraftId,
     stop: Arc<AtomicU8>,
     updates: Receiver<RecordEvent>,
     pub meter: Option<(usize, f32)>,
@@ -198,6 +199,7 @@ impl State {
             });
         if worker.is_ok() {
             self.voice.recording = Some(Recording {
+                id: Default::default(),
                 stop,
                 updates,
                 meter: None,
