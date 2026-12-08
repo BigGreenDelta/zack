@@ -1425,6 +1425,8 @@ export const routine = pgTable(
     id: id(),
     createdAt: created(),
     ...authorship(),
+    agentTitle: boolean("agent_title").notNull().default(false),
+    agentBody: boolean("agent_body").notNull().default(false),
     title: text("title").notNull(),
     body: text("body").notNull().default(""),
     projectId: uuid("project_id")

@@ -341,6 +341,50 @@ it("keeps an agent routine in the draft workflow and audits its manual run", asy
   ).rejects.toThrow("A human must write instructions");
 });
 
+it("keeps an unchanged agent template field inferred when a form submits both fields", async () => {
+  const before = context(owner, "2026-03-27T06:00:00Z");
+  const project = await callOp(before, "project.create", {
+    slug: "textquelle",
+    name: "Textquelle",
+    tier: "firma",
+  });
+  const inferred = await callOp({ ...before, actor: agent }, "routine.create", {
+    title: "Bericht vorlegen",
+    body: "Die Belege sammeln.",
+    project: project.slug,
+    assignee: agent.handle,
+    time: "09:00",
+  });
+  await callOp(before, "routine.update", {
+    id: inferred.id,
+    title: "Bericht prüfen",
+    body: inferred.body,
+  });
+  const due = context(owner, "2026-03-27T08:01:00Z");
+  await callOp(due, "sweep", {});
+  const [run] = await callOp(due, "routine.runs", { id: inferred.id });
+  expect(run.taskStatus).toBe("draft");
+  await callOp(due, "task.reject", { id: run.task ?? 0 });
+  await callOp(due, "routine.update", {
+    id: inferred.id,
+    body: "Die Summen mit dem Kassenbuch vergleichen.",
+  });
+  const next = context(owner, "2026-03-28T08:01:00Z");
+  await callOp(next, "sweep", {});
+  const [second] = await callOp(next, "routine.runs", { id: inferred.id });
+  expect(second.taskStatus).toBe("todo");
+  const started = await callOp({ ...next, actor: agent }, "run.start", {
+    task: second.task ?? 0,
+    project: project.slug,
+    executor: "claude",
+    runner: "test",
+  });
+  expect(started.instructions).toMatchObject({
+    title: "Bericht prüfen",
+    body: "Die Summen mit dem Kassenbuch vergleichen.",
+  });
+});
+
 it("includes idea nodes and connects to them when the optional table is installed", async () => {
   const id = crypto.randomUUID();
   await database.db.execute(

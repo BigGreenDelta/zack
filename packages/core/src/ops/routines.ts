@@ -117,6 +117,8 @@ const create = defineOp({
       scheduledAfter: stamp(ctx),
       scheduledBy: ctx.actor.id,
       ...authorship(ctx),
+      agentTitle: agentWritten(ctx),
+      agentBody: agentWritten(ctx) && !!input.body,
     });
   },
 });
@@ -162,19 +164,24 @@ export const routineUpdate = defineOp({
           .join("\n"),
       });
     }
-    const templateChanged = keys.includes("title") || keys.includes("body");
-    // Previously inferred templates keep their provenance until the human replaces both fields.
-    const agentTemplate =
-      agentWritten(ctx) ||
-      (row.agentWritten &&
-        !(input.title !== undefined && input.body !== undefined));
+    const titleChanged = keys.includes("title");
+    const bodyChanged = keys.includes("body");
+    const agentTitle = titleChanged ? agentWritten(ctx) : row.agentTitle;
+    const agentBody = bodyChanged
+      ? agentWritten(ctx) && !!input.body
+      : row.agentBody;
     const scheduleChanged = keys.some((key) =>
       ["time", "weekdays", "everyWeeks"].includes(key),
     );
     return ctx.audit.update("routine", row, {
       ...changes,
-      ...(templateChanged
-        ? { textBy: ctx.actor.id, agentWritten: agentTemplate }
+      ...(titleChanged || bodyChanged
+        ? {
+            textBy: ctx.actor.id,
+            agentWritten: agentTitle || agentBody,
+            agentTitle,
+            agentBody,
+          }
         : {}),
       ...(scheduleChanged
         ? { scheduledAfter: stamp(ctx), anchor: berlinDay(ctx.now) }
