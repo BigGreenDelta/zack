@@ -398,7 +398,11 @@ it("binds encrypted versions to their workspace and name, rewraps without rewrit
   await expect(a("key.reveal", { name: k, intent: "reveal" })).rejects.toThrow(
     "authenticate",
   );
-  expect((await a("key.erase", { name: k })).versions).toBe(3);
+  const archived = (await a("key.get", { name: k })).bundle;
+  await a("key.archive", { bundle: archived });
+  expect((await a("key.erase", { name: k, bundle: archived })).versions).toBe(
+    3,
+  );
   expect(
     await database.db.query.keyVersion.findFirst({
       where: eq(schema.keyVersion.name, k),
@@ -413,6 +417,11 @@ it("counts denied private attempts across calls and rolls back a partially inval
   const b = client(agent),
     a = client(owner);
   now = new Date(+now + 3600000);
+  await a("key.create", {
+    bundle: "rollback",
+    purpose: "Import verification",
+    variables: ["UNSAVED_KEY"],
+  });
   await expect(
     a("key.import", {
       entries: [

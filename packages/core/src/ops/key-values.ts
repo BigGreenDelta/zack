@@ -90,7 +90,6 @@ async function resolve(
 function owner(ctx: RunContext, bundle: Bundle) {
   if (ctx.actor.kind !== "human" || bundle.ownerId !== ctx.actor.id)
     forbidden("Only the bundle owner can edit this value.");
-  if (bundle.archivedAt) conflict("Bundle is archived.");
 }
 async function storeVersion(
   ctx: RunContext,
@@ -261,6 +260,7 @@ const restore = defineOp({
   async handler(ctx, i) {
     const b = found(await resolve(ctx, i.name, i.bundle), "Bundle");
     owner(ctx, b);
+    if (b.archivedAt) conflict("Bundle is archived.");
     const old = found(
       (await versionsOf(ctx, b, i.name)).find((v) => v.version === i.version),
       "Version",
