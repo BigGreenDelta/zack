@@ -66,6 +66,16 @@ export const builtins = {
     summary: "Run an agent worker as a per-user background service.",
     example: "zack runner install",
   },
+  run: {
+    usage: "run [<file>|-] [--dry-run] [--json]",
+    summary: "Execute a JavaScript or TypeScript program on Zack.",
+    example: "zack run report.ts --json",
+  },
+  types: {
+    usage: "types [--json]",
+    summary: "Print the configured Zack server's TypeScript declarations.",
+    example: "zack types",
+  },
   work: {
     usage:
       "work [--executor t3|claude|codex] [--once] [--dry-run] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
