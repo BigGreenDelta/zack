@@ -86,7 +86,9 @@ function Alle() {
   const filter = toTaskFilter(
     view.ownsStatus ? { ...search, status: undefined } : search,
   );
-  const listed = useTasks(filter).tasks.length;
+  const listed = useTasks(
+    view.statuses ? { ...filter, statuses: [...view.statuses] } : filter,
+  ).tasks.length;
   const graphed = useGraphSize(filter.project, view.id === "graph");
   const count = view.id === "graph" ? graphed : listed;
   const filtered = Object.keys(search).length > 0;
