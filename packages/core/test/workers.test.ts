@@ -96,9 +96,9 @@ it("claims once, enforces capacity, releases unlaunched claims and blocks uncert
   const started = results.flatMap((item) =>
     item.status === "fulfilled" ? [item.value] : [],
   )[0];
-  await expect(take(second.num, started.runner)).rejects.toMatchObject({
-    code: "conflict",
-  });
+  await expect(take(second.num, started.runner)).rejects.toThrow(
+    "1 task(s) at a time, and all are busy.",
+  );
   await callOp(ctx(owner, 42), "sweep", {});
   expect(
     await callOp(ctx(owner, 42), "task.get", { id: first.num }),
@@ -312,7 +312,9 @@ it("stops a paused worker, enforces its daily cap and retires a disconnected ide
   });
   await expect(
     callOp(ctx(agent, 5), "run.start", { ...input, task: second.num }),
-  ).rejects.toThrow("daily");
+  ).rejects.toThrow(
+    "1 runs for this UTC day. It can start more after 00:00 UTC.",
+  );
   await callOp(ctx(owner, 6), "worker.control", {
     ...workerId(worker),
     state: "disconnected",
