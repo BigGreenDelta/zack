@@ -161,7 +161,7 @@ export const shortcuts = {
   },
   "wiki.new": {
     keys: ["n"],
-    label: "Neues Dokument (im Wiki)",
+    label: "Neue Seite (im Wiki)",
     group: "Wiki",
   },
   "wiki.save": {
@@ -177,7 +177,7 @@ export const shortcuts = {
       "$mod+Shift+ArrowRight",
       "$mod+Shift+ArrowLeft",
     ],
-    label: "Dokument verschieben, ein- oder ausrücken",
+    label: "Seite im Baum verschieben, ein- oder ausrücken",
     group: "Wiki",
   },
 } as const satisfies Record<string, ShortcutDef>;

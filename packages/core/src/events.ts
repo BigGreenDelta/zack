@@ -50,6 +50,7 @@ const tables = {
   task_link: s.taskLink,
   doc: s.doc,
   doc_version: s.docVersion,
+  doc_pin: s.docPin,
   timeline: s.timelineEntry,
   source: s.source,
   file: s.file,
@@ -77,8 +78,11 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  workspace_setting: s.workspaceSetting,
+  ai_tier: s.aiTier,
   request: s.request,
   request_secret: s.requestSecret,
+  invitation: s.invitation,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -120,6 +124,11 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   }
   if (entity === "request_secret") {
     const { sealed: _sealed, ...rest } = row;
+    return rest;
+  }
+  // A restored invitation must not revive its link: send it again instead.
+  if (entity === "invitation") {
+    const { tokenHash: _tokenHash, ...rest } = row;
     return rest;
   }
   if (entity === "file") {
@@ -524,6 +533,11 @@ export function publicSnapshot(value: s.Snapshot | null, money = false) {
     importRateCents: _importRate,
     importCostRateCents: _importCost,
     invoiceAmountCents: _invoiceAmount,
+    aiBudgetCents: _aiBudget,
+    aiTierModels: _aiPins,
+    aiNotices: _aiNotices,
+    aiProblem: _aiProblem,
+    aiProblemAt: _aiProblemAt,
     ...visible
   } = data;
   return visible;

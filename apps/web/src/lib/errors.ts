@@ -35,6 +35,27 @@ const known: Known[] = [
     /^Other records depend on this change/,
     "Daran hängt noch etwas anderes. Räum das zuerst auf.",
   ],
+  [
+    /^This address was removed from the workspace/,
+    "Diese Adresse wurde entfernt. Hol die Person zuerst im Verlauf zurück.",
+  ],
+  [/^@(\S+) already uses Zack/, (m) => `@${m[1]} nutzt Zack schon.`],
+  [
+    /^This address is already invited/,
+    "Diese Adresse ist schon eingeladen. Sende die Einladung erneut.",
+  ],
+  [
+    /^@(\S+) has already signed in/,
+    (m) => `@${m[1]} hat sich schon angemeldet.`,
+  ],
+  [
+    /^The invitation mail could not be sent/,
+    "Die Einladung ließ sich nicht senden. Es wurde nichts gespeichert, versuch es noch mal.",
+  ],
+  [
+    /^Zack cannot send mail here/,
+    "Hier ist kein E-Mail-Versand eingerichtet (RESEND_API_KEY, RESEND_FROM).",
+  ],
   [/^Only a product can have a focus/, "Einen Fokus haben nur Produkte."],
   [
     /^Only product projects have a side/,

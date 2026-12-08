@@ -39,16 +39,19 @@ export function Menu({
   items,
   align = "end",
   label,
+  open,
   onOpenChange,
 }: {
   trigger: ReactElement;
   items: MenuEntry[];
   align?: "start" | "center" | "end";
   label?: string;
+  /** Controlled open state (e.g. opened from a context menu). */
+  open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
   return (
-    <Base.Root onOpenChange={onOpenChange}>
+    <Base.Root open={open} onOpenChange={onOpenChange}>
       <Base.Trigger render={trigger} aria-label={label} />
       <Base.Portal>
         <Base.Positioner sideOffset={8} align={align} className="z-50">

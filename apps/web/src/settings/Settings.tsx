@@ -40,7 +40,7 @@ function useOpen() {
   );
 }
 
-/** Settings: name and handle (stored on the actor), sounds (this device), sign out. */
+/** Settings: name and handle (stored on the actor), sounds (this device), push, sign out. */
 export function SettingsDialog() {
   const isOpen = useOpen();
   return (

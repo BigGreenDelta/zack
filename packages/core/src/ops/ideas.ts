@@ -3102,6 +3102,7 @@ const playbookStepSchema = z.strictObject({
 
 const playbookList = defineOp({
   name: "playbook.list",
+  mcp: "code-only",
   summary: "List built-in and custom playbooks.",
   kind: "read",
   input: z.strictObject({
@@ -3130,6 +3131,7 @@ const playbookList = defineOp({
 
 const playbookGet = defineOp({
   name: "playbook.get",
+  mcp: "code-only",
   summary: "Read test criteria and task templates.",
   kind: "read",
   positional: ["slug"],
