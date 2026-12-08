@@ -277,7 +277,7 @@ it("hard-deletes an unused invite and restores it, while revoking a former membe
     title: "Pending approval",
   });
   await op("task.status", { id: review.num, status: "done" });
-  expect(await op("inbox.list", {})).toContainEqual(
+  expect(await op("inbox.list", { includeAllKinds: true })).toContainEqual(
     expect.objectContaining({ kind: "approval", task: review.num }),
   );
   const trash = await op("task.create", {
@@ -315,7 +315,7 @@ it("hard-deletes an unused invite and restores it, while revoking a former membe
   expect(await op("comment.list", { id: finished.num })).toMatchObject([
     { authorName: "Former Name", authorRemovedAt: expect.any(String) },
   ]);
-  expect(await op("inbox.list", {})).not.toContainEqual(
+  expect(await op("inbox.list", { includeAllKinds: true })).not.toContainEqual(
     expect.objectContaining({ kind: "approval", task: review.num }),
   );
   expect(await op("task.get", { id: review.num })).toMatchObject({
