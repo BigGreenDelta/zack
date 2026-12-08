@@ -1464,6 +1464,8 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
             .child(label(format!("ENTWÜRFE ({})", drafts.len()), EYEBROW, text_3()));
         for exp in drafts {
             let exp_id = exp.id.clone();
+            let exp_title = exp.title.clone();
+            let exp_slug = exp.playbook_slug.clone();
             let idea_num = exp.idea_num;
             draft_sec = draft_sec.child(
                 tile(col().w_full().padding(14.0).gap(8.0).radius(16.0))
@@ -1486,12 +1488,16 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                             .child(super::lists::capsule(&exp.title, text_2()))
                             .child(el().grow(1.0))
                             .child(ghost(&format!("exp-start-draft-{exp_id}"), "Starten", None, move |s, tx| {
-                                s.submit_idea(
-                                    "experiment.start",
-                                    serde_json::json!({ "id": exp_id }),
-                                    Some("Experiment gestartet".into()),
-                                    false,
-                                    IdeaAction::Generic,
+                                let proto_warn = s
+                                    .ideas
+                                    .current_detail()
+                                    .filter(|b| b.detail.num == idea_num)
+                                    .map(|b| b.detail.prototype_warning);
+                                s.start_draft_experiment(
+                                    exp_id.clone(),
+                                    exp_title.clone(),
+                                    exp_slug.as_deref(),
+                                    proto_warn,
                                     tx,
                                 );
                             })),

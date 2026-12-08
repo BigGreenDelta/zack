@@ -375,7 +375,7 @@ fn follow(state: &mut State, target: &str, tx: &mut Tx) {
         state.wiki_open(slug, tx);
     } else if let Some(rest) = target.strip_prefix("/ideen/") {
         let seg = rest.trim_end_matches('/').split(['#', '?']).next().unwrap_or_default();
-        if let Some(num) = seg.strip_prefix("I-").or_else(|| seg.strip_prefix("i-")).unwrap_or(seg).parse::<u32>().ok() {
+        if let Some(num) = crate::desktop::parse_idea_num(seg) {
             state.open_idea(num, tx);
         } else {
             state.show(Screen::Ideen, tx);

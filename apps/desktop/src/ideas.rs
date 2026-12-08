@@ -298,6 +298,14 @@ pub struct StartExpDraft {
 }
 
 #[derive(Clone, Debug)]
+pub struct StartDraftConfirm {
+    pub id: DraftId,
+    pub exp_id: String,
+    pub title: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct ConcludeExpDraft {
     pub draft_id: DraftId,
     pub id: String,
@@ -594,6 +602,7 @@ pub enum IdeaAction {
     QuickCreate { draft: DraftId, open_after: bool, title: String, summary: String },
     Decision { draft: DraftId, num: u32 },
     StartExp { draft: DraftId },
+    StartDraftExp { draft: DraftId },
     ConcludeExp { draft: DraftId },
     RoundStart { draft: DraftId },
     PlaybookSave { draft: DraftId },
@@ -639,6 +648,7 @@ pub struct Ideas {
     pub quick: Option<QuickIdeaDraft>,
     pub decision: Option<DecisionDraft>,
     pub start_exp: Option<StartExpDraft>,
+    pub start_draft_confirm: Option<StartDraftConfirm>,
     pub conclude_exp: Option<ConcludeExpDraft>,
     pub round_dialog: Option<RoundDialogDraft>,
     pub playbook_dialog: Option<PlaybookDraft>,
@@ -653,6 +663,7 @@ impl Ideas {
         self.quick.is_some()
             || self.decision.is_some()
             || self.start_exp.is_some()
+            || self.start_draft_confirm.is_some()
             || self.conclude_exp.is_some()
             || self.round_dialog.is_some()
             || self.playbook_dialog.is_some()
@@ -907,6 +918,7 @@ impl State {
             || self.ideas.quick.take().is_some()
             || self.ideas.decision.take().is_some()
             || self.ideas.start_exp.take().is_some()
+            || self.ideas.start_draft_confirm.take().is_some()
             || self.ideas.conclude_exp.take().is_some()
             || self.ideas.round_dialog.take().is_some()
             || self.ideas.playbook_dialog.take().is_some()
@@ -921,6 +933,7 @@ impl State {
         self.ideas.quick = None;
         self.ideas.decision = None;
         self.ideas.start_exp = None;
+        self.ideas.start_draft_confirm = None;
         self.ideas.conclude_exp = None;
         self.ideas.round_dialog = None;
         self.ideas.playbook_dialog = None;
@@ -1087,6 +1100,11 @@ impl State {
                     self.ideas.start_exp = None;
                 }
             }
+            IdeaAction::StartDraftExp { draft } => {
+                if self.ideas.start_draft_confirm.as_ref().is_some_and(|d| d.id == draft) {
+                    self.ideas.start_draft_confirm = None;
+                }
+            }
             IdeaAction::ConcludeExp { draft } => {
                 if self.ideas.conclude_exp.as_ref().is_some_and(|d| d.draft_id == draft) {
                     self.ideas.conclude_exp = None;
@@ -1220,6 +1238,12 @@ impl State {
             IdeaAction::StartExp { draft } => {
                 if let Some(e) = self.ideas.start_exp.as_mut().filter(|e| e.id == *draft) {
                     e.error = Some(message.to_owned());
+                    return true;
+                }
+            }
+            IdeaAction::StartDraftExp { draft } => {
+                if let Some(c) = self.ideas.start_draft_confirm.as_mut().filter(|c| c.id == *draft) {
+                    c.error = Some(message.to_owned());
                     return true;
                 }
             }
@@ -1653,6 +1677,7 @@ impl State {
                     "hypothesis": hyp,
                     "metric": metric,
                     "threshold": threshold,
+                    "assumptions": draft.assumption_ids,
                 });
                 let title = draft.title.text.trim().to_string();
                 if !title.is_empty() {
@@ -1675,6 +1700,51 @@ impl State {
                 );
             }
         }
+    }
+
+    pub fn start_draft_experiment(
+        &mut self,
+        exp_id: String,
+        title: String,
+        playbook_slug: Option<&str>,
+        prototype_warning: Option<bool>,
+        tx: &mut Tx,
+    ) {
+        let needs_warn = playbook_slug == Some("prototyp-48h") && prototype_warning != Some(false);
+        if needs_warn {
+            self.ideas.start_draft_confirm = Some(StartDraftConfirm {
+                id: DraftId::default(),
+                exp_id,
+                title,
+                error: None,
+            });
+            return;
+        }
+        self.submit_idea(
+            "experiment.start",
+            json!({ "id": exp_id }),
+            Some("Experiment gestartet".into()),
+            false,
+            IdeaAction::Generic,
+            tx,
+        );
+    }
+
+    pub fn confirm_start_draft_experiment(&mut self, tx: &mut Tx) {
+        let Some(draft) = self.ideas.start_draft_confirm.as_mut() else {
+            return;
+        };
+        draft.error = None;
+        let draft_id = draft.id;
+        let exp_id = draft.exp_id.clone();
+        self.submit_idea(
+            "experiment.start",
+            json!({ "id": exp_id, "overrideWarning": true }),
+            Some("Experiment gestartet".into()),
+            false,
+            IdeaAction::StartDraftExp { draft: draft_id },
+            tx,
+        );
     }
 
     pub fn open_conclude_experiment(

@@ -1100,13 +1100,15 @@ fn experiments_section(_state: &State, idea: &IdeaDetail) -> El {
         let mut actions = row().gap(6.0).center_y();
         if exp.state == "entwurf" {
             let id_start = exp_id.clone();
+            let title_start = exp.title.clone();
+            let slug_start = exp.playbook_slug.clone();
+            let proto_warn = idea.prototype_warning;
             actions = actions.child(ghost(&format!("idea-exp-start-{exp_id}"), "Starten", None, move |s, tx| {
-                s.submit_idea(
-                    "experiment.start",
-                    json!({ "id": id_start }),
-                    Some("Experiment gestartet".into()),
-                    false,
-                    IdeaAction::Generic,
+                s.start_draft_experiment(
+                    id_start.clone(),
+                    title_start.clone(),
+                    slug_start.as_deref(),
+                    Some(proto_warn),
                     tx,
                 );
             }).h(28.0));

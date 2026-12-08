@@ -6,8 +6,8 @@ use crate::{
     },
     ideas::{
         ConcludeExpDraft, DecisionDraft, ExpDialogMode, PlaybookDraft, PlaybookStepDraft,
-        QuickIdeaDraft, RoundDialogDraft, StartExpDraft, apply_playbook_to_draft,
-        stage_tone_color,
+        QuickIdeaDraft, RoundDialogDraft, StartDraftConfirm, StartExpDraft,
+        apply_playbook_to_draft, stage_tone_color,
     },
 };
 use rune::ScrollSpec;
@@ -22,6 +22,9 @@ pub fn overlays(state: &State, look: Look, size: (f32, f32)) -> Vec<El> {
     }
     if let Some(draft) = &state.ideas.start_exp {
         out.push(start_experiment_dialog(state, draft, look, size));
+    }
+    if let Some(draft) = &state.ideas.start_draft_confirm {
+        out.push(start_draft_confirm_dialog(state, draft, look, size));
     }
     if let Some(draft) = &state.ideas.conclude_exp {
         out.push(conclude_experiment_dialog(state, draft, look, size));
@@ -1277,4 +1280,51 @@ fn archive_confirm_dialog(
                 })),
         );
     dialog_shell("archive-idea-dialog", "Idee archivieren?", None, 460.0, size, look, body)
+}
+
+fn start_draft_confirm_dialog(
+    state: &State,
+    draft: &StartDraftConfirm,
+    look: Look,
+    size: (f32, f32),
+) -> El {
+    let mut body = col()
+        .w_full()
+        .gap(14.0)
+        .child(
+            label(
+                format!(
+                    "„{}“ nutzt die Vorlage 48h-Prototyp. Erst prüfen, ob es jemand will? Wenn noch kein stützender Beleg zu „Wollen sie es?“ vorliegt, solltest du zuerst die Nachfrage prüfen — oder den Prototyp bewusst trotzdem starten.",
+                    draft.title
+                ),
+                BODY,
+                text_2(),
+            )
+            .wrap(),
+        );
+    if let Some(err) = &draft.error {
+        body = body.child(label(err, META, glut()).wrap());
+    }
+    body = body.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .justify_end()
+            .center_y()
+            .child(ghost("start-draft-cancel", "Abbrechen", None, |s, tx| {
+                s.close_idea_dialogs(tx);
+            }))
+            .child(primary(state, "start-draft-confirm", "Trotzdem starten", 160.0, |s, tx| {
+                s.confirm_start_draft_experiment(tx);
+            })),
+    );
+    dialog_shell(
+        "start-draft-dialog",
+        "48h-Prototyp trotzdem starten?",
+        None,
+        480.0,
+        size,
+        look,
+        body,
+    )
 }
