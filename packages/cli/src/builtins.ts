@@ -11,9 +11,9 @@ export const builtins = {
   },
   skills: {
     usage:
-      "skills install|update|uninstall|remove|list [--client claude-code|codex|cursor|gemini] [--only <names>] [--list] [--hooks]",
+      "skills install|update|uninstall|remove|list|doctor [--client claude-code|codex|cursor|gemini] [--all] [--only <names>] [--list] [--hooks] [--dry-run]",
     summary:
-      "Manage Zack's agent skill set and session-start hooks in supported clients.",
+      "Manage Zack's bundled agent skills and optional session-start hooks.",
     example: "zack skills install",
   },
   commands: {

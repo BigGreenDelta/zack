@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { manifest } from "@zack/core";
+import { manifest, skillSetBundle } from "@zack/core";
 import pkg from "./package.json";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
@@ -44,6 +44,10 @@ try {
           build.onLoad({ filter: /[/\\]embedded\.ts$/ }, () => ({
             contents: `export const embeddedManifest = ${JSON.stringify(manifest)};
 export const embeddedVersion = ${JSON.stringify(version)};`,
+            loader: "js",
+          }));
+          build.onLoad({ filter: /[/\\]embedded-skills\.ts$/ }, () => ({
+            contents: `export const embeddedSkillSet = ${JSON.stringify(skillSetBundle(version))};`,
             loader: "js",
           }));
         },
