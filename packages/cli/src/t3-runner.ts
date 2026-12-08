@@ -117,6 +117,42 @@ export function t3Client(config: T3Control): T3Call {
   };
 }
 
+const interrupted = ["cancelled", "interrupted"];
+const terminal = [...interrupted, "completed", "failed", "rolled_back"];
+
+export async function stopT3Turn(
+  call: T3Call,
+  input: {
+    threadId: string;
+    runId?: string;
+    lease: string;
+    suspended?: boolean;
+  },
+  signal: AbortSignal,
+) {
+  const confirm = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+  const { threadId, lease, suspended } = input;
+  const stopped = await call(
+    "t3_thread_interrupt",
+    { threadId, runId: input.runId, clientRequestId: `${lease}:stop` },
+    confirm,
+  ).catch(() => undefined);
+  const runId = input.runId ?? stopped?.runId;
+  if (!runId) return false;
+  const matches = (reply?: Reply) =>
+    reply?.runId === runId &&
+    (!reply.threadId || reply.threadId === threadId) &&
+    (suspended ? terminal : interrupted).includes(reply.status ?? "");
+  if (matches(stopped)) return true;
+  return matches(
+    await call(
+      "t3_thread_wait",
+      { threadId, runId, timeoutMs: 4500 },
+      confirm,
+    ).catch(() => undefined),
+  );
+}
+
 export async function runT3Turn(
   call: T3Call,
   input: {
@@ -126,6 +162,7 @@ export async function runT3Turn(
     prompt: string;
     worktree?: string;
     previous?: string;
+    previousRunId?: string;
     branch?: string;
   },
   persist: (thread: string) => Promise<void>,
@@ -183,64 +220,43 @@ export async function runT3Turn(
             outcome: "needs_input" as const,
           },
           externalRef: threadId,
+          providerRunId: runId,
         };
       if (reply.status === "completed" && reply.output)
         return {
           result: readResult(reply.output, input.branch),
           externalRef: threadId,
+          providerRunId: runId,
         };
-      if (
-        [
-          "completed",
-          "failed",
-          "cancelled",
-          "interrupted",
-          "rolled_back",
-        ].includes(reply.status ?? "")
-      )
+      if (terminal.includes(reply.status ?? ""))
         return {
           result: blocked("T3 hat den Lauf ohne Ergebnis beendet."),
           externalRef: threadId,
-          stopConfirmed: ["cancelled", "interrupted"].includes(
-            reply.status ?? "",
-          ),
+          stopConfirmed:
+            reply.runId === runId && interrupted.includes(reply.status ?? ""),
         };
     }
   } catch {
     // A lost send response can still have submitted the turn.
   }
-  if (sent && threadId) {
-    const confirm = AbortSignal.timeout(8000);
-    try {
-      const stopped = await call(
-        "t3_thread_interrupt",
-        { threadId, runId, clientRequestId: `${input.lease}:stop` },
-        confirm,
-      );
-      runId ??= stopped.runId;
-      if (runId) {
-        const receipt = ["interrupted", "cancelled"].includes(
-          stopped.status ?? "",
-        )
-          ? stopped
-          : await call(
-              "t3_thread_wait",
-              { threadId, runId, timeoutMs: 4500 },
-              confirm,
-            );
-        if (
-          receipt.runId === runId &&
-          ["interrupted", "cancelled"].includes(receipt.status ?? "")
-        )
-          return {
-            result: blocked("T3 hat den Stopp bestätigt."),
-            externalRef: threadId,
-            stopConfirmed: true,
-          };
-      }
-    } catch {
-      /* Let the lease expire if T3 cannot confirm the stop. */
-    }
+  if (threadId && (sent || input.previousRunId)) {
+    if (
+      await stopT3Turn(
+        call,
+        {
+          threadId,
+          runId: sent ? runId : input.previousRunId,
+          lease: input.lease,
+          suspended: !sent,
+        },
+        new AbortController().signal,
+      )
+    )
+      return {
+        result: blocked("T3 hat den Stopp bestätigt."),
+        externalRef: threadId,
+        stopConfirmed: true,
+      };
     return {
       result: blocked("T3 hat den Stopp nicht bestätigt."),
       externalRef: threadId,

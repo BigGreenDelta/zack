@@ -37,3 +37,25 @@ it.each(["interrupted", "running"])(
     );
   },
 );
+
+it("returns the exact provider turn ID when T3 suspends", async () => {
+  const reply = await runT3Turn(
+    async (name, args) => {
+      if (name === "t3_thread_launch") return { threadId: "thread-1" };
+      if (name === "t3_thread_send") return { runId: "provider-turn-1" };
+      expect(args).toMatchObject({
+        threadId: "thread-1",
+        runId: "provider-turn-1",
+      });
+      return { status: "waiting", runId: "provider-turn-1" };
+    },
+    { projectId: "project", task: 1, prompt: "Fixture", lease: "lease-1" },
+    async () => {},
+    AbortSignal.timeout(1000),
+  );
+  expect(reply).toMatchObject({
+    externalRef: "thread-1",
+    providerRunId: "provider-turn-1",
+    result: { outcome: "needs_input" },
+  });
+});

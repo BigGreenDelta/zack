@@ -32,7 +32,7 @@ import { streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
 import { changeSkills, inspectSkills, skillClients } from "./skills.ts";
-import { runT3Turn, t3Client } from "./t3-runner.ts";
+import { runT3Turn, stopT3Turn, t3Client } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
 import { claimRunner } from "./work.ts";
 import {
@@ -326,6 +326,7 @@ export async function runManaged(
       "Der Harness konnte nicht gestartet werden. Prüfe die lokale Einrichtung.",
     );
     let externalRef: string | undefined;
+    let providerRunId: string | undefined;
     let started = false;
     let deferred = false;
     let stopConfirmed: boolean | undefined;
@@ -415,6 +416,7 @@ export async function runManaged(
                 lease: turnLeaseId,
                 prompt: redact(prepared.prompt).text,
                 previous: prepared.resume,
+                previousRunId: run.providerRunId ?? undefined,
                 worktree: session.workspace.branch
                   ? session.workspace.cwd
                   : undefined,
@@ -450,6 +452,8 @@ export async function runManaged(
       if ("stopConfirmed" in reply)
         stopConfirmed = reply.stopConfirmed === true;
       if ("unknown" in reply) unknownT3 = reply.unknown === true;
+      if ("providerRunId" in reply && typeof reply.providerRunId === "string")
+        providerRunId = reply.providerRunId;
       result = reply.result;
       externalRef = reply.externalRef;
       const { repo, branch, base } = session.workspace;
@@ -490,7 +494,11 @@ export async function runManaged(
           deferred: deferred && !cancelled ? true : undefined,
           ...report,
           externalRef,
-          outcome: cancelled ? "cancelled" : report.outcome,
+          providerRunId,
+          outcome:
+            cancelled && !(providerRunId && report.outcome === "needs_input")
+              ? "cancelled"
+              : report.outcome,
           finalMessage: cancelled
             ? undefined
             : report.bullets.join(" · ").slice(0, 600) || report.evidence,
@@ -535,8 +543,53 @@ export async function runManaged(
     running.set(run.id, entry);
   }
 
-  async function fill() {
-    const queue = await api("worker.queue", { workerId });
+  async function stopSuspended(queue: OpOutput<"worker.queue">) {
+    const t3 = config.t3;
+    if (!t3) return false;
+    const call = t3Client(t3);
+    let pending = false;
+    for (const turn of queue.waiting) {
+      if (
+        !turn.cancelRequestedAt ||
+        !turn.providerRunId ||
+        !turn.externalRef ||
+        !turn.turnLeaseId ||
+        running.has(turn.id)
+      )
+        continue;
+      if (
+        !(await stopT3Turn(
+          call,
+          {
+            threadId: turn.externalRef,
+            runId: turn.providerRunId,
+            lease: turn.turnLeaseId,
+            suspended: true,
+          },
+          stopping,
+        ))
+      ) {
+        pending = true;
+        continue;
+      }
+      try {
+        await api("run.finish", {
+          id: turn.id,
+          runner: workerId,
+          turnLeaseId: turn.turnLeaseId,
+          providerRunId: turn.providerRunId,
+          outcome: "cancelled",
+          stopConfirmed: true,
+          evidence: "T3 bestätigt, dass der wartende Lauf beendet ist.",
+        });
+      } catch (error) {
+        if (!claimRejected(error)) throw error;
+      }
+    }
+    return pending;
+  }
+
+  async function fill(queue: OpOutput<"worker.queue">) {
     const capacity = once ? 1 : config.concurrency;
     for (const waiting of queue.waiting) {
       if (stopping.aborted || running.size >= capacity) return;
@@ -652,6 +705,7 @@ export async function runManaged(
             if (
               event.entity === "task" ||
               event.op === "run.resume" ||
+              event.op === "run.cancel" ||
               (event.entity === "worker" && event.id === workerId)
             )
               wake();
@@ -758,7 +812,15 @@ export async function runManaged(
       try {
         if (status.state === "disconnected") {
           await Promise.all([...running.values()].map(({ work }) => work));
-          return { state: "disconnected", workerId };
+          if (
+            !(await stopSuspended(await api("worker.queue", { workerId }))) ||
+            once
+          )
+            return { state: "disconnected", workerId };
+          await sleep(5000, undefined, { signal: stopping }).catch(
+            () => undefined,
+          );
+          continue;
         }
         if (
           status.state === "ready" &&
@@ -809,7 +871,12 @@ export async function runManaged(
           scan = false;
           nextScan =
             performance.now() + (connected && !config.desktop ? 60_000 : 5000);
-          if (status.state === "ready") await fill();
+          if (status.state === "ready" || status.state === "paused") {
+            const queue = await api("worker.queue", { workerId });
+            if (await stopSuspended(queue))
+              nextScan = Math.min(nextScan, performance.now() + 5000);
+            if (status.state === "ready") await fill(queue);
+          }
         }
         retry = 1000;
         if (once) {
@@ -828,7 +895,7 @@ export async function runManaged(
         );
       } catch (error) {
         if (once || authFailed(error) || error instanceof Usage) throw error;
-        await mark("unreachable");
+        if (status.state !== "disconnected") await mark("unreachable");
         await sleep(retry, undefined, { signal: stopping }).catch(
           () => undefined,
         );

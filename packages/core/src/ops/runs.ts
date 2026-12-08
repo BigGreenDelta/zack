@@ -83,6 +83,12 @@ export const activeRun = (ctx: RunContext) =>
     activeManagedRun(ctx),
   );
 const runnerName = shortLine(120);
+const managedT3 = (run: Run) => !!run.workerId && run.executor === "t3";
+const suspendedT3 = (run: Run) =>
+  managedT3(run) &&
+  !run.endedAt &&
+  (run.state === "needs_input" ||
+    (run.state === "running" && !run.launchedAt && !!run.providerRunId));
 const clean = (task: Task, agentId: string) =>
   task.assigneeId === agentId &&
   task.weight === "easy" &&
@@ -175,6 +181,11 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     );
   for (const run of expired) {
     let task = await taskForRun(ctx, run);
+    if (suspendedT3(run) && run.cancelRequestedAt) {
+      await requestRunCancellation(ctx, run);
+      await ctx.audit.flush("T3 muss den Stopp bestätigen.");
+      continue;
+    }
     if (await scopeChanged(ctx, task, run)) {
       await loseChangedRun(ctx, task, run);
       await ctx.audit.flush("Lauf beendet: Die Aufgabe hat sich geändert.");
@@ -190,7 +201,6 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     ) {
       await ctx.audit.update("agent_run", run, {
         state: "needs_input",
-        turnLeaseId: null,
       });
       await ctx.audit.flush("Antwort wartet auf den nächsten Start.");
       continue;
@@ -434,6 +444,7 @@ const finish = defineOp({
     externalRef: shortLine(200).optional(),
     finalMessage: shortLine(600).optional(),
     stopConfirmed: z.boolean().optional(),
+    providerRunId: shortLine(200).optional(),
     deferred: z.boolean().optional(),
     outputTail: z.string().max(2000).optional(),
     url: z
@@ -455,6 +466,7 @@ const finish = defineOp({
       externalRef,
       finalMessage,
       stopConfirmed,
+      providerRunId,
       deferred,
       outputTail,
     },
@@ -462,6 +474,20 @@ const finish = defineOp({
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     requireTurn(run, turnLeaseId);
+    if (
+      run.state === "needs_input" &&
+      suspendedT3(run) &&
+      outcome === "cancelled"
+    ) {
+      if (
+        !run.cancelRequestedAt ||
+        !stopConfirmed ||
+        !providerRunId ||
+        providerRunId !== run.providerRunId
+      )
+        conflict("T3 must confirm that this suspended turn ended.");
+      return finishWaitingCancellation(ctx, run, evidence);
+    }
     if (run.state !== "running") return run;
     const t3 = !run.workerId && run.executor === "t3";
     if (leaseExpired(ctx, run)) {
@@ -477,8 +503,7 @@ const finish = defineOp({
     // Deferral certifies that no harness received the task or the queued answer.
     const unstarted = deferred || !run.launchedAt;
     const task = await taskForRun(ctx, run);
-    if (await scopeChanged(ctx, task, run))
-      return loseChangedRun(ctx, task, run, deferred);
+    const changed = await scopeChanged(ctx, task, run);
     const current = stillAssigned(task, run);
     const cancelled =
       !(t3 && outcome === "blocked") &&
@@ -486,6 +511,26 @@ const finish = defineOp({
         !current ||
         (run.workerId &&
           (await workerById(ctx, run.workerId)).state !== "ready"));
+    if (managedT3(run) && outcome === "needs_input") {
+      if (!providerRunId || !(externalRef ?? run.externalRef))
+        validation("A suspended T3 session needs its thread and turn IDs.");
+      return ctx.audit.update("agent_run", run, {
+        state: "needs_input",
+        externalRef,
+        providerRunId,
+        leaseUntil: stamp(ctx),
+        resumeAnswer: null,
+        cancelRequestedAt:
+          cancelled || changed ? (run.cancelRequestedAt ?? stamp(ctx)) : null,
+        summary: evidence,
+        finalMessage,
+        outputTail,
+        evidence,
+      });
+    }
+    if (suspendedT3(run) && (cancelled || changed))
+      return requestRunCancellation(ctx, run);
+    if (changed) return loseChangedRun(ctx, task, run, deferred);
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
     if (
@@ -630,16 +675,35 @@ const cancel = defineOp({
     const run = await getRun(ctx, id);
     if (ctx.actor.kind !== "human" && ctx.actor.id !== run.agentId)
       forbidden("Only a human or the agent running the task can cancel.");
-    if (run.workerId && run.state === "needs_input" && !run.endedAt)
-      return cancelWaitingRun(ctx, run);
-    if (!live(ctx, run) || run.cancelRequestedAt) return run;
-    return ctx.audit.update("agent_run", run, {
-      cancelRequestedAt: stamp(ctx),
-    });
+    if (
+      !live(ctx, run) &&
+      !suspendedT3(run) &&
+      !(run.workerId && run.state === "needs_input" && !run.endedAt)
+    )
+      return run;
+    return requestRunCancellation(ctx, run);
   },
 });
 
-export async function cancelWaitingRun(ctx: RunContext, run: Run) {
+export async function requestRunCancellation(ctx: RunContext, run: Run) {
+  if (suspendedT3(run)) {
+    if (run.cancelRequestedAt && run.state === "needs_input") return run;
+    return ctx.audit.update("agent_run", run, {
+      state: "needs_input",
+      cancelRequestedAt: run.cancelRequestedAt ?? stamp(ctx),
+    });
+  }
+  if (run.workerId && run.state === "needs_input" && !run.endedAt)
+    return finishWaitingCancellation(ctx, run);
+  if (run.cancelRequestedAt) return run;
+  return ctx.audit.update("agent_run", run, { cancelRequestedAt: stamp(ctx) });
+}
+
+async function finishWaitingCancellation(
+  ctx: RunContext,
+  run: Run,
+  evidence?: string,
+) {
   const task = await taskForRun(ctx, run);
   if (stillAssigned(task, run) && !(await scopeChanged(ctx, task, run))) {
     const queued = await transition(ctx, task, "todo");
@@ -649,9 +713,11 @@ export async function cancelWaitingRun(ctx: RunContext, run: Run) {
   }
   return ctx.audit.update("agent_run", run, {
     state: "cancelled",
-    cancelRequestedAt: stamp(ctx),
+    cancelRequestedAt: run.cancelRequestedAt ?? stamp(ctx),
     endedAt: stamp(ctx),
     resumeAnswer: null,
+    evidence,
+    summary: evidence,
   });
 }
 
@@ -669,6 +735,7 @@ const resume = defineOp({
       !run.workerId ||
       run.state !== "needs_input" ||
       run.endedAt ||
+      run.cancelRequestedAt ||
       run.resumeAnswer
     )
       conflict("Only a waiting session with no pending answer can resume.");
@@ -698,6 +765,7 @@ const continueRun = defineOp({
       !run.externalRef ||
       !run.resumeAnswer ||
       !leaseExpired(ctx, run) ||
+      run.cancelRequestedAt ||
       run.state !== "needs_input" ||
       run.endedAt
     )
@@ -777,7 +845,7 @@ const list = defineOp({
         executor: sql<string>`coalesce(${s.agentRun.harness}, ${s.agentRun.executor}::text)`,
         machine: s.worker.machine,
         workerId: s.agentRun.workerId,
-        awaitingAnswer: sql<boolean>`${s.agentRun.state} = 'needs_input' and ${s.agentRun.workerId} is not null and ${s.agentRun.endedAt} is null and ${s.agentRun.resumeAnswer} is null`,
+        awaitingAnswer: sql<boolean>`${s.agentRun.state} = 'needs_input' and ${s.agentRun.workerId} is not null and ${s.agentRun.endedAt} is null and ${s.agentRun.resumeAnswer} is null and ${s.agentRun.cancelRequestedAt} is null`,
         finalMessage: s.agentRun.finalMessage,
         hasOutput: sql<boolean>`${s.agentRun.outputTail} is not null`,
         runner: s.agentRun.runner,

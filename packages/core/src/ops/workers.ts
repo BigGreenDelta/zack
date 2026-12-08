@@ -3,6 +3,7 @@ import {
   desc,
   eq,
   inArray,
+  isNotNull,
   isNull,
   ne,
   notExists,
@@ -28,7 +29,7 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
-import { activeManagedRun, activeRun, cancelWaitingRun } from "./runs.ts";
+import { activeManagedRun, activeRun, requestRunCancellation } from "./runs.ts";
 import { assignTask, transition } from "./tasks.ts";
 
 export const workerTtl = 40_000;
@@ -200,10 +201,7 @@ const control = defineOp({
             isNull(s.agentRun.cancelRequestedAt),
           ),
         );
-      for (const run of runs)
-        await ctx.audit.update("agent_run", run, {
-          cancelRequestedAt: stamp(ctx),
-        });
+      for (const run of runs) await requestRunCancellation(ctx, run);
     }
     if (state === "disconnected") {
       const waiting = await ctx.db
@@ -216,7 +214,7 @@ const control = defineOp({
             isNull(s.agentRun.endedAt),
           ),
         );
-      for (const run of waiting) await cancelWaitingRun(ctx, run);
+      for (const run of waiting) await requestRunCancellation(ctx, run);
     }
     return updated;
   },
@@ -230,15 +228,17 @@ const queue = defineOp({
   input: idInput,
   async handler(ctx, { workerId }) {
     const worker = await ownWorker(ctx, workerId);
-    if (!acceptsWork(ctx, worker) || ctx.actor.workerDelivery)
-      return { tasks: [], waiting: [] };
+    const ready = acceptsWork(ctx, worker) && !ctx.actor.workerDelivery;
     const waiting = await ctx.db
       .select({
         id: s.agentRun.id,
         task: s.task.num,
         harness: sql<string>`coalesce(${s.agentRun.harness}, ${s.agentRun.executor}::text)`,
         cancelRequestedAt: s.agentRun.cancelRequestedAt,
-        ready: sql<boolean>`${s.agentRun.resumeAnswer} is not null and ${s.agentRun.leaseUntil} <= ${stamp(ctx)}`,
+        providerRunId: s.agentRun.providerRunId,
+        externalRef: s.agentRun.externalRef,
+        turnLeaseId: s.agentRun.turnLeaseId,
+        ready: sql<boolean>`${s.agentRun.resumeAnswer} is not null and ${s.agentRun.cancelRequestedAt} is null and ${s.agentRun.leaseUntil} <= ${stamp(ctx)}`,
       })
       .from(s.agentRun)
       .innerJoin(s.task, eq(s.task.id, s.agentRun.taskId))
@@ -247,8 +247,15 @@ const queue = defineOp({
           eq(s.agentRun.workerId, workerId),
           eq(s.agentRun.state, "needs_input"),
           isNull(s.agentRun.endedAt),
+          ready
+            ? undefined
+            : and(
+                eq(s.agentRun.executor, "t3"),
+                isNotNull(s.agentRun.cancelRequestedAt),
+              ),
         ),
       );
+    if (!ready) return { tasks: [], waiting };
     const targetHarness = sql<string>`${s.task.runPreference}->>'harness'`;
     const occupied = ctx.db
       .select({ id: s.agentRun.id })

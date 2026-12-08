@@ -544,6 +544,7 @@ export const agentRun = pgTable(
     finalMessage: text("final_message"),
     outputTail: text("output_tail"),
     state: runState("state").notNull().default("running"),
+    providerRunId: text("provider_run_id"),
     externalRef: text("external_ref"),
     leaseUntil: time("lease_until").notNull(),
     deadline: time("deadline").notNull(),

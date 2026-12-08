@@ -462,3 +462,99 @@ it("requeues a T3 claim that never launched and refuses an unconfirmed stop", as
     }),
   ).toMatchObject({ state: "cancelled" });
 });
+
+it.each([
+  "stop",
+  "disconnect",
+  "before waiting",
+  "before continuation launch",
+] as const)(
+  "keeps a suspended T3 turn live until its receipt after %s",
+  async (action) => {
+    const worker = await machine();
+    worker.harnesses = ["t3"];
+    await callOp(ctx(agent), "worker.pulse", worker);
+    const item = await task(`Suspended T3 fixture: ${action}`);
+    const run = await callOp(ctx(agent, 1), "run.start", {
+      task: item.num,
+      executor: "t3",
+      runner: worker.workerId,
+      ...workerId(worker),
+    });
+    const turn = {
+      id: run.id,
+      runner: run.runner,
+      turnLeaseId: run.turnLeaseId ?? undefined,
+    };
+    await callOp(ctx(agent, 2), "run.heartbeat", { ...turn, launch: true });
+    const waiting = {
+      ...turn,
+      outcome: "needs_input",
+      externalRef: "thread-1",
+      providerRunId: "provider-turn-1",
+      evidence: "T3 wartet.",
+    } as const;
+    if (action === "before waiting")
+      await callOp(ctx(owner, 3), "run.cancel", { id: run.id });
+    await callOp(ctx(agent, 4), "run.finish", waiting);
+    if (action === "before continuation launch") {
+      await callOp(ctx(owner, 5), "run.resume", { id: run.id, answer: "PDF" });
+      const resumed = await callOp(ctx(agent, 6), "run.continue", {
+        id: turn.id,
+        runner: turn.runner,
+      });
+      turn.turnLeaseId = resumed.turnLeaseId ?? undefined;
+    }
+    if (action === "stop" || action === "before continuation launch")
+      await callOp(ctx(owner, 7), "run.cancel", { id: run.id });
+    if (action === "disconnect")
+      await callOp(ctx(owner, 7), "worker.control", {
+        ...workerId(worker),
+        state: "disconnected",
+      });
+    expect(
+      (await callOp(ctx(owner, 300), "run.list", { task: item.num }))[0],
+    ).toMatchObject({
+      state: "needs_input",
+      endedAt: null,
+      cancelRequestedAt: expect.any(String),
+    });
+    const queue = await callOp(ctx(agent, 8), "worker.queue", workerId(worker));
+    expect(queue.waiting).toContainEqual(
+      expect.objectContaining({
+        id: run.id,
+        externalRef: "thread-1",
+        providerRunId: "provider-turn-1",
+        cancelRequestedAt: expect.any(String),
+        ready: false,
+        turnLeaseId: turn.turnLeaseId,
+      }),
+    );
+    if (action === "disconnect") expect(queue.tasks).toEqual([]);
+    const finish = {
+      ...turn,
+      outcome: "cancelled",
+      providerRunId: "provider-turn-1",
+      evidence: "T3 hat den Stopp bestätigt.",
+    } as const;
+    await expect(
+      callOp(ctx(agent, 9), "run.finish", finish),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      callOp(ctx(agent, 9), "run.finish", {
+        ...finish,
+        providerRunId: "different-turn",
+        stopConfirmed: true,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      callOp(ctx(agent, 10), "run.finish", {
+        ...finish,
+        stopConfirmed: true,
+      }),
+    ).resolves.toMatchObject({
+      state: "cancelled",
+      endedAt: expect.any(String),
+    });
+  },
+);
