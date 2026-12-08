@@ -51,6 +51,7 @@ export const DEFAULT_PREFERENCE = {
   cutoffTime: "20:00" as string | null,
   longRunMinutes: 480,
   holidayState: null as string | null,
+  targetMinutes: null as number | null,
 };
 
 export type ResolvedPreference = {
@@ -63,6 +64,7 @@ export type ResolvedPreference = {
   cutoffTime: string | null;
   longRunMinutes: number;
   holidayState: string | null;
+  targetMinutes: number | null;
   effectiveHolidayState: ReturnType<typeof normalizeState>;
 };
 
@@ -87,6 +89,7 @@ export async function getPreference(
     cutoffTime: merged.cutoffTime,
     longRunMinutes: merged.longRunMinutes,
     holidayState: merged.holidayState,
+    targetMinutes: merged.targetMinutes ?? null,
     effectiveHolidayState: normalizeState(merged.holidayState, wsState),
   };
 }
@@ -303,6 +306,7 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
         raw !== undefined ? raw.cutoffTime : DEFAULT_PREFERENCE.cutoffTime,
       longRunMinutes: raw?.longRunMinutes ?? DEFAULT_PREFERENCE.longRunMinutes,
       holidayState: raw?.holidayState ?? DEFAULT_PREFERENCE.holidayState,
+      targetMinutes: raw?.targetMinutes ?? null,
       effectiveHolidayState: normalizeState(
         raw?.holidayState,
         config.holidayState,
@@ -579,6 +583,16 @@ const preferencesUpdate = defineOp({
       .describe(
         "German federal state override, or null to inherit workspace setting.",
       ),
+    targetMinutes: z
+      .number()
+      .int()
+      .min(0)
+      .max(1440)
+      .nullable()
+      .optional()
+      .describe(
+        "Daily target minutes on workdays, or null for no target (default). Shows targets and balance only when set.",
+      ),
   }),
   async handler(ctx, { actor, ...input }) {
     const person = await subject(ctx, actor, true);
@@ -617,6 +631,7 @@ const preferencesUpdate = defineOp({
       cutoffTime: saved.cutoffTime,
       longRunMinutes: saved.longRunMinutes,
       holidayState: saved.holidayState,
+      targetMinutes: saved.targetMinutes ?? null,
       effectiveHolidayState: normalizeState(
         saved.holidayState,
         config.holidayState,

@@ -1539,8 +1539,11 @@ export const timePreference = pgTable(
     cutoffTime: text("cutoff_time").default("20:00"),
     longRunMinutes: integer("long_run_minutes").notNull().default(480),
     holidayState: text("holiday_state"),
+    // Daily target hours; null means this person has no target (the default).
+    targetMinutes: integer("target_minutes"),
   },
   (t) => [
+    check("time_preference_target", sql`${t.targetMinutes} between 0 and 1440`),
     check(
       "time_preference_reminder_after",
       sql`${t.reminderAfterMinutes} between 5 and 480`,

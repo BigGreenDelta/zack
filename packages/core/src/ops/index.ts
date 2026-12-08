@@ -13,6 +13,7 @@ import { timeExport } from "../time/export.ts";
 import { favouriteOps } from "../time/favourites.ts";
 import { gridOps } from "../time/grid.ts";
 import { importOps } from "../time/import.ts";
+import { invoiceOps } from "../time/invoice.ts";
 import { masterOps } from "../time/master.ts";
 import { parseOps } from "../time/parse.ts";
 import { preferenceOps } from "../time/preferences.ts";
@@ -59,6 +60,7 @@ export const operations = [
   ...parseOps,
   ...gridOps,
   ...workflowOps,
+  ...invoiceOps,
   ...preferenceOps,
   ...favouriteOps,
   ...bulkOps,
