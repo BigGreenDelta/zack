@@ -16,13 +16,13 @@ import {
   actor,
   agentRun,
   apiToken,
-  file,
   inboxItem,
   request,
   task,
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { defineOp } from "./define.ts";
 import {
@@ -40,7 +40,7 @@ import {
   canSeeRequestTask,
   requestTaskVisibility,
 } from "./request-access.ts";
-import { actionKind, actionMode, setActionPolicy } from "./request-policy.ts";
+import { actionMode, setActionPolicy } from "./request-policy.ts";
 import { credentialValue, sealCredential } from "./request-secrets.ts";
 import { requestLine as line, requestText } from "./request-text.ts";
 
@@ -402,6 +402,8 @@ const answer = defineOp({
       if (state(row, ctx.now) === "fallback")
         conflict("This approval expired. Ask for approval again.");
       if (verdict === "yes") {
+        if (!row.approval.payload)
+          conflict("Ask again with a frozen action payload.");
         const [requester] = await ctx.db
           .select()
           .from(actor)
@@ -409,7 +411,7 @@ const answer = defineOp({
         if (
           !requester ||
           requester.disabledAt ||
-          actionMode(requester, row.approval.actionKind) === "never"
+          actionMode(requester, row.approval.payload.kind) === "never"
         )
           forbidden("This agent’s action policy forbids the step.");
       }
@@ -1008,69 +1010,31 @@ async function createHumanPrompt(
   return presentation(row, ctx.now);
 }
 
-const fingerprint = z
-  .string()
-  .regex(/^[a-f0-9]{64}$/)
-  .describe("SHA-256 of the exact reviewed external action.");
 const approval = defineOp({
   name: "request.approval",
   kind: "write",
-  summary:
-    "Show an irreversible step and the evidence to review. Only yes permits proceeding.",
+  summary: "Ask for approval of an exact action.",
   input: z.strictObject({
-    step: slug.describe("Action kind, matching any project approval step."),
-    planned: line(160, "Exactly what you are about to do."),
-    evidence: line(
-      240,
-      "Review details such as recipients, amounts, a diff or a link.",
-    ),
-    file: recordId
-      .optional()
-      .describe(
-        "Optional Zack attachment ID from a private screenshot or diff.",
-      ),
-    fingerprint,
-    actionKind,
+    payload: approvalPayload,
     task: taskRef.optional(),
     deadline: datetime,
   }),
   async handler(ctx, input) {
-    if (actionMode(ctx.actor, input.actionKind) === "never")
+    const frozen = freezeApproval(input.payload);
+    if (actionMode(ctx.actor, frozen.payload.kind) === "never")
       forbidden(
         "Your action policy forbids this step. Ask your owner to review the policy.",
       );
     const linked =
       input.task === undefined ? null : await getTask(ctx, input.task);
-    if (input.file) {
-      const [attachment] = await ctx.db
-        .select({ id: file.id })
-        .from(file)
-        .where(
-          and(
-            eq(file.id, input.file),
-            isNull(file.deletedAt),
-            eq(file.createdBy, ctx.actor.id),
-          ),
-        );
-      if (!attachment)
-        validation("Attach a non-deleted file uploaded by this agent.");
-    }
     return createHumanPrompt(ctx, {
-      title: input.planned,
+      title: frozen.payload.target,
       activity: "Warte auf deine Freigabe.",
       where: "",
       fallback: "Ich führe den Schritt nicht aus.",
       taskId: linked?.id ?? null,
       deadline: input.deadline,
-      kind: {
-        approval: {
-          step: input.step,
-          evidence: requestText(input.evidence),
-          file: input.file ?? null,
-          fingerprint: input.fingerprint,
-          actionKind: input.actionKind,
-        },
-      },
+      kind: { approval: frozen },
     });
   },
 });
@@ -1173,18 +1137,17 @@ const clarify = defineOp({
 export async function consumeRequestApproval(
   ctx: RunContext,
   id: string,
-  expected: string,
-  kind: z.output<typeof actionKind>,
+  payload: z.output<typeof approvalPayload>,
 ) {
   const row = await requestById(ctx, id);
+  const { fingerprint } = freezeApproval(payload);
   if (
     row.requesterId !== ctx.actor.id ||
-    !row.approval ||
-    row.approval.fingerprint !== expected ||
-    row.approval.actionKind !== kind
+    !row.approval?.payload ||
+    row.approval.fingerprint !== fingerprint
   )
     forbidden("This approval does not cover the requested action.");
-  if (actionMode(ctx.actor, kind) === "never")
+  if (actionMode(ctx.actor, payload.kind) === "never")
     forbidden("Your action policy forbids this step.");
   if (
     row.verdict !== "yes" ||
@@ -1204,15 +1167,10 @@ const consume = defineOp({
   kind: "write",
   summary:
     "Consume approval for the exact reviewed action once before execution.",
-  positional: ["id", "fingerprint"],
-  input: z.strictObject({ id: recordId, fingerprint, actionKind }),
+  positional: ["id"],
+  input: z.strictObject({ id: recordId, payload: approvalPayload }),
   async handler(ctx, input) {
-    const row = await consumeRequestApproval(
-      ctx,
-      input.id,
-      input.fingerprint,
-      input.actionKind,
-    );
+    const row = await consumeRequestApproval(ctx, input.id, input.payload);
     return { id: row.id, consumedAt: row.consumedAt };
   },
 });

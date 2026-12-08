@@ -308,15 +308,18 @@ it("encrypts, expires and redeems an approved credential only once despite concu
 
 it("binds an irreversible approval to the fingerprint and policy at consumption", async () => {
   const hour = 9;
-  const fingerprint = "b".repeat(64);
-  const input = {
-    actionKind: "move-money",
-    step: "monthly-transfer",
-    planned: "Zahlung vormerken",
-    evidence: "Empfänger und Betrag im Beleg geprüft.",
-    fingerprint,
-    deadline: at(hour + 0.5).toISOString(),
+  const action = {
+    kind: "move-money",
+    target: "Payroll portal",
+    values: [
+      { name: "recipient", value: "Receiver A" },
+      { name: "amount-in-cents", value: "1000" },
+    ],
   } as const;
+  const input = {
+    payload: { ...action, values: [...action.values] },
+    deadline: at(hour + 0.5).toISOString(),
+  };
   await expect(
     callOp(ctx(requester, hour), "request.approval", input),
   ).rejects.toMatchObject({ code: "forbidden" });
@@ -325,15 +328,33 @@ it("binds an irreversible approval to the fingerprint and policy at consumption"
     actionKind: "move-money",
     mode: "approval",
   });
-  const { id } = await callOp(ctx(requester, hour), "request.approval", input);
+  const reviewed = await callOp(
+    ctx(requester, hour),
+    "request.approval",
+    input,
+  );
+  expect(reviewed.approval).toMatchObject({
+    payload: { ...action, values: [...action.values].reverse() },
+    fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
+  const id = reviewed.id;
   await callOp(ctx(owner, hour), "request.answer", { id, verdict: "yes" });
-  const consume = { id, fingerprint, actionKind: "move-money" } as const;
-  await expect(
-    callOp(ctx(requester, hour), "request.consume", {
-      ...consume,
-      fingerprint: "a".repeat(64),
-    }),
-  ).rejects.toMatchObject({ code: "forbidden" });
+  for (const payload of [
+    { ...input.payload, target: "Other portal" },
+    {
+      ...input.payload,
+      values: [action.values[0], { ...action.values[1], value: "1001" }],
+    },
+    {
+      ...input.payload,
+      values: [{ ...action.values[0], value: "Receiver B" }, action.values[1]],
+    },
+  ]) {
+    await expect(
+      callOp(ctx(requester, hour), "request.consume", { id, payload }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  }
+  const consume = { id, payload: input.payload };
   expect(
     await callOp(ctx(requester, hour), "request.consume", consume),
   ).toHaveProperty("consumedAt");

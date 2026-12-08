@@ -28,6 +28,8 @@ function useReply(id: string) {
 
 function ApprovalReply({ row }: { row: Request }) {
   const reply = useReply(row.id);
+  if (!row.approval?.payload)
+    return <p>Bitte lass die Freigabe erneut anfragen.</p>;
   if (row.state === "fallback")
     return <p>Freigabe abgelaufen. Der Schritt bleibt angehalten.</p>;
   return (
@@ -366,10 +368,14 @@ function RequestCard({ row }: { row: Request }) {
           </Button>
         )}
       </div>
-      <h2 className="text-panel font-semibold">{question.question}</h2>
+      <h2 className="text-panel font-semibold">
+        {row.approval
+          ? (row.approval.payload?.target ?? "Freigabe")
+          : question.question}
+      </h2>
       <div className="grid gap-1 text-text-2">
-        {question.activity && <p>{question.activity}</p>}
-        {question.blocker && <p>{question.blocker}</p>}
+        {!row.approval && question.activity && <p>{question.activity}</p>}
+        {!row.approval && question.blocker && <p>{question.blocker}</p>}
       </div>
       {row.handoff && (
         <div className="text-meta text-text-2">
@@ -397,18 +403,26 @@ function RequestCard({ row }: { row: Request }) {
           Sitzung {row.prompt.session}
         </p>
       )}
-      {row.approval && (
-        <div className="grid gap-1">
-          <p>Zur Prüfung · {row.approval.evidence}</p>
-          {row.approval.file && (
-            <a
-              className="underline"
-              href={`/api/v1/files/${row.approval.file}`}
-            >
-              Beleg öffnen
-            </a>
-          )}
-        </div>
+      {row.approval?.payload && (
+        <dl className="grid gap-1">
+          <dt className="font-semibold">Art der Aktion</dt>
+          <dd>
+            {
+              {
+                "move-money": "Geld bewegen",
+                "send-external": "Extern senden",
+                delete: "Löschen",
+                other: "Sonstige Aktion",
+              }[row.approval.payload.kind]
+            }
+          </dd>
+          {row.approval.payload.values.map(({ name, value }) => (
+            <div key={name}>
+              <dt className="font-semibold">{name}</dt>
+              <dd className="whitespace-pre-wrap">{JSON.stringify(value)}</dd>
+            </div>
+          ))}
+        </dl>
       )}
       <RequestResponse row={row} />
     </article>

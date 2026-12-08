@@ -696,11 +696,13 @@ export const request = pgTable(
     }>(),
     promptKey: text("prompt_key"),
     approval: jsonb("approval").$type<{
-      evidence: string;
-      step: string;
-      file: string | null;
       fingerprint: string;
-      actionKind: RequestActionKind;
+      // Rows issued before payload binding are visible in history and cannot authorize execution.
+      payload?: {
+        kind: RequestActionKind;
+        target: string;
+        values: { name: string; value: string | number | boolean }[];
+      };
     }>(),
     runId: uuid("run_id").references(() => agentRun.id),
     action: jsonb("action").$type<{ where: string }>(),

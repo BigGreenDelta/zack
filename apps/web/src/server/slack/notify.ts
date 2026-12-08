@@ -70,7 +70,6 @@ export async function runNotify(
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
   let requestId: string | undefined;
-  let approvalChoices: ("yes" | "no")[] = [];
   let handoffDecisions: ("once" | "always" | "deny")[] = [];
 
   if (typeof payload.event === "string") {
@@ -159,11 +158,11 @@ export async function runNotify(
         `Ohne Antwort bis ${deadline}: ${escapeSlack(q.fallback)}`,
       ];
       if (row.approval) {
-        lines.push(`Zur Prüfung: ${escapeSlack(row.approval.evidence)}`);
-        if (!row.approval.file) {
-          approvalChoices = ["yes", "no"];
-          options = ["Ja, freigeben", "Nein"];
-        }
+        if (!row.approval.payload) return true;
+        lines = [
+          `*Freigabe von @${escapeSlack(author?.handle ?? "agent")}* · <${config.appUrl}/inbox?r=${row.id}|Exakte Aktion in Zack prüfen>`,
+          escapeSlack(row.approval.payload.target),
+        ];
       } else if (row.action) options = ["Erledigt"];
       else if (row.handoff && target) {
         handoffDecisions = row.handoff.capability
@@ -384,11 +383,9 @@ export async function runNotify(
                 : "task.answer",
             input: handoffDecisions.length
               ? { id: requestId, decision: handoffDecisions[index] }
-              : approvalChoices.length
-                ? { id: requestId, verdict: approvalChoices[index] }
-                : requestId
-                  ? { id: requestId, reply: option }
-                  : { id: task?.num, answer: option },
+              : requestId
+                ? { id: requestId, reply: option }
+                : { id: task?.num, answer: option },
             label: handoffDecisions.length ? option : `Antwort: ${option}`,
             meta: { ...meta, group },
           })
