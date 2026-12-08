@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { visibleInboxItems } from "../db/inbox.ts";
@@ -205,15 +205,32 @@ const weekPerson = alias(s.actor, "week_person");
 const ideaCreator = alias(s.actor, "idea_creator");
 const ideaCommentAuthor = alias(s.actor, "idea_comment_author");
 const portfolioAuthor = alias(s.actor, "portfolio_author");
+// These are the only kinds the installed desktop's InboxKind can deserialize.
+export const defaultInboxKinds = [
+  "assigned",
+  "draft",
+  "expiry",
+  "answer",
+  "approval",
+  "suggestion",
+  "mention",
+] as const;
+
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
   kind: "read",
   input: z.strictObject({
     cleared: z.boolean().optional().describe("Include cleared items."),
+    includeAllKinds: z
+      .boolean()
+      .optional()
+      .describe(
+        "Include newer Inbox kinds, such as requests, time reviews and ideas.",
+      ),
     limit,
   }),
-  async handler(ctx, { cleared, limit }) {
+  async handler(ctx, { cleared, includeAllKinds, limit }) {
     const rows = await ctx.db
       .select({
         id: s.inboxItem.id,
@@ -307,6 +324,9 @@ const inboxList = defineOp({
         and(
           eq(s.inboxItem.actorId, ctx.actor.id),
           visibleInboxItems(true),
+          includeAllKinds
+            ? undefined
+            : inArray(s.inboxItem.kind, defaultInboxKinds),
           cleared ? undefined : isNull(s.inboxItem.clearedAt),
         ),
       )
