@@ -641,7 +641,7 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
             editor.kind == kind,
         ));
     }
-    let sheet = theme::sheet(
+    let sheet = theme::overlay_sheet(
         col()
             .key("graph-link-editor")
             .w_full()

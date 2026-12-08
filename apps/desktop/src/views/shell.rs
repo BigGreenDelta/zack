@@ -30,7 +30,7 @@ pub fn help(look: Look, (width, height): (f32, f32)) -> El {
         }
         groups = groups.child(group);
     }
-    let sheet = theme::sheet(
+    let sheet = theme::overlay_sheet(
         col()
             .key("keyboard-help")
             .role("dialog")

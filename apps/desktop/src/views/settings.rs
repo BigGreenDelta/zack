@@ -426,7 +426,7 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
                 ),
         );
 
-    let dialog = theme::sheet(
+    let dialog = theme::overlay_sheet(
         col()
             .key("settings")
             .role("dialog")

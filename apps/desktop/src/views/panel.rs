@@ -11,7 +11,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     let task = &panel.task;
     // Keep clear of Windows' caption buttons, which sit over the top right corner.
     let top = if insets.trailing > 0.0 { insets.height + 6.0 } else { 10.0 };
-    let mut sheet = theme::sheet(
+    let mut sheet = theme::overlay_sheet(
         col()
             .key("task-panel")
             .role("dialog")

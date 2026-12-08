@@ -1166,7 +1166,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     }
     let top = cx.chrome_insets();
     let top = if top.trailing > 0.0 { top.height + 6.0 } else { 10.0 };
-    let mut sheet = theme::sheet(
+    let mut sheet = theme::overlay_sheet(
         col()
             .key("wiki-versions-sheet")
             .role("dialog")
@@ -1259,7 +1259,7 @@ fn slash_menu(page: &Page, cx: &Cx<State>) -> Option<El> {
 pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
     let mut out = Vec::new();
     if !wide(cx) && state.wiki.drawer {
-        let mut drawer = theme::sheet(
+        let mut drawer = theme::overlay_sheet(
             col()
                 .key("wiki-drawer-sheet")
                 .role("dialog")
