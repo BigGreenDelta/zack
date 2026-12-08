@@ -80,7 +80,7 @@ if [ -n "\${ZACK_TOKEN-}" ]; then
   fi
   printf '%s\\n' 'Next: zack skills install && zack doctor'
 else
-  printf '%s\\n' 'Next: zack login --url ${origin}, then zack skills install'
+  printf '%s\\n' 'Next: zack connect --url ${origin}'
 fi
 `
       : `$ErrorActionPreference = 'Stop'
@@ -104,7 +104,7 @@ Write-Output 'Add Zack to PATH: $env:Path = "$HOME\\.local\\bin;$env:Path"'
 if ($env:ZACK_TOKEN) {
   if (!$env:ZACK_URL) { Write-Output '$env:ZACK_URL = "${origin}"' }
   Write-Output 'Next: zack skills install, then zack doctor'
-} else { Write-Output 'Next: zack login --url ${origin}, then zack skills install' }
+} else { Write-Output 'Next: zack connect --url ${origin}' }
 `;
   return new Response(script, {
     headers: {

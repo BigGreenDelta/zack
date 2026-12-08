@@ -1,12 +1,18 @@
+import { cimd } from "@better-auth/cimd";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { mcp } from "@better-auth/mcp";
+import { oauthDeviceAuthorization } from "@better-auth/oauth-provider";
 import {
   loginRemoved,
   provisionActor,
   schema,
   writeTransaction,
 } from "@zack/core";
+import { accessLevels, levelScope } from "@zack/core/access";
 import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
+import { jwt } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import { eq } from "drizzle-orm";
@@ -31,6 +37,19 @@ function checkEmail(email: string) {
     });
   }
 }
+/** Zack's scopes, lowest first, plus refresh tokens. */
+export const zackScopes = accessLevels.map((level) => levelScope[level]);
+const scopes = [...zackScopes, "offline_access"];
+
+/** The one protected resource: tokens are audience-bound to `<origin>/mcp`. */
+export const mcpResource = (baseURL: string) =>
+  `${baseURL.replace(/\/+$/, "")}/mcp`;
+
+function requestIp(headers: Headers | undefined) {
+  const forwarded = headers?.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return forwarded || headers?.get("x-real-ip") || null;
+}
+
 function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
   const { db, bus } = runtime;
   const checkLogin = async (email: string) => {
@@ -59,9 +78,36 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
     secret,
     baseURL,
     database: drizzleAdapter(db, { provider: "pg", schema }),
-    rateLimit: { enabled: true },
+    rateLimit: {
+      enabled: true,
+      customRules: {
+        // Unauthenticated entry points of agent connections.
+        "/device/code": { window: 60, max: 6 },
+        "/oauth2/register": { window: 60, max: 10 },
+        "/oauth2/token": { window: 60, max: 60 },
+        "/device": { window: 60, max: 30 },
+      },
+    },
+    // Session JWTs would share the access-token signing key; agents use OAuth.
+    disabledPaths: ["/token"],
     logger: { disabled: true },
     hooks: {
+      after: createAuthMiddleware(async (ctx) => {
+        // Remember where a device request came from, for the consent page.
+        if (ctx.path !== "/device/code") return;
+        const returned = ctx.context.returned as { user_code?: unknown } | null;
+        if (!returned || typeof returned.user_code !== "string") return;
+        await db
+          .update(schema.deviceCode)
+          .set({
+            requestIp: requestIp(ctx.request?.headers ?? ctx.headers),
+            requestAgent:
+              (ctx.request?.headers ?? ctx.headers)
+                ?.get("user-agent")
+                ?.slice(0, 200) ?? null,
+          })
+          .where(eq(schema.deviceCode.userCode, returned.user_code));
+      }),
       before: createAuthMiddleware(async (ctx) => {
         if (
           ctx.path === "/email-otp/send-verification-otp" &&
@@ -152,6 +198,34 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
               message: "Anmeldecode konnte nicht gesendet werden.",
             });
         },
+      }),
+      jwt({ disableSettingJwtHeader: true }),
+      mcp({
+        resource: mcpResource(baseURL),
+        loginPage: "/login",
+        consentPage: "/verbinden",
+        scopes,
+        // No client_credentials: every token stands for a person's approval.
+        grantTypes: ["authorization_code", "refresh_token"],
+        accessTokenExpiresIn: 15 * 60,
+        refreshTokenExpiresIn: 30 * 24 * 60 * 60,
+        // Rotating refresh tokens; a replayed one is refused, not re-served.
+        refreshTokenReuseInterval: 0,
+        // Registration alone grants nothing: every client still needs a
+        // signed-in person's approval on the consent page. Today's MCP
+        // clients and the CLI (one client per installation) register openly.
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
+        clientRegistrationDefaultApplicationType: "infer",
+        clientRegistrationDefaultScopes: scopes,
+        advertisedMetadata: { scopes_supported: scopes },
+      }),
+      cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),
+      oauthDeviceAuthorization({
+        expiresIn: "10m",
+        interval: "5s",
+        userCodeLength: 8,
+        verificationUri: "/verbinden",
       }),
       tanstackStartCookies(),
     ],

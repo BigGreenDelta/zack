@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
+import { Route as ARouteImport } from './routes/a'
 import { Route as DesktopAppRouteImport } from './routes/desktop-app'
 import { Route as InstallAppDotps1RouteImport } from './routes/install-app[.]ps1'
 import { Route as InstallAppDotshRouteImport } from './routes/install-app[.]sh'
@@ -19,6 +20,9 @@ import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as SetupDotmdRouteImport } from './routes/setup[.]md'
+import { Route as VerbindenRouteImport } from './routes/verbinden'
+import { Route as DotwellKnownOauthAuthorizationServerRouteImport } from './routes/[.]well-known.oauth-authorization-server'
+import { Route as DotwellKnownOauthProtectedResourceRouteImport } from './routes/[.]well-known.oauth-protected-resource'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppSplatRouteImport } from './routes/_app/$'
 import { Route as AppAgentsRouteImport } from './routes/_app/agents'
@@ -31,9 +35,12 @@ import { Route as AppStyleguideRouteImport } from './routes/_app/styleguide'
 import { Route as AppTeamRouteImport } from './routes/_app/team'
 import { Route as AppVerlaufRouteImport } from './routes/_app/verlauf'
 import { Route as AppZeitRouteImport } from './routes/_app/zeit'
+import { Route as AStartRouteImport } from './routes/a.$start'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
+import { Route as DotwellKnownOauthAuthorizationServerSplatRouteImport } from './routes/[.]well-known.oauth-authorization-server.$'
+import { Route as DotwellKnownOauthProtectedResourceSplatRouteImport } from './routes/[.]well-known.oauth-protected-resource.$'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
 import { Route as AppIdeenRefRouteImport } from './routes/_app/ideen.$ref'
 import { Route as AppProjekteIndexRouteImport } from './routes/_app/projekte.index'
@@ -54,6 +61,11 @@ import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ARoute = ARouteImport.update({
+  id: '/a',
+  path: '/a',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DesktopAppRoute = DesktopAppRouteImport.update({
@@ -101,6 +113,23 @@ const SetupDotmdRoute = SetupDotmdRouteImport.update({
   path: '/setup.md',
   getParentRoute: () => rootRouteImport,
 } as any)
+const VerbindenRoute = VerbindenRouteImport.update({
+  id: '/verbinden',
+  path: '/verbinden',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DotwellKnownOauthAuthorizationServerRoute =
+  DotwellKnownOauthAuthorizationServerRouteImport.update({
+    id: '/.well-known/oauth-authorization-server',
+    path: '/.well-known/oauth-authorization-server',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const DotwellKnownOauthProtectedResourceRoute =
+  DotwellKnownOauthProtectedResourceRouteImport.update({
+    id: '/.well-known/oauth-protected-resource',
+    path: '/.well-known/oauth-protected-resource',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -161,6 +190,11 @@ const AppZeitRoute = AppZeitRouteImport.update({
   path: '/zeit',
   getParentRoute: () => AppRoute,
 } as any)
+const AStartRoute = AStartRouteImport.update({
+  id: '/$start',
+  path: '/$start',
+  getParentRoute: () => ARoute,
+} as any)
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
@@ -176,6 +210,18 @@ const McpReadonlyRoute = McpReadonlyRouteImport.update({
   path: '/readonly',
   getParentRoute: () => McpRoute,
 } as any)
+const DotwellKnownOauthAuthorizationServerSplatRoute =
+  DotwellKnownOauthAuthorizationServerSplatRouteImport.update({
+    id: '/$',
+    path: '/$',
+    getParentRoute: () => DotwellKnownOauthAuthorizationServerRoute,
+  } as any)
+const DotwellKnownOauthProtectedResourceSplatRoute =
+  DotwellKnownOauthProtectedResourceSplatRouteImport.update({
+    id: '/$',
+    path: '/$',
+    getParentRoute: () => DotwellKnownOauthProtectedResourceRoute,
+  } as any)
 const AppIdeenIndexRoute = AppIdeenIndexRouteImport.update({
   id: '/ideen/',
   path: '/ideen/',
@@ -265,6 +311,7 @@ const ApiV1OpNameRoute = ApiV1OpNameRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/a': typeof ARouteWithChildren
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
@@ -274,6 +321,9 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/verbinden': typeof VerbindenRoute
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
   '/alle': typeof AppAlleRoute
@@ -285,9 +335,12 @@ export interface FileRoutesByFullPath {
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
   '/zeit': typeof AppZeitRoute
+  '/a/$start': typeof AStartRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
+  '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
@@ -307,6 +360,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
 export interface FileRoutesByTo {
+  '/a': typeof ARouteWithChildren
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
@@ -316,6 +370,9 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/verbinden': typeof VerbindenRoute
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
   '/alle': typeof AppAlleRoute
@@ -327,10 +384,13 @@ export interface FileRoutesByTo {
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
   '/zeit': typeof AppZeitRoute
+  '/a/$start': typeof AStartRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/': typeof AppIndexRoute
+  '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
+  '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
@@ -352,6 +412,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/a': typeof ARouteWithChildren
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
@@ -361,6 +422,9 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/verbinden': typeof VerbindenRoute
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/_app/$': typeof AppSplatRoute
   '/_app/agents': typeof AppAgentsRoute
   '/_app/alle': typeof AppAlleRoute
@@ -372,10 +436,13 @@ export interface FileRoutesById {
   '/_app/team': typeof AppTeamRoute
   '/_app/verlauf': typeof AppVerlaufRoute
   '/_app/zeit': typeof AppZeitRoute
+  '/a/$start': typeof AStartRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/_app/': typeof AppIndexRoute
+  '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
+  '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
   '/_app/ideen/$ref': typeof AppIdeenRefRoute
   '/_app/projekte/$slug': typeof AppProjekteSlugRoute
   '/_app/wiki/$slug': typeof AppWikiSlugRoute
@@ -398,6 +465,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/a'
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
@@ -407,6 +475,9 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/verbinden'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/$'
     | '/agents'
     | '/alle'
@@ -418,9 +489,12 @@ export interface FileRouteTypes {
     | '/team'
     | '/verlauf'
     | '/zeit'
+    | '/a/$start'
     | '/api/health'
     | '/cli/$artifact'
     | '/mcp/readonly'
+    | '/.well-known/oauth-authorization-server/$'
+    | '/.well-known/oauth-protected-resource/$'
     | '/ideen/$ref'
     | '/projekte/$slug'
     | '/wiki/$slug'
@@ -440,6 +514,7 @@ export interface FileRouteTypes {
     | '/api/v1/op/$name'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/a'
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
@@ -449,6 +524,9 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/verbinden'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/$'
     | '/agents'
     | '/alle'
@@ -460,10 +538,13 @@ export interface FileRouteTypes {
     | '/team'
     | '/verlauf'
     | '/zeit'
+    | '/a/$start'
     | '/api/health'
     | '/cli/$artifact'
     | '/mcp/readonly'
     | '/'
+    | '/.well-known/oauth-authorization-server/$'
+    | '/.well-known/oauth-protected-resource/$'
     | '/ideen/$ref'
     | '/projekte/$slug'
     | '/wiki/$slug'
@@ -484,6 +565,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_app'
+    | '/a'
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
@@ -493,6 +575,9 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/verbinden'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/_app/$'
     | '/_app/agents'
     | '/_app/alle'
@@ -504,10 +589,13 @@ export interface FileRouteTypes {
     | '/_app/team'
     | '/_app/verlauf'
     | '/_app/zeit'
+    | '/a/$start'
     | '/api/health'
     | '/cli/$artifact'
     | '/mcp/readonly'
     | '/_app/'
+    | '/.well-known/oauth-authorization-server/$'
+    | '/.well-known/oauth-protected-resource/$'
     | '/_app/ideen/$ref'
     | '/_app/projekte/$slug'
     | '/_app/wiki/$slug'
@@ -529,6 +617,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
+  ARoute: typeof ARouteWithChildren
   DesktopAppRoute: typeof DesktopAppRoute
   InstallAppDotps1Route: typeof InstallAppDotps1Route
   InstallAppDotshRoute: typeof InstallAppDotshRoute
@@ -538,6 +627,9 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRouteWithChildren
   SetupDotmdRoute: typeof SetupDotmdRoute
+  VerbindenRoute: typeof VerbindenRoute
+  DotwellKnownOauthAuthorizationServerRoute: typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
+  DotwellKnownOauthProtectedResourceRoute: typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   ApiHealthRoute: typeof ApiHealthRoute
   CliArtifactRoute: typeof CliArtifactRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -559,6 +651,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/a': {
+      id: '/a'
+      path: '/a'
+      fullPath: '/a'
+      preLoaderRoute: typeof ARouteImport
       parentRoute: typeof rootRouteImport
     }
     '/desktop-app': {
@@ -622,6 +721,27 @@ declare module '@tanstack/react-router' {
       path: '/setup.md'
       fullPath: '/setup.md'
       preLoaderRoute: typeof SetupDotmdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/verbinden': {
+      id: '/verbinden'
+      path: '/verbinden'
+      fullPath: '/verbinden'
+      preLoaderRoute: typeof VerbindenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/oauth-authorization-server': {
+      id: '/.well-known/oauth-authorization-server'
+      path: '/.well-known/oauth-authorization-server'
+      fullPath: '/.well-known/oauth-authorization-server'
+      preLoaderRoute: typeof DotwellKnownOauthAuthorizationServerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/oauth-protected-resource': {
+      id: '/.well-known/oauth-protected-resource'
+      path: '/.well-known/oauth-protected-resource'
+      fullPath: '/.well-known/oauth-protected-resource'
+      preLoaderRoute: typeof DotwellKnownOauthProtectedResourceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/': {
@@ -708,6 +828,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppZeitRouteImport
       parentRoute: typeof AppRoute
     }
+    '/a/$start': {
+      id: '/a/$start'
+      path: '/$start'
+      fullPath: '/a/$start'
+      preLoaderRoute: typeof AStartRouteImport
+      parentRoute: typeof ARoute
+    }
     '/api/health': {
       id: '/api/health'
       path: '/api/health'
@@ -728,6 +855,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/mcp/readonly'
       preLoaderRoute: typeof McpReadonlyRouteImport
       parentRoute: typeof McpRoute
+    }
+    '/.well-known/oauth-authorization-server/$': {
+      id: '/.well-known/oauth-authorization-server/$'
+      path: '/$'
+      fullPath: '/.well-known/oauth-authorization-server/$'
+      preLoaderRoute: typeof DotwellKnownOauthAuthorizationServerSplatRouteImport
+      parentRoute: typeof DotwellKnownOauthAuthorizationServerRoute
+    }
+    '/.well-known/oauth-protected-resource/$': {
+      id: '/.well-known/oauth-protected-resource/$'
+      path: '/$'
+      fullPath: '/.well-known/oauth-protected-resource/$'
+      preLoaderRoute: typeof DotwellKnownOauthProtectedResourceSplatRouteImport
+      parentRoute: typeof DotwellKnownOauthProtectedResourceRoute
     }
     '/_app/ideen/': {
       id: '/_app/ideen/'
@@ -895,6 +1036,16 @@ const AppRouteChildren: AppRouteChildren = {
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
+interface ARouteChildren {
+  AStartRoute: typeof AStartRoute
+}
+
+const ARouteChildren: ARouteChildren = {
+  AStartRoute: AStartRoute,
+}
+
+const ARouteWithChildren = ARoute._addFileChildren(ARouteChildren)
+
 interface McpRouteChildren {
   McpReadonlyRoute: typeof McpReadonlyRoute
 }
@@ -904,6 +1055,36 @@ const McpRouteChildren: McpRouteChildren = {
 }
 
 const McpRouteWithChildren = McpRoute._addFileChildren(McpRouteChildren)
+
+interface DotwellKnownOauthAuthorizationServerRouteChildren {
+  DotwellKnownOauthAuthorizationServerSplatRoute: typeof DotwellKnownOauthAuthorizationServerSplatRoute
+}
+
+const DotwellKnownOauthAuthorizationServerRouteChildren: DotwellKnownOauthAuthorizationServerRouteChildren =
+  {
+    DotwellKnownOauthAuthorizationServerSplatRoute:
+      DotwellKnownOauthAuthorizationServerSplatRoute,
+  }
+
+const DotwellKnownOauthAuthorizationServerRouteWithChildren =
+  DotwellKnownOauthAuthorizationServerRoute._addFileChildren(
+    DotwellKnownOauthAuthorizationServerRouteChildren,
+  )
+
+interface DotwellKnownOauthProtectedResourceRouteChildren {
+  DotwellKnownOauthProtectedResourceSplatRoute: typeof DotwellKnownOauthProtectedResourceSplatRoute
+}
+
+const DotwellKnownOauthProtectedResourceRouteChildren: DotwellKnownOauthProtectedResourceRouteChildren =
+  {
+    DotwellKnownOauthProtectedResourceSplatRoute:
+      DotwellKnownOauthProtectedResourceSplatRoute,
+  }
+
+const DotwellKnownOauthProtectedResourceRouteWithChildren =
+  DotwellKnownOauthProtectedResourceRoute._addFileChildren(
+    DotwellKnownOauthProtectedResourceRouteChildren,
+  )
 
 interface ApiV1FilesRouteChildren {
   ApiV1FilesIdRoute: typeof ApiV1FilesIdRoute
@@ -919,6 +1100,7 @@ const ApiV1FilesRouteWithChildren = ApiV1FilesRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
+  ARoute: ARouteWithChildren,
   DesktopAppRoute: DesktopAppRoute,
   InstallAppDotps1Route: InstallAppDotps1Route,
   InstallAppDotshRoute: InstallAppDotshRoute,
@@ -928,6 +1110,11 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   McpRoute: McpRouteWithChildren,
   SetupDotmdRoute: SetupDotmdRoute,
+  VerbindenRoute: VerbindenRoute,
+  DotwellKnownOauthAuthorizationServerRoute:
+    DotwellKnownOauthAuthorizationServerRouteWithChildren,
+  DotwellKnownOauthProtectedResourceRoute:
+    DotwellKnownOauthProtectedResourceRouteWithChildren,
   ApiHealthRoute: ApiHealthRoute,
   CliArtifactRoute: CliArtifactRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
