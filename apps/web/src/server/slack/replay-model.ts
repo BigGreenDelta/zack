@@ -90,7 +90,7 @@ export function replayModel(): AgentModel {
       if (results.length || request.toolChoice === "none")
         return say(summarize(results));
       const text = ask.trim();
-      let match = /aufgabe für (\w+)[^:]*:\s*(.+)$/i.exec(text);
+      let match = /aufgabe für @?(\w+)[^:]*:\s*(.+)$/i.exec(text);
       if (match)
         return use("zack_task", {
           action: "create",
@@ -150,7 +150,7 @@ export function replayAuthorizer(): Authorizer {
   return {
     async authorize({ request }) {
       const text = request.trim();
-      let match = /aufgabe für (\w+)[^:]*:\s*(.+)$/i.exec(text);
+      let match = /aufgabe für @?(\w+)[^:]*:\s*(.+)$/i.exec(text);
       if (match)
         return {
           writes: [

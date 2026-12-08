@@ -154,16 +154,19 @@ const fieldName: Record<string, string> = {
 
 /**
  * The stored target and every value a click would write, one line each, so a
- * person approves what will actually run (wiki content included).
+ * person approves what will actually run. `full`: some value is shortened or
+ * its line breaks and spacing are not shown; the card then offers the complete
+ * stored input.
  */
 export function describeChanges(name: string, input: Record<string, unknown>) {
   const lines: string[] = [];
+  let full = false;
   if (input.id !== undefined && name !== "history.revert")
     lines.push(`Ziel: ${ref(input.id)}`);
   for (const [key, value] of Object.entries(input)) {
     if (key === "id" || value === undefined) continue;
     const label = fieldName[key] ?? key;
-    const shown =
+    const raw =
       value === null
         ? "(leer)"
         : key === "status"
@@ -171,11 +174,13 @@ export function describeChanges(name: string, input: Record<string, unknown>) {
           : key === "to"
             ? ref(value)
             : typeof value === "string"
-              ? clip(value, key === "bodyMd" || key === "body" ? 400 : 160)
-              : clip(JSON.stringify(value), 160);
+              ? value
+              : JSON.stringify(value);
+    const shown = clip(raw, 160);
+    if (shown !== raw) full = true;
     lines.push(`${label}: ${shown}`);
   }
-  return lines.join("\n").slice(0, 2_000);
+  return { detail: lines.join("\n"), ...(full ? { full: true } : {}) };
 }
 
 export { statusName };

@@ -24,7 +24,8 @@ export const directOps = [
 ] as const;
 
 const text = z.string().nullable();
-const authorizedWrite = z.object({
+// Strict: an unknown field makes the whole answer invalid.
+const authorizedWrite = z.strictObject({
   op: z.enum(directOps),
   task: z.number().int().positive().nullable(),
   title: text,
@@ -48,7 +49,9 @@ const authorizedWrite = z.object({
   kind: z.enum(["blocks", "relates"]).nullable(),
 });
 export type AuthorizedWrite = z.infer<typeof authorizedWrite>;
-const authorizationSchema = z.object({ writes: z.array(authorizedWrite) });
+const authorizationSchema = z.strictObject({
+  writes: z.array(authorizedWrite).max(20),
+});
 export type Authorization = z.infer<typeof authorizationSchema>;
 export const nothingAuthorized: Authorization = { writes: [] };
 
@@ -65,7 +68,10 @@ export interface Authorizer {
   ): Promise<Authorization>;
 }
 
-/** Parses a model's JSON answer; anything malformed authorises nothing. */
+/**
+ * The core boundary for every authoriser (the model call, a test, a caller's
+ * own): anything that is not exactly the schema authorises nothing.
+ */
 export function parseAuthorization(raw: unknown): Authorization {
   const result = authorizationSchema.safeParse(raw);
   return result.success ? result.data : nothingAuthorized;

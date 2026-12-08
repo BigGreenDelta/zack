@@ -15,9 +15,12 @@ import type { Authorization, AuthorizedWrite } from "./authorize.ts";
  * - refuse:   not available to the agent at all.
  */
 export type Decision =
-  | { mode: "read" | "direct" | "delegate" }
+  | { mode: "read" | "delegate" }
+  /** entry: the authorisation entry this write uses up. */
+  | { mode: "direct"; entry: number }
   | { mode: "propose"; asDelegate?: boolean }
-  | { mode: "confirm" | "refuse"; reason: string };
+  | { mode: "confirm"; reason: string; entry?: number }
+  | { mode: "refuse"; reason: string };
 
 export type TaskFacts = { num: number; weight: string; status: string };
 export type PersonFacts = { handle: string; name: string };
@@ -27,6 +30,8 @@ export type TurnFacts = {
   requester: PersonFacts;
   /** What the requester's message explicitly authorises, read from that message alone. */
   authorization: Authorization;
+  /** Authorisation entries already used by a write of this turn. */
+  used: number[];
   /** Writes carried out in this turn, direct and delegated. */
   writes: number;
 };
@@ -63,89 +68,66 @@ export function agentMayUse(op: ManifestEntry) {
   return !refused.has(op.name);
 }
 
-const stopwords = new Set(
-  "und oder der die das den dem des ein eine einen einem einer fur mit von bei zum zur auf aus ist sind bitte mal noch auch dass als wie was wer wir ihr sie ich mir mich dir dich uns the and for with this that aufgabe aufgaben task".split(
-    " ",
-  ),
-);
-
-export function words(text: string) {
-  return (
-    text
-      .normalize("NFKD")
-      .replace(/\p{M}/gu, "")
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]{3,}/gu) ?? []
-  ).filter((word) => !stopwords.has(word));
-}
-
-/** Share of the candidate's words that the requester wrote (German-tolerant prefix match). */
-export function overlap(request: string, candidate: string) {
-  const said = words(request);
-  const used = words(candidate);
-  if (!used.length) return 0;
-  const hits = used.filter((word) =>
-    said.some(
-      (other) =>
-        other === word ||
-        (word.length >= 5 &&
-          other.length >= 5 &&
-          other.slice(0, 5) === word.slice(0, 5)),
-    ),
-  );
-  return hits.length / used.length;
-}
-
-/** Task numbers the requester named: Z-12, #12, z12, or a Zack task link (?t=12). */
-export function namedTasks(text: string) {
-  const found = new Set<number>();
-  for (const match of text.matchAll(
-    /(?:^|[^\p{L}\p{N}])(?:z-?|#)(\d{1,9})\b/giu,
-  ))
-    found.add(Number(match[1]));
-  for (const match of text.matchAll(/[?&]t=(\d{1,9})\b/g))
-    found.add(Number(match[1]));
-  return found;
-}
-
 const fold = (text: string) =>
   text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+/** Case, accents and whitespace normalised; nothing else. */
+const norm = (text: string) => fold(text).replace(/\s+/g, " ").trim();
+/** Whether the value is written, literally, in the requester's message. */
+const literal = (request: string, value: string) => {
+  const said = norm(value);
+  return !!said && norm(request).includes(said);
+};
 
-/** Whether the text names this person: handle, @handle or a part of the name. */
-export function personNamed(text: string, person: PersonFacts) {
-  const said = fold(text);
-  return [person.handle, ...person.name.split(/\s+/)]
-    .map(fold)
-    .filter((part) => part.length >= 2)
-    .some((part) =>
-      new RegExp(
-        `(?:^|[^\\p{L}\\p{N}])@?${part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^\\p{L}\\p{N}])`,
-        "u",
-      ).test(said),
-    );
+/** Canonical names a value can resolve to, loaded by the caller. */
+export type Refs = {
+  people: PersonFacts[];
+  projects: { slug: string; name: string }[];
+};
+export const noRefs: Refs = { people: [], projects: [] };
+
+/** A person's canonical handle: "me", an exact handle, or one exact name. */
+export function resolvePerson(given: string, facts: TurnFacts, refs: Refs) {
+  if (norm(given) === "me") return facts.requester.handle;
+  const said = norm(given).replace(/^@/, "");
+  const handles = refs.people.filter((person) => norm(person.handle) === said);
+  if (handles.length === 1) return handles[0].handle;
+  const names = refs.people.filter(
+    (person) =>
+      norm(person.name) === said || norm(person.name.split(/\s+/)[0]) === said,
+  );
+  return names.length === 1 ? names[0].handle : undefined;
+}
+/** A project's canonical slug: an exact slug or an exact name. */
+export function resolveProject(given: string, refs: Refs) {
+  const said = norm(given);
+  const found = refs.projects.filter(
+    (project) => norm(project.slug) === said || norm(project.name) === said,
+  );
+  return found.length === 1 ? found[0].slug : undefined;
 }
 
-type FieldKind = "text" | "person" | "enum" | "date" | "project" | "number";
+type FieldKind = "text" | "person" | "project" | "exact";
 // Per operation: the fields a direct write may change and how a value is matched.
 const allowed: Record<string, Record<string, FieldKind>> = {
   "task.create": {
     title: "text",
     body: "text",
     assignee: "person",
-    priority: "enum",
-    weight: "enum",
-    dueOn: "date",
+    status: "exact",
+    priority: "exact",
+    weight: "exact",
+    dueOn: "exact",
     project: "project",
   },
   "task.update": {
     title: "text",
     body: "text",
-    priority: "enum",
-    weight: "enum",
-    dueOn: "date",
+    priority: "exact",
+    weight: "exact",
+    dueOn: "exact",
     project: "project",
   },
-  "task.status": { status: "enum" },
+  "task.status": { status: "exact" },
   "task.assign": { assignee: "person" },
   "task.claim": {},
   "task.block": { text: "text" },
@@ -153,7 +135,7 @@ const allowed: Record<string, Record<string, FieldKind>> = {
   "task.decline": { reason: "text" },
   "task.answer": { answer: "text" },
   "task.extend": {},
-  "task.link": { to: "number", kind: "enum" },
+  "task.link": { to: "exact", kind: "exact" },
   "task.approve": {},
   "comment.add": { text: "text" },
 };
@@ -164,46 +146,35 @@ function taskNumber(value: unknown) {
   const num = Number(String(value ?? "").replace(/^z-/i, ""));
   return Number.isInteger(num) && num > 0 ? num : undefined;
 }
-const slug = (text: string) =>
-  fold(text)
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-|-$/g, "");
 
 function valueCovered(
   kind: FieldKind,
   value: unknown,
   given: unknown,
   facts: TurnFacts,
-  people: Map<string, PersonFacts>,
+  refs: Refs,
 ) {
   if (given === null || given === undefined || value === null) return false;
   switch (kind) {
     case "text":
-      // The authoriser copied the person's words; the stored text must be them.
+      // Dictated words: written literally in the message, and exactly what is stored.
       return (
         typeof value === "string" &&
-        overlap(String(given), value) >= 0.6 &&
-        overlap(facts.request, value) >= 0.6
+        typeof given === "string" &&
+        norm(given) === norm(value) &&
+        literal(facts.request, value)
       );
     case "person": {
-      if (typeof value !== "string") return false;
-      if (value === facts.requester.handle)
-        return given === "me" || personNamed(String(given), facts.requester);
-      const person = people.get(value);
-      // Both the authoriser's reading and the raw message must name this person.
-      return (
-        !!person &&
-        personNamed(String(given), person) &&
-        personNamed(facts.request, person)
-      );
+      if (typeof value !== "string" || typeof given !== "string") return false;
+      if (norm(given) !== "me" && !literal(facts.request, given)) return false;
+      const handle = resolvePerson(given, facts, refs);
+      return !!handle && handle === resolvePerson(value, facts, refs);
     }
     case "project": {
-      if (typeof value !== "string") return false;
-      const said = slug(String(given));
-      return (
-        !!said &&
-        (said === value || said.includes(value) || value.includes(said))
-      );
+      if (typeof value !== "string" || typeof given !== "string") return false;
+      if (!literal(facts.request, given)) return false;
+      const slug = resolveProject(given, refs);
+      return !!slug && slug === resolveProject(value, refs);
     }
     default:
       return String(value) === String(given);
@@ -211,22 +182,24 @@ function valueCovered(
 }
 
 /**
- * Whether one write is covered by the requester's own instruction: the same
- * operation, the same target, and every changed value. Anything else takes
- * the inferred route.
+ * The authorisation entry that covers this write: same operation, same target,
+ * every changed value, and not yet used by another write of this turn.
+ * -1: not covered; the write takes the inferred route.
  */
-export function covered(
+export function coverage(
   op: string,
   input: Record<string, unknown>,
   facts: TurnFacts,
-  people: Map<string, PersonFacts> = new Map(),
+  refs: Refs = noRefs,
 ) {
   const fields = allowed[op];
-  if (!fields) return false;
+  if (!fields) return -1;
+  if (op === "task.create" && typeof input.title !== "string") return -1;
   const target = op === "task.create" ? undefined : taskNumber(input.id);
-  if (op !== "task.create" && target === undefined) return false;
-  return facts.authorization.writes.some(
-    (given: AuthorizedWrite) =>
+  if (op !== "task.create" && target === undefined) return -1;
+  return facts.authorization.writes.findIndex(
+    (given: AuthorizedWrite, index: number) =>
+      !facts.used.includes(index) &&
       given.op === op &&
       (op === "task.create" || given.task === target) &&
       Object.entries(input).every(
@@ -239,24 +212,16 @@ export function covered(
               value,
               given[key as keyof AuthorizedWrite],
               facts,
-              people,
+              refs,
             )),
-      ) &&
-      (op !== "task.create" || typeof input.title === "string"),
+      ),
   );
 }
 
-/** The authorised evidence line for a direct close, in the person's words. */
-export function authorizedNote(
-  input: Record<string, unknown>,
-  facts: TurnFacts,
-) {
-  const target = taskNumber(input.id);
-  const given = facts.authorization.writes.find(
-    (item) => item.op === "task.status" && item.task === target && item.note,
-  )?.note;
-  return given && overlap(facts.request, given) >= 0.6
-    ? given
+/** The evidence line for a direct close: the person's own words, or a plain record. */
+export function authorizedNote(entry: AuthorizedWrite, facts: TurnFacts) {
+  return entry.note && literal(facts.request, entry.note)
+    ? entry.note.replace(/\s+/g, " ").trim()
     : `In Slack von @${facts.requester.handle} als erledigt gemeldet.`;
 }
 
@@ -265,7 +230,7 @@ export function decide(
   input: Record<string, unknown>,
   facts: TurnFacts,
   task?: TaskFacts,
-  people?: Map<string, PersonFacts>,
+  refs: Refs = noRefs,
 ): Decision {
   if (refused.has(op.name))
     return { mode: "refuse", reason: "Das geht über Slack nicht." };
@@ -280,13 +245,15 @@ export function decide(
   if (closing && task?.weight === "big")
     return { mode: "confirm", reason: "Große Aufgabe abschließen." };
   const over = facts.writes >= maxWritesPerTurn;
-  if (covered(op.name, input, facts, people))
+  const entry = coverage(op.name, input, facts, refs);
+  if (entry >= 0)
     return over
       ? {
           mode: "confirm",
           reason: "Mehr als drei Änderungen in einer Anfrage.",
+          entry,
         }
-      : { mode: "direct" };
+      : { mode: "direct", entry };
   // Inferred: the server's agent guards make these drafts, suggestions or agent comments.
   const prose = Object.keys(input).every((key) =>
     ["id", "title", "body"].includes(key),

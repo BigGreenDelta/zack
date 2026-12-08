@@ -24,6 +24,7 @@ export type SlackMessage = {
   thread_ts?: string;
   text?: string;
   files?: SlackFile[];
+  blocks?: Block[];
   metadata?: { event_type?: string; event_payload?: Record<string, unknown> };
 };
 export type SlackUser = {

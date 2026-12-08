@@ -17,6 +17,12 @@ export type OpContext = {
   bus?: EventBus;
   extractor?: Extractor;
   background?: (job: Promise<void>) => void;
+  /**
+   * Set when the operation runs inside a caller's transaction: live events and
+   * background jobs are handed to the caller, which runs them after its own
+   * commit (with its own database handle) and drops them on rollback.
+   */
+  deferred?: ((db: Db) => void)[];
 };
 
 export type RunContext = OpContext & {

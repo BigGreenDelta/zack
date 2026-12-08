@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq, sql } from "drizzle-orm";
-import { type Db, writeTransaction } from "../db/index.ts";
+import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { EventBus } from "../events.ts";
 import type { Actor } from "../ops/define.ts";
@@ -187,7 +187,7 @@ export async function decideAction(
       action: current,
       message: "Das kann nur die Person entscheiden, die gefragt hat.",
     };
-  return writeTransaction(db, async (tx) => {
+  return deferredTransaction(db, async (tx, deferred) => {
     const [claimed] = await tx
       .update(s.agentAction)
       .set({
@@ -231,7 +231,7 @@ export async function decideAction(
           actor = delegate;
         }
         await invokeOpWithEvents(
-          { db: tx, bus: runtime.bus, actor, via, now: new Date() },
+          { db: tx, bus: runtime.bus, actor, via, now: new Date(), deferred },
           op,
           input ?? {},
         );

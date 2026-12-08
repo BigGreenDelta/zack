@@ -25,6 +25,7 @@ export {
   ensureDelegate,
   fence,
   runAgentTurn,
+  sourceCards,
 } from "./loop.ts";
 export type {
   AgentModel,
@@ -37,13 +38,12 @@ export {
   defaultAgentModel,
   FakeAgentModel,
 } from "./model.ts";
-export type { Decision, PersonFacts, TurnFacts } from "./policy.ts";
+export type { Decision, PersonFacts, Refs, TurnFacts } from "./policy.ts";
 export {
-  covered,
+  coverage,
   decide,
-  namedTasks,
-  overlap,
-  personNamed,
+  resolvePerson,
+  resolveProject,
 } from "./policy.ts";
 export { agentSystemPrompt } from "./prompt.ts";
 export type { ActionOutcome, AgentActionRow, Session } from "./session.ts";

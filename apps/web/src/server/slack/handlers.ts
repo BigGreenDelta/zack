@@ -1,7 +1,7 @@
 import { schema } from "@zack/core";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
-import { openTaskModal } from "./actions";
+import { openActionView, openTaskModal } from "./actions";
 import { slackClient } from "./client";
 import { type SlackConfig, slackConfig } from "./config";
 import { hasSession, sessionKey, stopSession } from "./conversation";
@@ -299,8 +299,36 @@ function interactionPlan(
     )
       return ack();
     const container = (body.container ?? {}) as Record<string, unknown>;
-    const message = body.message as { blocks?: unknown[] } | undefined;
+    const message = body.message as
+      | { blocks?: unknown[]; thread_ts?: string }
+      | undefined;
     const stamp = String(action?.action_ts ?? body.trigger_id ?? "");
+    const channel =
+      (container.channel_id as string | undefined) ??
+      (body.channel as { id?: string } | undefined)?.id;
+    if (actionId === "zack:view") {
+      const trigger = body.trigger_id;
+      const value = String(action?.value ?? "");
+      if (typeof trigger !== "string") return invalid();
+      return async () => {
+        // A modal must open within the request; identity comes first.
+        const actor = await identify(config, team, user);
+        if (actor)
+          await openActionView(await getRuntime(), config, {
+            triggerId: trigger,
+            actor,
+            action: value,
+            channel: slackId(channel) ? channel : undefined,
+            messageTs: timestamp(container.message_ts)
+              ? container.message_ts
+              : undefined,
+            threadTs: timestamp(message?.thread_ts)
+              ? message.thread_ts
+              : undefined,
+          });
+        return ack();
+      };
+    }
     return {
       // Dedupe per click; the action row itself only runs once anyway.
       id: `${team}:action:${user}:${stamp}`,
@@ -310,9 +338,7 @@ function interactionPlan(
         user,
         actionId,
         value: String(action?.value ?? ""),
-        channel:
-          (container.channel_id as string | undefined) ??
-          (body.channel as { id?: string } | undefined)?.id,
+        channel,
         messageTs: container.message_ts,
         ephemeral: !!container.is_ephemeral,
         responseUrl: body.response_url,
@@ -362,6 +388,37 @@ function interactionPlan(
         >;
       };
     };
+    if (
+      view.callback_id === "zack_action_view" &&
+      typeof view.id === "string"
+    ) {
+      // Approving from "Ganz ansehen" is the same click as on the card.
+      let meta: {
+        action?: string;
+        channel?: string;
+        ts?: string;
+        thread?: string;
+      } = {};
+      try {
+        meta = JSON.parse(view.private_metadata ?? "{}");
+      } catch {
+        return ack();
+      }
+      if (typeof meta.action !== "string") return ack();
+      return {
+        id: `${team}:action:${user}:view:${view.id}`,
+        payload: {
+          kind: "action",
+          team,
+          user,
+          actionId: "zack:yes",
+          value: meta.action,
+          channel: slackId(meta.channel) ? meta.channel : undefined,
+          messageTs: timestamp(meta.ts) ? meta.ts : undefined,
+          threadTs: timestamp(meta.thread) ? meta.thread : undefined,
+        },
+      };
+    }
     if (view.callback_id !== "zack_task_modal" || typeof view.id !== "string")
       return ack();
     const values = view.state?.values ?? {};

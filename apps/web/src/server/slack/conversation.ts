@@ -1,6 +1,7 @@
 import {
   type Actor,
   type Db,
+  deferredTransaction,
   type EventBus,
   type Extractor,
   schema,
@@ -15,6 +16,7 @@ import {
   requestStop,
   resetSession,
   runAgentTurn,
+  sourceCards,
   startTurn,
 } from "@zack/core/agent";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
@@ -43,6 +45,8 @@ export type SlackDeps = {
   model?: AgentModel;
   extractor?: Extractor;
   authorizer?: Authorizer;
+  /** Tests: how long extraction waits before results come later (ms). */
+  extractionWait?: number;
 };
 export type Job = typeof schema.slackJob.$inferSelect;
 export type TurnPayload = {
@@ -441,10 +445,31 @@ export async function runTurn(
       via: "slack",
       request: await requestText(lookup, payload),
       authorizer: deps.authorizer,
+      extractionWait: deps.extractionWait,
       attachments,
       signal: controller.signal,
       onProgress: (update) => writer.progress(update),
     });
+    // Extractions still running: a durable job delivers their cards once,
+    // stored before this turn's job can complete.
+    if (result.pending.length)
+      await db
+        .insert(schema.slackJob)
+        .values(
+          result.pending.map((sourceId) => ({
+            id: `${payload.team}:extracted:${sourceId}`,
+            payload: {
+              kind: "extracted",
+              team: payload.team,
+              channel: payload.channel,
+              root: payload.root,
+              sessionId: session.id,
+              requesterId: requester.id,
+              sourceId,
+            } satisfies ExtractedPayload,
+          })),
+        )
+        .onConflictDoNothing();
     const answer = linkTasks(result.answer, config);
     if (writer.ts) {
       const stopKey = `stop:${attempt}`;
@@ -462,8 +487,17 @@ export async function runTurn(
         // Timeouts and 5xx: retry the same stop.
         if (!ended) throw error;
         // The stream has ended: by an earlier stop we never heard back about,
-        // by expiry or by the person. Unclear which, so the answer goes out as
-        // a normal message, found again through its metadata on a retry.
+        // by expiry or by the person. Look at the message first: if it carries
+        // the final answer, it was delivered.
+        if (await delivered(client, payload, writer.ts, answer)) {
+          await db
+            .update(schema.slackPost)
+            .set({ ts: writer.ts })
+            .where(eq(schema.slackPost.key, stopKey));
+          return true;
+        }
+        // Otherwise the answer goes out as a normal message, found again
+        // through its metadata on a retry.
       }
     }
     await postOnce(db, client, `answer:${turnId}`, {
@@ -484,6 +518,21 @@ export async function runTurn(
   }
 }
 
+const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Whether the streamed message already shows the final answer. */
+async function delivered(
+  client: SlackClient,
+  payload: TurnPayload,
+  ts: string,
+  answer: string,
+) {
+  const thread = await client
+    .thread(payload.channel, payload.root)
+    .catch(() => [] as SlackMessage[]);
+  const message = thread.find((item) => item.ts === ts);
+  return !!message?.text && flat(message.text).includes(flat(answer));
+}
+
 async function acknowledge(client: SlackClient, payload: TurnPayload) {
   try {
     await client.setStatus(payload.channel, payload.root, "processing");
@@ -494,12 +543,23 @@ async function acknowledge(client: SlackClient, payload: TurnPayload) {
   }
 }
 
-/** The requester's own words, with other people's mentions as "Name (@handle)". */
+/**
+ * Exactly what the requester typed. A mention becomes the Zack handle of the
+ * mapped person, resolved by code; Slack display names and channel names,
+ * which other people control, never appear. This text is what authorises.
+ */
 async function requestText(lookup: Lookup, payload: TurnPayload) {
-  const labels = await labelsFor(lookup, [
-    { ts: payload.ts, text: payload.text },
-  ]);
-  const text = readable(payload.text, labels, payload.botUser);
+  const handles = new Map<string, string>();
+  for (const [, id] of payload.text.matchAll(/<@([A-Z0-9]+)/g)) {
+    if (handles.has(id) || id === payload.botUser) continue;
+    const { actor } = await lookup(id).catch(() => ({ actor: undefined }));
+    handles.set(id, actor ? `@${actor.handle}` : "@unbekannt");
+  }
+  const text = readable(
+    payload.text.replace(/<#[A-Z0-9]+(?:\|[^>]*)?>/g, "#kanal"),
+    handles,
+    payload.botUser,
+  );
   if (text) return text;
   return payload.files?.length
     ? "Mach aus dem Anhang Aufgaben."
@@ -681,4 +741,56 @@ export async function failTurn(
   await client
     .setStatus(payload.channel, payload.root, "active")
     .catch(() => undefined);
+}
+
+export type ExtractedPayload = {
+  kind: "extracted";
+  team: string;
+  channel: string;
+  root: string;
+  sessionId: string;
+  requesterId: string;
+  sourceId: string;
+};
+
+/** Late extraction results: the source's cards, posted once into the thread. */
+export async function runExtracted(
+  runtime: Runtime,
+  config: SlackConfig,
+  payload: ExtractedPayload,
+) {
+  const { db } = runtime;
+  const [source] = await db
+    .select({
+      status: schema.source.status,
+      stale: sql<boolean>`${schema.source.createdAt} < now() - interval '30 minutes'`,
+    })
+    .from(schema.source)
+    .where(eq(schema.source.id, payload.sourceId));
+  if (!source) return true;
+  if (source.status === "processing") {
+    // Extraction gives up on its own; after half an hour there is nothing to wait for.
+    if (source.stale) return true;
+    throw new RetryLater(10);
+  }
+  const client = slackClient(config);
+  const key = `extracted:${payload.sourceId}`;
+  const target = { channel: payload.channel, thread_ts: payload.root };
+  if (source.status === "failed") {
+    await postOnce(db, client, key, {
+      ...target,
+      text: "Die Auswertung ist fehlgeschlagen.",
+    });
+    return true;
+  }
+  const cards = await deferredTransaction(db, (tx) => sourceCards(tx, payload));
+  const text = cards.length
+    ? "Die Auswertung ist fertig."
+    : "Die Auswertung ist fertig: keine neuen Aufgaben.";
+  await postOnce(db, client, key, {
+    ...target,
+    text,
+    blocks: [{ type: "markdown", text }, ...cardBlocks(cards, config)],
+  });
+  return true;
 }

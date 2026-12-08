@@ -17,7 +17,11 @@ export type {
   OpKind,
 } from "./contract.ts";
 export type { Db } from "./db/index.ts";
-export { createDb, writeTransaction } from "./db/index.ts";
+export {
+  createDb,
+  deferredTransaction,
+  writeTransaction,
+} from "./db/index.ts";
 export * as schema from "./db/schema.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";

@@ -62,6 +62,7 @@ export function actionRow(
   yes: string,
   no?: string,
   style?: "primary" | "danger",
+  full = false,
 ): Block[] {
   return [
     {
@@ -75,6 +76,8 @@ export function actionRow(
       elements: [
         button(yes, "zack:yes", id, style),
         ...(no ? [button(no, "zack:no", id)] : []),
+        // The preview shortened or reflowed a value: show all of it first.
+        ...(full ? [button("Ganz ansehen", "zack:view", id)] : []),
       ],
     },
   ];
@@ -115,6 +118,7 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
           "Bestätigen",
           "Abbrechen",
           "danger",
+          card.full,
         ),
       );
     else
@@ -125,6 +129,7 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
           card.mode === "suggestion" ? "Übernehmen" : "Ausführen",
           "Ablehnen",
           "primary",
+          card.kind === "action" && card.full,
         ),
       );
   }
