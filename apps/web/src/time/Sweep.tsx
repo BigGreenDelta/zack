@@ -92,7 +92,8 @@ export function Sweep({
                     revision: revisions.get(item.id),
                   },
                 })),
-                `${clean.length} Wochen freigegeben`,
+                (done, changed) =>
+                  `${done} ${done === 1 ? "Woche" : "Wochen"} freigegeben${changed ? ` · ${changed} seitdem geändert, sieh sie dir noch mal an` : ""}`,
               )
             }
           >

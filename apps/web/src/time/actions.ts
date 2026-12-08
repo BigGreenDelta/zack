@@ -104,7 +104,10 @@ export function useTimeWrite() {
   );
   /** Several writes as one step: one toast, one undo. Failed steps are reported, not fatal. */
   const writeAll = useCallback(
-    async (steps: Step[], label: string) => {
+    async (
+      steps: Step[],
+      label: string | ((done: number, failed: number) => string),
+    ) => {
       if (running.current) return { done: 0, failed: [] as string[] };
       running.current = true;
       setBusy(true);
@@ -121,7 +124,11 @@ export function useTimeWrite() {
         }
         if (events.length)
           undoToast(
-            failed.length ? `${label} · ${failed.length} gesperrt` : label,
+            typeof label === "function"
+              ? label(steps.length - failed.length, failed.length)
+              : failed.length
+                ? `${label} · ${failed.length} gesperrt`
+                : label,
             () => void revert(events, refresh),
           );
         else if (failed[0]) toast.error(failed[0]);
