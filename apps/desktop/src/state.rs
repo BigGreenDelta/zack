@@ -380,6 +380,7 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::Expiry => "Backlog",
         InboxKind::Suggestion => "Vorschlag",
         InboxKind::Mention => "Erwähnung",
+        InboxKind::Unknown => "Unbekannt",
     }
 }
 

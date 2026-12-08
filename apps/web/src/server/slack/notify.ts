@@ -521,7 +521,10 @@ async function today(runtime: Runtime, actor: Actor) {
       statuses: ["doing", "todo"],
       limit: 15,
     }) as Promise<TaskCard[]>,
-    invokeOp(ctx, "inbox.list", { limit: 50 }) as Promise<InboxCard[]>,
+    invokeOp(ctx, "inbox.list", {
+      limit: 50,
+      includeAllKinds: true,
+    }) as Promise<InboxCard[]>,
   ]);
   return { tasks, inbox };
 }

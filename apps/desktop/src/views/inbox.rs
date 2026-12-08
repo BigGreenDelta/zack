@@ -28,10 +28,12 @@ pub fn view(state: &State, look: Look) -> El {
                 .border(1.0, Color::WHITE.alpha(0.12)),
         );
     }
-    let lede = match waiting {
-        0 => "Nichts wartet auf dich.".to_string(),
-        1 => "1 wartet auf dich".into(),
-        n => format!("{n} warten auf dich"),
+    let newer = state.model.data.as_ref().map_or(0, |data| data.newer_inbox_items);
+    let lede = match (waiting, newer) {
+        (0, 0) => "Nichts wartet auf dich.".to_string(),
+        (0, _) => "Keine Karten in dieser Version sichtbar.".into(),
+        (1, _) => "1 wartet auf dich".into(),
+        (n, _) => format!("{n} warten auf dich"),
     };
     let head = header("Inbox", Some(lede), Some(squares));
     let mut column = col()
@@ -51,7 +53,18 @@ pub fn view(state: &State, look: Look) -> El {
                     state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
                 }).disabled(state.pending.is_some())))));
     }
+    if newer > 0 {
+        let notice = if newer == 1 {
+            "1 Karte braucht eine neuere Version.".into()
+        } else {
+            format!("{newer} Karten brauchen eine neuere Version.")
+        };
+        column = column.child(row().px(16.0).pb(8.0).child(label(notice, META, text_2())));
+    }
     let Some(item) = cards.first().copied() else {
+        if newer > 0 && state.flight.is_none() && state.undo.is_none() {
+            return wrap(column);
+        }
         let mut empty = super::empty("Alles erledigt.", "inbox-empty");
         if let Some(flight) = &state.flight {
             empty = col()
