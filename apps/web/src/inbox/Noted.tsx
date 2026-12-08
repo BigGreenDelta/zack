@@ -16,6 +16,7 @@ const text = {
   review: "Durchsehen",
   fold: "Zuklappen",
   adoptAll: "Alle übernehmen",
+  hints: "Hinweise",
 };
 
 /** The option a row's main button runs: the card's right-hand one. */
@@ -89,7 +90,7 @@ export function Noted({
           </button>
         )}
       </header>
-      <div className="mt-3 grid gap-3">
+      <div className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-3">
         {[...batches].map(([key, rows]) => (
           <Batch key={key} rows={rows} onChoose={onChoose} />
         ))}
@@ -99,9 +100,9 @@ export function Noted({
             <div key={handle}>
               <p className="flex items-center gap-2 py-1 font-mono text-[12.5px] text-text-2">
                 {actor && <Avatar actor={actor} size="xs" />}
-                {handle || text.title}
+                {handle || text.hints}
               </p>
-              <ul className="grid">
+              <ul className="grid grid-cols-[minmax(0,1fr)]">
                 {rows.map((card) => (
                   <Row key={card.key} card={card} onChoose={onChoose} />
                 ))}
@@ -137,7 +138,7 @@ function Batch({
       </div>
       {open && (
         <>
-          <ul className="grid border-t border-line/60">
+          <ul className="grid grid-cols-[minmax(0,1fr)] border-t border-line/60">
             {rows.map((card) => (
               <Row key={card.key} card={card} onChoose={onChoose} />
             ))}
@@ -176,7 +177,9 @@ function Row({
   return (
     <li className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/60 py-2 first:border-t-0">
       <div className="min-w-0 flex-1 basis-48">
-        <p className="truncate text-[15px] leading-5 text-text">{card.title}</p>
+        <p className="line-clamp-2 text-[15px] leading-5 text-text">
+          {card.title}
+        </p>
         <p className="flex items-center gap-1.5 text-meta text-text-2">
           {timeAgo(card.at)}
           {project && (

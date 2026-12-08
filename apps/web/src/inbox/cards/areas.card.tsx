@@ -4,19 +4,18 @@ import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
 
 /**
- * "Bereiche prüfen": the one-time question to the owner which areas of Zack
- * stay on. The server marks the row (`reviewAreas`); the card opens the
- * settings or is set aside. All German text of this card is in this file.
+ * "Bereiche prüfen": the one-time hint to the owner which areas of Zack stay
+ * on. Nobody waits for it, so it is a Notiert row, never a blocker: the row
+ * opens the settings, "Erledigt" sets it aside. All German text of this card
+ * is in this file.
  */
 
 const text = {
   eyebrow: "Einrichtung",
-  title: "Bereiche prüfen",
-  why: "Wir empfehlen Zeit, Wiki, Ideen und Agent-Ausführung.",
-  ask: "Die übrigen Bereiche kannst du in den Einstellungen ausschalten.",
-  open: "Einstellungen öffnen",
+  title:
+    "Bereiche prüfen: Zeit, Wiki, Ideen und Agent-Ausführung sind empfohlen, die übrigen kannst du ausschalten.",
   done: "Erledigt",
-  undo: { opened: "Bereiche geprüft", done: "Bereiche erledigt" },
+  undo: "Bereiche erledigt",
 };
 
 function groupKey(item: InboxItem) {
@@ -33,31 +32,17 @@ function useCards(items: InboxItem[]): Card[] {
       at: item.createdAt,
       eyebrow: text.eyebrow,
       title: text.title,
-      why: text.why,
-      ask: text.ask,
+      group: "noted" as const,
       open: openSettings,
       options: [
         {
-          label: text.open,
-          tone: "primary",
-          swipe: "right",
-          run: async () => {
-            openSettings();
-            await actions.run({
-              name: "inbox.clear",
-              input: { id: item.id, action: "opened" },
-              undoLabel: text.undo.opened,
-            });
-          },
-        },
-        {
           label: text.done,
-          swipe: "left",
+          swipe: "right" as const,
           run: () =>
             actions.run({
               name: "inbox.clear",
               input: { id: item.id, action: "seen" },
-              undoLabel: text.undo.done,
+              undoLabel: text.undo,
             }),
         },
       ],
