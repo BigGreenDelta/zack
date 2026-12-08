@@ -24,6 +24,7 @@ export type SavedComposerDraft = {
   dueTime: string | null;
   recurrence: ComposerRecurrence | null;
   later: boolean;
+  multiple?: boolean;
   withOptions: boolean;
   answers: string[];
   savedAt: number;
@@ -112,6 +113,7 @@ export function loadComposerDraft(handle: string): SavedComposerDraft | null {
           ? parsed.recurrence
           : null,
       later: Boolean(parsed.later),
+      ...(parsed.multiple === true ? { multiple: true } : {}),
       withOptions: Boolean(parsed.withOptions),
       answers: answers.length >= 2 ? answers.slice(0, 4) : ["", ""],
       savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : Date.now(),

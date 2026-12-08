@@ -7,10 +7,11 @@ import {
 } from "motion/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { cx } from "../ui/cx";
-import type { Direction, DirectionLabel } from "./model";
 
 export type Velocity = { x: number; y: number };
-export type Leave = { dir: Direction; velocity: Velocity };
+/** A swipe is sideways only: right chooses the card's swipe option, left moves on. */
+export type Swipe = "right" | "left";
+export type Leave = { dir: Swipe; velocity: Velocity };
 
 /** The release spring when a swipe does not commit: fast, a touch of bounce. */
 const snapBack = { type: "spring", duration: 0.4, bounce: 0.2 } as const;
@@ -18,25 +19,31 @@ const snapBack = { type: "spring", duration: 0.4, bounce: 0.2 } as const;
 const settle = { type: "spring", duration: 0.45, bounce: 0 } as const;
 /** Distance that commits a swipe without a flick. */
 const COMMIT_X = 120;
-const COMMIT_Y = 100;
 /** A flick commits from this speed (px/s) after a short distance. */
 const FLICK = 600;
 
-const stampPlace: Record<Direction, string> = {
+const stampPlace: Record<Swipe, string> = {
   // On the trailing edge, which stays on screen while the card moves.
-  accept: "top-6 left-5 -rotate-[7deg] bg-minze text-[#06231a]",
-  later: "top-6 right-5 rotate-[7deg] bg-silber text-[#0a0f24]",
-  pass: "inset-x-0 top-[30%] mx-auto w-fit bg-strom text-[#061233]",
-  drop: "inset-x-0 top-[42%] mx-auto w-fit bg-glut text-[#2a0b03]",
+  right: "top-6 left-5 -rotate-[7deg]",
+  left: "top-6 right-5 rotate-[7deg]",
 };
+/** The light of a stamp: affirmative Minze, destructive Glut, the rest Silber. */
+const stampTone = {
+  primary: "bg-minze text-[#06231a]",
+  plain: "bg-silber text-[#0a0f24]",
+  danger: "bg-glut text-[#2a0b03]",
+};
+export type StampLabel = { label: string; tone: keyof typeof stampTone };
 
 function Stamp({
   dir,
   label,
+  tone,
   opacity,
 }: {
-  dir: Direction;
+  dir: Swipe;
   label: string;
+  tone: keyof typeof stampTone;
   opacity: MotionValue<number>;
 }) {
   return (
@@ -46,6 +53,7 @@ function Stamp({
       className={cx(
         "pointer-events-none absolute z-20 rounded-control px-3.5 py-[7px] text-[17px] leading-none font-bold shadow-[0_8px_20px_-8px_rgb(0_0_10/0.7)]",
         stampPlace[dir],
+        stampTone[tone],
       )}
     >
       {label}
@@ -66,7 +74,7 @@ export function StackCard({
   draft,
   labels,
   reduced,
-  first,
+  settling,
   onSwipe,
   onTap,
   onGone,
@@ -76,11 +84,13 @@ export function StackCard({
   leave: Leave | null;
   interactive: boolean;
   draft: boolean;
-  labels: Record<Direction, DirectionLabel>;
+  /** What each side does, or null when it does nothing on this card. */
+  labels: Record<Swipe, StampLabel | null>;
   reduced: boolean;
-  /** Rendered with the page: no entrance. */
-  first: boolean;
-  onSwipe: (dir: Direction, velocity: Velocity) => void;
+  /** A swipe is in flight: the cards behind move up smoothly. */
+  settling: boolean;
+  /** Returns true when the card leaves; false springs it back (an armed option, a step). */
+  onSwipe: (dir: Swipe, velocity: Velocity) => boolean;
   onTap: () => void;
   onGone: () => void;
   children: ReactNode;
@@ -90,10 +100,8 @@ export function StackCard({
   const opacity = useMotionValue(1);
   const rotate = useTransform(x, [-480, 480], reduced ? [0, 0] : [-9, 9]);
   const stamps = {
-    accept: useTransform(x, [24, COMMIT_X], [0, 1]),
-    later: useTransform(x, [-24, -COMMIT_X], [0, 1]),
-    pass: useTransform(y, [-24, -COMMIT_Y], [0, 1]),
-    drop: useTransform(y, [24, COMMIT_Y], [0, 1]),
+    right: useTransform(x, [24, COMMIT_X], [0, 1]),
+    left: useTransform(x, [-24, -COMMIT_X], [0, 1]),
   };
   const drag = useRef<{
     id: number;
@@ -116,20 +124,10 @@ export function StackCard({
       };
     }
     const { dir, velocity } = leave;
-    const far = { x: window.innerWidth, y: window.innerHeight };
+    const far = { x: window.innerWidth };
     const target = {
-      x:
-        dir === "accept"
-          ? far.x
-          : dir === "later"
-            ? -far.x
-            : x.get() + velocity.x * 0.2,
-      y:
-        dir === "pass"
-          ? -far.y
-          : dir === "drop"
-            ? far.y
-            : y.get() + velocity.y * 0.2,
+      x: dir === "right" ? far.x : -far.x,
+      y: y.get() + velocity.y * 0.1,
     };
     const fly = { type: "spring", duration: 0.5, bounce: 0 } as const;
     const controls = reduced
@@ -149,7 +147,7 @@ export function StackCard({
     };
   }, [leave, opacity, reduced, x, y]);
 
-  const enabled = (dir: Direction) => !!latest.current.labels[dir];
+  const enabled = (dir: Swipe) => !!latest.current.labels[dir];
 
   const release = (pointerId: number) => {
     const state = drag.current;
@@ -160,44 +158,38 @@ export function StackCard({
       return;
     }
     const ox = x.get();
-    const oy = y.get();
     const velocity = { x: x.getVelocity(), y: y.getVelocity() };
-    const horizontal = Math.abs(ox) > Math.abs(oy);
-    const dir: Direction = horizontal
-      ? ox > 0
-        ? "accept"
-        : "later"
-      : oy < 0
-        ? "pass"
-        : "drop";
-    const distance = Math.abs(horizontal ? ox : oy);
-    const speed = horizontal ? velocity.x : velocity.y;
+    const dir: Swipe = ox > 0 ? "right" : "left";
     const flick =
-      Math.sign(speed) === Math.sign(horizontal ? ox : oy) &&
-      Math.abs(speed) > FLICK &&
-      distance > 24;
+      Math.sign(velocity.x) === Math.sign(ox) &&
+      Math.abs(velocity.x) > FLICK &&
+      Math.abs(ox) > 24;
     if (
       enabled(dir) &&
-      (distance > (horizontal ? COMMIT_X : COMMIT_Y) || flick)
+      (Math.abs(ox) > COMMIT_X || flick) &&
+      onSwipe(dir, velocity)
     )
-      onSwipe(dir, velocity);
-    else {
-      animate(x, 0, { ...snapBack, velocity: velocity.x });
-      animate(y, 0, { ...snapBack, velocity: velocity.y });
-    }
+      return;
+    animate(x, 0, { ...snapBack, velocity: velocity.x });
+    animate(y, 0, { ...snapBack, velocity: velocity.y });
   };
 
   return (
     <motion.div
-      className="absolute inset-x-0 top-0 h-full origin-bottom"
+      className={cx(
+        "absolute inset-x-0 top-0 h-full origin-bottom",
+        // A card that is leaving must not catch the next press.
+        leave && "pointer-events-none",
+      )}
       style={{ zIndex: leave ? 30 : 20 - depth * 10 }}
-      initial={first || reduced ? false : { scale: 0.87, y: 42, opacity: 0 }}
+      initial={false}
       animate={{
         scale: 1 - depth * 0.055,
         y: depth * 20,
         opacity: depth > 1 ? 0.7 : 1,
       }}
-      transition={reduced ? { duration: 0 } : settle}
+      // Only a hand's swipe settles the cards behind; a key or a tap is instant.
+      transition={reduced || !settling ? { duration: 0 } : settle}
     >
       <motion.div
         style={{ x, y, rotate, opacity }}
@@ -225,13 +217,12 @@ export function StackCard({
           const state = drag.current;
           if (!state || state.id !== event.pointerId) return;
           let dx = event.clientX - state.sx;
-          let dy = event.clientY - state.sy;
+          const dy = event.clientY - state.sy;
           if (!state.moved && Math.hypot(dx, dy) > 6) state.moved = true;
-          // Directions that do nothing on this card give way, but only a little.
-          if (!enabled(dx > 0 ? "accept" : "later")) dx *= 0.2;
-          if (!enabled(dy < 0 ? "pass" : "drop")) dy *= 0.2;
+          // A side that does nothing on this card gives way, but only a little.
+          if (!enabled(dx > 0 ? "right" : "left")) dx *= 0.2;
           x.set(dx);
-          y.set(dy);
+          y.set(dy * 0.15);
         }}
         onPointerUp={(event) => release(event.pointerId)}
         onPointerCancel={() => {
@@ -241,7 +232,7 @@ export function StackCard({
         }}
         className={cx(
           // No backdrop blur: the card moves under the finger every frame.
-          "rim relative h-full touch-none overflow-hidden rounded-stack bg-[linear-gradient(180deg,rgb(33_38_66/0.97),rgb(16_19_35/0.98))] shadow-[0_30px_60px_-20px_rgb(0_0_10/0.85),0_4px_12px_rgb(0_0_10/0.3)] transition-[filter] duration-300 select-none",
+          "rim relative h-full touch-pan-y overflow-hidden rounded-stack bg-[linear-gradient(180deg,rgb(33_38_66/0.97),rgb(16_19_35/0.98))] shadow-[0_30px_60px_-20px_rgb(0_0_10/0.85),0_4px_12px_rgb(0_0_10/0.3)] transition-[filter] duration-300 select-none",
           depth === 1 && "brightness-[0.8]",
           depth > 1 && "brightness-[0.62]",
           // A draft is not real yet: a dashed line runs inside its edge.
@@ -252,13 +243,14 @@ export function StackCard({
       >
         {depth === 0 &&
           !leave &&
-          (Object.keys(stamps) as Direction[]).map((dir) => {
+          (Object.keys(stamps) as Swipe[]).map((dir) => {
             const label = labels[dir];
             return label ? (
               <Stamp
                 key={dir}
                 dir={dir}
                 label={label.label}
+                tone={label.tone}
                 opacity={stamps[dir]}
               />
             ) : null;
