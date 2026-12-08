@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 
 #[derive(Default)]
 pub struct Settings {
+    pub(crate) id: crate::DraftId,
     name: TextEdit,
     handle: TextEdit,
     error: Option<String>,
@@ -73,7 +74,8 @@ impl State {
             return;
         }
         settings.error = None;
-        self.submit(Edit::Profile(edit), Submitted::Profile, tx);
+        let id = settings.id;
+        self.submit(Edit::Profile(edit), Submitted::Profile(id), tx);
     }
 
     fn update_prefs(&mut self, next: Preferences) -> bool {
