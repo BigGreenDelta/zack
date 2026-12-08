@@ -249,8 +249,7 @@ const color = z
   .describe("Display color.");
 const me = defineOp({
   name: "me",
-  summary:
-    "Show my authenticated actor and, for a connected agent, its access.",
+  summary: "Show my actor and, as an agent, my access.",
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
