@@ -111,7 +111,8 @@ export function errorText(error: unknown) {
 }
 
 function properties(op: ManifestEntry) {
-  const { credential: _credential, ...fields } = (op.input.properties ?? {}) as Fields;
+  const { credential: _credential, ...fields } = (op.input.properties ??
+    {}) as Fields;
   return fields;
 }
 

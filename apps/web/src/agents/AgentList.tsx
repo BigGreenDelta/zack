@@ -160,7 +160,13 @@ export function AgentList({ requested }: { requested: boolean }) {
                 ]}
               />
             </header>
-            {owner?.id === me.id && <AgentProfile handle={agent.handle} profile={agent.capabilityProfile} />}
+            {owner?.id === me.id && (
+              <AgentProfile
+                handle={agent.handle}
+                profile={agent.capabilityProfile}
+                policy={agent.actionPolicy}
+              />
+            )}
             <Tokens actor={agent.handle} />
           </article>
         );

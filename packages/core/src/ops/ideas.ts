@@ -3188,7 +3188,11 @@ const playbookCreate = defineOp({
       .max(60)
       .optional()
       .describe("Short duration display label (e.g. '1–2 Wochen')."),
-    approvalSteps: z.array(slug).max(12).optional().describe("Human-set step tags requiring Freigabe."),
+    approvalSteps: z
+      .array(slug)
+      .max(12)
+      .optional()
+      .describe("Human-set step tags requiring Freigabe."),
     steps: oneOrMany(playbookStepSchema, 20)
       .optional()
       .describe("Ordered task templates spawned on experiment start."),
@@ -3236,7 +3240,11 @@ const playbookUpdate = defineOp({
     defaultThreshold: z.string().trim().min(1).max(300).optional(),
     typicalDurationDays: z.number().int().min(1).max(180).optional(),
     durationLabel: z.string().trim().min(1).max(60).optional(),
-    approvalSteps: z.array(slug).max(12).optional().describe("Human-set step tags requiring Freigabe."),
+    approvalSteps: z
+      .array(slug)
+      .max(12)
+      .optional()
+      .describe("Human-set step tags requiring Freigabe."),
     steps: oneOrMany(playbookStepSchema, 20).optional(),
     notice: z.string().trim().max(1200).nullable().optional(),
   }),

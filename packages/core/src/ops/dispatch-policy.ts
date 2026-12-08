@@ -118,8 +118,10 @@ export async function runInstructions(ctx: RunContext, task: Task) {
     .limit(10);
   return {
     // An earlier assignee’s notes are context. The human-authored instructions still gate execution.
-    stand: task.stand,
-    clarifications: task.clarifications,
+    ...(task.stand ? { stand: task.stand } : {}),
+    ...(task.clarifications?.length
+      ? { clarifications: task.clarifications }
+      : {}),
     title: fields.title ? task.title : null,
     body: fields.body ? task.body : null,
     answer: fields.answer ? task.answer : null,

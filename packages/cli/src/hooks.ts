@@ -9,19 +9,33 @@ import { Usage } from "./commands.ts";
 
 const harnesses = {
   claude: {
-    path: () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "settings.json"),
+    path: () =>
+      join(
+        process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
+        "settings.json",
+      ),
     entries: [
       ["PreToolUse", "^AskUserQuestion$", 36],
       ["PermissionRequest", "^(?!AskUserQuestion$).*$", 8],
-      ["Notification", "elicitation_dialog|elicitation_url_dialog|agent_needs_input", 8],
+      [
+        "Notification",
+        "elicitation_dialog|elicitation_url_dialog|agent_needs_input",
+        8,
+      ],
     ],
   },
   codex: {
-    path: () => join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "hooks.json"),
+    path: () =>
+      join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "hooks.json"),
     entries: [["PermissionRequest", undefined, 8]],
   },
   gemini: {
-    path: () => join(process.env.GEMINI_CLI_HOME ?? homedir(), ".gemini", "settings.json"),
+    path: () =>
+      join(
+        process.env.GEMINI_CLI_HOME ?? homedir(),
+        ".gemini",
+        "settings.json",
+      ),
     entries: [["Notification", "ToolPermission", 8000]],
   },
 } as const;
@@ -35,8 +49,8 @@ function commandFor(harness: Harness) {
   // Bun source runs need the script path. Published CLI is invoked through Node.
   const cli = [process.execPath, resolve(process.argv[1])];
   if (process.platform !== "win32") {
-    const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
-    return cli.map(quote).join(" ") + ` __zack-request-hook ${harness}`;
+    const quote = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`;
+    return `${cli.map(quote).join(" ")} __zack-request-hook ${harness}`;
   }
   throw new Usage("Zack hook installation currently supports macOS and Linux.");
 }
@@ -46,17 +60,27 @@ export async function changeHooks(action: "install" | "remove") {
   for (const harness of Object.keys(harnesses) as Harness[]) {
     const { path, entries } = harnesses[harness];
     const file = path();
-    const exists = await access(file).then(() => true, () => false);
-    if (!exists && (action === "remove" || spawnSync("which", [harness], { stdio: "ignore" }).status !== 0))
+    const exists = await access(file).then(
+      () => true,
+      () => false,
+    );
+    if (
+      !exists &&
+      (action === "remove" ||
+        spawnSync("which", [harness], { stdio: "ignore" }).status !== 0)
+    )
       continue;
     // readJson intentionally tolerates malformed files for caches. Hook configs must fail closed.
     const { readFile } = await import("node:fs/promises");
-    const config: Config = exists ? JSON.parse(await readFile(file, "utf8")) : {};
+    const config: Config = exists
+      ? JSON.parse(await readFile(file, "utf8"))
+      : {};
     const before = JSON.stringify(config);
     config.hooks ??= {};
     for (const [event, matcher, timeout] of entries) {
       const current = config.hooks[event] ?? [];
-      const owned = (handler: Handler) => handler.command?.endsWith(` __zack-request-hook ${harness}`);
+      const owned = (handler: Handler) =>
+        handler.command?.endsWith(` __zack-request-hook ${harness}`);
       const groups = current.flatMap((group) => {
         if (!group.hooks.some(owned)) return [group];
         const kept = group.hooks.filter((handler) => !owned(handler));
@@ -65,10 +89,14 @@ export async function changeHooks(action: "install" | "remove") {
       if (action === "install") {
         groups.push({
           ...(matcher ? { matcher } : {}),
-          hooks: [{
-            type: "command", timeout, command: commandFor(harness),
-            ...(harness === "gemini" ? { name: "zack-request" } : {}),
-          }],
+          hooks: [
+            {
+              type: "command",
+              timeout,
+              command: commandFor(harness),
+              ...(harness === "gemini" ? { name: "zack-request" } : {}),
+            },
+          ],
         });
       }
       if (groups.length) config.hooks[event] = groups;
@@ -79,7 +107,10 @@ export async function changeHooks(action: "install" | "remove") {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     const temp = `${file}.zack-${randomUUID()}`;
     try {
-      await writeFile(temp, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+      await writeFile(temp, `${JSON.stringify(config, null, 2)}\n`, {
+        flag: "wx",
+        mode: 0o600,
+      });
       await rename(temp, file);
     } finally {
       await rm(temp, { force: true });
@@ -98,7 +129,11 @@ type Hook = {
   turn_id?: string;
   notification_type?: string;
   tool_input?: {
-    questions?: { question: string; multiSelect?: boolean; options: { label: string }[] }[];
+    questions?: {
+      question: string;
+      multiSelect?: boolean;
+      options: { label: string }[];
+    }[];
   };
 };
 
@@ -106,26 +141,51 @@ export async function reportHook(harness: Harness, raw: string) {
   const input: Hook = JSON.parse(raw);
   const event = input.hook_event_name;
   if (!input.session_id || !input.cwd || !event) return;
-  const isQuestion = harness === "claude" && event === "PreToolUse" && input.tool_name === "AskUserQuestion";
-  if (!isQuestion && event !== "PermissionRequest" && event !== "Notification") return;
+  const isQuestion =
+    harness === "claude" &&
+    event === "PreToolUse" &&
+    input.tool_name === "AskUserQuestion";
+  if (!isQuestion && event !== "PermissionRequest" && event !== "Notification")
+    return;
 
   const credential = await getCredentials();
   if (!credential) return;
   const questions = isQuestion ? input.tool_input?.questions : undefined;
-  const single = questions?.length === 1 && !questions[0].multiSelect ? questions[0] : undefined;
+  const single =
+    questions?.length === 1 && !questions[0].multiSelect
+      ? questions[0]
+      : undefined;
   const tool = input.tool_name?.match(/^[a-zA-Z0-9_]{1,60}$/)?.[0];
-  const label = event === "PermissionRequest" || input.notification_type === "ToolPermission"
-    ? `Freigabe im Terminal erforderlich${tool ? ` (${tool})` : ""}`
-    : isQuestion ? "Claude hat eine Frage im Terminal" : "Bitte öffne die wartende Sitzung";
-  const key = createHash("sha256").update(JSON.stringify([
-    input.session_id, input.cwd, event, input.tool_use_id, input.turn_id,
-    input.notification_type, input.tool_name,
-    // Use a digest solely for deduplication. Never send the tool's raw arguments.
-    input.tool_input, isQuestion ? null : Math.floor(Date.now() / 60_000),
-  ])).digest("hex");
+  const label =
+    event === "PermissionRequest" ||
+    input.notification_type === "ToolPermission"
+      ? `Freigabe im Terminal erforderlich${tool ? ` (${tool})` : ""}`
+      : isQuestion
+        ? "Claude hat eine Frage im Terminal"
+        : "Bitte öffne die wartende Sitzung";
+  const key = createHash("sha256")
+    .update(
+      JSON.stringify([
+        input.session_id,
+        input.cwd,
+        event,
+        input.tool_use_id,
+        input.turn_id,
+        input.notification_type,
+        input.tool_name,
+        // Use a digest solely for deduplication. Never send the tool's raw arguments.
+        input.tool_input,
+        isQuestion ? null : Math.floor(Date.now() / 60_000),
+      ]),
+    )
+    .digest("hex");
   const card: OpInput<"request.prompt"> = {
-    harness, key, machine: hostname().slice(0, 120), cwd: input.cwd.slice(-240),
-    session: input.session_id.slice(0, 120), label,
+    harness,
+    key,
+    machine: hostname().slice(0, 120),
+    cwd: input.cwd.slice(-240),
+    session: input.session_id.slice(0, 120),
+    label,
   };
   if (single) {
     card.label = single.question;
@@ -133,14 +193,30 @@ export async function reportHook(harness: Harness, raw: string) {
   }
   let row: OpOutput<"request.prompt">;
   try {
-    row = await invoke(credential, "request.prompt", card) as OpOutput<"request.prompt">;
+    row = (await invoke(
+      credential,
+      "request.prompt",
+      card,
+    )) as OpOutput<"request.prompt">;
   } catch (error) {
-    if (!single || !(error instanceof Error) || !("code" in error) || error.code !== "validation") return;
-    row = await invoke(credential, "request.prompt", { ...card, label, choices: undefined }) as OpOutput<"request.prompt">;
+    if (
+      !single ||
+      !(error instanceof Error) ||
+      !("code" in error) ||
+      error.code !== "validation"
+    )
+      return;
+    row = (await invoke(credential, "request.prompt", {
+      ...card,
+      label,
+      choices: undefined,
+    })) as OpOutput<"request.prompt">;
   }
   if (!single || !row.prompt?.interactive) return;
   while (row.state === "pending") {
-    row = await invoke(credential, "request.wait", { id: row.id }) as OpOutput<"request.prompt">;
+    row = (await invoke(credential, "request.wait", {
+      id: row.id,
+    })) as OpOutput<"request.prompt">;
   }
   if (row.state !== "answered" || !row.answer) return;
   return {

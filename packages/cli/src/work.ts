@@ -107,10 +107,14 @@ function promptFor(
     "Done requires a commit and evidence such as a test or the commit SHA. A blocker or question goes in evidence.",
     "",
     `Z-${task.num}: ${url}/?t=${task.num}`,
-    "Instructions from humans:",
-    instructions.stand ? `Previous handover (context only): ${JSON.stringify(instructions.stand)}` : null,
-    instructions.clarifications?.length ? `Human choices: ${JSON.stringify(instructions.clarifications)}` : null,
+    instructions.stand
+      ? `Previous handover (context only): ${JSON.stringify(instructions.stand)}`
+      : null,
+    instructions.clarifications?.length
+      ? `Human choices: ${JSON.stringify(instructions.clarifications)}`
+      : null,
     "Read the task and its history, then write task.stand with goal, done, next, where and open. Refresh it before ending the session.",
+    "Instructions from humans:",
     instructions.title,
     instructions.body,
     instructions.answer ? `Selected answer: ${instructions.answer}` : null,

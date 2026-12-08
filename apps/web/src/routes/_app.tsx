@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { ApiError } from "../lib/api";
+import { renewPushOnLaunch } from "../settings/push-device";
 import { AppShell } from "../shell/AppShell";
 import { shellQueries } from "../shell/data";
 import { taskQuery } from "../tasks/queries";
@@ -55,6 +56,9 @@ export const Route = createFileRoute("/_app")({
 function AppRoute() {
   const router = useRouter();
   const client = useQueryClient();
+  useEffect(() => {
+    void renewPushOnLaunch().catch(() => undefined);
+  }, []);
   // A page restored from the back/forward cache may belong to a session that
   // has ended since: check it again, which sends a signed-out visitor to /login.
   useEffect(() => {

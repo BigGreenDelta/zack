@@ -289,6 +289,15 @@ export const timeSettings = pgTable(
   ],
 );
 
+export const requestActionKinds = [
+  "move-money",
+  "send-external",
+  "delete",
+  "other",
+] as const;
+export type RequestActionKind = (typeof requestActionKinds)[number];
+export type ActionMode = "self" | "approval" | "never";
+
 export const actor = pgTable(
   "actor",
   {
@@ -306,7 +315,15 @@ export const actor = pgTable(
     slackUserId: text("slack_user_id").unique(),
     disabledAt: time("disabled_at"),
     removedAt: time("removed_at"),
-    capabilityProfile: jsonb("capability_profile").$type<{ description: string; tags: string[]; allowed: string[] }>(),
+    actionPolicy:
+      jsonb("action_policy").$type<
+        Partial<Record<RequestActionKind, ActionMode>>
+      >(),
+    capabilityProfile: jsonb("capability_profile").$type<{
+      description: string;
+      tags: string[];
+      allowed: string[];
+    }>(),
     hourlyRateCents: integer("hourly_rate_cents"),
     costRateCents: integer("cost_rate_cents"),
     dailyCapacityMinutes: integer("daily_capacity_minutes"),
@@ -661,8 +678,12 @@ export const request = pgTable(
   {
     id: id(),
     createdAt: created(),
-    requesterId: uuid("requester_id").notNull().references(() => actor.id),
-    ownerId: uuid("owner_id").notNull().references(() => actor.id),
+    requesterId: uuid("requester_id")
+      .notNull()
+      .references(() => actor.id),
+    ownerId: uuid("owner_id")
+      .notNull()
+      .references(() => actor.id),
     taskId: uuid("task_id").references(() => task.id),
     question: jsonb("question").$type<Question>().notNull(),
     deadline: time("deadline").notNull(),
@@ -674,15 +695,29 @@ export const request = pgTable(
       interactive: boolean;
     }>(),
     promptKey: text("prompt_key"),
-    approval: jsonb("approval").$type<{ evidence: string; step: string; file: string | null; fingerprint: string | null }>(),
+    approval: jsonb("approval").$type<{
+      evidence: string;
+      step: string;
+      file: string | null;
+      fingerprint: string;
+      actionKind: RequestActionKind;
+    }>(),
+    runId: uuid("run_id").references(() => agentRun.id),
     action: jsonb("action").$type<{ where: string }>(),
-    clarify: jsonb("clarify").$type<{ question: string; options: string[]; recommended: string }[]>(),
+    clarify:
+      jsonb("clarify").$type<
+        { question: string; options: string[]; recommended: string }[]
+      >(),
     selections: text("selections").array(),
     verdict: text("verdict").$type<"yes" | "change" | "no">(),
     consumedAt: time("consumed_at"),
     riskyFallback: boolean("risky_fallback").notNull().default(false),
     remindedAt: time("reminded_at"),
-    handoff: jsonb("handoff").$type<{ capability: string | null; evidenceNeeded: string; form: "text" | "credential" }>(),
+    handoff: jsonb("handoff").$type<{
+      capability: string | null;
+      evidenceNeeded: string;
+      form: "text" | "credential";
+    }>(),
     targetId: uuid("target_id").references(() => actor.id),
     decision: text("decision").$type<"once" | "standing" | "denied">(),
     decidedAt: time("decided_at"),
@@ -699,7 +734,9 @@ export const request = pgTable(
     index().on(t.ownerId, t.createdAt),
     index().on(t.targetId, t.answeredAt),
     index().on(t.taskId),
-    index().on(t.deadline).where(sql`${t.fallbackAt} is null and ${t.answeredAt} is null`),
+    index()
+      .on(t.deadline)
+      .where(sql`${t.fallbackAt} is null and ${t.answeredAt} is null`),
   ],
 );
 
@@ -708,8 +745,12 @@ export const requestSecret = pgTable(
   {
     id: id(),
     createdAt: created(),
-    requestId: uuid("request_id").notNull().references(() => request.id),
-    recipientId: uuid("recipient_id").notNull().references(() => actor.id),
+    requestId: uuid("request_id")
+      .notNull()
+      .references(() => request.id),
+    recipientId: uuid("recipient_id")
+      .notNull()
+      .references(() => actor.id),
     sealed: text("sealed"),
     expiresAt: time("expires_at").notNull(),
     fetchedAt: time("fetched_at"),
@@ -727,7 +768,9 @@ export const inboxItem = pgTable(
       .notNull()
       .references(() => actor.id),
     kind: inboxKind("kind").notNull(),
-    requestId: uuid("request_id").references(() => request.id).unique(),
+    requestId: uuid("request_id")
+      .references(() => request.id)
+      .unique(),
     taskId: uuid("task_id").references(() => task.id),
     commentId: uuid("comment_id").references(() => comment.id),
     ideaId: uuid("idea_id").references((): AnyPgColumn => idea.id),

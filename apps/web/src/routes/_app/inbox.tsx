@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { CardStack } from "../../inbox/CardStack";
 import { buildCards } from "../../inbox/model";
-import { RequestCards } from "../../inbox/RequestCards";
 import { PushHint } from "../../inbox/PushHint";
+import { RequestCards } from "../../inbox/RequestCards";
 import { shellQueries } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { taskQuery } from "../../tasks/queries";
@@ -11,7 +11,9 @@ import { InboxTime } from "../../time/InboxTime";
 
 export const Route = createFileRoute("/_app/inbox")({
   validateSearch: (search: Record<string, unknown>): { r?: string } =>
-    typeof search.r === "string" && /^[a-f0-9-]{36}$/i.test(search.r) ? { r: search.r } : {},
+    typeof search.r === "string" && /^[a-f0-9-]{36}$/i.test(search.r)
+      ? { r: search.r }
+      : {},
   // The first cards render complete, without a second round trip.
   loader: async ({ context: { queryClient } }) => {
     const items = await queryClient.query(shellQueries.inbox);

@@ -1,0 +1,462 @@
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createTestDb } from "../src/db/testing.ts";
+import {
+  type Actor,
+  callOp,
+  EventBus,
+  effectiveActionMode,
+  type OpContext,
+  provisionActor,
+  schema,
+} from "../src/index.ts";
+
+const start = new Date("2026-12-08T10:00:00Z");
+const at = (hours: number) => new Date(+start + hours * 3_600_000);
+const bus = new EventBus();
+let database: Awaited<ReturnType<typeof createTestDb>>;
+let owner: Actor;
+let outsider: Actor;
+let requester: Actor;
+let receiver: Actor;
+
+function ctx(actor: Actor, hour = 0): OpContext {
+  return { db: database.db, bus, via: "api", actor, now: at(hour) };
+}
+
+const question = (hour: number) => ({
+  activity: "Ich prüfe den Ablauf.",
+  blocker: "Zwei Wege sind möglich.",
+  question: "Welchen Weg soll ich nehmen?",
+  options: ["Erster Weg", "Zweiter Weg"],
+  recommended: "Erster Weg",
+  reason: "Dafür gibt es eine Bestätigung.",
+  fallback: "Ich speichere den Entwurf.",
+  deadline: at(hour + 0.1).toISOString(),
+});
+
+beforeAll(async () => {
+  database = await createTestDb();
+  vi.stubEnv("ZACK_REQUEST_SECRET_KEY", randomBytes(32).toString("base64"));
+  const [first, second] = await database.db
+    .insert(schema.user)
+    .values([
+      {
+        id: "request-owner",
+        name: "Request Owner",
+        email: "request-owner@example.test",
+      },
+      { id: "outsider", name: "Outsider", email: "outsider@example.test" },
+    ])
+    .returning();
+  owner = await provisionActor(database.db, first);
+  outsider = await provisionActor(database.db, second);
+  await callOp(ctx(owner), "agent.create", { handle: "requester" });
+  await callOp(ctx(owner), "agent.create", { handle: "receiver" });
+  const [a] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, "requester"));
+  const [b] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, "receiver"));
+  requester = a;
+  receiver = b;
+  await callOp(ctx(owner), "token.create", {
+    name: "test recipient",
+    actor: receiver.handle,
+  });
+}, 30_000);
+
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await database?.close();
+});
+
+it("validates the question and keeps fallback and override across sessions", async () => {
+  const opening = ctx(requester, 1);
+  await expect(
+    callOp(opening, "request.ask", { ...question(1), recommended: "Missing" }),
+  ).rejects.toThrow("one exact value");
+  await expect(
+    callOp(opening, "request.ask", { ...question(1), fallback: "  " }),
+  ).rejects.toMatchObject({ code: "validation" });
+  await expect(
+    callOp(opening, "request.ask", {
+      ...question(1),
+      question: ["Bearer", randomBytes(16).toString("hex")].join(" "),
+    }),
+  ).rejects.toThrow("Possible credential");
+  const row = await callOp(opening, "request.ask", question(1));
+  expect(await callOp(ctx(owner, 1), "inbox.list", {})).toContainEqual(
+    expect.objectContaining({ requestId: row.id }),
+  );
+  await expect(
+    callOp(ctx(outsider, 1), "request.answer", {
+      id: row.id,
+      reply: "Erster Weg",
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect(
+    await callOp(ctx(requester, 1.2), "request.wait", {
+      id: row.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({ state: "fallback" });
+  await callOp(ctx(requester, 1.2), "request.ack", {
+    id: row.id,
+    outcome: "fallback",
+  });
+  expect(
+    (await callOp(ctx(requester, 1.2), "prime", {})).requests,
+  ).toBeUndefined();
+  await callOp(ctx(owner, 1.3), "request.answer", {
+    id: row.id,
+    reply: "Bitte den zweiten Weg.",
+  });
+  expect(
+    (await callOp(ctx(requester, 1.3), "prime", {})).requests,
+  ).toContainEqual(
+    expect.objectContaining({
+      id: row.id,
+      answer: "Bitte den zweiten Weg.",
+      state: "answered",
+      fallbackAt: expect.any(String),
+    }),
+  );
+  expect(
+    (await callOp(ctx(owner, 1.3), "inbox.list", {})).some(
+      (item) => item.requestId === row.id,
+    ),
+  ).toBe(false);
+});
+
+it("wakes a wait after commit and applies an atomic per-agent rate limit", async () => {
+  const rows = await Promise.all(
+    Array.from({ length: 6 }, () =>
+      callOp(ctx(requester, 3), "request.ask", question(3)),
+    ),
+  );
+  await expect(
+    callOp(ctx(requester, 3), "request.ask", question(3)),
+  ).rejects.toThrow("bundle");
+  const id = rows[0].id;
+  const waiting = callOp(ctx(requester, 3), "request.wait", { id, seconds: 3 });
+  await callOp(ctx(owner, 3), "request.answer", { id, reply: "Erster Weg" });
+  expect(await waiting).toMatchObject({
+    state: "answered",
+    answer: "Erster Weg",
+  });
+  const page = await callOp(ctx(owner, 3), "request.list", { limit: 1 });
+  expect(page.before).toBe(page.requests[0].id);
+  expect(
+    (
+      await callOp(ctx(owner, 3), "request.list", {
+        before: page.before ?? undefined,
+      })
+    ).requests,
+  ).not.toContainEqual(expect.objectContaining({ id: page.before }));
+});
+
+const handoff = (hour: number, form: "text" | "credential" = "credential") => ({
+  capability: "browser",
+  need: "Hinterlege einen Zugang.",
+  why: "Der Test braucht ihn.",
+  done: "Ein Zugang liegt vor.",
+  form,
+  deadline: at(hour + 0.5).toISOString(),
+});
+
+it("gates handoffs until owner approval and stops standing dispatch on revocation", async () => {
+  const hour = 5;
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Browser am Laptop",
+    tags: ["browser"],
+  });
+  const missing = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    capability: "missing",
+  });
+  expect(missing.targetId).toBeNull();
+  const blocked = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    handoff(hour),
+  );
+  expect(
+    (await callOp(ctx(receiver, hour), "prime", {})).handoffs,
+  ).toBeUndefined();
+  expect(
+    (await callOp(ctx(receiver, hour), "request.list", { id: blocked.id }))
+      .requests,
+  ).toEqual([]);
+  await expect(
+    callOp(ctx(receiver, hour), "request.deliver", {
+      id: blocked.id,
+      result: "Da",
+      evidence: "Beleg",
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(owner, hour), "request.decide", {
+    id: blocked.id,
+    decision: "deny",
+  });
+  expect(
+    await callOp(ctx(requester, hour), "request.wait", {
+      id: blocked.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({ decision: "denied", state: "answered" });
+  const reviewed = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    handoff(hour, "text"),
+  );
+  await callOp(ctx(owner, hour), "request.decide", {
+    id: reviewed.id,
+    decision: "always",
+  });
+  const standing = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    handoff(hour, "text"),
+  );
+  expect(standing.decision).toBe("standing");
+  expect(
+    (await callOp(ctx(receiver, hour), "prime", {})).handoffs?.map(
+      ({ id }) => id,
+    ),
+  ).toEqual(expect.arrayContaining([reviewed.id, standing.id]));
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Browser am Laptop",
+    tags: ["browser"],
+    allowed: [],
+  });
+  expect(
+    (await callOp(ctx(receiver, hour), "prime", {})).handoffs?.map(
+      ({ id }) => id,
+    ),
+  ).toEqual([reviewed.id]);
+});
+
+it("encrypts, expires and redeems an approved credential only once despite concurrent requests", async () => {
+  const hour = 7;
+  const row = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    handoff(hour),
+  );
+  await callOp(ctx(owner, hour), "request.decide", {
+    id: row.id,
+    decision: "once",
+  });
+  const credential = randomBytes(24).toString("base64url");
+  const result = await callOp(ctx(receiver, hour), "request.deliver", {
+    id: row.id,
+    result: "Bereit",
+    evidence: "Im Test bestätigt",
+    credential,
+  });
+  const ref = result.credentialRef ?? "";
+  expect(
+    JSON.stringify(await database.db.select().from(schema.event)),
+  ).not.toContain(credential);
+  expect(
+    JSON.stringify(await database.db.select().from(schema.requestSecret)),
+  ).not.toContain(credential);
+  await expect(
+    callOp(ctx(owner, hour), "secret.get", { ref }),
+  ).rejects.toMatchObject({ code: "not_found" });
+  expect(
+    await callOp({ ...ctx(requester, hour), via: "mcp" }, "secret.get", {
+      ref,
+    }),
+  ).not.toHaveProperty("value");
+  const redeemed = await Promise.allSettled(
+    Array.from({ length: 2 }, () =>
+      callOp(ctx(requester, hour), "secret.get", { ref }),
+    ),
+  );
+  expect(redeemed.filter((item) => item.status === "fulfilled")).toEqual([
+    { status: "fulfilled", value: { ref, value: credential } },
+  ]);
+  const pending = await callOp(
+    ctx(requester, hour),
+    "request.ask",
+    question(hour),
+  );
+  const answer = await callOp(ctx(owner, hour), "request.answer", {
+    id: pending.id,
+    credential,
+  });
+  await expect(
+    callOp(ctx(requester, hour + 1), "secret.get", {
+      ref: answer.credentialRef ?? "",
+    }),
+  ).rejects.toThrow("expired");
+  await callOp(ctx(owner, hour + 1), "sweep", {});
+  expect(
+    (await database.db.select().from(schema.requestSecret)).every(
+      (secret) => !secret.sealed,
+    ),
+  ).toBe(true);
+});
+
+it("binds an irreversible approval to the fingerprint and policy at consumption", async () => {
+  const hour = 9;
+  const fingerprint = "b".repeat(64);
+  const input = {
+    actionKind: "move-money",
+    step: "monthly-transfer",
+    planned: "Zahlung vormerken",
+    evidence: "Empfänger und Betrag im Beleg geprüft.",
+    fingerprint,
+    deadline: at(hour + 0.5).toISOString(),
+  } as const;
+  await expect(
+    callOp(ctx(requester, hour), "request.approval", input),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(owner, hour), "agent.action-policy", {
+    agent: requester.handle,
+    actionKind: "move-money",
+    mode: "approval",
+  });
+  const { id } = await callOp(ctx(requester, hour), "request.approval", input);
+  await callOp(ctx(owner, hour), "request.answer", { id, verdict: "yes" });
+  const consume = { id, fingerprint, actionKind: "move-money" } as const;
+  await expect(
+    callOp(ctx(requester, hour), "request.consume", {
+      ...consume,
+      fingerprint: "a".repeat(64),
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect(
+    await callOp(ctx(requester, hour), "request.consume", consume),
+  ).toHaveProperty("consumedAt");
+  await expect(
+    callOp(ctx(requester, hour), "request.consume", consume),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(
+    await effectiveActionMode(
+      {
+        ...ctx(requester, hour),
+        actor: { ...requester, actionPolicy: { "move-money": "self" } },
+      },
+      {
+        kind: "move-money",
+        step: "monthly-transfer",
+        taskId: null,
+        background: true,
+      },
+    ),
+  ).toBe("approval");
+});
+
+it("puts clarification in the task and keeps earlier Stand versions while handing over", async () => {
+  const hour = 11;
+  const { num: id } = await callOp(ctx(owner, hour), "task.create", {
+    title: "Bericht bauen",
+    assignee: requester.handle,
+  });
+  const questions = [
+    {
+      question: "Welches Format?",
+      options: ["PDF", "Text"],
+      recommended: "PDF",
+    },
+  ];
+  const clarify = {
+    task: id,
+    questions,
+    deadline: at(hour + 0.5).toISOString(),
+  };
+  const row = await callOp(ctx(requester, hour), "request.clarify", clarify);
+  await callOp(ctx(owner, hour), "request.answer", {
+    id: row.id,
+    selections: ["PDF"],
+  });
+  await expect(
+    callOp(ctx(requester, hour), "request.clarify", clarify),
+  ).rejects.toThrow("already has an answer");
+  await expect(
+    callOp(ctx(requester, hour), "task.assign", {
+      id,
+      assignee: receiver.handle,
+    }),
+  ).rejects.toThrow("task.stand");
+  const stand = {
+    id,
+    goal: "Bericht als PDF",
+    done: "Format geklärt",
+    next: "Vorlage füllen",
+    where: "Aufgabenverlauf",
+    open: "Nichts",
+  };
+  await callOp(ctx(requester, hour), "task.stand", stand);
+  await callOp(ctx(requester, hour), "task.stand", {
+    ...stand,
+    next: "PDF prüfen",
+  });
+  await callOp(ctx(requester, hour), "task.assign", {
+    id,
+    assignee: receiver.handle,
+  });
+  expect(await callOp(ctx(receiver, hour), "task.get", { id })).toMatchObject({
+    stand: { next: "PDF prüfen", current: false },
+    clarifications: [{ question: "Welches Format?", answer: "PDF" }],
+  });
+  expect(
+    (await callOp(ctx(owner, hour), "history.list", { task: id })).filter(
+      (event) => event.op === "task.stand",
+    ),
+  ).toHaveLength(2);
+});
+
+it("sends a single deep-link push and a single reminder for a risky fallback", async () => {
+  const hour = 13;
+  const messages: { payload: string; topic: string }[] = [];
+  const jobs: Promise<void>[] = [];
+  const push = {
+    origin: "https://zack.example.test",
+    publicKey: "test",
+    async send(_subscription: unknown, payload: string, topic: string) {
+      messages.push({ payload, topic });
+      return 201;
+    },
+  };
+  await callOp({ ...ctx(owner, hour), push }, "push.subscribe", {
+    endpoint: "https://fcm.googleapis.com/fcm/send/local-request-proof",
+    p256dh: "A".repeat(87),
+    auth: "B".repeat(22),
+    device: "Local push fixture",
+  });
+  const background = (job: Promise<void>) => {
+    jobs.push(job);
+  };
+  const row = await callOp(
+    { ...ctx(requester, hour), push, background },
+    "request.ask",
+    { ...question(hour), riskyFallback: true },
+  );
+  const reminder = {
+    ...ctx(owner, hour + 0.05),
+    push,
+    background,
+    via: "system",
+  } as const;
+  await callOp(reminder, "sweep", {});
+  await callOp(reminder, "sweep", {});
+  await Promise.all(jobs);
+  expect(messages).toHaveLength(2);
+  expect(messages[0].topic).toBe(messages[1].topic);
+  const links = messages.map(
+    ({ payload }) => JSON.parse(payload).notification.navigate,
+  );
+  expect(links).toEqual(
+    Array(2).fill(`https://zack.example.test/inbox?r=${row.id}`),
+  );
+});

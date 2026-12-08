@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useId } from "react";
 import { op } from "../../lib/api";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
-import type { TaskDetail } from "../queries";
+import type { TaskDetail } from "../model";
 
 const fields = {
   goal: "Ziel",
@@ -15,15 +16,17 @@ const keys = Object.keys(fields) as (keyof typeof fields)[];
 
 export function TaskStand({ task }: { task: TaskDetail }) {
   const client = useQueryClient();
+  const id = useId();
   const save = useMutation({
-    mutationFn: (form: FormData) => op("task.stand", {
-      id: task.num,
-      goal: String(form.get("goal") ?? ""),
-      done: String(form.get("done") ?? ""),
-      next: String(form.get("next") ?? ""),
-      where: String(form.get("where") ?? ""),
-      open: String(form.get("open") ?? ""),
-    }),
+    mutationFn: (form: FormData) =>
+      op("task.stand", {
+        id: task.num,
+        goal: String(form.get("goal") ?? ""),
+        done: String(form.get("done") ?? ""),
+        next: String(form.get("next") ?? ""),
+        where: String(form.get("where") ?? ""),
+        open: String(form.get("open") ?? ""),
+      }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["op"] }),
   });
   const stand = task.stand;
@@ -42,23 +45,50 @@ export function TaskStand({ task }: { task: TaskDetail }) {
       )}
       {!!task.clarifications?.length && (
         <ul className="grid gap-1 text-meta text-text-2">
-          {task.clarifications.map(({ question, answer }) => <li key={question}>{question} · {answer}</li>)}
+          {task.clarifications.map(({ question, answer }) => (
+            <li key={question}>
+              {question} · {answer}
+            </li>
+          ))}
         </ul>
       )}
       <details>
-        <summary className="cursor-pointer text-meta text-text-2">{stand ? "Überarbeiten" : "Stand festhalten"}</summary>
-        <form key={stand?.at} className="mt-2 grid gap-2" onSubmit={(event) => {
-          event.preventDefault();
-          save.mutate(new FormData(event.currentTarget));
-        }}>
+        <summary className="cursor-pointer text-meta text-text-2">
+          {stand ? "Überarbeiten" : "Stand festhalten"}
+        </summary>
+        <form
+          key={stand?.at}
+          className="mt-2 grid gap-2"
+          action={(fields) => save.mutate(fields)}
+        >
           {keys.map((key) => (
-            <label key={key} className="grid gap-1 text-meta text-text-2">
+            <label
+              key={key}
+              htmlFor={`${id}-${key}`}
+              className="grid gap-1 text-meta text-text-2"
+            >
               {fields[key]}
-              <Input name={key} defaultValue={stand?.[key]} maxLength={120} required />
+              <Input
+                id={`${id}-${key}`}
+                name={key}
+                defaultValue={stand?.[key]}
+                maxLength={120}
+                required
+              />
             </label>
           ))}
-          <Button type="submit" className="justify-self-start" disabled={save.isPending}>Speichern</Button>
-          {save.isError && <p role="alert">Fülle alle Felder aus und kürze auf insgesamt 450 Zeichen.</p>}
+          <Button
+            type="submit"
+            className="justify-self-start"
+            disabled={save.isPending}
+          >
+            Speichern
+          </Button>
+          {save.isError && (
+            <p role="alert">
+              Fülle alle Felder aus und kürze auf insgesamt 450 Zeichen.
+            </p>
+          )}
         </form>
       </details>
     </section>

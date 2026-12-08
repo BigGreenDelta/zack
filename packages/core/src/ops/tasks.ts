@@ -440,7 +440,10 @@ export async function transition(
   if (next === "done") await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
-    stand: assigneeId !== undefined && assigneeId !== task.assigneeId ? inheritedStand(task) : undefined,
+    stand:
+      assigneeId !== undefined && assigneeId !== task.assigneeId
+        ? inheritedStand(task)
+        : undefined,
     status: next,
     updatedAt: stamp(ctx),
     plannedOn:
@@ -794,7 +797,11 @@ const setStatus = defineOp({
         validation("note: Keep the proof on one line.");
       checkText(ctx, "comment", note);
     }
-    if (closing || (task.status === "doing" && status !== "doing"))
+    if (
+      closing ||
+      (status === "review" && task.status !== "review") ||
+      (task.status === "doing" && status !== "doing")
+    )
       requireStand(ctx, task);
     const result = await transition(ctx, task, status);
     if (note) await addComment(ctx, result, { body: note });

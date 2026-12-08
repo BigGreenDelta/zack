@@ -1,4 +1,9 @@
 export const builtins = {
+  hook: {
+    usage: "hook install | hook remove",
+    summary: "Install or remove local prompt notifications.",
+    example: "zack hook install",
+  },
   login: {
     usage: "login --url <origin>",
     summary: "Save a Zack token privately.",

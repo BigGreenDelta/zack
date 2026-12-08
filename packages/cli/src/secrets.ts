@@ -7,13 +7,20 @@ import { Usage } from "./commands.ts";
 export async function getCredential(credentials: Credentials, args: string[]) {
   const [ref, option, target, separator, ...command] = args;
   const file = option === "--file" && args.length === 3 && target !== "-";
-  const environment = option === "--env" && /^[A-Z_][A-Z0-9_]*$/.test(target ?? "") &&
-    separator === "--" && command.length > 0;
+  const environment =
+    option === "--env" &&
+    /^[A-Z_][A-Z0-9_]*$/.test(target ?? "") &&
+    separator === "--" &&
+    command.length > 0;
   if (!ref?.startsWith("secret://") || !target || (!file && !environment))
-    throw new Usage("Use zack secret get <ref> --file <new path> or --env <VAR> -- <command>.");
+    throw new Usage(
+      "Use zack secret get <ref> --file <new path> or --env <VAR> -- <command>.",
+    );
   const output = file ? await open(target, "wx", 0o600) : undefined;
   try {
-    const result = await invoke(credentials, "secret.get", { ref }) as OpOutput<"secret.get">;
+    const result = (await invoke(credentials, "secret.get", {
+      ref,
+    })) as OpOutput<"secret.get">;
     if (!("value" in result) || typeof result.value !== "string")
       throw new Error("The server did not deliver this credential.");
     if (output) {

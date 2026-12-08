@@ -56,7 +56,11 @@ import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
 import { visibleRequestEvent } from "./request-access.ts";
 import { expireCredentials } from "./request-secrets.ts";
-import { assignedHandoffs, requestBriefing, sweepRequests } from "./requests.ts";
+import {
+  assignedHandoffs,
+  requestBriefing,
+  sweepRequests,
+} from "./requests.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
@@ -231,25 +235,42 @@ const prime = defineOp({
           summary: "",
         });
       }
-      const [requests, handoffs] = ctx.actor.kind === "agent" ? await Promise.all([
-        requestBriefing({ ...ctx, now, db }), assignedHandoffs({ ...ctx, now, db }),
-      ]) : [[], []];
+      const [requests, handoffs] =
+        ctx.actor.kind === "agent"
+          ? await Promise.all([
+              requestBriefing({ ...ctx, now, db }),
+              assignedHandoffs({ ...ctx, now, db }),
+            ])
+          : [[], []];
       return {
-        ...(requests.length ? { requests } : {}),
-        ...(handoffs.length ? { handoffs } : {}),
+        ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
+        ...(requests.length > 20 ? { moreRequests: true } : {}),
+        ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
+        ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
         actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
         tasks: tasks
           .slice(0, 20)
-          .map(({ num, title, status, project, priority, blocker, stand, clarifications }) => ({
-            num,
-            title,
-            status,
-            project,
-            priority,
-            blocker,
-            stand,
-            clarifications,
-          })),
+          .map(
+            ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }) => ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }),
+          ),
         ...(tasks.length > 20 ? { moreTasks: true } : {}),
         inbox: Object.fromEntries(
           inbox.map(({ kind, count }) => [kind, count]),
@@ -517,10 +538,12 @@ const historyList = defineOp({
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
           visibleRequestEvent(ctx),
-          ctx.actor.kind === "agent" ? or(
-            ne(s.event.entity, "request"),
-            sql`coalesce(${s.event.after}->>'requesterId', ${s.event.before}->>'requesterId') = ${ctx.actor.id}`,
-          ) : undefined,
+          ctx.actor.kind === "agent"
+            ? or(
+                ne(s.event.entity, "request"),
+                sql`coalesce(${s.event.after}->>'requesterId', ${s.event.before}->>'requesterId') = ${ctx.actor.id}`,
+              )
+            : undefined,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -685,10 +708,14 @@ const revert = defineOp({
     for (const change of event.changes) {
       if (change.entity !== "request") continue;
       const snapshot = change.after ?? change.before;
-      if (ctx.actor.kind === "agent"
-        ? event.actorId !== ctx.actor.id
-        : snapshot?.ownerId !== ctx.actor.id)
-        forbidden("Only the request owner or original agent author can revert this change.");
+      if (
+        ctx.actor.kind === "agent"
+          ? event.actorId !== ctx.actor.id
+          : snapshot?.ownerId !== ctx.actor.id
+      )
+        forbidden(
+          "Only the request owner or original agent author can revert this change.",
+        );
     }
     if (
       event.changes.some(

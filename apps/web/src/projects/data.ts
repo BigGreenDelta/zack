@@ -137,6 +137,7 @@ export function useProjectActions() {
           parentId: values.parent?.id ?? null,
           focus: null,
           statusText: null,
+          approvalSteps: null,
           statusAt: null,
           statusBy: null,
           color: null,

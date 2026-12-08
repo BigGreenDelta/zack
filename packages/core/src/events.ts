@@ -222,14 +222,22 @@ export class Audit {
       })
       .returning();
     this.eventIds.push(record.id);
-    const taskId = (change.after ?? change.before)?.taskId;
     if (record.entity !== "idea_round_vote") {
-      this.events.push({
-        entity: record.entity,
-        id: record.entityId,
-        op: record.op,
-        actorId: record.actorId,
-        ...(typeof taskId === "string" ? { taskId } : {}),
+      const wake = [
+        change,
+        ...this.changes.filter(
+          (other) => other !== change && other.entity === "request",
+        ),
+      ];
+      for (const item of wake) {
+        const { taskId, runId } = item.after ?? item.before ?? {};
+        this.events.push({
+          entity: item === change ? record.entity : "request",
+          id: item.id,
+          op: record.op,
+          actorId: record.actorId,
+          ...(typeof taskId === "string" ? { taskId } : {}),
+          ...(typeof runId === "string" ? { runId } : {}),
         ...(this.changes.some(
           (item) =>
             (item.entity === "actor" &&
@@ -239,7 +247,8 @@ export class Audit {
         )
           ? { accessChanged: true }
           : {}),
-      });
+        });
+      }
     }
     this.changes = [];
     return record;
@@ -265,6 +274,12 @@ export class Audit {
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
     if (change.irreversible) return;
+    if (
+      entity === "request" &&
+      change.after?.consumedAt &&
+      !change.before?.consumedAt
+    )
+      conflict("Consumed approval is irreversible.");
     if (entity === "request_secret")
       conflict("Credential delivery and expiry are irreversible.");
     if (entity === "push_subscription")

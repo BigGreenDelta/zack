@@ -1,4 +1,3 @@
-import { requireStand } from "./task-stand.ts";
 import { and, desc, eq, gt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
@@ -18,6 +17,7 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { requireStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
 
 type Run = typeof s.agentRun.$inferSelect;

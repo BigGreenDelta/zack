@@ -62,7 +62,11 @@ async function projectView(ctx: RunContext, project: Project) {
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 
 const fields = {
-  approvalSteps: z.array(slug).max(12).optional().describe("Human-set step tags requiring Freigabe."),
+  approvalSteps: z
+    .array(slug)
+    .max(12)
+    .optional()
+    .describe("Human-set step tags requiring Freigabe."),
   client: clientRef.nullable().optional(),
   billable: z
     .boolean()
