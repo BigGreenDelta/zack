@@ -30,6 +30,7 @@ const reading: Record<string, string> = {
   "source.list": "Lese Quellen",
   "source.get": "Lese Quelle",
   "history.list": "Lese Verlauf",
+  "time.parse": "Erkenne Datum",
 };
 
 const ref = (value: unknown) =>
