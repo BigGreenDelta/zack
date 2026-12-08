@@ -72,6 +72,13 @@ export function Overview({
             willst.
           </EmptyState>
         )}
+        {!!supporting.length && (
+          <div className="asse-supporting">
+            {supporting.slice(0, 2).map((win) => (
+              <WinCard key={win.id} win={win} belongs={titleOf(win.of)} />
+            ))}
+          </div>
+        )}
       </section>
       <section className="asse-overview-products">
         <Heading
@@ -242,16 +249,6 @@ export function Overview({
           </EmptyState>
         )}
       </section>
-      {!!supporting.length && (
-        <section className="asse-overview-recent">
-          <Heading>Weitere Erfolge</Heading>
-          <div className="asse-supporting">
-            {supporting.slice(0, 4).map((win) => (
-              <WinCard key={win.id} win={win} belongs={titleOf(win.of)} />
-            ))}
-          </div>
-        </section>
-      )}
     </div>
   );
 }

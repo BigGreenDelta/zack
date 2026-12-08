@@ -88,9 +88,6 @@
 .asse-overview > section {
   min-width: 0;
 }
-.asse-overview-recent {
-  grid-column: 1 / -1;
-}
 .asse-supporting,
 .asse-wall,
 .asse-routine-grid {
@@ -100,6 +97,17 @@
 }
 .asse-supporting {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  align-items: start;
+  margin-top: 12px;
+}
+.asse-supporting .asse-win {
+  min-height: 0;
+  height: auto;
+  padding: 14px 16px;
+}
+.asse-supporting .asse-win :is(blockquote, .asse-fact) {
+  font-size: 16.5px;
+  margin-bottom: 8px;
 }
 .asse-win {
   display: flex;
