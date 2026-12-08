@@ -116,6 +116,14 @@ impl Edit {
             ),
             Self::Extend(task) => (task.num, "Verlängert".into()),
             Self::Restore(task, _) => (task.num, "Zurückgeholt".into()),
+            Self::Request(edit) if edit.reply.undoable() => return Some(edit.caption()),
+            Self::Records(items) => {
+                return Some(if items.len() == 1 {
+                    "1 Eintrag festgeschrieben".into()
+                } else {
+                    format!("{} Einträge festgeschrieben", items.len())
+                });
+            }
             _ => return None,
         };
         Some(format!("{action} · Z-{num}"))

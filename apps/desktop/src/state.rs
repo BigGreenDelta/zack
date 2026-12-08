@@ -109,6 +109,8 @@ pub struct Model {
     pub graph: bool,
     /// Inbox cards put back with "Später", in the order they were skipped.
     pub skipped: Vec<String>,
+    /// The pile's order as last shown, so a refresh never reorders the cards a person sees.
+    pub pile_order: Vec<String>,
     pub table: bool,
     pub sort: Option<(crate::list_tools::Column, bool)>,
     pub all_done: Vec<Task>,
@@ -238,21 +240,54 @@ impl Model {
         self.screen.lists_tasks() && !(self.screen == Screen::Alle && self.board)
     }
 
+    /// The pile: blockers only, in the order a person is working in (`pile_order`), cards
+    /// that arrived since behind them in the shared order, skipped cards at the back.
     pub fn inbox(&self) -> Vec<&InboxItem> {
         let Some(data) = &self.data else {
             return Vec::new();
         };
+        let place = |item: &InboxItem| {
+            self.pile_order.iter().position(|id| *id == item.id).unwrap_or(usize::MAX)
+        };
         let mut cards: Vec<_> = data
             .inbox
             .iter()
-            .filter(|item| !self.skipped.contains(&item.id))
+            .filter(|item| !self.skipped.contains(&item.id) && !crate::requests::is_record(item, data))
             .collect();
-        cards.extend(
-            self.skipped
+        cards.sort_by(|a, b| {
+            place(a).cmp(&place(b)).then_with(|| crate::requests::compare(a, b, data))
+        });
+        cards.extend(self.skipped.iter().filter_map(|id| {
+            data.inbox
                 .iter()
-                .filter_map(|id| data.inbox.iter().find(|item| &item.id == id)),
-        );
+                .find(|item| &item.id == id && !crate::requests::is_record(item, data))
+        }));
         cards
+    }
+
+    /// How many cards wait for a person: what the rail, the Dock badge and the header count.
+    pub fn waiting(&self) -> usize {
+        self.inbox().len()
+    }
+
+    /// What agents noted for their own work, and what needs nothing from anyone ("Notiert"):
+    /// grouped by sender, then project, oldest first.
+    pub fn records(&self) -> Vec<&InboxItem> {
+        let Some(data) = &self.data else {
+            return Vec::new();
+        };
+        let mut records: Vec<_> =
+            data.inbox.iter().filter(|item| crate::requests::is_record(item, data)).collect();
+        records.sort_by(|a, b| {
+            let group = |item: &InboxItem| {
+                (
+                    crate::requests::sender(item, data).name().to_string(),
+                    item.task.as_ref().and_then(|t| t.project.clone()).unwrap_or_default(),
+                )
+            };
+            group(a).cmp(&group(b)).then_with(|| a.created_at.cmp(&b.created_at)).then_with(|| a.id.cmp(&b.id))
+        });
+        records
     }
 
     pub fn skip(&mut self, id: &str) {
@@ -304,6 +339,8 @@ impl Model {
         self.skipped
             .retain(|id| snapshot.inbox.iter().any(|item| &item.id == id));
         self.restore(Some(snapshot));
+        // Nothing moves under the hands: cards keep their place, new ones join the end.
+        self.pile_order = self.inbox().iter().map(|item| item.id.clone()).collect();
     }
 
     /// Swaps the data (a rollback, say) and keeps the selected task selected by id.
@@ -374,6 +411,7 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::Suggestion => "Vorschlag",
         InboxKind::Mention => "Erwähnung",
         InboxKind::Unknown => "Unbekannt",
+        InboxKind::Request => "Anfrage",
     }
 }
 
@@ -381,6 +419,11 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
 pub fn inbox_label(item: &InboxItem, action: &InboxAction) -> Option<&'static str> {
     use InboxAction::{Accept, Drop, Later, Pass};
     use InboxKind::*;
+    // A request's answers come from the request itself (`requests::choices`); here only
+    // "Später" is generic.
+    if item.kind == Request {
+        return matches!(action, Later).then_some("Später");
+    }
     if item.task.is_none() {
         return matches!(action, Drop).then_some("Gelesen");
     }
@@ -497,6 +540,7 @@ mod tests {
             patch: None,
             created_at: None,
             also: Vec::new(),
+            request: None,
         };
         let mut model = Model::default();
         let mut data = snapshot(vec![]);
