@@ -121,14 +121,16 @@ function Alle() {
   }, []);
 
   const View = view.component;
-  return (
-    <PageColumn wide>
+  const fullWidth = view.id === "board" || view.id === "table";
+  const content = (
+    <>
       <PageHeader
         title="Alle"
         meta={
           <>
             <span className="tabular">
               {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
+              {view.id === "board" && " offen"}
               {view.id === "graph" && " im Graph"}
             </span>
             <span className="px-1.5 text-text-3">·</span>
@@ -173,6 +175,10 @@ function Alle() {
           filtered ? undefined : "Hier steht jede offene Aufgabe des Teams."
         }
       />
-    </PageColumn>
+    </>
   );
+
+  if (fullWidth)
+    return <div className="w-full px-[22px] pb-32 sm:px-8">{content}</div>;
+  return <PageColumn wide={view.id === "graph"}>{content}</PageColumn>;
 }

@@ -84,7 +84,10 @@ function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
         <Button
           size="sm"
           variant="ghost"
-          className={cx("-my-1 pointer-coarse:h-9", !bare && "ml-auto")}
+          className={cx(
+            "-my-1 max-sm:h-11 pointer-coarse:h-11",
+            !bare && "ml-auto",
+          )}
           disabled={cancel.isPending}
           onClick={() => cancel.mutate()}
         >
