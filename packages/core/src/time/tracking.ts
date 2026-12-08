@@ -250,7 +250,10 @@ const add = defineOp({
     },
   ) {
     if (Boolean(date) === Boolean(start))
-      validation("Pass either date or start.");
+      validation(
+        "Pass either date or start.",
+        "A duration alone needs a local date or an explicit start timestamp.",
+      );
     if (Boolean(end) === (duration !== undefined))
       validation("Pass either end or duration.");
     const person = await subject(ctx, actor, true);
@@ -286,7 +289,40 @@ const add = defineOp({
       recordedManually: true,
       source: ctx.actor.kind === "agent" ? "agent" : "manual",
     });
-    return (await viewEntries(ctx, [entry], config, await isTimeOwner(ctx)))[0];
+    const overlaps = (
+      await queryEntries(ctx, {
+        actorIds: [person.id],
+        start: Date.parse(startedAt),
+        end: Date.parse(endedAt),
+      })
+    ).filter(({ entry: other }) => other.id !== entry.id);
+    const [saved] = await viewEntries(
+      ctx,
+      [entry],
+      config,
+      await isTimeOwner(ctx),
+    );
+    return {
+      ...saved,
+      ...(overlaps.length
+        ? {
+            warnings: [
+              {
+                kind: "overlap" as const,
+                message:
+                  "Recorded as requested. This entry overlaps the following entries.",
+                entries: overlaps.map(({ entry: other, task }) => ({
+                  id: other.id,
+                  startedAt: other.startedAt,
+                  endedAt: other.endedAt,
+                  task: task ? `Z-${task.num}` : null,
+                  description: other.description,
+                })),
+              },
+            ],
+          }
+        : {}),
+    };
   },
 });
 const update = defineOp({

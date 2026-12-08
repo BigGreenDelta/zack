@@ -883,6 +883,70 @@ it("previews Clockify curation and retains Zack project billing settings", async
   expect(result.eventId).toBeNull();
 });
 
+it("rejects competing Clockify client rules and applies compatible rules once", async () => {
+  const { id } = await callOp(ctx(), "client.create", {
+    name: "Shared import owner",
+  });
+  await callOp(ctx(), "project.create", {
+    slug: "clockify-shared-client",
+    name: "Shared import target",
+    tier: "beratung",
+    client: id,
+  });
+  const a = {
+    id: "shared-a",
+    name: "First source",
+    billable: false,
+    clientId: "shared-client",
+  };
+  const b = {
+    id: "shared-b",
+    name: "Second source",
+    billable: false,
+    clientId: "shared-client",
+  };
+  const batch = {
+    clients: [{ id: "shared-client", name: "Shared import owner" }],
+    projects: [a, b],
+    map: {
+      projects: {
+        "shared-a": { target: "clockify-shared-client", client: null },
+        "shared-b": "clockify-shared-client",
+      },
+    },
+  };
+  for (const dryRun of [true, false]) {
+    await expect(
+      callOp(ctx(), "time.import", { ...batch, dryRun }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringMatching(
+        /shared-a.*shared-b.*clockify-shared-client/,
+      ),
+    });
+  }
+  expect(
+    await callOp(ctx(), "project.get", { slug: "clockify-shared-client" }),
+  ).toMatchObject({
+    clientId: id,
+    externalRef: null,
+  });
+  const compatible = {
+    ...batch,
+    projects: [a, { ...b, clientId: null }],
+    map: {
+      projects: {
+        "shared-a": "clockify-shared-client",
+        "shared-b": "clockify-shared-client",
+      },
+    },
+  };
+  const run = await callOp(ctx(), "time.import", compatible);
+  expect(run.plan.projects.map(({ clientId }) => clientId)).toEqual([id, id]);
+  expect(run.eventId).toBeTruthy();
+  expect((await callOp(ctx(), "time.import", compatible)).eventId).toBeNull();
+});
+
 it("S3 and S7 preserve frozen Clockify records and imported rates", async () => {
   const date = "2026-02-16";
   const project = "import-rates";

@@ -944,8 +944,9 @@ const block = defineOp({
       blocker: text,
       updatedAt: stamp(ctx),
     });
-    await addComment(ctx, changed, { kind: "blocker", body: text });
-    return changed;
+    const mentions = { notified: [] as string[], unresolved: [] as string[] };
+    await addComment(ctx, changed, { kind: "blocker", body: text }, mentions);
+    return { ...changed, mentions };
   },
 });
 const unblock = defineOp({

@@ -86,24 +86,35 @@ export function checkText(
   const length = Array.from(value).length;
   const shortProse = agent && (field === "body" || field === "comment");
   const maxBullets = field === "body" ? 5 : 4;
-  const hint = shortProse
-    ? `Rewrite as at most ${maxBullets} bullets.`
-    : `Shorten the text to ${cap} characters.`;
-  if (length > cap) validation(`Too long: ${length}/${cap}. ${hint}`, hint);
+  const example =
+    field === "title" || field.endsWith("Title")
+      ? 'Example: "Check the export".'
+      : 'Example: "The test link is missing. Request it from the owner."';
+  if (length > cap)
+    validation(
+      `Too long: ${length}/${cap} characters (limit ${cap}).`,
+      example,
+    );
   const bullet = /^[ \t]*(?:[-*+•]|\d+[.)])[ \t]+/;
   if (agent) {
     if (field.endsWith("Title") || field === "title") {
-      if (
-        /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(value)
-      )
-        validation("Remove emoji from the title.");
+      const emoji =
+        value.match(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/gu)
+          ?.length ?? 0;
+      if (emoji)
+        validation(
+          `Remove emoji from the title: ${emoji} emoji symbols (limit 0).`,
+          example,
+        );
     }
-    if (
-      shortProse &&
-      value.split(/\r?\n/).filter((line) => bullet.test(line)).length >
-        maxBullets
-    )
-      validation(`Too many bullets. ${hint}`);
+    const bullets = value
+      .split(/\r?\n/)
+      .filter((line) => bullet.test(line)).length;
+    if (shortProse && bullets > maxBullets)
+      validation(
+        `Too many bullets: ${bullets} (limit ${maxBullets}).`,
+        example,
+      );
     const lines = value.trim().split(/\r?\n/);
     const opener =
       /^(?:sure(?: thing)?|absolutely|of course|great question|let[’']s dive in|gerne|sehr gerne|natürlich|klar|gute frage)(?:[.!,:—-]|$)/iu;
@@ -111,27 +122,46 @@ export function checkText(
       /^(?:hope (?:this|that) helps|let me know|feel free to (?:ask|reach out)|ich hoffe,? (?:das|es) hilft|lass(?:en sie)? (?:es )?mich wissen|sag(?:en sie)?(?: mir)? bescheid|bei fragen melde[n]? (?:dich|sie sich)|mit freundlichen grüßen)(?:[\s.!,:—-]|$)/iu;
     const plain = (line: string) => line.trim().replace(bullet, "");
     const ending = plain(lines.at(-1) ?? "").split(/(?<=[.!?])\s+/);
-    if (
-      opener.test(plain(lines[0])) ||
-      ending.some((sentence) => closer.test(sentence))
-    )
-      validation(
-        "Remove the chatbot opener or closer. Start with the action and end with the facts.",
-      );
+    if (opener.test(plain(lines[0])))
+      validation("Found 1 chatbot opener (limit 0).", example);
+    const closers = ending.filter((sentence) => closer.test(sentence)).length;
+    if (closers)
+      validation(`Found ${closers} chatbot closer(s) (limit 0).`, example);
   }
   if (shortProse) {
     const paragraphs = value.trim().split(/\r?\n\s*\r?\n/);
-    const prose = paragraphs.filter((paragraph) => !bullet.test(paragraph));
-    const longLine = value.split(/\r?\n/).some(
-      (line) =>
-        !bullet.test(line) &&
-        line
-          .trim()
-          .split(/[.!?]+(?:\s+|$)/)
-          .filter(Boolean).length > 2,
+    const prose = paragraphs
+      .map((paragraph) =>
+        paragraph
+          .split(/\r?\n/)
+          .filter((line) => !bullet.test(line))
+          .join("\n")
+          .trim(),
+      )
+      .filter(Boolean);
+    if (prose.length > 1)
+      validation(
+        `Too many prose paragraphs: ${prose.length} (limit 1).`,
+        example,
+      );
+    const sentenceLimit = field === "body" ? 2 : 3;
+    const sentences = Math.max(
+      0,
+      ...prose.map(
+        (paragraph) =>
+          paragraph
+            .trim()
+            .split(/[.!?]+(?:\s+|$)/)
+            .filter((part) =>
+              part.replace(/(?:^|\s)@[a-z0-9][a-z0-9-]*(?=\s|$)/gi, "").trim(),
+            ).length,
+      ),
     );
-    if (prose.length > 1 || longLine)
-      validation(`Too much prose. ${hint}`, hint);
+    if (sentences > sentenceLimit)
+      validation(
+        `Too many prose sentences: ${sentences} (limit ${sentenceLimit}).`,
+        example,
+      );
   }
 }
 
@@ -309,6 +339,7 @@ export async function addComment(
   ctx: RunContext,
   task: Task,
   values: Pick<typeof s.comment.$inferInsert, "body" | "kind" | "patch">,
+  mentions?: { notified: string[]; unresolved: string[] },
 ) {
   const comment = await ctx.audit.insert("comment", {
     taskId: task.id,
@@ -326,8 +357,11 @@ export async function addComment(
       .select()
       .from(s.actor)
       .where(and(eq(s.actor.handle, handle), isNull(s.actor.disabledAt)));
-    if (recipient && recipient.id !== ctx.actor.id)
+    if (!recipient) mentions?.unresolved.push(handle);
+    else if (recipient.id !== ctx.actor.id) {
       await notify(ctx, task, "mention", recipient.id, comment.id);
+      mentions?.notified.push(handle);
+    }
   }
   return comment;
 }

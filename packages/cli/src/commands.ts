@@ -162,7 +162,9 @@ export function commandUsage(command: Command) {
     ({ key }) => !Object.hasOwn(command.defaults ?? {}, key),
   );
   const parts = [
-    ...fields.filter(({ key }) => positionals.has(key)),
+    ...[...positionals].flatMap((key) =>
+      fields.filter((field) => field.key === key),
+    ),
     ...fields.filter(({ key }) => !positionals.has(key)),
   ].map(({ key, flag, schema }) => {
     const arg = positionals.has(key)

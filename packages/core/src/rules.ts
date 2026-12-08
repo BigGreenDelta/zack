@@ -1,7 +1,7 @@
 export const agentCommentRule =
-  "Agent comments and blockers: 500 characters, up to 4 bullets, at most one prose paragraph and two sentences per prose line. Skip greetings and closers.";
+  "Agent comments and blockers: 500 characters, up to 4 bullets, at most one prose paragraph and three prose sentences. Skip greetings and closers.";
 export const agentBodyRule =
-  "Agent task bodies: 400 characters, up to 5 bullets, at most one prose paragraph and two sentences per prose line. Skip greetings and closers.";
+  "Agent task bodies: 400 characters, up to 5 bullets, at most one prose paragraph and two prose sentences. Skip greetings and closers.";
 
 export const writingRules = [
   "Lead with the action. Keep context after it.",

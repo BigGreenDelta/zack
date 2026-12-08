@@ -2,24 +2,17 @@ type RecordValue = Record<string, unknown>;
 const isRecord = (value: unknown): value is RecordValue =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-function clip(text: string, limit: number) {
-  return text.length > limit ? `${text.slice(0, limit)}…` : text;
-}
 function render(value: unknown, compact: boolean, depth = 0): string {
   if (value === null || value === undefined) return "None";
   if (Array.isArray(value)) {
     if (!value.length) return "None";
-    const count = compact ? 8 : value.length;
-    return [
-      ...value
-        .slice(0, count)
-        .map((item) => `- ${render(item, compact, depth + 1)}`),
-      ...(value.length > count ? [`… ${value.length - count} more`] : []),
-    ].join("\n");
+    return value
+      .map((item) => `- ${render(item, compact, depth + 1)}`)
+      .join("\n");
   }
-  if (!isRecord(value)) return clip(String(value), compact ? 360 : 100_000);
+  if (!isRecord(value)) return String(value);
   if (depth && typeof value.num === "number")
-    return `${"stage" in value ? "I" : "Z"}-${value.num} [${value.stage ?? value.status ?? ""}] ${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}`;
+    return `${"stage" in value ? "I" : "Z"}-${value.num} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}`;
   if (
     depth &&
     typeof value.id === "string" &&
@@ -34,7 +27,7 @@ function render(value: unknown, compact: boolean, depth = 0): string {
     ("title" in value || "name" in value)
   )
     return `${value.slug ?? value.id} · ${value.title ?? value.name}`;
-  if (depth > 4) return clip(JSON.stringify(value), 360);
+  if (depth > 4) return JSON.stringify(value);
   return (
     Object.entries(value)
       .filter(
@@ -49,23 +42,136 @@ function render(value: unknown, compact: boolean, depth = 0): string {
   );
 }
 
+const recordRows = (value: unknown) =>
+  Array.isArray(value) ? value.filter(isRecord) : [];
+const singleLine = (value: unknown) =>
+  String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+function timeText(name: string, data: RecordValue) {
+  if (name === "time.list") {
+    const rows = recordRows(data.entries);
+    return [
+      `${rows.length} time entries`,
+      ...rows.map(
+        ({
+          id,
+          person,
+          project,
+          task,
+          startedAt,
+          endedAt,
+          seconds,
+          description,
+        }) =>
+          [
+            id,
+            isRecord(person) ? `@${person.handle}` : "",
+            isRecord(project) ? project.slug : "",
+            isRecord(task) ? `Z-${task.num}` : "",
+            `${startedAt} → ${endedAt ?? "running"}`,
+            `${seconds}s`,
+            singleLine(description),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+      ),
+      ...(data.before
+        ? [
+            `More entries: repeat time.list with the same filters and "before":"${data.before}".`,
+          ]
+        : []),
+    ].join("\n");
+  }
+  if (name === "time.audit") {
+    const rows = recordRows(data.findings);
+    return [
+      `Audit ${data.from} to ${data.to} · ${rows.length} findings`,
+      ...rows.map(({ kind, severity, people, date, entries, tasks, numbers }) =>
+        [
+          `[${severity}] ${kind}`,
+          date,
+          Array.isArray(people)
+            ? people.map((handle) => `@${handle}`).join(", ")
+            : "",
+          Array.isArray(tasks) ? tasks.map((num) => `Z-${num}`).join(", ") : "",
+          Array.isArray(entries) ? entries.join(", ") : "",
+          isRecord(numbers)
+            ? Object.entries(numbers)
+                .map(([key, value]) => `${key}=${value}`)
+                .join(", ")
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      ),
+    ].join("\n");
+  }
+  if (name === "time.week") {
+    const rows = recordRows(data.rows);
+    return [
+      `@${data.actor} · week ${data.week} [${data.state}] · ${data.totalSeconds}s`,
+      `Rows show seconds per day: ${Array.isArray(data.days) ? data.days.join(", ") : ""}`,
+      ...rows.map(({ project, task, seconds }) =>
+        [
+          isRecord(project) ? project.slug : "no project",
+          isRecord(task) ? `Z-${task.num} ${task.title}` : "",
+          Array.isArray(seconds) ? seconds.join(", ") : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      ),
+    ].join("\n");
+  }
+}
+
 export function formatResult(
   name: string,
   data: unknown,
   { compact = false } = {},
 ) {
+  if (Array.isArray(data) && name === "docs.list")
+    return recordRows(data)
+      .map(({ name, title }) => `${name} · ${singleLine(title)}`)
+      .join("\n");
+  if (Array.isArray(data) && name === "actor.list")
+    return recordRows(data)
+      .map(
+        ({ handle, name, kind }) =>
+          `@${handle} · ${singleLine(name)} · ${kind}`,
+      )
+      .join("\n");
   if (isRecord(data)) {
+    const timing = compact ? timeText(name, data) : undefined;
+    if (timing !== undefined) return timing;
     if (name === "docs.get" && typeof data.markdown === "string")
       return data.markdown;
     if (name === "doc.get" && typeof data.bodyMd === "string")
-      return `${data.title} (${data.slug})\nProject: ${data.project ?? "none"}\n\n${data.bodyMd}`;
+      return `${data.title} (${data.slug})\nProject: ${data.project ?? "none"}\nUpdated at: ${data.updatedAt}\n\n${data.bodyMd}`;
     if (
       (name === "task.get" || name === "task.block") &&
       typeof data.num === "number"
     ) {
       const heading = `Z-${data.num} [${data.status}] ${data.title}`;
-      if (name === "task.block")
-        return `${heading}\nBlocker: ${data.blocker}\nStatus remains ${data.status}.`;
+      if (name === "task.block") {
+        const mentions = isRecord(data.mentions) ? data.mentions : {};
+        return [
+          heading,
+          `Blocker: ${data.blocker}`,
+          `Status remains ${data.status}.`,
+          ...(Array.isArray(mentions.notified) && mentions.notified.length
+            ? [
+                `Notified: ${mentions.notified.map((handle) => `@${handle}`).join(", ")}`,
+              ]
+            : []),
+          ...(Array.isArray(mentions.unresolved) && mentions.unresolved.length
+            ? [
+                `Unresolved mentions: ${mentions.unresolved.map((handle) => `@${handle}`).join(", ")}. Look up handles with actor.list.`,
+              ]
+            : []),
+        ].join("\n");
+      }
       return [
         heading,
         `Assignee: ${data.assignee ?? "unassigned"}\nProject: ${data.project ?? "none"}\nBlocker: ${data.blocker ?? "none"}`,
@@ -119,14 +225,29 @@ export function formatResult(
         },
         compact,
       );
-      return `${idea}\n${compact ? clip(text, 4800) : text}`;
+      return `${idea}\n${text}`;
     }
     if (name === "prime") {
       const actor = isRecord(data.actor) ? data.actor : {};
       const { actor: _, skill, ...rest } = data;
-      return `@${actor.handle} (${actor.kind})\n${render(rest, compact)}${isRecord(skill) ? `\nSkill: zack docs get ${skill.name} or zack_docs get ${skill.name} (${skill.path})` : ""}`;
+      if (compact && isRecord(rest.ideen))
+        rest.ideen = {
+          ...rest.ideen,
+          note: 'Use zack_idea, zack_experiment or zack_playbook with action "list".',
+        };
+      if (compact && rest.portfolio)
+        rest.portfolio = 'Use zack_asset with action "overview" or "map".';
+      const skillTip = !isRecord(skill)
+        ? ""
+        : compact
+          ? `\nSkill: zack_docs with {"action":"get","name":"${skill.name}"}`
+          : `\nSkill: zack docs get ${skill.name} (${skill.path})`;
+      const more =
+        compact && rest.moreTasks
+          ? "\nMore tasks: zack_task action list, mine true, offset 20."
+          : "";
+      return `@${actor.handle} (${actor.kind})\n${render(rest, compact)}${skillTip}${more}`;
     }
   }
-  const text = render(data, compact);
-  return compact ? clip(text, 3600) : text;
+  return render(data, compact);
 }

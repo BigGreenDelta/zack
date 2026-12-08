@@ -243,7 +243,7 @@ const prime = defineOp({
           overdueExperiments: runningExps.filter(
             (e) => e.dueOn !== null && e.dueOn < todayDate,
           ).length,
-          note: "Ideenbörse: zack idea list, zack experiment list, zack playbook list (Vorlagen für Validierung).",
+          note: "Ideenbörse operations: idea.list, experiment.list and playbook.list.",
         },
         ...(since
           ? {
@@ -256,8 +256,7 @@ const prime = defineOp({
             }
           : {}),
         writingRules,
-        portfolio:
-          "Use asset.overview or zack asset overview for the portfolio. asset.map shows its connections.",
+        portfolio: "Portfolio operations: asset.overview and asset.map.",
         skill: { name: "skill", path: "/skills/zack/SKILL.md" },
       };
     });
@@ -301,133 +300,153 @@ const search = defineOp({
       )
       .orderBy(desc(s.event.at))
       .limit(1);
-    const [tasks, projects, docs, ideas, portfolio] = await Promise.all([
-      ctx.db
-        .select({
-          num: s.task.num,
-          title: s.task.title,
-          status: s.task.status,
-          project: s.project.slug,
-        })
-        .from(s.task)
-        .leftJoin(s.project, eq(s.task.projectId, s.project.id))
-        .where(
-          and(
-            inArray(s.task.status, [
-              "draft",
-              "backlog",
-              "todo",
-              "doing",
-              "review",
-              "done",
-            ]),
-            or(
-              taskId,
-              taskTitle,
-              searchLike(s.task.body, query),
-              exists(
-                ctx.db
-                  .select({ id: s.comment.id })
-                  .from(s.comment)
-                  .where(
-                    and(
-                      eq(s.comment.taskId, s.task.id),
-                      searchLike(s.comment.body, query),
+    const [tasks, projects, docs, ideas, portfolio, actors] = await Promise.all(
+      [
+        ctx.db
+          .select({
+            num: s.task.num,
+            title: s.task.title,
+            status: s.task.status,
+            project: s.project.slug,
+          })
+          .from(s.task)
+          .leftJoin(s.project, eq(s.task.projectId, s.project.id))
+          .where(
+            and(
+              inArray(s.task.status, [
+                "draft",
+                "backlog",
+                "todo",
+                "doing",
+                "review",
+                "done",
+              ]),
+              or(
+                taskId,
+                taskTitle,
+                searchLike(s.task.body, query),
+                exists(
+                  ctx.db
+                    .select({ id: s.comment.id })
+                    .from(s.comment)
+                    .where(
+                      and(
+                        eq(s.comment.taskId, s.task.id),
+                        searchLike(s.comment.body, query),
+                      ),
                     ),
-                  ),
+                ),
               ),
             ),
-          ),
-        )
-        .orderBy(
-          sql`case when ${taskId} then 0
+          )
+          .orderBy(
+            sql`case when ${taskId} then 0
                    when ${searchLike(s.task.title, query, true)} then 1
                    when ${taskTitle} then 2 else 3 end`,
-          desc(s.task.updatedAt),
-          s.task.num,
-        )
-        .limit(max),
-      ctx.db
-        .select({
-          slug: s.project.slug,
-          name: s.project.name,
-          tier: s.project.tier,
-        })
-        .from(s.project)
-        .where(
-          and(
-            isNull(s.project.archivedAt),
-            or(
-              projectTitle,
-              searchLike(s.project.slug, query),
-              searchLike(s.project.statusText, query),
+            desc(s.task.updatedAt),
+            s.task.num,
+          )
+          .limit(max),
+        ctx.db
+          .select({
+            slug: s.project.slug,
+            name: s.project.name,
+            tier: s.project.tier,
+          })
+          .from(s.project)
+          .where(
+            and(
+              isNull(s.project.archivedAt),
+              or(
+                projectTitle,
+                searchLike(s.project.slug, query),
+                searchLike(s.project.statusText, query),
+              ),
             ),
-          ),
-        )
-        .orderBy(
-          sql`case when ${projectSlug} then 0
+          )
+          .orderBy(
+            sql`case when ${projectSlug} then 0
                    when ${searchLike(s.project.name, query, true)} then 1
                    when ${projectTitle} then 2 else 3 end`,
-          desc(
-            sql`greatest(${s.project.createdAt}, ${s.project.statusAt}, (${latestProjectEvent}))`,
-          ),
-          s.project.slug,
-        )
-        .limit(max),
-      ctx.db
-        .select({ slug: s.doc.slug, title: s.doc.title })
-        .from(s.doc)
-        .where(
-          and(
-            isNull(s.doc.archivedAt),
-            or(
-              docSlug,
-              searchLike(s.doc.slug, query),
-              docTitle,
-              searchLike(s.doc.bodyMd, query),
+            desc(
+              sql`greatest(${s.project.createdAt}, ${s.project.statusAt}, (${latestProjectEvent}))`,
             ),
-          ),
-        )
-        .orderBy(
-          sql`case when ${docSlug} then 0
+            s.project.slug,
+          )
+          .limit(max),
+        ctx.db
+          .select({ slug: s.doc.slug, title: s.doc.title })
+          .from(s.doc)
+          .where(
+            and(
+              isNull(s.doc.archivedAt),
+              or(
+                docSlug,
+                searchLike(s.doc.slug, query),
+                docTitle,
+                searchLike(s.doc.bodyMd, query),
+              ),
+            ),
+          )
+          .orderBy(
+            sql`case when ${docSlug} then 0
                    when ${searchLike(s.doc.title, query, true)} then 1
                    when ${docTitle} then 2 else 3 end`,
-          desc(s.doc.updatedAt),
-          s.doc.slug,
-        )
-        .limit(max),
-      ctx.db
-        .select({
-          num: s.idea.num,
-          title: s.idea.title,
-          stage: s.idea.stage,
-        })
-        .from(s.idea)
-        .where(
-          and(
-            isNull(s.idea.archivedAt),
-            eq(s.idea.draft, false),
-            or(
-              ideaIdCond,
-              ideaTitle,
-              searchLike(s.idea.summary, query),
-              searchLike(s.idea.briefProblem, query),
-              searchLike(s.idea.briefSolution, query),
-              searchLike(s.idea.notesMd, query),
+            desc(s.doc.updatedAt),
+            s.doc.slug,
+          )
+          .limit(max),
+        ctx.db
+          .select({
+            num: s.idea.num,
+            title: s.idea.title,
+            stage: s.idea.stage,
+          })
+          .from(s.idea)
+          .where(
+            and(
+              isNull(s.idea.archivedAt),
+              eq(s.idea.draft, false),
+              or(
+                ideaIdCond,
+                ideaTitle,
+                searchLike(s.idea.summary, query),
+                searchLike(s.idea.briefProblem, query),
+                searchLike(s.idea.briefSolution, query),
+                searchLike(s.idea.notesMd, query),
+              ),
             ),
-          ),
-        )
-        .orderBy(
-          sql`case when ${ideaIdCond} then 0
+          )
+          .orderBy(
+            sql`case when ${ideaIdCond} then 0
                    when ${searchLike(s.idea.title, query, true)} then 1
                    when ${ideaTitle} then 2 else 3 end`,
-          desc(s.idea.updatedAt),
-          s.idea.num,
-        )
-        .limit(max),
-      searchPortfolio(ctx, query, max),
-    ]);
-    return { tasks, projects, docs, ideas, ...portfolio };
+            desc(s.idea.updatedAt),
+            s.idea.num,
+          )
+          .limit(max),
+        searchPortfolio(ctx, query, max),
+        ctx.db
+          .select({
+            handle: s.actor.handle,
+            name: s.actor.name,
+            kind: s.actor.kind,
+          })
+          .from(s.actor)
+          .where(
+            and(
+              isNull(s.actor.disabledAt),
+              or(
+                searchLike(s.actor.handle, query.replace(/^@/, "")),
+                searchLike(s.actor.name, query),
+              ),
+            ),
+          )
+          .orderBy(s.actor.handle)
+          .limit(max),
+      ],
+    );
+    return { tasks, projects, docs, ideas, ...portfolio, actors };
   },
 });
 

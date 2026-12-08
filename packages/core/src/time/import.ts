@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
-import { conflict, validation } from "../errors.ts";
+import { conflict, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import {
@@ -306,6 +306,15 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       ...(warning.length ? { warnings: warning } : {}),
     });
   }
+  const targetClients = new Map<
+    string,
+    {
+      project: typeof s.project.$inferSelect;
+      clockifyId: string;
+      clientId: string | null | undefined;
+      sourceId: string;
+    }
+  >();
   for (const row of input.projects ?? []) {
     const rule = input.map?.projects?.[row.id];
     const warnings: string[] = [];
@@ -366,16 +375,10 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
         : null;
     if (row.clientId && !clientId && !noClient)
       validation("Include the Clockify client's record in the batch.");
+    const requestedClient =
+      overrides?.client === null ? null : (clientId ?? undefined);
     const project = match
-      ? !match.externalRef ||
-        (!match.clientId && clientId) ||
-        (overrides?.client === null && match.clientId)
-        ? await ctx.audit.update("project", match, {
-            externalRef: match.externalRef ?? external(row.id),
-            clientId:
-              overrides?.client === null ? null : (match.clientId ?? clientId),
-          })
-        : match
+      ? match
       : await ctx.audit.insert("project", {
           name: targetName,
           slug: await availableHandle(
@@ -393,6 +396,23 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
           billable: row.billable,
           hourlyRateCents: money(row.rate),
         });
+    const target = targetClients.get(project.id);
+    if (!target) {
+      targetClients.set(project.id, {
+        project,
+        clockifyId: row.id,
+        clientId: requestedClient,
+        sourceId: row.id,
+      });
+    } else if (requestedClient !== undefined) {
+      if (target.clientId !== undefined && target.clientId !== requestedClient)
+        conflict(
+          `Clockify projects ${target.sourceId} and ${row.id} specify different clients for Zack project "${project.slug}".`,
+          "Give both mappings the same client rule or map them to separate Zack projects.",
+        );
+      target.clientId = requestedClient;
+      target.sourceId = row.id;
+    }
     if (noClient)
       warnings.push("The Clockify client is not assigned to this import.");
     if (match) {
@@ -421,6 +441,31 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       action: match ? "match" : "create",
       ...(warnings.length ? { warnings } : {}),
     });
+  }
+  // Resolve each project once, after all incoming rows agree on its client.
+  const resolvedProjects = new Map<string, typeof s.project.$inferSelect>();
+  for (const { project, clockifyId, clientId } of targetClients.values()) {
+    const targetClient =
+      clientId === null ? null : (project.clientId ?? clientId ?? null);
+    const externalRef = project.externalRef ?? external(clockifyId);
+    const resolved =
+      project.clientId === targetClient && project.externalRef === externalRef
+        ? project
+        : await ctx.audit.update("project", project, {
+            clientId: targetClient,
+            externalRef,
+          });
+    resolvedProjects.set(project.id, resolved);
+  }
+  for (const row of plan.projects) {
+    const project = projects.get(row.clockifyId);
+    if (!project) continue;
+    const resolved = found(
+      resolvedProjects.get(project.id),
+      "Imported project",
+    );
+    projects.set(row.clockifyId, resolved);
+    row.clientId = resolved.clientId;
   }
   for (const row of input.people ?? []) {
     const email = row.email?.trim().toLowerCase() ?? "";

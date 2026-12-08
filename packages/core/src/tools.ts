@@ -104,7 +104,9 @@ function publicField(field: Field): Field {
   if (
     variants &&
     variants.length > 1 &&
-    variants.some(({ type }) => type === "array")
+    (variants.some(({ type }) => type === "array") ||
+      (variants.some(({ type }) => type === "integer") &&
+        variants.some(({ type }) => type === "string")))
   )
     return { description: field.description, anyOf: variants.map(publicField) };
   const variant =

@@ -112,7 +112,11 @@ async function location(client: keyof typeof roots) {
   if (client !== "codex" || (await entries(preferred)) !== undefined)
     return preferred;
   const legacy = join(homedir(), ".agents", "skills", "zack");
-  return (await installed(legacy)).state !== "missing" ? legacy : preferred;
+  return (await installed(legacy)).state !== "missing" ||
+    (await installed(join(dirname(legacy), ".zack-skill.backup"))).state ===
+      "managed"
+    ? legacy
+    : preferred;
 }
 
 export async function inspectSkills(url: string) {

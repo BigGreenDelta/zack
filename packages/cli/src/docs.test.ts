@@ -15,6 +15,83 @@ const words = (value: string) =>
     ([, double, single, plain]) => double ?? single ?? plain,
   );
 
+function checkGuideName(op: string, input: unknown) {
+  if (
+    op !== "docs.get" ||
+    !input ||
+    typeof input !== "object" ||
+    !("name" in input)
+  )
+    return;
+  const guide = String(input.name).replace(/\.md$/, "");
+  expect(
+    guide === "operations" || docs.has(guide),
+    `Unknown docs.get guide ${guide}.`,
+  ).toBe(true);
+}
+
+async function checkMcp(
+  toolName: string,
+  input: Record<string, unknown>,
+  context: string,
+) {
+  const tool = tools.get(toolName);
+  expect(tool, `${context}: Unknown MCP tool ${toolName}.`).toBeDefined();
+  if (!tool) return;
+  const advertised = await fromJsonSchema(tool.inputSchema)[
+    "~standard"
+  ].validate(input);
+  expect(
+    advertised.issues,
+    `${context}: rejected by advertised schema: ${toolName}`,
+  ).toBeUndefined();
+  const resolved = await tool.resolve(input);
+  checkGuideName(resolved.op.name, resolved.input);
+}
+
+function checkRest(opName: string, input: unknown, context: string) {
+  const op = ops.get(opName);
+  expect(
+    op?.input.safeParse(input).success,
+    `${context}: invalid REST operation or input for ${opName}.`,
+  ).toBe(true);
+  checkGuideName(opName, input);
+}
+
+it("validates the fenced setup requests", async () => {
+  const setup = docs.get("setup")?.markdown ?? "";
+  const restBlock = setup.split("## REST path")[1] ?? "";
+  const requests = [
+    ...restBlock.matchAll(
+      /--data '([^']+)'[^\n]*\n[^\n]+\/api\/v1\/op\/([\w.]+)/g,
+    ),
+  ];
+  expect(requests, "Expected the fenced REST request.").toHaveLength(1);
+  for (const [, json, name] of requests)
+    checkRest(name, JSON.parse(json), "setup REST");
+  const calls = [...setup.matchAll(/^rpc '([^']+)'$/gm)].map(([, json]) =>
+    JSON.parse(json),
+  );
+  expect(calls.map(({ method }) => method)).toEqual([
+    "initialize",
+    "notifications/initialized",
+    "tools/list",
+    "tools/call",
+  ]);
+  expect(calls.every(({ jsonrpc }) => jsonrpc === "2.0")).toBe(true);
+  expect(calls[0].params.protocolVersion).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(setup).toContain(
+    `-H 'MCP-Protocol-Version: ${calls[0].params.protocolVersion}'`,
+  );
+  expect(setup).toContain("-H 'Accept: application/json, text/event-stream'");
+  expect(setup).toMatch(/--data-binary "\$1" https?:\/\/[^\s]+\/mcp\n/);
+  expect(calls[0].params.clientInfo).toMatchObject({
+    name: expect.any(String),
+    version: expect.any(String),
+  });
+  await checkMcp(calls[3].params.name, calls[3].params.arguments, "setup MCP");
+});
+
 it("requires a bundled guide for each registry area", () => {
   const covered = new Set(
     [...docs.values()].flatMap(({ markdown }) =>
@@ -93,6 +170,7 @@ describe.each([...docs.values()])(
         );
         const op = ops.get(command.op.name);
         const parsed = op?.input.safeParse(input);
+        checkGuideName(command.op.name, input);
         if (parsed && !parsed.success)
           throw new Error(`${name}: zack ${example}: ${parsed.error.message}`);
       }
@@ -108,30 +186,14 @@ describe.each([...docs.values()])(
       for (const [, toolName, json] of markdown.matchAll(
         /`(zack_[a-z][a-z0-9_]*)` with `(\{[^`\n]+\})`/g,
       )) {
-        const tool = tools.get(toolName);
-        if (!tool) continue;
-        const advertised = await fromJsonSchema(tool.inputSchema)[
-          "~standard"
-        ].validate(JSON.parse(json));
-        expect(
-          advertised.issues,
-          `${name}: rejected by advertised schema: ${toolName} ${json}`,
-        ).toBeUndefined();
-        await expect(
-          tool.resolve(JSON.parse(json)),
-          `${name}: ${toolName} ${json}`,
-        ).resolves.toBeDefined();
+        await checkMcp(toolName, JSON.parse(json), name);
       }
       for (const [, opName, json] of markdown.matchAll(
         /POST `?\/api\/v1\/op\/([\w.]+)`?(?: with `(\{[^`\n]+\})`)?/g,
       )) {
         const op = ops.get(opName);
         expect(op, `${name}: Unknown REST operation ${opName}.`).toBeDefined();
-        if (json)
-          expect(
-            op?.input.safeParse(JSON.parse(json)).success,
-            `${name}: ${opName} ${json}`,
-          ).toBe(true);
+        if (json) checkRest(opName, JSON.parse(json), name);
       }
       if (
         !name.includes("/") &&
