@@ -181,7 +181,12 @@ describe.each([...docs.values()])(
           async () => "",
         );
         const op = ops.get(command.op.name);
-        const parsed = op?.input.safeParse(input);
+        const values =
+          input.id === "<id>" &&
+          command.op.input.properties?.id?.format === "uuid"
+            ? { ...input, id: "00000000-0000-4000-8000-000000000001" }
+            : input;
+        const parsed = op?.input.safeParse(values);
         checkGuideName(command.op.name, input);
         if (parsed && !parsed.success)
           throw new Error(`${name}: zack ${example}: ${parsed.error.message}`);
