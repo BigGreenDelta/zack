@@ -284,6 +284,7 @@ impl State {
                 self.worker = None;
                 self.capture = crate::transcripts::Capture::default();
                 self.voice = crate::voice::Voice::default();
+                self.compose = crate::composer::Form::default();
                 self.model = Model::default();
                 self.panel = None;
                 self.composer = false;

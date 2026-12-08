@@ -222,7 +222,7 @@ impl State {
         let Some(attachment) = &self.voice.attachment else {
             return;
         };
-        let mut payload = serde_json::to_value(task).expect("serializable task");
+        let mut payload = task.payload();
         let fields = payload.as_object_mut().expect("task object");
         fields.remove("status");
         if fields.get("title").and_then(Value::as_str) == Some("") {
