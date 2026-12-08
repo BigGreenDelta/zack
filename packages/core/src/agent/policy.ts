@@ -88,7 +88,9 @@ const alwaysConfirm = new Set([
 export function agentMayUse(op: ManifestEntry) {
   return (
     !refused.has(op.name) &&
-    !/^(?:request\.|secret\.|agent\.(?:profile|action-policy)$)/.test(op.name)
+    !/^(?:key\.|request\.|secret\.|agent\.(?:profile|action-policy)$)/.test(
+      op.name,
+    )
   );
 }
 

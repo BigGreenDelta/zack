@@ -124,7 +124,11 @@ async function insertRequest(
   return ctx.audit.insert("request", { ...input, runId: run?.id ?? null });
 }
 
-async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
+export async function notifyOwner(
+  ctx: RunContext,
+  row: Request,
+  rerouted = false,
+) {
   const recipientId = row.reviewerId ?? row.ownerId;
   const [recipient] = await ctx.db
     .select()
@@ -203,7 +207,7 @@ async function requestOwner(ctx: OpContext) {
   return owner;
 }
 
-async function limitRequests(ctx: OpContext) {
+export async function limitRequests(ctx: OpContext) {
   const recent = await ctx.db
     .select({ id: request.id })
     .from(request)
@@ -536,6 +540,8 @@ const answer = defineOp({
     if (row.handoff && row.targetId)
       conflict("Use request.decide to review an agent handoff.");
     if (row.approval) {
+      if (row.approval.resource === "ssh" && ctx.actor.role !== "owner")
+        forbidden("Only the workspace owner can confirm an SSH fingerprint.");
       if (
         !verdict ||
         credential ||
@@ -1634,11 +1640,13 @@ export async function consumeRequestApproval(
   ctx: RunContext,
   id: string,
   payload: z.output<typeof approvalPayload>,
+  resource?: "bundle",
 ) {
   const row = await requestById(ctx, id, true);
   const { fingerprint } = freezeApproval(payload);
   if (
     row.requesterId !== ctx.actor.id ||
+    row.approval?.resource !== resource ||
     !row.approval?.payload ||
     row.approval.fingerprint !== fingerprint
   )

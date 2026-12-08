@@ -36,6 +36,7 @@ const groups = {
   link: "Portfolio connections",
   win: "Portfolio proof points",
   request: "Questions and replies. See docs.get requests",
+  key: "Ask for bundle access. Use zack keys run locally.",
   routine: "Recurring tasks and run evidence",
 };
 

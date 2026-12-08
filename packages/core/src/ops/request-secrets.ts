@@ -9,6 +9,7 @@ import { z } from "zod";
 import { request, requestSecret } from "../db/schema.ts";
 import { conflict, forbidden, OpError, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { activeDeviceGrant } from "./key-pickup.ts";
 import { assertRequestTaskVisible } from "./request-access.ts";
 
 type Secret = typeof requestSecret.$inferSelect;
@@ -103,12 +104,18 @@ export const getSecret = defineOp({
     if (!row.sealed || Date.parse(row.expiresAt) <= +ctx.now)
       conflict("The credential has expired or was already fetched.");
     const [parent] = await ctx.db
-      .select({ secretRef: request.secretRef, taskId: request.taskId })
+      .select({
+        secretRef: request.secretRef,
+        taskId: request.taskId,
+        approval: request.approval,
+      })
       .from(request)
       .where(eq(request.id, row.requestId));
     if (parent?.secretRef !== row.id)
       forbidden("This credential is no longer attached to the request.");
     await assertRequestTaskVisible(ctx, parent.taskId);
+    if (parent.approval?.resource === "bundle")
+      await activeDeviceGrant(ctx, { id: row.requestId });
     if (ctx.via === "mcp")
       return {
         ref: input.ref,

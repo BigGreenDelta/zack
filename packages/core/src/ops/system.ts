@@ -47,6 +47,7 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
+import { expireKeyLeases } from "./keys.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
 import {
   listLinks,
@@ -1169,6 +1170,7 @@ const sweep = defineOp({
     await sweepRoutines(ctx);
     await sweepRequests(ctx);
     await expireCredentials(ctx);
+    await expireKeyLeases(ctx);
     return result;
   },
 });

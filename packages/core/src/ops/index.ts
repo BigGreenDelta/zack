@@ -22,6 +22,8 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { configuredStore } from "./key-bundles.ts";
+import { keyOps } from "./keys.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -65,6 +67,7 @@ export const operations = [
   ...portfolioEvidenceOps,
   ...routineOps,
   ...requestOps,
+  ...keyOps,
   getSecret,
   revokeSecret,
 ] as const;
@@ -146,6 +149,7 @@ export async function invokeOpWithEvents(
         : 'Read docs.get with {"name":"operations"} or GET /api/v1/ops to choose an operation.',
     );
   }
+  if (name.startsWith("key.")) configuredStore();
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
   if (ctx.readonly && operation.kind !== "read")
