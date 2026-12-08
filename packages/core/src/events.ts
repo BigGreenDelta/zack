@@ -73,6 +73,8 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  request: s.request,
+  request_secret: s.requestSecret,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -103,6 +105,10 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     return rest;
   }
   if (entity === "push_subscription") return { id: row.id };
+  if (entity === "request_secret") {
+    const { sealed: _sealed, ...rest } = row;
+    return rest;
+  }
   if (entity === "file") {
     const { data: _data, ...rest } = row;
     return rest;
@@ -259,6 +265,8 @@ export class Audit {
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
     if (change.irreversible) return;
+    if (entity === "request_secret")
+      conflict("Credential delivery and expiry are irreversible.");
     if (entity === "push_subscription")
       conflict("Manage push devices through the push operations.");
     const table: Identifiable = tables[entity];

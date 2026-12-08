@@ -4,6 +4,7 @@ import { AgentList, allAgentsQuery } from "../../agents/AgentList";
 import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
 import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
+import { RequestLog } from "../../inbox/RequestCards";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/agents")({
@@ -82,6 +83,9 @@ function Agents() {
           hint="Jeder Agent hat ein eigenes Kürzel und eigene Tokens. So siehst du im Verlauf, wer was getan hat."
         >
           <AgentList requested={neu === true} />
+        </Section>
+        <Section id="agent-requests" title="Offene Anfragen">
+          <RequestLog />
         </Section>
         <Section
           id="my-tokens"

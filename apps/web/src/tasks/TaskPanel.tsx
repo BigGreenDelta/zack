@@ -1,3 +1,4 @@
+import { RequestLog } from "../inbox/RequestCards";
 import { Link, useSearch } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
@@ -675,6 +676,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <Suggestions task={task} />
         <Links task={task} />
         <TaskRunHistory task={task.num} />
+        <RequestLog task={task.num} />
         <Comments task={task} />
         <History num={task.num} />
       </div>

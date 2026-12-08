@@ -64,6 +64,9 @@ export async function runNotify(
   let options: string[] = [];
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
+  let requestId: string | undefined;
+  let approvalChoices: ("yes" | "no")[] = [];
+  let handoffDecisions: ("once" | "always" | "deny")[] = [];
 
   if (typeof payload.event === "string") {
     const [event] = await db
@@ -101,6 +104,39 @@ export async function runNotify(
     if (!item || item.clearedAt) return true;
     itemId = item.id;
     recipient = await actorById(runtime, item.actorId);
+    if (item.requestId && recipient) {
+      const [row] = await db.select().from(schema.request).where(eq(schema.request.id, item.requestId));
+      if (!row || row.answeredAt || (row.prompt || row.targetId) && Date.parse(row.deadline) <= Date.now()) return true;
+      requestId = row.id;
+      const [author, target] = await Promise.all([actorById(runtime, row.requesterId), actorById(runtime, row.targetId)]);
+      const q = row.question;
+      const deadline = new Intl.DateTimeFormat("de-DE", {
+        dateStyle: "short", timeStyle: "short", timeZone: tz(),
+      }).format(new Date(row.deadline));
+      lines = [
+        `*${row.handoff ? "Übergabe" : "Frage"} von @${escapeSlack(author?.handle ?? "agent")}${target ? ` an @${escapeSlack(target.handle)}` : ""}* · <${config.appUrl}/inbox?r=${row.id}|In Zack öffnen>`,
+        escapeSlack(q.activity),
+        escapeSlack(q.blocker),
+        `*${escapeSlack(q.question)}*`,
+        ...(row.prompt ? [escapeSlack(row.prompt.cwd), `Sitzung ${escapeSlack(row.prompt.session)}`]
+          : row.approval || row.action || row.clarify ? []
+          : row.handoff ? [`Fertig, wenn: ${escapeSlack(row.handoff.evidenceNeeded)}`]
+          : [`Empfohlen: ${escapeSlack(q.recommended)} · ${escapeSlack(q.reason)}`]),
+        `Ohne Antwort bis ${deadline}: ${escapeSlack(q.fallback)}`,
+      ];
+      if (row.approval) {
+        lines.push(`Zur Prüfung: ${escapeSlack(row.approval.evidence)}`);
+        if (!row.approval.file) {
+          approvalChoices = ["yes", "no"];
+          options = ["Ja, freigeben", "Nein"];
+        }
+      } else if (row.action) options = ["Erledigt"];
+      else if (row.handoff && target) {
+        handoffDecisions = row.handoff.capability ? ["once", "always", "deny"] : ["once", "deny"];
+        const labels = { once: "Einmal erlauben", always: "Für diese Art immer erlauben", deny: "Ablehnen" };
+        options = handoffDecisions.map((decision) => labels[decision]);
+      } else options = q.options;
+    } else {
     [task] = item.taskId
       ? await db
           .select()
@@ -265,6 +301,7 @@ export async function runNotify(
       }
     }
   }
+    }
   const slackUser = await slackUserFor(db, client, config, recipient);
   if (!slackUser) return true;
   // Post and recover in the DM channel itself; history does not take a user id.
@@ -275,7 +312,7 @@ export async function runNotify(
   let state = job.state as { actions?: string[]; group?: string } | null;
   if (!state?.actions) {
     const actions: string[] = [];
-    const meta = itemId ? { inboxItem: itemId } : null;
+    const meta = itemId && !requestId ? { inboxItem: itemId } : null;
     for (const button of buttons)
       actions.push(
         (
@@ -292,15 +329,17 @@ export async function runNotify(
         ).id,
       );
     const group = crypto.randomUUID();
-    for (const option of options)
+    for (const [index, option] of options.entries())
       actions.push(
         (
           await createAction(db, {
             kind: "inbox",
             actorId: recipient.id,
-            op: "task.answer",
-            input: { id: task?.num, answer: option },
-            label: `Antwort: ${option}`,
+            op: handoffDecisions.length ? "request.decide" : requestId ? "request.answer" : "task.answer",
+            input: handoffDecisions.length ? { id: requestId, decision: handoffDecisions[index] }
+              : approvalChoices.length ? { id: requestId, verdict: approvalChoices[index] }
+              : requestId ? { id: requestId, reply: option } : { id: task?.num, answer: option },
+            label: handoffDecisions.length ? option : `Antwort: ${option}`,
             meta: { ...meta, group },
           })
         ).id,

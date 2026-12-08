@@ -15,6 +15,8 @@ export type OpContext = {
   via: (typeof via.enumValues)[number];
   now: Date;
   clock?: () => Date;
+  signal?: AbortSignal;
+  revalidate?: () => Promise<void>;
   readonly?: boolean;
   origin?: string;
   /**

@@ -3188,6 +3188,7 @@ const playbookCreate = defineOp({
       .max(60)
       .optional()
       .describe("Short duration display label (e.g. '1–2 Wochen')."),
+    approvalSteps: z.array(slug).max(12).optional().describe("Human-set step tags requiring Freigabe."),
     steps: oneOrMany(playbookStepSchema, 20)
       .optional()
       .describe("Ordered task templates spawned on experiment start."),
@@ -3211,6 +3212,7 @@ const playbookCreate = defineOp({
       typicalDurationDays: input.typicalDurationDays,
       durationLabel: input.durationLabel ?? `${input.typicalDurationDays} Tage`,
       steps: input.steps ?? [],
+      approvalSteps: input.approvalSteps,
       notice: input.notice ?? null,
       builtIn: false,
       creatorId: ctx.actor.id,
@@ -3234,6 +3236,7 @@ const playbookUpdate = defineOp({
     defaultThreshold: z.string().trim().min(1).max(300).optional(),
     typicalDurationDays: z.number().int().min(1).max(180).optional(),
     durationLabel: z.string().trim().min(1).max(60).optional(),
+    approvalSteps: z.array(slug).max(12).optional().describe("Human-set step tags requiring Freigabe."),
     steps: oneOrMany(playbookStepSchema, 20).optional(),
     notice: z.string().trim().max(1200).nullable().optional(),
   }),
@@ -3270,6 +3273,7 @@ const playbookCopy = defineOp({
       typicalDurationDays: source.typicalDurationDays,
       durationLabel: source.durationLabel,
       steps: source.steps,
+      approvalSteps: source.approvalSteps,
       notice: source.notice,
       builtIn: false,
       creatorId: ctx.actor.id,

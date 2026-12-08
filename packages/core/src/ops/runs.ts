@@ -1,3 +1,4 @@
+import { requireStand } from "./task-stand.ts";
 import { and, desc, eq, gt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
@@ -279,6 +280,7 @@ const finish = defineOp({
       !(t3 && outcome === "blocked") && (!!run.cancelRequestedAt || !current);
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
+    if (!cancelled) requireStand(ctx, task, run.id);
     const state = cancelled
       ? "cancelled"
       : outcome === "done"

@@ -44,4 +44,6 @@ export {
   loginRemoved,
   provisionActor,
 } from "./ops/people.ts";
+export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";
+export { consumeRequestApproval } from "./ops/requests.ts";
 export { resumeSources } from "./ops/sources.ts";
