@@ -382,7 +382,28 @@ fn rail(state: &State, reduced: bool) -> El {
         rail = if state.auth_busy() {
             rail.child(label("Abmelden …", META, muted()).role("status"))
         } else {
-            rail.child(quiet_button("Abmelden", "sign-out", State::sign_out))
+            let rail = rail.child(quiet_button("Abmelden", "sign-out", State::sign_out));
+            if state.sign_in.local_sign_out_available {
+                rail.child(
+                    col()
+                        .gap(4.0)
+                        .child(
+                            label(
+                                "Widerrufe danach den Geräte-Token im Web unter Agents.",
+                                META,
+                                muted(),
+                            )
+                            .wrap(),
+                        )
+                        .child(quiet_button(
+                            "Nur lokal abmelden",
+                            "sign-out-local",
+                            State::sign_out_locally,
+                        )),
+                )
+            } else {
+                rail
+            }
         };
     }
     rail

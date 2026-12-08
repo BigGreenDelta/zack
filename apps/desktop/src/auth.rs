@@ -20,6 +20,7 @@ pub struct SignIn {
     pub email: TextEdit,
     pub code: TextEdit,
     pub sent_to: Option<String>,
+    pub local_sign_out_available: bool,
     job: Option<Receiver<Result<Outcome, String>>>,
 }
 
@@ -27,7 +28,8 @@ enum Outcome {
     Loaded(Option<Config>),
     CodeSent(String),
     SignedIn(Config),
-    SignedOut(Option<String>),
+    RevocationUnconfirmed,
+    SignedOut { local_only: bool },
 }
 
 fn client() -> Result<Client, String> {
@@ -217,10 +219,24 @@ impl State {
     pub fn sign_out(&mut self, _: &mut Tx) {
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
-                // Remove local access even when offline. Report a failed remote revocation.
-                let revocation = revoke(&config).err();
+                if revoke(&config).is_err() {
+                    return Ok(Outcome::RevocationUnconfirmed);
+                }
                 config.remove()?;
-                Ok(Outcome::SignedOut(revocation))
+                Ok(Outcome::SignedOut { local_only: false })
+            });
+        }
+    }
+
+    pub fn sign_out_locally(&mut self, _: &mut Tx) {
+        if let Some(config) = self
+            .config
+            .clone()
+            .filter(|_| self.sign_in.local_sign_out_available)
+        {
+            self.auth_job(move || {
+                config.remove()?;
+                Ok(Outcome::SignedOut { local_only: true })
             });
         }
     }
@@ -248,7 +264,12 @@ impl State {
                 self.sign_in.sent_to = Some(email);
                 tx.focus("login-code", true);
             }
-            Ok(Outcome::SignedOut(revocation)) => {
+            Ok(Outcome::RevocationUnconfirmed) => {
+                self.sign_in.local_sign_out_available = true;
+                self.error = Some("Zum Abmelden braucht Zack eine Verbindung zum Server.".into());
+            }
+            Ok(Outcome::SignedOut { local_only }) => {
+                self.sign_in = SignIn::default();
                 self.config = None;
                 self.worker = None;
                 self.model = Model::default();
@@ -259,7 +280,8 @@ impl State {
                 self.undo = None;
                 self.flight = None;
                 self.sync_error = None;
-                self.error = revocation.map(|_| "Lokal abgemeldet. Widerrufe den Geräte-Token bei Bedarf im Web unter Agents.".into());
+                self.error =
+                    local_only.then(|| "Widerrufe den Geräte-Token im Web unter Agents.".into());
                 self.focus_login(tx);
             }
             Ok(Outcome::Loaded(None)) => self.focus_login(tx),

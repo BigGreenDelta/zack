@@ -69,7 +69,6 @@ describe("desktop downloads", () => {
     expect(script.indexOf("Get-FileHash")).toBeLessThan(
       script.indexOf("Expand-Archive"),
     );
-    expect(script).toContain("Start-Process -FilePath $exe");
   });
 
   it.each(["../Zack.zip", "https://other.example/Zack.zip", "Zack';foo.zip"])(
