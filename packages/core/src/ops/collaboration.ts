@@ -252,7 +252,7 @@ export async function listInbox(
 ) {
   // Blocker: someone waits for this person. Record: an agent noted its
   // own work; nobody waits, it is listed after the blockers.
-  const role = inboxRoleSql(s.inboxItem.kind, s.task, creator, assignee);
+  const role = inboxRoleSql(s.inboxItem, s.task, creator, assignee);
   const fromKind = sql<
     "human" | "agent" | null
   >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
@@ -321,6 +321,10 @@ export async function listInbox(
       createdAt: s.inboxItem.createdAt,
       clearedAt: s.inboxItem.clearedAt,
       action: s.inboxItem.action,
+      // Facts the card's role depends on (inbox-cards.ts); not listed.
+      creatorKind: creator.kind,
+      creatorOwnerId: creator.ownerId,
+      assigneeOwnerId: assignee.ownerId,
       // Blocker: someone waits for this person. Record: an agent noted its
       // own work; nobody waits, it is listed apart and never counted.
       role,
@@ -420,7 +424,14 @@ export async function listInbox(
   );
   // Every row of a card shares the card's role; what waits comes first.
   return stamped
-    .map((row) => ({ ...row, role: roles.get(row.card) ?? row.role }))
+    .map(
+      ({
+        creatorKind: _kind,
+        creatorOwnerId: _owner,
+        assigneeOwnerId: _assignee,
+        ...row
+      }) => ({ ...row, role: roles.get(row.card) ?? row.role }),
+    )
     .sort((a, b) => Number(a.role === "record") - Number(b.role === "record"));
 }
 

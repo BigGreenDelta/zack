@@ -38,6 +38,11 @@ export type InboxRowFacts = {
   from?: string | null;
   sourceId?: string | null;
   createdAt?: string | null;
+  /** Who made the task the row is about, and for which person that maker works. */
+  creatorKind?: string | null;
+  creatorOwnerId?: string | null;
+  /** The person the assignee works for (an agent's owner). */
+  assigneeOwnerId?: string | null;
 };
 
 /** The fields of a request the role depends on (a request row has them). */
@@ -110,6 +115,27 @@ export function inboxCardKey(row: InboxRowFacts) {
   return `item:${row.id}`;
 }
 
+const minute = 60_000;
+
+/**
+ * A task an agent made for the person it works for (or another agent of that
+ * person) goes onto their list without asking: the row says so, it does not
+ * wait. Not for a task someone else made, and not for one handed back with a
+ * comment. The row does not tell whether the agent created the task
+ * confirmed or assigned it later: both are the agent putting work on its own
+ * person's list on their word (the circle rule, ops/records.ts).
+ */
+function ownAgentAssignment(row: InboxRowFacts, viewerId: string) {
+  return (
+    row.kind === "assigned" &&
+    !row.commentId &&
+    row.creatorKind === "agent" &&
+    !!row.creatorOwnerId &&
+    (row.creatorOwnerId === viewerId ||
+      row.creatorOwnerId === row.assigneeOwnerId)
+  );
+}
+
 function requestRole(
   request: InboxRequestFacts | null | undefined,
   viewerId: string,
@@ -160,7 +186,8 @@ export function inboxRowRole(
   if (row.portfolioSuggestionId) return "blocker";
   if (taskKinds.has(row.kind)) {
     if (row.task == null && row.idea == null) return "record";
-    return row.kind === "draft" && row.record ? "record" : "blocker";
+    if (row.kind === "draft") return row.record ? "record" : "blocker";
+    return ownAgentAssignment(row, viewerId) ? "record" : "blocker";
   }
   if (row.kind === "time_submitted") return row.week ? "blocker" : "record";
   return "record";
@@ -178,7 +205,6 @@ export function inboxRowRole(
  */
 export const burstGapMinutes = 20;
 export const burstSpanHours = 2;
-const minute = 60_000;
 
 export const isBurstCard = (card: string) => card.startsWith("burst:");
 

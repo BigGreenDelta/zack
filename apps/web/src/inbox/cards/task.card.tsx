@@ -42,6 +42,7 @@ const text = {
     assigned: "Übernimmst du das?",
     draft: "Auf deinen Plan setzen?",
     note: "Festschreiben oder verwerfen",
+    placed: "Auf deiner Liste",
     approval: "Als fertig gemeldet. Freigeben?",
     suggestion: "Änderung übernehmen?",
     proof: "Als Erfolg festhalten?",
@@ -62,6 +63,9 @@ const text = {
     note: (who: string) =>
       `${who} hat das für die eigene Arbeit notiert. Nichts wartet auf dich.`,
     assigned: (who: string) => `${who} hat dir diese Aufgabe gegeben.`,
+    // An agent put work on its own person's list: nothing waits for them.
+    placed: (who: string) =>
+      `${who} hat das für dich angelegt. Nichts wartet auf dich.`,
     answer: (who: string) => `${who} wartet auf deine Antwort.`,
     approval: (who: string) => `${who} meldet das als fertig.`,
     expiry: "Liegt im Backlog und läuft ab, wenn du nichts tust.",
@@ -83,6 +87,7 @@ const text = {
         : `Läuft in ${left} ${left === 1 ? "Tag" : "Tagen"} ab. Noch relevant?`,
   option: {
     accept: ["Annehmen", "Heute"],
+    seen: ["Gesehen", "Bleibt, wie es ist"],
     backlog: ["Backlog", "für später"],
     pass: ["Weitergeben …", undefined],
     decline: ["Zurückgeben", "an Absender"],
@@ -108,6 +113,7 @@ const text = {
       to ? `Weitergegeben an @${to}` : "Zuweisung entfernt",
     today: "In Heute",
     accepted: "Angenommen",
+    seen: "Gesehen",
     backlog: "In den Backlog",
     later: "Später",
     declined: "Zurückgegeben",
@@ -340,11 +346,12 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       const steps = clears(["assigned", "answer"], "accepted");
 
       options = [
-        option(text.option.accept, {
+        option(noted ? text.option.seen : text.option.accept, {
           tone: "primary",
           swipe: "right",
           run: () =>
-            lead.status === "backlog"
+            // A note only needs seeing; the task stays as the agent made it.
+            lead.status === "backlog" && !noted
               ? actions.run({
                   task,
                   name: "task.status",
@@ -353,7 +360,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                   chain: steps,
                   undoLabel: text.undo.today,
                 })
-              : clearOnly(steps, text.undo.accepted),
+              : clearOnly(steps, noted ? text.undo.seen : text.undo.accepted),
         }),
         option(text.option.backlog, {
           run: () =>
@@ -657,15 +664,17 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         ? text.ask.note
         : kind === "expiry"
           ? text.expiry(left)
-          : kind === "assigned" || kind === "answer"
-            ? text.ask.assigned
-            : proposal && proof
-              ? text.ask.proof
-              : proposal
-                ? text.ask.suggestion
-                : kind === "idea_draft" && lead.sourceId
-                  ? text.ask.idea_draft_source
-                  : text.ask[kind as keyof typeof text.ask];
+          : kind === "assigned" && noted
+            ? text.ask.placed
+            : kind === "assigned" || kind === "answer"
+              ? text.ask.assigned
+              : proposal && proof
+                ? text.ask.proof
+                : proposal
+                  ? text.ask.suggestion
+                  : kind === "idea_draft" && lead.sourceId
+                    ? text.ask.idea_draft_source
+                    : text.ask[kind as keyof typeof text.ask];
     const dueOn = lead.dueOn ?? lead.experimentDueOn ?? lead.revisitOn;
     const due = kind === "expiry" ? lead.expiresAt?.slice(0, 10) : dueOn;
     const handle =
@@ -694,9 +703,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ? `${who} hat dir die Aufgabe zurückgegeben.`
       : kind === "draft" && noted
         ? text.why.note(who)
-        : typeof whyOf === "function"
-          ? whyOf(who)
-          : whyOf;
+        : kind === "assigned" && noted
+          ? text.why.placed(who)
+          : typeof whyOf === "function"
+            ? whyOf(who)
+            : whyOf;
     const draft = kind === "draft" || kind === "idea_draft" || proof;
 
     return {

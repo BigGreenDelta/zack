@@ -32,10 +32,10 @@ const text = {
   ask: "Alle übernehmen oder erst durchsehen?",
   askPicked: (count: number, rest: number) =>
     `${count} ausgewählt, ${rest} weitere offen.`,
-  all: "Alle auf den Plan setzen",
+  all: "Alle übernehmen",
   allHint: (count: number) => `${count} Aufgaben`,
   discardAll: "Alle verwerfen",
-  take: (count: number) => `${count} auf den Plan setzen`,
+  take: (count: number) => `${count} übernehmen`,
   takeHint: "Der Rest bleibt hier",
   discardRest: "Rest verwerfen",
   discardRestHint: (count: number) => `${count} Entwürfe`,

@@ -269,3 +269,78 @@ it("counts a burst of drafts as one card on every surface", async () => {
   expect(lines).toHaveLength(pile.length);
   expect(lines.filter((line) => line.includes("12 Entwürfe"))).toHaveLength(1);
 });
+
+it("does not count what an agent put on its own person's list, on any surface", async () => {
+  const before = waitingCards(
+    await callOp(context(owner), "inbox.list", { includeAllKinds: true }),
+  );
+  // The owner's own agents put tasks on the owner's list: nothing waits.
+  const second = await agent("second-helper", owner);
+  await callOp(context(helper), "task.create", {
+    title: "Eigene Notiz vom Helfer",
+    assignee: owner.handle,
+    confirmed: true,
+  });
+  await callOp(context(second), "task.create", {
+    title: "Eigene Notiz vom zweiten Helfer",
+    assignee: owner.handle,
+    confirmed: true,
+  });
+  // A colleague and the colleague's agent give the owner work: that waits.
+  await callOp(context(colleague), "task.create", {
+    title: "Kollegin gibt Arbeit",
+    assignee: owner.handle,
+  });
+  const stranger = await agent("stranger", colleague);
+  await callOp(context(stranger), "task.create", {
+    title: "Fremder Agent gibt Arbeit",
+    assignee: owner.handle,
+    confirmed: true,
+  });
+
+  const rows = await callOp(context(owner), "inbox.list", {
+    includeAllKinds: true,
+  });
+  const roleOf = (title: string) =>
+    rows.filter((row) => row.title === title).map((row) => row.role);
+  expect(roleOf("Eigene Notiz vom Helfer")).not.toContain("blocker");
+  expect(roleOf("Eigene Notiz vom zweiten Helfer")).not.toContain("blocker");
+  expect(roleOf("Kollegin gibt Arbeit")).toContain("blocker");
+  expect(roleOf("Fremder Agent gibt Arbeit")).toContain("blocker");
+  expect(
+    rows.filter((row) => row.title?.startsWith("Eigene Notiz")),
+  ).not.toHaveLength(0);
+
+  const pile = waitingCards(rows);
+  expect(pile).toHaveLength(before.length + 2);
+
+  const device = await callOp(context(owner), "push.subscribe", {
+    endpoint: "https://fcm.googleapis.com/fcm/send/owner-own",
+    p256dh: "A".repeat(87),
+    auth: "B".repeat(22),
+    device: "owner-own",
+  });
+  await Promise.all(jobs.splice(0));
+  send.mockClear();
+  await callOp(context(owner), "push.test", { id: device.id });
+  await Promise.all(jobs.splice(0));
+  const [, payload] = send.mock.calls[0];
+  expect(JSON.parse(payload).notification.app_badge).toBe(String(pile.length));
+
+  const data = await today({ db: database.db, bus: new EventBus() }, owner);
+  expect(waitingCards(data.inbox)).toHaveLength(pile.length);
+  const [, waiting] = todayBlocks(config, data);
+  const [heading, ...lines] = (
+    waiting as { text: { text: string } }
+  ).text.text.split("\n");
+  expect(heading).toBe(`*Wartet auf dich (${pile.length})*`);
+  expect(lines).toHaveLength(pile.length);
+  expect(lines.join("\n")).not.toContain("Eigene Notiz");
+
+  // The agent briefing counts the same cards, kind by kind.
+  const brief = await callOp(context(owner), "prime", {});
+  const counted = Object.values(
+    (brief as { inbox: Record<string, number> }).inbox,
+  ).reduce((sum, count) => sum + count, 0);
+  expect(counted).toBe(pile.length);
+});

@@ -41,7 +41,7 @@ export async function scanNotifications(runtime: Runtime) {
     .where(
       and(
         isNull(schema.inboxItem.clearedAt),
-        sql`${inboxRoleSql(schema.inboxItem.kind, schema.task, queuedCreator, queuedAssignee)} = 'record'`,
+        sql`${inboxRoleSql(schema.inboxItem, schema.task, queuedCreator, queuedAssignee)} = 'record'`,
       ),
     );
   await runtime.db.execute(sql`
