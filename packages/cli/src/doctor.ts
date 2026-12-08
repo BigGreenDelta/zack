@@ -3,6 +3,7 @@ import {
   type Credentials,
   fetchApi,
   getConfig,
+  getCredentials,
   invoke,
   normalizeUrl,
   RemoteError,
@@ -136,20 +137,38 @@ export async function doctor() {
       });
     }
   }
-  if (!config.token)
+  let credentials: Credentials | null = null;
+  try {
+    credentials = reachable ? await getCredentials() : null;
+  } catch {
+    // Reported as a missing credential below.
+  }
+  if (!config.token && !config.connected)
     add(
       "token",
-      "Zack token missing.",
+      "Not connected.",
       3,
-      "Set ZACK_TOKEN or run zack login --url <origin> in your terminal.",
+      "Run zack connect and send your human the approval link.",
     );
-  if (!reachable || !url || !config.token) return { checks, actor, exit };
-
-  const credentials: Credentials = { url, token: config.token };
+  else if (reachable && !credentials)
+    add(
+      "token",
+      "This connection was disconnected or expired.",
+      3,
+      "Run zack connect and send your human the approval link.",
+    );
+  if (!reachable || !url || !credentials) return { checks, actor, exit };
   try {
     actor = await invoke(credentials, "me", {});
-    const who = actor as { handle: string; kind: string };
-    add("token", `${who.handle} (${who.kind})`);
+    const who = actor as {
+      handle: string;
+      kind: string;
+      connection?: { access: string };
+    };
+    add(
+      "token",
+      `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
+    );
   } catch (error) {
     const auth =
       error instanceof RemoteError &&
@@ -159,7 +178,7 @@ export async function doctor() {
       auth ? "Token rejected." : "Could not verify the token.",
       auth ? 3 : 6,
       auth
-        ? `Run zack login --url ${url} with an active token. Update ZACK_TOKEN if it is set.`
+        ? "Run zack connect and send your human the approval link. Update ZACK_TOKEN if it is set."
         : "Check the Zack API and retry zack doctor.",
     );
     return { checks, actor, exit };

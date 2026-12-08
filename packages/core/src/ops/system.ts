@@ -40,7 +40,7 @@ import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
-import { writingRules } from "../rules.ts";
+import { agentHabits, writingRules } from "../rules.ts";
 import {
   checkTimeChange,
   isTimeOwner,
@@ -430,6 +430,7 @@ const prime = defineOp({
               moreChanges: changes.length > 20,
             }
           : {}),
+        ...(ctx.actor.kind === "agent" ? { habits: agentHabits } : {}),
         writingRules,
         ...(areas.asse
           ? { portfolio: "Portfolio operations: asset.overview and asset.map." }
@@ -1008,6 +1009,13 @@ const revert = defineOp({
         ),
       );
     const { event, author } = found(row, "Event");
+    // Approvals, access and disconnects belong to their owner on the Agents
+    // page; history must not reopen or raise them.
+    if (event.changes.some(({ entity }) => entity === "agent_connection"))
+      forbidden(
+        "Agent connections cannot be changed through history.",
+        "Change or disconnect the agent under Agents.",
+      );
     if (touchesKeys(event.changes))
       validation(
         "Key changes cannot be undone from history. Use the key operations instead: grant, revoke, set or restore.",

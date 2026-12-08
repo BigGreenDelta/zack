@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { requireAccess } from "../access.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
@@ -1137,6 +1138,10 @@ const setStatus = defineOp({
       .describe("One-line proof for done."),
   }),
   async handler(ctx, { id, status, note }) {
+    // Agents cannot restore from the trash: for a connection it counts as
+    // deleting, which needs the highest level.
+    if (status === "trash")
+      requireAccess(ctx, "task.status trash", "destructive");
     const task = await getTask(ctx, id);
     const closing = status === "done" && task.status !== "done";
     if (closing && ctx.actor.kind === "agent" && !note)

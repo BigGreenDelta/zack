@@ -375,6 +375,10 @@ async function prepareDispatch(
     conflict("A human must assign this task to the agent before it can run.");
   if (dispatch.rejected === "instructions")
     conflict("A human must write instructions before this task can run.");
+  if (dispatch.rejected === "owner")
+    conflict(
+      "This agent only runs work its own person assigned; they can allow other members' work under Agents.",
+    );
   const { scope } = dispatch;
   const previous =
     task.previousRun?.projectId === task.projectId ? task.previousRun : null;
@@ -405,6 +409,14 @@ async function prepareDispatch(
     })),
     ...(instructions.stand
       ? [{ name: "context-stand", value: JSON.stringify(instructions.stand) }]
+      : []),
+    ...(instructions.edited
+      ? [
+          {
+            name: "context-edited",
+            value: JSON.stringify(instructions.edited),
+          },
+        ]
       : []),
     ...(instructions.clarifications
       ? [

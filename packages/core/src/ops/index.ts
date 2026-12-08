@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requireAccess } from "../access.ts";
 import { namespaceArea } from "../area-definitions.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
@@ -30,6 +31,7 @@ import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
+import { connectionOps } from "./connections.ts";
 import { idempotent, type OpContext } from "./define.ts";
 import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
@@ -40,7 +42,7 @@ import { ideaOps } from "./ideas.ts";
 import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
 import { keyOps } from "./keys.ts";
-import { currentWriteActor, peopleOps } from "./people.ts";
+import { currentWriter, peopleOps } from "./people.ts";
 import { planOps } from "./plan.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -69,6 +71,7 @@ export const operations = [
   ...deleteContentOps,
   ...deleteIdeaOps,
   ...deletePortfolioOps,
+  ...connectionOps,
   ...pushOps,
   ...systemOps,
   ...runOps,
@@ -228,6 +231,17 @@ export async function invokeOpWithEvents(
     if (ctx.readonly && operation.kind !== "read")
       throw new OpError("forbidden", "Only read operations are available.");
   };
+  // Disconnecting itself or declaring what it can do needs no access level.
+  const own = input as Record<string, unknown> | null;
+  const aboutItself =
+    !!ctx.connectionId &&
+    own?.id === ctx.connectionId &&
+    (name === "connection.revoke" ||
+      (name === "connection.update" &&
+        Object.keys(own).every(
+          (key) => key === "id" || key === "capabilities",
+        )));
+  if (!aboutItself) requireAccess(ctx, name, operation.kind);
   try {
     if (ctx.deadline) remainingTime(ctx.deadline);
     const identity = (at: string) => ({
@@ -255,10 +269,23 @@ export async function invokeOpWithEvents(
     const result = await writeTransaction(
       ctx.db,
       async (db) => {
-        const current = await currentWriteActor(ctx, db);
+        const { actor: current, scopes } = await currentWriter(
+          ctx,
+          db,
+          name,
+          operation.kind,
+          aboutItself,
+        );
         await checkArea(db);
         const now = ctx.clock?.() ?? ctx.now;
-        const opContext = { ...ctx, actor: current, now, db, afterCommit };
+        const opContext = {
+          ...ctx,
+          actor: current,
+          scopes,
+          now,
+          db,
+          afterCommit,
+        };
         if (ctx.deadline) {
           remainingTime(ctx.deadline);
           ctx.deadline.onWriteStart?.();
