@@ -10,9 +10,10 @@ export const builtins = {
     example: "zack doctor --json",
   },
   skills: {
-    usage: "skills install|update|remove [--client claude-code|codex|cursor]",
+    usage:
+      "skills install|update|uninstall|remove|list [--client claude-code|codex|cursor|gemini] [--only <names>] [--list] [--hooks]",
     summary:
-      "Manage Zack's agent skill in supported clients' home directories.",
+      "Manage Zack's agent skill set and session-start hooks in supported clients.",
     example: "zack skills install",
   },
   commands: {

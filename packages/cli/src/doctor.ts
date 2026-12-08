@@ -9,7 +9,7 @@ import {
 } from "./client.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
 
-import { inspectSkills } from "./skills.ts";
+import { inspectSkillSet } from "./skill-set.ts";
 
 export async function doctor() {
   const checks: {
@@ -57,14 +57,16 @@ export async function doctor() {
   }
   if (reachable && url) {
     try {
-      const states = await inspectSkills(url);
+      const states = await inspectSkillSet(url);
       const issues = states.filter(
         ({ state }) =>
           state === "outdated" ||
           state === "unmanaged" ||
           state === "other host",
       );
-      const current = states.some(({ state }) => state === "current");
+      const current = states.some(
+        ({ state }) => state === "current" || state === "modified",
+      );
       checks.push({
         name: "skills",
         advisory: true,
