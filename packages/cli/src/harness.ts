@@ -195,7 +195,7 @@ export function parseHarnesses(value: unknown): Record<string, Harness> {
         (!strings(raw.capabilities) ||
           raw.capabilities.length > 16 ||
           raw.capabilities.some(
-            (label) =>
+            (label: string) =>
               !/^[a-z][a-z0-9:-]{0,39}$/.test(label) ||
               (!raw.desktop &&
                 ["computer-use", "signed-in-browser"].includes(label)),
