@@ -635,7 +635,7 @@ function DayList({
   const [split, setSplit] = useState<Entry>();
   const pin = usePin();
   // What Zack saw you do that day and nobody tracked yet: dashed, never saved unasked.
-  const suggestions =
+  const seen =
     useQuery({
       ...opQuery("time.suggest_day", { date: day }),
       enabled: day <= today,
@@ -643,6 +643,24 @@ function DayList({
   const sorted = [...entries].sort((a, b) =>
     a.startedAt.localeCompare(b.startedAt),
   );
+  // Only what fits: one thing at a time, never over tracked time. Overlapping
+  // suggestions would each become an entry over the same minutes.
+  const suggestions: Suggestion[] = [];
+  let free = 0;
+  for (const item of [...seen].sort((a, b) =>
+    a.startedAt.localeCompare(b.startedAt),
+  )) {
+    const start = Date.parse(item.startedAt);
+    const end = Date.parse(item.endedAt);
+    const tracked = sorted.some(
+      (entry) =>
+        start < (entry.endedAt ? Date.parse(entry.endedAt) : Date.now()) &&
+        end > Date.parse(entry.startedAt),
+    );
+    if (start < free || tracked) continue;
+    suggestions.push(item);
+    free = end;
+  }
   const now = Date.now();
   const rows: Row[] = [];
   let previous: { end: number; entry: Entry } | undefined;
@@ -779,9 +797,9 @@ function DayList({
   let index = -1;
   return (
     <section aria-label={title} className="space-y-2">
-      <div className="flex items-center justify-between gap-2 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1">
         <h2 className="text-title font-semibold">{title}</h2>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {entries.length > 1 && (
             <Button
               size="sm"

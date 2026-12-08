@@ -215,8 +215,10 @@ export function TimeLine({
     if (!phrase || busy || timer?.busy) return;
     setMessage("");
     try {
+      // The shown reading may still be the previous text's while the new one
+      // loads; Enter always acts on what is typed now.
       const parsed: Parsed =
-        preview && wanted === phrase
+        preview && wanted === phrase && !query.isPlaceholderData
           ? preview
           : await op("time.parse", { text: phrase, day });
       await run(parsed, active >= 0 ? parsed.choices[active] : undefined);
