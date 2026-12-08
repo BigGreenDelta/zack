@@ -24,7 +24,7 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
-import { currentWriteActor, peopleOps } from "./people.ts";
+import { currentWriter, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
@@ -177,7 +177,13 @@ export async function invokeOpWithEvents(
     const result = await writeTransaction(
       ctx.db,
       async (db) => {
-        const current = await currentWriteActor(ctx, db);
+        const { actor: current, scopes } = await currentWriter(
+          ctx,
+          db,
+          name,
+          operation.kind,
+          aboutItself,
+        );
         const now = ctx.clock?.() ?? ctx.now;
         const audit = new Audit(db, identity(now.toISOString()));
         if (ctx.deadline) {
@@ -185,7 +191,7 @@ export async function invokeOpWithEvents(
           ctx.deadline.onWriteStart?.();
         }
         const data = await operation.run(
-          { ...ctx, actor: current, now, db, audit, afterCommit },
+          { ...ctx, actor: current, scopes, now, db, audit, afterCommit },
           input,
         );
         await audit.flush(operation.summary);

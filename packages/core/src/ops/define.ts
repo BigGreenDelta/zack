@@ -25,6 +25,11 @@ export type OpContext = {
   scopes?: readonly string[];
   /** The agent connection a request came through, if any. */
   connectionId?: string;
+  /**
+   * The connection's scopes now, read under the write lock; null when it
+   * ended. Writes check these, not the ones read at authentication.
+   */
+  currentScopes?: (db: Db) => Promise<readonly string[] | null>;
   /** Approves and revokes OAuth grants; set by the web server. */
   grants?: GrantService;
   deadline?: DispatchDeadline;

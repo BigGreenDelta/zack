@@ -1,7 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { levelOf } from "../access.ts";
+import { levelOf, requireAccess } from "../access.ts";
+import type { OpKind } from "../contract.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
@@ -57,6 +58,32 @@ export async function currentWriteActor(ctx: OpContext, db: Db) {
   if (!current || current.disabledAt)
     forbidden("This actor is disabled or no longer exists.");
   return current;
+}
+
+/**
+ * The writer and its access, both read under the write lock: a disconnect or
+ * downgrade that committed while the request waited applies to this write.
+ */
+export async function currentWriter(
+  ctx: OpContext,
+  db: Db,
+  name: string,
+  kind: OpKind,
+  aboutItself = false,
+) {
+  const actor = await currentWriteActor(ctx, db);
+  if (!ctx.currentScopes) {
+    if (!aboutItself) requireAccess(ctx, name, kind);
+    return { actor, scopes: ctx.scopes };
+  }
+  const scopes = await ctx.currentScopes(db);
+  if (!scopes)
+    throw new OpError(
+      "unauthorized",
+      "This agent is not connected to Zack (disconnected, expired or not yet approved).",
+    );
+  if (!aboutItself) requireAccess({ ...ctx, scopes }, name, kind);
+  return { actor, scopes };
 }
 
 export async function actorForUser(db: Db, userId: string) {

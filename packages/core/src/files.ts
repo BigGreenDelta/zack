@@ -6,6 +6,7 @@ import { forbidden, found, validation } from "./errors.ts";
 import { Audit } from "./events.ts";
 import type { OpContext, RunContext } from "./ops/define.ts";
 import { stamp } from "./ops/fields.ts";
+import { currentWriter } from "./ops/people.ts";
 import { isTimeOwner } from "./time/access.ts";
 
 export const maxFileSize = 10 * 1024 * 1024;
@@ -28,11 +29,7 @@ export async function storeFile(
   input: { name: string; mime: string; data: Buffer },
 ) {
   const result = await writeTransaction(ctx.db, async (db) => {
-    const current = await db.query.actor.findFirst({
-      where: eq(s.actor.id, ctx.actor.id),
-    });
-    if (!current || current.disabledAt)
-      forbidden("This actor is disabled or no longer exists.");
+    await currentWriter(ctx, db, "file upload", "write");
     const audit = new Audit(db, {
       actorId: ctx.actor.id,
       via: ctx.via,

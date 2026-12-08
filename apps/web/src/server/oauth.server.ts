@@ -109,14 +109,14 @@ export async function oauthActor(
 }
 
 /**
- * The agent behind a still-live connection, read inside the write
- * transaction (the row is share-locked), so a disconnect that commits first
- * stops the write.
+ * The agent behind a still-live connection and its scopes now, read inside
+ * the write transaction (the row is share-locked), so a disconnect or a
+ * downgrade that commits first applies to the write.
  */
 export async function connectedAgent(db: Db, connectionId: string) {
   const owner = alias(s.actor, "owner");
   const [row] = await db
-    .select({ agent: s.actor })
+    .select({ agent: s.actor, scopes: s.agentConnection.scopes })
     .from(s.agentConnection)
     .innerJoin(s.actor, eq(s.actor.id, s.agentConnection.agentId))
     .innerJoin(owner, eq(owner.id, s.agentConnection.ownerId))
@@ -132,7 +132,7 @@ export async function connectedAgent(db: Db, connectionId: string) {
       ),
     )
     .for("share", { of: s.agentConnection });
-  return row?.agent ?? null;
+  return row ?? null;
 }
 
 /** RFC 9728 challenge: where to find the authorization server, what to ask for. */
