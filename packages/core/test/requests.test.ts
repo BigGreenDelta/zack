@@ -7,11 +7,13 @@ import {
   callOp,
   EventBus,
   invokeOpWithEvents,
+  manifest,
   type OpContext,
   provisionActor,
   registerRequestSlot,
   schema,
 } from "../src/index.ts";
+import { groupedTools } from "../src/tools.ts";
 
 const start = new Date("2026-12-08T10:00:00Z");
 const at = (hours: number) => new Date(+start + hours * 3_600_000);
@@ -75,6 +77,31 @@ beforeAll(async () => {
 afterAll(async () => {
   vi.unstubAllEnvs();
   await database?.close();
+});
+
+it("reports which takeover field exceeded its limit and by how much", async () => {
+  const tool = groupedTools(manifest).find(
+    ({ name }) => name === "zack_request",
+  );
+  expect(tool).toBeDefined();
+  const input = {
+    instruction: "Prüfe die Vorschau.",
+    where: "https://portal.example.test",
+    deadline: at(1).toISOString(),
+  };
+  for (const field of ["instruction", "where"]) {
+    const invalid = { ...input, [field]: "a".repeat(161) };
+    const message = `${field}: Use at most 160 characters (received 161).`;
+    await expect(
+      callOp(ctx(requester), "request.takeover", invalid),
+    ).rejects.toMatchObject({ code: "validation", message });
+    await expect(
+      tool?.resolve({ action: "takeover", ...invalid }),
+    ).rejects.toMatchObject({
+      code: "validation",
+      message: `Invalid: ${message}`,
+    });
+  }
 });
 
 it("validates the question and keeps fallback and override across sessions", async () => {
