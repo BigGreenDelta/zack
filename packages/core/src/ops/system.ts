@@ -69,7 +69,7 @@ import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
   listTasks,
-  requireBigTaskDowngradeOwner,
+  requireBigTaskDowngradeHuman,
   transition,
 } from "./tasks.ts";
 
@@ -854,7 +854,7 @@ const revert = defineOp({
         change.after?.weight === "big" &&
         change.before.weight !== "big"
       )
-        requireBigTaskDowngradeOwner(ctx);
+        requireBigTaskDowngradeHuman(ctx);
       if (change.entity === "idea_round") {
         if (!change.before && change.after) {
           const [round] = await ctx.db

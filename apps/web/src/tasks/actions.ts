@@ -135,20 +135,17 @@ export function useTaskActions() {
       const timer = client.getQueryData<
         import("@zack/core").OpOutput<"time.status">
       >(opKey("time.status", {}))?.entry;
-      const next =
-        status === "done" && task.weight === "big" ? "review" : status;
+      // A person's status change is final; only agents' big work waits for review.
       return quiet(
         run({
           task,
           name: "task.status",
           input: { id: task.num, status },
-          patch: { status: next },
+          patch: { status },
           undoLabel:
-            next === "review"
-              ? "Zur Freigabe geschickt"
-              : next === "done" && timer?.task?.num === task.num
-                ? `${label} · Timer gestoppt`
-                : label,
+            status === "done" && timer?.task?.num === task.num
+              ? `${label} · Timer gestoppt`
+              : label,
         }),
       );
     };

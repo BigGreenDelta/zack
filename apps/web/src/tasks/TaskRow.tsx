@@ -55,7 +55,7 @@ export function TaskCheck({
 const weightMeaning: Record<TaskCard["weight"], string> = {
   easy: "kann ein Agent erledigen",
   hard: "braucht einen Menschen",
-  big: "braucht die Freigabe des Inhabers",
+  big: "schließt ein Mensch ab",
 };
 
 export type TaskRowProps = {

@@ -142,9 +142,9 @@ describe("blockers and records", () => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
     await expect(
-      callOp(context(), "task.approve", { id: ask.num }),
+      callOp(context(), "task.status", { id: ask.num, status: "done" }),
     ).resolves.toMatchObject({
-      status: "todo",
+      status: "done",
       unconfirmed: false,
       approvedBy: owner.id,
     });

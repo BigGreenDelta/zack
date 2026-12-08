@@ -61,18 +61,21 @@ export const options = z
   )
   .describe("Two to four distinct answer choices.");
 
+// [human, agent]. A person's text is never rejected for its length: the
+// interface may hint, the server does not refuse. Agents keep their caps.
 const textLimits = {
-  title: [120, 100],
-  body: [800, 600],
-  comment: [1500, 600],
-  timelineTitle: [120, 100],
-  timelineBody: [400, 300],
-  status: [600, 600],
+  title: [Infinity, 100],
+  body: [Infinity, 600],
+  comment: [Infinity, 600],
+  timelineTitle: [Infinity, 100],
+  timelineBody: [Infinity, 300],
+  status: [Infinity, 600],
   doc: [Infinity, 8000],
   docTitle: [Infinity, Infinity],
   ideaTitle: [140, 120],
   ideaShort: [600, 400],
   ideaNotes: [Infinity, 8000],
+  declineReason: [Infinity, 200],
 };
 export function checkText(
   ctx: OpContext,

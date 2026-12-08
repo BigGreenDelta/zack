@@ -7,16 +7,12 @@ import { useTaskActions } from "../tasks/actions";
 import { type TaskCard, type TaskFilter, timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
-import { Input } from "../ui/Input";
 import { IconChevron, IconTrash, IconUndo } from "../ui/icons";
 
 export const trashFilter: TaskFilter = { statuses: ["trash"], limit: 200 };
-/** Restoring needs a reason of at least this many characters. */
-const MIN_REASON = 3;
-
 /**
- * The trash heap, collapsed under the backlog. Getting something back out
- * should hurt a little: it takes a typed reason, stored as a comment.
+ * The trash heap, collapsed under the backlog. Getting something back out is
+ * one click, and undoable like any other action.
  */
 export function Trash() {
   const [open, setOpen] = useState(false);
@@ -65,25 +61,19 @@ function TrashRow({ task }: { task: TaskCard }) {
   const projects = useProjects();
   const actions = useTaskActions();
   const openTask = useOpenTask();
-  const [asking, setAsking] = useState(false);
-  const [reason, setReason] = useState("");
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
-  const ready = reason.trim().length >= MIN_REASON;
-  const reasonId = useId();
 
-  const restore = () => {
-    if (!ready) return;
-    setAsking(false);
-    void actions
+  // Errors are shown as a toast by the action runner.
+  const restore = () =>
+    actions
       .run({
         task,
         name: "task.restore",
-        input: { id: task.num, reason: reason.trim() },
+        input: { id: task.num },
         patch: { status: "backlog" },
         undoLabel: "Zurückgeholt",
       })
-      .catch(() => setAsking(true));
-  };
+      .catch(() => undefined);
 
   return (
     <div className="rounded-card px-3.5 py-2 hover-fine:bg-white/[0.02]">
@@ -106,53 +96,15 @@ function TrashRow({ task }: { task: TaskCard }) {
               : "Weggeworfen"}
           </span>
         </button>
-        {!asking && (
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<IconUndo size={14} />}
-            onClick={() => setAsking(true)}
-          >
-            Zurückholen
-          </Button>
-        )}
-      </div>
-      {asking && (
-        <form
-          className="flex items-center gap-2 py-1 pl-[30px] max-sm:flex-col max-sm:items-stretch max-sm:pl-0"
-          onSubmit={(event) => {
-            event.preventDefault();
-            restore();
-          }}
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<IconUndo size={14} />}
+          onClick={restore}
         >
-          <label htmlFor={reasonId} className="sr-only">
-            Warum soll die Aufgabe zurück?
-          </label>
-          <Input
-            id={reasonId}
-            autoFocus
-            value={reason}
-            maxLength={1500}
-            placeholder="Warum soll sie zurück?"
-            onChange={(event) => setReason(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setAsking(false);
-              }
-            }}
-            className="h-9 text-meta"
-          />
-          <div className="flex shrink-0 gap-2">
-            <Button size="md" variant="ghost" onClick={() => setAsking(false)}>
-              Abbrechen
-            </Button>
-            <Button size="md" type="submit" disabled={!ready}>
-              In den Backlog
-            </Button>
-          </div>
-        </form>
-      )}
+          Zurückholen
+        </Button>
+      </div>
     </div>
   );
 }

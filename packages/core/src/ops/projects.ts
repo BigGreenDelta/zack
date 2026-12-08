@@ -278,15 +278,19 @@ const create = defineOp({
         "Lowercase slug with hyphens. Derived from the name when omitted.",
       ),
     ...fields,
+    tier: fields.tier
+      .optional()
+      .describe("Project tier (default: the parent's, else produkt)."),
     color: fields.color.describe(
       "Display color. A top-level project gets a bead no other active one wears when omitted.",
     ),
   }),
-  async handler(ctx, { parent, client, slug: given, color, ...values }) {
-    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
+  async handler(ctx, { parent, client, slug: given, color, tier, ...rest }) {
+    if (rest.hourlyRateCents !== undefined) await timeOwner(ctx);
+    const parentProject = parent ? await validParent(ctx, parent) : null;
+    const values = { ...rest, tier: tier ?? parentProject?.tier ?? "produkt" };
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
-    const parentProject = parent ? await validParent(ctx, parent) : null;
     if (parentProject) sameAreaAsParent(values.tier, parentProject);
     const parentId = parentProject?.id ?? null;
     const clientId = client ? (await getClient(ctx, client)).id : null;
@@ -510,6 +514,9 @@ const timelineAdd = defineOp({
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
     ...timelineFields,
+    kind: timelineFields.kind
+      .default("note")
+      .describe("Timeline entry kind (default note)."),
   }),
   handler: addTimeline,
 });

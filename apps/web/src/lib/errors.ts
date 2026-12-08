@@ -10,6 +10,10 @@ type Known = [RegExp, string | ((match: RegExpExecArray) => string)];
 
 const known: Known[] = [
   [
+    /Too big: expected string to have <=(\d+) characters/,
+    (m) => `Zu lang: höchstens ${m[1]} Zeichen. Bitte kürzen.`,
+  ],
+  [
     /^Too many prose (paragraphs|sentences): (\d+) \(limit (\d+)\)/,
     (m) =>
       `Zu viel Fließtext: ${m[2]}/${m[3]} ${m[1] === "paragraphs" ? "Absätze" : "Sätze"}. Als Stichpunkte schreiben.`,
@@ -63,10 +67,6 @@ const known: Known[] = [
   [
     /^Only trashed tasks can be restored/,
     "Die Aufgabe liegt nicht mehr im Papierkorb.",
-  ],
-  [
-    /^Use task\.restore with a reason/,
-    "Zum Zurückholen aus dem Papierkorb brauchst du einen Grund.",
   ],
   [
     /^Only humans can restore/,

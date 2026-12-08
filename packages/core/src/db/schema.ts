@@ -406,7 +406,6 @@ export const project = pgTable(
       "project_time_values",
       sql`${t.hourlyRateCents} >= 0 and ${t.budgetMinutes} >= 0`,
     ),
-    check("project_status_length", sql`length(${t.statusText}) <= 600`),
   ],
 );
 export const source = pgTable(
@@ -511,10 +510,6 @@ export const task = pgTable(
     index().on(t.sourceId),
     index().on(t.ideaId),
     index().on(t.experimentId),
-    check(
-      "task_text_length",
-      sql`length(${t.title}) <= 120 and length(${t.body}) <= 800`,
-    ),
   ],
 );
 export const worker = pgTable(
@@ -657,10 +652,7 @@ export const comment = pgTable(
     resolvedAt: time("resolved_at"),
     resolvedBy: uuid("resolved_by").references(() => actor.id),
   },
-  (t) => [
-    index().on(t.taskId, t.createdAt),
-    check("comment_length", sql`length(${t.body}) <= 1500`),
-  ],
+  (t) => [index().on(t.taskId, t.createdAt)],
 );
 export const timeWeek = pgTable(
   "time_week",
@@ -1001,10 +993,6 @@ export const timelineEntry = pgTable(
     index().on(t.projectId, t.at),
     index().on(t.taskId),
     check("timeline_level", sql`${t.level} between 1 and 3`),
-    check(
-      "timeline_text_length",
-      sql`length(${t.title}) <= 120 and length(${t.body}) <= 400`,
-    ),
   ],
 );
 const bytes = customType<{ data: Buffer; driverData: Buffer }>({
@@ -1504,10 +1492,7 @@ export const ideaComment = pgTable(
     resolvedAt: time("resolved_at"),
     resolvedBy: uuid("resolved_by").references(() => actor.id),
   },
-  (t) => [
-    index().on(t.ideaId, t.createdAt),
-    check("idea_comment_length", sql`length(${t.body}) <= 1500`),
-  ],
+  (t) => [index().on(t.ideaId, t.createdAt)],
 );
 
 // Asse portfolio
