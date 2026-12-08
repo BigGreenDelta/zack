@@ -35,6 +35,7 @@ const groups = {
   link: "Portfolio connections",
   win: "Portfolio proof points",
   routine: "Recurring tasks and run evidence",
+  ai: "Background AI: budget, spend per job, model per tier",
 };
 
 function address(name: string) {

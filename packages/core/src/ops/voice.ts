@@ -5,10 +5,10 @@ import {
   normalizeEvidence,
 } from "../ai/batches.ts";
 import { createExtractor } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/run.ts";
 import { createTranscriber } from "../ai/transcribe.ts";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { getFile } from "../files.ts";
 import type { OpContext } from "./define.ts";
@@ -119,7 +119,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
   let generated: { title: string; body: string | null };
   try {
     const result = await extractBatches(
-      ctx.extractor ?? createExtractor(process.env),
+      ctx.extractor ?? createExtractor(ctx.db),
       {
         source: { ...source, text },
         uploader: ctx.actor.handle,
@@ -149,10 +149,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
     generated = { title: first.title, body };
   } catch (error) {
     const message =
-      error instanceof OpError &&
-      error.message.startsWith("KI nicht konfiguriert")
-        ? "KI für den Aufgabentext ist noch nicht eingerichtet."
-        : summaryFailed;
+      error instanceof AiUnavailable ? error.message : summaryFailed;
     await save({ status: "failed", error: message }, message);
     return;
   }

@@ -4,11 +4,29 @@ export type {
   Extractor,
 } from "./ai/index.ts";
 export {
+  AiExtractor,
   createExtractor,
   extractionResultSchema,
   FakeExtractor,
   registerExtractor,
 } from "./ai/index.ts";
+export type { AiJob, AiTier } from "./ai/jobs.ts";
+export { aiJobs } from "./ai/jobs.ts";
+export type { AiProvider, ModelInfo } from "./ai/provider.ts";
+export {
+  AnthropicProvider,
+  FakeAiProvider,
+  registerAiProvider,
+  textReply,
+} from "./ai/provider.ts";
+export type { AiContext } from "./ai/run.ts";
+export {
+  AiUnavailable,
+  callModel,
+  dataRule,
+  runJob,
+  runJobBatch,
+} from "./ai/run.ts";
 export type {
   Envelope,
   ErrorCode,

@@ -139,6 +139,7 @@ export const inboxKind = pgEnum("inbox_kind", [
   "idea_revisit",
   "idea_draft",
   "idea_suggestion",
+  "notice",
 ]);
 export const via = pgEnum("event_via", [
   "ui",
@@ -184,6 +185,8 @@ export const entity = pgEnum("event_entity", [
   "routine",
   "routine_run",
   "removed_login",
+  "workspace_setting",
+  "ai_tier",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -1490,4 +1493,81 @@ export const routineRun = pgTable(
       sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
     ),
   ],
+);
+
+// Background model use: one monthly budget, the resolved model per tier and a
+// ledger of every call. Owned by packages/core/src/ai.
+export const aiTierName = ["fast", "balanced", "deep"] as const;
+export type AiTierName = (typeof aiTierName)[number];
+export const workspaceSettingId = "00000000-0000-4000-8000-000000000002";
+export const workspaceSetting = pgTable(
+  "workspace_setting",
+  {
+    id: uuid("id").default(workspaceSettingId).primaryKey(),
+    createdAt: created(),
+    // US cents per calendar month (Europe/Berlin), the currency Anthropic bills in.
+    aiBudgetCents: integer("ai_budget_cents").notNull().default(3000),
+    // Owner override per tier: a model id used instead of the newest one.
+    aiTierModels: jsonb("ai_tier_models")
+      .$type<Partial<Record<AiTierName, string>>>()
+      .notNull()
+      .default({}),
+    // Month (YYYY-MM) in which the owner was last told about the soft or hard limit.
+    aiNotices: jsonb("ai_notices")
+      .$type<{ soft?: string; hard?: string }>()
+      .notNull()
+      .default({}),
+    // The last provider problem as one German sentence; cleared by the next good call.
+    aiProblem: text("ai_problem"),
+    aiProblemAt: time("ai_problem_at"),
+  },
+  (t) => [
+    check(
+      "workspace_setting_singleton",
+      sql`${t.id} = '${sql.raw(workspaceSettingId)}'::uuid`,
+    ),
+    check(
+      "workspace_setting_ai_budget",
+      sql`${t.aiBudgetCents} between 0 and 10000000`,
+    ),
+  ],
+);
+export const aiTier = pgTable("ai_tier", {
+  id: id(),
+  createdAt: created(),
+  tier: text("tier").$type<AiTierName>().notNull().unique(),
+  model: text("model").notNull(),
+  // api: newest of the family from the Models API; pinned: known-good fallback; override: set by the owner.
+  origin: text("origin").$type<"api" | "pinned" | "override">().notNull(),
+  resolvedAt: time("resolved_at").notNull(),
+  checkedAt: time("checked_at").notNull(),
+  // Models the API rejected as not drop-in; never chosen again for this tier.
+  rejected: text("rejected").array().notNull().default(sql`ARRAY[]::text[]`),
+});
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    id: id(),
+    at: time("at").notNull().defaultNow(),
+    job: text("job").notNull(),
+    tier: text("tier").$type<AiTierName>().notNull(),
+    model: text("model").notNull(),
+    // reserved: the call is running and its upper-bound cost counts against the budget.
+    status: text("status")
+      .$type<"reserved" | "done" | "failed">()
+      .notNull()
+      .default("reserved"),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    // Millionths of a US dollar.
+    costMicros: bigint("cost_micros", { mode: "number" }).notNull(),
+    // The price came from the conservative fallback, not the price table.
+    priceKnown: boolean("price_known").notNull().default(true),
+    sourceId: uuid("source_id").references(() => source.id, {
+      onDelete: "set null",
+    }),
+  },
+  (t) => [index().on(t.at), index().on(t.job, t.at)],
 );

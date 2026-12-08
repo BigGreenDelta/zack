@@ -12,6 +12,7 @@ import { masterOps } from "../time/master.ts";
 import { report } from "../time/report.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { aiOps } from "./ai.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
@@ -60,6 +61,7 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...aiOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

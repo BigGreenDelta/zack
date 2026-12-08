@@ -1,5 +1,6 @@
 import {
   type Actor,
+  AiUnavailable,
   type Db,
   type EventBus,
   type Extractor,
@@ -457,6 +458,9 @@ export async function runTurn(
     }).catch((error: unknown) => {
       // A newer run of this session took over: it answers, this one stops.
       if (error instanceof Superseded) throw new RetryLater(30);
+      // No key, no credit, budget spent: one plain sentence, no retries.
+      if (error instanceof AiUnavailable && error.persistent)
+        return { answer: error.message, cards: [], pending: [] };
       throw error;
     });
     // Extractions still running: a durable job delivers their cards once,

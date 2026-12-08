@@ -20,6 +20,7 @@ import {
   normalizeEvidence,
 } from "../ai/batches.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/run.ts";
 import { audioFormat } from "../audio.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -142,7 +143,11 @@ async function processSource(ctx: OpContext, source: Source) {
 }
 
 async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
-  async function finish(result?: ExtractionResult, error?: string) {
+  async function finish(
+    result?: ExtractionResult,
+    error?: string,
+    handoff = false,
+  ) {
     const afterCommit: ((db: Db) => Promise<void>)[] = [];
     const events = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
@@ -524,6 +529,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           });
         await audit.flush("Quelle in der Timeline erfasst.");
       }
+      if (!result && handoff) await handToAgent(run, current, error ?? "");
       await audit.update("source", current, {
         status: result ? "ready" : "failed",
         error: error ?? null,
@@ -540,7 +546,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
 
   try {
     const { projects, ...work } = await catalog(ctx.db, ctx.now);
-    const extractor = ctx.extractor ?? createExtractor(process.env);
+    const extractor = ctx.extractor ?? createExtractor(ctx.db);
     const result = await extractBatches(extractor, {
       source,
       ...work,
@@ -553,14 +559,53 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
     });
     await finish(result);
   } catch (error) {
-    await finish(
-      undefined,
-      error instanceof OpError &&
-        error.message.startsWith("KI nicht konfiguriert")
-        ? error.message
-        : "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
-    );
+    if (error instanceof AiUnavailable)
+      await finish(undefined, error.message, error.persistent);
+    else
+      await finish(
+        undefined,
+        "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
+      );
   }
+}
+
+/**
+ * Without a model (no key, no credit, budget spent) the source stays stored
+ * and a connected agent gets one task to read it and propose the drafts
+ * itself. Its drafts pass the same guards as any agent's.
+ */
+async function handToAgent(run: RunContext, source: Source, reason: string) {
+  const title = `Quelle „${Array.from(source.title).slice(0, 50).join("")}“ auswerten`;
+  const [existing] = await run.db
+    .select({ id: s.task.id })
+    .from(s.task)
+    .where(
+      and(
+        eq(s.task.sourceId, source.id),
+        eq(s.task.title, title),
+        sql`${s.task.status} not in ('done', 'trash')`,
+      ),
+    )
+    .limit(1);
+  if (existing) return;
+  const [project] = source.projectId
+    ? await run.db
+        .select({ slug: s.project.slug })
+        .from(s.project)
+        .where(eq(s.project.id, source.projectId))
+    : [];
+  await createTask(
+    run,
+    {
+      title,
+      body: `${reason} Lies sie mit source.get und lege belegte Entwürfe an.`,
+      project: project?.slug,
+      assignee: null,
+      weight: "easy",
+    },
+    { id: source.id, draft: false },
+  );
+  await run.audit.flush("Auswertung an einen Agenten übergeben.");
 }
 
 function enqueue(ctx: RunContext, source: Source, actor = ctx.actor) {
