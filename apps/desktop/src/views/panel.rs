@@ -2,13 +2,13 @@ use super::*;
 use crate::{
     Panel, Pick, Picker, Submitted,
     api::{Comment, Edit, Priority, Status, Task},
+    task_detail::TextField,
 };
 use rune::{ScrollSpec, Spring, SpringPair};
 use serde_json::Value;
 
-pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets) -> El {
+pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets, width: f32) -> El {
     let task = &panel.task;
-    let data = state.model.data.as_ref();
     // Keep clear of Windows' caption buttons, which sit over the top right corner.
     let top = if insets.trailing > 0.0 { insets.height + 6.0 } else { 10.0 };
     let mut sheet = theme::sheet(
@@ -16,9 +16,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
             .key("task-panel")
             .role("dialog")
             .label("Aufgabendetails")
-            .modal_trap()
             .pin(None, Some(top), Some(10.0), Some(10.0))
-            .w(468.0)
+            .w((width - 20.0).clamp(0.0, 468.0))
             .radius(22.0)
             .pt(14.0)
             .pb(14.0)
@@ -42,7 +41,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .child(status_capsule(task, state.finishing(&task.id)))
         .child(label(task.reference(), MONO, text_3()))
         .child(el().grow(1.0))
-        .child(super::browser_button())
+        .child(super::task_detail::more_button())
         .child(round("close-panel", "Schließen", &icons::CLOSE, |s: &mut State, tx| {
             s.panel = None;
             tx.blur();
@@ -55,10 +54,12 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .px(24.0)
         .gap(18.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(label(&task.title, PANEL, text_1()).w_full().wrap().selectable(true));
-    if let Some(text) = task.body.as_ref().filter(|b| !b.trim().is_empty()) {
-        body = body.child(label(text, BODY, text_2()).w_full().wrap().selectable(true));
-    }
+        .children(panel.extra.detail_error.as_ref().map(|message| label(message, META, glut()).wrap().role("status")))
+        .child(super::task_detail::editor(panel, TextField::Title))
+        .child(super::task_detail::editor(panel, TextField::Body))
+        .children(super::task_detail::more(state, panel))
+        .children(super::task_detail::forms(state, panel));
+    body = body.children(super::memo::detail(state, task));
     if let Some(blocker) = &task.blocker {
         let unblock = task.clone();
         body = body.child(
@@ -76,7 +77,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
                 })),
         );
     }
-    body = body.child(people(state, task)).child(fields(state, task)).child(actions(state, panel));
+    body = body.child(people(state, task)).child(fields(state, task)).child(actions(state, panel))
+        .children(super::task_detail::creator(state, task));
     if let Some(answer) = &task.answer {
         body = body.child(
             row()
@@ -86,7 +88,9 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
                 .child(label("Antwort:", META, text_2()))
                 .child(label(answer, STRONG, minze())),
         );
-    } else if let Some(options) = task.options.as_ref().filter(|o| !o.is_empty()) {
+    } else if let Some(options) = task.options.as_ref().filter(|o| !o.is_empty())
+        && !matches!(task.status, Status::Done | Status::Trash)
+        && state.model.data.as_ref().is_some_and(|data| task.assignee_id.is_none() || data.mine(task)) {
         let mut list = col().w_full().gap(6.0).child(label("Frage an dich", META_STRONG, text_2()));
         for (index, option) in options.iter().take(4).enumerate() {
             let answered = task.clone();
@@ -117,51 +121,17 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         }
         body = body.child(list);
     }
-    if let Some(links) = task.links.as_ref().filter(|l| !l.is_empty()) {
-        let mut list = col().w_full().gap(4.0).child(label("Verknüpft", META_STRONG, text_2()));
-        for link in links {
-            let other = if link.from == task.num { link.to } else { link.from };
-            let verb = match (link.kind.as_str(), link.from == task.num) {
-                ("blocks", true) => "blockiert",
-                ("blocks", false) => "wird blockiert von",
-                ("duplicates", _) => "doppelt mit",
-                _ => "verbunden mit",
-            };
-            let title = data
-                .and_then(|d| d.tasks.iter().chain(&d.done).find(|t| t.num == other))
-                .map(|t| t.title.clone())
-                .unwrap_or_default();
-            list = list.child(
-                row()
-                    .key(format!("link-{other}"))
-                    .role("link")
-                    .label(format!("Z-{other}"))
-                    .focusable(true)
-                    .press_on_return()
-                    .w_full()
-                    .h(32.0)
-                    .px(8.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(10.0)
-                    .hover_fill(fill_1())
-                    .on_press_tx(move |s: &mut State, tx| s.open_task(other, tx))
-                    .child(icon(&icons::LINK, 13.0, text_3()))
-                    .child(label(verb, META, text_3()))
-                    .child(label(format!("Z-{other}"), MONO, text_2()))
-                    .child(label(title, META, text_1()).truncate().min_w(0.0)),
-            );
-        }
-        body = body.child(list);
-    }
-    body = body.child(comments(state, panel));
+    body = body.child(super::task_detail::links(state, panel));
+    body = body.children(super::task_detail::run_section(state, panel.extra.runs.as_ref(), false))
+        .child(comments(state, panel))
+        .child(super::task_detail::history(state, panel));
     let footer = row()
         .w_full()
         .px(14.0)
         .gap(8.0)
         .center_y()
         .child(
-            super::input(&panel.input, "comment-input", "Kommentar", "Kommentar schreiben …")
+            super::compose_fields::multiline(&panel.input, "comment-input", "Kommentar schreiben …", 66.0, 1500)
                 .grow(1.0)
                 .min_w(0.0)
                 .radius(999.0)
@@ -181,8 +151,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         );
     sheet = sheet.child(head).child(body).child(footer);
     // Clicks beside the sheet close it.
-    el().key("detail-overlay")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    super::capture::drop_target(el().key("detail-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap())
         .child(
             layer()
                 .fill(shade(0.25))
@@ -349,6 +319,7 @@ fn fields(state: &State, task: &Task) -> El {
         )
         .label("Fällig"),
     );
+    chips = chips.children(super::task_detail::side(state, task));
     for tag in task.tags.iter().flatten() {
         chips = chips.child(chip(label(format!("#{tag}"), META, text_2())));
     }
@@ -428,6 +399,8 @@ fn actions(state: &State, panel: &Panel) -> El {
                     s.submit(Edit::Reject(rejected.clone()), Submitted::None, tx)
                 }));
         }
+        Status::Done => return row_.child(status("reopen", "Wieder öffnen", None, Status::Todo)),
+        Status::Trash => return row_,
         _ => {
             row_ = row_.child(
                 ghost("start-close", "Erledigt …", Some(&icons::CHECK), |s: &mut State, tx| {
@@ -460,14 +433,25 @@ fn actions(state: &State, panel: &Panel) -> El {
 
 fn comments(state: &State, panel: &Panel) -> El {
     let data = state.model.data.as_ref();
-    let mut list = col().w_full().gap(14.0).pb(8.0).child(label("Kommentare", META_STRONG, text_2()));
+    let filter = panel.extra.author.as_deref().unwrap_or("Alle");
+    let mut list = col().w_full().gap(14.0).pb(8.0).child(row().w_full().center_y()
+        .child(label("Kommentare", META_STRONG, text_2()).grow(1.0))
+        .child(ghost("comment-filter", filter, None, |state, tx| {
+            state.picker = Some(Picker { pick: Pick::PanelAuthor, selected: 0 });
+            tx.blur();
+        })));
     match &panel.comments {
         None => return list.child(label("Kommentare werden geladen …", META, text_3())),
         Some(comments) if comments.is_empty() => {
             return list.child(label("Noch keine Kommentare.", META, text_3()));
         }
         Some(comments) => {
-            for comment in comments {
+            for comment in comments.iter().filter(|comment| {
+                panel.extra.author.as_ref().is_none_or(|handle| {
+                    data.and_then(|data| data.actor(comment.author_id.as_deref(), comment.author.as_deref()))
+                        .is_some_and(|actor| &actor.handle == handle)
+                })
+            }) {
                 list = list.child(comment_view(state, data, &panel.task, comment));
             }
         }

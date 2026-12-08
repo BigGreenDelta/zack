@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Submitted,
-    api::{Edit, Link, Loaded, Page, Result, Snapshot, Status, Task, Undo, graph::GraphEdit},
+    api::{Edit, Link, Loaded, Page, Result, Snapshot, Status, Task, graph::GraphEdit},
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -23,6 +23,7 @@ pub struct Graph {
 }
 
 struct Editor {
+    id: crate::DraftId,
     from: Option<u32>,
     query: TextEdit,
     kind: &'static str,
@@ -36,11 +37,7 @@ impl State {
     }
 
     pub fn show_alle_graph(&mut self, tx: &mut Tx) {
-        if self.model.screen != Screen::Alle {
-            self.show(Screen::Alle, tx);
-        }
-        self.model.graph = true;
-        self.load_graph();
+        self.alle_view('r', tx);
     }
 
     pub fn load_graph(&mut self) {
@@ -69,6 +66,7 @@ impl State {
 
     fn link_picker(&mut self, from: Option<u32>, tx: &mut Tx) {
         self.graph.editor = Some(Editor {
+            id: crate::DraftId::default(),
             from,
             query: TextEdit::default(),
             kind: "relates",
@@ -99,20 +97,20 @@ impl State {
         } else {
             format!("Z-{} mit Z-{} verbunden", link.from, link.to)
         };
+        let editor = if remove { None } else { self.graph.editor.as_ref().map(|editor| editor.id) };
         self.submit(
             Edit::Graph(GraphEdit { link, remove }),
-            Submitted::Graph(message),
+            Submitted::Graph(message, editor),
             tx,
         );
     }
 
-    pub fn graph_written(&mut self, message: String, undo: Option<Undo>, tx: &mut Tx) {
-        self.close_graph_editor(tx);
-        self.offer_admin_undo(message, undo, tx);
-    }
-
-    pub fn graph_write_failed(&mut self, message: String) {
-        self.graph.error = Some(message);
+    pub fn graph_write_failed(&mut self, id: Option<crate::DraftId>, message: &str) -> bool {
+        if self.graph.editor.as_ref().is_some_and(|editor| Some(editor.id) == id) {
+            self.graph.error = Some(message.to_owned());
+            return true;
+        }
+        false
     }
 
     fn graph_zoom(&mut self, delta: i8, tx: &mut Tx) {
@@ -721,6 +719,7 @@ mod tests {
             ..Snapshot::default()
         });
         let mut editor = Editor {
+            id: crate::DraftId::default(),
             from: Some(1),
             query: TextEdit::default(),
             kind: "relates",

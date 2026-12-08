@@ -181,6 +181,9 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(24.0)
         .child(label(&task.title, CARD, text_1()).w_full().wrap());
+    if item.kind == InboxKind::Draft && task.source_id.is_some() {
+        content = content.child(label("aus einem Transkript", META, text_2()));
+    }
     match item.kind {
         InboxKind::Answer => {
             if let Some(options) = &task.options {
@@ -324,11 +327,7 @@ fn undo() -> El {
         .radius(8.0)
         .center_y()
         .hover_fill(fill_1())
-        .on_press_tx(|state: &mut State, tx| {
-            if let Some(undo) = state.undo.clone() {
-                state.submit(crate::api::Edit::Undo(undo), crate::Submitted::Undo, tx);
-            }
-        })
+        .on_press_tx(State::undo_last)
         .child(shortcut("Z", "Rückgängig"))
 }
 

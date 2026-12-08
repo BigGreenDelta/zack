@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 
 #[derive(Default)]
 pub struct Settings {
+    pub(crate) id: crate::DraftId,
     name: TextEdit,
     handle: TextEdit,
     error: Option<String>,
@@ -73,7 +74,8 @@ impl State {
             return;
         }
         settings.error = None;
-        self.submit(Edit::Profile(edit), Submitted::Profile, tx);
+        let id = settings.id;
+        self.submit(Edit::Profile(edit), Submitted::Profile(id), tx);
     }
 
     fn update_prefs(&mut self, next: Preferences) -> bool {
@@ -135,21 +137,24 @@ impl State {
         });
     }
 
-    fn test_notification(&mut self, tx: &mut Tx) {
+    fn test_notification(&mut self, _: &mut Tx) {
         if self.mock.is_some() {
-            self.notice("Test gesendet.".into(), tx);
+            self.notice("Test gesendet.", false);
             return;
         }
-        self.notification_job(|reply| {
+        let Some(session) = self.config.as_ref().map(|config| config.id.clone()) else { return; };
+        self.notification_job(move |reply| {
             let success = rune_notify::post(
                 &Notification::new("zack-desktop-test", "Zack")
-                    .body("Das ist eine Testbenachrichtigung."),
+                    .body("Das ist eine Testbenachrichtigung.")
+                    .info("session", session)
+                    .info("target", "zack://einstellungen"),
             );
             reply(NotificationReply::Test(success));
         });
     }
 
-    pub fn poll_notification_settings(&mut self, tx: &mut Tx) -> bool {
+    pub fn poll_notification_settings(&mut self, _: &mut Tx) -> bool {
         let Some(reply) = self
             .notification_job
             .as_ref()
@@ -162,7 +167,7 @@ impl State {
             NotificationReply::Permission(permission) => {
                 self.notification_permission = Some(permission)
             }
-            NotificationReply::Test(true) => self.notice("Test gesendet.".into(), tx),
+            NotificationReply::Test(true) => self.notice("Test gesendet.", false),
             NotificationReply::Test(false) => {
                 if let Some(settings) = &mut self.settings {
                     settings.device_error =
@@ -393,12 +398,6 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
                 .device_error
                 .as_ref()
                 .map(|e| label(e, META, glut()).wrap().role("status")),
-        )
-        .children(
-            state
-                .notice
-                .as_ref()
-                .map(|(notice, _)| label(notice, META, minze()).wrap().role("status")),
         )
         .child(
             row()

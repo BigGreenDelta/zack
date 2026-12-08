@@ -38,7 +38,11 @@ pub fn view(state: &State, look: Look) -> El {
                         .child(label(done.to_string(), META_STRONG, text_1()))
                         .child(label(format!("von {total} erledigt"), META, text_2())),
                 );
-            header("Heute", Some(long_date(today_date())), Some(progress))
+            header("Heute", Some(long_date(today_date())), Some(
+                col().gap(8.0).items_end()
+                    .child(super::capture::button())
+                    .child(progress),
+            ))
         }
         Screen::Pinnwand => header(
             "Pinnwand",
@@ -47,7 +51,7 @@ pub fn view(state: &State, look: Look) -> El {
                 1 => "1 Aufgabe ohne Zuständige. Nimm sie dir, wenn sie passt.".into(),
                 n => format!("{n} Aufgaben ohne Zuständige. Nimm dir, was passt."),
             }),
-            Some(browser_button()),
+            None,
         ),
         Screen::Backlog => header(
             "Backlog",
@@ -55,7 +59,7 @@ pub fn view(state: &State, look: Look) -> El {
                 "{} geparkt · läuft nach sieben Tagen ab, wenn niemand sie verlängert",
                 tasks.len()
             )),
-            Some(browser_button()),
+            None,
         ),
         Screen::Project => {
             let project = state.model.current_project();
@@ -81,14 +85,13 @@ pub fn view(state: &State, look: Look) -> El {
             Some(
                 row()
                     .gap(8.0)
-                    .child(segmented(state))
-                    .child(browser_button()),
+                    .child(segmented(state)),
             ),
         ),
     };
     let mut column = col()
         .w_full()
-        .max_w(if screen == Screen::Alle && (state.model.board || state.model.graph) { 1180.0 } else { COLUMN + 32.0 })
+        .max_w(if screen == Screen::Alle && (state.model.board || state.model.table || state.model.graph) { 1180.0 } else { COLUMN + 32.0 })
         .grow(1.0)
         .min_h(0.0)
         .child(header);
@@ -98,7 +101,11 @@ pub fn view(state: &State, look: Look) -> El {
     let list = if screen == Screen::Alle && state.model.graph {
         super::pages::scroller("alle-graph-scroll").child(super::graph::view(state, data.unwrap()))
     } else if screen == Screen::Alle && state.model.board {
-        board(state, &tasks, look)
+        col().w_full().grow(1.0).min_h(0.0).gap(8.0)
+            .child(board(state, &tasks, look))
+            .child(super::list_tools::board_done(state))
+    } else if screen == Screen::Alle && state.model.table {
+        super::list_tools::table(state, &tasks)
     } else {
         list(state, &tasks, look)
     };
@@ -142,7 +149,11 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
             Screen::Alle if state.model.filter.active() => "Nichts passt zu diesen Filtern.",
             _ => "Alles erledigt.",
         };
-        return list.child(empty(caption, "list-empty"));
+        list = list.child(empty(caption, "list-empty"));
+        if screen == Screen::Backlog {
+            list = list.child(super::list_tools::trash(state));
+        }
+        return list;
     }
     let mut group = 0;
     for (index, task) in tasks.iter().enumerate() {
@@ -153,6 +164,12 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
             list = list.child(section(state.model.group_title(next), Some(count)));
         }
         list = list.child(task_row(state, task, index, look));
+        if screen == Screen::Pinnwand {
+            list = list.children(super::memo::player(state, task, "pinnwand").map(|player| row().pl(40.0).pb(8.0).child(player)));
+        }
+    }
+    if screen == Screen::Backlog {
+        list = list.child(super::list_tools::trash(state));
     }
     list
 }
@@ -160,6 +177,13 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
 fn meta_line(state: &State, task: &Task) -> El {
     let data = state.model.data.as_ref();
     let mut meta = row().gap(6.0).center_y().min_w(0.0);
+    if task.voice_file_id.is_some() {
+        meta = meta.child(icon(&icons::MIC, 13.0, text_3()).label("Sprachnotiz"));
+    }
+    if state.active_runs.as_ref().and_then(|runs| runs.as_ref().ok())
+        .is_some_and(|runs| runs.iter().any(|run| run.task == task.num && run.active)) {
+        meta = meta.child(label("arbeitet daran", META, hex(SCHIMMER[0])).truncate());
+    }
     if let Some(project) = data.and_then(|d| d.project(task)) {
         meta = meta
             .child(bead(project_hue(data, project), 6.0))
@@ -320,6 +344,9 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
             move |state: &mut State, tx| state.submit(Edit::Claim(claim.clone()), crate::Submitted::None, tx),
         ));
     }
+    if screen == Screen::Backlog {
+        right = right.child(super::list_tools::backlog_actions(task));
+    }
     item = item.child(right);
     let opened = task.clone();
     item.on_press_tx(move |state: &mut State, tx| {
@@ -342,7 +369,8 @@ pub fn capsule(caption: &str, color: Color) -> El {
 
 fn segmented(state: &State) -> El {
     let option = |key: &str, caption: &str, glyph: &'static rune::Icon, board: bool| {
-        let active = !state.model.graph && state.model.board == board;
+        let table = key == "view-table";
+        let active = !state.model.graph && state.model.table == table && state.model.board == board;
         let mut button = row()
             .key(key)
             .role("button")
@@ -356,7 +384,13 @@ fn segmented(state: &State) -> El {
             .center_y()
             .radius(999.0)
             .hover_fill(fill_1())
-            .on_press_tx(move |state: &mut State, _| { state.model.graph = false; state.model.board = board; })
+            .on_press_tx(move |state: &mut State, _| {
+                state.model.graph = false;
+                state.model.board = board;
+                state.model.table = table;
+                state.model.clamp_selection();
+                state.refresh_list_data();
+            })
             .child(icon(glyph, 14.0, if active { text_1() } else { text_3() }))
             .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
         if active {
@@ -372,6 +406,7 @@ fn segmented(state: &State) -> El {
         .border(1.0, line())
         .child(option("view-list", "Liste", &icons::ALL, false))
         .child(option("view-board", "Board", &icons::BOARD, true))
+        .child(option("view-table", "Tabelle", &icons::ALL, false))
         .child(super::projects::selected_button(ghost("view-graph", "Graph", Some(&icons::LINK),
             State::show_alle_graph).h(28.0).px(10.0).help(super::graph::SHORTCUTS[0].0), state.model.graph))
 }
@@ -390,14 +425,23 @@ fn filters(state: &State) -> El {
     let weight = f.weight.map(|w| crate::api::weight_label(Some(w)).to_string());
     let priority = f.priority.map(|p| p.label().to_string());
     let tag = f.tag.as_ref().map(|t| format!("#{t}"));
-    let mut bar = row().w_full().px(16.0).pb(14.0).gap(8.0).center_y();
+    let tier = f.tier.as_deref().map(|tier| match tier {
+        "firma" => "Firma".into(), "produkt" => "Produkt".into(), _ => "Beratung".into(),
+    });
+    let status = if f.show_done { Some("Alle".into()) } else { f.status.map(|status| status.label().into()) };
+    let mut bar = row().w_full().px(16.0).pb(14.0).gap(8.0).center_y().flex_wrap();
     for (key, caption, value, pick) in [
         ("filter-person", "Person", person, Pick::FilterPerson),
         ("filter-project", "Projekt", project, Pick::FilterProject),
         ("filter-weight", "Gewicht", weight, Pick::FilterWeight),
         ("filter-priority", "Priorität", priority, Pick::FilterPriority),
         ("filter-tag", "Tag", tag, Pick::FilterTag),
+        ("filter-status", "Status", status, Pick::FilterStatus),
+        ("filter-tier", "Ebene", tier, Pick::FilterTier),
     ] {
+        if (state.model.board && matches!(pick, Pick::FilterStatus)) || (f.project.is_some() && matches!(pick, Pick::FilterTier)) {
+            continue;
+        }
         let set = value.is_some();
         let mut chip = row()
             .key(key)
@@ -451,6 +495,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
     for (status, title) in columns {
         let cards: Vec<_> = tasks.iter().filter(|t| t.status == status).collect();
         let mut column = col()
+            .key(format!("board-column-{status:?}"))
             .grow(1.0)
             .w(0.0)
             .min_w(0.0)
@@ -476,6 +521,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
                     .key(format!("board-{}", task.id))
                     .role("button")
                     .label(&task.title)
+                    .a11y_selected(state.lists.board_selected == Some(task.num))
                     .focusable(true)
                     .press_on_return()
                     .w_full()
@@ -486,7 +532,11 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
             .hover_border(line_strong())
             .press_scale(0.98)
             .motion(rune::tok::motion::SNAPPY)
-            .on_press_tx(move |state: &mut State, tx| state.open_panel(opened.clone(), tx))
+            .drag_payload(task.num)
+            .on_press_tx(move |state: &mut State, tx| {
+                state.lists.board_selected = Some(opened.num);
+                state.open_panel(opened.clone(), tx);
+            })
             .child(
                 row()
                     .gap(8.0)
@@ -504,12 +554,15 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
                         20.0,
                     )),
             );
+            if state.lists.board_selected == Some(task.num) {
+                card = lit(card);
+            }
             if task.priority == Priority::High {
                 card = card.border(1.0, glut().alpha(0.45));
             }
             column = column.child(card);
         }
-        board = board.child(column);
+        board = board.child(super::list_tools::target(column, state, status));
     }
     let _ = look;
     board

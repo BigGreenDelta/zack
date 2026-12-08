@@ -266,9 +266,6 @@ impl State {
                 self.config = Some(config);
                 self.connect();
                 tx.blur();
-                if let Some(target) = self.link.take() {
-                    self.go_to(target, tx);
-                }
             }
             Ok(Outcome::CodeSent(email)) => {
                 self.sign_in.sent_to = Some(email);
@@ -282,12 +279,19 @@ impl State {
                 self.sign_in = SignIn::default();
                 self.config = None;
                 self.worker = None;
+                self.capture = crate::transcripts::Capture::default();
+                self.voice = crate::voice::Voice::default();
+                self.compose = crate::composer::Form::default();
                 self.model = Model::default();
                 self.panel = None;
                 self.composer = false;
                 self.title = TextEdit::default();
                 self.pending = None;
                 self.undo = None;
+                self.activity = crate::activity::Activity::default();
+                self.lists = crate::list_tools::Lists::default();
+                self.active_runs = None;
+                self.run_target = None;
                 self.flight = None;
                 self.palette = None;
                 self.picker = None;
@@ -296,11 +300,9 @@ impl State {
                 self.doc = None;
                 tx.clear_secret_clipboard();
                 self.agents = crate::views::agents::Agents::default();
-                self.notice = None;
                 self.settings = None;
                 self.projects = crate::views::projects::Projects::default();
                 self.timeline = crate::views::timeline::Timeline::default();
-                self.admin_undo = None;
                 self.graph = crate::views::graph::Graph::default();
                 self.finishing.clear();
                 self.sync_error = None;

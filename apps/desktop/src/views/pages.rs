@@ -28,7 +28,8 @@ pub fn team(state: &State, look: Look) -> El {
     let Some(data) = state.model.data.as_ref() else { return el() };
     let doing = data.tasks.iter().filter(|t| t.status == Status::Doing).count();
     let review = data.tasks.iter().filter(|t| t.status == Status::Review).count();
-    let free = data.tasks.iter().filter(|t| t.assignee.is_none() && t.assignee_id.is_none()).count();
+    let free = data.tasks.iter().filter(|t| matches!(t.status, Status::Todo | Status::Doing | Status::Review)
+        && t.assignee.is_none() && t.assignee_id.is_none()).count();
     let lede = format!("{doing} in Arbeit · {review} warten auf Freigabe · {free} ohne Zuständige");
     let people: Vec<&Actor> = data
         .actors
@@ -53,7 +54,9 @@ pub fn team(state: &State, look: Look) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(header("Team", Some(lede), Some(browser_button())))
-            .child(scroller("team-grid").child(row().w_full().px(8.0).gap(16.0).items_start().child(left).child(right))),
+            .child(scroller("team-grid").gap(14.0)
+                .children(super::task_detail::run_section(state, state.active_runs.as_ref(), true))
+                .child(row().w_full().px(8.0).gap(16.0).items_start().child(left).child(right))),
     )
 }
 

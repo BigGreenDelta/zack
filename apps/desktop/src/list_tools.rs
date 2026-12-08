@@ -1,0 +1,280 @@
+use crate::{
+    State, Submitted,
+    api::{self, Edit, Page, Snapshot, Status, Task},
+};
+use rune::{Key, KeyEvent, TextEdit, Tx};
+use std::cmp::Ordering;
+
+pub const BOARD: [Status; 4] = [Status::Backlog, Status::Todo, Status::Doing, Status::Review];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Number,
+    Title,
+    Status,
+    Person,
+    Project,
+    Weight,
+    Priority,
+    Due,
+    Updated,
+}
+
+impl Column {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Number => "ID",
+            Self::Title => "Titel",
+            Self::Status => "Status",
+            Self::Person => "Wer",
+            Self::Project => "Projekt",
+            Self::Weight => "Gewicht",
+            Self::Priority => "Prio",
+            Self::Due => "Fällig",
+            Self::Updated => "Geändert",
+        }
+    }
+
+    pub fn value(self, data: &Snapshot, task: &Task) -> String {
+        match self {
+            Self::Number => task.reference(),
+            Self::Title => task.title.clone(),
+            Self::Status => task.status.label().into(),
+            Self::Person => data
+                .actor(task.assignee_id.as_deref(), task.assignee.as_deref())
+                .map_or_else(String::new, |actor| actor.display().into()),
+            Self::Project => data
+                .project(task)
+                .map_or_else(String::new, |project| project.name.clone()),
+            Self::Weight => api::weight_label(task.weight.as_deref()).into(),
+            Self::Priority => task.priority.label().into(),
+            Self::Due => task
+                .due_on
+                .as_deref()
+                .and_then(crate::views::due_label)
+                .map_or_else(String::new, |(label, _)| label),
+            Self::Updated => crate::views::ago(task.updated_at.as_deref()).unwrap_or_default(),
+        }
+    }
+
+    fn rank(self, data: &Snapshot, task: &Task) -> Option<String> {
+        Some(match self {
+            Self::Number => format!("{:010}", task.num),
+            Self::Status => match task.status {
+                Status::Doing => "0",
+                Status::Review => "1",
+                Status::Todo => "2",
+                Status::Backlog => "3",
+                Status::Draft => "4",
+                Status::Done => "5",
+                Status::Trash => "6",
+            }
+            .into(),
+            Self::Priority => match task.priority {
+                api::Priority::High => "0",
+                api::Priority::Mid => "1",
+                api::Priority::Low => "2",
+            }
+            .into(),
+            Self::Weight => match task.weight.as_deref() {
+                Some("big") => "0",
+                Some("hard") => "1",
+                _ => "2",
+            }
+            .into(),
+            Self::Due => task.due_on.clone()?,
+            Self::Updated => task.updated_at.clone()?,
+            _ => self.value(data, task).to_lowercase(),
+        })
+        .filter(|value| !value.is_empty())
+    }
+}
+
+pub fn compare(
+    data: &Snapshot,
+    a: &Task,
+    b: &Task,
+    (column, descending): (Column, bool),
+) -> Ordering {
+    let order = match (column.rank(data, a), column.rank(data, b)) {
+        (Some(a), Some(b)) if descending => b.cmp(&a),
+        (Some(a), Some(b)) => a.cmp(&b),
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        _ => Ordering::Equal,
+    };
+    order.then_with(|| a.num.cmp(&b.num))
+}
+
+#[derive(Default)]
+pub struct Lists {
+    pub trash_open: bool,
+    pub trash: Option<api::Result<Vec<Task>>>,
+    pub restore: Option<(Task, TextEdit)>,
+    pub board_selected: Option<u32>,
+    pub drop_target: Option<Status>,
+}
+
+impl State {
+    pub fn toggle_trash(&mut self, _: &mut Tx) {
+        self.lists.trash_open = !self.lists.trash_open;
+        if self.lists.trash_open {
+            self.load(Page::Trash);
+        } else {
+            self.lists.restore = None;
+        }
+    }
+
+    pub fn refresh_list_data(&mut self) {
+        if self.model.screen == crate::Screen::Backlog && self.lists.trash_open {
+            self.load(Page::Trash);
+        }
+        if self.model.screen == crate::Screen::Alle
+            && !self.model.board
+            && (self.model.filter.show_done || self.model.filter.status == Some(Status::Done))
+        {
+            self.load(Page::DoneTasks);
+        }
+    }
+
+    pub fn restore_task(&mut self, tx: &mut Tx) {
+        let Some((task, reason)) = &self.lists.restore else {
+            return;
+        };
+        let reason = reason.text.trim();
+        if reason.chars().count() < 3 {
+            self.error = Some("Gib einen Grund mit mindestens drei Zeichen ein.".into());
+            return;
+        }
+        self.submit(
+            Edit::Restore(task.clone(), reason.into()),
+            Submitted::Restored,
+            tx,
+        );
+    }
+
+    pub fn extend_task(&mut self, task: Task, tx: &mut Tx) {
+        if task.due_on.is_none() {
+            self.submit(Edit::Extend(task), Submitted::None, tx);
+        }
+    }
+
+    pub fn board_move(&mut self, num: u32, status: Status, tx: &mut Tx) {
+        let task = self
+            .model
+            .tasks()
+            .into_iter()
+            .find(|task| task.num == num)
+            .cloned();
+        if let Some(task) = task {
+            self.lists.board_selected = Some(num);
+            self.task_status(task, status, tx);
+        }
+    }
+
+    pub fn board_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let key = &event.key;
+        let delta = match key {
+            Key::Left | Key::Up => -1,
+            Key::Right | Key::Down => 1,
+            Key::Text(letter) if letter.eq_ignore_ascii_case("j") => 1,
+            Key::Text(letter) if letter.eq_ignore_ascii_case("k") => -1,
+            _ => 0,
+        };
+        let tasks = self.model.tasks();
+        let columns = BOARD.map(|status| {
+            tasks
+                .iter()
+                .copied()
+                .filter(|task| task.status == status)
+                .collect::<Vec<_>>()
+        });
+        let current = self.lists.board_selected.and_then(|selected| {
+            columns.iter().enumerate().find_map(|(column, cards)| {
+                cards
+                    .iter()
+                    .position(|task| task.num == selected)
+                    .map(|row| (column, row))
+            })
+        });
+        if delta != 0 {
+            let horizontal = matches!(key, Key::Left | Key::Right);
+            if let Some((column, row)) = current {
+                if horizontal {
+                    if event.mods.shift {
+                        if let Some(next) = column
+                            .checked_add_signed(delta)
+                            .and_then(|next| BOARD.get(next))
+                        {
+                            let num = columns[column][row].num;
+                            self.board_move(num, *next, tx);
+                        }
+                    } else {
+                        let mut next = column;
+                        while let Some(candidate) = next
+                            .checked_add_signed(delta)
+                            .filter(|n| *n < columns.len())
+                        {
+                            next = candidate;
+                            if !columns[next].is_empty() {
+                                Self::select_board(
+                                    &mut self.lists,
+                                    columns[next][row.min(columns[next].len() - 1)],
+                                    tx,
+                                );
+                                break;
+                            }
+                        }
+                    }
+                } else if !event.mods.shift {
+                    Self::select_board(
+                        &mut self.lists,
+                        columns[column][row
+                            .saturating_add_signed(delta)
+                            .min(columns[column].len() - 1)],
+                        tx,
+                    );
+                }
+            } else if let Some(first) = columns.iter().find_map(|cards| cards.first()) {
+                Self::select_board(&mut self.lists, first, tx);
+            }
+            return true;
+        }
+        let Some((column, row)) = current else {
+            return false;
+        };
+        let task = columns[column][row].clone();
+        if matches!(key, Key::Enter) && tx.focused().is_none_or(|key| key == "zack") {
+            self.open_panel(task, tx);
+            return true;
+        }
+        if matches!(key, Key::Text(s) if s.eq_ignore_ascii_case("x")) {
+            self.task_status(task, Status::Done, tx);
+            return true;
+        }
+        self.task_picker_key(event, &task)
+    }
+
+    fn select_board(lists: &mut Lists, task: &Task, tx: &mut Tx) {
+        lists.board_selected = Some(task.num);
+        tx.scroll_into_view(format!("board-{}", task.id));
+    }
+
+    pub fn task_picker_key(&mut self, event: &KeyEvent, task: &Task) -> bool {
+        use crate::{Pick, Picker};
+        let key = match &event.key {
+            Key::Text(key) => key.to_lowercase(),
+            _ => return false,
+        };
+        let pick = match key.as_str() {
+            "a" if !matches!(task.status, Status::Draft | Status::Review) => {
+                Pick::Assign(task.clone())
+            }
+            "p" => Pick::Priority(task.clone()),
+            "#" => Pick::Project(task.clone()),
+            _ => return false,
+        };
+        self.picker = Some(Picker { pick, selected: 0 });
+        true
+    }
+}

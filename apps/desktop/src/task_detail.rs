@@ -1,0 +1,456 @@
+use crate::{
+    DraftId, State, Submitted,
+    api::{self, Edit, HistoryEvent, Page, Task, TaskHit},
+};
+use rune::{TextEdit, Tx, WakeKey};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const RUN_WAKE: WakeKey = WakeKey::new(5);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TextField {
+    Title,
+    Body,
+}
+
+impl TextField {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Title => "task-title-input",
+            Self::Body => "task-body-input",
+        }
+    }
+}
+
+impl TextField {
+    fn read(self, task: &Task) -> &str {
+        match self {
+            Self::Title => &task.title,
+            Self::Body => task.body.as_deref().unwrap_or_default(),
+        }
+    }
+}
+
+pub struct Inline {
+    original: String,
+    pub(crate) id: DraftId,
+    pub field: TextField,
+    pub value: TextEdit,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Extra {
+    pub inline: Option<Inline>,
+    pub menu: bool,
+    pub answers: Option<Editor<Vec<TextEdit>>>,
+    pub due: Option<Editor<TextEdit>>,
+    pub link: Option<LinkSearch>,
+    pub author: Option<String>,
+    pub history: Option<api::Result<Vec<HistoryEvent>>>,
+    pub runs: Option<api::Result<Vec<Run>>>,
+    pub detail_error: Option<String>,
+}
+
+pub struct Editor<T> {
+    id: DraftId,
+    pub value: T,
+}
+
+impl<T> Editor<T> {
+    pub fn new(value: T) -> Self {
+        Self {
+            id: DraftId::default(),
+            value,
+        }
+    }
+}
+
+pub(crate) enum Revision {
+    Inline {
+        id: DraftId,
+        text: String,
+        saved: String,
+    },
+    Answers(DraftId, Vec<String>),
+    Due(DraftId, String),
+    Link(DraftId, String, bool),
+}
+
+impl Revision {
+    fn finish(self, panel: &mut crate::Panel, suggested: bool) {
+        let extra = &mut panel.extra;
+        match self {
+            Self::Inline { id, text, saved } => {
+                if let Some(draft) = extra.inline.as_mut().filter(|draft| draft.id == id) {
+                    if draft.value.text == text {
+                        extra.inline = None;
+                    } else if !suggested {
+                        // The detail refresh can arrive after this acknowledgment.
+                        if draft.field.read(&panel.task) == draft.original {
+                            match draft.field {
+                                TextField::Title => panel.task.title.clone_from(&saved),
+                                TextField::Body => {
+                                    panel.task.body = (!saved.is_empty()).then(|| saved.clone());
+                                }
+                            }
+                        }
+                        draft.original = saved;
+                    }
+                }
+            }
+            Self::Answers(id, text) => {
+                extra.answers.take_if(|draft| {
+                    draft.id == id && draft.value.iter().map(|field| &field.text).eq(&text)
+                });
+            }
+            Self::Due(id, text) => {
+                extra
+                    .due
+                    .take_if(|draft| draft.id == id && draft.value.text == text);
+            }
+            Self::Link(id, query, blocks) => {
+                extra.link.take_if(|draft| {
+                    draft.id == id && draft.input.text == query && draft.blocks == blocks
+                });
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct LinkSearch {
+    id: DraftId,
+    pub input: TextEdit,
+    pub query: String,
+    pub results: Vec<TaskHit>,
+    pub error: Option<String>,
+    pub blocks: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Write {
+    Update(u32, Value),
+    Link {
+        task: u32,
+        other: u32,
+        kind: String,
+        remove: bool,
+    },
+    CancelRun(String),
+    Revert(String),
+}
+
+impl Write {
+    pub fn payload(self) -> (&'static str, Value) {
+        match self {
+            Self::Update(num, mut patch) => {
+                patch["id"] = json!(num);
+                ("task.update", patch)
+            }
+            Self::Link {
+                task,
+                other,
+                kind,
+                remove,
+            } => (
+                if remove { "task.unlink" } else { "task.link" },
+                json!({ "id": task, "to": other, "kind": kind }),
+            ),
+            Self::CancelRun(id) => ("run.cancel", json!({ "id": id })),
+            Self::Revert(id) => ("history.revert", json!({ "id": id })),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: String,
+    pub task: u32,
+    pub title: String,
+    pub handle: String,
+    pub executor: String,
+    pub state: String,
+    pub active: bool,
+    pub started_at: String,
+    pub cancel_requested_at: Option<String>,
+    pub evidence: Option<String>,
+    pub url: Option<String>,
+}
+
+impl State {
+    pub fn edit_inline(&mut self, field: TextField, tx: &mut Tx) {
+        let Some(panel) = &mut self.panel else { return };
+        if self.pending.is_some() {
+            return;
+        }
+        let current = field.read(&panel.task);
+        let mut value = TextEdit::default();
+        value.replace_text(current);
+        panel.extra.inline = Some(Inline {
+            original: current.to_owned(),
+            id: DraftId::default(),
+            field,
+            value,
+            error: None,
+        });
+        tx.focus(field.key(), true);
+    }
+
+    pub fn save_inline(&mut self, tx: &mut Tx) {
+        let Some(panel) = &mut self.panel else { return };
+        let Some(inline) = &mut panel.extra.inline else {
+            return;
+        };
+        if self.pending.is_some() {
+            return;
+        }
+        if inline.value.text == inline.original {
+            panel.extra.inline = None;
+            return;
+        }
+        let saved = match inline.field {
+            TextField::Title => inline.value.text.split_whitespace().collect::<Vec<_>>().join(" "),
+            TextField::Body => inline.value.text.trim().to_owned(),
+        };
+        let current = inline.field.read(&panel.task);
+        if saved == current || (inline.field == TextField::Title && saved.is_empty()) {
+            panel.extra.inline = None;
+            return;
+        }
+        if current != inline.original {
+            inline.error = Some(
+                "Der Text wurde inzwischen geändert. Dein Entwurf bleibt hier erhalten.".into(),
+            );
+            return;
+        }
+        let patch = match inline.field {
+            TextField::Title => json!({ "title": saved }),
+            TextField::Body => json!({ "body": (!saved.is_empty()).then_some(&saved) }),
+        };
+        let num = panel.task.num;
+        inline.error = None;
+        let revision = Revision::Inline {
+            id: inline.id,
+            text: inline.value.text.clone(),
+            saved,
+        };
+        self.submit(
+            Edit::Panel(Write::Update(num, patch)),
+            Submitted::PanelEdit(num, revision),
+            tx,
+        );
+    }
+
+    pub fn panel_date(&mut self, tx: &mut Tx) {
+        let Some(panel) = &self.panel else { return };
+        let Some(field) = &panel.extra.due else {
+            return;
+        };
+        let date = field.value.text.trim();
+        let value = if date.is_empty() {
+            None
+        } else if let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
+            Some(date.to_string())
+        } else {
+            self.error = Some("Gib ein gültiges Datum ein (JJJJ-MM-TT).".into());
+            return;
+        };
+        let num = panel.task.num;
+        self.submit(
+            Edit::Panel(Write::Update(num, json!({ "dueOn": value }))),
+            Submitted::PanelEdit(num, Revision::Due(field.id, field.value.text.clone())),
+            tx,
+        );
+    }
+
+    pub fn panel_answers(&mut self, tx: &mut Tx) {
+        let Some(panel) = &self.panel else { return };
+        let Some(fields) = &panel.extra.answers else {
+            return;
+        };
+        let choices: Vec<_> = fields
+            .value
+            .iter()
+            .map(|field| field.text.trim())
+            .filter(|choice| !choice.is_empty())
+            .collect();
+        if choices.len() == 1 {
+            self.error = Some("Mindestens zwei Antwortoptionen, oder keine.".into());
+            return;
+        }
+        let num = panel.task.num;
+        let options = (!choices.is_empty()).then_some(choices);
+        self.submit(
+            Edit::Panel(Write::Update(num, json!({ "options": options }))),
+            Submitted::PanelEdit(
+                num,
+                Revision::Answers(
+                    fields.id,
+                    fields
+                        .value
+                        .iter()
+                        .map(|field| field.text.clone())
+                        .collect(),
+                ),
+            ),
+            tx,
+        );
+    }
+
+    pub fn link_task(&mut self, other: u32, tx: &mut Tx) {
+        let Some(panel) = &self.panel else { return };
+        let Some(search) = &panel.extra.link else {
+            return;
+        };
+        let num = panel.task.num;
+        let kind = if search.blocks { "blocks" } else { "relates" };
+        self.submit(
+            Edit::Panel(Write::Link {
+                task: num,
+                other,
+                kind: kind.into(),
+                remove: false,
+            }),
+            Submitted::PanelEdit(
+                num,
+                Revision::Link(search.id, search.input.text.clone(), search.blocks),
+            ),
+            tx,
+        );
+    }
+
+    pub fn poll_task_detail(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if let Some(panel) = &mut self.panel {
+            let num = panel.task.num;
+            if let Some(search) = &mut panel.extra.link {
+                let query = search.input.text.trim();
+                if query != search.query {
+                    search.query = query.into();
+                    search.results.clear();
+                    search.error = None;
+                    if !query.is_empty() {
+                        let page = Page::LinkSearch(num, search.query.clone());
+                        self.load(page);
+                    }
+                    changed = true;
+                }
+            }
+        }
+        let target = self
+            .panel
+            .as_ref()
+            .map(|panel| Some(panel.task.num))
+            .or_else(|| self.model.data.is_some().then_some(None));
+        if let Some(task) = target {
+            if clock >= self.next_runs || Some(task) != self.run_target {
+                self.next_runs = clock + 30.0;
+                self.run_target = Some(task);
+                self.load(Page::Runs(task));
+                changed = true;
+            }
+            tx.wake_at_key(RUN_WAKE, self.next_runs);
+        } else {
+            self.run_target = None;
+        }
+        changed
+    }
+
+    pub fn refresh_task_log(&mut self) {
+        if let Some((num, history)) = self
+            .panel
+            .as_ref()
+            .map(|panel| (panel.task.num, panel.extra.history.is_some()))
+        {
+            if history {
+                self.load(Page::TaskHistory(num));
+            }
+        }
+    }
+
+    pub fn finish_panel_write(&mut self, submitted: Submitted, suggested: bool) {
+        match submitted {
+            Submitted::PanelEdit(num, revision) => {
+                if let Some(panel) = self.panel.as_mut().filter(|panel| panel.task.num == num) {
+                    revision.finish(panel, suggested);
+                }
+                if suggested {
+                    self.notice("Änderung vorgeschlagen.", false);
+                }
+            }
+            Submitted::PanelRun => {
+                self.run_target = None;
+                self.next_runs = 0.0;
+            }
+            Submitted::PanelRevert(id) => {
+                self.forget_reverted_event(&id);
+                self.notice("Rückgängig gemacht.", false);
+            }
+            _ => {}
+        }
+        self.refresh_task_log();
+    }
+
+    pub fn pick_panel_field(&mut self, task: Task, key: &str, value: Option<String>, tx: &mut Tx) {
+        if key == "dueOn" && value.as_deref() == Some("__custom") {
+            if let Some(panel) = &mut self.panel {
+                let mut field = TextEdit::default();
+                field.replace_text(task.due_on.as_deref().unwrap_or_default());
+                panel.extra.due = Some(Editor::new(field));
+                tx.focus("panel-due-input", true);
+            }
+            return;
+        }
+        self.submit(
+            Edit::Panel(Write::Update(task.num, json!({ (key): value }))),
+            Submitted::None,
+            tx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{api::Api, mock::Mock};
+
+    #[test]
+    fn inline_refresh_does_not_overwrite_newer_text() {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        for field in [TextField::Title, TextField::Body] {
+            for changed in [false, true] {
+                state.open_task(42, &mut tx);
+                state.edit_inline(field, &mut tx);
+                let panel = state.panel.as_mut().unwrap();
+                if changed {
+                    panel.extra.inline.as_mut().unwrap().value.text = "My edits".into();
+                }
+                let id = panel.task.id.clone();
+                let mut refreshed = panel.task.clone();
+                refreshed.title = "Newer title".into();
+                refreshed.body = Some("Newer body".into());
+                state.receive_detail(&id, Ok((refreshed, vec![])));
+
+                state.save_inline(&mut tx);
+
+                let panel = state.panel.as_ref().unwrap();
+                assert_eq!(panel.task.title, "Newer title");
+                assert_eq!(panel.task.body.as_deref(), Some("Newer body"));
+                if changed {
+                    let draft = panel.extra.inline.as_ref().unwrap();
+                    assert_eq!(draft.value.text, "My edits");
+                    assert!(draft.error.is_some());
+                } else {
+                    assert!(panel.extra.inline.is_none());
+                }
+            }
+        }
+    }
+}

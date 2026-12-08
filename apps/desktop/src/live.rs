@@ -28,6 +28,7 @@ pub enum Response {
     Detail(String, api::Result<(Task, Vec<Comment>)>),
     Edited(api::Result<Outcome>, api::Result<Snapshot>),
     Loaded(Page, api::Result<Loaded>),
+    OpenNotification(crate::desktop::Target, Option<String>),
 }
 
 pub struct Worker {
@@ -40,14 +41,28 @@ impl Worker {
     pub fn start(config: Config, waker: rune::Waker, enabled: Arc<AtomicBool>) -> Self {
         let (commands, requests) = mpsc::channel();
         let (responses, replies) = mpsc::channel();
-        let (notifications, notify_rx) = mpsc::channel::<(String, String)>();
+        let (notifications, notify_rx) = mpsc::channel::<(String, String, Option<u32>)>();
+        let clicks = responses.clone();
+        let click_wake = waker.clone();
+        let session = config.id.clone();
+        let notification_session = session.clone();
+        rune_notify::on_click(move |click| {
+            if click.get("session") != Some(session.as_str()) { return; }
+            let target = crate::desktop::notification_target(click.get("target"), click.get("task"));
+            let token = click.activation_token().map(str::to_string);
+            let _ = clicks.send(Response::OpenNotification(target, token));
+            click_wake();
+        });
         let _ = rune::task::spawn("zack-notifications", move || {
-            for (id, title) in notify_rx {
+            for (id, title, task) in notify_rx {
                 if !enabled.load(Ordering::Relaxed) { continue; }
-                let _ = rune_notify::post(
-                    &rune_notify::Notification::new(id, "Zack")
-                        .body(format!("Neu in deiner Inbox · {title}")),
-                );
+                let mut notification = rune_notify::Notification::new(id, "Zack")
+                    .body(format!("Neu in deiner Inbox · {title}"))
+                    .info("session", &notification_session);
+                if let Some(task) = task {
+                    notification = notification.info("task", task.to_string());
+                }
+                let _ = rune_notify::post(&notification);
             }
         });
 
@@ -90,7 +105,8 @@ impl Worker {
                                     .as_ref()
                                     .map(|t| t.title.as_str())
                                     .unwrap_or("Neuer Eintrag");
-                                let _ = notifications.send((item.id.clone(), title.into()));
+                                let task = item.task.as_ref().map(|task| task.num);
+                                let _ = notifications.send((item.id.clone(), title.into(), task));
                             }
                         }
                     } else {

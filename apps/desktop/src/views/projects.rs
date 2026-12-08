@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Submitted,
-    api::{Edit, Project, Snapshot, Status, Task, Undo, projects::ProjectEdit},
+    api::{Edit, Project, Snapshot, Status, Task, projects::ProjectEdit},
 };
 use chrono::Utc;
 
@@ -17,7 +17,7 @@ const TIERS: [(&str, &str); 3] = [
     ("beratung", "Beratung"),
 ];
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Tasks,
@@ -39,7 +39,6 @@ pub struct Projects {
     selected: Option<String>,
     stand: Option<TextEdit>,
     error: Option<String>,
-    pub task_side: Option<&'static str>,
 }
 
 pub enum Action {
@@ -49,19 +48,11 @@ pub enum Action {
     Archive(String),
     TimelineAdded(u8),
     TimelineRemoved(String),
-    Undo,
-}
-
-pub struct AdminUndo {
-    pub message: String,
-    pub undo: Undo,
-    pub until: f64,
 }
 
 impl State {
     pub fn reset_project_view(&mut self) {
         self.projects.tab = Tab::Tasks;
-        self.projects.task_side = None;
         self.timeline.reset_view();
     }
 
@@ -191,7 +182,7 @@ impl State {
         self.projects.menu.take().is_some()
     }
 
-    pub fn project_edited(&mut self, action: Action, undo: Option<Undo>, tx: &mut Tx) {
+    pub fn project_edited(&mut self, action: Action, tx: &mut Tx) {
         match action {
             Action::Created(slug) => {
                 self.projects.create = None;
@@ -203,49 +194,18 @@ impl State {
                 tx.focus("project-stand-edit", true);
             }
             Action::Focus => {}
-            Action::Archive(name) => {
-                self.projects.menu = None;
-                self.offer_admin_undo(format!("„{name}“ archiviert"), undo, tx);
-            }
+            Action::Archive(_) => self.projects.menu = None,
             Action::TimelineAdded(level) => {
                 self.timeline.entry_added(level);
                 tx.focus("timeline-title", true);
             }
-            Action::TimelineRemoved(title) => {
-                self.offer_admin_undo(format!("„{title}“ entfernt"), undo, tx);
-            }
-            Action::Undo => {
-                self.notice("Rückgängig gemacht.".into(), tx);
-            }
+            Action::TimelineRemoved(_) => {}
         }
         self.projects.error = None;
     }
 
     pub fn project_edit_failed(&mut self, error: String) {
         self.projects.error = Some(error);
-    }
-
-    pub fn offer_admin_undo(&mut self, message: String, undo: Option<Undo>, tx: &mut Tx) {
-        if let Some(undo) = undo {
-            let until = tx.clock() + 6.0;
-            self.admin_undo = Some(AdminUndo {
-                message,
-                undo,
-                until,
-            });
-            tx.wake_at_key(rune::WakeKey::new(34), until);
-        } else {
-            self.notice(message, tx);
-        }
-    }
-
-    pub fn do_admin_undo(&mut self, tx: &mut Tx) {
-        if self.pending.is_some() {
-            return;
-        }
-        if let Some(undo) = self.admin_undo.take() {
-            self.submit(Edit::Undo(undo.undo), Submitted::Project(Action::Undo), tx);
-        }
     }
 
     pub fn load_project_tasks(&mut self) {
@@ -864,10 +824,7 @@ fn project_task_groups(
             &format!("project-add-{side}"),
             &format!("Aufgabe für {caption}"),
             Some(&icons::PLUS),
-            move |s, tx| {
-                s.open_composer(tx);
-                s.projects.task_side = Some(side);
-            },
+            move |s, tx| s.open_composer_with_side(Some(side), tx),
         )));
     }
     content

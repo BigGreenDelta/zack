@@ -32,3 +32,6 @@ pub static BOARD: Icon = Icon { name: "zack-board", view: 16.0, body: r#"<g fill
 pub static COMMAND: Icon = Icon { name: "zack-command", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/>"# };
 
 pub static SETTINGS: Icon = Icon { name: "zack-settings", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 4.5h11m-11 3.5h11m-11 3.5h11"/><circle cx="6" cy="4.5" r="1.3" fill="none"/><circle cx="10" cy="8" r="1.3" fill="none"/><circle cx="6" cy="11.5" r="1.3" fill="none"/></g>"# };
+pub static MIC: Icon = Icon { name: "zack-mic", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.6" y="1.5" width="4.8" height="8" rx="2.4"/><path d="M3.3 7.5v.7a4.7 4.7 0 0 0 9.4 0v-.7M8 13v2"/></g>"# };
+pub static PAUSE: Icon = Icon { name: "zack-pause", view: 16.0, body: r#"<path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M5.5 4v8m5-8v8"/>"# };
+pub static SIDEBAR: Icon = Icon { name: "zack-sidebar", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6.5 3.4v9.2"/></g>"# };
