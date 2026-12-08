@@ -35,6 +35,7 @@ import { defineOp } from "./define.ts";
 import {
   actorRef,
   datetime,
+  getActor,
   getTask,
   options,
   recordId,
@@ -367,6 +368,7 @@ const ask = defineOp({
   summary: "One German question.",
   input: z.strictObject({
     ...questionFields,
+    to: actorRef.optional(),
     multiple: z.boolean().optional().describe("Allow several listed answers."),
     deadline: datetime,
     riskyFallback: z
@@ -375,8 +377,11 @@ const ask = defineOp({
       .describe("One reminder for a risky fallback."),
     task: taskRef.optional(),
   }),
-  async handler(ctx, { deadline, task, riskyFallback, ...question }) {
+  async handler(ctx, { deadline, task, riskyFallback, to, ...question }) {
     const owner = await requestOwner(ctx);
+    const recipient = to ? await getActor(ctx, to) : owner;
+    if (recipient.kind !== "human")
+      validation("Address a person in this workspace.");
     if (!question.options.includes(question.recommended))
       validation(
         "Set recommended to one exact value from options and explain it in reason.",
@@ -388,7 +393,7 @@ const ask = defineOp({
     await assertRequestTaskVisible(ctx, taskId);
     await limitRequests(ctx);
     const row = await insertRequest(ctx, {
-      ownerId: owner.id,
+      ownerId: recipient.id,
       requesterId: ctx.actor.id,
       taskId,
       question,

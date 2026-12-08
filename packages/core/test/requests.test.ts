@@ -1487,3 +1487,37 @@ it("wakes a live wait on a new human blocker and replays after disconnect", asyn
     ).events,
   ).toEqual([]);
 });
+
+it("delivers a directed question only to the named active person", async () => {
+  const hour = 82;
+  const ask = { ...question(hour), to: outsider.handle };
+  const row = await callOp(ctx(requester, hour), "request.ask", ask);
+  expect(row.ownerId).toBe(outsider.id);
+  expect(
+    await callOp(ctx(outsider, hour), "inbox.list", { includeAllKinds: true }),
+  ).toContainEqual(expect.objectContaining({ requestId: row.id }));
+  await expect(
+    callOp(ctx(owner, hour), "request.answer", {
+      id: row.id,
+      reply: ask.options[0],
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(outsider, hour), "request.answer", {
+    id: row.id,
+    reply: ask.options[0],
+  });
+  expect(
+    (
+      await callOp(ctx(requester, hour), "request.wait", {
+        id: row.id,
+        seconds: 0,
+      })
+    ).answer,
+  ).toBe(ask.options[0]);
+  await expect(
+    callOp(ctx(requester, hour), "request.ask", {
+      ...ask,
+      to: receiver.handle,
+    }),
+  ).rejects.toMatchObject({ code: "validation" });
+});
