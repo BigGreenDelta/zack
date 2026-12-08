@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { ArchiveView } from "../../ideas/ArchiveView";
 import { ExperimentsView } from "../../ideas/ExperimentsView";
 import { MatrixView } from "../../ideas/MatrixView";
@@ -20,12 +20,14 @@ import {
   useExperiments,
   useIdeas,
   usePlaybooks,
+  useRoundStatus,
 } from "../../ideas/queries";
 import { WandView } from "../../ideas/WandView";
 import { useShortcut } from "../../keyboard/registry";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { ideaViewHint } from "../../shell/terms";
-import { PageTabs } from "../../ui/PageTabs";
+import { ideaMoreViews } from "../../shell/views";
+import { ViewSwitcher } from "../../ui/ViewSwitcher";
 
 type IdeenSearch = { ansicht?: IdeaView };
 
@@ -50,6 +52,9 @@ function IdeenPage() {
   const { ansicht = "wand" } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const captureRef = useRef<HTMLInputElement>(null);
+  const [roundRequest, setRoundRequest] = useState(0);
+  const { data: round } = useRoundStatus();
+  const roundActive = Boolean(round && !round.closedAt);
 
   const { data: ideas = [] } = useIdeas({ limit: 200 });
   const { data: allIdeas = ideas } = useIdeas({ archived: true, limit: 200 });
@@ -97,21 +102,41 @@ function IdeenPage() {
           </span>
         }
         tabs={
-          <PageTabs
+          <ViewSwitcher
+            secondary={ideaMoreViews}
             label="Ansicht"
             tabs={ideaViews.map((view) => ({
               id: view,
-              label: ideaViewLabel[view],
+              // The page is called Ideen; its first view is the wall of them.
+              label: view === "wand" ? "Ideen" : ideaViewLabel[view],
               hint: ideaViewHint[view],
             }))}
             value={ansicht}
             onChange={setView}
+            extraItems={
+              roundActive
+                ? []
+                : [
+                    {
+                      label: "Abstimmung starten …",
+                      onSelect: () => {
+                        setView("wand");
+                        setRoundRequest((n) => n + 1);
+                      },
+                    },
+                  ]
+            }
           />
         }
       />
 
       {ansicht === "wand" && (
-        <WandView ideas={ideas} allIdeas={allIdeas} captureRef={captureRef} />
+        <WandView
+          ideas={ideas}
+          allIdeas={allIdeas}
+          captureRef={captureRef}
+          roundRequest={roundRequest}
+        />
       )}
       {ansicht === "pipeline" && (
         <PipelineView ideas={ideas} onNewIdea={openQuickIdea} />

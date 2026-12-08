@@ -7,6 +7,7 @@ import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
+import { Fold } from "../ui/Fold";
 import { Input } from "../ui/Input";
 import { IconArrowUp, IconClock, IconSpark } from "../ui/icons";
 import {
@@ -52,10 +53,13 @@ export function WandView({
   ideas,
   allIdeas,
   captureRef,
+  roundRequest = 0,
 }: {
   ideas: IdeaListItem[];
   allIdeas: IdeaListItem[];
   captureRef: React.RefObject<HTMLInputElement | null>;
+  /** Raised by the page's menu ("Abstimmung starten"): opens the dialog. */
+  roundRequest?: number;
 }) {
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
@@ -75,6 +79,9 @@ export function WandView({
   const roundActive = Boolean(round && !round.closedAt);
   const countdown = useCountdown(round?.endsAt, roundActive);
   const roundExpired = roundActive && countdown.expired;
+  useEffect(() => {
+    if (roundRequest > 0) setRoundDialogOpen(true);
+  }, [roundRequest]);
   const localRef = useRef<HTMLInputElement>(null);
   const inputRef = captureRef ?? localRef;
 
@@ -116,6 +123,7 @@ export function WandView({
         `${ideaId(0).replace("0", "")}Idee auf der Wand`,
         true,
       );
+      if (!created) return;
       setTitle("");
       setSummary("");
       setShowSummary(false);
@@ -321,60 +329,50 @@ export function WandView({
           </div>
         )}
 
-      {/* Filter, sort, and blind round trigger */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              ["aktiv", "Aktiv"],
-              ["funke", "Funke"],
-              ["auswahl", "Auswahl"],
-              ["validierung", "Validierung"],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={stageFilter === key}
-              onClick={() => setStageFilter(key)}
-              className={cx(
-                "press h-8 rounded-full px-3 text-meta font-medium transition-colors",
-                stageFilter === key
-                  ? "glass-lit text-text"
-                  : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+      <Fold summary="Filtern und sortieren">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ["aktiv", "Aktiv"],
+                ["funke", "Funke"],
+                ["auswahl", "Auswahl"],
+                ["validierung", "Validierung"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={stageFilter === key}
+                onClick={() => setStageFilter(key)}
+                className={cx(
+                  "press h-8 rounded-full px-3 text-meta font-medium transition-colors",
+                  stageFilter === key
+                    ? "glass-lit text-text"
+                    : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="Sortierung"
-            value={sort}
-            onChange={(e) =>
-              setSort(e.target.value as "newest" | "votes" | "wert")
-            }
-            className="select-capsule"
-          >
-            <option value="newest">Neueste</option>
-            <option value="votes">Meiste Stimmen</option>
-            <option value="wert">Höchster Wert</option>
-          </select>
-          {!roundActive && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-9 px-3.5"
-              onClick={() => setRoundDialogOpen(true)}
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Sortierung"
+              value={sort}
+              onChange={(e) =>
+                setSort(e.target.value as "newest" | "votes" | "wert")
+              }
+              className="select-capsule"
             >
-              Abstimmung starten
-            </Button>
-          )}
+              <option value="newest">Neueste</option>
+              <option value="votes">Meiste Stimmen</option>
+              <option value="wert">Höchster Wert</option>
+            </select>
+          </div>
         </div>
-      </div>
-
+      </Fold>
       {/* Idea cards grid */}
       {visible.length === 0 ? (
         <EmptyState>
@@ -506,11 +504,6 @@ export function WandView({
                       {item.runningExperiments === 1
                         ? "Experiment"
                         : "Experimente"}
-                    </span>
-                  )}
-                  {item.avgWert !== null && (
-                    <span className="tabular font-mono text-[11.5px]">
-                      W{item.avgWert}·A{item.avgAufwand}·S{item.avgSicherheit}
                     </span>
                   )}
                   <span className="ml-auto flex items-center gap-1.5">

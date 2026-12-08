@@ -162,3 +162,36 @@ export function findSimilarIdeas(
     .slice(0, 4)
     .map((s) => s.idea);
 }
+
+/**
+ * What the evidence says, in words: one headline and the counts behind it.
+ * Only "Einsatz" (money, calendar time, an introduction, real data) counts
+ * as proof; opinions are named as opinions.
+ */
+export function verdict(summary: {
+  einsatz: number;
+  meinung: number;
+  supports: number;
+  contradicts: number;
+}) {
+  const { einsatz, meinung, supports, contradicts } = summary;
+  if (!supports && !contradicts && !einsatz && !meinung)
+    return {
+      headline: "Noch nichts belegt.",
+      detail: "Ein erster Test klärt, ob jemand dafür Zeit oder Geld gibt.",
+    };
+  const detail = `${supports} dafür, ${contradicts} dagegen. ${einsatz} Einsatz, ${meinung} Meinung.`;
+  if (contradicts > supports)
+    return { headline: "Spricht eher dagegen.", detail };
+  if (supports > contradicts)
+    return {
+      headline: einsatz
+        ? "Spricht dafür, mit echtem Einsatz."
+        : "Spricht dafür, bisher nur als Meinung.",
+      detail,
+    };
+  return {
+    headline: supports ? "Noch unentschieden." : "Noch kein klares Urteil.",
+    detail,
+  };
+}
