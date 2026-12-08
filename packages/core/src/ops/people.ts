@@ -28,16 +28,26 @@ async function actorForUser(db: Db, userId: string) {
   return actor;
 }
 
+export function handleBase(value: string) {
+  return value
+    .toLowerCase()
+    .normalize("NFC")
+    .replaceAll("ä", "ae")
+    .replaceAll("ö", "oe")
+    .replaceAll("ü", "ue")
+    .replaceAll("ß", "ss")
+    .normalize("NFD")
+    .replace(/\p{Mark}/gu, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 68);
+}
+
 export async function availableHandle(
   value: string,
   exists: (handle: string) => Promise<boolean>,
 ) {
-  const base =
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 68) || "user";
+  const base = handleBase(value) || "user";
   let handle = base;
   let suffix = 2;
   while (await exists(handle)) handle = `${base}-${suffix++}`;

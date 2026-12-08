@@ -14,7 +14,7 @@ import {
   recordId,
   stamp,
 } from "../ops/fields.ts";
-import { availableHandle } from "../ops/people.ts";
+import { availableHandle, handleBase } from "../ops/people.ts";
 import {
   checkTimeChange,
   frozenReason,
@@ -32,13 +32,25 @@ const upstream = z
   .regex(/^[A-Za-z0-9_-]{1,120}$/)
   .describe("Clockify record ID.");
 const name = z.string().trim().min(1).max(120);
+const currency = z.string().regex(/^[A-Z]{3}$/);
 const rate = z.strictObject({
   amount: cents.describe("Hourly rate in cents."),
-  currency: z
-    .string()
-    .regex(/^[A-Z]{3}$/)
-    .describe("Rate currency."),
+  currency: currency.describe("Rate currency."),
 });
+const skip = z.strictObject({ skip: z.literal(true) });
+const projectMapping = z.strictObject({
+  target: projectRef.optional().describe("Existing Zack project slug."),
+  name: name.optional().describe("Zack name when creating a project."),
+  tier: z
+    .enum(s.tier.enumValues)
+    .optional()
+    .describe("Zack area when creating a project."),
+  client: z
+    .null()
+    .optional()
+    .describe("Set null to import this project without a client."),
+});
+const countById = z.record(upstream, z.int().nonnegative());
 const schema = z.strictObject({
   dryRun: z
     .boolean()
@@ -98,7 +110,11 @@ const schema = z.strictObject({
       z.strictObject({
         id: upstream,
         name: name.describe("Person name."),
-        email: z.email().max(320).describe("Sign-in email."),
+        email: z
+          .string()
+          .max(320)
+          .optional()
+          .describe("Sign-in email, if available."),
       }),
     )
     .max(5000)
@@ -125,18 +141,30 @@ const schema = z.strictObject({
     .max(250)
     .optional()
     .describe("Up to 250 normalized time entries."),
+  inventory: z
+    .strictObject({ people: countById, projects: countById })
+    .optional()
+    .describe(
+      "Entry counts across a multi-batch export for curation warnings.",
+    ),
   map: z
     .strictObject({
+      currencies: z
+        .record(currency, currency)
+        .optional()
+        .describe(
+          "Treat an existing Clockify currency label as another, without converting amounts.",
+        ),
       clients: z
-        .record(upstream, clientRef)
+        .record(upstream, z.union([clientRef, skip]))
         .optional()
         .describe("Clockify client ID to Zack client."),
       projects: z
-        .record(upstream, projectRef)
+        .record(upstream, z.union([projectRef, projectMapping, skip]))
         .optional()
         .describe("Clockify project ID to Zack project slug."),
       people: z
-        .record(upstream, actorRef)
+        .record(upstream, z.union([actorRef, skip]))
         .optional()
         .describe("Clockify user ID to Zack person handle."),
     })
@@ -148,8 +176,30 @@ type Match = {
   clockifyId: string;
   clockifyName: string;
   target: string;
-  action: "create" | "match";
+  action: "create" | "match" | "skip";
+  warnings?: string[];
 };
+function skipRecord(
+  row: { id: string; name: string },
+  warnings: string[],
+): Match {
+  return {
+    clockifyId: row.id,
+    clockifyName: row.name,
+    target: "",
+    action: "skip",
+    warnings,
+  };
+}
+function isSkipped(value: unknown) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    "skip" in value &&
+    value.skip === true
+  );
+}
+
 class PreviewResult extends Error {
   constructor(readonly result: Awaited<ReturnType<typeof applyBatch>>) {
     super("Clockify preview");
@@ -164,11 +214,17 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
   const people = new Map<string, typeof s.actor.$inferSelect>();
   const plan = {
     clients: [] as Match[],
-    projects: [] as Match[],
+    projects: [] as (Match & {
+      name?: string;
+      tier?: string;
+      clientId?: string | null;
+    })[],
+    currencies: input.map?.currencies ?? {},
     people: [] as Match[],
   };
   const counts = {
     created: 0,
+    skipped: 0,
     updated: 0,
     unchanged: 0,
     staleRunning: 0,
@@ -178,26 +234,60 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
   const money = (
     value: { amount: number; currency: string } | null | undefined,
   ) => {
-    if (value?.amount && value.currency !== config.currency)
+    const mapped = value && input.map?.currencies?.[value.currency];
+    if (value?.amount && (mapped ?? value.currency) !== config.currency)
       validation(
-        "Set the matching workspace currency before importing nonzero Clockify rates.",
+        `Clockify rate currency is ${value.currency}${mapped ? ` (mapped to ${mapped})` : ""}; the Zack workspace currency is ${config.currency}.`,
+        `Set the workspace currency with time.settings_update if the rates are really ${value.currency}, or pass --map <file> with {"currencies":{"${value.currency}":"${config.currency}"}} if the source is mislabeled. Mapping does not convert amounts.`,
       );
     return value?.amount;
   };
+  const personCounts = new Map<string, number>();
+  const projectCounts = new Map<string, number>();
+  const projectNames = new Map<string, number>();
+  const clientIds = new Set(
+    (input.projects ?? []).map(({ clientId }) => clientId),
+  );
+  for (const entry of input.entries ?? []) {
+    personCounts.set(entry.actorId, (personCounts.get(entry.actorId) ?? 0) + 1);
+    if (entry.projectId)
+      projectCounts.set(
+        entry.projectId,
+        (projectCounts.get(entry.projectId) ?? 0) + 1,
+      );
+  }
+  for (const row of input.projects ?? []) {
+    const key = row.name.toLowerCase();
+    projectNames.set(key, (projectNames.get(key) ?? 0) + 1);
+  }
+  const skippedPeople = new Set<string>();
   for (const row of input.clients ?? []) {
+    const warning = clientIds.has(row.id)
+      ? []
+      : ["No Clockify projects reference this client."];
     const mapped = input.map?.clients?.[row.id];
-    const [existing] = mapped
-      ? [await getClient(ctx, mapped)]
-      : await ctx.db
-          .select()
-          .from(s.client)
-          .where(
-            sql`${s.client.externalRef} = ${external(row.id)} or lower(${s.client.name}) = lower(${row.name})`,
-          )
-          .orderBy(
-            sql`(${s.client.externalRef} = ${external(row.id)}) desc nulls last`,
-          )
-          .limit(1);
+    if (isSkipped(mapped)) {
+      plan.clients.push(
+        skipRecord(row, [
+          ...warning,
+          "Skipped by mapping. Its imported projects will have no client.",
+        ]),
+      );
+      continue;
+    }
+    const [existing] =
+      typeof mapped === "string"
+        ? [await getClient(ctx, mapped)]
+        : await ctx.db
+            .select()
+            .from(s.client)
+            .where(
+              sql`${s.client.externalRef} = ${external(row.id)} or lower(${s.client.name}) = lower(${row.name})`,
+            )
+            .orderBy(
+              sql`(${s.client.externalRef} = ${external(row.id)}) desc nulls last`,
+            )
+            .limit(1);
     const client =
       existing ??
       (await ctx.audit.insert("client", {
@@ -213,17 +303,45 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       clockifyName: row.name,
       target: client.name,
       action: existing ? "match" : "create",
+      ...(warning.length ? { warnings: warning } : {}),
     });
   }
   for (const row of input.projects ?? []) {
-    const mapped = input.map?.projects?.[row.id];
+    const rule = input.map?.projects?.[row.id];
+    const warnings: string[] = [];
+    const count =
+      input.inventory?.projects[row.id] ?? projectCounts.get(row.id) ?? 0;
+    if (!count) warnings.push("No time entries in the supplied export.");
+    if (row.archived) warnings.push("The Clockify project is archived.");
+    if ((projectNames.get(row.name.toLowerCase()) ?? 0) > 1)
+      warnings.push(
+        "Duplicate Clockify project name. Review the target for each ID.",
+      );
+    if (isSkipped(rule)) {
+      plan.projects.push(
+        skipRecord(row, [
+          ...warnings,
+          "Skipped by mapping. Entries on this project will be skipped.",
+        ]),
+      );
+      continue;
+    }
+    const overrides =
+      typeof rule === "object" && !("skip" in rule) ? rule : undefined;
+    const targetName = overrides?.name ?? row.name;
+    const base = handleBase(targetName);
+    if (base.length < 2 || base.length >= 68)
+      warnings.push(
+        `The name generates a weak or truncated slug "${base || "user"}". Supply a name override or map a target.`,
+      );
+    const mapped = typeof rule === "string" ? rule : overrides?.target;
     const [match, ...ambiguous] = mapped
       ? [await getProject(ctx, mapped)]
       : await ctx.db
           .select()
           .from(s.project)
           .where(
-            sql`${s.project.externalRef} = ${external(row.id)} or lower(${s.project.name}) = lower(${row.name})`,
+            sql`${s.project.externalRef} = ${external(row.id)} or lower(${s.project.name}) = lower(${targetName})`,
           )
           .orderBy(
             sql`(${s.project.externalRef} = ${external(row.id)}) desc nulls last, ${s.project.slug}`,
@@ -233,67 +351,125 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       conflict(
         "More than one project matches by name. Add an explicit project mapping.",
       );
-    const clientId = row.clientId
-      ? (clients.get(row.clientId)?.id ??
-        (
-          await ctx.db.query.client.findFirst({
-            where: eq(s.client.externalRef, external(row.clientId)),
-          })
-        )?.id ??
-        null)
-      : null;
-    if (row.clientId && !clientId)
+    const noClient =
+      overrides?.client === null ||
+      (row.clientId && isSkipped(input.map?.clients?.[row.clientId]));
+    const clientId =
+      row.clientId && !noClient
+        ? (clients.get(row.clientId)?.id ??
+          (
+            await ctx.db.query.client.findFirst({
+              where: eq(s.client.externalRef, external(row.clientId)),
+            })
+          )?.id ??
+          null)
+        : null;
+    if (row.clientId && !clientId && !noClient)
       validation("Include the Clockify client's record in the batch.");
     const project = match
-      ? !match.externalRef || (!match.clientId && clientId)
+      ? !match.externalRef ||
+        (!match.clientId && clientId) ||
+        (overrides?.client === null && match.clientId)
         ? await ctx.audit.update("project", match, {
             externalRef: match.externalRef ?? external(row.id),
-            clientId: match.clientId ?? clientId,
+            clientId:
+              overrides?.client === null ? null : (match.clientId ?? clientId),
           })
         : match
       : await ctx.audit.insert("project", {
-          name: row.name,
+          name: targetName,
           slug: await availableHandle(
-            row.name,
+            targetName,
             async (slug) =>
               !!(await ctx.db.query.project.findFirst({
                 where: eq(s.project.slug, slug),
               })),
           ),
-          tier: clientId ? "beratung" : "firma",
+          tier: overrides?.tier ?? (clientId ? "beratung" : "firma"),
           clientId,
-          color: row.color,
           note: row.note,
           archivedAt: row.archived ? stamp(ctx) : null,
           externalRef: external(row.id),
           billable: row.billable,
           hourlyRateCents: money(row.rate),
         });
+    if (noClient)
+      warnings.push("The Clockify client is not assigned to this import.");
+    if (match) {
+      const earlier = plan.projects.find(
+        (item) => item.target === project.slug && item.clockifyId !== row.id,
+      );
+      if (
+        earlier ||
+        (match.externalRef && match.externalRef !== external(row.id))
+      )
+        warnings.push(
+          `Multiple Clockify projects resolve to ${project.slug}. Map ${row.id} to a different existing Zack project to keep them separate.`,
+        );
+      warnings.push(
+        "Matched project keeps its Zack billable flag and hourly rate. Imported entries keep their own rates.",
+      );
+    }
     projects.set(row.id, project);
     plan.projects.push({
       clockifyId: row.id,
       clockifyName: row.name,
       target: project.slug,
+      name: project.name,
+      tier: project.tier,
+      clientId: project.clientId,
       action: match ? "match" : "create",
+      ...(warnings.length ? { warnings } : {}),
     });
   }
   for (const row of input.people ?? []) {
-    const email = row.email.toLowerCase();
+    const email = row.email?.trim().toLowerCase() ?? "";
     const mapped = input.map?.people?.[row.id];
-    const [{ person: existing } = { person: undefined }] = mapped
-      ? [{ person: await getActor(ctx, mapped, false) }]
-      : await ctx.db
-          .select({ person: s.actor })
-          .from(s.actor)
-          .leftJoin(s.user, eq(s.actor.userId, s.user.id))
-          .where(
-            and(
-              eq(s.actor.kind, "human"),
-              sql`lower(coalesce(${s.user.email}, ${s.actor.inviteEmail})) = ${email}`,
-            ),
-          )
-          .orderBy(sql`${s.actor.userId} is null`)
-          .limit(1);
+    const count =
+      input.inventory?.people[row.id] ?? personCounts.get(row.id) ?? 0;
+    const validEmail = z.email().safeParse(email).success;
+    const warnings = [];
+    if (count < 3)
+      warnings.push(
+        `Only ${count} time entries in the supplied export. Check whether this is a shared or placeholder account.`,
+      );
+    if (!validEmail) warnings.push("Missing or invalid sign-in email.");
+    if (
+      isSkipped(mapped) ||
+      (!validEmail && typeof mapped !== "string" && input.dryRun)
+    ) {
+      skippedPeople.add(row.id);
+      plan.people.push(
+        skipRecord(row, [
+          ...warnings,
+          isSkipped(mapped)
+            ? "Skipped by mapping."
+            : "Map to an existing Zack person or explicitly skip before importing.",
+        ]),
+      );
+      continue;
+    }
+    if (!validEmail && typeof mapped !== "string")
+      validation(
+        `Clockify person "${row.name}" (${row.id}) has no valid email.`,
+        "Map this ID to an existing Zack person or set skip: true.",
+      );
+
+    const [{ person: existing } = { person: undefined }] =
+      typeof mapped === "string"
+        ? [{ person: await getActor(ctx, mapped, false) }]
+        : await ctx.db
+            .select({ person: s.actor })
+            .from(s.actor)
+            .leftJoin(s.user, eq(s.actor.userId, s.user.id))
+            .where(
+              and(
+                eq(s.actor.kind, "human"),
+                sql`lower(coalesce(${s.user.email}, ${s.actor.inviteEmail})) = ${email}`,
+              ),
+            )
+            .orderBy(sql`${s.actor.userId} is null`)
+            .limit(1);
     if (existing && existing.kind !== "human")
       validation("Map Clockify users to human actors.");
     const person =
@@ -317,6 +493,7 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       clockifyName: row.name,
       target: person.handle,
       action: existing ? "match" : "create",
+      ...(warnings.length ? { warnings } : {}),
     });
   }
 
@@ -327,6 +504,14 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       Date.parse(b.start) - Date.parse(a.start),
   );
   for (const row of sorted) {
+    if (
+      skippedPeople.has(row.actorId) ||
+      isSkipped(input.map?.people?.[row.actorId]) ||
+      (row.projectId && isSkipped(input.map?.projects?.[row.projectId]))
+    ) {
+      counts.skipped++;
+      continue;
+    }
     const person = people.get(row.actorId);
     if (!person) validation("Include the Clockify user's record in the batch.");
     const project = row.projectId
