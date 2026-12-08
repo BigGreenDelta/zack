@@ -1798,7 +1798,9 @@ const docImportReview = defineOp({
             ),
           ),
       ]);
-      const ownDraft = doc.draft && doc.importId === importId;
+      // A draft its review already rejected (archived) stays rejected.
+      const ownDraft =
+        doc.draft && doc.importId === importId && !doc.archivedAt;
       if (!pending.length && !suggestions.length && !(ownDraft && accept))
         conflict("Nothing from this batch is waiting on this page.");
       for (const entry of pending)
