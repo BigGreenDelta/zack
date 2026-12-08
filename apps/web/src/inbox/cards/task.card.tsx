@@ -383,7 +383,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         }),
         {
           label: text.option.decline[0],
-          hint: "mit Grund",
+          hint: text.option.decline[1],
           swipe: "left",
           step: true,
           run: async () => setReturning(key),
@@ -400,13 +400,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         replies = [
           {
             label: "Zurückgeben",
-            placeholder: "Grund für die Rückgabe",
-            maxLength: 200,
+            placeholder: "Grund (freiwillig)",
+            maxLength: 1500,
+            optional: true,
             run: async (reason) => {
               await actions.run({
                 task,
                 name: "task.decline",
-                input: { id, reason },
+                input: { id, ...(reason ? { reason } : {}) },
                 undoLabel: text.undo.declined,
               });
               setReturning(null);

@@ -451,7 +451,7 @@ function ReplyRow({
             return;
           }
           const trimmed = value.trim();
-          if (!trimmed) return;
+          if (!trimmed && !reply.optional) return;
           setValue("");
           onSubmit(trimmed);
         }}
@@ -500,7 +500,9 @@ function ReplyRow({
           between the field and the send button; its text lands in `value`. */}
         <button
           type="submit"
-          disabled={disabled || (secret ? !filled : !value.trim())}
+          disabled={
+            disabled || (secret ? !filled : !value.trim() && !reply.optional)
+          }
           className="press h-12 shrink-0 rounded-[15px] bg-fill-2 px-4 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
         >
           {reply.label}
