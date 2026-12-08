@@ -68,20 +68,26 @@ describe("the hand-off", () => {
       "2026-12-02T09:00:00+01:00",
       "2026-12-02T10:00:00+01:00",
     );
+    const { revision } = await callOp(ctx(), "time.invoice_draft", {
+      client: "Kanzlei",
+    });
     await expect(
       callOp(ctx(), "time.invoice_handoff", {
         client: "Kanzlei",
         agent: "mia-bot",
+        revision,
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
     const first = await callOp(ctx(), "time.invoice_handoff", {
       client: "Kanzlei",
       agent: "chef-bot",
+      revision,
     });
     expect(first).toMatchObject({ reused: false, entries: 2 });
     const again = await callOp(ctx(), "time.invoice_handoff", {
       client: "Kanzlei",
       agent: "chef-bot",
+      revision,
     });
     expect(again).toMatchObject({ reused: true, claim: first.claim });
 
@@ -106,9 +112,18 @@ describe("the hand-off", () => {
       to: "2026-12-08",
       project: "kanzlei",
     });
+    const single = await callOp(ctx(), "time.invoice_draft", {
+      ids: [second.id],
+    });
     await expect(
-      callOp(ctx(), "time.invoice", { ref: "RE-0", ids: [second.id] }),
-    ).rejects.toMatchObject({ code: "conflict" });
+      callOp(ctx(), "time.invoice", {
+        ...single.afterwards.input,
+        ref: "RE-0",
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("hand-off holds"),
+    });
     await callOp(ctx(), "time.settings_update", { roundingMinutes: 15 });
     const held = await callOp(ctx(), "time.invoice_draft", {
       client: "Kanzlei",
@@ -117,12 +132,14 @@ describe("the hand-off", () => {
     expect(held.afterwards.input).toEqual({
       ref: "<Rechnungsnummer>",
       claim: `Z-${first.claim?.num}`,
+      revision: held.revision,
     });
 
-    // The agent finishes it at the held figures.
+    // The agent finishes it at the held figures, with the draft's revision.
     const done = await callOp(ctx(), "time.invoice", {
       ref: "RE-1",
       claim: `Z-${first.claim?.num}`,
+      revision: held.revision,
     });
     expect(done.count).toBe(2);
     const [invoice] = await callOp(ctx(), "time.invoices", {});
@@ -245,5 +262,100 @@ describe("one set for draft, attachment and marking", () => {
     const week = await callOp(ctx(mia), "time.week", { week: "2026-11-23" });
     expect(week.state).toBe("approved");
     expect(week.totalSeconds).toBe(3600);
+  });
+});
+
+describe("what the owner saw is what is handed off or billed", () => {
+  const changed = { code: "conflict", message: expect.stringMatching(/look/i) };
+
+  it("refuses a hand-off when time was added after the draft", async () => {
+    await client("Studio", "studio", 9000);
+    await add(
+      "studio",
+      "2026-12-04T09:00:00+01:00",
+      "2026-12-04T10:00:00+01:00",
+    );
+    const seen = await callOp(ctx(), "time.invoice_draft", {
+      client: "Studio",
+    });
+    const late = await add(
+      "studio",
+      "2026-12-04T11:00:00+01:00",
+      "2026-12-04T11:30:00+01:00",
+    );
+    await expect(
+      callOp(ctx(), "time.invoice_handoff", {
+        client: "Studio",
+        agent: "chef-bot",
+        revision: seen.revision,
+      }),
+    ).rejects.toMatchObject(changed);
+    const again = await callOp(ctx(), "time.invoice_draft", {
+      client: "Studio",
+    });
+    expect(again.entryIds).toContain(late.id);
+    expect(again.claim).toBeNull();
+    const handed = await callOp(ctx(), "time.invoice_handoff", {
+      client: "Studio",
+      agent: "chef-bot",
+      revision: again.revision,
+    });
+    expect(handed).toMatchObject({ reused: false, entries: 2 });
+
+    // The owner's agent finishes it from the draft, revision included.
+    const held = await callOp(ctx(), "time.invoice_draft", {
+      client: "Studio",
+    });
+    expect(held.afterwards.input).toMatchObject({ revision: held.revision });
+    const done = await callOp(ctx(), "time.invoice", {
+      ...held.afterwards.input,
+      ref: "RE-7",
+    });
+    expect(done.count).toBe(2);
+  });
+
+  it("freezes a selection at the figure its confirmation showed", async () => {
+    await client("Minute", "minute", 6000);
+    const five = await add(
+      "minute",
+      "2026-12-04T13:00:00+01:00",
+      "2026-12-04T13:05:00+01:00",
+    );
+    const shown = await callOp(ctx(), "time.invoice_draft", {
+      ids: [five.id],
+    });
+    // An invoice bills 0,08 Std. × 60 €, not five minutes at 1 € each.
+    expect(shown.totals.amountCents).toBe(480);
+    await callOp(ctx(), "time.invoice", {
+      ...shown.afterwards.input,
+      ref: "RE-8",
+    });
+    const [invoice] = (await callOp(ctx(), "time.invoices", {})).filter(
+      (item) => item.ref === "RE-8",
+    );
+    expect(invoice.amountCents).toBe(shown.totals.amountCents);
+  });
+
+  it("refuses a marking when an entry's description changed after the draft", async () => {
+    await client("Text", "text", 6000);
+    const entry = await add(
+      "text",
+      "2026-12-04T15:00:00+01:00",
+      "2026-12-04T16:00:00+01:00",
+    );
+    const seen = await callOp(ctx(), "time.invoice_draft", { client: "Text" });
+    await callOp(ctx(mia), "time.update", {
+      id: entry.id,
+      description: "Etwas anderes",
+    });
+    await expect(
+      callOp(ctx(), "time.invoice", { ...seen.afterwards.input, ref: "RE-9" }),
+    ).rejects.toMatchObject(changed);
+    const again = await callOp(ctx(), "time.invoice_draft", { client: "Text" });
+    const done = await callOp(ctx(), "time.invoice", {
+      ...again.afterwards.input,
+      ref: "RE-9",
+    });
+    expect(done.count).toBe(1);
   });
 });

@@ -623,9 +623,15 @@ it("performs atomic bulk edit and bulk delete as one undoable step respecting al
     actor: member.handle,
     week: "2026-05-04",
   });
+  const billed = await callOp(
+    ctx(owner, "2026-05-11T12:10:00+02:00"),
+    "time.invoice_draft",
+    { ids: [e1.id] },
+  );
   await callOp(ctx(owner, "2026-05-11T12:10:00+02:00"), "time.invoice", {
     ref: "INV-BULK-1",
     ids: [e1.id],
+    revision: billed.revision,
   });
   await expect(
     callOp(ctx(owner, "2026-05-11T12:11:00+02:00"), "time.bulk_update", {
@@ -1064,4 +1070,61 @@ it("proposes day entries from tasks, comments, supervised agent runs, meetings a
   expect(
     afterAccept.suggestions.some((s) => s.fingerprint === meeting.fingerprint),
   ).toBe(false);
+});
+
+it("books a suggestion accepted twice once and skips one that tracked time now covers", async () => {
+  const day = "2026-09-22";
+  const at = ctx(member, `${day}T18:00:00+02:00`);
+  registerSignalProvider({
+    id: "test_retry",
+    async collect({ date }) {
+      if (date !== day) return [];
+      return [
+        ["retry:review", "09:00", "10:00", "Review"],
+        ["retry:call", "09:30", "10:30", "Kundenanruf"],
+      ].map(([fingerprint, from, to, title]) => ({
+        fingerprint,
+        sourceKind: "calendar",
+        title,
+        evidence: "Kalendereintrag",
+        startedAt: `${date}T${from}:00+02:00`,
+        endedAt: `${date}T${to}:00+02:00`,
+        projectId: null,
+        taskId: null,
+        description: title,
+      }));
+    },
+  });
+  const { suggestions } = await callOp(at, "time.suggest_day", { date: day });
+  const accept = (fingerprint: string) => {
+    const item = suggestions.find((s) => s.fingerprint === fingerprint);
+    if (!item) throw new Error(`No suggestion ${fingerprint}`);
+    return callOp(at, "time.add", {
+      project: "alpha",
+      start: item.startedAt,
+      end: item.endedAt,
+      description: item.description,
+      suggestion: item.fingerprint,
+    });
+  };
+  const booked = () =>
+    database.db
+      .select({ id: schema.timeEntry.id })
+      .from(schema.timeEntry)
+      .where(eq(schema.timeEntry.actorId, member.id))
+      .then((rows) => rows.length);
+  const before = await booked();
+
+  // The reply to the first accept is lost; the client sends it again.
+  const first = await accept("retry:review");
+  const replay = await accept("retry:review");
+  expect(first).not.toHaveProperty("existing");
+  expect(replay).toMatchObject({ id: first.id, existing: true });
+  expect(await booked()).toBe(before + 1);
+
+  // The call overlaps what was just booked: rechecked when it is written.
+  await expect(accept("retry:call")).rejects.toMatchObject({
+    code: "conflict",
+  });
+  expect(await booked()).toBe(before + 1);
 });

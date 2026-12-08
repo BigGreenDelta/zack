@@ -178,7 +178,12 @@ it("protects invoiced time, cascades dependencies, leaves other projects alone, 
     billable: true,
     description: "Billed",
   });
-  await op("time.invoice", { ids: [entry.id], ref: "INVOICE-DELETE" });
+  const { revision } = await op("time.invoice_draft", { ids: [entry.id] });
+  await op("time.invoice", {
+    ids: [entry.id],
+    ref: "INVOICE-DELETE",
+    revision,
+  });
   const input = { slug: "cascade", content: "delete" as const };
   await expect(op("project.delete", input)).rejects.toMatchObject({
     code: "conflict",

@@ -23,8 +23,10 @@ import { RangePicker, useDownload, useRange } from "./Report";
 import { Quiet, TimeSection } from "./ui";
 
 type Group = { key: string; label: string; customer: string; entries: Entry[] };
+// Shown when the selection or the server's revision for it moved on while
+// the confirmation was open: a changed description counts, not only money.
 const changedSelectionMessage =
-  "Die Auswahl oder der Gesamtbetrag hat sich geändert. Bitte bestätige erneut.";
+  "Die Auswahl oder die Leistungen haben sich geändert. Sieh dir die Beträge noch mal an und bestätige erneut.";
 
 export function BillingView({ today }: { today: string }) {
   const { config, zone } = useTimeSettings();
@@ -49,6 +51,7 @@ export function BillingView({ today }: { today: string }) {
     ref: string;
     ids: string[];
     total: number;
+    revision: string;
   }>();
   if (paging.filter !== filterKey) {
     setPaging({ filter: filterKey, cursors: [undefined], selection: [] });
@@ -120,14 +123,20 @@ export function BillingView({ today }: { today: string }) {
         : prior.selection.filter((id) => !ids.has(id)),
     }));
   };
-  const total = selected.reduce(
-    (sum, entry) => sum + (entry.amountCents ?? 0),
-    0,
-  );
+  // The server bills the selection as one invoice: lines by project and
+  // rate, hours to two decimals. Its figures and revision are what the
+  // confirmation shows and what the marking freezes, not a sum of entries.
+  const selectedIds = selected.map(({ id }) => id);
+  const figures = useQuery({
+    ...opQuery("time.invoice_draft", { ids: selectedIds }),
+    enabled: selectedIds.length > 0 && selectedIds.length <= 500,
+  });
+  const billed = figures.data;
+  const total = billed?.totals.amountCents;
   if (
     confirmation &&
     !busy &&
-    (confirmation.total !== total ||
+    (confirmation.revision !== billed?.revision ||
       confirmation.ids.length !== selected.length ||
       selected.some(({ id }) => !confirmation.ids.includes(id)))
   ) {
@@ -148,11 +157,13 @@ export function BillingView({ today }: { today: string }) {
       setMessage("Gib die Rechnungsnummer ein.");
       return;
     }
+    if (!billed || figures.isFetching) return;
     setMessage("");
     setConfirmation({
       ref: ref.trim(),
-      ids: selected.map(({ id }) => id),
-      total,
+      ids: billed.entryIds,
+      total: billed.totals.amountCents,
+      revision: billed.revision,
     });
   };
   const mark = async () => {
@@ -161,7 +172,11 @@ export function BillingView({ today }: { today: string }) {
     try {
       await write(
         "time.invoice",
-        { ref: confirmation.ref, ids: confirmation.ids },
+        {
+          ref: confirmation.ref,
+          ids: confirmation.ids,
+          revision: confirmation.revision,
+        },
         "Als abgerechnet markiert",
       );
       setConfirmation(undefined);
@@ -368,7 +383,11 @@ export function BillingView({ today }: { today: string }) {
                         {selected.length} ausgewählt
                       </span>
                       <span className="text-right font-mono font-semibold">
-                        {money(total, currency)}
+                        {total === undefined
+                          ? selected.length
+                            ? "…"
+                            : money(0, currency)
+                          : money(total, currency)}
                       </span>
                     </div>
                     <label htmlFor={id} className="time-field">
@@ -415,7 +434,12 @@ export function BillingView({ today }: { today: string }) {
                       <Button
                         className="!whitespace-normal"
                         variant="secondary"
-                        disabled={!selected.length || busy}
+                        disabled={
+                          !selected.length ||
+                          busy ||
+                          !billed ||
+                          figures.isFetching
+                        }
                         onClick={requestMark}
                       >
                         Als abgerechnet markieren

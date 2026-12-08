@@ -34,7 +34,13 @@ import {
   timezone,
 } from "./calendar.ts";
 import { protectTime } from "./deletion.ts";
-import { getEntry, invoiceFigures, queryEntries, revision } from "./entries.ts";
+import {
+  getEntry,
+  invoiceFigures,
+  invoiceRevision,
+  queryEntries,
+  revision,
+} from "./entries.ts";
 import { assertMonday, findWeek, weekDate } from "./grid.ts";
 import { clientRef } from "./master.ts";
 import { projectById } from "./mutations.ts";
@@ -230,7 +236,8 @@ const invoice = defineOp({
   name: "time.invoice",
   mcp: "code-only",
   kind: "write",
-  summary: "Mark finished billable entries as invoiced.",
+  summary:
+    "Mark finished billable entries as invoiced, at the figures time.invoice_draft showed for them.",
   positional: ["ref"],
   input: z.strictObject({
     ref: invoiceRef,
@@ -240,6 +247,12 @@ const invoice = defineOp({
     to: timeBound.optional(),
     client: clientRef.optional(),
     project: projectRef.optional(),
+    revision: z
+      .string()
+      .max(64)
+      .describe(
+        "The revision time.invoice_draft gave for exactly these entries (its afterwards input has it). If they changed since, the call fails: read the draft again.",
+      ),
     amountCents: z
       .number()
       .int()
@@ -251,7 +264,7 @@ const invoice = defineOp({
   }),
   async handler(
     ctx,
-    { ref, claim, ids, from, to, client, project, amountCents },
+    { ref, claim, ids, from, to, client, project, revision: seen, amountCents },
   ) {
     await timeOwner(ctx);
     if (
@@ -286,6 +299,12 @@ const invoice = defineOp({
     );
     if (holder && !rows.length)
       conflict(`Z-${holder.num} holds no entries that wait for an invoice.`);
+    // The figures frozen below are the ones the draft showed for these rows.
+    const figures = invoiceFigures(ctx, config, rows);
+    if (invoiceRevision(rows, figures, config.currency) !== seen)
+      conflict(
+        "These entries changed after you looked at them. Read time.invoice_draft for them again before invoicing.",
+      );
     const open = rows.filter(({ entry }) => entry.invoiceRef !== ref);
     for (const { entry } of open) {
       if (!entry.endedAt || !entry.billable || entry.invoiceRef)
@@ -310,7 +329,6 @@ const invoice = defineOp({
       conflict(
         `${unrated.length === 1 ? "One entry has" : `${unrated.length} entries have`} no rate. Set the project's hourly rate, then fill the gaps with time.rerate before invoicing.`,
       );
-    const figures = invoiceFigures(ctx, config, open);
     if (amountCents !== undefined && figures.totals.amountCents !== amountCents)
       conflict(
         "These entries no longer add up to the total you checked. Look at the draft again before invoicing.",
