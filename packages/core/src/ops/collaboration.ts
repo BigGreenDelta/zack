@@ -3,7 +3,8 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { visibleInboxItems } from "../db/inbox.ts";
 import * as s from "../db/schema.ts";
-import { conflict, found } from "../errors.ts";
+import { conflict, forbidden, found } from "../errors.ts";
+import { assetUpdate } from "./assets.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,
@@ -18,6 +19,8 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
+import { getWin, winUpdate } from "./portfolio-evidence.ts";
+import { closePortfolioSuggestion, getAsset } from "./portfolio-fields.ts";
 
 const commentAdd = defineOp({
   name: "comment.add",
@@ -80,9 +83,40 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       : "Dismiss a suggested task edit.",
     kind: "write",
     positional: ["id"],
-    input: z.strictObject({ id: recordId.describe("Suggestion comment ID.") }),
+    input: z.strictObject({ id: recordId.describe("Suggestion ID.") }),
     async handler(ctx, { id }) {
       human(ctx);
+      const [portfolio] = await ctx.db
+        .select()
+        .from(s.portfolioSuggestion)
+        .where(eq(s.portfolioSuggestion.id, id));
+      if (portfolio) {
+        if (portfolio.recipientId !== ctx.actor.id)
+          forbidden("This proposal belongs to another inbox.");
+        if (portfolio.resolvedAt)
+          conflict("This suggestion has already been resolved.");
+        if (apply) {
+          const targetId = recordId.parse(portfolio.input.id);
+          const operation =
+            portfolio.op === "asset.update" ? assetUpdate : winUpdate;
+          const row =
+            portfolio.op === "asset.update"
+              ? await getAsset(ctx, targetId)
+              : await getWin(ctx, targetId);
+          const snapshot: s.Snapshot = row;
+          if (
+            Object.entries(portfolio.base).some(
+              ([key, value]) =>
+                JSON.stringify(snapshot[key]) !== JSON.stringify(value),
+            )
+          )
+            conflict(
+              "The suggested fields changed after this suggestion was filed.",
+            );
+          await operation.run({ ...ctx, proposed: true }, portfolio.input);
+        }
+        return closePortfolioSuggestion(ctx, portfolio, apply);
+      }
       const [row] = await ctx.db
         .select()
         .from(s.comment)
@@ -174,6 +208,11 @@ const inboxList = defineOp({
           string | null
         >`coalesce(${s.task.sourceId}, ${s.idea.sourceId})`,
         commentId: s.inboxItem.commentId,
+        portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
+        portfolioTitle: s.portfolioSuggestion.title,
+        portfolioPreview: s.portfolioSuggestion.preview,
+        portfolioEvidence: s.portfolioSuggestion.evidence,
+        portfolioOp: s.portfolioSuggestion.op,
         comment: s.comment.body,
         patch: s.comment.patch,
         ideaId: s.inboxItem.ideaId,
@@ -198,6 +237,10 @@ const inboxList = defineOp({
       .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
       .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
       .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+      .leftJoin(
+        s.portfolioSuggestion,
+        eq(s.portfolioSuggestion.id, s.inboxItem.portfolioSuggestionId),
+      )
       .leftJoin(creator, eq(creator.id, s.task.creatorId))
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))

@@ -13,12 +13,14 @@ import { masterOps } from "../time/master.ts";
 import { report } from "../time/report.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import type { OpContext } from "./define.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
 import { peopleOps } from "./people.ts";
+import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
 import { runOps } from "./runs.ts";
@@ -46,6 +48,8 @@ export const operations = [
   ...importOps,
   ...docsOps((): ManifestEntry[] => manifest),
   ...ideaOps,
+  ...assetOps,
+  ...portfolioEvidenceOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

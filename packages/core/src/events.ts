@@ -65,6 +65,11 @@ const tables = {
   idea_round: s.ideaRound,
   idea_round_vote: s.ideaRoundVote,
   idea_comment: s.ideaComment,
+  asset: s.asset,
+  asset_metric: s.assetMetric,
+  portfolio_link: s.portfolioLink,
+  win: s.win,
+  portfolio_suggestion: s.portfolioSuggestion,
 };
 type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;

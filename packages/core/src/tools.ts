@@ -26,6 +26,9 @@ const groups = {
   idea: "Ideas, assumptions, voting rounds and comments",
   experiment: "Validation experiments and evidence",
   playbook: "Validation experiment playbooks",
+  asset: "Portfolio products, contacts and levers",
+  link: "Portfolio connections",
+  win: "Portfolio proof points",
 };
 
 function address(name: string) {

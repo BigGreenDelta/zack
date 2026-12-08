@@ -25,6 +25,7 @@ import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
+import { searchPortfolio } from "./assets.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,
@@ -248,6 +249,8 @@ const prime = defineOp({
             }
           : {}),
         writingRules,
+        portfolio:
+          "Use asset.overview or zack asset overview for the portfolio. asset.map shows its connections.",
       };
     });
   },
@@ -255,7 +258,7 @@ const prime = defineOp({
 
 const search = defineOp({
   name: "search",
-  summary: "Search tasks, projects, ideas and wiki documents.",
+  summary: "Search tasks, projects, wiki documents, ideas, assets and wins.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
@@ -290,7 +293,7 @@ const search = defineOp({
       )
       .orderBy(desc(s.event.at))
       .limit(1);
-    const [tasks, projects, docs, ideas] = await Promise.all([
+    const [tasks, projects, docs, ideas, portfolio] = await Promise.all([
       ctx.db
         .select({
           num: s.task.num,
@@ -409,8 +412,9 @@ const search = defineOp({
           s.idea.num,
         )
         .limit(max),
+      searchPortfolio(ctx, query, max),
     ]);
-    return { tasks, projects, docs, ideas };
+    return { tasks, projects, docs, ideas, ...portfolio };
   },
 });
 
