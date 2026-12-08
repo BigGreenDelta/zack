@@ -68,7 +68,7 @@ export const builtins = {
   },
   import: {
     usage:
-      "import outline <export.zip|dir> [--project-map file] [--dry-run] [--json]",
+      "import outline <export.zip|dir> [--project-map file] [--dry-run] [--json] | import clockify <dir> [--map file] [--dry-run] [--json] | import clockify --fetch-to <dir>",
     summary: "Import Outline documents or Clockify time.",
     example: "zack import outline export.zip --dry-run",
   },
