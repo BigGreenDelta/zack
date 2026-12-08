@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { join, sep } from "node:path";
 import { fetchApi } from "./client.ts";
 import { embeddedSkillSet } from "./embedded-skills.ts";
 
@@ -127,9 +127,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function validateSkillFiles(
-  files: unknown,
-): files is Record<string, string> {
+function validateSkillFiles(files: unknown): files is Record<string, string> {
   if (!isPlainObject(files) || typeof files["SKILL.md"] !== "string")
     return false;
   return Object.entries(files).every(
@@ -210,32 +208,29 @@ async function statOrNull(path: string) {
 }
 
 /**
- * Resolves the client's skill root once via realpath and refuses if the root
- * itself is a symlink.
+ * Resolves the client's skill root once. A symlinked root (for example a
+ * dotfiles checkout) is followed here, deliberately and only here; every
+ * path beneath the resolved root is then checked for symlinks on its own.
  */
 async function resolveRoot(
   root: string,
   createIfMissing: boolean,
 ): Promise<string | null> {
-  const existing = await statOrNull(root);
-  if (existing?.isSymbolicLink()) {
-    throw new Error(
-      `Refusing to manage skills through symlinked directory ${root}.`,
-    );
-  }
-  if (!existing) {
+  let resolved: string;
+  try {
+    resolved = await realpath(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (await statOrNull(root))
+      throw new Error(`Repair the dangling symlink at ${root} first.`);
     if (!createIfMissing) return null;
     await mkdir(root, { recursive: true });
-  } else if (!existing.isDirectory()) {
+    resolved = await realpath(root);
+  }
+  const info = await statOrNull(resolved);
+  if (!info?.isDirectory())
     throw new Error(`${root} exists and is not a directory.`);
-  }
-  const after = await statOrNull(root);
-  if (!after || after.isSymbolicLink() || !after.isDirectory()) {
-    throw new Error(
-      `Refusing to manage skills through non-directory or symlinked root ${root}.`,
-    );
-  }
-  return realpath(root);
+  return resolved;
 }
 
 /**
@@ -253,8 +248,18 @@ async function assertSafeDescendant(
   const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
   for (let i = 0; i < relParts.length; i += 1) {
     const part = relParts[i];
-    if (!part || part === "." || part === ".." || part.includes("/") || part.includes("\\")) {
-      return { ok: false, unsafePath: join(current, part), reason: "invalid segment" };
+    if (
+      !part ||
+      part === "." ||
+      part === ".." ||
+      part.includes("/") ||
+      part.includes("\\")
+    ) {
+      return {
+        ok: false,
+        unsafePath: join(current, part),
+        reason: "invalid segment",
+      };
     }
     current = join(current, part);
     const info = await statOrNull(current);
@@ -268,7 +273,11 @@ async function assertSafeDescendant(
     }
     const isLast = i === relParts.length - 1;
     if (!isLast && !info.isDirectory()) {
-      return { ok: false, unsafePath: current, reason: "non-directory ancestor" };
+      return {
+        ok: false,
+        unsafePath: current,
+        reason: "non-directory ancestor",
+      };
     }
     const resolved = await realpath(current);
     if (resolved !== realRoot && !resolved.startsWith(prefix)) {
@@ -345,7 +354,10 @@ async function writeAtomicSafe(
   }
 }
 
-async function pruneEmptyDirsSafe(realRoot: string, relDirParts: readonly string[]) {
+async function pruneEmptyDirsSafe(
+  realRoot: string,
+  relDirParts: readonly string[],
+) {
   const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
   for (let len = relDirParts.length; len >= 1; len -= 1) {
     const slice = relDirParts.slice(0, len);
@@ -394,9 +406,7 @@ export async function skillsRootFor(client: SkillSetClient): Promise<string> {
 async function readLedger(realRoot: string): Promise<SkillLedger | null> {
   const entry = await readSafeFile(realRoot, [ledgerFile]);
   if (entry.kind === "unsafe") {
-    throw new Error(
-      `Refusing to read symlinked ledger at ${entry.path}.`,
-    );
+    throw new Error(`Refusing to read symlinked ledger at ${entry.path}.`);
   }
   if (entry.kind !== "file") return null;
   let parsed: unknown;
@@ -537,7 +547,9 @@ function resolveSelection(
     }
     return { targetSkills: requested, savedOnly: requested };
   }
-  if (action === "update" && existing) {
+  // A plain install or update keeps what this client already chose, so
+  // re-running the paste-in `zack skills install` never drops opted-in skills.
+  if (existing) {
     if (existing.only && existing.only.length > 0) {
       const kept = existing.only.filter((name) =>
         Object.hasOwn(bundle.skills, name),
@@ -891,7 +903,8 @@ export async function changeSkillSet(
             };
           }
 
-          if (!bundle) throw new Error("The bundled Zack skill set is missing.");
+          if (!bundle)
+            throw new Error("The bundled Zack skill set is missing.");
 
           const { targetSkills, savedOnly } = resolveSelection(
             action === "update" ? "update" : "install",
@@ -990,7 +1003,8 @@ export async function changeSkillSet(
               const leftSet = !Object.hasOwn(bundle.skills, skillName);
               const narrowed =
                 action === "install" &&
-                ((options.only && options.only.length > 0) || !options.all);
+                options.only !== undefined &&
+                options.only.length > 0;
               if (!leftSet && !narrowed) {
                 nextSkills[skillName] = { ...prevFiles };
                 continue;

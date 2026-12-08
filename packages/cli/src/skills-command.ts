@@ -213,8 +213,7 @@ export async function runSkillsCommand(
     });
     const advisory = states.find((row) => row.advisory)?.advisory;
     const issues = states.filter(
-      ({ state }) =>
-        state === "outdated" || state === "unmanaged",
+      ({ state }) => state === "outdated" || state === "unmanaged",
     );
     const installed = states.some(
       ({ state }) => state === "current" || state === "modified",
@@ -229,9 +228,7 @@ export async function runSkillsCommand(
         installed && !issues.length
           ? "Zack skills are current."
           : "Zack skills need attention.",
-      next: [
-        issues.length ? "zack skills update" : "zack skills install",
-      ],
+      next: [issues.length ? "zack skills update" : "zack skills install"],
       text: lines.join("\n"),
       ok: issues.length === 0,
     };

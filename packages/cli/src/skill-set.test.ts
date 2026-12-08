@@ -113,18 +113,22 @@ describe("bundled skill set guards", () => {
     expect(base).toContain("workflow skills as `skills/<name>`");
     expect(base).toContain("zack skills doctor");
 
-    // S12: CREDITS.md includes MIT copyright holders and verbatim MIT permission notice.
+    // S12: every credited project's copyright line is repeated in the MIT notice,
+    // together with the permission notice itself.
     const credits = await readFile(
       new URL("../../../docs/agents/CREDITS.md", import.meta.url),
       "utf8",
     );
-    expect(credits).toContain("Copyright (c) 2025 Jesse Vincent");
-    expect(credits).toContain("Copyright (c) 2026 shadcn");
-    expect(credits).toContain("Copyright (c) 2026 Theo Browne");
-    expect(credits).toContain("Copyright (c) 2026 Lauren Tan");
-    expect(credits).toContain("Copyright (c) 2025 Every");
-    expect(credits).toContain("Copyright (c) 2026 Garry Tan");
-    expect(credits).toContain("Permission is hereby granted, free of charge");
+    const notice = credits.slice(credits.indexOf("## MIT License"));
+    const holders = [
+      ...credits.matchAll(/^\| \[.*?\| (Copyright \(c\) [^|]+?) \|/gm),
+    ].map((match) => match[1]);
+    expect(holders.length).toBeGreaterThanOrEqual(7);
+    for (const holder of holders) expect(notice).toContain(holder);
+    expect(notice).toContain("Permission is hereby granted, free of charge");
+    expect(notice).toContain(
+      "The above copyright notice and this permission notice shall be included",
+    );
   });
 
   it("references only registered operations or explicitly allow-listed upcoming operations", () => {
@@ -145,7 +149,9 @@ describe("bundled skill set guards", () => {
         if (upcomingSkillOperations.has(token)) seenUpcoming.add(token);
       }
     }
-    expect([...seenUpcoming].sort()).toEqual([...upcomingSkillOperations].sort());
+    expect([...seenUpcoming].sort()).toEqual(
+      [...upcomingSkillOperations].sort(),
+    );
   });
 
   it("ships 8-12 valid starter prompts and serves all skills and prompts via bundledDocs", () => {
@@ -307,18 +313,28 @@ describe("skill-set ledger installer", () => {
     const bundle = makeBundle(
       "1.0.0",
       {
-        zack: { "SKILL.md": "# Zack v1\n", "references/tasks.md": "Tasks v1\n" },
+        zack: {
+          "SKILL.md": "# Zack v1\n",
+          "references/tasks.md": "Tasks v1\n",
+        },
         "zack-plan": { "SKILL.md": "# Plan v1\n" },
         "zack-ship": { "SKILL.md": "# Ship v1\n" },
       },
-      { "deepen-prompt": "---\ntitle: Deepen\nwhen_to_use: Always\n---\nBody\n" },
+      {
+        "deepen-prompt": "---\ntitle: Deepen\nwhen_to_use: Always\n---\nBody\n",
+      },
     );
 
     // Default install writes only `zack`.
-    const baseOnly = await changeSkillSet("install", undefined, skillSetClients, {
-      bundle,
-      checkServer: false,
-    });
+    const baseOnly = await changeSkillSet(
+      "install",
+      undefined,
+      skillSetClients,
+      {
+        bundle,
+        checkServer: false,
+      },
+    );
     expect(baseOnly.map((r) => [r.client, r.state, r.skills])).toEqual([
       ["claude-code", "installed", ["zack"]],
       ["codex", "installed", ["zack"]],
@@ -335,10 +351,15 @@ describe("skill-set ledger installer", () => {
       "zack-plan": { "SKILL.md": "# Plan v2\n" },
       "zack-ship": { "SKILL.md": "# Ship v2\n" },
     });
-    const updatedBase = await changeSkillSet("update", undefined, ["claude-code"], {
-      bundle: v2,
-      checkServer: false,
-    });
+    const updatedBase = await changeSkillSet(
+      "update",
+      undefined,
+      ["claude-code"],
+      {
+        bundle: v2,
+        checkServer: false,
+      },
+    );
     expect(updatedBase[0].state).toBe("updated");
     expect(updatedBase[0].skills).toEqual(["zack"]);
     await expect(
@@ -528,14 +549,7 @@ describe("skill-set ledger installer", () => {
     await symlink(outsideDir, join(home, ".claude", "skills", "zack"));
 
     const mixed = await runSkillsCommand(
-      [
-        "install",
-        "--hooks",
-        "--client",
-        "claude-code",
-        "--client",
-        "codex",
-      ],
+      ["install", "--hooks", "--client", "claude-code", "--client", "codex"],
       { json: true, bundle, checkServer: false, platform: "linux" },
     );
     expect(mixed.ok).toBe(false);
@@ -606,6 +620,94 @@ describe("skill-set ledger installer", () => {
     expect(listOut.text).toContain("codex: current");
   });
 
+  it("keeps opted-in workflow skills when the plain install runs again", async () => {
+    const home = await withTempHome();
+    const bundle = makeBundle("1.0.0", {
+      zack: { "SKILL.md": "# Zack\n" },
+      "zack-plan": { "SKILL.md": "# Plan\n" },
+    });
+    await changeSkillSet("install", undefined, ["claude-code"], {
+      all: true,
+      bundle,
+      checkServer: false,
+    });
+    const again = await changeSkillSet("install", undefined, ["claude-code"], {
+      bundle,
+      checkServer: false,
+    });
+    expect(again[0].state).toBe("current");
+    expect(again[0].removed).toEqual([]);
+    expect(
+      await readFile(
+        join(home, ".claude", "skills", "zack-plan", "SKILL.md"),
+        "utf8",
+      ),
+    ).toBe("# Plan\n");
+  });
+
+  it("S2 follows a symlinked skills root once but still refuses symlinks beneath it", async () => {
+    const home = await withTempHome();
+    const dotfiles = await mkdtemp(join(tmpdir(), "zack-dotfiles-"));
+    tempDirs.push(dotfiles);
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await symlink(dotfiles, join(home, ".claude", "skills"));
+    const bundle = makeBundle("1.0.0", { zack: { "SKILL.md": "# Zack\n" } });
+
+    const installed = await changeSkillSet(
+      "install",
+      undefined,
+      ["claude-code"],
+      {
+        bundle,
+        checkServer: false,
+      },
+    );
+    expect(installed[0].state).toBe("installed");
+    expect(await readFile(join(dotfiles, "zack", "SKILL.md"), "utf8")).toBe(
+      "# Zack\n",
+    );
+
+    const removed = await changeSkillSet(
+      "uninstall",
+      undefined,
+      ["claude-code"],
+      {
+        checkServer: false,
+      },
+    );
+    expect(removed[0].state).toBe("removed");
+    await expect(
+      readFile(join(dotfiles, "zack", "SKILL.md")),
+    ).rejects.toThrow();
+  });
+
+  it("S2 refuses to remove through a skill directory swapped for a symlink after install", async () => {
+    const home = await withTempHome();
+    const outside = await mkdtemp(join(tmpdir(), "zack-outside-"));
+    tempDirs.push(outside);
+    const bundle = makeBundle("1.0.0", { zack: { "SKILL.md": "# Zack\n" } });
+    await changeSkillSet("install", undefined, ["claude-code"], {
+      bundle,
+      checkServer: false,
+    });
+    // Same bytes outside the root, then the skill directory becomes a symlink to it.
+    await writeFile(join(outside, "SKILL.md"), "# Zack\n");
+    const skillDir = join(home, ".claude", "skills", "zack");
+    await rm(skillDir, { recursive: true });
+    await symlink(outside, skillDir);
+
+    const removed = await changeSkillSet(
+      "uninstall",
+      undefined,
+      ["claude-code"],
+      {
+        checkServer: false,
+      },
+    );
+    expect(removed[0].state).toBe("failed");
+    expect(await readFile(join(outside, "SKILL.md"), "utf8")).toBe("# Zack\n");
+  });
+
   it("migrates a legacy single-skill .zack-skill.json install cleanly", async () => {
     const home = await withTempHome();
     const legacyFiles = { "SKILL.md": "# Old Zack\n" };
@@ -643,8 +745,6 @@ describe("skill-set ledger installer", () => {
     await expect(
       readFile(join(home, ".cursor", "skills", "zack-work", "SKILL.md")),
     ).rejects.toThrow();
-    await expect(
-      readFile(join(zackDir, ".zack-skill.json")),
-    ).rejects.toThrow();
+    await expect(readFile(join(zackDir, ".zack-skill.json"))).rejects.toThrow();
   });
 });
