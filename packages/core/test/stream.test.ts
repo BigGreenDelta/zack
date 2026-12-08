@@ -9,7 +9,7 @@ vi.mock("../../../apps/web/src/server/runtime.server", () => ({
   getRuntime: runtime.get,
 }));
 vi.mock("../../../apps/web/src/server/auth.server", () => ({
-  sessionActor: runtime.session,
+  sessionIdentity: runtime.session,
   getAuth: vi.fn(),
 }));
 
@@ -96,15 +96,17 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
     );
 
     let session: Actor | null = actor;
-    runtime.session.mockImplementation(async () => session);
+    runtime.session.mockImplementation(async () =>
+      session ? { actor: session } : null,
+    );
     await check({}, async () => {
       session = null;
     });
-    const checking = Promise.withResolvers<Actor>();
+    const checking = Promise.withResolvers<{ actor: Actor }>();
     runtime.session
-      .mockResolvedValueOnce(actor)
+      .mockResolvedValueOnce({ actor })
       .mockReturnValueOnce(checking.promise)
-      .mockResolvedValue(actor);
+      .mockResolvedValue({ actor });
     const controller = new AbortController();
     const response = await stream(
       new Request("http://localhost:4310/api/v1/stream", {
@@ -135,7 +137,7 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
         { ...write, op: "task.status" },
       ];
       bus.publish(events);
-      checking.resolve(actor);
+      checking.resolve({ actor });
       for (const expected of events) {
         const { value } = await reader.read();
         expect(new TextDecoder().decode(value)).toBe(

@@ -1,11 +1,11 @@
 import { getLocalJwksSource } from "@better-auth/oauth-provider/internal";
-import { schema as s } from "@zack/core";
+import { type Db, schema as s } from "@zack/core";
 import {
   createDpopReplayStore,
   requestToResourceInput,
   verifyAccessTokenRequest,
 } from "better-auth/oauth2";
-import { and, eq, gt, isNull, or } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { connectionClaim, getAuth, mcpResource } from "./auth.server";
 import { getRuntime } from "./runtime.server";
@@ -21,7 +21,11 @@ export const isApiToken = (token: string) => token.startsWith("zk_");
  * A token works only for the approval it was minted for (`zcn`), never for a
  * later one of the same client, and only while its refresh family lives.
  */
-export async function oauthActor(request: Request, now = new Date()) {
+export async function oauthActor(
+  request: Request,
+  now = new Date(),
+  touch = true,
+) {
   const auth = await getAuth();
   const context = await auth.$context;
   const baseURL = context.baseURL;
@@ -89,7 +93,7 @@ export async function oauthActor(request: Request, now = new Date()) {
   const last = row.connection.lastUsedAt
     ? Date.parse(row.connection.lastUsedAt)
     : 0;
-  if (now.getTime() - last > 60_000)
+  if (touch && now.getTime() - last > 60_000)
     await db
       .update(s.agentConnection)
       .set({ lastUsedAt: now.toISOString() })
@@ -99,6 +103,33 @@ export async function oauthActor(request: Request, now = new Date()) {
     scopes: row.connection.scopes,
     connectionId: row.connection.id,
   };
+}
+
+/**
+ * The agent behind a still-live connection, read inside the write
+ * transaction (the row is share-locked), so a disconnect that commits first
+ * stops the write.
+ */
+export async function connectedAgent(db: Db, connectionId: string) {
+  const owner = alias(s.actor, "owner");
+  const [row] = await db
+    .select({ agent: s.actor })
+    .from(s.agentConnection)
+    .innerJoin(s.actor, eq(s.actor.id, s.agentConnection.agentId))
+    .innerJoin(owner, eq(owner.id, s.agentConnection.ownerId))
+    .where(
+      and(
+        eq(s.agentConnection.id, connectionId),
+        isNull(owner.disabledAt),
+        isNull(s.agentConnection.revokedAt),
+        or(
+          isNull(s.agentConnection.expiresAt),
+          gt(s.agentConnection.expiresAt, sql`clock_timestamp()`),
+        ),
+      ),
+    )
+    .for("share", { of: s.agentConnection });
+  return row?.agent ?? null;
 }
 
 /** RFC 9728 challenge: where to find the authorization server, what to ask for. */

@@ -53,6 +53,7 @@ export {
   operations,
 } from "./ops/index.ts";
 export {
+  actorForUser,
   authenticateToken,
   loginRemoved,
   provisionActor,
