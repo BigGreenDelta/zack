@@ -7,6 +7,7 @@ import { ProjectTasks, projectTasksQuery } from "../../projects/ProjectTasks";
 import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
+import { ProjectTime } from "../../time/TimeSettings";
 import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
 
@@ -101,6 +102,7 @@ function ProjectPage() {
         hue={hue(project.slug)}
       />
       <StandCard project={project} hue={hue(project.slug)} />
+      <ProjectTime project={project} />
       <div
         role="tablist"
         aria-label="Ansicht"

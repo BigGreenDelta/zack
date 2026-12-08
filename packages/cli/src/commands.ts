@@ -62,7 +62,8 @@ const flags = (op: ManifestEntry) =>
 export function commandFlags(command: Command) {
   return flags(command.op)
     .filter(({ key }) => !Object.hasOwn(command.defaults ?? {}, key))
-    .map(({ flag }) => `--${flag}`);
+    .map(({ flag }) => `--${flag}`)
+    .concat(command.op.name === "time.export" ? ["--out"] : []);
 }
 function hasType(schema: Field, type: string): boolean {
   return (
@@ -176,6 +177,8 @@ ${exact.op.summary}
         `  --${flag}${hasType(schema, "boolean") ? "" : " <value>"}  ${schema.description ?? ""}${exact.op.input.required?.includes(key) ? " (required)" : ""}`,
       );
     }
+    if (exact.op.name === "time.export")
+      console.log("  --out <file|->  Download the generated file.");
     const field = fileField(exact.op);
     if (field)
       console.log(`  -F <file|->  Read ${field} from a file or stdin.`);
@@ -210,6 +213,7 @@ export function parseInput(
   );
   const positionalValues: string[] = [];
   let outputJson = false;
+  let out: string | undefined;
   let json: string | undefined;
   let file: string | undefined;
   let flagsEnded = false;
@@ -240,6 +244,11 @@ export function parseInput(
         throw new Usage(`--${token} needs a value.`);
       return args[++i];
     };
+    if (token === "out" && command.op.name === "time.export") {
+      out = next();
+      if (out === "") throw new Usage("--out needs a file or - for stdout.");
+      continue;
+    }
     if (token === "json") {
       outputJson = true;
       continue;
@@ -291,7 +300,7 @@ export function parseInput(
       }
       if (!data || typeof data !== "object" || Array.isArray(data))
         throw new Usage("JSON input must be an object.");
-      return { input: { ...data, ...command.defaults }, outputJson };
+      return { input: { ...data, ...command.defaults }, outputJson, out };
     }
     const available = positionals.filter((key) => !Object.hasOwn(input, key));
     for (const [i, value] of positionalValues.entries()) {
@@ -311,6 +320,6 @@ export function parseInput(
         throw new Usage("Cannot read the text file. Check its path and size.");
       }
     } else if (target && input[target] === "-") input[target] = await stdin();
-    return { input, outputJson };
+    return { input, outputJson, out };
   })();
 }

@@ -1,4 +1,4 @@
-import { cp } from "node:fs/promises";
+import { cp, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -11,15 +11,31 @@ export default defineConfig({
     nitro({
       plugins: [resolve(import.meta.dirname, "src/server/startup.server.ts")],
       hooks: {
-        compiled: ({ options }) =>
-          cp(
-            resolve(
-              import.meta.dirname,
-              "../../packages/core/src/db/migrations",
+        compiled: async ({ options }) => {
+          const docs = resolve(options.output.serverDir, "docs");
+          await mkdir(resolve(docs, "integrations"), { recursive: true });
+          await Promise.all([
+            ...[
+              "setup.md",
+              "time.md",
+              "integrations/slack.md",
+              "integrations/extraction.md",
+            ].map((file) =>
+              cp(
+                resolve(import.meta.dirname, "../../docs", file),
+                resolve(docs, file),
+              ),
             ),
-            resolve(options.output.serverDir, "migrations"),
-            { recursive: true },
-          ),
+            cp(
+              resolve(
+                import.meta.dirname,
+                "../../packages/core/src/db/migrations",
+              ),
+              resolve(options.output.serverDir, "migrations"),
+              { recursive: true },
+            ),
+          ]);
+        },
       },
     }),
     tanstackStart(),

@@ -10,7 +10,13 @@ export function createZackMcp(
   readonly = false,
   version = zackVersion,
 ) {
-  const server = new McpServer({ name: "zack", version });
+  const server = new McpServer(
+    { name: "zack", version },
+    {
+      instructions:
+        'Use zack_docs with action "list" for help or action "get" and name "time" or "operations" for time tracking and operation schemas.',
+    },
+  );
   for (const tool of groupedTools(
     manifest,
     (op) => !readonly || op.kind === "read",
@@ -46,9 +52,17 @@ export function createZackMcp(
           );
           const data = await invoke(op.name, input);
           const structuredContent = JSON.parse(JSON.stringify({ data }));
+          const text =
+            op.name === "docs.get" &&
+            data &&
+            typeof data === "object" &&
+            "markdown" in data &&
+            typeof data.markdown === "string"
+              ? data.markdown
+              : resultText(data, op.summary);
           return {
             structuredContent,
-            content: [{ type: "text", text: resultText(data, op.summary) }],
+            content: [{ type: "text", text }],
           };
         } catch (error) {
           return {

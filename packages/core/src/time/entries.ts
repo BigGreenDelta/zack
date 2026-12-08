@@ -1,0 +1,293 @@
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  sql,
+} from "drizzle-orm";
+import { z } from "zod";
+import * as s from "../db/schema.ts";
+import { found, validation } from "../errors.ts";
+import type { OpContext } from "../ops/define.ts";
+import {
+  actorRef,
+  getProject,
+  getTask,
+  projectRef,
+  taskRef,
+} from "../ops/fields.ts";
+import { type Entry, type Settings, subject } from "./access.ts";
+import { elapsed, iso, spanEnd, timezone } from "./calendar.ts";
+import { clientRef, getClient } from "./master.ts";
+
+const array = <T extends z.ZodType>(item: T, description: string) =>
+  z.array(item).min(1).max(500).optional().describe(description);
+export const filterFields = {
+  actors: array(actorRef, "Include only these people by handle."),
+  projects: array(projectRef, "Include only these projects by slug."),
+  clients: array(clientRef, "Include only these clients by name or UUID."),
+  tasks: array(taskRef, "Include only these tasks by number."),
+  billable: z.boolean().optional().describe("Filter by billable status."),
+  invoiced: z.boolean().optional().describe("Filter by invoiced status."),
+};
+export type Filters = z.infer<z.ZodObject<typeof filterFields>> & {
+  tag?: string;
+  start?: number;
+  end?: number;
+  before?: string;
+  limit?: number;
+  onlyFinished?: boolean;
+  taskIds?: string[];
+  actorIds?: string[];
+  entryIds?: string[];
+  invoiceRef?: string;
+  onlyRunning?: boolean;
+};
+
+export async function getEntry(ctx: OpContext, id: string) {
+  const [entry] = await ctx.db
+    .select()
+    .from(s.timeEntry)
+    .where(eq(s.timeEntry.id, id));
+  return found(entry, "Time entry");
+}
+export async function queryEntries(ctx: OpContext, f: Filters = {}) {
+  const ids = async <T>(
+    refs: T[] | undefined,
+    get: (ref: T) => Promise<{ id: string }>,
+  ) => refs && (await Promise.all(refs.map(get))).map((row) => row.id);
+  const [actors, projects, clients, tasks, before] = await Promise.all([
+    f.actorIds ?? ids(f.actors, (ref) => subject(ctx, ref)),
+    ids(f.projects, (ref) => getProject(ctx, ref)),
+    ids(f.clients, (ref) => getClient(ctx, ref)),
+    f.taskIds ?? ids(f.tasks, (ref) => getTask(ctx, ref)),
+    f.before ? getEntry(ctx, f.before) : undefined,
+  ]);
+  return ctx.db
+    .select({
+      entry: s.timeEntry,
+      person: {
+        id: s.actor.id,
+        handle: s.actor.handle,
+        name: s.actor.name,
+        dailyCapacityMinutes: s.actor.dailyCapacityMinutes,
+      },
+      email: sql<
+        string | null
+      >`coalesce(${s.user.email}, ${s.actor.inviteEmail})`,
+      project: {
+        id: s.project.id,
+        slug: s.project.slug,
+        name: s.project.name,
+        archivedAt: s.project.archivedAt,
+        budgetMinutes: s.project.budgetMinutes,
+      },
+      client: {
+        id: s.client.id,
+        name: s.client.name,
+        address: s.client.address,
+        roundingMinutes: s.client.roundingMinutes,
+      },
+      task: {
+        id: s.task.id,
+        num: s.task.num,
+        title: s.task.title,
+        weight: s.task.weight,
+        doneAt: s.task.doneAt,
+        trashedAt: s.task.trashedAt,
+      },
+      week: {
+        id: s.timeWeek.id,
+        week: s.timeWeek.week,
+        state: s.timeWeek.state,
+        decidedAt: s.timeWeek.decidedAt,
+      },
+    })
+    .from(s.timeEntry)
+    .innerJoin(s.actor, eq(s.timeEntry.actorId, s.actor.id))
+    .leftJoin(s.user, eq(s.actor.userId, s.user.id))
+    .leftJoin(s.project, eq(s.timeEntry.projectId, s.project.id))
+    .leftJoin(s.client, eq(s.project.clientId, s.client.id))
+    .leftJoin(s.task, eq(s.timeEntry.taskId, s.task.id))
+    .leftJoin(
+      s.timeWeek,
+      and(
+        eq(s.timeEntry.actorId, s.timeWeek.actorId),
+        sql`${s.timeWeek.week} = date_trunc('week', timezone(${timezone(ctx)}, ${s.timeEntry.startedAt}))::date`,
+      ),
+    )
+    .where(
+      and(
+        actors ? inArray(s.timeEntry.actorId, actors) : undefined,
+        f.entryIds ? inArray(s.timeEntry.id, f.entryIds) : undefined,
+        f.invoiceRef ? eq(s.timeEntry.invoiceRef, f.invoiceRef) : undefined,
+        projects ? inArray(s.timeEntry.projectId, projects) : undefined,
+        clients ? inArray(s.project.clientId, clients) : undefined,
+        tasks ? inArray(s.timeEntry.taskId, tasks) : undefined,
+        f.onlyFinished ? isNotNull(s.timeEntry.endedAt) : undefined,
+        f.onlyRunning ? isNull(s.timeEntry.endedAt) : undefined,
+        f.billable === undefined
+          ? undefined
+          : eq(s.timeEntry.billable, f.billable),
+        f.invoiced === undefined
+          ? undefined
+          : f.invoiced
+            ? isNotNull(s.timeEntry.invoicedAt)
+            : isNull(s.timeEntry.invoicedAt),
+        f.tag ? sql`${f.tag} = any(${s.timeEntry.tags})` : undefined,
+        f.start === undefined
+          ? undefined
+          : or(
+              gt(s.timeEntry.endedAt, iso(f.start)),
+              ctx.now.getTime() > f.start
+                ? isNull(s.timeEntry.endedAt)
+                : undefined,
+            ),
+        f.end === undefined ? undefined : lt(s.timeEntry.startedAt, iso(f.end)),
+        before
+          ? sql`(${s.timeEntry.startedAt}, ${s.timeEntry.id}) < (${before.startedAt}, ${before.id})`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(s.timeEntry.startedAt), desc(s.timeEntry.id))
+    .limit(f.limit ?? 2147483647);
+}
+export type EntryRow = Awaited<ReturnType<typeof queryEntries>>[number];
+
+export function calculations(
+  ctx: OpContext,
+  config: Settings,
+  row: EntryRow,
+  rounding = true,
+  start = Date.parse(row.entry.startedAt),
+  end = spanEnd(row.entry, ctx.now),
+) {
+  const fullStart = Date.parse(row.entry.startedAt);
+  const fullEnd = spanEnd(row.entry, ctx.now);
+  const actual = elapsed(fullStart, fullEnd);
+  const seconds = elapsed(Math.max(start, fullStart), Math.min(end, fullEnd));
+  const minutes =
+    row.entry.invoiceRoundingMinutes ??
+    (rounding ? (row.client?.roundingMinutes ?? config.roundingMinutes) : 0);
+  const mode = row.entry.invoiceRoundingMode ?? config.roundingMode;
+  const step = minutes * 60;
+  const totalRounded =
+    row.entry.invoiceBilledSeconds ??
+    (step
+      ? step *
+        (mode === "up" ? Math.ceil(actual / step) : Math.round(actual / step))
+      : actual);
+  const roundedRatio = (x: number, y: number, denominator: number) =>
+    Number(
+      (BigInt(x) * BigInt(y) + BigInt(Math.floor(denominator / 2))) /
+        BigInt(denominator),
+    );
+  const totalAmount =
+    row.entry.invoiceAmountCents ??
+    (row.entry.billable
+      ? roundedRatio(totalRounded, row.entry.rateCents ?? 0, 3600)
+      : 0);
+  const totalCost = roundedRatio(actual, row.entry.costRateCents ?? 0, 3600);
+  // Allocate whole-entry cents and billed seconds over clipped ranges, conserving totals.
+  const allocate = (total: number) =>
+    actual && seconds
+      ? roundedRatio(
+          total,
+          elapsed(fullStart, Math.min(end, fullEnd)),
+          actual,
+        ) -
+        roundedRatio(
+          total,
+          elapsed(fullStart, Math.max(start, fullStart)),
+          actual,
+        )
+      : 0;
+  return {
+    seconds,
+    billableSeconds: row.entry.billable ? seconds : 0,
+    roundedSeconds: allocate(totalRounded),
+    amountCents: allocate(totalAmount),
+    costCents: allocate(totalCost),
+  };
+}
+export function entryView(
+  ctx: OpContext,
+  config: Settings,
+  row: EntryRow,
+  money: boolean,
+) {
+  const {
+    rateCents,
+    costRateCents,
+    importFingerprint: _,
+    importRateCents: _importRate,
+    importCostRateCents: _importCost,
+    invoiceAmountCents,
+    ...entry
+  } = row.entry;
+  const { seconds, roundedSeconds, amountCents, costCents } = calculations(
+    ctx,
+    config,
+    row,
+  );
+  const client = row.client
+    ? { id: row.client.id, name: row.client.name, address: row.client.address }
+    : null;
+  return {
+    ...entry,
+    weekId: row.week?.id ?? null,
+    startedAt: iso(entry.startedAt),
+    endedAt: entry.endedAt ? iso(entry.endedAt) : null,
+    person: row.person,
+    project: row.project,
+    client,
+    task: row.task,
+    week: row.week,
+    seconds,
+    roundedSeconds,
+    ...(money
+      ? {
+          rateCents,
+          costRateCents,
+          amountCents,
+          costCents,
+          invoiceAmountCents,
+          currency: config.currency,
+        }
+      : {}),
+  };
+}
+export async function viewEntries(
+  ctx: OpContext,
+  entries: Entry[],
+  config: Settings,
+  money: boolean,
+) {
+  if (!entries.length) return [];
+  const rows = await queryEntries(ctx, {
+    entryIds: entries.map((entry) => entry.id),
+  });
+  const byId = new Map(rows.map((row) => [row.entry.id, row]));
+  return entries.map((entry) =>
+    entryView(ctx, config, found(byId.get(entry.id), "Time entry"), money),
+  );
+}
+export function validateInterval(
+  ctx: OpContext,
+  startedAt: string,
+  endedAt: string | null,
+) {
+  const start = Date.parse(startedAt);
+  if (
+    start > ctx.now.getTime() ||
+    (endedAt && Date.parse(endedAt) > ctx.now.getTime())
+  )
+    validation("Choose a start and end at or before the current time.");
+  if (endedAt && Date.parse(endedAt) <= start)
+    validation("Choose an end after the start.");
+}

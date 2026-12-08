@@ -14,6 +14,7 @@ import { useTaskActions } from "../tasks/actions";
 import { statusLabel, type TaskCard, taskId, tierLabel } from "../tasks/model";
 import { useTask } from "../tasks/queries";
 import { requestBlocker } from "../tasks/TaskPanel";
+import { useTimer } from "../time/Timer";
 import { Bead } from "../ui/Bead";
 import { Dialog } from "../ui/Dialog";
 import {
@@ -21,6 +22,7 @@ import {
   IconBacklog,
   IconBlock,
   IconCheck,
+  IconClock,
   IconFlag,
   IconFolder,
   IconKeyboard,
@@ -106,6 +108,7 @@ export function CommandPalette() {
 
 function Palette({ close }: { close: () => void }) {
   const shell = useShell();
+  const timer = useTimer();
   const projects = useProjects();
   const navigate = useNavigate();
   const signOut = useSignOut();
@@ -357,6 +360,44 @@ function Palette({ close }: { close: () => void }) {
         )}
 
         <Command.Group heading="Aktionen" className={group}>
+          {timer && (
+            <Item
+              value={timer.entry ? "Timer stoppen" : "Timer starten"}
+              icon={<IconClock size={14} />}
+              shortcut="time.toggle"
+              onSelect={run(timer.entry ? timer.stop : timer.openStart)}
+            >
+              {timer.entry ? "Timer stoppen" : "Timer starten"}
+            </Item>
+          )}
+          {timer?.entry && (
+            <Item
+              value="Timer wechseln"
+              icon={<IconClock size={14} />}
+              onSelect={run(timer.openStart)}
+            >
+              Timer wechseln
+            </Item>
+          )}
+          {timer && (
+            <Item
+              value="Zeit nachtragen"
+              icon={<IconClock size={14} />}
+              onSelect={run(() =>
+                timer.log(
+                  task
+                    ? {
+                        task: task.num,
+                        project: task.project ?? undefined,
+                        taskTitle: task.title,
+                      }
+                    : undefined,
+                ),
+              )}
+            >
+              Zeit nachtragen
+            </Item>
+          )}
           <Item
             value="Neue Aufgabe"
             keywords={["anlegen", "erstellen"]}
