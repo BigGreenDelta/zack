@@ -339,6 +339,13 @@ export class Audit {
 
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
+    if (
+      entity === "request" &&
+      !change.before?.stoppedAt &&
+      change.after?.stoppedAt &&
+      !change.after.answeredAt
+    )
+      conflict("This request was withdrawn. Create a new request if needed.");
     if (change.irreversible) return;
     await this.guard(entity, change.after, change.before);
     if (
