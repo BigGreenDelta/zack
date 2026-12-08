@@ -626,6 +626,66 @@ const revert = defineOp({
         change.before.weight !== "big"
       )
         requireBigTaskDowngradeOwner(ctx);
+      if (change.entity === "idea_round") {
+        if (
+          change.before &&
+          change.after &&
+          !change.before.closedAt &&
+          change.after.closedAt
+        ) {
+          conflict(
+            "A revealed voting round cannot be reopened through history.",
+          );
+        }
+        if (change.before && !change.after && !change.before.closedAt) {
+          const [openRound] = await ctx.db
+            .select({ id: s.ideaRound.id })
+            .from(s.ideaRound)
+            .where(isNull(s.ideaRound.closedAt))
+            .limit(1);
+          if (openRound) {
+            conflict(
+              "Another voting round is already open. Close it before restoring an open round.",
+            );
+          }
+        }
+      }
+      if (change.entity === "idea_round_vote") {
+        const snap = change.before ?? change.after;
+        const roundId = snap?.roundId ? String(snap.roundId) : null;
+        if (roundId) {
+          const [round] = await ctx.db
+            .select()
+            .from(s.ideaRound)
+            .where(eq(s.ideaRound.id, roundId));
+          if (round?.closedAt) {
+            conflict(
+              "Ballots of a revealed voting round cannot be changed through history.",
+            );
+          }
+          if (round && Date.parse(round.endsAt) <= ctx.now.getTime()) {
+            conflict(
+              "Ballots of an expired voting round cannot be changed through history.",
+            );
+          }
+          if (change.before && !change.after && round) {
+            const [{ total }] = await ctx.db
+              .select({ total: count() })
+              .from(s.ideaRoundVote)
+              .where(
+                and(
+                  eq(s.ideaRoundVote.roundId, roundId),
+                  eq(s.ideaRoundVote.actorId, String(change.before.actorId)),
+                ),
+              );
+            if (total >= round.votesEach) {
+              conflict(
+                `Cannot restore retracted ballot: voter already used all ${round.votesEach} votes in this round.`,
+              );
+            }
+          }
+        }
+      }
       if (change.entity !== "actor" && change.entity !== "api_token") continue;
       const snapshot = change.before ?? change.after;
       const actorId =
