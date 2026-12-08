@@ -168,8 +168,10 @@ export async function callModel(
         now: now(ai),
       },
     );
-    if ("refused" in reservation)
+    if ("refused" in reservation) {
+      await setProblem(ai.db, reservation.refused, now(ai));
       throw new AiUnavailable("budget", reservation.refused);
+    }
     let reply: Anthropic.Message;
     try {
       reply = await provider.create(request, ai.signal);

@@ -158,6 +158,10 @@ const aiConfigure = defineOp({
           ? {}
           : { aiBudgetCents: Math.round(budgetUsd * 100) }),
         ...(tiers ? { aiTierModels: pins } : {}),
+        // A new budget may lift a stop; the next call sets the problem again.
+        ...(budgetUsd === undefined
+          ? {}
+          : { aiProblem: null, aiProblemAt: null }),
       });
       await ctx.audit.flush("KI-Einstellungen geändert.");
     }
