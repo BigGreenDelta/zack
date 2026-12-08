@@ -14,7 +14,9 @@ Use up to five timeline entries for concrete developments, decisions or mileston
 
 Return up to five distinct new product or service ideas voiced in the source under ideas (stage Funke suggestions). Give each idea a concise German title (max 120 characters) and an optional 1–2 sentence summary of who has which problem. Skip minor feature tweaks to existing tasks or vague remarks.
 
-For each task, idea, timeline entry and status suggestion, copy one short contiguous quote from the source that directly supports the item. Use at most 180 characters for a quote. Copy the underlying evidence, including original language and punctuation. If there is no supporting passage, omit the item. Do not cite the user instruction or the work catalogs as evidence.`;
+For meeting transcripts only, propose up to five wins that have already happened: confirmed paying customers, clear praise from an external person, releases that went live, signed deals, measured results, or completed milestones. Omit plans, estimates, internal encouragement and unclear facts. In a praise entry use the quoted words as the sentence. Omit a project if unsure and never invent a speaker or a source.
+
+For each task, idea, timeline entry, win and status suggestion, copy one short contiguous quote from the source that directly supports the item. Use at most 180 characters for a quote. Copy the underlying evidence, including original language and punctuation. If there is no supporting passage, omit the item. Do not cite the user instruction or the work catalogs as evidence.`;
 
 const voicePrompt = `Turn a dictated voice memo into one task if it contains actionable work.
 Use the speaker's language and phrasing. Remove hesitations, greetings, and filler. Keep names and technical terms. Put the action first in a title of at most 80 characters. Add at most two short prose sentences and 400 characters for details, leaving the body empty if the title suffices. Do not invent details, dates, deadlines, or assignments.

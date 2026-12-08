@@ -32,6 +32,7 @@ export async function extractBatches(
   const tasks: ExtractionResult["tasks"] = [];
   const ideas: NonNullable<ExtractionResult["ideas"]> = [];
   const timeline = new Map<string, ExtractionResult["timeline"][number]>();
+  const wins = new Map<string, NonNullable<ExtractionResult["wins"]>[number]>();
   const statuses = new Map<
     string,
     NonNullable<ExtractionResult["projectStatuses"]>[number]
@@ -67,6 +68,11 @@ export async function extractBatches(
         entry,
       );
     }
+    for (const win of result.wins ?? []) {
+      if (!hasEvidence(normalized, win.evidence)) continue;
+      const key = normalizeEvidence(win.evidence);
+      if (!wins.has(key)) wins.set(key, win);
+    }
     for (const status of result.projectStatuses ?? []) {
       if (!hasEvidence(normalized, status.evidence)) continue;
       statuses.set(status.project, status);
@@ -92,6 +98,7 @@ export async function extractBatches(
       return true;
     }),
     timeline: [...timeline.values()],
+    wins: [...wins.values()].slice(0, 5),
     projectStatuses: [...statuses.values()],
   };
 }

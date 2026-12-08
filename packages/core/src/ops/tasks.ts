@@ -549,10 +549,20 @@ const get = defineOp({
       seconds += tracked;
       byActor[person.handle] = (byActor[person.handle] ?? 0) + tracked;
     }
+    const [routine] = await ctx.db
+      .select({
+        id: s.routine.id,
+        title: s.routine.title,
+        assetId: s.routine.assetId,
+      })
+      .from(s.routineRun)
+      .innerJoin(s.routine, eq(s.routineRun.routineId, s.routine.id))
+      .where(eq(s.routineRun.taskId, task.id));
     return {
       ...task,
       ...card,
       links,
+      routine: routine ?? null,
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),
       time: { seconds, running, byActor },

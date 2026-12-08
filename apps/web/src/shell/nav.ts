@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import type { ShortcutId } from "../keyboard/shortcuts";
 import {
   IconAll,
+  IconAsse,
   IconBacklog,
   IconBulb,
   IconClock,
@@ -25,6 +26,7 @@ export type NavItem = {
     | "/projekte"
     | "/alle"
     | "/ideen"
+    | "/asse"
     | "/team"
     | "/wiki"
     | "/verlauf"
@@ -54,6 +56,7 @@ export const projectsNav: NavItem = {
   shortcut: "nav.projekte",
 };
 export const secondaryNav: NavItem[] = [
+  { to: "/asse", label: "Asse", icon: IconAsse, shortcut: "nav.asse" },
   { to: "/alle", label: "Alle", icon: IconAll, shortcut: "nav.alle" },
   { to: "/ideen", label: "Ideen", icon: IconBulb, shortcut: "nav.ideen" },
   { to: "/team", label: "Team", icon: IconTeam, shortcut: "nav.team" },

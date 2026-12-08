@@ -205,7 +205,12 @@ export function StackCard({
         inert={depth > 0 || !!leave || undefined}
         onPointerDown={(event) => {
           if (!interactive || event.button !== 0) return;
-          if ((event.target as Element).closest("button, a, input")) return;
+          if (
+            (event.target as Element).closest(
+              "button, a, input, [data-portfolio-review]",
+            )
+          )
+            return;
           event.currentTarget.setPointerCapture(event.pointerId);
           x.stop();
           y.stop();

@@ -26,6 +26,10 @@ const groups = {
   idea: "Ideas, assumptions, voting rounds and comments",
   experiment: "Validation experiments and evidence",
   playbook: "Validation experiment playbooks",
+  asset: "Portfolio products, contacts and levers",
+  link: "Portfolio connections",
+  win: "Portfolio proof points",
+  routine: "Recurring tasks and run evidence",
 };
 
 function address(name: string) {
@@ -141,6 +145,14 @@ function mergeFields(previous: Field, next: Field): Field {
           variants.map((variant) => [JSON.stringify(variant), variant]),
         ).values(),
       ],
+      description:
+        [
+          ...new Set(
+            variants.flatMap(({ description }) =>
+              description ? [description] : [],
+            ),
+          ),
+        ].join(" ") || undefined,
     };
   }
   return {

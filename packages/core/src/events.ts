@@ -65,6 +65,13 @@ const tables = {
   idea_round: s.ideaRound,
   idea_round_vote: s.ideaRoundVote,
   idea_comment: s.ideaComment,
+  asset: s.asset,
+  asset_metric: s.assetMetric,
+  portfolio_link: s.portfolioLink,
+  win: s.win,
+  portfolio_suggestion: s.portfolioSuggestion,
+  routine: s.routine,
+  routine_run: s.routineRun,
 };
 type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -114,6 +121,10 @@ export class Audit {
       "actorId" | "via" | "at" | "op" | "proposed"
     >,
   ) {}
+
+  markProposed() {
+    this.identity.proposed = true;
+  }
 
   async insert<E extends Entity>(
     entity: E,
@@ -271,6 +282,12 @@ export class Audit {
           .where(eq(s.file.id, id))
           .returning();
         this.remember(entity, actual, row);
+      } else if (entity === "routine_run" && actual?.scheduledOn) {
+        // Keep the Berlin slot consumed while undoing the task and its assignment.
+        await this.update("routine_run", current as Row<"routine_run">, {
+          taskId: null,
+          skipped: "reverted",
+        });
       } else {
         await assertNoDependents(this.db, entity, id);
         await this.db.delete(table).where(eq(table.id, id));

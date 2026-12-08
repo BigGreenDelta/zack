@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
+import { ProjectAssets } from "../../asse/Overview";
 import { TaskGraph } from "../../graph/TaskGraph";
 import { ideaId } from "../../ideas/model";
 import { useIdeas } from "../../ideas/queries";
@@ -129,6 +130,7 @@ function ProjectPage() {
           ))}
         </div>
       )}
+      <ProjectAssets slug={slug} />
       <div
         role="tablist"
         aria-label="Ansicht"

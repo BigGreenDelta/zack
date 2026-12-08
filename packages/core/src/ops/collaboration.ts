@@ -3,7 +3,8 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { visibleInboxItems } from "../db/inbox.ts";
 import * as s from "../db/schema.ts";
-import { conflict, found } from "../errors.ts";
+import { conflict, forbidden, found } from "../errors.ts";
+import { assetUpdate } from "./assets.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,
@@ -18,6 +19,18 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
+import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
+import {
+  closePortfolioSuggestion,
+  getAsset,
+  portfolioChangePreview,
+} from "./portfolio-fields.ts";
+
+import {
+  getRoutine,
+  routineSuggestionInput,
+  routineUpdate,
+} from "./routines.ts";
 
 const commentAdd = defineOp({
   name: "comment.add",
@@ -69,6 +82,22 @@ const commentFields = {
   resolvedAt: s.comment.resolvedAt,
   resolvedBy: s.comment.resolvedBy,
 };
+function portfolioProposalInput(
+  proposal: Pick<
+    typeof s.portfolioSuggestion.$inferSelect,
+    "op" | "input" | "base"
+  >,
+) {
+  return proposal.op === "routine.update"
+    ? routineSuggestionInput(
+        proposal.input,
+        Object.keys(proposal.base).filter(
+          (key) => key !== "textBy" && key !== "scheduledBy",
+        ),
+      )
+    : proposal.input;
+}
+
 function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
   name: N,
   apply: boolean,
@@ -80,9 +109,49 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       : "Dismiss a suggested task edit.",
     kind: "write",
     positional: ["id"],
-    input: z.strictObject({ id: recordId.describe("Suggestion comment ID.") }),
+    input: z.strictObject({ id: recordId.describe("Suggestion ID.") }),
     async handler(ctx, { id }) {
       human(ctx);
+      const [portfolio] = await ctx.db
+        .select()
+        .from(s.portfolioSuggestion)
+        .where(eq(s.portfolioSuggestion.id, id));
+      if (portfolio) {
+        if (portfolio.recipientId !== ctx.actor.id)
+          forbidden("This proposal belongs to another inbox.");
+        if (portfolio.resolvedAt)
+          conflict("This suggestion has already been resolved.");
+        if (apply && portfolio.op === "win.add")
+          await approveWin(ctx, portfolio);
+        else if (apply) {
+          const targetId = recordId.parse(portfolio.input.id);
+          const operation =
+            portfolio.op === "asset.update"
+              ? assetUpdate
+              : portfolio.op === "routine.update"
+                ? routineUpdate
+                : winUpdate;
+          const row =
+            portfolio.op === "asset.update"
+              ? await getAsset(ctx, targetId)
+              : portfolio.op === "routine.update"
+                ? await getRoutine(ctx, targetId)
+                : await getWin(ctx, targetId);
+          const snapshot: s.Snapshot = row;
+          if (
+            Object.entries(portfolio.base).some(
+              ([key, value]) =>
+                JSON.stringify(snapshot[key]) !== JSON.stringify(value),
+            )
+          )
+            conflict(
+              "The suggested fields changed after this suggestion was filed.",
+            );
+          const input = portfolioProposalInput(portfolio);
+          await operation.run({ ...ctx, proposed: true }, input);
+        }
+        return closePortfolioSuggestion(ctx, portfolio, apply);
+      }
       const [row] = await ctx.db
         .select()
         .from(s.comment)
@@ -132,6 +201,7 @@ const assignee = alias(s.actor, "assignee");
 const weekPerson = alias(s.actor, "week_person");
 const ideaCreator = alias(s.actor, "idea_creator");
 const ideaCommentAuthor = alias(s.actor, "idea_comment_author");
+const portfolioAuthor = alias(s.actor, "portfolio_author");
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
@@ -141,7 +211,7 @@ const inboxList = defineOp({
     limit,
   }),
   async handler(ctx, { cleared, limit }) {
-    return ctx.db
+    const rows = await ctx.db
       .select({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
@@ -158,10 +228,10 @@ const inboxList = defineOp({
         status: s.task.status,
         from: sql<
           string | null
-        >`coalesce(${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
+        >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
         fromKind: sql<
           "human" | "agent" | null
-        >`coalesce(${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`,
+        >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`,
         project: s.project.slug,
         weight: s.task.weight,
         priority: s.task.priority,
@@ -172,8 +242,14 @@ const inboxList = defineOp({
         assignee: assignee.handle,
         sourceId: sql<
           string | null
-        >`coalesce(${s.task.sourceId}, ${s.idea.sourceId})`,
+        >`coalesce(${s.task.sourceId}, ${s.idea.sourceId}, ${s.portfolioSuggestion.sourceId})`,
         commentId: s.inboxItem.commentId,
+        portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
+        portfolioTitle: s.portfolioSuggestion.title,
+        portfolioInput: s.portfolioSuggestion.input,
+        portfolioBase: s.portfolioSuggestion.base,
+        portfolioEvidence: s.portfolioSuggestion.evidence,
+        portfolioOp: s.portfolioSuggestion.op,
         comment: s.comment.body,
         patch: s.comment.patch,
         ideaId: s.inboxItem.ideaId,
@@ -198,6 +274,14 @@ const inboxList = defineOp({
       .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
       .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
       .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+      .leftJoin(
+        s.portfolioSuggestion,
+        eq(s.portfolioSuggestion.id, s.inboxItem.portfolioSuggestionId),
+      )
+      .leftJoin(
+        portfolioAuthor,
+        eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
+      )
       .leftJoin(creator, eq(creator.id, s.task.creatorId))
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
@@ -220,6 +304,25 @@ const inboxList = defineOp({
       )
       .orderBy(desc(s.inboxItem.createdAt))
       .limit(limit ?? 100);
+    return rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
+      ...row,
+      portfolioPreview:
+        portfolioInput && portfolioBase && row.portfolioOp
+          ? portfolioChangePreview(
+              row.portfolioOp === "win.add"
+                ? {
+                    kind: portfolioInput.kind,
+                    at: portfolioInput.at,
+                    of: portfolioInput.of,
+                  }
+                : portfolioProposalInput({
+                    op: row.portfolioOp,
+                    input: portfolioInput,
+                    base: portfolioBase,
+                  }),
+            )
+          : null,
+    }));
   },
 });
 const inboxClear = defineOp({

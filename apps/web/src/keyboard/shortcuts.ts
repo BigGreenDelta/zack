@@ -45,6 +45,7 @@ export const shortcuts = {
   "nav.inbox": { keys: ["g i"], label: "Inbox", group: "Navigation" },
   "nav.backlog": { keys: ["g b"], label: "Backlog", group: "Navigation" },
   "nav.projekte": { keys: ["g p"], label: "Projekte", group: "Navigation" },
+  "nav.asse": { keys: ["g s"], label: "Asse", group: "Navigation" },
   "nav.alle": { keys: ["g a"], label: "Alle", group: "Navigation" },
   "nav.ideen": { keys: ["g d"], label: "Ideen", group: "Navigation" },
   "nav.team": { keys: ["g t"], label: "Team", group: "Navigation" },

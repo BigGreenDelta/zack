@@ -14,7 +14,7 @@ export function createZackMcp(
     { name: "zack", version },
     {
       instructions:
-        'Use zack_docs with action "list" for help or action "get" and name "time" or "operations" for time tracking and operation schemas.',
+        'Use zack_docs with action "list" for help or action "get" with a guide name such as "asse", "ideen", "time" or "operations".',
     },
   );
   for (const tool of groupedTools(

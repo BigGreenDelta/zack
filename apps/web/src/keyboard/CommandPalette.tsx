@@ -21,6 +21,7 @@ import { Bead } from "../ui/Bead";
 import { Dialog } from "../ui/Dialog";
 import {
   IconAll,
+  IconAsse,
   IconBacklog,
   IconBlock,
   IconBulb,
@@ -147,7 +148,7 @@ function Palette({ close }: { close: () => void }) {
       loop
       // The server already matched and ranked search results: keep its order.
       filter={(value, search, keywords) =>
-        /^(task|project|doc|idea)-/.test(value)
+        /^(task|project|doc|idea|asset|win)-/.test(value)
           ? 1
           : defaultFilter(value, search, keywords)
       }
@@ -363,6 +364,42 @@ function Palette({ close }: { close: () => void }) {
                 ))}
               </Command.Group>
             )}
+            {results.assets.length + results.wins.length > 0 && (
+              <Command.Group heading="Asse" className={group}>
+                {results.assets.map((asset) => (
+                  <Item
+                    key={asset.id}
+                    value={`asset-${asset.id}`}
+                    icon={<IconAsse size={14} />}
+                    onSelect={run(
+                      () =>
+                        void navigate({
+                          to: "/asse",
+                          search: { ass: asset.id },
+                        }),
+                    )}
+                  >
+                    <span className="truncate">{asset.title}</span>
+                  </Item>
+                ))}
+                {results.wins.map((win) => (
+                  <Item
+                    key={win.id}
+                    value={`win-${win.id}`}
+                    icon={<IconFlag size={14} />}
+                    onSelect={run(
+                      () =>
+                        void navigate({
+                          to: "/asse",
+                          search: { tab: "erfolge", erfolg: win.id },
+                        }),
+                    )}
+                  >
+                    <span className="truncate">{win.title}</span>
+                  </Item>
+                ))}
+              </Command.Group>
+            )}
             {results.docs.length > 0 && (
               <Command.Group heading="Wiki" className={group}>
                 {results.docs.map((doc) => (
@@ -443,6 +480,14 @@ function Palette({ close }: { close: () => void }) {
             onSelect={run(openQuickIdea)}
           >
             Idee festhalten
+          </Item>
+          <Item
+            value="Erfolg festhalten"
+            keywords={["Asse", "Lob", "Anhaltspunkt"]}
+            icon={<IconFlag size={14} />}
+            onSelect={run(() => shell.setWinCaptureOpen(true))}
+          >
+            Erfolg festhalten
           </Item>
           <Item
             value={shortcuts["project.new"].label}

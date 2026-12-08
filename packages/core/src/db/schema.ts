@@ -9,6 +9,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgTable,
   primaryKey,
@@ -175,6 +176,13 @@ export const entity = pgEnum("event_entity", [
   "idea_round",
   "idea_round_vote",
   "idea_comment",
+  "asset",
+  "asset_metric",
+  "portfolio_link",
+  "win",
+  "portfolio_suggestion",
+  "routine",
+  "routine_run",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -626,6 +634,9 @@ export const inboxItem = pgTable(
     ),
     ideaCommentId: uuid("idea_comment_id").references(
       (): AnyPgColumn => ideaComment.id,
+    ),
+    portfolioSuggestionId: uuid("portfolio_suggestion_id").references(
+      (): AnyPgColumn => portfolioSuggestion.id,
     ),
     clearedAt: time("cleared_at"),
     action: text("action"),
@@ -1256,5 +1267,218 @@ export const ideaComment = pgTable(
   (t) => [
     index().on(t.ideaId, t.createdAt),
     check("idea_comment_length", sql`length(${t.body}) <= 1500`),
+  ],
+);
+
+// Asse portfolio
+export const assetStates = {
+  produkt: ["aktiv", "läuft von selbst", "geparkt", "eingestellt"],
+  kontakt: [],
+  hebel: ["idee", "läuft", "automatisiert", "beendet"],
+} as const;
+export type AssetStatus =
+  (typeof assetStates)[keyof typeof assetStates][number];
+export const assetKind = pgEnum("asset_kind", ["produkt", "kontakt", "hebel"]);
+export const winKind = pgEnum("win_kind", [
+  "zahlender-kunde",
+  "lob",
+  "launch",
+  "abschluss",
+  "zahl",
+  "meilenstein",
+]);
+
+const authorship = () => ({
+  createdBy: uuid("created_by")
+    .notNull()
+    .references(() => actor.id),
+  textBy: uuid("text_by")
+    .notNull()
+    .references(() => actor.id),
+  agentWritten: boolean("agent_written").notNull().default(false),
+});
+
+export const asset = pgTable(
+  "asset",
+  {
+    id: id(),
+    createdAt: created(),
+    ...authorship(),
+    archivedAt: time("archived_at"),
+    kind: assetKind("kind").notNull(),
+    status: text("status").$type<AssetStatus>(),
+    title: text("title").notNull(),
+    summary: text("summary").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    value: integer("value").notNull().default(3),
+    effort: integer("effort").notNull().default(3),
+    confidence: integer("confidence").notNull().default(3),
+    projectId: uuid("project_id").references(() => project.id),
+    relationship: text("relationship"),
+    useFor: text("use_for"),
+    lastContact: date("last_contact"),
+    expectedEffect: text("expected_effect"),
+  },
+  (t) => [
+    index().on(t.projectId),
+    check(
+      "asset_ratings",
+      sql`${t.value} between 1 and 5 and ${t.effort} between 1 and 5 and ${t.confidence} between 1 and 5`,
+    ),
+    check(
+      "asset_state",
+      sql`
+    (${t.kind} = 'produkt' and ${t.status} is not null and ${t.status} in ('aktiv', 'läuft von selbst', 'geparkt', 'eingestellt')) or
+    (${t.kind} = 'kontakt' and ${t.status} is null) or
+    (${t.kind} = 'hebel' and ${t.status} is not null and ${t.status} in ('idee', 'läuft', 'automatisiert', 'beendet'))
+  `,
+    ),
+  ],
+);
+
+export const assetMetric = pgTable(
+  "asset_metric",
+  {
+    id: id(),
+    createdAt: created(),
+    assetId: uuid("asset_id")
+      .notNull()
+      .references(() => asset.id),
+    label: text("label").notNull(),
+    value: numeric("value", { mode: "number" }).notNull(),
+    at: date("at").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+    agentWritten: boolean("agent_written").notNull().default(false),
+  },
+  (t) => [index().on(t.assetId, t.at)],
+);
+
+// Portable references use asset:<UUID>, project:<slug> or idea:<UUID>.
+export const portfolioLink = pgTable(
+  "portfolio_link",
+  {
+    id: id(),
+    createdAt: created(),
+    from: text("from_ref").notNull(),
+    to: text("to_ref").notNull(),
+    label: text("label").notNull(),
+    note: text("note").notNull().default(""),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+    agentWritten: boolean("agent_written").notNull().default(false),
+  },
+  (t) => [
+    uniqueIndex().on(t.from, t.to, t.label),
+    index().on(t.to),
+    check("portfolio_link_distinct", sql`${t.from} <> ${t.to}`),
+  ],
+);
+
+export const win = pgTable(
+  "win",
+  {
+    id: id(),
+    createdAt: created(),
+    ...authorship(),
+    removedAt: time("removed_at"),
+    sentence: text("sentence").notNull(),
+    kind: winKind("kind").notNull(),
+    at: date("at").notNull(),
+    contactId: uuid("contact_id").references(() => asset.id),
+    of: text("of_ref"),
+    pinned: boolean("pinned").notNull().default(false),
+    sourceId: uuid("source_id").references(() => source.id),
+    evidence: text("evidence"),
+  },
+  (t) => [index().on(t.of, t.at), index().on(t.contactId), index().on(t.at)],
+);
+
+export const portfolioSuggestion = pgTable("portfolio_suggestion", {
+  id: id(),
+  createdAt: created(),
+  authorId: uuid("author_id")
+    .notNull()
+    .references(() => actor.id),
+  recipientId: uuid("recipient_id")
+    .notNull()
+    .references(() => actor.id),
+  op: text("op")
+    .$type<"asset.update" | "win.update" | "routine.update" | "win.add">()
+    .notNull(),
+  input: jsonb("input").$type<Snapshot>().notNull(),
+  base: jsonb("base").$type<Snapshot>().notNull(),
+  title: text("title").notNull(),
+  preview: text("preview").notNull(),
+  sourceId: uuid("source_id").references(() => source.id),
+  evidence: text("evidence"),
+  resolvedAt: time("resolved_at"),
+  resolvedBy: uuid("resolved_by").references(() => actor.id),
+});
+
+export const routine = pgTable(
+  "routine",
+  {
+    id: id(),
+    createdAt: created(),
+    ...authorship(),
+    agentTitle: boolean("agent_title").notNull().default(false),
+    agentBody: boolean("agent_body").notNull().default(false),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id),
+    assigneeId: uuid("assignee_id")
+      .notNull()
+      .references(() => actor.id),
+    weight: weight("weight").notNull().default("easy"),
+    time: text("time").notNull(),
+    weekdays: integer("weekdays")
+      .array()
+      .notNull()
+      .default(sql`'{1,2,3,4,5,6,7}'::integer[]`),
+    everyWeeks: integer("every_weeks").notNull().default(1),
+    anchor: date("anchor").notNull(),
+    scheduledAfter: time("scheduled_after").notNull(),
+    scheduledBy: uuid("scheduled_by")
+      .notNull()
+      .references(() => actor.id),
+    pausedAt: time("paused_at"),
+    removedAt: time("removed_at"),
+    assetId: uuid("asset_id").references(() => asset.id),
+  },
+  (t) => [
+    index().on(t.assetId),
+    check("routine_interval", sql`${t.everyWeeks} between 1 and 52`),
+  ],
+);
+
+export const routineRun = pgTable(
+  "routine_run",
+  {
+    id: id(),
+    createdAt: created(),
+    routineId: uuid("routine_id")
+      .notNull()
+      .references(() => routine.id),
+    scheduledOn: date("scheduled_on"),
+    taskId: uuid("task_id")
+      .unique()
+      .references(() => task.id),
+    skipped: text("skipped").$type<
+      "previous-open" | "unavailable" | "reverted"
+    >(),
+  },
+  (t) => [
+    uniqueIndex().on(t.routineId, t.scheduledOn),
+    index().on(t.routineId, t.createdAt),
+    check(
+      "routine_run_result",
+      sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
+    ),
   ],
 );

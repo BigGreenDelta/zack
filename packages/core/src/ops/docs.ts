@@ -15,6 +15,10 @@ export const bundledDocs = {
       "Ideenbörse: ideas, assumptions, experiments, evidence and playbooks",
     file: "ideen.md",
   },
+  asse: {
+    title: "Asse: products, contacts, levers, proof and routines",
+    file: "asse.md",
+  },
   slack: { title: "Slack integration", file: "integrations/slack.md" },
   extraction: {
     title: "Transcript and voice extraction",
@@ -61,7 +65,9 @@ const docsGet = (getManifest: () => ManifestEntry[]) =>
       name: z
         .string()
         .max(80)
-        .describe("Guide name from docs.list, such as time or operations."),
+        .describe(
+          "Guide name from docs.list, such as asse, time or operations.",
+        ),
     }),
     async handler(_, { name }) {
       const key = name.replace(/\.md$/, "");

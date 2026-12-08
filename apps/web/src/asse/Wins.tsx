@@ -1,0 +1,351 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { opQuery } from "../lib/api";
+import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { EmptyState } from "../ui/EmptyState";
+import { Input } from "../ui/Input";
+import { IconPin, IconPlus } from "../ui/icons";
+import {
+  formatDay,
+  formString,
+  nodeKind,
+  type Portfolio,
+  usePortfolioWrite,
+  type Win,
+  winKinds,
+} from "./model";
+import { AgentMark, Field, Select } from "./Parts";
+
+export function WinCard({
+  win,
+  hero = false,
+  belongs,
+  children,
+}: {
+  win: Win;
+  hero?: boolean;
+  belongs?: string;
+  children?: React.ReactNode;
+}) {
+  const quote = win.kind === "lob";
+  return (
+    <article
+      data-long={win.sentence.length > 165 || undefined}
+      className={
+        hero ? "asse-win asse-win-hero glass-tile" : "asse-win glass-tile"
+      }
+    >
+      <div className="asse-win-kicker">
+        <span>
+          {win.pinned && <IconPin size={14} />}
+          {winKinds[win.kind]}
+        </span>
+        {children}
+      </div>
+      {quote ? (
+        <blockquote>
+          „{win.sentence.replace(/^[„“"»]|[“”"«]$/g, "")}“
+        </blockquote>
+      ) : (
+        <p className="asse-fact">{win.sentence}</p>
+      )}
+      <div className="asse-byline">
+        {win.contact && <strong>{win.contact}</strong>}
+        {belongs && <span>{belongs}</span>}
+        <time dateTime={win.at}>{formatDay(win.at)}</time>
+        {win.agentWritten && <AgentMark />}
+      </div>
+      {win.evidence && !hero && (
+        <details className="asse-evidence">
+          <summary>Beleg aus dem Transkript</summary>
+          <p>{win.evidence}</p>
+        </details>
+      )}
+    </article>
+  );
+}
+
+export function WinCapture({
+  open,
+  close,
+  win,
+  of,
+}: {
+  open: boolean;
+  close: () => void;
+  win?: Win;
+  of?: string;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(value) => !value && close()}
+      title={win ? "Erfolg bearbeiten" : "Erfolg festhalten"}
+      className="asse-dialog"
+      placement="top"
+    >
+      {open && <WinForm win={win} of={of} close={close} />}
+    </Dialog>
+  );
+}
+
+function WinForm({
+  win,
+  of,
+  close,
+}: {
+  win?: Win;
+  of?: string;
+  close: () => void;
+}) {
+  const { data: map } = useQuery(opQuery("asset.map", {}));
+  const { write, busy } = usePortfolioWrite();
+  const [belongs, setBelongs] = useState(win?.of ?? of ?? "");
+  const [contact, setContact] = useState(win?.contactId ?? "");
+  const sentenceInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    sentenceInput.current?.focus();
+  }, []);
+  return (
+    <form
+      className="asse-form px-6 pt-4 pb-6"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        const sentence = formString(data, "sentence");
+        if (!sentence) return;
+        const values = {
+          sentence,
+          kind: (formString(data, "kind") || "meilenstein") as Win["kind"],
+          of: belongs || null,
+          contactId: contact || null,
+          at: formString(data, "at") || undefined,
+        };
+        const result = win
+          ? await write("win.update", { id: win.id, ...values })
+          : await write("win.add", values, "Erfolg festgehalten.");
+        if (result) close();
+      }}
+    >
+      <Field label="Was hat geklappt?">
+        <Input
+          ref={sentenceInput}
+          name="sentence"
+          required
+          maxLength={400}
+          placeholder="Ein Satz, der bleibt"
+          defaultValue={win?.sentence}
+        />
+      </Field>
+      <details open={win ? true : undefined} className="asse-form-details">
+        <summary>Art, Zuordnung und Datum</summary>
+        <div className="asse-form-grid">
+          <Field label="Art">
+            <Select name="kind" defaultValue={win?.kind ?? "meilenstein"}>
+              {Object.entries(winKinds).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Datum">
+            <Input type="date" name="at" defaultValue={win?.at} />
+          </Field>
+          <Field label="Gehört zu">
+            <Select
+              value={belongs}
+              onChange={(event) => setBelongs(event.target.value)}
+            >
+              {belongs && !map?.nodes.some(({ id }) => id === belongs) && (
+                <option value={belongs}>Bisherige Zuordnung</option>
+              )}
+              <option value="">Ohne Zuordnung</option>
+              {map?.nodes.map((node) => (
+                <option key={node.id} value={node.id}>
+                  {node.title} · {nodeKind[node.kind]}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Von wem?">
+            <Select
+              value={contact}
+              onChange={(event) => setContact(event.target.value)}
+            >
+              {contact &&
+                !map?.nodes.some(({ id }) => id === `asset:${contact}`) && (
+                  <option value={contact}>
+                    {win?.contact ?? "Bisheriger Kontakt"}
+                  </option>
+                )}
+              <option value="">Ohne Kontakt</option>
+              {map?.nodes
+                .filter((node) => node.kind === "kontakt")
+                .map((node) => (
+                  <option key={node.id} value={node.id.slice(6)}>
+                    {node.title}
+                  </option>
+                ))}
+            </Select>
+          </Field>
+        </div>
+      </details>
+      <div className="asse-form-actions">
+        {win && (
+          <Button
+            variant="ghost"
+            className="mr-auto text-glut"
+            disabled={busy}
+            onClick={async () => {
+              if (await write("win.remove", { id: win.id }, "Erfolg entfernt."))
+                close();
+            }}
+          >
+            Entfernen
+          </Button>
+        )}
+        <Button variant="ghost" onClick={close}>
+          Abbrechen
+        </Button>
+        <Button variant="primary" type="submit" disabled={busy}>
+          Speichern
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export function WinWall({
+  focus,
+  map,
+  capture,
+}: {
+  focus?: string;
+  map?: Portfolio;
+  capture: () => void;
+}) {
+  const [kind, setKind] = useState<Win["kind"] | "">("");
+  const [of, setOf] = useState("");
+  const [edit, setEdit] = useState<Win>();
+  const { data: wins, isError } = useQuery(
+    opQuery("win.list", { kind: kind || undefined, of: of || undefined }),
+  );
+  const { write, busy } = usePortfolioWrite();
+  const focused = useRef<HTMLElement>(null);
+  const loaded = !!wins;
+  useEffect(() => {
+    if (loaded && focus) focused.current?.scrollIntoView({ block: "center" });
+  }, [loaded, focus]);
+  return (
+    <section aria-label="Erfolge">
+      <div className="asse-filters">
+        <Select
+          aria-label="Art des Erfolgs"
+          value={kind}
+          onChange={(event) => setKind(event.target.value as Win["kind"] | "")}
+        >
+          <option value="">Alle Arten</option>
+          {Object.entries(winKinds).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </Select>
+        <Select
+          aria-label="Erfolge nach Ass filtern"
+          value={of}
+          onChange={(event) => setOf(event.target.value)}
+        >
+          <option value="">Alle Asse</option>
+          {map?.nodes
+            .filter(({ kind }) => kind !== "project" && kind !== "idea")
+            .map((node) => (
+              <option key={node.id} value={node.id}>
+                {node.title}
+              </option>
+            ))}
+        </Select>
+      </div>
+      {isError && (
+        <p role="alert" className="asse-notice">
+          Die Erfolge konnten nicht geladen werden.
+        </p>
+      )}
+      {!wins && !isError && (
+        <p className="asse-notice">Erfolge werden geladen …</p>
+      )}
+      {wins?.length === 0 && (
+        <EmptyState
+          className="glass-tile rounded-[26px]"
+          action={
+            kind || of ? (
+              <Button
+                onClick={() => {
+                  setKind("");
+                  setOf("");
+                }}
+              >
+                Filter zurücksetzen
+              </Button>
+            ) : (
+              <Button onClick={capture} icon={<IconPlus />}>
+                Erfolg festhalten
+              </Button>
+            )
+          }
+        >
+          {kind || of
+            ? "Zu diesen Filtern gibt es keine Erfolge."
+            : "Hier ist Platz für Kunden, Zusagen und Sätze, die du behalten willst."}
+        </EmptyState>
+      )}
+      <div className="asse-wall">
+        {wins?.map((win) => (
+          <div
+            key={win.id}
+            ref={
+              focus === win.id
+                ? (node) => {
+                    focused.current = node;
+                  }
+                : undefined
+            }
+            className="asse-wall-item"
+            data-focused={focus === win.id || undefined}
+          >
+            <WinCard
+              win={win}
+              belongs={map?.nodes.find(({ id }) => id === win.of)?.title}
+            >
+              <div className="asse-win-actions">
+                <Button
+                  square
+                  size="sm"
+                  variant="ghost"
+                  icon={<IconPin size={15} />}
+                  aria-label={
+                    win.pinned ? "Anheftung lösen" : "Erfolg anheften"
+                  }
+                  aria-pressed={win.pinned}
+                  disabled={busy}
+                  onClick={() =>
+                    void write("win.update", {
+                      id: win.id,
+                      pinned: !win.pinned,
+                    })
+                  }
+                />
+                <Button size="sm" variant="ghost" onClick={() => setEdit(win)}>
+                  Bearbeiten
+                </Button>
+              </div>
+            </WinCard>
+          </div>
+        ))}
+      </div>
+      {edit && <WinCapture open win={edit} close={() => setEdit(undefined)} />}
+    </section>
+  );
+}

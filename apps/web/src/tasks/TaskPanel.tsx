@@ -1,4 +1,4 @@
-import { useSearch } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
@@ -368,6 +368,19 @@ function PanelContent({ task }: { task: TaskDetail }) {
       </PanelHeader>
 
       <div className="relative flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-6 pt-2 pb-8 max-sm:px-5">
+        {task.routine && (
+          <Link
+            to="/asse"
+            search={
+              task.routine.assetId
+                ? { tab: "hebel", ass: task.routine.assetId, t: undefined }
+                : { tab: "routinen", t: undefined }
+            }
+            className="text-meta text-text-2 underline decoration-line-strong underline-offset-4"
+          >
+            Aus Routine {task.routine.title}
+          </Link>
+        )}
         <div className="flex flex-col gap-1.5">
           <InlineText
             label="Titel"
