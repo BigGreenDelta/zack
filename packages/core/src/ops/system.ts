@@ -796,9 +796,14 @@ const revert = defineOp({
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||
         event.changes.some((c) =>
-          ["actor", "api_token", "project", "client", "removed_login"].includes(
-            c.entity,
-          ),
+          [
+            "actor",
+            "api_token",
+            "project",
+            "client",
+            "removed_login",
+            "worker",
+          ].includes(c.entity),
         ))
     ) {
       forbidden(
@@ -851,10 +856,11 @@ const revert = defineOp({
     if (
       event.changes.some(
         (change) =>
-          change.entity === "agent_run" &&
-          (ctx.actor.kind !== "human" ||
-            (change.before && change.after) ||
-            (change.before ?? change.after)?.state === "running"),
+          change.entity === "worker" ||
+          (change.entity === "agent_run" &&
+            (ctx.actor.kind !== "human" ||
+              (change.before && change.after) ||
+              (change.before ?? change.after)?.state === "running")),
       )
     )
       conflict(
