@@ -57,6 +57,10 @@ export type Filters = z.infer<z.ZodObject<typeof filterFields>> & {
   entryIds?: string[];
   invoiceRef?: string;
   onlyRunning?: boolean;
+  /** Entries a hand-off holds for an invoice (its task ID). */
+  claim?: string;
+  /** Leave out entries a hand-off holds. */
+  unclaimed?: boolean;
 };
 
 export async function getEntry(ctx: OpContext, id: string) {
@@ -139,6 +143,8 @@ export async function queryEntries(ctx: OpContext, f: Filters = {}) {
         actors ? inArray(s.timeEntry.actorId, actors) : undefined,
         f.entryIds ? inArray(s.timeEntry.id, f.entryIds) : undefined,
         f.invoiceRef ? eq(s.timeEntry.invoiceRef, f.invoiceRef) : undefined,
+        f.claim ? eq(s.timeEntry.invoiceClaim, f.claim) : undefined,
+        f.unclaimed ? isNull(s.timeEntry.invoiceClaim) : undefined,
         projects ? inArray(s.timeEntry.projectId, projects) : undefined,
         clients ? inArray(s.project.clientId, clients) : undefined,
         tasks ? inArray(s.timeEntry.taskId, tasks) : undefined,
@@ -226,6 +232,92 @@ export function calculations(
     roundedSeconds: allocate(totalRounded),
     amountCents: allocate(totalAmount),
     costCents: allocate(totalCost),
+  };
+}
+/**
+ * How an invoice bills these entries: one line per project and rate, the hours
+ * to two decimals and the line amount as hours × rate, the way an invoice tool
+ * computes it. Each entry's share of its line adds up to the line, so frozen
+ * entries, the draft, the attachment and the invoice show the same figures.
+ * Entries frozen already keep their figures.
+ */
+export function invoiceFigures(
+  ctx: OpContext,
+  config: Settings,
+  rows: EntryRow[],
+) {
+  type Share = { row: EntryRow; billedSeconds: number; amountCents: number };
+  const lines = new Map<
+    string,
+    {
+      project: { slug: string; name: string } | null;
+      rateCents: number | null;
+      seconds: number;
+      billedSeconds: number;
+      hours: number;
+      amountCents: number;
+      shares: Share[];
+    }
+  >();
+  for (const row of rows) {
+    if (!row.entry.billable) continue;
+    const figures = calculations(ctx, config, row);
+    const key = `${row.project?.id ?? ""}:${row.entry.rateCents ?? ""}`;
+    const line = lines.get(key) ?? {
+      project: row.project
+        ? { slug: row.project.slug, name: row.project.name }
+        : null,
+      rateCents: row.entry.rateCents,
+      seconds: 0,
+      billedSeconds: 0,
+      hours: 0,
+      amountCents: 0,
+      shares: [],
+    };
+    line.seconds += figures.seconds;
+    line.billedSeconds += figures.roundedSeconds;
+    line.shares.push({
+      row,
+      billedSeconds: figures.roundedSeconds,
+      amountCents: figures.amountCents,
+    });
+    lines.set(key, line);
+  }
+  const byEntry = new Map<string, Share>();
+  for (const line of lines.values()) {
+    const hundredths = Math.round(line.billedSeconds / 36);
+    line.hours = hundredths / 100;
+    if (line.shares.some(({ row }) => row.entry.invoiceAmountCents !== null))
+      line.amountCents = line.shares.reduce((sum, x) => sum + x.amountCents, 0);
+    else {
+      line.amountCents = Math.round((hundredths * (line.rateCents ?? 0)) / 100);
+      // Largest remainder by billed time: the shares add up to the line.
+      const parts = line.shares.map((share) => {
+        const exact = line.billedSeconds
+          ? (line.amountCents * share.billedSeconds) / line.billedSeconds
+          : 0;
+        return { share, cents: Math.floor(exact), rest: exact % 1 };
+      });
+      let left = line.amountCents - parts.reduce((sum, x) => sum + x.cents, 0);
+      for (const part of [...parts].sort((a, b) => b.rest - a.rest))
+        part.share.amountCents = part.cents + (left-- > 0 ? 1 : 0);
+    }
+    for (const share of line.shares) byEntry.set(share.row.entry.id, share);
+  }
+  const list = [...lines.values()].sort(
+    (a, b) =>
+      (a.project?.name ?? "").localeCompare(b.project?.name ?? "", "de") ||
+      (b.rateCents ?? 0) - (a.rateCents ?? 0),
+  );
+  return {
+    lines: list,
+    byEntry,
+    totals: {
+      hours:
+        Math.round(list.reduce((sum, line) => sum + line.hours * 100, 0)) / 100,
+      billedSeconds: list.reduce((sum, line) => sum + line.billedSeconds, 0),
+      amountCents: list.reduce((sum, line) => sum + line.amountCents, 0),
+    },
   };
 }
 /** A project as people without money rights see it: the hours budget, not the money one. */

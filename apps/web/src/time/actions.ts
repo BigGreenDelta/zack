@@ -20,6 +20,7 @@ const timeScopes = [
   "time.audit",
   "time.overview",
   "time.invoices",
+  "time.invoice_draft",
   "time.settings",
   "time.preferences",
   "time.favourites",

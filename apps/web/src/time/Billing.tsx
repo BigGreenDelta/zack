@@ -182,7 +182,7 @@ export function BillingView({ today }: { today: string }) {
           setAuto(Boolean(id));
         }}
       >
-        {customer && <Invoice client={customer} />}
+        {customer && <Invoice key={customer} client={customer} />}
         {customer && (
           <details className="group rounded-panel border border-line p-3 sm:p-4">
             <summary className="cursor-pointer text-meta font-semibold text-text-2 hover-fine:text-text">

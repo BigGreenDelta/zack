@@ -608,6 +608,9 @@ export const timeEntry = pgTable(
     invoiceAmountCents: bigint("invoice_amount_cents", { mode: "number" }),
     invoiceRoundingMinutes: integer("invoice_rounding_minutes"),
     invoiceRoundingMode: roundingMode("invoice_rounding_mode"),
+    // The hand-off task that holds this entry for an invoice until it is
+    // invoiced or released; its figures are frozen meanwhile.
+    invoiceClaim: uuid("invoice_claim"),
     recordedManually: boolean("recorded_manually").notNull().default(false),
     importRateCents: integer("import_rate_cents"),
     importCostRateCents: integer("import_cost_rate_cents"),
@@ -626,6 +629,7 @@ export const timeEntry = pgTable(
     index().on(t.projectId),
     index().on(t.taskId),
     index().on(t.weekId),
+    index().on(t.invoiceClaim),
     check("time_entry_interval", sql`${t.endedAt} > ${t.startedAt}`),
     check(
       "time_entry_rates",

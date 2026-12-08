@@ -4,10 +4,18 @@ import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import { blocked, counted, Deletion, dryRun } from "../ops/deletion.ts";
-import { actorRef, owner, projectRef, recordId, stamp } from "../ops/fields.ts";
 import {
-  checkEditable,
+  actorRef,
+  getTask,
+  owner,
+  projectRef,
+  recordId,
+  stamp,
+  taskRef,
+} from "../ops/fields.ts";
+import {
   entryActor,
+  frozenTime,
   humanActor,
   rates,
   settings,
@@ -26,7 +34,7 @@ import {
   timezone,
 } from "./calendar.ts";
 import { protectTime } from "./deletion.ts";
-import { calculations, getEntry, queryEntries } from "./entries.ts";
+import { getEntry, invoiceFigures, queryEntries } from "./entries.ts";
 import { assertMonday, findWeek, weekDate } from "./grid.ts";
 import { clientRef } from "./master.ts";
 import { projectById } from "./mutations.ts";
@@ -197,6 +205,9 @@ const ids = z
   .max(500)
   .optional()
   .describe("Explicit time entry UUIDs.");
+const claim = taskRef.describe(
+  "The hand-off task (Z-12) that holds the entries for this invoice.",
+);
 const invoice = defineOp({
   name: "time.invoice",
   kind: "write",
@@ -204,41 +215,66 @@ const invoice = defineOp({
   positional: ["ref"],
   input: z.strictObject({
     ref: invoiceRef,
+    claim: claim.optional(),
     ids,
     from: timeBound.optional(),
     to: timeBound.optional(),
     client: clientRef.optional(),
     project: projectRef.optional(),
+    amountCents: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        "The net total you checked, e.g. from time.invoice_draft; the call fails if the entries add up to something else.",
+      ),
   }),
-  async handler(ctx, { ref, ids, from, to, client, project }) {
+  async handler(
+    ctx,
+    { ref, claim, ids, from, to, client, project, amountCents },
+  ) {
     await timeOwner(ctx);
-    if (ids ? from || to || client || project : !from || !to)
+    if (
+      claim
+        ? ids || from || to || client || project
+        : ids
+          ? from || to || client || project
+          : !from || !to
+    )
       validation(
-        "Pass entry IDs or a from and to range with optional client or project.",
+        "Pass a hand-off task, entry IDs, or a from and to range with optional client or project.",
       );
     const bounds = from && to ? period(ctx, from, to) : undefined;
     if (ids) for (const id of new Set(ids)) await getEntry(ctx, id);
+    const holder = claim ? await getTask(ctx, claim) : undefined;
     const config = await settings(ctx);
     const rows = await queryEntries(
       ctx,
-      ids
-        ? { entryIds: ids }
-        : {
-            ...bounds,
-            clients: client ? [client] : undefined,
-            projects: project ? [project] : undefined,
-            billable: true,
-            invoiced: false,
-            onlyFinished: true,
-          },
+      holder
+        ? { claim: holder.id }
+        : ids
+          ? { entryIds: ids }
+          : {
+              ...bounds,
+              clients: client ? [client] : undefined,
+              projects: project ? [project] : undefined,
+              billable: true,
+              invoiced: false,
+              onlyFinished: true,
+              unclaimed: true,
+            },
     );
-    const changed = [];
-    for (const row of rows) {
-      const { entry } = row;
-      if (!entry.endedAt || !entry.billable || entry.invoiceRef) {
-        if (entry.invoiceRef === ref) continue;
+    if (holder && !rows.length)
+      conflict(`Z-${holder.num} holds no entries that wait for an invoice.`);
+    const open = rows.filter(({ entry }) => entry.invoiceRef !== ref);
+    for (const { entry } of open) {
+      if (!entry.endedAt || !entry.billable || entry.invoiceRef)
         conflict("Choose finished, billable, uninvoiced entries.");
-      }
+      if (!holder && entry.invoiceClaim)
+        conflict(
+          "A hand-off holds some of these entries. Invoice them with its claim, or release them with time.uninvoice.",
+        );
       if (
         bounds &&
         (Date.parse(entry.startedAt) < bounds.start ||
@@ -247,51 +283,95 @@ const invoice = defineOp({
         conflict(
           "The range cuts through an entry. Split the entry or expand the range before invoicing.",
         );
-      const totals = calculations(ctx, config, row);
+    }
+    // An invoice written from the draft needs every rate; a plain marking
+    // (the amounts live elsewhere) may still freeze entries without one.
+    const unrated = open.filter(({ entry }) => entry.rateCents === null);
+    if ((holder || amountCents !== undefined) && unrated.length)
+      conflict(
+        `${unrated.length === 1 ? "One entry has" : `${unrated.length} entries have`} no rate. Set the project's hourly rate, then fill the gaps with time.rerate before invoicing.`,
+      );
+    const figures = invoiceFigures(ctx, config, open);
+    if (amountCents !== undefined && figures.totals.amountCents !== amountCents)
+      conflict(
+        "These entries no longer add up to the total you checked. Look at the draft again before invoicing.",
+      );
+    const changed = [];
+    for (const row of open) {
+      const { entry } = row;
+      const share = figures.byEntry.get(entry.id);
       await ctx.audit.update("time_entry", entry, {
-        invoiceBilledSeconds: totals.roundedSeconds,
-        invoiceAmountCents: totals.amountCents,
+        invoiceBilledSeconds: share?.billedSeconds ?? 0,
+        invoiceAmountCents: share?.amountCents ?? 0,
         invoiceRoundingMinutes:
-          row.client?.roundingMinutes ?? config.roundingMinutes,
-        invoiceRoundingMode: config.roundingMode,
+          entry.invoiceRoundingMinutes ??
+          row.client?.roundingMinutes ??
+          config.roundingMinutes,
+        invoiceRoundingMode: entry.invoiceRoundingMode ?? config.roundingMode,
         invoiceRef: ref,
         invoicedAt: stamp(ctx),
+        invoiceClaim: null,
       });
       changed.push(entry.id);
     }
     return { ref, ids: changed, count: changed.length };
   },
 });
+const released = {
+  invoiceClaim: null,
+  invoiceBilledSeconds: null,
+  invoiceAmountCents: null,
+  invoiceRoundingMinutes: null,
+  invoiceRoundingMode: null,
+} as const;
 const uninvoice = defineOp({
   name: "time.uninvoice",
   kind: "destructive",
-  summary: "Remove an invoice reference from recorded time.",
+  summary:
+    "Remove an invoice reference from recorded time, or release entries a hand-off holds.",
   positional: ["ref"],
-  input: z.strictObject({ ref: invoiceRef.optional(), ids }),
-  async handler(ctx, { ref, ids }) {
+  input: z.strictObject({
+    ref: invoiceRef.optional(),
+    claim: claim.optional(),
+    ids,
+  }),
+  async handler(ctx, { ref, claim, ids }) {
     await timeOwner(ctx);
-    if (Boolean(ref) === Boolean(ids))
-      validation("Pass an invoice reference or entry IDs.");
+    if ([ref, claim, ids].filter(Boolean).length !== 1)
+      validation("Pass an invoice reference, a hand-off task or entry IDs.");
+    const holder = claim ? await getTask(ctx, claim) : undefined;
     const entries = ids
       ? await Promise.all([...new Set(ids)].map((id) => getEntry(ctx, id)))
       : await ctx.db
           .select()
           .from(s.timeEntry)
-          .where(eq(s.timeEntry.invoiceRef, ref as string));
+          .where(
+            holder
+              ? and(
+                  eq(s.timeEntry.invoiceClaim, holder.id),
+                  isNull(s.timeEntry.invoicedAt),
+                )
+              : eq(s.timeEntry.invoiceRef, ref as string),
+          );
     const changed = [];
     for (const entry of entries) {
-      if (!entry.invoicedAt) continue;
-      await ctx.audit.update("time_entry", entry, {
-        invoiceRef: null,
-        invoicedAt: null,
-        invoiceBilledSeconds: null,
-        invoiceAmountCents: null,
-        invoiceRoundingMinutes: null,
-        invoiceRoundingMode: null,
-      });
+      if (entry.invoicedAt)
+        await ctx.audit.update("time_entry", entry, {
+          ...released,
+          invoiceRef: null,
+          invoicedAt: null,
+        });
+      else if (entry.invoiceClaim)
+        await ctx.audit.update("time_entry", entry, released);
+      else continue;
       changed.push(entry.id);
     }
-    return { ref: ref ?? null, ids: changed, count: changed.length };
+    return {
+      ref: ref ?? null,
+      claim: holder ? `Z-${holder.num}` : null,
+      ids: changed,
+      count: changed.length,
+    };
   },
 });
 const invoices = defineOp({
@@ -340,6 +420,8 @@ const rerate = defineOp({
     });
     const ids: string[] = [];
     for (const { entry } of rows) {
+      // A hand-off holds its entries at the figures it gave the agent.
+      if (entry.invoiceClaim) continue;
       const current = rates(
         config,
         await entryActor(ctx, entry.actorId),
@@ -350,7 +432,12 @@ const rerate = defineOp({
         entry.costRateCents === current.costRateCents
       )
         continue;
-      await checkEditable(ctx, entry, config);
+      // Approval covers the hours. A rate that was missing may still be
+      // filled in, so the week need not be reopened to invoice it.
+      const reason = (await frozenTime(ctx, entry, config)).find(
+        ({ op }) => entry.rateCents !== null || op !== "time.reopen",
+      );
+      if (reason) conflict(reason.message);
       await ctx.audit.update("time_entry", entry, {
         ...current,
         updatedAt: stamp(ctx),

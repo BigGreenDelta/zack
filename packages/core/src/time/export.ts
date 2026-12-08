@@ -5,7 +5,7 @@ import { defineOp } from "../ops/define.ts";
 import { recordId } from "../ops/fields.ts";
 import { isTimeOwner, settings } from "./access.ts";
 import { dayAt, spanEnd, timezone } from "./calendar.ts";
-import { calculations, queryEntries } from "./entries.ts";
+import { calculations, invoiceFigures, queryEntries } from "./entries.ts";
 import { buildReport, groupBy, reportFields } from "./report.ts";
 import { period } from "./workflow.ts";
 
@@ -192,15 +192,23 @@ export const timeExport = defineOp({
         { start: Infinity, end: -Infinity },
       );
     const printedRef = ref ?? invoiceRef;
+    // An exact selection is an invoice: its amounts are the invoice's lines.
+    const shares = exact
+      ? invoiceFigures(ctx, config, dataset).byEntry
+      : undefined;
     const data = dataset
       .map((row) => {
         const start = Math.max(bounds.start, Date.parse(row.entry.startedAt));
         const end = Math.min(bounds.end, spanEnd(row.entry, ctx.now));
+        const figures = calculations(ctx, config, row, rounding, start, end);
+        const share =
+          rounding === false ? undefined : shares?.get(row.entry.id);
         return {
           row,
           start,
           end,
-          ...calculations(ctx, config, row, rounding, start, end),
+          ...figures,
+          ...(share ? { amountCents: share.amountCents } : {}),
         };
       })
       .filter(({ end, start }) => end > start);

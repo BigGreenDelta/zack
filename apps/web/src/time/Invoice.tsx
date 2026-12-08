@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
-import { errorText, op, opQuery } from "../lib/api";
+import { errorText, opQuery } from "../lib/api";
 import { useActors, useProjects } from "../shell/data";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
@@ -14,8 +14,12 @@ import { useDownload } from "./Report";
 /**
  * One client's invoice, ready: the positions as the invoice will show them,
  * what is missing (asked right here, once), and three ways out — hand it to
- * an agent, take the Leistungsnachweis, or enter the invoice number.
+ * an owner's agent, take the Leistungsnachweis, or enter the invoice number.
+ * All three use the one set of entries the draft shows. Keyed by client, so a
+ * number typed for one client never lands on another.
  */
+const hours = (value: number) => decimal(value * 3600);
+
 export function Invoice({ client }: { client: string }) {
   const draft = useQuery(opQuery("time.invoice_draft", { client })).data;
   const projects = useProjects();
@@ -24,7 +28,6 @@ export function Invoice({ client }: { client: string }) {
   const { write, busy } = useTimeWrite();
   const [ref, setRef] = useState("");
   const [message, setMessage] = useState("");
-  const [handing, setHanding] = useState(false);
   const refId = useId();
   if (!draft) return <p className="px-1 text-meta text-text-2">…</p>;
   if (!draft.entryIds.length)
@@ -33,34 +36,25 @@ export function Invoice({ client }: { client: string }) {
         Für {draft.client.name} ist alles abgerechnet.
       </p>
     );
-  const agents = actors.agents.filter((agent) => !agent.disabledAt);
+  // The figures are for owners: only an owner's agent writes the invoice.
+  const agents = actors.agents.filter(
+    (agent) =>
+      !agent.disabledAt &&
+      agent.ownerId &&
+      actors.byId.get(agent.ownerId)?.role === "owner",
+  );
   const missingRates = draft.missing
     .filter((item) => item.startsWith("rate:"))
     .map((item) => item.slice(5));
-  async function handOff(agent: string) {
+  const held = draft.claim;
+  function handOff(agent: string) {
     if (!draft) return;
-    setHanding(true);
     setMessage("");
-    try {
-      const file = await op("time.export", {
-        ...draft.export.input,
-        showAmounts: true,
-      });
-      const task = await op("task.create", {
-        title: draft.title,
-        body: `${draft.brief}\n\nLeistungsnachweis: [${file.name}](${file.path})`,
-        assignee: agent,
-        project: draft.positions.find((item) => item.project)?.project?.slug,
-        confirmed: true,
-      });
-      toast.success(
-        `Rechnung an ${actors.byHandle.get(agent)?.name ?? agent} gegeben · Z-${task.num}`,
-      );
-    } catch (error) {
-      setMessage(errorText(error));
-    } finally {
-      setHanding(false);
-    }
+    void write(
+      "time.invoice_handoff",
+      { client: draft.client.id, agent },
+      `Rechnung an ${actors.byHandle.get(agent)?.name ?? agent} gegeben`,
+    ).catch((error) => setMessage(errorText(error)));
   }
   async function mark(event: FormEvent) {
     event.preventDefault();
@@ -70,7 +64,7 @@ export function Invoice({ client }: { client: string }) {
     try {
       await write(
         "time.invoice",
-        { ref: ref.trim(), ids: draft.entryIds },
+        { ...draft.afterwards.input, ref: ref.trim() },
         `${draft.client.name} · Rechnung ${ref.trim()} eingetragen`,
       );
       setRef("");
@@ -81,7 +75,7 @@ export function Invoice({ client }: { client: string }) {
   const handButton = (
     <Button
       variant="primary"
-      disabled={handing || !agents.length || draft.missing.length > 0}
+      disabled={busy || !agents.length || draft.missing.length > 0}
       title={
         !agents.length
           ? "Verbinde zuerst einen Agenten unter Einstellungen"
@@ -89,7 +83,7 @@ export function Invoice({ client }: { client: string }) {
             ? "Erst Adresse und Stundensatz ergänzen"
             : undefined
       }
-      onClick={() => agents.length === 1 && void handOff(agents[0].handle)}
+      onClick={() => agents.length === 1 && handOff(agents[0].handle)}
     >
       Rechnung an Agent geben
     </Button>
@@ -122,7 +116,7 @@ export function Invoice({ client }: { client: string }) {
               </span>
             </span>
             <span className="font-mono text-meta tabular-nums text-text-2 max-sm:pl-4">
-              {decimal(item.roundedSeconds)} Std. ×{" "}
+              {hours(item.hours)} Std. ×{" "}
               {item.rateCents === null ? (
                 <span className="text-bernstein">Satz fehlt</span>
               ) : (
@@ -137,13 +131,26 @@ export function Invoice({ client }: { client: string }) {
         <div className="flex items-baseline gap-3 border-t border-line pt-2 text-body font-semibold">
           <span className="flex-1 whitespace-nowrap">Summe netto</span>
           <span className="font-mono text-meta tabular-nums text-text-2">
-            {decimal(draft.totals.roundedSeconds)} Std.
+            {hours(draft.totals.hours)} Std.
           </span>
           <span className="w-28 shrink-0 text-right font-mono tabular-nums">
             {money(draft.totals.amountCents, draft.currency)}
           </span>
         </div>
       </div>
+      {held && (
+        <p className="text-meta text-text-2">
+          {held.task
+            ? `Bei Z-${held.task.num} in Arbeit: diese Einträge bleiben, wie sie sind, bis die Rechnungsnummer eingetragen ist.`
+            : "Für eine Rechnung reserviert, bis die Rechnungsnummer eingetragen ist."}
+        </p>
+      )}
+      {draft.remaining > 0 && (
+        <p className="text-meta text-text-2">
+          Noch {draft.remaining} weitere Einträge kommen in die nächste
+          Rechnung.
+        </p>
+      )}
       {draft.missing.includes("address") && (
         <Address client={draft.client.id} name={draft.client.name} />
       )}
@@ -168,13 +175,27 @@ export function Invoice({ client }: { client: string }) {
         >
           Leistungsnachweis
         </Button>
-        {agents.length > 1 && !draft.missing.length ? (
+        {held ? (
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() =>
+              void write(
+                "time.uninvoice",
+                { claim: held.task ? `Z-${held.task.num}` : held.id },
+                "Einträge zurückgeholt",
+              ).catch((error) => setMessage(errorText(error)))
+            }
+          >
+            Zurückholen
+          </Button>
+        ) : agents.length > 1 && !draft.missing.length ? (
           <Menu
             label="Rechnung an Agent geben"
             trigger={handButton}
             items={agents.map((agent) => ({
               label: agent.name,
-              onSelect: () => void handOff(agent.handle),
+              onSelect: () => handOff(agent.handle),
             }))}
           />
         ) : (
@@ -195,7 +216,11 @@ export function Invoice({ client }: { client: string }) {
           onChange={(event) => setRef(event.target.value)}
           className="max-w-[200px]"
         />
-        <Button type="submit" variant="secondary" disabled={busy}>
+        <Button
+          type="submit"
+          variant="secondary"
+          disabled={busy || missingRates.length > 0}
+        >
           Als abgerechnet markieren
         </Button>
       </form>

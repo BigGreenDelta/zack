@@ -103,9 +103,14 @@ export async function entryActor(ctx: OpContext, actorId: string) {
     .where(eq(s.actor.id, actorId));
   return found(person, "Person");
 }
+/** What decides whether recorded time may still change. */
+type Protected = Pick<
+  Entry,
+  "actorId" | "startedAt" | "endedAt" | "invoiceRef"
+> & { invoiceClaim?: string | null };
 export async function checkEditable(
   ctx: OpContext,
-  entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
+  entry: Protected,
   config: Settings,
 ) {
   const own = await humanActor(ctx);
@@ -116,7 +121,7 @@ export async function checkEditable(
 }
 export async function frozenReason(
   ctx: OpContext,
-  entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
+  entry: Protected,
   config: Settings,
 ) {
   return (await frozenTime(ctx, entry, config))[0]?.message ?? null;
@@ -124,7 +129,7 @@ export async function frozenReason(
 
 export async function frozenTime(
   ctx: OpContext,
-  entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
+  entry: Protected,
   config: Settings,
 ) {
   const reasons: {
@@ -138,6 +143,17 @@ export async function frozenTime(
       op: "time.uninvoice",
       input: { ref: entry.invoiceRef },
     });
+  else if (entry.invoiceClaim) {
+    const task = await ctx.db.query.task.findFirst({
+      where: (t, { eq }) => eq(t.id, entry.invoiceClaim as string),
+    });
+    const claim = task ? `Z-${task.num}` : entry.invoiceClaim;
+    reasons.push({
+      message: `Time is held for the invoice handed off in ${claim}. Finish it with time.invoice or release it with time.uninvoice before editing.`,
+      op: "time.uninvoice",
+      input: { claim },
+    });
+  }
   const zone = timezone(ctx);
   const start = Date.parse(entry.startedAt);
   const end = entry.endedAt ? Date.parse(entry.endedAt) : ctx.now.getTime();
