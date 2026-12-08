@@ -195,7 +195,13 @@ export async function createTask(
       ideaId?: string | null;
       experimentId?: string | null;
     },
-  source?: { id: string; draft: boolean; extractorId?: string },
+  source?: {
+    id: string;
+    draft: boolean;
+    extractorId?: string;
+    /** No inbox card or push per task: a meeting card covers them all. */
+    quiet?: boolean;
+  },
 ) {
   checkText(ctx, "title", input.title, !!source?.draft);
   checkText(ctx, "body", input.body, !!source?.draft);
@@ -238,6 +244,7 @@ export async function createTask(
     plannedOn: initial === "todo" && assignee ? today(ctx) : null,
     expiresAt: initial === "backlog" ? expiry(ctx, input.dueOn) : null,
   });
+  if (source?.quiet) return task;
   if (initial === "draft") {
     await notify(
       ctx,

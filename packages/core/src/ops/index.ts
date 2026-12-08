@@ -22,6 +22,7 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { meetingOps } from "./meetings.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -65,6 +66,7 @@ export const operations = [
   ...requestOps,
   getSecret,
   revokeSecret,
+  ...meetingOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

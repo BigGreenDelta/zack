@@ -1,7 +1,14 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { callOp, createDb, EventBus, resumeSources, schema } from "@zack/core";
+import {
+  callOp,
+  createDb,
+  EventBus,
+  meetingTick,
+  resumeSources,
+  schema,
+} from "@zack/core";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { slackConfig } from "./slack/config";
@@ -64,6 +71,9 @@ function createRuntime() {
     };
     const tick = () => {
       void sweep().catch(() => console.error("Zack sweep failed."));
+      void meetingTick({ db, bus, now: new Date() }).catch(() =>
+        console.error("Zack meeting sync failed."),
+      );
     };
     tick();
     timer = setInterval(tick, 60_000);

@@ -4,6 +4,7 @@ import { OpError } from "../errors.ts";
 import { body, title } from "../ops/fields.ts";
 import { timelineFields } from "../ops/projects.ts";
 import { AnthropicExtractor, defaultModel } from "./anthropic.ts";
+import type { UsageRecord } from "./budget.ts";
 
 const shortBody = body.max(400).refine((text) => {
   const lines = text
@@ -62,6 +63,12 @@ export const extractionResultSchema = z.strictObject({
         .nullable()
         .optional()
         .describe("Existing task covering this work."),
+      dueOn: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/u)
+        .nullable()
+        .optional()
+        .describe("Due date that was said, as YYYY-MM-DD."),
     }),
   ),
   timeline: z.array(
@@ -134,6 +141,23 @@ export const extractionResultSchema = z.strictObject({
       }),
     )
     .optional(),
+  meeting: z
+    .strictObject({
+      project: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("Catalog slug of the project the meeting is mainly about."),
+      decisions: z
+        .array(z.string().trim().min(1).max(160))
+        .max(3)
+        .describe("Decisions taken, German, one line each."),
+      open: z
+        .array(z.string().trim().min(1).max(160))
+        .max(2)
+        .describe("Questions left open, German, one line each."),
+    })
+    .optional(),
 });
 export type ExtractionResult = z.output<typeof extractionResultSchema>;
 export type ExtractionInput = {
@@ -156,13 +180,25 @@ export type ExtractionInput = {
     name: string;
     kind: (typeof s.actorKind.enumValues)[number];
   }[];
+  /** Set for a meeting: who took part, and what the last meeting of the series left open. */
+  meeting?: {
+    participants: { name: string; handle?: string; external?: boolean }[];
+    previousOpen: { num: number; title: string; assignee: string | null }[];
+  };
+  onUsage?: (record: UsageRecord) => void;
 };
 export interface Extractor {
   extract(input: ExtractionInput): Promise<ExtractionResult>;
 }
 export class FakeExtractor implements Extractor {
-  constructor(private result: ExtractionResult) {}
-  async extract(_input: ExtractionInput) {
+  readonly inputs: ExtractionInput[] = [];
+  constructor(
+    private result: ExtractionResult,
+    private usage?: UsageRecord,
+  ) {}
+  async extract(input: ExtractionInput) {
+    this.inputs.push(input);
+    if (this.usage) input.onUsage?.(this.usage);
     return structuredClone(this.result);
   }
 }

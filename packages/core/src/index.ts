@@ -28,6 +28,13 @@ export { readBundledDoc, skillBundle } from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
+export type { MeetingArrival, MeetingEnv } from "./meetings/arrive.ts";
+export { receiveMeeting } from "./meetings/arrive.ts";
+export {
+  type GoogleApi,
+  registerGoogleApi,
+} from "./meetings/google.ts";
+export { meetingTick } from "./meetings/tick.ts";
 export type { Actor, OpContext } from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";
 export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";

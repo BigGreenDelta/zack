@@ -36,6 +36,7 @@ const groups = {
   win: "Portfolio proof points",
   request: "Questions and replies. See docs.get requests",
   routine: "Recurring tasks and run evidence",
+  meeting: "Meetings, their tasks, briefings and search",
 };
 
 function address(name: string) {

@@ -140,6 +140,8 @@ export const inboxKind = pgEnum("inbox_kind", [
   "idea_revisit",
   "idea_draft",
   "idea_suggestion",
+  "meeting",
+  "briefing",
 ]);
 export const via = pgEnum("event_via", [
   "ui",
@@ -187,6 +189,11 @@ export const entity = pgEnum("event_entity", [
   "routine",
   "routine_run",
   "removed_login",
+  "meeting",
+  "meeting_connection",
+  "meeting_series",
+  "calendar_event",
+  "workspace_setting",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -211,6 +218,7 @@ export const sourceStatus = pgEnum("source_status", [
   "ready",
   "failed",
   "untranscribed",
+  "held",
 ]);
 
 // Time tracking master data.
@@ -807,6 +815,10 @@ export const inboxItem = pgTable(
     action: text("action"),
     timeWeekId: uuid("time_week_id").references(() => timeWeek.id),
     title: text("title"),
+    meetingId: uuid("meeting_id").references((): AnyPgColumn => meeting.id),
+    calendarEventId: uuid("calendar_event_id").references(
+      (): AnyPgColumn => calendarEvent.id,
+    ),
   },
   (t) => [
     index().on(t.actorId, t.clearedAt),
@@ -1647,4 +1659,169 @@ export const routineRun = pgTable(
       sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
     ),
   ],
+);
+
+// Meetings: Google Meet and Slack huddles that arrive by themselves.
+export const meetingProvider = pgEnum("meeting_provider", ["google", "slack"]);
+/** What happens to a meeting with external guests or marked private. */
+export const meetingRule = pgEnum("meeting_rule", ["process", "ask", "skip"]);
+export const meetingState = pgEnum("meeting_state", [
+  "waiting",
+  "asking",
+  "processing",
+  "agent",
+  "ready",
+  "skipped",
+  "empty",
+]);
+export type MeetingParticipant = {
+  name: string;
+  email?: string;
+  actorId?: string;
+  external?: boolean;
+};
+export type MeetingSummary = {
+  decisions: string[];
+  open: string[];
+};
+
+/** One connected platform; the secret is sealed with a key from the environment. */
+export const meetingConnection = pgTable("meeting_connection", {
+  id: id(),
+  createdAt: created(),
+  provider: meetingProvider("provider").notNull().unique(),
+  enabled: boolean("enabled").notNull().default(true),
+  config: jsonb("config").$type<Record<string, unknown>>().notNull(),
+  secret: text("secret"),
+  problem: text("problem"),
+  checkedAt: time("checked_at"),
+  createdBy: uuid("created_by")
+    .notNull()
+    .references(() => actor.id),
+});
+export const meetingSeries = pgTable(
+  "meeting_series",
+  {
+    id: id(),
+    createdAt: created(),
+    provider: meetingProvider("provider").notNull(),
+    key: text("key").notNull(),
+    title: text("title").notNull(),
+    projectId: uuid("project_id").references(() => project.id),
+    filedBy: uuid("filed_by").references(() => actor.id),
+  },
+  (t) => [uniqueIndex().on(t.provider, t.key)],
+);
+export const meeting = pgTable(
+  "meeting",
+  {
+    id: id(),
+    createdAt: created(),
+    provider: meetingProvider("provider").notNull(),
+    externalId: text("external_id").notNull(),
+    seriesId: uuid("series_id").references(() => meetingSeries.id),
+    title: text("title").notNull(),
+    startedAt: time("started_at").notNull(),
+    endedAt: time("ended_at"),
+    participants: jsonb("participants")
+      .$type<MeetingParticipant[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    external: boolean("external").notNull().default(false),
+    private: boolean("private").notNull().default(false),
+    // Visible to its participants only (one-to-one meetings).
+    restricted: boolean("restricted").notNull().default(false),
+    state: meetingState("state").notNull().default("waiting"),
+    // Documents already read, keyed by their platform name.
+    documents: jsonb("documents")
+      .$type<Record<string, { kind: string; at: string }>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    pending: integer("pending").notNull().default(0),
+    projectId: uuid("project_id").references(() => project.id),
+    sourceId: uuid("source_id").references(() => source.id),
+    summary: jsonb("summary").$type<MeetingSummary>(),
+    meta: jsonb("meta")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    arrivedAt: time("arrived_at"),
+  },
+  (t) => [
+    uniqueIndex().on(t.provider, t.externalId),
+    index().on(t.seriesId, t.startedAt),
+    index().on(t.startedAt),
+    index().on(t.sourceId),
+  ],
+);
+/** Upcoming calendar meetings, read to brief participants beforehand. */
+export const calendarEvent = pgTable(
+  "calendar_event",
+  {
+    id: id(),
+    createdAt: created(),
+    externalId: text("external_id").notNull(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    title: text("title").notNull(),
+    startsAt: time("starts_at").notNull(),
+    seriesKey: text("series_key"),
+    attendees: jsonb("attendees")
+      .$type<{ email: string; name?: string }[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    // The organizer's Meet space was set to transcribe and take notes.
+    prepared: boolean("prepared").notNull().default(false),
+    organizer: boolean("organizer").notNull().default(false),
+    briefing: jsonb("briefing").$type<Record<string, unknown>>(),
+    briefedAt: time("briefed_at"),
+  },
+  (t) => [uniqueIndex().on(t.externalId, t.actorId), index().on(t.startsAt)],
+);
+export const workspaceSettingId = "00000000-0000-4000-8000-000000000002";
+/** Workspace rules for meetings and background model use (one row). */
+export const workspaceSetting = pgTable(
+  "workspace_setting",
+  {
+    id: uuid("id").default(workspaceSettingId).primaryKey(),
+    createdAt: created(),
+    meetingTasks: text("meeting_tasks")
+      .$type<"zusagen" | "entwurf">()
+      .notNull()
+      .default("zusagen"),
+    externalRule: meetingRule("external_rule").notNull().default("ask"),
+    privateRule: meetingRule("private_rule").notNull().default("skip"),
+    transcriptDays: integer("transcript_days").notNull().default(90),
+    briefingMinutes: integer("briefing_minutes").notNull().default(10),
+    aiBudgetCents: integer("ai_budget_cents").notNull().default(3000),
+  },
+  (t) => [
+    check(
+      "workspace_setting_singleton",
+      sql`${t.id} = '${sql.raw(workspaceSettingId)}'::uuid`,
+    ),
+    check(
+      "workspace_setting_values",
+      sql`${t.transcriptDays} between 1 and 3650 and ${t.briefingMinutes} between 0 and 120 and ${t.aiBudgetCents} >= 0`,
+    ),
+  ],
+);
+/** Every background model call, priced, for the monthly budget. */
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    id: id(),
+    at: time("at").notNull().defaultNow(),
+    job: text("job").notNull(),
+    model: text("model").notNull(),
+    inputTokens: integer("input_tokens").notNull(),
+    outputTokens: integer("output_tokens").notNull(),
+    // Millionths of a US dollar.
+    costMicros: bigint("cost_micros", { mode: "number" }).notNull(),
+    sourceId: uuid("source_id").references(() => source.id, {
+      onDelete: "set null",
+    }),
+  },
+  (t) => [index().on(t.at)],
 );

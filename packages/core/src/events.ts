@@ -75,6 +75,11 @@ const tables = {
   routine_run: s.routineRun,
   request: s.request,
   request_secret: s.requestSecret,
+  meeting: s.meeting,
+  meeting_connection: s.meetingConnection,
+  meeting_series: s.meetingSeries,
+  calendar_event: s.calendarEvent,
+  workspace_setting: s.workspaceSetting,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -108,6 +113,11 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   if (entity === "request_secret") {
     const { sealed: _sealed, ...rest } = row;
     return rest;
+  }
+  // A sealed credential never enters the history.
+  if (entity === "meeting_connection") {
+    const { secret, ...rest } = row;
+    return { ...rest, secret: secret ? "[versiegelt]" : null };
   }
   if (entity === "file") {
     const { data: _data, ...rest } = row;
@@ -178,6 +188,15 @@ export class Audit {
         irreversible: true,
       });
     } else this.remember(entity, before, null);
+  }
+
+  /** Drops a field from this operation's not yet written history (privacy deletes). */
+  redact(entity: Entity, id: string, field: string) {
+    for (const change of this.changes) {
+      if (change.entity !== entity || change.id !== id) continue;
+      if (change.before) delete change.before[field];
+      if (change.after) delete change.after[field];
+    }
   }
 
   private remember(
@@ -288,6 +307,10 @@ export class Audit {
       conflict("Credential delivery and expiry are irreversible.");
     if (entity === "push_subscription")
       conflict("Manage push devices through the push operations.");
+    if (entity === "meeting_connection")
+      conflict(
+        "Connect or disconnect with meeting.connect and meeting.disconnect.",
+      );
     const table: Identifiable = tables[entity];
     const columns = getTableColumns(table);
     const before = keepCurrentColumns(change.before, columns);

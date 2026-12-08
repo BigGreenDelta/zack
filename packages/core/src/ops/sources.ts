@@ -25,6 +25,8 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { extractMeeting } from "../meetings/process.ts";
+import { sourceVisible } from "../meetings/visibility.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
   body,
@@ -56,6 +58,23 @@ const systemName = "Zack KI";
 const aiIdentity = sql`(${s.actor.kind} = 'agent' and ${s.actor.name} = ${systemName} and ${s.actor.ownerId} is null)`;
 const activeJobs = new Set<string>();
 
+/** The "Zack KI" agent that authors what the server extracts on its own. */
+export async function zackAi(db: Db, audit: Audit) {
+  const [found] = await db.select().from(s.actor).where(aiIdentity).limit(1);
+  if (found) return found;
+  const [existing] = await db
+    .select({ id: s.actor.id })
+    .from(s.actor)
+    .where(eq(s.actor.handle, systemHandle));
+  const created = await audit.insert("actor", {
+    handle: existing ? `${systemHandle}-${randomUUID()}` : systemHandle,
+    name: systemName,
+    kind: "agent",
+  });
+  await audit.flush("KI-Autor eingerichtet.");
+  return created;
+}
+
 /** The agent turn a source was ingested for: its drafts become that turn's buttons. */
 type AgentOrigin = { sessionId: string; turnId: string; requesterId: string };
 function agentOrigin(meta: Record<string, unknown> | null | undefined) {
@@ -72,7 +91,7 @@ function metaString(source: Source, key: string) {
   return typeof value === "string" ? value : undefined;
 }
 
-async function catalog(db: Db, now: Date) {
+export async function catalog(db: Db, now: Date) {
   const [tasks, projects, actors] = await Promise.all([
     db
       .select({ num: s.task.num, title: s.task.title, status: s.task.status })
@@ -142,6 +161,9 @@ async function processSource(ctx: OpContext, source: Source) {
 }
 
 async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
+  // Meetings use the same worker with their own rules for what is created.
+  if (metaString(source, "meetingId"))
+    return extractMeeting(ctx, source, attempt);
   async function finish(result?: ExtractionResult, error?: string) {
     const afterCommit: ((db: Db) => Promise<void>)[] = [];
     const events = await writeTransaction(ctx.db, async (db) => {
@@ -265,27 +287,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
               suggestedWins.set(key, win);
           }
         let aiActor: { id: string } | undefined;
-        if (drafts.length || ideaDrafts.length || suggestedWins.size) {
-          [aiActor] = await db
-            .select({ id: s.actor.id })
-            .from(s.actor)
-            .where(aiIdentity)
-            .limit(1);
-          if (!aiActor) {
-            const [existing] = await db
-              .select({ id: s.actor.id })
-              .from(s.actor)
-              .where(eq(s.actor.handle, systemHandle));
-            aiActor = await audit.insert("actor", {
-              handle: existing
-                ? `${systemHandle}-${randomUUID()}`
-                : systemHandle,
-              name: systemName,
-              kind: "agent",
-            });
-          }
-          await audit.flush("KI-Autor eingerichtet.");
-        }
+        if (drafts.length || ideaDrafts.length || suggestedWins.size)
+          aiActor = await zackAi(db, audit);
         for (const win of suggestedWins.values()) {
           const project =
             (win.project ? projectBySlug.get(win.project) : undefined) ??
@@ -563,11 +566,12 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
   }
 }
 
-function enqueue(ctx: RunContext, source: Source, actor = ctx.actor) {
+/** Queues a source for extraction after the caller's transaction commits. */
+export function enqueue(ctx: RunContext, source: Source, actor = ctx.actor) {
   ctx.afterCommit.push((db) => processSource({ ...ctx, db, actor }, source));
 }
 
-function processingMeta(ctx: OpContext) {
+export function processingMeta(ctx: OpContext) {
   return { processingAttempt: randomUUID(), processingStartedAt: stamp(ctx) };
 }
 
@@ -821,6 +825,7 @@ const list = defineOp({
         and(
           parent ? eq(s.source.projectId, parent.id) : undefined,
           status ? eq(s.source.status, status) : undefined,
+          sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
         ),
       )
       .groupBy(s.source.id, s.project.slug)
@@ -847,7 +852,12 @@ const get = defineOp({
       })
       .from(s.source)
       .leftJoin(s.task, sourceTasks)
-      .where(eq(s.source.id, id))
+      .where(
+        and(
+          eq(s.source.id, id),
+          sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        ),
+      )
       .groupBy(s.source.id);
     return found(row, "Source");
   },
