@@ -413,7 +413,15 @@ it("puts clarification in the task and keeps earlier Stand versions while handin
   });
   expect(await callOp(ctx(receiver, hour), "task.get", { id })).toMatchObject({
     stand: { next: "PDF prüfen", current: false },
-    clarifications: [{ question: "Welches Format?", answer: "PDF" }],
+    clarifications: [
+      {
+        question: "Welches Format?",
+        answer: "PDF",
+        askedBy: requester.id,
+        answeredBy: owner.id,
+        requestId: row.id,
+      },
+    ],
   });
   expect(
     (await callOp(ctx(owner, hour), "history.list", { task: id })).filter(

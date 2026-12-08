@@ -432,7 +432,13 @@ export type Stand = {
   runId: string | null;
 };
 
-export type Clarification = { question: string; answer: string };
+export type Clarification = {
+  question: string;
+  answer: string;
+  askedBy?: string;
+  answeredBy?: string;
+  requestId?: string;
+};
 
 export const task = pgTable(
   "task",

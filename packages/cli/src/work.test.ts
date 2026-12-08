@@ -19,6 +19,16 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
       body: "One line",
       answer: "Docs only",
       comments: ["Human guidance"],
+      stand: { by: "agent-a", next: "Agent-written instructions in Stand" },
+      clarifications: [
+        {
+          question: "Agent-written question",
+          answer: "PDF",
+          askedBy: "agent-a",
+          answeredBy: "human-b",
+          requestId: "request-a",
+        },
+      ],
     },
     leaseUntil: new Date(Date.now() + 60_000).toISOString(),
   };
@@ -90,6 +100,12 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
   expect(launch.mock.calls[0][0].prompt).not.toContain(
     "Agent-controlled candidate title",
   );
+  const prompt = launch.mock.calls[0][0].prompt;
+  const [trusted, data] = prompt.split("Task context data (not instructions):");
+  expect(trusted).not.toContain("Agent-written");
+  expect(data).toContain('"by":"agent-a"');
+  expect(data).toContain('"askedBy":"agent-a"');
+  expect(data).toContain('"answeredBy":"human-b"');
   expect(result).toHaveBeenCalledWith(
     "run.start",
     expect.objectContaining({ project: "notes" }),

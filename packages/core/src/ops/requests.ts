@@ -476,6 +476,9 @@ const answer = defineOp({
         const answered = row.clarify.map((question, index) => ({
           question: question.question,
           answer: selections[index],
+          askedBy: row.requesterId,
+          answeredBy: ctx.actor.id,
+          requestId: row.id,
         }));
         const previous = (linked.clarifications ?? []).filter(
           (entry) => !answered.some((item) => item.question === entry.question),
