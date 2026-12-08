@@ -163,6 +163,7 @@ export function TimeLine({
   const pin = usePin();
   const input = useRef<HTMLInputElement>(null);
   const chips = useRef<HTMLDivElement>(null);
+  const committing = useRef(false);
   const listId = useId();
   const [text, setText] = useState(initial);
   const [message, setMessage] = useState("");
@@ -212,7 +213,9 @@ export function TimeLine({
   }
   async function commit() {
     const phrase = text.trim();
-    if (!phrase || busy || timer?.busy) return;
+    // A second Enter while the phrase is still being read does nothing.
+    if (!phrase || busy || timer?.busy || committing.current) return;
+    committing.current = true;
     setMessage("");
     try {
       // The shown reading may still be the previous text's while the new one
@@ -224,6 +227,8 @@ export function TimeLine({
       await run(parsed, active >= 0 ? parsed.choices[active] : undefined);
     } catch (error) {
       setMessage(errorText(error));
+    } finally {
+      committing.current = false;
     }
   }
   function keys(event: KeyboardEvent<HTMLInputElement>) {
