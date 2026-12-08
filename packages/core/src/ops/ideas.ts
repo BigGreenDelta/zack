@@ -1103,11 +1103,11 @@ const ideaPromote = defineOp({
     }
 
     // to === "project"
-    const resolvedReason = input.reason ?? existing.decisionReason ?? null;
-    if (
-      (existing.stage !== "bauen" || !existing.decisionReason) &&
-      !resolvedReason
-    )
+    const enteringBauen = existing.stage !== "bauen";
+    const resolvedReason = enteringBauen
+      ? (input.reason ?? null)
+      : (input.reason ?? existing.decisionReason ?? null);
+    if (!resolvedReason)
       validation("Provide a decision reason when promoting an idea to Bauen.");
 
     // S9: Reuse an already-completed promotion on retry (even when web resends `name`/`slug`).
@@ -1167,12 +1167,22 @@ const ideaPromote = defineOp({
           draft: false,
           projectId: targetProject.id,
           decisionReason: resolvedReason,
-          decisionLearning:
-            input.learning !== undefined
+          decisionLearning: enteringBauen
+            ? (input.learning ?? null)
+            : input.learning !== undefined
               ? input.learning
               : existing.decisionLearning,
-          decidedAt: existing.decidedAt ?? stamp(ctx),
-          decidedBy: existing.decidedBy ?? ctx.actor.id,
+          decisionFailedAssumption: enteringBauen
+            ? null
+            : existing.decisionFailedAssumption,
+          revisitTrigger: enteringBauen ? null : existing.revisitTrigger,
+          revisitOn: enteringBauen ? null : existing.revisitOn,
+          decidedAt: enteringBauen
+            ? stamp(ctx)
+            : (existing.decidedAt ?? stamp(ctx)),
+          decidedBy: enteringBauen
+            ? ctx.actor.id
+            : (existing.decidedBy ?? ctx.actor.id),
           updatedAt: stamp(ctx),
         })
       : existing;
