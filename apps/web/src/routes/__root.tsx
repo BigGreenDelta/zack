@@ -9,7 +9,6 @@ import {
   Scripts,
 } from "@tanstack/react-router";
 import { useKeyboardRoot } from "../keyboard/registry";
-import { tiersScript } from "../shell/rail-tiers";
 import styles from "../styles.css?url";
 import { Toaster } from "../ui/Toast";
 import { TooltipProvider } from "../ui/Tooltip";
@@ -81,8 +80,6 @@ function Root() {
         <HeadContent />
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
         <script dangerouslySetInnerHTML={{ __html: railScript }} />
-        {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
-        <script dangerouslySetInnerHTML={{ __html: tiersScript }} />
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
         <script dangerouslySetInnerHTML={{ __html: swScript }} />
       </head>

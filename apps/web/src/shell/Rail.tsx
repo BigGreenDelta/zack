@@ -26,7 +26,7 @@ import { Wordmark } from "../ui/Wordmark";
 import { shellQueries, useInboxCount, useMe, useProjects } from "./data";
 import { type NavItem, navGroups } from "./nav";
 import { useNewTask } from "./new-task";
-import { useClosedTiers } from "./rail-tiers";
+import { tiersScript, useClosedTiers } from "./rail-tiers";
 import { useShell } from "./shell-state";
 
 export function toggleRail() {
@@ -157,6 +157,8 @@ function ProjectTree() {
       data-more={more.below || undefined}
       className="no-scrollbar flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-1 pl-3 [--fade:32px] data-more:fade-bottom rail-collapsed:hidden"
     >
+      {/* biome-ignore lint/security/noDangerouslySetInnerHtml: inline script; the only value is the actor id, JSON-encoded */}
+      <script dangerouslySetInnerHTML={{ __html: tiersScript(me.id) }} />
       {tiers.map((tier) => {
         const roots = tree(tier);
         if (!roots.length) return null;

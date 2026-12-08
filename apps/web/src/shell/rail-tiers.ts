@@ -4,12 +4,14 @@ import type { Tier } from "../tasks/model";
 /**
  * Which areas of the rail's project tree are folded, per person (by actor
  * id) on this browser. `<html data-tiers-closed="firma beratung">` hides
- * them; `tiersScript` sets it before first paint, so nothing jumps.
+ * them. The rail renders `tiersScript(me.id)` just before the tree, so the
+ * server names the signed-in person and the first paint shows their folds,
+ * even right after someone else used this browser.
  */
 const KEY = "zack.railTiers";
-const ACTOR = "zack.actor";
 
-export const tiersScript = `try{var a=localStorage.getItem("${ACTOR}"),m=JSON.parse(localStorage.getItem("${KEY}")||"{}");if(a&&m[a]&&m[a].length)document.documentElement.dataset.tiersClosed=m[a].join(" ")}catch(e){}`;
+export const tiersScript = (actorId: string) =>
+  `try{var t=(JSON.parse(localStorage.getItem("${KEY}")||"{}")[${JSON.stringify(actorId)}]||[]),r=document.documentElement;if(t.length)r.dataset.tiersClosed=t.join(" ");else delete r.dataset.tiersClosed}catch(e){}`;
 
 function readAll(): Record<string, Tier[]> {
   try {
@@ -30,11 +32,6 @@ export function useClosedTiers(actorId: string) {
   const [closed, setClosed] = useState<Tier[]>([]);
   useEffect(() => {
     const mine = readAll()[actorId] ?? [];
-    try {
-      localStorage.setItem(ACTOR, actorId);
-    } catch {
-      // Without storage the tree simply starts open.
-    }
     apply(mine);
     setClosed(mine);
   }, [actorId]);
