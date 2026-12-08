@@ -29,7 +29,10 @@ function typingIn(target: EventTarget | null) {
   return (
     target instanceof HTMLElement &&
     (target.isContentEditable ||
-      target.matches("input, textarea, select, [role='combobox']"))
+      // An Inbox checkbox owns Space and leaves the other keys to its card.
+      target.matches(
+        "input:not([data-inbox-choice]), textarea, select, [role='combobox']",
+      ))
   );
 }
 
@@ -90,8 +93,9 @@ function watchTyping() {
 }
 
 /**
- * Enter on a focused control inside a task row belongs to that control: it
- * cancels the run, ticks the ring or opens the row's menu. Only the row's own
+ * Enter on a focused control inside the Inbox or a task row belongs to that
+ * control (it presses the focused button): it cancels the run, ticks the ring,
+ * opens the row's menu, sends the answer. Only the row's own
  * button (`data-row-open`) leaves Enter to the list, which opens the selected
  * row.
  */
@@ -106,6 +110,8 @@ function rowControl(event: KeyboardEvent) {
         // (or inside something marked so) acts on its own Enter.
         ":is([role=tab], [aria-haspopup], [data-own-enter])",
         "[data-own-enter] :is(button, a[href], summary, [role=tab])",
+        // A control inside the Inbox stack or list acts on its own Enter.
+        "[data-inbox] :is(button, a[href], summary)",
       ].join(", "),
     )
   );

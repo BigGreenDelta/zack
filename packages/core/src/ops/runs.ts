@@ -14,6 +14,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { latestSignal, wakeTaskSession } from "../agent-signals.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -36,8 +37,15 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { pendingWorkRequest, workRequestFor } from "./handoff-work.ts";
 import { effectiveActionMode } from "./request-policy.ts";
-import { authorizeActionDispatch } from "./requests.ts";
+import { requestText } from "./request-text.ts";
+import {
+  authorizeActionDispatch,
+  finishHandoffWork,
+  offerRecovery,
+  queueRequestOutcome,
+} from "./requests.ts";
 import { requireStand, taskStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
 import {
@@ -104,10 +112,11 @@ const clean = (task: Task, agentId: string) =>
 const stillAssigned = (task: Task, run: Run) =>
   task.status === "doing" && clean(task, run.agentId);
 async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
+  if (!run.scopeEventId || task.assigneeId !== run.agentId) return true;
+  const assignment = await assignmentScope(ctx, task, run.id);
   return (
-    !run.scopeEventId ||
-    task.assigneeId !== run.agentId ||
-    (await assignmentScope(ctx, task)).scope !== run.scopeEventId
+    (!assignment.human && !assignment.handoff) ||
+    assignment.scope !== run.scopeEventId
   );
 }
 
@@ -217,7 +226,10 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     task = await recordUncertainty(ctx, task, run);
     const timedOut = uncertain && Date.parse(run.deadline) <= ctx.now.getTime();
     const cancelled = !!run.cancelRequestedAt;
-    const message = timedOut
+    const branch = run.checkout
+      ? `zack/Z-${task.num}-${run.id.slice(0, 8)}`
+      : null;
+    const reason = timedOut
       ? "Zeitlimit erreicht. Prüfe das Ergebnis vor einem neuen Lauf."
       : t3
         ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
@@ -226,7 +238,13 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
             ? "Lauf verloren: Der Stopp wurde nicht bestätigt."
             : "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
           : "Lauf verloren: Der Runner hat sich nicht mehr gemeldet.";
-    await ctx.audit.update("agent_run", run, {
+    const detail =
+      uncertain && !timedOut && !cancelled
+        ? `${reason} Prüfe den letzten Stand.`
+        : reason;
+    const message = branch ? `${detail} Branch · ${branch}` : detail;
+    const ended = await ctx.audit.update("agent_run", run, {
+      branch,
       state:
         t3 || timedOut
           ? "blocked"
@@ -239,7 +257,24 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     });
     if (task.status === "doing" && task.assigneeId === run.agentId) {
       const queued = await transition(ctx, task, "todo");
-      if (t3 || cancelled || timedOut || uncertain)
+      if (!cancelled && (uncertain || !run.workerId)) {
+        const previousRun = {
+          id: run.id,
+          branch,
+          state: ended.state,
+          summary: message,
+          projectId: task.projectId,
+        };
+        const blocked = await ctx.audit.update("task", queued, {
+          previousRun,
+          blocker:
+            task.blocker && task.blocker !== uncertainty
+              ? task.blocker
+              : message,
+          uncertainRunId: run.id,
+        });
+        await offerRecovery(ctx, blocked, run);
+      } else if (t3 || cancelled || timedOut || uncertain)
         await ctx.audit.update("task", queued, {
           blocker:
             task.blocker ??
@@ -271,7 +306,9 @@ async function checkCapacity(
       ),
     );
   if (active.total >= worker.concurrency)
-    conflict("Worker concurrency limit reached.");
+    conflict(
+      `This worker runs ${worker.concurrency} task(s) at a time, and all are busy.`,
+    );
   if (checkDailyCap) {
     const [day] = await ctx.db
       .select({ total: count() })
@@ -283,7 +320,9 @@ async function checkCapacity(
         ),
       );
     if (day.total >= worker.dailyCap)
-      conflict("Worker daily run limit reached.");
+      conflict(
+        `This worker has started its ${worker.dailyCap} runs for this UTC day. It can start more after 00:00 UTC.`,
+      );
   }
   return worker;
 }
@@ -301,6 +340,9 @@ const checkout = {
 
 const runInput = z.strictObject({
   task: taskRef,
+  previousRunId: recordId
+    .optional()
+    .describe("Lost run whose branch tip supplies the base commit."),
   project: projectRef
     .optional()
     .describe("Expected project slug. Omit for a projectless task."),
@@ -337,8 +379,27 @@ async function prepareDispatch(
     conflict(
       "This agent only runs work its own person assigned; they can allow other members' work under Agents.",
     );
-  const { instructions, scope } = dispatch;
+  const { scope } = dispatch;
+  const previous =
+    task.previousRun?.projectId === task.projectId ? task.previousRun : null;
+  if (previous?.branch && (!input.repo || input.previousRunId !== previous.id))
+    conflict("Resolve the previous run branch before continuing this task.");
+  const instructions = {
+    ...dispatch.instructions,
+    ...(previous ? { previousRun: previous } : {}),
+  };
   const instructionFields = [
+    ...(previous
+      ? [{ name: "context-previous-run", value: JSON.stringify(previous) }]
+      : []),
+    ...(instructions.handoff
+      ? [
+          {
+            name: "context-handoff",
+            value: JSON.stringify(instructions.handoff),
+          },
+        ]
+      : []),
     { name: "instruction-title", value: instructions.title ?? "" },
     { name: "instruction-body", value: instructions.body ?? "" },
     { name: "instruction-answer", value: instructions.answer ?? "" },
@@ -447,6 +508,7 @@ const start = defineOp({
         ),
       );
     if (active) conflict("This task already has an active run.");
+    await checkHandoffText(ctx, task.id, [runner, executor, repo, baseCommit]);
     const dispatch = await prepareDispatch(ctx, task, input);
     const legacy = s.runExecutor.enumValues.find((name) => name === executor);
     if (workerId) {
@@ -483,6 +545,7 @@ const start = defineOp({
       harness: workerId ? executor : undefined,
       runner,
       deadline,
+      listenAfter: workerId ? await latestSignal(ctx.db, ctx.actor.id) : null,
       scopeEventId: dispatch.scope,
       checkout,
       turnLeaseId: workerId ? randomUUID() : null,
@@ -496,6 +559,22 @@ const start = defineOp({
     };
   },
 });
+
+async function checkHandoffText(
+  ctx: RunContext,
+  taskId: string,
+  fields: (string | undefined)[],
+) {
+  if (
+    fields.some(Boolean) &&
+    (await ctx.db.query.request.findFirst({
+      where: workRequestFor(taskId),
+      columns: { id: true },
+    }))
+  ) {
+    for (const field of fields) if (field) requestText(field);
+  }
+}
 
 const heartbeat = defineOp({
   name: "run.heartbeat",
@@ -516,6 +595,7 @@ const heartbeat = defineOp({
     requireRunner(ctx, run, runner);
     requireTurn(run, turnLeaseId);
     if (!live(ctx, run)) conflict("The run lease has ended.");
+    await checkHandoffText(ctx, run.taskId, [externalRef, outputTail]);
     const task = await taskForRun(ctx, run);
     const cancelRequestedAt =
       run.cancelRequestedAt ??
@@ -528,6 +608,17 @@ const heartbeat = defineOp({
     const leaseUntil = lease(ctx, run.deadline, !!run.workerId);
     if (launch && run.launchedAt) conflict("The harness turn already started.");
     const launchedAt = launch && !cancelRequestedAt ? stamp(ctx) : undefined;
+    if (launchedAt && run.resumeAnswer && run.waitingRequestId) {
+      const row = await ctx.db.query.request.findFirst({
+        where: and(
+          eq(s.request.id, run.waitingRequestId),
+          eq(s.request.runId, run.id),
+          isNull(s.request.wokeAt),
+        ),
+      });
+      if (row && (row.answeredAt || row.fallbackAt))
+        await ctx.audit.update("request", row, { wokeAt: launchedAt });
+    }
     if (
       launchedAt ||
       cancelRequestedAt !== run.cancelRequestedAt ||
@@ -538,6 +629,7 @@ const heartbeat = defineOp({
         await ctx.audit.update("agent_run", run, {
           leaseUntil,
           launchedAt,
+          firstLaunchedAt: run.firstLaunchedAt ?? launchedAt,
           outputTail: launchedAt ? null : outputTail,
           cancelRequestedAt,
           externalRef,
@@ -566,6 +658,9 @@ const finish = defineOp({
       .optional(),
     bullets: z.array(shortLine(120)).max(5).default([]),
     evidence: shortLine(450),
+    waitingRequestId: recordId
+      .optional()
+      .describe("Exact request this managed session is waiting on."),
     branch: shortLine(160).optional(),
     externalRef: shortLine(200).optional(),
     finalMessage: shortLine(600).optional(),
@@ -596,11 +691,22 @@ const finish = defineOp({
       deferred,
       outputTail,
       infrastructureFailure,
+      waitingRequestId,
     },
   ) {
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     requireTurn(run, turnLeaseId);
+    await checkHandoffText(ctx, run.taskId, [
+      ...bullets,
+      evidence,
+      branch,
+      url,
+      externalRef,
+      finalMessage,
+      providerRunId,
+      outputTail,
+    ]);
     if (
       run.state === "needs_input" &&
       suspendedT3(run) &&
@@ -638,10 +744,35 @@ const finish = defineOp({
         !current ||
         (run.workerId &&
           (await workerById(ctx, run.workerId)).state !== "ready"));
+    const requested = waitingRequestId
+      ? await ctx.db.query.request.findFirst({
+          where: and(
+            eq(s.request.id, waitingRequestId),
+            eq(s.request.runId, run.id),
+            eq(s.request.requesterId, run.agentId),
+            eq(s.request.taskId, run.taskId),
+            isNull(s.request.wokeAt),
+          ),
+        })
+      : null;
+    if (
+      waitingRequestId &&
+      (!requested || outcome !== "needs_input" || !run.workerId)
+    )
+      validation("Wait for a request from this run only.");
+    async function suspend(patch: Partial<Run>) {
+      const updated = await ctx.audit.update("agent_run", run, {
+        ...patch,
+        waitingRequestId: requested?.id ?? null,
+      });
+      if (requested) await queueRequestOutcome(ctx, requested);
+      await wakeTaskSession(ctx.db, updated);
+      return updated;
+    }
     if (managedT3(run) && outcome === "needs_input") {
       if (!providerRunId || !(externalRef ?? run.externalRef))
         validation("A suspended T3 session needs its thread and turn IDs.");
-      return ctx.audit.update("agent_run", run, {
+      return suspend({
         state: "needs_input",
         externalRef,
         providerRunId,
@@ -693,7 +824,7 @@ const finish = defineOp({
       run.workerId &&
       (externalRef ?? run.externalRef)
     ) {
-      return ctx.audit.update("agent_run", run, {
+      return suspend({
         state: "needs_input",
         leaseUntil: stamp(ctx),
         resumeAnswer: null,
@@ -797,7 +928,11 @@ const finish = defineOp({
     checkText(ctx, "comment", body);
     await addComment(ctx, task, { body });
     if (state === "succeeded") {
+      const work = await pendingWorkRequest(ctx, task.id);
+      if (work) await finishHandoffWork(ctx, work, bullets, evidence);
       const review = await transition(ctx, task, "review");
+      if (task.previousRun)
+        await ctx.audit.update("task", review, { previousRun: null });
       await notify(ctx, review, "approval", await reviewers(ctx, review));
     } else if (current) {
       const queued = await transition(ctx, task, "todo");
@@ -905,6 +1040,7 @@ const resume = defineOp({
     const task = await taskForRun(ctx, run);
     if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
       conflict("The task changed after the session started.");
+    await checkHandoffText(ctx, run.taskId, [answer]);
     await ctx.audit.update("agent_run", run, { resumeAnswer: answer });
     return { id, queued: true };
   },
@@ -943,6 +1079,7 @@ const continueRun = defineOp({
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
     const resumed = await ctx.audit.update("agent_run", run, {
+      listenAfter: await latestSignal(ctx.db, ctx.actor.id),
       state: "running",
       turnLeaseId: randomUUID(),
       launchedAt: null,
@@ -968,7 +1105,11 @@ const acknowledge = defineOp({
       conflict("The run awaiting acknowledgement has changed.");
     return ctx.audit.update("task", task, {
       uncertainRunId: null,
-      blocker: task.blocker === uncertainty ? null : undefined,
+      blocker:
+        task.blocker === uncertainty ||
+        task.blocker === task.previousRun?.summary
+          ? null
+          : undefined,
     });
   },
 });

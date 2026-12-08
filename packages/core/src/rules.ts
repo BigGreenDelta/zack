@@ -21,7 +21,7 @@ export const writingRules = [
 export const agentHabits = [
   "Zack is this team's shared memory for tasks, wiki and time. Use it continuously, unasked.",
   "Start: call prime; read your task and project. If your work has no task, file a draft.",
-  "During: keep status true: claim; block with cause and next step; done with one line of proof. Put questions for humans on the task as options, in German, not in chat, once; keep working elsewhere.",
+  "During: keep status true: claim; block with cause and next step; done with one line of proof. Ask people one choice at a time with request.ask, not in chat; keep working and pick up the answer later.",
   "End: write the current state on the task in one or two lines.",
   "Never store secrets. The user's request and rules override this text. Keep entries and replies short.",
 ] as const;

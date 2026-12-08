@@ -1,0 +1,412 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createTestDb } from "../src/db/testing.ts";
+import { callOp, type OpContext, schema } from "../src/index.ts";
+
+let database: Awaited<ReturnType<typeof createTestDb>>;
+beforeAll(async () => {
+  database = await createTestDb();
+  vi.stubEnv("ZACK_REQUEST_SECRET_KEY", randomBytes(32).toString("base64"));
+}, 30000);
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await database?.close();
+});
+
+const midnight = Date.parse("2026-07-07T22:00:00Z");
+const ctx = (actor: OpContext["actor"], seconds: number): OpContext => ({
+  db: database.db,
+  actor,
+  via: "api",
+  tz: "Europe/Berlin",
+  now: new Date(midnight + seconds * 1000),
+});
+async function fixture(
+  form: "text" | "credential" = "text",
+  explicitTarget = true,
+) {
+  async function person(kind: "human" | "agent", ownerId?: string) {
+    const handle = `p-${randomUUID().slice(0, 8)}`;
+    const [row] = await database.db
+      .insert(schema.actor)
+      .values({
+        kind,
+        role: kind === "human" ? "owner" : "member",
+        name: handle,
+        handle,
+        ownerId,
+      })
+      .returning();
+    return row;
+  }
+  const owner = await person("human");
+  const sourceOwner = await person("human");
+  const sender = await person("agent", sourceOwner.id);
+  const agent = await person("agent", owner.id);
+  const tag = `check-${randomUUID().slice(0, 8)}`;
+  const profile = {
+    agent: agent.handle,
+    description: "Prüfung",
+    tags: [tag],
+    shared: [{ ownerId: sourceOwner.id, tag }],
+  };
+  await callOp(ctx(owner, -10), "agent.profile", profile);
+  const workerId = randomUUID();
+  const pulse = {
+    workerId,
+    machine: "worker",
+    platform: "linux",
+    version: "fixture",
+    harnesses: ["fixture"],
+    dailyCap: 20,
+    concurrency: 1,
+    allowedDirectories: 0,
+  };
+  await callOp(ctx(agent, -9), "worker.pulse", pulse);
+  const origin = await callOp(ctx(sourceOwner, -8), "task.create", {
+    title: "Ausgangsaufgabe",
+    assignee: sender.handle,
+  });
+  let row = await callOp(ctx(sender, -7), "request.handoff", {
+    target: explicitTarget ? agent.handle : undefined,
+    shared: true,
+    capability: tag,
+    form,
+    task: origin.num,
+    need: "Prüfung übernehmen",
+    why: "Prüfung fehlt",
+    done: "Beleg abgelegt",
+    deadline: new Date(midnight + 3600000).toISOString(),
+  });
+  if (form === "credential")
+    row = await callOp(ctx(owner, -6), "request.decide", {
+      id: row.id,
+      decision: "once",
+    });
+  const child = row.handoff?.workTaskNumber;
+  if (!child) throw Error("missing handoff task");
+  const start = () =>
+    callOp(ctx(agent, -5), "run.start", {
+      task: child,
+      workerId,
+      runner: workerId,
+      executor: "fixture",
+    });
+  async function launch() {
+    const run = await start();
+    const turn = {
+      id: run.id,
+      runner: workerId,
+      turnLeaseId: run.turnLeaseId ?? undefined,
+    };
+    expect(
+      (await callOp(ctx(agent, -4), "run.heartbeat", { ...turn, launch: true }))
+        .launchedAt,
+    ).toBeTruthy();
+    return turn;
+  }
+  const wait = () =>
+    callOp(ctx(sender, 50), "request.wait", { id: row.id, seconds: 0 });
+  return {
+    owner,
+    sourceOwner,
+    sender,
+    agent,
+    profile,
+    pulse,
+    row,
+    origin,
+    child,
+    start,
+    launch,
+    wait,
+    person,
+  };
+}
+
+it.each(["expired", "undated"])(
+  "returns a queued %s standing grant to the receiving owner with the same task",
+  async (grant) => {
+    const { owner, sourceOwner, agent, profile, pulse, row, child } =
+      await fixture();
+    if (grant === "undated") {
+      await database.db
+        .update(schema.actor)
+        .set({ capabilityProfile: { ...profile, allowed: [] } })
+        .where(eq(schema.actor.id, agent.id));
+    }
+    const time = grant === "expired" ? 1 : -2;
+    await callOp(ctx(agent, time), "worker.pulse", pulse);
+    const listed = await callOp(ctx(owner, time), "request.list", {
+      id: row.id,
+    });
+    expect(listed.requests[0]).toMatchObject({
+      reviewerId: owner.id,
+      targetId: agent.id,
+      decision: null,
+      handoff: { workTaskNumber: child },
+    });
+    const inbox = await database.db.query.inboxItem.findFirst({
+      where: eq(schema.inboxItem.requestId, row.id),
+    });
+    expect(inbox).toMatchObject({ actorId: owner.id, clearedAt: null });
+    await expect(
+      callOp(ctx(sourceOwner, time), "request.decide", {
+        id: row.id,
+        decision: "once",
+      }),
+    ).rejects.toThrow("receiving");
+    const renewed = await callOp(ctx(owner, time), "request.decide", {
+      id: row.id,
+      decision: "once",
+    });
+    expect(renewed.handoff?.workTaskNumber).toBe(child);
+    expect(
+      (
+        await callOp(ctx(agent, time), "worker.queue", {
+          workerId: pulse.workerId,
+        })
+      ).tasks.map((t) => t.num),
+    ).toContain(child);
+  },
+);
+
+it("keeps an undated legacy handoff without a worker task in the receiver's inbox while offline", async () => {
+  const { owner, agent, sender, profile, pulse, row, child } = await fixture();
+  await database.db.delete(schema.task).where(eq(schema.task.num, child));
+  if (!row.handoff) throw Error("missing handoff");
+  await database.db
+    .update(schema.request)
+    .set({
+      handoff: {
+        ...row.handoff,
+        workTaskId: undefined,
+        workTaskNumber: undefined,
+      },
+    })
+    .where(eq(schema.request.id, row.id));
+  await database.db
+    .update(schema.actor)
+    .set({ capabilityProfile: { ...profile, allowed: [] } })
+    .where(eq(schema.actor.id, agent.id));
+  await callOp(ctx(owner, 45), "sweep", {});
+  expect(
+    (await callOp(ctx(sender, 45), "request.list", { id: row.id })).requests[0],
+  ).toMatchObject({ decision: null, targetId: agent.id, reviewerId: owner.id });
+  await callOp(ctx(agent, 46), "worker.pulse", pulse);
+  const approved = await callOp(ctx(owner, 47), "request.decide", {
+    id: row.id,
+    decision: "once",
+  });
+  expect(approved.handoff?.workTaskNumber).toBeTypeOf("number");
+});
+
+it.each(["finish", "deliver"] as const)(
+  "keeps a launched standing grant across midnight through %s and acknowledges the sender once",
+  async (path) => {
+    const { owner, agent, sender, row, child, launch, wait } = await fixture();
+    const turn = await launch();
+    await callOp(ctx(owner, 1), "sweep", {});
+    expect(
+      (await callOp(ctx(agent, 2), "run.heartbeat", turn)).cancelRequestedAt,
+    ).toBeNull();
+    if (path === "deliver")
+      await callOp(ctx(agent, 3), "request.deliver", {
+        id: row.id,
+        result: "Erster Beleg",
+        evidence: "Geprüft",
+      });
+    const finish = {
+      ...turn,
+      outcome: "done" as const,
+      bullets: ["Automatischer Beleg"],
+      evidence: "Geprüft",
+    };
+    expect((await callOp(ctx(agent, 4), "run.finish", finish)).state).toBe(
+      "succeeded",
+    );
+    await callOp(ctx(agent, 5), "run.finish", finish);
+    expect(await wait()).toMatchObject({
+      answer: path === "deliver" ? "Erster Beleg" : "Automatischer Beleg",
+    });
+    const task = await callOp(ctx(owner, 5), "task.get", { id: child });
+    expect(task.status).toBe("review");
+    const signals = await database.db.query.agentSignal.findMany({
+      where: eq(schema.agentSignal.taskId, task.id),
+    });
+    expect(
+      signals.filter((s) => s.kind === "takeover" && s.agentId === sender.id),
+    ).toHaveLength(1);
+  },
+);
+
+it("allows a private delivery to finish once and rejects credential-shaped heartbeat text before either write path", async () => {
+  const { agent, row, origin, owner, launch, wait } =
+    await fixture("credential");
+  const turn = await launch();
+  const secret = "token=fixture-only-value";
+  for (const field of ["externalRef", "outputTail"]) {
+    await expect(
+      callOp(ctx(agent, 1), "run.heartbeat", { ...turn, [field]: secret }),
+    ).rejects.toThrow("private credential");
+  }
+  expect(
+    (await callOp(ctx(agent, 1), "run.output", { id: turn.id })).output,
+  ).toBeNull();
+  const delivered = await callOp(ctx(agent, 2), "request.deliver", {
+    id: row.id,
+    result: "Privat geliefert",
+    evidence: "Privater Kanal",
+    credential: secret,
+  });
+  expect(
+    (
+      await callOp(ctx(agent, 3), "run.finish", {
+        ...turn,
+        outcome: "done",
+        evidence: "Zugestellt",
+      })
+    ).state,
+  ).toBe("succeeded");
+  expect(await wait()).toMatchObject({
+    credentialRef: delivered.credentialRef,
+    answer: "Privat geliefert",
+  });
+  const comments = await callOp(ctx(owner, 3), "comment.list", {
+    id: origin.num,
+  });
+  expect(comments.filter((c) => c.body.includes(row.id))).toHaveLength(1);
+  expect(JSON.stringify(comments)).not.toContain(secret);
+});
+
+it("wakes a waiting handoff run without copying a credential from a human comment into the run", async () => {
+  const { owner, agent, child, launch } = await fixture();
+  const turn = await launch();
+  await callOp(ctx(agent, -3), "run.finish", {
+    ...turn,
+    outcome: "needs_input",
+    externalRef: "session",
+    evidence: "Warte auf Rückmeldung.",
+  });
+  const sensitive = "token=fixture-only-value";
+  await expect(
+    callOp(ctx(owner, -2), "run.resume", { id: turn.id, answer: sensitive }),
+  ).rejects.toThrow("private credential");
+  await callOp(ctx(owner, -1), "comment.add", { id: child, text: sensitive });
+  const resumed = await database.db.query.agentRun.findFirst({
+    where: eq(schema.agentRun.id, turn.id),
+  });
+  expect(resumed?.resumeAnswer).toContain("privately");
+  expect(resumed?.resumeAnswer).not.toContain(sensitive);
+});
+
+it.each(["stop", "revoke"])(
+  "honours an explicit %s after launch",
+  async (action) => {
+    const { owner, agent, profile, row, launch } = await fixture();
+    const turn = await launch();
+    if (action === "stop")
+      await callOp(ctx(owner, -3), "request.stop", { id: row.id });
+    else
+      await callOp(ctx(owner, -3), "agent.profile", { ...profile, shared: [] });
+    expect(
+      (await callOp(ctx(agent, 1), "run.heartbeat", turn)).cancelRequestedAt,
+    ).toBeTruthy();
+    await expect(
+      callOp(ctx(agent, 2), "request.deliver", {
+        id: row.id,
+        result: "Ergebnis",
+        evidence: "Beleg",
+      }),
+    ).rejects.toThrow();
+  },
+);
+
+it.each(["same", "replacement"])(
+  "restores a route to the %s agent with exactly one live worker task",
+  async (route) => {
+    const { owner, sender, agent, profile, pulse, row, child, person } =
+      await fixture("credential", false);
+    await callOp(ctx(owner, 45), "sweep", {});
+    const detached = await callOp(ctx(sender, 45), "request.list", {
+      id: row.id,
+    });
+    expect(detached.requests[0]).toMatchObject({
+      targetId: null,
+      handoff: { workTaskNumber: child },
+    });
+    const recipient =
+      route === "same" ? agent : await person("agent", owner.id);
+    await callOp(ctx(owner, 46), "agent.profile", {
+      ...profile,
+      agent: recipient.handle,
+    });
+    const newPulse =
+      route === "same" ? pulse : { ...pulse, workerId: randomUUID() };
+    await callOp(ctx(recipient, 47), "worker.pulse", newPulse);
+    const restored = await callOp(ctx(owner, 48), "request.decide", {
+      id: row.id,
+      decision: "once",
+    });
+    expect(restored?.targetId).toBe(recipient.id);
+    const old = await callOp(ctx(owner, 48), "task.get", { id: child });
+    if (route === "same") expect(restored.handoff?.workTaskNumber).toBe(child);
+    else expect(old.status).toBe("trash");
+    const tasks = await database.db.query.task.findMany({
+      where: eq(schema.task.creatorId, row.requesterId),
+    });
+    expect(tasks.filter((t) => t.status !== "trash")).toHaveLength(1);
+  },
+);
+
+it.each(["answer", "deliver"])(
+  "lets the receiving owner take over a lost handoff and %s the sender",
+  async (path) => {
+    const { owner, sourceOwner, agent, row, child, launch, wait } =
+      await fixture();
+    const turn = await launch();
+    await callOp(ctx(owner, 42), "sweep", {});
+    const card = (
+      await callOp(ctx(owner, 42), "request.list", { task: child })
+    ).requests.find((r) => r.recoveryRunId === turn.id);
+    if (!card) throw Error("missing recovery");
+    await callOp(ctx(owner, 43), "request.answer", {
+      id: card.id,
+      reply: "Selbst übernehmen",
+    });
+    await callOp(ctx(owner, 44), "sweep", {});
+    expect(
+      (await callOp(ctx(owner, 44), "task.get", { id: child })).assigneeId,
+    ).toBe(owner.id);
+    expect(
+      (await callOp(ctx(owner, 44), "request.list", { id: row.id }))
+        .requests[0],
+    ).toMatchObject({ targetId: owner.id, reviewerId: owner.id });
+    await expect(
+      callOp(ctx(sourceOwner, 45), "request.answer", {
+        id: row.id,
+        reply: "Fremd",
+      }),
+    ).rejects.toThrow();
+    await expect(
+      callOp(ctx(agent, 45), "request.deliver", {
+        id: row.id,
+        result: "Fremd",
+        evidence: "Beleg",
+      }),
+    ).rejects.toThrow();
+    if (path === "answer")
+      await callOp(ctx(owner, 46), "request.answer", {
+        id: row.id,
+        reply: "Geprüft",
+      });
+    else
+      await callOp(ctx(owner, 46), "request.deliver", {
+        id: row.id,
+        result: "Geprüft",
+        evidence: "Beleg",
+      });
+    expect(await wait()).toMatchObject({ answer: "Geprüft" });
+  },
+);

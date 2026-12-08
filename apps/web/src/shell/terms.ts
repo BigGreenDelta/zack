@@ -17,7 +17,7 @@ export const terms = {
   wiki: "Wissen des Teams, für Menschen und Agents.",
   verlauf:
     "Jede Änderung, auch von Agents. Was sich zurücknehmen lässt, hat einen Pfeil zurück.",
-  zeit: "Deine Arbeitszeit: Timer, Tag, Woche und Auswertung.",
+  zeit: "Schreib, woran du arbeitest oder was war.",
   ideen:
     "Ideen festhalten, die riskanteste Annahme mit einem Experiment prüfen, dann bauen, parken oder verwerfen.",
   asse: "Was ihr schon habt: Produkte, Kontakte, Hebel und Erfolge, und wie sie zusammenhängen.",

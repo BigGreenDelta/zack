@@ -7,6 +7,7 @@ import { groupedTools } from "../../core/src/tools.ts";
 import { builtins, isBuiltin } from "./builtins.ts";
 import { commandTree, parseInput } from "./commands.ts";
 import { upcomingSkillOperations } from "./skill-set-allowlist.ts";
+import { focusedWaitCommand } from "./wait.ts";
 
 const docs = bundledDocs();
 const commands = commandTree(manifest);
@@ -144,6 +145,7 @@ describe.each([...docs.values()])(
         /`(?:ZACK_URL=\S+ )?zack ([^`\n]+)`/g,
       )) {
         const parts = words(example);
+        if (focusedWaitCommand(parts[0], parts.slice(1))) continue;
         if (parts[0] === "--help" || parts[0] === "--version") continue;
         if (
           isBuiltin(parts[0], parts[1]) &&

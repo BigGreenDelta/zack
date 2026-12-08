@@ -8,6 +8,8 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
+import { addressAgentChanges } from "./agent-signals.ts";
+
 import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
@@ -61,6 +63,11 @@ const tables = {
   time_settings: s.timeSettings,
   time_entry: s.timeEntry,
   time_week: s.timeWeek,
+  time_preference: s.timePreference,
+  time_runaway_alert: s.timeRunawayAlert,
+  time_favourite: s.timeFavourite,
+  time_absence: s.timeAbsence,
+  time_suggestion_dismissal: s.timeSuggestionDismissal,
   idea: s.idea,
   assumption: s.assumption,
   experiment: s.experiment,
@@ -176,9 +183,16 @@ export class Audit {
     values: Insert<E>,
   ): Promise<Row<E>> {
     const table: AnyPgTable = tables[entity];
+    const assignment =
+      entity === "task" && "assigneeId" in values && values.assigneeId
+        ? {
+            assignedBy:
+              "creatorId" in values ? values.creatorId : this.identity.actorId,
+          }
+        : {};
     const [row] = await this.db
       .insert(table)
-      .values({ createdAt: this.identity.at, ...values })
+      .values({ createdAt: this.identity.at, ...values, ...assignment })
       .returning();
     await this.guard(entity, null, row);
     this.remember(entity, null, row);
@@ -192,9 +206,20 @@ export class Audit {
     irreversible = false,
   ): Promise<Row<E>> {
     const table: Identifiable = tables[entity];
+    const assignment =
+      entity === "task" &&
+      "assigneeId" in values &&
+      values.assigneeId !== undefined &&
+      "assigneeId" in before &&
+      values.assigneeId !== before.assigneeId
+        ? {
+            assignedBy: values.assigneeId ? this.identity.actorId : null,
+            assignmentTakenAt: null,
+          }
+        : {};
     const [after] = await this.db
       .update(table)
-      .set(values)
+      .set({ ...values, ...assignment })
       .where(eq(table.id, String(before.id)))
       .returning();
     await this.guard(entity, before, after);
@@ -262,6 +287,7 @@ export class Audit {
         revertsId,
       })
       .returning();
+    await addressAgentChanges(this.db, record);
     this.eventIds.push(record.id);
     if (record.entity !== "idea_round_vote") {
       const wake = [
@@ -526,6 +552,7 @@ export function publicSnapshot(value: s.Snapshot | null, money = false) {
   if (money) return data;
   const {
     hourlyRateCents: _hourly,
+    budgetCents: _budgetCents,
     rateCents: _rate,
     costRateCents: _cost,
     defaultRateCents: _default,
