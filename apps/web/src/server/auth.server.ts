@@ -7,7 +7,10 @@ import {
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp } from "@better-auth/mcp";
-import { oauthDeviceAuthorization } from "@better-auth/oauth-provider";
+import {
+  oauthDeviceAuthorization,
+  verifyOAuthQueryParams,
+} from "@better-auth/oauth-provider";
 import { setResponseHeaders } from "@tanstack/react-start/server";
 import {
   actorForUser,
@@ -30,7 +33,7 @@ import { jwt } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
-import { and, desc, eq, gt, isNull, like, lt, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, like, lt, lte, or, sql } from "drizzle-orm";
 import { MailError, sendSignIn } from "./mail.server";
 import { getRuntime } from "./runtime.server";
 
@@ -100,6 +103,173 @@ export const safeNext = (next: string | null | undefined) =>
   next?.startsWith("/") && !next.startsWith("//") && !next.includes("\\")
     ? next
     : "/";
+/** Mailed links never carry an agent's request: the server keeps it. */
+const plainNext = (next: string | null | undefined) => {
+  const path = safeNext(next);
+  return /^\/(verbinden|api)\b/.test(path) ? "/" : path;
+};
+/**
+ * An agent's request that waits on a sign-in, kept with the challenge and
+ * not in the mail or the browser (see resumeAfterSignIn). The device request
+ * is held for the address that asked, so nobody else who sees its link can
+ * claim it meanwhile.
+ */
+const resumeKey = (email: string) => `zack-resume:${email.toLowerCase()}`;
+const holdKey = (userCode: string) => `zack-hold:${userCode}`;
+const userCodeOf = (code: string | null) =>
+  (code ?? "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+
+/** The pending request `/verbinden?…` names, verified, or null. */
+async function agentRequest(db: Db, secret: string, path: string | null) {
+  if (!path?.startsWith("/verbinden?")) return null;
+  const query = path.slice("/verbinden?".length);
+  const params = new URLSearchParams(query);
+  if (params.has("sig"))
+    return (await verifyOAuthQueryParams(query, secret))
+      ? { path, expiresAt: new Date(Number(params.get("exp")) * 1000) }
+      : null;
+  const userCode = userCodeOf(params.get("user_code"));
+  const [device] = userCode
+    ? await db
+        .select({ expiresAt: schema.deviceCode.expiresAt })
+        .from(schema.deviceCode)
+        .where(
+          and(
+            eq(schema.deviceCode.userCode, userCode),
+            eq(schema.deviceCode.status, "pending"),
+            isNull(schema.deviceCode.userId),
+            gt(schema.deviceCode.expiresAt, new Date()),
+          ),
+        )
+    : [];
+  return device
+    ? {
+        path: `/verbinden?user_code=${userCode}`,
+        expiresAt: device.expiresAt,
+        userCode,
+      }
+    : null;
+}
+
+/** Keeps the request for whoever completes this address's challenge. */
+async function rememberRequest(
+  db: Db,
+  email: string,
+  request: NonNullable<Awaited<ReturnType<typeof agentRequest>>>,
+) {
+  const address = email.toLowerCase();
+  const now = new Date();
+  await writeTransaction(db, async (tx) => {
+    await tx
+      .delete(schema.verification)
+      .where(
+        or(
+          eq(schema.verification.identifier, resumeKey(address)),
+          and(
+            or(
+              like(schema.verification.identifier, "zack-resume:%"),
+              like(schema.verification.identifier, "zack-hold:%"),
+            ),
+            lt(schema.verification.expiresAt, now),
+          ),
+        ),
+      );
+    if (request.userCode) {
+      const [held] = await tx
+        .select({ value: schema.verification.value })
+        .from(schema.verification)
+        .where(eq(schema.verification.identifier, holdKey(request.userCode)));
+      // Whoever asked first keeps it.
+      if (held && held.value !== address) return;
+      if (!held)
+        await tx.insert(schema.verification).values({
+          id: randomUUID(),
+          identifier: holdKey(request.userCode),
+          value: address,
+          expiresAt: request.expiresAt,
+        });
+    }
+    await tx.insert(schema.verification).values({
+      id: randomUUID(),
+      identifier: resumeKey(address),
+      value: request.path,
+      expiresAt: request.expiresAt,
+    });
+  });
+}
+
+/** The address a device request waits for, if a sign-in holds it. */
+export async function deviceHolder(db: Db, userCode: string) {
+  const [held] = await db
+    .select({ value: schema.verification.value })
+    .from(schema.verification)
+    .where(
+      and(
+        eq(schema.verification.identifier, holdKey(userCodeOf(userCode))),
+        gt(schema.verification.expiresAt, new Date()),
+      ),
+    );
+  return held?.value ?? null;
+}
+
+/**
+ * After a sign-in by link or code, in any browser: where the agent's request
+ * this person asked about continues. A device request is bound to this
+ * account here; a browser authorization must still carry a valid signature.
+ */
+export async function resumeAfterSignIn(
+  db: Db,
+  user: { id: string; email: string },
+) {
+  const secret = process.env.BETTER_AUTH_SECRET ?? "";
+  const address = user.email.toLowerCase();
+  return writeTransaction(db, async (tx) => {
+    const [row] = await tx
+      .delete(schema.verification)
+      .where(eq(schema.verification.identifier, resumeKey(address)))
+      .returning({
+        path: schema.verification.value,
+        expiresAt: schema.verification.expiresAt,
+      });
+    if (!row || row.expiresAt <= new Date()) return null;
+    const query = row.path.slice("/verbinden?".length);
+    const params = new URLSearchParams(query);
+    if (params.has("sig"))
+      return (await verifyOAuthQueryParams(query, secret)) ? row.path : null;
+    const userCode = userCodeOf(params.get("user_code"));
+    await tx
+      .delete(schema.verification)
+      .where(
+        and(
+          eq(schema.verification.identifier, holdKey(userCode)),
+          eq(schema.verification.value, address),
+        ),
+      );
+    await tx
+      .update(schema.deviceCode)
+      .set({ userId: user.id })
+      .where(
+        and(
+          eq(schema.deviceCode.userCode, userCode),
+          eq(schema.deviceCode.status, "pending"),
+          isNull(schema.deviceCode.userId),
+          gt(schema.deviceCode.expiresAt, new Date()),
+        ),
+      );
+    return row.path;
+  });
+}
+
+/** The code path's continuation, asked by the login page once signed in. */
+export async function resumeSignIn(request: Request) {
+  const session = await (await getAuth()).api.getSession({
+    headers: request.headers,
+  });
+  if (!session) return null;
+  const { db } = await getRuntime();
+  return resumeAfterSignIn(db, session.user);
+}
+
 /**
  * Tokens minted on the server for an invitation are handed back here instead
  * of being mailed (see signInAs).
@@ -175,6 +345,10 @@ function createAuth(
         }
         // The link is used only by linkSignIn, which checks the browser.
         if (ctx.path === "/magic-link/verify" && ctx.request)
+          throw new APIError("NOT_FOUND");
+        // Device requests are claimed and decided only through the consent
+        // page's operations, which respect a sign-in's hold.
+        if (/^\/device(\/approve|\/deny)?$/.test(ctx.path) && ctx.request)
           throw new APIError("NOT_FOUND");
         // No admission check here: asking for a mail and trying a code answer
         // the same for every address, so nobody learns who is invited or
@@ -269,7 +443,10 @@ function createAuth(
             value: digest(browser),
             expiresAt: new Date(Date.now() + linkSeconds * 1000),
           });
-          const next = safeNext(new URL(url).searchParams.get("callbackURL"));
+          const callback = new URL(url).searchParams.get("callbackURL");
+          const request = await agentRequest(db, secret, callback);
+          if (request) await rememberRequest(db, email, request);
+          const next = plainNext(callback);
           const link = new URL("/login/link", baseURL);
           link.searchParams.set("token", token);
           if (next !== "/") link.searchParams.set("next", next);
@@ -591,7 +768,7 @@ export async function linkSignIn(request: Request) {
   if (!sameOrigin(request)) return new Response("Forbidden", { status: 403 });
   const form = await request.formData().catch(() => null);
   const token = String(form?.get("token") ?? "");
-  const next = safeNext(String(form?.get("next") ?? "/"));
+  const next = plainNext(String(form?.get("next") ?? "/"));
   const expired = `/login?link=abgelaufen${next === "/" ? "" : `&next=${encodeURIComponent(next)}`}`;
   const clear = `${linkCookie()}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secureCookies() ? "; Secure" : ""}`;
   const headers = new Headers(privateHeaders);
@@ -629,6 +806,19 @@ export async function linkSignIn(request: Request) {
     headers.append("set-cookie", cookie);
   for (const [key, value] of Object.entries(privateHeaders))
     headers.set(key, value);
+  // Signed in: an agent's request this address asked about goes first.
+  const signedIn = response.headers
+    .getSetCookie()
+    .map((line) => line.split(";")[0])
+    .filter((pair) => !pair.endsWith("="))
+    .join("; ");
+  const session = signedIn
+    ? await (await getAuth()).api.getSession({
+        headers: new Headers({ cookie: signedIn }),
+      })
+    : null;
+  const resumed = session && (await resumeAfterSignIn(db, session.user));
+  if (resumed) headers.set("location", resumed);
   return new Response(null, { status: 303, headers });
 }
 

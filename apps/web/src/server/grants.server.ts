@@ -1,7 +1,7 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { type GrantService, OpError, schema as s } from "@zack/core";
 import { and, eq, sql } from "drizzle-orm";
-import { getAuth } from "./auth.server";
+import { deviceHolder, getAuth } from "./auth.server";
 import { getRuntime } from "./runtime.server";
 
 function authError(error: unknown): never {
@@ -58,7 +58,15 @@ export async function createGrants(headers: Headers): Promise<GrantService> {
   };
   return {
     async deviceRequest(userCode) {
-      // Better Auth binds a pending code to the first signed-in person who opens it.
+      // A sign-in started for this request holds it for that address;
+      // otherwise Better Auth binds it to the first signed-in person here.
+      const holder = await deviceHolder(db, userCode);
+      const me = await auth.api.getSession({ headers });
+      if (holder && holder !== me?.user.email.toLowerCase())
+        throw new OpError(
+          "forbidden",
+          "Diesen Link hat schon jemand anderes geöffnet. Nur diese Person kann ihn bestätigen.",
+        );
       await auth.api
         .deviceVerify({ query: { user_code: userCode }, headers })
         .catch(authError);
