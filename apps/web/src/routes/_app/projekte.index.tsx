@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useShortcut } from "../../keyboard/registry";
+import { ProjectArchive, useArchivedProjects } from "../../projects/Archive";
 import { CreateProject } from "../../projects/CreateProject";
 import { useProjectActions } from "../../projects/data";
 import { ProjectRow } from "../../projects/ProjectRow";
@@ -109,6 +110,8 @@ function Projects() {
   useShortcut("project.new", () => setCreating(createTier));
 
   const missing = list.filter(needsStand).length;
+  const archived = useArchivedProjects().length;
+  const [archiveOpen, setArchiveOpen] = useState(false);
   return (
     <PageColumn>
       <PageHeader
@@ -122,6 +125,25 @@ function Projects() {
               <>
                 <span className="px-1.5 text-text-3">·</span>
                 <span className="tabular">{missing} ohne aktuellen Stand</span>
+              </>
+            )}
+            {archived > 0 && (
+              <>
+                <span className="px-1.5 text-text-3">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setArchiveOpen(true);
+                    requestAnimationFrame(() =>
+                      document
+                        .getElementById("archiv")
+                        ?.scrollIntoView({ block: "start" }),
+                    );
+                  }}
+                  className="tabular rounded-[4px] underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid"
+                >
+                  {archived} im Archiv
+                </button>
               </>
             )}
           </>
@@ -202,6 +224,7 @@ function Projects() {
           );
         })}
       </div>
+      <ProjectArchive open={archiveOpen} onOpenChange={setArchiveOpen} />
     </PageColumn>
   );
 }

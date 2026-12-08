@@ -5,7 +5,7 @@ import { type Project, sideLabel } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
-import { IconMore, IconPlus, IconTrash } from "../ui/icons";
+import { IconArchive, IconMore, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { StandSnippet } from "./Stand";
 
@@ -147,8 +147,7 @@ export const ProjectRow = memo(function ProjectRow({
               : []),
             {
               label: "Archivieren",
-              icon: <IconTrash size={14} />,
-              tone: "danger" as const,
+              icon: <IconArchive size={14} />,
               onSelect: () => onArchive(project),
             },
           ]}

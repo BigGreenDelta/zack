@@ -1,4 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  freeSlug,
+  sameProjectName,
+  slugify as toSlug,
+} from "@zack/core/project-identity";
 import { useMemo } from "react";
 import { revertLatest, useUndo } from "../history/undo";
 import { errorText, op, opKey, opQuery } from "../lib/api";
@@ -38,24 +43,22 @@ export function useTaskIndex() {
   );
 }
 
-/** A slug from a German name: "Kanzlei Müller & Söhne" → "kanzlei-mueller-soehne". */
+/** A free slug for `name`; see `@zack/core/project-identity`. */
 export function slugify(name: string, taken: Set<string>) {
-  const base =
-    name
-      .toLowerCase()
-      .replace(/ä/g, "ae")
-      .replace(/ö/g, "oe")
-      .replace(/ü/g, "ue")
-      .replace(/ß/g, "ss")
-      .normalize("NFKD")
-      .replace(/[̀-ͯ]/g, "")
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 60)
-      .replace(/-+$/, "") || "projekt";
-  let slug = base;
-  for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
-  return slug;
+  return freeSlug(toSlug(name), taken);
+}
+
+/** Every project, archived ones included: the archive and the create checks. */
+export const allProjectsQuery = opQuery("project.list", { archived: true });
+
+/**
+ * The project a new name would collide with: same slug and the same name
+ * (case and spacing aside). Creating it again would fail; the create line
+ * offers to restore or open it instead.
+ */
+export function existingProject(name: string, all: Project[]) {
+  const slug = toSlug(name);
+  return all.find((p) => p.slug === slug && sameProjectName(p.name, name));
 }
 
 const projectsKey = shellQueries.projects.queryKey;
@@ -94,8 +97,11 @@ export function useProjectActions() {
 
     return {
       create: (values: { name: string; tier: Tier; parent?: Project }) => {
-        const list = snapshot();
-        const slug = slugify(values.name, new Set(list.map((p) => p.slug)));
+        const all =
+          client.getQueryData<Project[]>(allProjectsQuery.queryKey) ??
+          snapshot();
+        // Only for the optimistic row; the server derives the real slug.
+        const slug = slugify(values.name, new Set(all.map((p) => p.slug)));
         const now = new Date().toISOString();
         const temp: Project = {
           id: `temp-${slug}`,
@@ -123,7 +129,6 @@ export function useProjectActions() {
           (current) => [...current, temp],
           () =>
             op("project.create", {
-              slug,
               name: values.name,
               tier: values.tier,
               parent: values.parent?.slug,
@@ -144,13 +149,47 @@ export function useProjectActions() {
           }),
           () => op("project.status", { slug: project.slug, text }),
         ),
+      /**
+       * Brings an archived project back, into `tier` when it was asked for
+       * from another area's create line.
+       */
+      restore: (project: Project, tier: Tier = project.tier) =>
+        optimistic(
+          (list) => [
+            ...list.filter((p) => p.id !== project.id),
+            { ...project, tier, archivedAt: null },
+          ],
+          async () => {
+            await op("project.restore", { slug: project.slug });
+            if (tier !== project.tier)
+              await op("project.update", { slug: project.slug, tier });
+          },
+        ).then(
+          () =>
+            offerUndo(`${project.name} wiederhergestellt`, async () => {
+              if (tier !== project.tier)
+                await revertLatest(
+                  { entity: "project", entityId: project.id },
+                  "project.update",
+                );
+              await revertLatest(
+                { entity: "project", entityId: project.id },
+                "project.restore",
+              );
+              settle();
+            }),
+          (error) => {
+            toast.error(errorText(error));
+            throw error;
+          },
+        ),
       archive: (project: Project) =>
         optimistic(
           (list) => list.filter((p) => p.id !== project.id),
           () => op("project.archive", { slug: project.slug }),
         ).then(
           () =>
-            offerUndo(`${project.name} archiviert`, async () => {
+            offerUndo(`${project.name} liegt jetzt im Archiv`, async () => {
               await revertLatest(
                 { entity: "project", entityId: project.id },
                 "project.archive",
