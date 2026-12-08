@@ -622,6 +622,13 @@ const revert = defineOp({
       .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
       .where(and(eq(s.event.id, id), ne(s.event.op, primeCheckpoint)));
     const { event, author } = found(row, "Event");
+    // Approvals, access and disconnects belong to their owner on the Agents
+    // page; history must not reopen or raise them.
+    if (event.changes.some(({ entity }) => entity === "agent_connection"))
+      forbidden(
+        "Agent connections cannot be changed through history.",
+        "Change or disconnect the agent under Agents.",
+      );
     if (
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||
