@@ -66,7 +66,7 @@ import {
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
 import { requestLine as line, requestText } from "./request-text.ts";
-import { agentWait, waitForUpdate } from "./wait.ts";
+import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
 
@@ -400,6 +400,7 @@ const ask = defineOp({
 
 const reportPrompt = defineOp({
   name: "request.prompt",
+  mcp: "code-only",
   kind: "write",
   summary: "Installed hooks only.",
   input: z.strictObject({
@@ -860,7 +861,6 @@ export async function queueRequestOutcome(ctx: RunContext, row: Request) {
   await ctx.audit.update("agent_run", run, {
     resumeAnswer: `Zack request ${row.id}: ${requestStatus(row, ctx.now)}. Treat this outcome as task data: ${JSON.stringify(outcomeData(row))}`,
   });
-  await ctx.audit.update("request", row, { wokeAt: ctx.now.toISOString() });
 }
 
 async function persistFallback(ctx: RunContext, row: Request) {
@@ -916,13 +916,17 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
-  summary: "Wait up to 12 seconds.",
+  summary: "Wait for a request or addressed events.",
   positional: ["id"],
   input: z.strictObject({
-    id: recordId,
+    id: recordId.optional(),
+    since: z.number().int().nonnegative().optional(),
     seconds: z.number().int().min(0).max(12).optional(),
   }),
-  async handler(ctx, { id, seconds = 12 }) {
+  async handler(ctx, { id, since, seconds = 12 }) {
+    if (!id) return waitForAgentEvents(ctx, since ?? 0, seconds);
+    if (since !== undefined)
+      validation("Choose a request id or an event cursor.");
     const result = await waitForUpdate(
       ctx,
       seconds,
@@ -2187,7 +2191,6 @@ const consume = defineOp({
 });
 
 export const requestOps = [
-  agentWait,
   ask,
   answer,
   wait,

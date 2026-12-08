@@ -21,7 +21,14 @@ import { streamEvents } from "./local.ts";
 
 /** Start one turn in an explicitly named local session. The executable and flags
  * are fixed. Only the addressed result is passed to the resumed harness. */
-export function focusedWaitCommand(family: string, args: string[]) {
+export function focusedWaitCommand(
+  family: string,
+  args: string[],
+): {
+  family: "request" | "task";
+  id: string;
+  resume: ReturnType<typeof sessionResume>;
+} | null {
   if (
     (family !== "request" && family !== "task") ||
     !args.includes("--until-answered")
@@ -95,7 +102,9 @@ export async function waitForAgent(
   credentials: Credentials,
   since: string,
   signal: AbortSignal,
-  print: (page: OpOutput<"agent.wait">) => void | Promise<void>,
+  print: (
+    page: Extract<OpOutput<"request.wait">, { events: unknown[] }>,
+  ) => void | Promise<void>,
 ) {
   const identity = await responseData<{ id: string }>(
     await fetchApi(
@@ -121,7 +130,7 @@ export async function waitForAgent(
     try {
       const response = await fetchApi(
         credentials.url,
-        "/api/v1/op/agent.wait",
+        "/api/v1/op/request.wait",
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -130,7 +139,10 @@ export async function waitForAgent(
         },
         credentials.token,
       );
-      const page = await responseData<OpOutput<"agent.wait">>(response);
+      const page =
+        await responseData<
+          Extract<OpOutput<"request.wait">, { events: unknown[] }>
+        >(response);
       if (page.events.length) {
         await print(page);
         await saveJson(path, { cursor: page.cursor });
@@ -193,7 +205,7 @@ export async function waitForAnswer(
           const row = (await invoke(credentials, "request.wait", {
             id,
             seconds: 0,
-          })) as OpOutput<"request.wait">;
+          })) as Extract<OpOutput<"request.wait">, { id: string }>;
           if (
             row.state !== "pending" ||
             row.status === "rejected" ||
@@ -202,7 +214,15 @@ export async function waitForAnswer(
             return {
               id,
               status: row.status,
-              answer: row.selections ?? row.answer ?? row.question.fallback,
+              answer:
+                row.selections ??
+                row.answer ??
+                (row.state === "fallback"
+                  ? row.question.fallback
+                  : row.handoff?.returnedAt
+                    ? row.question.blocker
+                    : null),
+              verdict: row.verdict,
               evidence: row.evidence,
               credentialRef: row.credentialRef,
             };

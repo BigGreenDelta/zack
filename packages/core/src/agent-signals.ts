@@ -98,6 +98,7 @@ export async function wakeTaskSession(
     await db
       .update(agentRun)
       .set({
+        waitingRequestId: signal.requestId,
         resumeAnswer: `Task update (reference data): ${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}. Read the current task before continuing.`,
       })
       .where(and(eq(agentRun.id, run.id), isNull(agentRun.resumeAnswer)));

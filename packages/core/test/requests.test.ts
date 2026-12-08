@@ -1409,7 +1409,7 @@ it("replays addressed decisions, assignments, human comments and task answers by
   let since = 0;
   const events = [];
   for (;;) {
-    const page = await callOp(ctx(requester, hour), "agent.wait", {
+    const page = await callOp(ctx(requester, hour), "request.wait", {
       since,
       seconds: 0,
     });
@@ -1441,7 +1441,7 @@ it("replays addressed decisions, assignments, human comments and task answers by
   );
   expect(
     (
-      await callOp(ctx(receiver, hour), "agent.wait", { seconds: 0 })
+      await callOp(ctx(receiver, hour), "request.wait", { seconds: 0 })
     ).events.some((e) => e.requestId === ask.id),
   ).toBe(false);
 });
@@ -1454,14 +1454,14 @@ it("wakes a live wait on a new human blocker and replays after disconnect", asyn
   });
   let cursor = 0;
   for (;;) {
-    const page = await callOp(ctx(requester, hour), "agent.wait", {
+    const page = await callOp(ctx(requester, hour), "request.wait", {
       since: cursor,
       seconds: 0,
     });
     if (!page.events.length) break;
     cursor = page.cursor;
   }
-  const pending = callOp(ctx(requester, hour), "agent.wait", {
+  const pending = callOp(ctx(requester, hour), "request.wait", {
     since: cursor,
     seconds: 5,
   });
@@ -1477,14 +1477,14 @@ it("wakes a live wait on a new human blocker and replays after disconnect", asyn
     }),
   );
   expect(
-    await callOp(ctx(requester, hour), "agent.wait", {
+    await callOp(ctx(requester, hour), "request.wait", {
       since: cursor,
       seconds: 0,
     }),
   ).toEqual(page);
   expect(
     (
-      await callOp(ctx(requester, hour), "agent.wait", {
+      await callOp(ctx(requester, hour), "request.wait", {
         since: page.cursor,
         seconds: 0,
       })

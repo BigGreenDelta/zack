@@ -562,6 +562,17 @@ const heartbeat = defineOp({
     const leaseUntil = lease(ctx, run.deadline, !!run.workerId);
     if (launch && run.launchedAt) conflict("The harness turn already started.");
     const launchedAt = launch && !cancelRequestedAt ? stamp(ctx) : undefined;
+    if (launchedAt && run.resumeAnswer && run.waitingRequestId) {
+      const row = await ctx.db.query.request.findFirst({
+        where: and(
+          eq(s.request.id, run.waitingRequestId),
+          eq(s.request.runId, run.id),
+          isNull(s.request.wokeAt),
+        ),
+      });
+      if (row && (row.answeredAt || row.fallbackAt))
+        await ctx.audit.update("request", row, { wokeAt: launchedAt });
+    }
     if (
       launchedAt ||
       cancelRequestedAt !== run.cancelRequestedAt ||
@@ -589,6 +600,7 @@ const heartbeat = defineOp({
 
 const finish = defineOp({
   name: "run.finish",
+  mcp: "code-only",
   summary: "Record the outcome and send successful work to human review.",
   kind: "write",
   positional: ["id", "runner", "outcome"],
