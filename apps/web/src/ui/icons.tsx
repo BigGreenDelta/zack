@@ -67,6 +67,20 @@ export const IconHistory = (p: IconProps) => (
     <path d="M2.2 2.4v2.4h2.4M8 5v3.2l2 1.3" />
   </Icon>
 );
+export const IconAsse = (p: IconProps) => (
+  <Icon {...p}>
+    <rect
+      x="4.25"
+      y="2.25"
+      width="8.5"
+      height="11.5"
+      rx="1.75"
+      transform="rotate(12 8.5 8)"
+    />
+    <path d="M2.6 4.7 1.8 12a1.5 1.5 0 0 0 1.3 1.7M8.6 5.3l1.5 2.9-2 2.4-1.5-2.9z" />
+  </Icon>
+);
+
 export const IconSpark = (p: IconProps) => (
   <Icon {...p} strokeWidth={0} fill="currentColor">
     <path d="M8 1.2c.3 2.9 1 4.4 1.9 5.2.9.8 2.4 1.3 4.9 1.6-2.5.3-4 .8-4.9 1.6-.9.8-1.6 2.3-1.9 5.2-.3-2.9-1-4.4-1.9-5.2C5.2 8.8 3.7 8.3 1.2 8c2.5-.3 4-.8 4.9-1.6C7 5.6 7.7 4.1 8 1.2Z" />

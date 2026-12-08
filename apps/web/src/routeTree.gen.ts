@@ -23,6 +23,7 @@ import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppSplatRouteImport } from './routes/_app/$'
 import { Route as AppAgentsRouteImport } from './routes/_app/agents'
 import { Route as AppAlleRouteImport } from './routes/_app/alle'
+import { Route as AppAsseRouteImport } from './routes/_app/asse'
 import { Route as AppBacklogRouteImport } from './routes/_app/backlog'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
 import { Route as AppPinnwandRouteImport } from './routes/_app/pinnwand'
@@ -117,6 +118,11 @@ const AppAgentsRoute = AppAgentsRouteImport.update({
 const AppAlleRoute = AppAlleRouteImport.update({
   id: '/alle',
   path: '/alle',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAsseRoute = AppAsseRouteImport.update({
+  id: '/asse',
+  path: '/asse',
   getParentRoute: () => AppRoute,
 } as any)
 const AppBacklogRoute = AppBacklogRouteImport.update({
@@ -265,6 +271,7 @@ export interface FileRoutesByFullPath {
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
   '/alle': typeof AppAlleRoute
+  '/asse': typeof AppAsseRoute
   '/backlog': typeof AppBacklogRoute
   '/inbox': typeof AppInboxRoute
   '/pinnwand': typeof AppPinnwandRoute
@@ -305,6 +312,7 @@ export interface FileRoutesByTo {
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
   '/alle': typeof AppAlleRoute
+  '/asse': typeof AppAsseRoute
   '/backlog': typeof AppBacklogRoute
   '/inbox': typeof AppInboxRoute
   '/pinnwand': typeof AppPinnwandRoute
@@ -348,6 +356,7 @@ export interface FileRoutesById {
   '/_app/$': typeof AppSplatRoute
   '/_app/agents': typeof AppAgentsRoute
   '/_app/alle': typeof AppAlleRoute
+  '/_app/asse': typeof AppAsseRoute
   '/_app/backlog': typeof AppBacklogRoute
   '/_app/inbox': typeof AppInboxRoute
   '/_app/pinnwand': typeof AppPinnwandRoute
@@ -392,6 +401,7 @@ export interface FileRouteTypes {
     | '/$'
     | '/agents'
     | '/alle'
+    | '/asse'
     | '/backlog'
     | '/inbox'
     | '/pinnwand'
@@ -432,6 +442,7 @@ export interface FileRouteTypes {
     | '/$'
     | '/agents'
     | '/alle'
+    | '/asse'
     | '/backlog'
     | '/inbox'
     | '/pinnwand'
@@ -474,6 +485,7 @@ export interface FileRouteTypes {
     | '/_app/$'
     | '/_app/agents'
     | '/_app/alle'
+    | '/_app/asse'
     | '/_app/backlog'
     | '/_app/inbox'
     | '/_app/pinnwand'
@@ -625,6 +637,13 @@ declare module '@tanstack/react-router' {
       path: '/alle'
       fullPath: '/alle'
       preLoaderRoute: typeof AppAlleRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/asse': {
+      id: '/_app/asse'
+      path: '/asse'
+      fullPath: '/asse'
+      preLoaderRoute: typeof AppAsseRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/backlog': {
@@ -816,6 +835,7 @@ interface AppRouteChildren {
   AppSplatRoute: typeof AppSplatRoute
   AppAgentsRoute: typeof AppAgentsRoute
   AppAlleRoute: typeof AppAlleRoute
+  AppAsseRoute: typeof AppAsseRoute
   AppBacklogRoute: typeof AppBacklogRoute
   AppInboxRoute: typeof AppInboxRoute
   AppPinnwandRoute: typeof AppPinnwandRoute
@@ -836,6 +856,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSplatRoute: AppSplatRoute,
   AppAgentsRoute: AppAgentsRoute,
   AppAlleRoute: AppAlleRoute,
+  AppAsseRoute: AppAsseRoute,
   AppBacklogRoute: AppBacklogRoute,
   AppInboxRoute: AppInboxRoute,
   AppPinnwandRoute: AppPinnwandRoute,
