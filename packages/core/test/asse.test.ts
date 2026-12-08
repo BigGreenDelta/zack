@@ -385,6 +385,44 @@ it("keeps an unchanged agent template field inferred when a form submits both fi
   });
 });
 
+it("applies only the changed fields from a routine suggestion", async () => {
+  const ctx = context();
+  const project = await callOp(ctx, "project.create", {
+    slug: "vorschlagsprobe",
+    name: "Vorschlagsprobe",
+    tier: "firma",
+  });
+  const routine = await callOp(ctx, "routine.create", {
+    title: "Notiz ablegen",
+    body: "Die alte Ablage verwenden.",
+    project: project.slug,
+    assignee: agent.handle,
+    time: "09:00",
+  });
+  const proposal = await callOp(context(agent), "routine.update", {
+    id: routine.id,
+    title: "Notiz prüfen",
+    body: routine.body,
+    project: project.slug,
+    assignee: agent.handle,
+  });
+  expect(proposal).toHaveProperty("suggestionId");
+  await callOp(ctx, "routine.update", {
+    id: routine.id,
+    body: "Die neue Ablage verwenden.",
+  });
+  await callOp(ctx, "suggestion.apply", {
+    id: "suggestionId" in proposal ? proposal.suggestionId : "",
+  });
+  expect(await callOp(ctx, "routine.list", {})).toContainEqual(
+    expect.objectContaining({
+      id: routine.id,
+      title: "Notiz prüfen",
+      body: "Die neue Ablage verwenden.",
+    }),
+  );
+});
+
 it("includes idea nodes and connects to them when the optional table is installed", async () => {
   const id = crypto.randomUUID();
   await database.db.execute(

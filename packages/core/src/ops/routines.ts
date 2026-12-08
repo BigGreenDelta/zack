@@ -122,6 +122,21 @@ const create = defineOp({
     });
   },
 });
+export function routineSuggestionInput(input: s.Snapshot, changed: string[]) {
+  return Object.fromEntries([
+    ["id", input.id],
+    ...changed.map((key) => {
+      const field =
+        key === "projectId"
+          ? "project"
+          : key === "assigneeId"
+            ? "assignee"
+            : key;
+      return [field, input[field]];
+    }),
+  ]);
+}
+
 export const routineUpdate = defineOp({
   name: "routine.update",
   summary: "Edit a routine or its schedule.",
@@ -143,9 +158,13 @@ export const routineUpdate = defineOp({
     const keys = changedText(row, changes, Object.keys(changes));
     if (!keys.length) return row;
     if (ctx.actor.kind === "agent" && row.scheduledBy !== ctx.actor.id) {
+      const patch = routineSuggestionInput(
+        { id, project, assignee, ...input },
+        keys,
+      );
       return proposePortfolio(ctx, {
         op: "routine.update",
-        input: { id, project, assignee, ...input },
+        input: patch,
         base: Object.fromEntries(
           [...keys, "scheduledBy", "textBy"].map((key) => [
             key,
@@ -153,14 +172,9 @@ export const routineUpdate = defineOp({
           ]),
         ),
         title: row.title,
-        preview: keys
-          .map((key) =>
-            String(
-              input[key as keyof typeof input] ??
-                (key === "projectId" ? project : assignee) ??
-                "∅",
-            ),
-          )
+        preview: Object.entries(patch)
+          .filter(([key]) => key !== "id")
+          .map(([, value]) => String(value ?? "∅"))
           .join("\n"),
       });
     }

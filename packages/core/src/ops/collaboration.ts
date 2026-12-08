@@ -22,7 +22,11 @@ import {
 import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
 import { closePortfolioSuggestion, getAsset } from "./portfolio-fields.ts";
 
-import { getRoutine, routineUpdate } from "./routines.ts";
+import {
+  getRoutine,
+  routineSuggestionInput,
+  routineUpdate,
+} from "./routines.ts";
 
 const commentAdd = defineOp({
   name: "comment.add",
@@ -123,7 +127,16 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
             conflict(
               "The suggested fields changed after this suggestion was filed.",
             );
-          await operation.run({ ...ctx, proposed: true }, portfolio.input);
+          const input =
+            portfolio.op === "routine.update"
+              ? routineSuggestionInput(
+                  portfolio.input,
+                  Object.keys(portfolio.base).filter(
+                    (key) => key !== "textBy" && key !== "scheduledBy",
+                  ),
+                )
+              : portfolio.input;
+          await operation.run({ ...ctx, proposed: true }, input);
         }
         return closePortfolioSuggestion(ctx, portfolio, apply);
       }
