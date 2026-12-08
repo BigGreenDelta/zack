@@ -73,6 +73,7 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  invitation: s.invitation,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -103,6 +104,11 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     return rest;
   }
   if (entity === "push_subscription") return { id: row.id };
+  // A restored invitation must not revive its link: send it again instead.
+  if (entity === "invitation") {
+    const { tokenHash: _tokenHash, ...rest } = row;
+    return rest;
+  }
   if (entity === "file") {
     const { data: _data, ...rest } = row;
     return rest;

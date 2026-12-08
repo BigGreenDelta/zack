@@ -7,6 +7,7 @@ import type { actor, via } from "../db/schema.ts";
 import type { DispatchDeadline } from "../deadline.ts";
 import type { Audit, EventBus } from "../events.ts";
 
+import type { Mailer } from "../mail.ts";
 import type { PushService } from "../push.ts";
 
 export type Actor = typeof actor.$inferSelect;
@@ -30,6 +31,7 @@ export type OpContext = {
   bus?: EventBus;
   extractor?: Extractor;
   push?: PushService;
+  mailer?: Mailer;
   transcriber?: Transcriber | null;
   background?: (job: Promise<void>) => void;
   /**

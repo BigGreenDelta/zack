@@ -18,6 +18,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { Language } from "../language.ts";
 
 const time = (name: string) =>
   timestamp(name, { withTimezone: true, mode: "string" });
@@ -184,6 +185,7 @@ export const entity = pgEnum("event_entity", [
   "routine",
   "routine_run",
   "removed_login",
+  "invitation",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -1490,4 +1492,32 @@ export const routineRun = pgTable(
       sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
     ),
   ],
+);
+
+// ── Invitations ─────────────────────────────────────────────────────────
+// An owner invited this address: it may sign in from now on (beside
+// ZACK_ALLOWED_EMAILS / ZACK_ALLOWED_DOMAINS), and the mailed link signs the
+// person in once before it expires. Withdrawing deletes the row.
+export const invitation = pgTable(
+  "invitation",
+  {
+    id: id(),
+    createdAt: created(),
+    /** Lower case. */
+    email: text("email").notNull().unique(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    invitedBy: uuid("invited_by")
+      .notNull()
+      .references(() => actor.id),
+    /** Whether this invitation created the person, so withdrawing removes it. */
+    createdActor: boolean("created_actor").notNull().default(false),
+    language: text("language").$type<Language>().notNull(),
+    sentAt: time("sent_at").notNull(),
+    /** SHA-256 of the mailed token; null once used. */
+    tokenHash: text("token_hash").unique(),
+    expiresAt: time("expires_at").notNull(),
+  },
+  (t) => [index().on(t.actorId)],
 );

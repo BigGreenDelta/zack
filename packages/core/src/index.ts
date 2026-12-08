@@ -28,6 +28,10 @@ export { readBundledDoc, skillBundle } from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
+export type { Language } from "./language.ts";
+export { languages, recipientLanguage } from "./language.ts";
+export type { InvitationMail, Mailer } from "./mail.ts";
+export { registerMailer } from "./mail.ts";
 export type { Actor, OpContext } from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";
 export type { OpInput, OpName, OpOutput } from "./ops/index.ts";
@@ -39,6 +43,12 @@ export {
   normalizeOpError,
   operations,
 } from "./ops/index.ts";
+export {
+  invitationDays,
+  invited,
+  peekInvitation,
+  redeemInvitation,
+} from "./ops/invitations.ts";
 export {
   actorForUser,
   authenticateToken,

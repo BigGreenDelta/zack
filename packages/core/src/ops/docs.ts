@@ -65,7 +65,7 @@ const docsGet = (getManifest: () => ManifestEntry[]) =>
           title: "Operation reference",
           markdown: [
             "# Zack operations",
-            "Send JSON to POST /api/v1/op/<name>. In the CLI, split the operation name into command words and use kebab-case flags. In MCP, use the namespace tool and the action suffix. Use the full operation name as the action for actor, agent, person and token operations in zack_people, and suggestion operations in zack_comment. Use zack_people action me for me and zack_task action sweep for sweep. Send assumption.* and multi-part idea.* names as full actions to zack_idea, and evidence.* as full actions to zack_experiment. For inbox.clear, send the dismissal reason as resolution.",
+            "Send JSON to POST /api/v1/op/<name>. In the CLI, split the operation name into command words and use kebab-case flags. In MCP, use the namespace tool and the action suffix. Use the full operation name as the action for actor, agent, person, invite and token operations in zack_people, and suggestion operations in zack_comment. Use zack_people action me for me and zack_task action sweep for sweep. Send assumption.* and multi-part idea.* names as full actions to zack_idea, and evidence.* as full actions to zack_experiment. For inbox.clear, send the dismissal reason as resolution.",
             ...entries.map(
               (op) =>
                 `## ${op.name}\n\n${op.summary} (${op.kind})\n\n\`\`\`json\n${JSON.stringify(op.input, null, 2)}\n\`\`\``,
