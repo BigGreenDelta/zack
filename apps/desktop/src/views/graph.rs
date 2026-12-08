@@ -719,6 +719,7 @@ mod tests {
             ..Snapshot::default()
         });
         let mut editor = Editor {
+            id: crate::DraftId::default(),
             from: Some(1),
             query: TextEdit::default(),
             kind: "relates",
