@@ -333,7 +333,6 @@ function Palette({ close }: { close: () => void }) {
           label: "Auf morgen setzen",
           keywords: ["morgen", "tomorrow", "verschieben", "snooze", "termin"],
           icon: <IconCalendar size={14} />,
-          hint: "Morgen",
           onSelect: run(() => {
             void actions
               .update(
@@ -489,7 +488,7 @@ function Palette({ close }: { close: () => void }) {
       });
     }
 
-    // 3. Recent places (empty query) or quick destinations if no recents yet
+    // 3. Recent places (empty query); without any, "Gehe zu" already lists every page
     if (!trimmed) {
       const visibleRecents = recents
         .filter((item) => {
@@ -501,38 +500,9 @@ function Palette({ close }: { close: () => void }) {
         })
         .slice(0, 5);
 
-      if (visibleRecents.length > 0) {
-        for (const recent of visibleRecents) {
-          const entry = recentToEntry(
-            recent,
-            projects,
-            navigate,
-            openTask,
-            run,
-          );
-          if (entry) entries.push(entry);
-        }
-      } else {
-        const starterPaths = new Set([
-          "/",
-          "/inbox",
-          "/projekte",
-          "/alle",
-          "/team",
-        ]);
-        for (const item of allNav) {
-          if (!starterPaths.has(item.to) || item.to === pathname) continue;
-          entries.push({
-            id: `starter:${item.to}`,
-            groupId: "recents",
-            groupLabel: "Schnellzugriff",
-            label: item.label,
-            category: "destination",
-            icon: <item.icon size={14} />,
-            shortcut: item.shortcut,
-            onSelect: run(() => void navigate({ to: item.to })),
-          });
-        }
+      for (const recent of visibleRecents) {
+        const entry = recentToEntry(recent, projects, navigate, openTask, run);
+        if (entry) entries.push(entry);
       }
     }
 
@@ -702,7 +672,6 @@ function Palette({ close }: { close: () => void }) {
       ],
       category: "destination",
       icon: <IconTrash size={14} />,
-      hint: "Im Backlog",
       onSelect: run(
         () =>
           void navigate({

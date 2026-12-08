@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { errorText, op, opKey, opQuery } from "../lib/api";
+import { ApiError, errorText, op, opKey, opQuery } from "../lib/api";
 import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
@@ -267,11 +267,13 @@ function ComposerForm({
           projectObj.focus ??
           "produkt")
         : null;
+    // The assignee is never remembered across captures: a quick title must
+    // land with me unless I say otherwise, not with whoever I named last time.
     const assignee = seed.pinnwand
       ? null
       : draft
         ? validAssignee(draft.assignee)
-        : validAssignee(remembered.assignee);
+        : undefined;
 
     return {
       restored: draft !== null,
@@ -637,6 +639,8 @@ function ComposerForm({
       };
       audio: File | null;
       routine: ComposerRecurrence | null;
+      /** Creating several in a row: the sheet's own counter confirms, no toast. */
+      quiet: boolean;
     }) => {
       if (routine && input.project && input.assignee !== null) {
         const created = await op("routine.create", {
@@ -674,7 +678,7 @@ function ComposerForm({
         await op("task.status", { id: task.num, status: "backlog" });
       return { kind: "task" as const, task };
     },
-    onSuccess: (created) => {
+    onSuccess: (created, { quiet }) => {
       if (created.kind === "routine") {
         void client.invalidateQueries({ queryKey: opKey("routine.list") });
         toast(`Routine angelegt · ${created.label}`, {
@@ -688,13 +692,19 @@ function ComposerForm({
         return;
       }
       void client.invalidateQueries({ queryKey: opKey("task.list") });
+      if (quiet) return;
       const { task } = created;
+      const owner = task.assigneeId
+        ? actors.byId.get(task.assigneeId)
+        : undefined;
       const where =
         task.status === "backlog"
           ? " im Backlog"
           : !task.assigneeId
             ? " auf der Pinnwand"
-            : "";
+            : owner && owner.handle !== me.handle
+              ? ` bei ${owner.kind === "agent" ? owner.handle : owner.name.split(" ")[0]}`
+              : "";
       toast(`Angelegt · ${taskId(task.num)}${where}`, {
         description: task.title,
         action: { label: "Öffnen", onClick: () => openTask(task.num) },
@@ -765,6 +775,7 @@ function ComposerForm({
       await create.mutateAsync({
         audio,
         routine: canCreateRoutine ? recurrence : null,
+        quiet: stay,
         input: {
           title: parsed.title,
           body: withTimeBody,
@@ -779,12 +790,11 @@ function ComposerForm({
             withOptions && optionList.length >= 2 ? optionList : undefined,
         },
       });
-      // Remember chosen project/assignee for the next capture (when not pinned by route).
+      // Remember the chosen project for the next capture (when not pinned by route).
       if (!seed.pinnwand) {
         saveComposerDefaults(me.handle, {
           project: final.project,
           side: tier === "produkt" ? final.side : null,
-          assignee: final.assignee,
         });
       }
       clearComposerDraft(me.handle);
@@ -812,7 +822,13 @@ function ComposerForm({
       setSuppressedDates(new Set());
       titleRef.current?.focus();
     } catch (failure) {
-      setError(errorText(failure));
+      const unreachable =
+        !(failure instanceof ApiError) || failure.code === "internal";
+      setError(
+        unreachable
+          ? "Nicht gespeichert: Der Server antwortet gerade nicht. Dein Text bleibt hier, versuch es gleich noch mal."
+          : errorText(failure),
+      );
       setCanRetry(true);
     }
   };

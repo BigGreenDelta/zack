@@ -32,7 +32,6 @@ export type SavedComposerDraft = {
 export type RememberedDefaults = {
   project?: string | null;
   side?: Side | null;
-  assignee?: string | null;
 };
 
 const DRAFT_MAX_AGE_MS = 7 * 86_400_000;
@@ -163,9 +162,6 @@ export function loadComposerDefaults(handle: string): RememberedDefaults {
       parsed.side === "sales" ||
       parsed.side === "produkt"
         ? { side: parsed.side }
-        : {}),
-      ...(parsed.assignee === null || typeof parsed.assignee === "string"
-        ? { assignee: parsed.assignee }
         : {}),
     };
   } catch {
