@@ -13,7 +13,7 @@ import { workspaceArea } from "./db/schema.ts";
 import { OpError } from "./errors.ts";
 
 export function defaultAreas(value: string | undefined) {
-  const requested = value?.split(",").map((key) => key.trim()) ?? [];
+  const requested = (value ?? "wiki").split(",").map((key) => key.trim());
   return areaIds.filter((area) => requested.includes(area));
 }
 

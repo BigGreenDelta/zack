@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { defaultAreas } from "../src/areas.ts";
 import { createTestDb } from "../src/db/testing.ts";
 import {
   type Actor,
@@ -49,6 +50,12 @@ afterAll(async () => database?.close());
 
 it("classifies every namespace", () => {
   expect(manifest.filter(({ name }) => !namespaceArea(name))).toEqual([]);
+});
+
+it("starts with Wiki unless the host supplies a default", () => {
+  expect(defaultAreas(undefined)).toEqual(["wiki"]);
+  expect(defaultAreas("")).toEqual([]);
+  expect(defaultAreas("time, ideas")).toEqual(["time", "ideas"]);
 });
 
 it("applies creation defaults once and keeps the core available", async () => {
