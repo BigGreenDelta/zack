@@ -1,0 +1,299 @@
+import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { z } from "zod";
+import * as s from "../db/schema.ts";
+import { conflict, forbidden, validation } from "../errors.ts";
+import { defineOp, type RunContext } from "../ops/define.ts";
+import { actorRef, date, getActor } from "../ops/fields.ts";
+import { createTask } from "../ops/tasks.ts";
+import {
+  type Client,
+  entryActor,
+  type Settings,
+  settings,
+  timeOwner,
+} from "./access.ts";
+import { dayAt, timezone } from "./calendar.ts";
+import { type EntryRow, invoiceFigures, queryEntries } from "./entries.ts";
+import { clientRef, getClient } from "./master.ts";
+import { period } from "./workflow.ts";
+
+const deDate = (day: string) =>
+  new Intl.DateTimeFormat("de-DE", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "numeric",
+    year: "numeric",
+  }).format(new Date(day));
+/** One invoice bills at most this many entries, like time.export and time.invoice. */
+const most = 500;
+
+/**
+ * The one set of entries an invoice for this client bills: the entries a
+ * hand-off holds, or else the oldest open ones that lie wholly in the range.
+ * The draft, its attachment and the final marking all use this set.
+ */
+async function invoiceSet(
+  ctx: RunContext,
+  config: Settings,
+  client: Client,
+  from?: string,
+  to?: string,
+) {
+  const zone = timezone(ctx);
+  const today = dayAt(ctx.now, zone);
+  const [held] = await ctx.db
+    .select({ claim: s.timeEntry.invoiceClaim })
+    .from(s.timeEntry)
+    .innerJoin(s.project, eq(s.project.id, s.timeEntry.projectId))
+    .where(
+      and(
+        eq(s.project.clientId, client.id),
+        isNotNull(s.timeEntry.invoiceClaim),
+        isNull(s.timeEntry.invoicedAt),
+      ),
+    )
+    .orderBy(asc(s.timeEntry.startedAt))
+    .limit(1);
+  let rows: EntryRow[];
+  let boundary: string[] = [];
+  let remaining = 0;
+  if (held?.claim) rows = await queryEntries(ctx, { claim: held.claim });
+  else {
+    const bounds = period(ctx, from ?? "2000-01-01", to ?? today);
+    const open = await queryEntries(ctx, {
+      ...bounds,
+      clients: [client.id],
+      billable: true,
+      invoiced: false,
+      onlyFinished: true,
+      unclaimed: true,
+    });
+    const inside = ({ entry }: EntryRow) =>
+      Date.parse(entry.startedAt) >= bounds.start &&
+      Date.parse(entry.endedAt as string) <= bounds.end;
+    // An entry the range cuts through is split or the range widened first.
+    boundary = open.filter((row) => !inside(row)).map((row) => row.entry.id);
+    const whole = open.filter(inside).reverse();
+    rows = whole.slice(0, most);
+    remaining = whole.length - rows.length;
+  }
+  rows.sort(
+    (a, b) => Date.parse(a.entry.startedAt) - Date.parse(b.entry.startedAt),
+  );
+  const days = rows.flatMap((row) => [
+    dayAt(Date.parse(row.entry.startedAt), zone),
+    dayAt(Date.parse(row.entry.endedAt as string) - 1, zone),
+  ]);
+  days.sort();
+  const fromDay = (!held && from) || days[0] || to || today;
+  const toDay = (!held && to) || days.at(-1) || today;
+  const figures = invoiceFigures(ctx, config, rows);
+  const missing = [
+    ...(client.address?.trim() ? [] : ["address"]),
+    ...new Set(
+      figures.lines
+        .filter((line) => line.rateCents === null)
+        .map((line) => `rate:${line.project?.slug ?? "ohne-projekt"}`),
+    ),
+  ];
+  const task = held?.claim
+    ? await ctx.db.query.task.findFirst({
+        where: (t, { eq }) => eq(t.id, held.claim as string),
+      })
+    : undefined;
+  return {
+    rows,
+    figures,
+    from: fromDay,
+    to: toDay,
+    missing,
+    boundary,
+    remaining,
+    claim: held?.claim
+      ? {
+          id: held.claim,
+          task: task
+            ? { num: task.num, title: task.title, status: task.status }
+            : null,
+        }
+      : null,
+  };
+}
+
+const range = (from: string, to: string) => `${deDate(from)} – ${deDate(to)}`;
+
+/**
+ * The read half of invoicing: what an invoice for one client needs, in one
+ * call, so any agent can write it in any tool and then mark the entries with
+ * `time.invoice`.
+ */
+const draft = defineOp({
+  name: "time.invoice_draft",
+  mcp: "code-only",
+  kind: "read",
+  summary:
+    "Gather everything an invoice for one client needs: billing address, period, positions by project with hours, rate and amount as an invoice computes them, totals, the entries it bills, the proof-of-work export and what to call afterwards.",
+  positional: ["client"],
+  input: z.strictObject({
+    client: clientRef,
+    from: date
+      .optional()
+      .describe("First day (default: the oldest open entry's day)."),
+    to: date.optional().describe("Last day (default: today)."),
+  }),
+  async handler(ctx, { client: ref, from, to }) {
+    await timeOwner(ctx);
+    const config = await settings(ctx);
+    const client = await getClient(ctx, ref);
+    const set = await invoiceSet(ctx, config, client, from, to);
+    const entryIds = set.rows.map((row) => row.entry.id);
+    const { lines, totals } = set.figures;
+    return {
+      client: {
+        id: client.id,
+        name: client.name,
+        address: client.address ?? null,
+      },
+      sender: {
+        name: config.companyName ?? null,
+        address: config.companyAddress ?? null,
+      },
+      from: set.from,
+      to: set.to,
+      currency: config.currency,
+      positions: lines.map((line) => ({
+        project: line.project,
+        rateCents: line.rateCents,
+        hours: line.hours,
+        seconds: line.seconds,
+        roundedSeconds: line.billedSeconds,
+        amountCents: line.amountCents,
+        entries: line.shares.length,
+      })),
+      totals: {
+        hours: totals.hours,
+        roundedSeconds: totals.billedSeconds,
+        amountCents: totals.amountCents,
+      },
+      entryIds,
+      /** Open entries beyond this invoice's limit; they go on the next one. */
+      remaining: set.remaining,
+      /** Entries the given range cuts through: split them or widen the range. */
+      boundary: set.boundary,
+      missing: set.missing,
+      /** The hand-off that holds these entries, if any. */
+      claim: set.claim,
+      export: {
+        op: "time.export" as const,
+        input: {
+          kind: "leistungsnachweis" as const,
+          format: "pdf" as const,
+          ids: entryIds,
+        },
+      },
+      afterwards: {
+        op: "time.invoice" as const,
+        input: set.claim
+          ? {
+              ref: "<Rechnungsnummer>",
+              claim: set.claim.task ? `Z-${set.claim.task.num}` : set.claim.id,
+            }
+          : {
+              ref: "<Rechnungsnummer>",
+              ids: entryIds,
+              amountCents: totals.amountCents,
+            },
+      },
+      title: `Rechnung für ${client.name} · ${range(set.from, set.to)}`,
+    };
+  },
+});
+
+/**
+ * The hand-off: an agent of an owner writes the invoice. The entries are held
+ * for it at the figures of the draft, so the invoice, its attachment and the
+ * final marking cannot drift apart, and a second hand-off finds the first.
+ */
+const handoff = defineOp({
+  name: "time.invoice_handoff",
+  mcp: "code-only",
+  kind: "write",
+  summary:
+    "Hand one client's open time to an owner's agent as an invoice task. Holds the entries at their draft figures until time.invoice or time.uninvoice; a repeat returns the same task.",
+  positional: ["client", "agent"],
+  input: z.strictObject({
+    client: clientRef,
+    agent: actorRef.describe("Handle of an agent that works for an owner."),
+  }),
+  async handler(ctx, { client: ref, agent: handle }) {
+    await timeOwner(ctx);
+    const agent = await getActor(ctx, handle);
+    const principal = agent.ownerId
+      ? await entryActor(ctx, agent.ownerId)
+      : null;
+    if (
+      agent.kind !== "agent" ||
+      principal?.role !== "owner" ||
+      principal.kind !== "human" ||
+      principal.disabledAt
+    )
+      forbidden(
+        "Hand invoices to an agent of a workspace owner; the figures are for owners.",
+      );
+    const config = await settings(ctx);
+    const client = await getClient(ctx, ref);
+    const set = await invoiceSet(ctx, config, client);
+    if (set.claim)
+      return { claim: set.claim.task, reused: true, entries: set.rows.length };
+    if (!set.rows.length)
+      conflict(`Everything for ${client.name} is invoiced already.`);
+    if (set.missing.length)
+      validation(
+        `Add ${set.missing.map((item) => (item === "address" ? "the billing address" : `the hourly rate of ${item.slice(5)}`)).join(" and ")} before handing off the invoice.`,
+      );
+    const ids = set.rows.map((row) => row.entry.id).sort();
+    // A second hand-off at the same moment waits here and then finds these
+    // entries held, instead of writing a second invoice task.
+    const locked = await ctx.db
+      .select()
+      .from(s.timeEntry)
+      .where(inArray(s.timeEntry.id, ids))
+      .orderBy(s.timeEntry.id)
+      .for("update");
+    if (
+      locked.length !== ids.length ||
+      locked.some((entry) => entry.invoiceClaim || entry.invoicedAt)
+    )
+      conflict("These entries were just handed off or invoiced. Look again.");
+    const project = set.figures.lines.find((line) => line.project)?.project;
+    const task = await createTask(ctx, {
+      title: `Rechnung für ${client.name} · ${range(set.from, set.to)}`,
+      body: [
+        `Rechnung für **${client.name}** schreiben, Leistungszeitraum ${range(set.from, set.to)}, ${ids.length} Einträge. Sie sind für diese Aufgabe reserviert.`,
+        `Adresse, Positionen und Beträge liefert \`time.invoice_draft\` mit \`client\` "${client.id}", den Leistungsnachweis \`time.export\` mit \`export.input\` daraus.`,
+        "Danach die Rechnungsnummer eintragen, wie `afterwards` im Entwurf es zeigt. Passt etwas nicht, gibt `time.uninvoice` mit `claim` die Einträge wieder frei.",
+      ].join("\n\n"),
+      assignee: agent.handle,
+      project: project?.slug,
+      confirmed: true,
+    });
+    for (const row of set.rows) {
+      const share = set.figures.byEntry.get(row.entry.id);
+      await ctx.audit.update("time_entry", row.entry, {
+        invoiceClaim: task.id,
+        invoiceBilledSeconds: share?.billedSeconds ?? 0,
+        invoiceAmountCents: share?.amountCents ?? 0,
+        invoiceRoundingMinutes:
+          row.client?.roundingMinutes ?? config.roundingMinutes,
+        invoiceRoundingMode: config.roundingMode,
+      });
+    }
+    return {
+      claim: { num: task.num, title: task.title, status: task.status },
+      reused: false,
+      entries: ids.length,
+    };
+  },
+});
+
+export const invoiceOps = [draft, handoff] as const;

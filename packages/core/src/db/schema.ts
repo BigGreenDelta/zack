@@ -18,6 +18,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { Language } from "../language.ts";
 
 const time = (name: string) =>
   timestamp(name, { withTimezone: true, mode: "string" });
@@ -136,10 +137,14 @@ export const inboxKind = pgEnum("inbox_kind", [
   "mention",
   "time_submitted",
   "time_rejected",
+  "time_reminder",
+  "time_runaway",
+  "time_budget",
   "experiment_due",
   "idea_revisit",
   "idea_draft",
   "idea_suggestion",
+  "notice",
 ]);
 export const via = pgEnum("event_via", [
   "ui",
@@ -170,6 +175,11 @@ export const entity = pgEnum("event_entity", [
   "time_settings",
   "time_week",
   "time_entry",
+  "time_preference",
+  "time_runaway_alert",
+  "time_favourite",
+  "time_absence",
+  "time_suggestion_dismissal",
   "idea",
   "assumption",
   "experiment",
@@ -189,6 +199,10 @@ export const entity = pgEnum("event_entity", [
   "routine_run",
   "removed_login",
   "workspace_area",
+  "workspace_setting",
+  "ai_tier",
+  "doc_pin",
+  "invitation",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -273,11 +287,13 @@ export const timeSettings = pgTable(
       .notNull()
       .default(sql`ARRAY[1,2,3,4,5]`),
     weekStart: integer("week_start").notNull().default(1),
-    requireProject: boolean("require_project").notNull().default(true),
+    // Off by default: a timer starts without a project; submit checks it when on.
+    requireProject: boolean("require_project").notNull().default(false),
     requireDescription: boolean("require_description").notNull().default(false),
     lockedUntil: date("locked_until"),
     companyName: text("company_name"),
     companyAddress: text("company_address"),
+    holidayState: text("holiday_state").notNull().default("BE"),
   },
   (t) => [
     check(
@@ -404,6 +420,8 @@ export const project = pgTable(
     billable: boolean("billable").notNull().default(false),
     hourlyRateCents: integer("hourly_rate_cents"),
     budgetMinutes: integer("budget_minutes"),
+    budgetCents: integer("budget_cents"),
+    budgetMonthly: boolean("budget_monthly").notNull().default(false),
     externalRef: text("external_ref").unique(),
     note: text("note"),
   },
@@ -414,6 +432,7 @@ export const project = pgTable(
       "project_time_values",
       sql`${t.hourlyRateCents} >= 0 and ${t.budgetMinutes} >= 0`,
     ),
+    check("project_budget_cents", sql`${t.budgetCents} >= 0`),
     check("project_status_length", sql`length(${t.statusText}) <= 600`),
   ],
 );
@@ -433,6 +452,9 @@ export const source = pgTable(
       .references(() => actor.id),
     status: sourceStatus("status").notNull().default("processing"),
     error: text("error"),
+    // Set once when the source was handed to an agent because no model could
+    // run; never a second hand-off, whatever happened to that task.
+    handedOffAt: time("handed_off_at"),
     voiceFileId: uuid("voice_file_id")
       .unique()
       .references(() => file.id),
@@ -722,6 +744,9 @@ export const timeEntry = pgTable(
     invoiceAmountCents: bigint("invoice_amount_cents", { mode: "number" }),
     invoiceRoundingMinutes: integer("invoice_rounding_minutes"),
     invoiceRoundingMode: roundingMode("invoice_rounding_mode"),
+    // The hand-off task that holds this entry for an invoice until it is
+    // invoiced or released; its figures are frozen meanwhile.
+    invoiceClaim: uuid("invoice_claim"),
     recordedManually: boolean("recorded_manually").notNull().default(false),
     importRateCents: integer("import_rate_cents"),
     importCostRateCents: integer("import_cost_rate_cents"),
@@ -740,6 +765,7 @@ export const timeEntry = pgTable(
     index().on(t.projectId),
     index().on(t.taskId),
     index().on(t.weekId),
+    index().on(t.invoiceClaim),
     check("time_entry_interval", sql`${t.endedAt} > ${t.startedAt}`),
     check(
       "time_entry_rates",
@@ -886,6 +912,13 @@ export const inboxItem = pgTable(
     clearedAt: time("cleared_at"),
     action: text("action"),
     timeWeekId: uuid("time_week_id").references(() => timeWeek.id),
+    timeEntryId: uuid("time_entry_id").references(() => timeEntry.id, {
+      onDelete: "set null",
+    }),
+    projectId: uuid("project_id").references(() => project.id, {
+      onDelete: "set null",
+    }),
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
     title: text("title"),
   },
   (t) => [
@@ -985,6 +1018,21 @@ export const docVersion = pgTable(
     at: time("at").notNull(),
   },
   (t) => [index().on(t.docId, t.at)],
+);
+// Wiki: pages a person keeps at hand ("Angeheftet"), one row per person and page.
+export const docPin = pgTable(
+  "doc_pin",
+  {
+    id: id(),
+    createdAt: created(),
+    docId: uuid("doc_id")
+      .notNull()
+      .references(() => doc.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [uniqueIndex().on(t.docId, t.actorId), index().on(t.actorId)],
 );
 export const timelineEntry = pgTable(
   "timeline_entry",
@@ -1727,4 +1775,295 @@ export const routineRun = pgTable(
       sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
     ),
   ],
+);
+
+// --- Time tracking plus (zeit-plus) ---
+
+export const timeAbsenceKind = pgEnum("time_absence_kind", [
+  "vacation",
+  "sick",
+  "other",
+]);
+
+export const timePreference = pgTable(
+  "time_preference",
+  {
+    id: id(),
+    createdAt: created(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .unique()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    reminderEnabled: boolean("reminder_enabled").notNull().default(true),
+    workStart: text("work_start").notNull().default("09:00"),
+    workEnd: text("work_end").notNull().default("17:30"),
+    reminderAfterMinutes: integer("reminder_after_minutes")
+      .notNull()
+      .default(30),
+    reminderMaxPerDay: integer("reminder_max_per_day").notNull().default(3),
+    cutoffTime: text("cutoff_time").default("20:00"),
+    longRunMinutes: integer("long_run_minutes").notNull().default(480),
+    holidayState: text("holiday_state"),
+    // Daily target hours; null means this person has no target (the default).
+    targetMinutes: integer("target_minutes"),
+  },
+  (t) => [
+    check("time_preference_target", sql`${t.targetMinutes} between 0 and 1440`),
+    check(
+      "time_preference_reminder_after",
+      sql`${t.reminderAfterMinutes} between 5 and 480`,
+    ),
+    check(
+      "time_preference_reminder_max",
+      sql`${t.reminderMaxPerDay} between 0 and 20`,
+    ),
+    check(
+      "time_preference_long_run",
+      sql`${t.longRunMinutes} between 60 and 1440`,
+    ),
+  ],
+);
+
+export const timeReminderLog = pgTable(
+  "time_reminder_log",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    sentAt: time("sent_at").notNull(),
+  },
+  (t) => [index().on(t.actorId, t.day)],
+);
+
+export const timeRunawayAlert = pgTable(
+  "time_runaway_alert",
+  {
+    id: id(),
+    createdAt: created(),
+    timeEntryId: uuid("time_entry_id")
+      .notNull()
+      .unique()
+      .references(() => timeEntry.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    reason: text("reason").$type<"cutoff" | "long_run" | "both">().notNull(),
+    suggestedEndAt: time("suggested_end_at").notNull(),
+    alertedAt: time("alerted_at").notNull(),
+    resolvedAt: time("resolved_at"),
+    resolution: text("resolution").$type<"keep" | "cut" | "discard">(),
+  },
+  (t) => [index().on(t.actorId, t.resolvedAt)],
+);
+
+export const timeFavourite = pgTable(
+  "time_favourite",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => project.id, {
+      onDelete: "cascade",
+    }),
+    taskId: uuid("task_id").references(() => task.id, {
+      onDelete: "set null",
+    }),
+    description: text("description").notNull().default(""),
+    billable: boolean("billable"),
+    tags: text("tags").array().notNull().default(sql`ARRAY[]::text[]`),
+    label: text("label"),
+    sort: integer("sort").notNull().default(0),
+  },
+  (t) => [index().on(t.actorId, t.sort)],
+);
+
+export const timeAbsence = pgTable(
+  "time_absence",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    kind: timeAbsenceKind("kind").notNull(),
+    fromDate: date("from_date").notNull(),
+    toDate: date("to_date").notNull(),
+    halfDay: boolean("half_day").notNull().default(false),
+    note: text("note"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    index().on(t.actorId, t.fromDate, t.toDate),
+    check("time_absence_dates", sql`${t.toDate} >= ${t.fromDate}`),
+    check(
+      "time_absence_half_day",
+      sql`not ${t.halfDay} or ${t.fromDate} = ${t.toDate}`,
+    ),
+  ],
+);
+
+export const timeBudgetAlert = pgTable(
+  "time_budget_alert",
+  {
+    id: id(),
+    createdAt: created(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    unit: text("unit").$type<"hours" | "money">().notNull(),
+    period: text("period").notNull(),
+    threshold: integer("threshold").notNull(),
+    usedValue: bigint("used_value", { mode: "number" }).notNull(),
+    limitValue: bigint("limit_value", { mode: "number" }).notNull(),
+    triggeredAt: time("triggered_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("time_budget_alert_unique").on(
+      t.projectId,
+      t.unit,
+      t.period,
+      t.threshold,
+    ),
+    check("time_budget_alert_threshold", sql`${t.threshold} in (75, 90, 100)`),
+  ],
+);
+
+export const timeSuggestionDismissal = pgTable(
+  "time_suggestion_dismissal",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+  },
+  (t) => [
+    uniqueIndex("time_suggestion_dismissal_unique").on(
+      t.actorId,
+      t.day,
+      t.fingerprint,
+    ),
+  ],
+);
+
+// Background model use: one monthly budget, the resolved model per tier and a
+// ledger of every call. Owned by packages/core/src/ai.
+export const aiTierName = ["fast", "balanced", "deep"] as const;
+export type AiTierName = (typeof aiTierName)[number];
+export const workspaceSettingId = "00000000-0000-4000-8000-000000000002";
+export const workspaceSetting = pgTable(
+  "workspace_setting",
+  {
+    id: uuid("id").default(workspaceSettingId).primaryKey(),
+    createdAt: created(),
+    // US cents per calendar month (Europe/Berlin), the currency Anthropic bills in.
+    aiBudgetCents: integer("ai_budget_cents").notNull().default(3000),
+    // Owner override per tier: a model id used instead of the newest one.
+    aiTierModels: jsonb("ai_tier_models")
+      .$type<Partial<Record<AiTierName, string>>>()
+      .notNull()
+      .default({}),
+    // Month (YYYY-MM) in which the owner was last told about the soft or hard limit.
+    aiNotices: jsonb("ai_notices")
+      .$type<{ soft?: string; hard?: string }>()
+      .notNull()
+      .default({}),
+    // The last provider problem as one German sentence; cleared by the next good call.
+    aiProblem: text("ai_problem"),
+    aiProblemAt: time("ai_problem_at"),
+  },
+  (t) => [
+    check(
+      "workspace_setting_singleton",
+      sql`${t.id} = '${sql.raw(workspaceSettingId)}'::uuid`,
+    ),
+    check(
+      "workspace_setting_ai_budget",
+      sql`${t.aiBudgetCents} between 0 and 10000000`,
+    ),
+  ],
+);
+export const aiTier = pgTable("ai_tier", {
+  id: id(),
+  createdAt: created(),
+  tier: text("tier").$type<AiTierName>().notNull().unique(),
+  model: text("model").notNull(),
+  // api: newest of the family from the Models API; pinned: known-good fallback; override: set by the owner.
+  // none: the Models API answered but offered nothing suitable.
+  origin: text("origin")
+    .$type<"api" | "pinned" | "override" | "none">()
+    .notNull(),
+  resolvedAt: time("resolved_at").notNull(),
+  checkedAt: time("checked_at").notNull(),
+});
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    id: id(),
+    at: time("at").notNull().defaultNow(),
+    job: text("job").notNull(),
+    tier: text("tier").$type<AiTierName>().notNull(),
+    model: text("model").notNull(),
+    // reserved: admitted, not sent yet. sent: on its way; both count with
+    // their upper bound. done: the real cost.
+    // released: never sent, or Anthropic said it did not run it; nothing billed.
+    // estimated: the outcome is unknown (no answer, crash), the upper bound stays booked.
+    status: text("status")
+      .$type<"reserved" | "sent" | "done" | "released" | "estimated">()
+      .notNull()
+      .default("reserved"),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    // Millionths of a US dollar.
+    costMicros: bigint("cost_micros", { mode: "number" }).notNull(),
+    sourceId: uuid("source_id").references(() => source.id, {
+      onDelete: "set null",
+    }),
+  },
+  (t) => [index().on(t.at), index().on(t.job, t.at), index().on(t.status)],
+);
+
+// ── Invitations ─────────────────────────────────────────────────────────
+// An owner invited this address: it may sign in from now on (beside
+// ZACK_ALLOWED_EMAILS / ZACK_ALLOWED_DOMAINS), and the mailed link signs the
+// person in once before it expires. Withdrawing deletes the row.
+export const invitation = pgTable(
+  "invitation",
+  {
+    id: id(),
+    createdAt: created(),
+    /** Lower case. */
+    email: text("email").notNull().unique(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    invitedBy: uuid("invited_by")
+      .notNull()
+      .references(() => actor.id),
+    /** Whether this invitation created the person, so withdrawing removes it. */
+    createdActor: boolean("created_actor").notNull().default(false),
+    language: text("language").$type<Language>().notNull(),
+    /** When the current link was made; its mail goes out after the commit. */
+    issuedAt: time("issued_at").notNull(),
+    /** When the provider took the current link's mail. */
+    sentAt: time("sent_at"),
+    /** When the current link's mail could not be sent. */
+    failedAt: time("failed_at"),
+    /** SHA-256 of the mailed token; null once used. */
+    tokenHash: text("token_hash").unique(),
+    expiresAt: time("expires_at").notNull(),
+  },
+  (t) => [index().on(t.actorId)],
 );

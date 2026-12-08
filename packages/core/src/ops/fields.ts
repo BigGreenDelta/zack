@@ -74,6 +74,19 @@ const textLimits = {
   ideaShort: [600, 400],
   ideaNotes: [Infinity, 8000],
 };
+const textLimitLabels: Record<keyof typeof textLimits, string> = {
+  title: "Title",
+  body: "Body",
+  comment: "Comment",
+  timelineTitle: "Timeline title",
+  timelineBody: "Timeline body",
+  status: "Status",
+  doc: "Document",
+  docTitle: "Document title",
+  ideaTitle: "Idea title",
+  ideaShort: "Idea summary",
+  ideaNotes: "Idea notes",
+};
 export function checkText(
   ctx: OpContext,
   field: keyof typeof textLimits,
@@ -92,7 +105,7 @@ export function checkText(
       : 'Example: "The test link is missing. Request it from the owner."';
   if (length > cap)
     validation(
-      `Too long: ${length}/${cap} characters (limit ${cap}).`,
+      `${textLimitLabels[field]} is too long: ${length}/${cap} characters (limit ${cap}).`,
       example,
     );
   const bullet = /^[ \t]*(?:[-*+•]|\d+[.)])[ \t]+/;
@@ -262,7 +275,13 @@ export async function notify(
   kind:
     | Exclude<
         (typeof s.inboxKind.enumValues)[number],
-        "time_submitted" | "time_rejected" | "request"
+        | "time_submitted"
+        | "time_rejected"
+        | "time_reminder"
+        | "time_runaway"
+        | "time_budget"
+        | "notice"
+        | "request"
       >
     | "declined"
     | "unblocked"

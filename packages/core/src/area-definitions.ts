@@ -80,12 +80,14 @@ export const operationNamespaces = {
   core: [
     "actor",
     "agent",
+    "ai",
     "area",
     "comment",
     "docs",
     "file",
     "history",
     "inbox",
+    "invite",
     "me",
     "person",
     "prime",
@@ -138,7 +140,17 @@ export function placeArea(path: string) {
 
 // Cross-area records that can appear in the core audit trail.
 export const areaEntities = {
-  time: ["client", "time_settings", "time_week", "time_entry"],
+  time: [
+    "client",
+    "time_settings",
+    "time_week",
+    "time_entry",
+    "time_preference",
+    "time_runaway_alert",
+    "time_favourite",
+    "time_absence",
+    "time_suggestion_dismissal",
+  ],
   ideas: [
     "idea",
     "assumption",
@@ -152,7 +164,7 @@ export const areaEntities = {
     "idea_comment",
   ],
   asse: ["asset", "asset_metric", "portfolio_link", "win"],
-  wiki: ["doc", "doc_version"],
+  wiki: ["doc", "doc_pin", "doc_version"],
   runner: ["agent_run", "worker", "worker_delivery"],
   slack: [],
   privat: [],

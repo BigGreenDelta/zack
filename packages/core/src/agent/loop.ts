@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/problem.ts";
 import type { AreaState } from "../area-definitions.ts";
 import {
   areaDisabled,
@@ -1003,20 +1004,36 @@ export async function runAgentTurn(options: {
     if (via === "slack" && !(await isAreaOn(db, "slack")))
       throw areaDisabled("slack");
     const steps = state.steps ?? 0;
+    const finalStep = steps >= maxSteps - 1;
+    const modelMessages = [...windowed({ ...session, messages })];
+    if (finalStep)
+      modelMessages.push({
+        role: "system",
+        content:
+          "Letzter Schritt: Werkzeuge sind aus. Antworte mit dem, was du hast, und sag, was fehlt.",
+      });
     let reply: Awaited<ReturnType<AgentModel["respond"]>>;
     try {
       reply = await model.respond(
         {
           system: agentSystemPrompt,
           tools: availableAgentTools(await readAreas(runtime.db)),
-          messages: windowed({ ...session, messages }),
-          toolChoice: steps >= maxSteps - 1 ? "none" : "auto",
+          messages: modelMessages,
+          toolChoice: finalStep ? "none" : "auto",
           maxTokens: 8_000,
         },
         options.signal,
       );
     } catch (error) {
       if (options.signal?.aborted) continue;
+      // No key, credit or budget: the turn ends here as a finished turn with
+      // one plain sentence, keeping the cards and pending sources it has, so
+      // a delivery retry replays the answer instead of calling the model.
+      if (error instanceof AiUnavailable && error.persistent) {
+        repairMessages(messages);
+        messages.push({ role: "assistant", content: error.message });
+        return finish(error.message, false);
+      }
       throw error;
     }
     state.steps = steps + 1;

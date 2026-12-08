@@ -5,6 +5,7 @@ import {
   eq,
   exists,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -40,9 +41,18 @@ import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
-import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import {
+  checkTimeChange,
+  isTimeOwner,
+  personalTimeEntities,
+  personalTimeFilter,
+  settings,
+} from "../time/access.ts";
+import { checkProjectBudgets } from "../time/budgets.ts";
+import { iso, range, timeBound, timezone } from "../time/calendar.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
+import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { searchPortfolio } from "./assets.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
@@ -142,6 +152,10 @@ const visibleBallotEvent = sql`(
       and ${s.ideaRound.id}::text = coalesce(${s.event.after}->>'roundId', ${s.event.before}->>'roundId')
   )
 )`;
+/** Pins are personal: only their owner sees or undoes their events. */
+const visiblePinEvent = (actorId: string) => sql`(
+  ${s.event.entity} <> 'doc_pin' or ${s.event.actorId} = ${actorId}
+)`;
 const prime = defineOp({
   name: "prime",
   summary: "Load my work, project context and writing rules.",
@@ -214,6 +228,7 @@ const prime = defineOp({
             ne(s.event.op, primeCheckpoint),
             visibleBallotEvent,
             visibleAreaEvents(areas),
+            visiblePinEvent(ctx.actor.id),
             visibleRequestEvent(ctx),
           ),
         )
@@ -271,6 +286,7 @@ const prime = defineOp({
               eq(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
               visibleBallotEvent,
+              visiblePinEvent(ctx.actor.id),
               visibleRequestEvent(ctx),
             ),
           ),
@@ -528,7 +544,11 @@ const search = defineOp({
           .limit(max),
         areas.wiki
           ? ctx.db
-              .select({ slug: s.doc.slug, title: s.doc.title })
+              .select({
+                slug: s.doc.slug,
+                title: s.doc.title,
+                snippet: docSnippet(query),
+              })
               .from(s.doc)
               .where(
                 and(
@@ -586,6 +606,7 @@ const search = defineOp({
           : { assets: [], wins: [] },
         ctx.db
           .select({
+            id: s.actor.id,
             handle: s.actor.handle,
             name: s.actor.name,
             kind: s.actor.kind,
@@ -604,34 +625,174 @@ const search = defineOp({
           .limit(max),
       ],
     );
-    return { tasks, projects, docs, ideas, ...portfolio, actors };
+    const actorIds = actors.map((a) => a.id);
+    const openByActor = new Map<
+      string,
+      {
+        count: number;
+        tasks: {
+          num: number;
+          title: string;
+          status: (typeof s.status.enumValues)[number];
+          project: string | null;
+        }[];
+      }
+    >();
+    if (actorIds.length) {
+      const assigned = await ctx.db
+        .select({
+          assigneeId: s.task.assigneeId,
+          num: s.task.num,
+          title: s.task.title,
+          status: s.task.status,
+          project: s.project.slug,
+        })
+        .from(s.task)
+        .leftJoin(s.project, eq(s.task.projectId, s.project.id))
+        .where(
+          and(
+            inArray(s.task.assigneeId, actorIds),
+            inArray(s.task.status, [
+              "doing",
+              "todo",
+              "review",
+              "backlog",
+              "draft",
+            ]),
+          ),
+        )
+        .orderBy(
+          sql`case ${s.task.status}
+            when 'doing' then 0
+            when 'todo' then 1
+            when 'review' then 2
+            when 'backlog' then 3
+            else 4 end`,
+          desc(s.task.priority),
+          s.task.num,
+        );
+      for (const row of assigned) {
+        if (!row.assigneeId) continue;
+        const bucket = openByActor.get(row.assigneeId) ?? {
+          count: 0,
+          tasks: [],
+        };
+        bucket.count += 1;
+        if (bucket.tasks.length < 4) {
+          bucket.tasks.push({
+            num: row.num,
+            title: row.title,
+            status: row.status,
+            project: row.project,
+          });
+        }
+        openByActor.set(row.assigneeId, bucket);
+      }
+    }
+    const enrichedActors = actors.map(({ id, ...actor }) => {
+      const bucket = openByActor.get(id);
+      return {
+        ...actor,
+        openCount: bucket?.count ?? 0,
+        openTasks: bucket?.tasks ?? [],
+      };
+    });
+    return {
+      tasks,
+      projects,
+      docs: docs.map((doc) => ({ ...doc, snippet: snippetText(doc.snippet) })),
+      ideas,
+      ...portfolio,
+      actors: enrichedActors,
+    };
   },
 });
 
+/** Up to 200 characters of a page body around the first match, or null. */
+function docSnippet(query: string) {
+  const at = sql`strpos(lower(${s.doc.bodyMd}), ${query.toLowerCase()})`;
+  return sql<string | null>`case when ${at} > 0 then
+    substring(${s.doc.bodyMd} from greatest(1, ${at} - 60) for 200) end`;
+}
+/** The snippet as plain text: Markdown syntax and line breaks removed. */
+function snippetText(snippet: string | null) {
+  if (!snippet) return null;
+  return snippet
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)?/g, "$1")
+    .replace(/^\s*(?:[#>]+|[-*+]|\d+[.)]|- \[[ xX]\])\s+/gm, "")
+    .replace(/[*_`~=]{1,3}|<\/?[A-Za-z][^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const cursor = alias(s.event, "cursor");
+/** The snapshot fields the history feed prints, so search finds what it shows. */
+const historyTextKeys = [
+  "title",
+  "name",
+  "statusText",
+  "label",
+  "sentence",
+  "body",
+  "text",
+  "statement",
+  "hypothesis",
+  "result",
+  "handle",
+] as const;
 
 const historyList = defineOp({
   name: "history.list",
   summary: "Read the audit trail.",
   kind: "read",
   input: z.strictObject({
+    query: z.string().trim().max(160).optional(),
+    lastWeek: z
+      .boolean()
+      .optional()
+      .describe("Previous calendar week in the workspace timezone."),
     actor: actorRef.optional(),
-    agentsOnly: z.boolean().optional().describe("Only agent events."),
+    agentsOnly: z.boolean().optional(),
     project: projectRef.optional(),
     before: recordId.optional().describe("Event ID cursor."),
+    from: timeBound
+      .optional()
+      .describe("Include events from this date or timestamp."),
+    to: timeBound
+      .optional()
+      .describe("Include events up to this date or timestamp."),
     task: taskRef.optional(),
-    entity: z.enum(s.entity.enumValues).optional().describe("Entity type."),
+    entity: z.enum(s.entity.enumValues).optional(),
     entityId: recordId.optional().describe("Entity UUID."),
     limit,
   }),
   async handler(
     ctx,
-    { actor, agentsOnly, project, before, task, entity, entityId, limit },
+    {
+      actor,
+      agentsOnly,
+      project,
+      before,
+      from,
+      to,
+      task,
+      entity,
+      entityId,
+      limit,
+      query,
+      lastWeek,
+    },
   ) {
     const areas = await readAreas(ctx.db);
     const author = actor ? await getActor(ctx, actor, false) : undefined;
     const affectedTask = task ? await getTask(ctx, task) : undefined;
     const scope = project ? await getProject(ctx, project) : undefined;
+    const bounds: { start?: number; end?: number } =
+      from !== undefined || to !== undefined
+        ? range(timezone(ctx), from, to)
+        : {};
+    const zone = ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
+    const monday = sql`date_trunc('week', ${today(ctx)}::date::timestamp)`;
     const rows = await ctx.db
       .select({
         id: s.event.id,
@@ -649,6 +810,12 @@ const historyList = defineOp({
         after: s.event.after,
         revertsId: s.event.revertsId,
         summary: s.event.summary,
+        // Whether a later event reversed this one, whatever the filters hide:
+        // a change from last week that was undone today is not undoable again.
+        reverted: sql<boolean>`exists (
+          select 1 from ${s.event} as undoing
+          where undoing.reverts_id = ${s.event.id}
+        )`,
       })
       .from(s.event)
       .leftJoin(s.actor, eq(s.actor.id, s.event.actorId))
@@ -657,10 +824,40 @@ const historyList = defineOp({
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
           visibleAreaEvents(areas),
+          lastWeek
+            ? sql`${s.event.at} >= ((${monday} - interval '7 days') at time zone ${zone}) and ${s.event.at} < (${monday} at time zone ${zone})`
+            : undefined,
+          query
+            ? or(
+                ...[
+                  s.event.summary,
+                  s.event.op,
+                  s.actor.name,
+                  s.actor.handle,
+                  // What the feed shows besides the summary: the names, titles
+                  // and texts inside both snapshots.
+                  ...[s.event.before, s.event.after].flatMap((snapshot) =>
+                    historyTextKeys.map((key) => sql`${snapshot}->>${key}`),
+                  ),
+                ].map((field) => searchLike(field, query)),
+              )
+            : undefined,
+          visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
+          // Background AI (budget, models, notices with amounts) is the human
+          // owner's: nobody else, not even the owner's agents, reads it.
+          ctx.actor.kind === "human" && ctx.actor.role === "owner"
+            ? undefined
+            : sql`not (${s.event.entity} in ('workspace_setting', 'ai_tier') or ${s.event.op} like 'ai.%')`,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
+          bounds.start !== undefined
+            ? gte(s.event.at, iso(bounds.start))
+            : undefined,
+          bounds.end !== undefined
+            ? lt(s.event.at, iso(bounds.end))
+            : undefined,
           before
             ? sql`(${s.event.at}, ${s.event.createdAt}, ${s.event.id}) <
                 (${ctx.db
@@ -679,6 +876,7 @@ const historyList = defineOp({
             : undefined,
           entity ? eq(s.event.entity, entity) : undefined,
           entityId ? eq(s.event.entityId, entityId) : undefined,
+          await personalTimeFilter(ctx),
           affectedTask
             ? or(
                 eq(s.event.entityId, affectedTask.id),
@@ -788,6 +986,7 @@ const revert = defineOp({
         and(
           eq(s.event.id, id),
           ne(s.event.op, primeCheckpoint),
+          visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
         ),
       );
@@ -803,6 +1002,7 @@ const revert = defineOp({
             "client",
             "removed_login",
             "worker",
+            "invitation",
           ].includes(c.entity),
         ))
     ) {
@@ -853,6 +1053,7 @@ const revert = defineOp({
       event.changes.some(
         (change) =>
           change.entity === "removed_login" ||
+          change.entity === "invitation" ||
           (change.entity === "actor" &&
             (change.before ?? change.after)?.kind === "human" &&
             (change.before === null ||
@@ -907,6 +1108,8 @@ const revert = defineOp({
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
       if (change.irreversible) continue;
+      // The AI budget and model choice are the owner's alone.
+      if (["workspace_setting", "ai_tier"].includes(change.entity)) owner(ctx);
       if (change.entity === "time_entry") {
         if (!money && event.op === "time.rerate")
           forbidden("Ask the workspace owner to reverse a rate change.");
@@ -923,12 +1126,20 @@ const revert = defineOp({
       if (
         !money &&
         (["client", "time_settings"].includes(change.entity) ||
+          (personalTimeEntities.includes(change.entity) &&
+            (change.before ?? change.after)?.actorId !==
+              (ctx.actor.ownerId ?? ctx.actor.id)) ||
           (change.entity === "time_week" &&
             ((event.op !== "time.submit" && event.op !== "time.copy_week") ||
               (change.before ?? change.after)?.actorId !==
                 (ctx.actor.ownerId ?? ctx.actor.id))) ||
           (["actor", "project"].includes(change.entity) &&
-            ["hourlyRateCents", "costRateCents", "dailyCapacityMinutes"].some(
+            [
+              "hourlyRateCents",
+              "costRateCents",
+              "dailyCapacityMinutes",
+              "budgetCents",
+            ].some(
               (field) =>
                 (change.before?.[field] ?? null) !==
                 (change.after?.[field] ?? null),
@@ -1308,6 +1519,14 @@ const sweep = defineOp({
     await sweepRoutines(ctx);
     await sweepRequests(ctx);
     await expireCredentials(ctx);
+    if (areas.time) {
+      const timeGuardrails = await sweepTimeGuardrails(ctx);
+      const budgetAlerts = await checkProjectBudgets(ctx, undefined, true);
+      result.notified +=
+        timeGuardrails.remindersSent +
+        timeGuardrails.runawayAlertsSent +
+        budgetAlerts.alertsSent;
+    }
     return result;
   },
 });

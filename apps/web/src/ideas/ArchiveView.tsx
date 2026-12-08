@@ -346,8 +346,9 @@ export function ArchiveView({
                     Meinung
                   </span>
                   {item.avgWert !== null && (
-                    <span className="ml-auto tabular font-mono">
-                      W{item.avgWert}·A{item.avgAufwand}·S{item.avgSicherheit}
+                    <span className="ml-auto tabular">
+                      Wert {item.avgWert} · Aufwand {item.avgAufwand} ·
+                      Sicherheit {item.avgSicherheit}
                     </span>
                   )}
                 </div>

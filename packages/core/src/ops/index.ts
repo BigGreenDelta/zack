@@ -7,14 +7,24 @@ import { visibleRecordFields } from "../db/record-areas.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { absenceOps } from "../time/absences.ts";
 import { audit, overview } from "../time/audit.ts";
+import { budgetOps } from "../time/budgets.ts";
+import { bulkOps } from "../time/bulk.ts";
 import { timeExport } from "../time/export.ts";
+import { favouriteOps } from "../time/favourites.ts";
 import { gridOps } from "../time/grid.ts";
 import { importOps } from "../time/import.ts";
+import { invoiceOps } from "../time/invoice.ts";
 import { masterOps } from "../time/master.ts";
+import { parseOps } from "../time/parse.ts";
+import { timeParse } from "../time/parse-date.ts";
+import { preferenceOps } from "../time/preferences.ts";
 import { report } from "../time/report.ts";
+import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { aiOps } from "./ai.ts";
 import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
@@ -26,6 +36,7 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { invitationOps } from "./invitations.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -38,6 +49,7 @@ import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { wikiOps } from "./wiki.ts";
 import { workerOps } from "./workers.ts";
 
 export const operations = [
@@ -45,8 +57,10 @@ export const operations = [
   ...areaOps,
   ...collaborationOps,
   ...projectOps,
+  ...wikiOps,
   ...sourceOps,
   ...peopleOps,
+  ...invitationOps,
   ...removeActorOps,
   ...deleteContentOps,
   ...deleteIdeaOps,
@@ -57,18 +71,28 @@ export const operations = [
   ...workerOps,
   ...masterOps,
   ...trackingOps,
+  ...parseOps,
   ...gridOps,
   ...workflowOps,
+  ...invoiceOps,
+  ...preferenceOps,
+  ...favouriteOps,
+  ...bulkOps,
+  ...absenceOps,
+  ...budgetOps,
+  ...signalOps,
   report,
   audit,
   overview,
   timeExport,
+  timeParse,
   ...importOps,
   ...docsOps((): ManifestEntry[] => manifest),
   ...ideaOps,
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...aiOps,
   ...requestOps,
   getSecret,
   revokeSecret,

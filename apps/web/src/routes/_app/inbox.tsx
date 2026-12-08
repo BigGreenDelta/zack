@@ -8,6 +8,7 @@ import { shellQueries } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { taskQuery } from "../../tasks/queries";
 import { InboxTime } from "../../time/InboxTime";
+import { isTimeRecord } from "../../time/inbox-records";
 
 export const Route = createFileRoute("/_app/inbox")({
   validateSearch: (search: Record<string, unknown>): { r?: string } =>
@@ -33,7 +34,9 @@ export const Route = createFileRoute("/_app/inbox")({
 
 function Inbox() {
   const { r } = Route.useSearch();
-  const items = useQuery(shellQueries.inbox).data ?? [];
+  const all = useQuery(shellQueries.inbox).data ?? [];
+  // Records are noted, not counted: only what waits for you counts.
+  const items = all.filter((item) => !isTimeRecord(item));
   const review = items.find((item) => item.reviewAreas);
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
@@ -47,7 +50,7 @@ function Inbox() {
       />
       <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
         <PushHint unread={items.length} />
-        <InboxTime items={items} />
+        <InboxTime items={all} />
         <RequestCards items={items} selected={r} />
         {((!review && !r && !items.some((item) => item.requestId)) ||
           buildCards(items).length > 0) && <CardStack items={items} />}
