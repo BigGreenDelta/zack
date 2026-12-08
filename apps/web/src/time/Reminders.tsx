@@ -1,9 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  GERMAN_STATE_NAMES,
-  GERMAN_STATES,
-  type GermanState,
-} from "@zack/core";
+import type { GermanState } from "@zack/core";
 import { type FormEvent, useId, useState } from "react";
 import type { InboxItem } from "../inbox/model";
 import { errorText, opQuery } from "../lib/api";
@@ -16,10 +12,28 @@ import { useTimeSettings, useTimeWrite } from "./actions";
 import { ChoiceField } from "./Report";
 import { Quiet, TimeSection } from "./ui";
 
-const stateOptions: [string, string][] = GERMAN_STATES.map((code) => [
-  code,
-  `${code} · ${GERMAN_STATE_NAMES[code]}`,
-]);
+const stateNames: Record<GermanState, string> = {
+  BW: "Baden-Württemberg",
+  BY: "Bayern",
+  BE: "Berlin",
+  BB: "Brandenburg",
+  HB: "Bremen",
+  HH: "Hamburg",
+  HE: "Hessen",
+  MV: "Mecklenburg-Vorpommern",
+  NI: "Niedersachsen",
+  NW: "Nordrhein-Westfalen",
+  RP: "Rheinland-Pfalz",
+  SL: "Saarland",
+  SN: "Sachsen",
+  ST: "Sachsen-Anhalt",
+  SH: "Schleswig-Holstein",
+  TH: "Thüringen",
+};
+
+const stateOptions: [string, string][] = (
+  Object.keys(stateNames) as GermanState[]
+).map((code) => [code, `${code} · ${stateNames[code]}`]);
 
 export function ReminderSettings() {
   const me = useMe();
@@ -208,7 +222,7 @@ function ReminderForm({
           options={[
             [
               "",
-              `Arbeitsbereich (${workspaceState} · ${GERMAN_STATE_NAMES[workspaceState as GermanState] ?? workspaceState})`,
+              `Arbeitsbereich (${workspaceState} · ${stateNames[workspaceState as GermanState] ?? workspaceState})`,
             ],
             ...stateOptions,
           ]}
