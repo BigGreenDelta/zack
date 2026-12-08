@@ -240,3 +240,16 @@ export function WeightGlyph({
     </svg>
   );
 }
+
+export const IconMic = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="5.8" y="2" width="4.4" height="7.8" rx="2.2" />
+    <path d="M3.5 7.7a4.5 4.5 0 0 0 9 0M8 12.2v2M6 14.2h4" />
+  </Icon>
+);
+
+export const IconPin = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="m8 2 6 6-2 1-2 3-6-6 3-2zM7 9l-4 4" />
+  </Icon>
+);

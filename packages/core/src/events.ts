@@ -46,6 +46,7 @@ const tables = {
   timeline: s.timelineEntry,
   source: s.source,
   file: s.file,
+  push_subscription: s.pushSubscription,
   agent_run: s.agentRun,
 };
 type Entity = keyof typeof tables;
@@ -65,6 +66,7 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     const { lastUsedAt: _lastUsedAt, ...rest } = row;
     return rest;
   }
+  if (entity === "push_subscription") return { id: row.id };
   if (entity === "file") {
     const { data: _data, ...rest } = row;
     return rest;
@@ -173,6 +175,8 @@ export class Audit {
 
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id, before, after } = change;
+    if (entity === "push_subscription")
+      conflict("Manage push devices through the push operations.");
     const table: Identifiable = tables[entity];
     const [current] = await this.db
       .select()

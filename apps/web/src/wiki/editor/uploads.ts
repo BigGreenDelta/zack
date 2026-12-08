@@ -1,24 +1,6 @@
 import type { Editor } from "@tiptap/core";
+import { uploadFile } from "../../lib/upload";
 import { toast } from "../../ui/Toast";
-
-const maxFileSize = 10 * 1024 * 1024;
-
-type Uploaded = { id: string; name: string; mime: string };
-
-/** `POST /api/v1/files` (multipart, field `file`). */
-export async function uploadFile(file: File): Promise<Uploaded> {
-  if (file.size > maxFileSize)
-    throw new Error("Dateien dürfen höchstens 10 MB groß sein.");
-  const body = new FormData();
-  body.append("file", file, file.name);
-  const response = await fetch("/api/v1/files", { method: "POST", body }).catch(
-    () => null,
-  );
-  const result = await response?.json().catch(() => null);
-  if (!response?.ok || !result?.ok)
-    throw new Error(result?.error?.message ?? "Hochladen fehlgeschlagen.");
-  return result.data;
-}
 
 /** Images the browser shows from an `octet-stream` download (no SVG). */
 const showable = /^image\/(png|jpe?g|gif|webp|avif)$/;

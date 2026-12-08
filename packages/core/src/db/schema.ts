@@ -151,6 +151,7 @@ export const entity = pgEnum("event_entity", [
   "inbox_item",
   "api_token",
   "file",
+  "push_subscription",
   "agent_run",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
@@ -169,11 +170,13 @@ export const sourceKind = pgEnum("source_kind", [
   "slack",
   "mail",
   "manual",
+  "voice",
 ]);
 export const sourceStatus = pgEnum("source_status", [
   "processing",
   "ready",
   "failed",
+  "untranscribed",
 ]);
 
 export const actor = pgTable(
@@ -249,6 +252,9 @@ export const source = pgTable(
       .references(() => actor.id),
     status: sourceStatus("status").notNull().default("processing"),
     error: text("error"),
+    voiceFileId: uuid("voice_file_id")
+      .unique()
+      .references(() => file.id),
   },
   (t) => [index().on(t.projectId)],
 );
@@ -273,6 +279,7 @@ export const task = pgTable(
     dueOn: date("due_on"),
     expiresAt: time("expires_at"),
     options: text("options").array(),
+    askedBy: uuid("asked_by").references(() => actor.id),
     answer: text("answer"),
     answerBy: uuid("answer_by").references(() => actor.id),
     blocker: text("blocker"),
@@ -406,6 +413,22 @@ export const inboxItem = pgTable(
     index().on(t.actorId, t.clearedAt),
     index().on(t.taskId, t.kind, t.clearedAt),
   ],
+);
+// Web Push browser registrations belong to one human actor.
+export const pushSubscription = pgTable(
+  "push_subscription",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    device: text("device").notNull(),
+  },
+  (t) => [index().on(t.actorId)],
 );
 export type Snapshot = Record<string, unknown>;
 export type ChangeEntity = (typeof entity.enumValues)[number] | "doc_version";

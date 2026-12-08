@@ -10,6 +10,7 @@ import type { OpContext } from "./define.ts";
 import { stamp } from "./fields.ts";
 import { peopleOps } from "./people.ts";
 import { projectOps } from "./projects.ts";
+import { pushOps } from "./push.ts";
 import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
@@ -21,6 +22,7 @@ export const operations = [
   ...projectOps,
   ...sourceOps,
   ...peopleOps,
+  ...pushOps,
   ...systemOps,
   ...runOps,
 ] as const;

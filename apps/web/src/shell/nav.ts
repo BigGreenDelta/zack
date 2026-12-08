@@ -6,6 +6,7 @@ import {
   IconFolder,
   IconHistory,
   IconInbox,
+  IconPin,
   IconSpark,
   IconTeam,
   IconToday,
@@ -17,6 +18,7 @@ export type NavItem = {
     | "/"
     | "/inbox"
     | "/backlog"
+    | "/pinnwand"
     | "/projekte"
     | "/alle"
     | "/team"
@@ -31,6 +33,7 @@ export type NavItem = {
 /** Every destination of SPEC §8, in rail order. */
 export const primaryNav: NavItem[] = [
   { to: "/", label: "Heute", icon: IconToday, shortcut: "nav.heute" },
+  { to: "/pinnwand", label: "Pinnwand", icon: IconPin },
   { to: "/inbox", label: "Inbox", icon: IconInbox, shortcut: "nav.inbox" },
   {
     to: "/backlog",

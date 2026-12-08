@@ -22,6 +22,7 @@ import { Route as AppAgentsRouteImport } from './routes/_app/agents'
 import { Route as AppAlleRouteImport } from './routes/_app/alle'
 import { Route as AppBacklogRouteImport } from './routes/_app/backlog'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
+import { Route as AppPinnwandRouteImport } from './routes/_app/pinnwand'
 import { Route as AppStyleguideRouteImport } from './routes/_app/styleguide'
 import { Route as AppTeamRouteImport } from './routes/_app/team'
 import { Route as AppVerlaufRouteImport } from './routes/_app/verlauf'
@@ -104,6 +105,11 @@ const AppBacklogRoute = AppBacklogRouteImport.update({
 const AppInboxRoute = AppInboxRouteImport.update({
   id: '/inbox',
   path: '/inbox',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppPinnwandRoute = AppPinnwandRouteImport.update({
+  id: '/pinnwand',
+  path: '/pinnwand',
   getParentRoute: () => AppRoute,
 } as any)
 const AppStyleguideRoute = AppStyleguideRouteImport.update({
@@ -216,6 +222,7 @@ export interface FileRoutesByFullPath {
   '/alle': typeof AppAlleRoute
   '/backlog': typeof AppBacklogRoute
   '/inbox': typeof AppInboxRoute
+  '/pinnwand': typeof AppPinnwandRoute
   '/styleguide': typeof AppStyleguideRoute
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
@@ -248,6 +255,7 @@ export interface FileRoutesByTo {
   '/alle': typeof AppAlleRoute
   '/backlog': typeof AppBacklogRoute
   '/inbox': typeof AppInboxRoute
+  '/pinnwand': typeof AppPinnwandRoute
   '/styleguide': typeof AppStyleguideRoute
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
@@ -283,6 +291,7 @@ export interface FileRoutesById {
   '/_app/alle': typeof AppAlleRoute
   '/_app/backlog': typeof AppBacklogRoute
   '/_app/inbox': typeof AppInboxRoute
+  '/_app/pinnwand': typeof AppPinnwandRoute
   '/_app/styleguide': typeof AppStyleguideRoute
   '/_app/team': typeof AppTeamRoute
   '/_app/verlauf': typeof AppVerlaufRoute
@@ -319,6 +328,7 @@ export interface FileRouteTypes {
     | '/alle'
     | '/backlog'
     | '/inbox'
+    | '/pinnwand'
     | '/styleguide'
     | '/team'
     | '/verlauf'
@@ -351,6 +361,7 @@ export interface FileRouteTypes {
     | '/alle'
     | '/backlog'
     | '/inbox'
+    | '/pinnwand'
     | '/styleguide'
     | '/team'
     | '/verlauf'
@@ -385,6 +396,7 @@ export interface FileRouteTypes {
     | '/_app/alle'
     | '/_app/backlog'
     | '/_app/inbox'
+    | '/_app/pinnwand'
     | '/_app/styleguide'
     | '/_app/team'
     | '/_app/verlauf'
@@ -518,6 +530,13 @@ declare module '@tanstack/react-router' {
       path: '/inbox'
       fullPath: '/inbox'
       preLoaderRoute: typeof AppInboxRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/pinnwand': {
+      id: '/_app/pinnwand'
+      path: '/pinnwand'
+      fullPath: '/pinnwand'
+      preLoaderRoute: typeof AppPinnwandRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/styleguide': {
@@ -662,6 +681,7 @@ interface AppRouteChildren {
   AppAlleRoute: typeof AppAlleRoute
   AppBacklogRoute: typeof AppBacklogRoute
   AppInboxRoute: typeof AppInboxRoute
+  AppPinnwandRoute: typeof AppPinnwandRoute
   AppStyleguideRoute: typeof AppStyleguideRoute
   AppTeamRoute: typeof AppTeamRoute
   AppVerlaufRoute: typeof AppVerlaufRoute
@@ -678,6 +698,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppAlleRoute: AppAlleRoute,
   AppBacklogRoute: AppBacklogRoute,
   AppInboxRoute: AppInboxRoute,
+  AppPinnwandRoute: AppPinnwandRoute,
   AppStyleguideRoute: AppStyleguideRoute,
   AppTeamRoute: AppTeamRoute,
   AppVerlaufRoute: AppVerlaufRoute,

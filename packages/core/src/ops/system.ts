@@ -6,6 +6,7 @@ import {
   exists,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lt,
   lte,
@@ -16,12 +17,12 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
-import { visibleInboxItems } from "./collaboration.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,
@@ -459,13 +460,22 @@ const revert = defineOp({
           change.entity === "source" &&
           change.before &&
           change.after &&
-          change.before.status !== change.after.status,
+          (change.before.status !== change.after.status ||
+            (change.before.kind === "voice" &&
+              change.before.text !== change.after.text)),
       )
     )
       conflict(
         "Source processing cannot be reverted. Reject the drafts individually or use source.retry for a failed source.",
       );
     for (const change of event.changes) {
+      if (change.entity === "file" && !change.before) {
+        const [memo] = await ctx.db
+          .select({ id: s.source.id })
+          .from(s.source)
+          .where(eq(s.source.voiceFileId, change.id));
+        if (memo) conflict("The file is attached to a voice memo.");
+      }
       if (
         change.entity === "task" &&
         change.before &&
@@ -557,6 +567,7 @@ const sweep = defineOp({
       .where(
         and(
           eq(s.task.status, "todo"),
+          isNotNull(s.task.assigneeId),
           lt(s.task.plannedOn, today(ctx, true)),
           or(isNull(s.task.dueOn), gt(s.task.dueOn, dueSoon)),
         ),
