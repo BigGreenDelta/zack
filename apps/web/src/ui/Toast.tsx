@@ -28,9 +28,25 @@ export function Toaster() {
   );
 }
 
+let newestUndo: { run: () => void; expires: number } | undefined;
+
+export function undoVisibleToast() {
+  if (!newestUndo || newestUndo.expires < Date.now()) return false;
+  newestUndo.run();
+  return true;
+}
+
 /** A toast with an undo action; the `Z` key does the same. */
 export function undoToast(message: string, undo: () => void) {
-  return sonner(message, {
+  let ran = false;
+  const run = () => {
+    if (ran) return;
+    ran = true;
+    if (newestUndo?.run === run) newestUndo = undefined;
+    sonner.dismiss(id);
+    undo();
+  };
+  const id = sonner(message, {
     duration: 6000,
     action: {
       label: (
@@ -38,9 +54,11 @@ export function undoToast(message: string, undo: () => void) {
           Rückgängig <Kbd shortcut="undo" />
         </>
       ),
-      onClick: undo,
+      onClick: run,
     },
   });
+  newestUndo = { run, expires: Date.now() + 6000 };
+  return id;
 }
 
 export const toast = sonner;

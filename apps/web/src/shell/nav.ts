@@ -3,6 +3,7 @@ import type { ShortcutId } from "../keyboard/shortcuts";
 import {
   IconAll,
   IconBacklog,
+  IconClock,
   IconFolder,
   IconHistory,
   IconInbox,
@@ -18,6 +19,7 @@ export type NavItem = {
     | "/"
     | "/inbox"
     | "/backlog"
+    | "/zeit"
     | "/pinnwand"
     | "/projekte"
     | "/alle"
@@ -41,6 +43,7 @@ export const primaryNav: NavItem[] = [
     icon: IconBacklog,
     shortcut: "nav.backlog",
   },
+  { to: "/zeit", label: "Zeit", icon: IconClock, shortcut: "nav.zeit" },
 ];
 export const projectsNav: NavItem = {
   to: "/projekte",

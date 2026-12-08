@@ -1,16 +1,23 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found } from "../errors.ts";
+import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { EventBus } from "../events.ts";
+import { isTimeOwner, timeOwner } from "../time/access.ts";
+import { capacity, cents } from "../time/master.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, human, owner, recordId, stamp } from "./fields.ts";
 
-export function publicActor(actor: Actor) {
-  const { userId: _userId, ...profile } = actor;
-  return profile;
+export function publicActor(actor: Actor, money: boolean) {
+  const { userId, hourlyRateCents, costRateCents, inviteEmail, ...profile } =
+    actor;
+  return {
+    ...profile,
+    signedIn: userId !== null,
+    ...(money ? { hourlyRateCents, costRateCents, inviteEmail } : {}),
+  };
 }
 
 async function actorForUser(db: Db, userId: string) {
@@ -21,9 +28,25 @@ async function actorForUser(db: Db, userId: string) {
   return actor;
 }
 
+export async function availableHandle(
+  value: string,
+  exists: (handle: string) => Promise<boolean>,
+) {
+  const base =
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 68) || "user";
+  let handle = base;
+  let suffix = 2;
+  while (await exists(handle)) handle = `${base}-${suffix++}`;
+  return handle;
+}
+
 export async function provisionActor(
   db: Db,
-  user: { id: string; email: string; name: string },
+  user: { id: string; email: string; name: string; emailVerified?: boolean },
   bus?: EventBus,
 ) {
   const existing = await actorForUser(db, user.id);
@@ -31,42 +54,48 @@ export async function provisionActor(
   const result = await writeTransaction(db, async (tx) => {
     const concurrent = await actorForUser(tx, user.id);
     if (concurrent) return { actor: concurrent, events: [] };
+    const [invite] = await tx
+      .select()
+      .from(s.actor)
+      .where(
+        and(
+          eq(s.actor.kind, "human"),
+          isNull(s.actor.userId),
+          sql`lower(${s.actor.inviteEmail}) = lower(${user.email})`,
+        ),
+      );
+    if (invite && user.emailVerified !== true)
+      forbidden("Verify your email address to claim the invited person.");
     const [first] = await tx
       .select()
       .from(s.actor)
       .where(eq(s.actor.kind, "human"))
       .limit(1);
-    const base =
-      user.email
-        .split("@")[0]
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")
-        .slice(0, 68) || "user";
-    let handle = base;
-    let suffix = 2;
-    while (
-      (
-        await tx
-          .select({ id: s.actor.id })
-          .from(s.actor)
-          .where(eq(s.actor.handle, handle))
-      ).length
-    ) {
-      handle = `${base}-${suffix++}`;
-    }
+    const handle = await availableHandle(
+      user.email.split("@")[0],
+      async (handle) =>
+        !!(await tx.query.actor.findFirst({
+          where: eq(s.actor.handle, handle),
+        })),
+    );
     const now = new Date().toISOString();
-    const [actor] = await tx
-      .insert(s.actor)
-      .values({
-        kind: "human",
-        userId: user.id,
-        name: user.name || handle,
-        handle,
-        role: first ? "member" : "owner",
-        createdAt: now,
-      })
-      .returning();
+    const [actor] = invite
+      ? await tx
+          .update(s.actor)
+          .set({ userId: user.id, inviteEmail: null })
+          .where(eq(s.actor.id, invite.id))
+          .returning()
+      : await tx
+          .insert(s.actor)
+          .values({
+            kind: "human",
+            userId: user.id,
+            name: user.name || handle,
+            handle,
+            role: first ? "member" : "owner",
+            createdAt: now,
+          })
+          .returning();
     await tx.insert(s.event).values({
       at: now,
       actorId: actor.id,
@@ -74,9 +103,11 @@ export async function provisionActor(
       op: "actor.provision",
       entity: "actor",
       entityId: actor.id,
-      before: null,
+      before: invite ?? null,
       after: actor,
-      changes: [{ entity: "actor", id: actor.id, before: null, after: actor }],
+      changes: [
+        { entity: "actor", id: actor.id, before: invite ?? null, after: actor },
+      ],
       summary: "Provisioned a signed-in human.",
     });
     return {
@@ -137,7 +168,7 @@ const me = defineOp({
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    return publicActor(ctx.actor);
+    return publicActor(ctx.actor, await isTimeOwner(ctx));
   },
 });
 const list = defineOp({
@@ -159,7 +190,8 @@ const list = defineOp({
         ),
       )
       .orderBy(s.actor.handle);
-    return actors.map(publicActor);
+    const money = await isTimeOwner(ctx);
+    return actors.map((actor) => publicActor(actor, money));
   },
 });
 const update = defineOp({
@@ -173,6 +205,18 @@ const update = defineOp({
     name: name.optional(),
     color,
     disabled: z.boolean().optional().describe("Disable or reenable the actor."),
+    hourlyRateCents: cents
+      .nullable()
+      .optional()
+      .describe("Person hourly billing rate in cents."),
+    costRateCents: cents
+      .nullable()
+      .optional()
+      .describe("Person hourly cost rate in cents."),
+    dailyCapacityMinutes: capacity
+      .nullable()
+      .optional()
+      .describe("Capacity per workday, or null for the workspace default."),
     slackUserId: z
       .string()
       .max(100)
@@ -181,9 +225,28 @@ const update = defineOp({
       .describe("Linked Slack user ID."),
   }),
   async handler(ctx, { handle, newHandle, disabled, ...values }) {
-    human(ctx);
+    const timeFields =
+      values.hourlyRateCents !== undefined ||
+      values.costRateCents !== undefined ||
+      values.dailyCapacityMinutes !== undefined;
+    if (timeFields) await timeOwner(ctx);
+    const timeOnly =
+      timeFields &&
+      newHandle === undefined &&
+      disabled === undefined &&
+      values.name === undefined &&
+      values.color === undefined &&
+      values.slackUserId === undefined;
+    if (!timeOnly) human(ctx);
     const actor = await getActor(ctx, handle, false);
-    if (actor.id !== ctx.actor.id && actor.ownerId !== ctx.actor.id) owner(ctx);
+    if (timeFields && actor.kind !== "human")
+      validation("Choose a human actor for time rates and capacity.");
+    if (
+      !timeOnly &&
+      actor.id !== ctx.actor.id &&
+      actor.ownerId !== ctx.actor.id
+    )
+      owner(ctx);
     if (disabled && actor.role === "owner")
       conflict("The workspace owner cannot be disabled.");
     if (disabled !== undefined && actor.kind === "human") owner(ctx);
@@ -194,6 +257,7 @@ const update = defineOp({
         disabledAt:
           disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
       }),
+      await isTimeOwner(ctx),
     );
   },
 });
@@ -221,6 +285,7 @@ const agent = defineOp({
         ownerId: person.id,
         kind: "agent",
       }),
+      await isTimeOwner(ctx),
     );
   },
 });

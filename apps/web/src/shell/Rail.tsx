@@ -2,6 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
 import { type Project, tierLabel, tiers } from "../tasks/model";
+import { ShellTimer } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
@@ -216,7 +217,13 @@ function RailNewTask() {
 }
 
 /** The left rail: wordmark, search, destinations, projects by tier, current user. */
-export function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
+export function Rail({
+  inDrawer = false,
+  onTimer,
+}: {
+  inDrawer?: boolean;
+  onTimer?: () => void;
+}) {
   const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
   return (
@@ -297,6 +304,14 @@ export function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
         </ul>
       </div>
 
+      <div className="mt-2 rail-collapsed:hidden">
+        <ShellTimer onStart={onTimer} />
+      </div>
+      {!inDrawer && (
+        <div className="mt-2 hidden rail-collapsed:flex rail-collapsed:justify-center">
+          <ShellTimer collapsed />
+        </div>
+      )}
       {!inDrawer && <RailNewTask />}
       <div className={inDrawer ? "mt-3" : "mt-2"}>
         <CurrentUser />
