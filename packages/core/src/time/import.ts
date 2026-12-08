@@ -16,7 +16,7 @@ import {
 } from "../ops/fields.ts";
 import { availableHandle } from "../ops/people.ts";
 import {
-  checkTimeSnapshot,
+  checkTimeChange,
   frozenReason,
   linkedWeek,
   rates,
@@ -505,8 +505,7 @@ const revertImport = defineOp({
       if (!record) validation("Pass only Clockify import event IDs.");
       for (const change of [...record.changes].reverse()) {
         if (change.entity === "time_entry") {
-          await checkTimeSnapshot(ctx, change.before, config);
-          await checkTimeSnapshot(ctx, change.after, config);
+          await checkTimeChange(ctx, change, config);
         }
         await ctx.audit.reverse(change, ctx.actor.kind);
       }

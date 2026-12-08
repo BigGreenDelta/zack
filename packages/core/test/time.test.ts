@@ -221,7 +221,8 @@ it("S20 rejects a stale stop, then targets the displayed timer and its undo", as
 
 it("S15 freezes lock dates, approved weeks and invoiced entries and restores decisions", async () => {
   const values = { project: "time-test", date: "2026-04-06", duration: 60 };
-  const entry = await callOp(ctx(member), "time.add", values);
+  const created = await invokeOpWithEvents(ctx(member), "time.add", values);
+  const entry = created.data as { id: string };
   await callOp(ctx(ownerAgent), "time.settings_update", {
     lockedUntil: values.date,
   });
@@ -279,6 +280,11 @@ it("S15 freezes lock dates, approved weeks and invoiced entries and restores dec
       callOp(ctx(editor), "time.delete", { id: entry.id }),
     ).rejects.toThrow("time.uninvoice");
   }
+  await expect(
+    callOp(ctx(), "history.revert", {
+      id: created.events?.[0] as string,
+    }),
+  ).rejects.toThrow("time.uninvoice");
   await callOp(ctx(), "history.revert", { id: invoiced.events?.[0] as string });
   await callOp(ctx(member), "time.delete", { id: entry.id });
 });

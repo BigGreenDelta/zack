@@ -23,7 +23,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
-import { checkTimeSnapshot, isTimeOwner, settings } from "../time/access.ts";
+import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { defineOp } from "./define.ts";
 import {
@@ -487,8 +487,7 @@ const revert = defineOp({
           (event.op !== "time.invoice" && event.op !== "time.uninvoice")
         ) {
           const config = await settings(ctx);
-          await checkTimeSnapshot(ctx, change.before, config);
-          await checkTimeSnapshot(ctx, change.after, config);
+          await checkTimeChange(ctx, change, config);
         }
       }
       if (

@@ -113,20 +113,26 @@ export async function linkedWeek(
   );
 }
 
-export async function checkTimeSnapshot(
+export async function checkTimeChange(
   ctx: OpContext,
-  snapshot: Record<string, unknown> | null,
+  change: s.Change,
   config: Settings,
 ) {
-  if (!snapshot) return;
-  await checkEditable(
-    ctx,
-    {
-      actorId: String(snapshot.actorId),
-      startedAt: String(snapshot.startedAt),
-      endedAt: snapshot.endedAt ? String(snapshot.endedAt) : null,
-      invoiceRef: snapshot.invoiceRef ? String(snapshot.invoiceRef) : null,
-    },
-    config,
-  );
+  const entry = await ctx.db.query.timeEntry.findFirst({
+    where: (e, { eq }) => eq(e.id, change.id),
+  });
+  if (entry) await checkEditable(ctx, entry, config);
+  for (const snapshot of [change.before, change.after]) {
+    if (!snapshot) continue;
+    await checkEditable(
+      ctx,
+      {
+        actorId: String(snapshot.actorId),
+        startedAt: String(snapshot.startedAt),
+        endedAt: snapshot.endedAt ? String(snapshot.endedAt) : null,
+        invoiceRef: snapshot.invoiceRef ? String(snapshot.invoiceRef) : null,
+      },
+      config,
+    );
+  }
 }

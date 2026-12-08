@@ -144,10 +144,10 @@ export function freezeReason(
         );
   const label = entry.invoiceRef
     ? `Abgerechnet · ${entry.invoiceRef}. Zum Bearbeiten Abrechnung aufheben.`
-    : week
-      ? `Freigegeben · KW ${weekNumber(week)}. Zum Bearbeiten Woche wieder öffnen.`
-      : config?.lockedUntil && first <= config.lockedUntil
-        ? `Gesperrt bis ${dayLabel(config.lockedUntil)}. Zum Bearbeiten Sperrdatum ändern.`
+    : config?.lockedUntil && first <= config.lockedUntil
+      ? `Gesperrt bis ${dayLabel(config.lockedUntil)}. Zum Bearbeiten Sperrdatum ändern.`
+      : week
+        ? `Freigegeben · KW ${weekNumber(week)}. Zum Bearbeiten Woche wieder öffnen.`
         : null;
   return { label, frozen: Boolean(label) };
 }
