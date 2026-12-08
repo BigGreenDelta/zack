@@ -1,10 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { AgentList, allAgentsQuery } from "../../agents/AgentList";
+import { Autonomy } from "../../agents/Autonomy";
 import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
 import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
-import { RequestLog } from "../../inbox/RequestCards";
+import { HandoffLog } from "../../inbox/RequestCards";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/agents")({
@@ -82,10 +83,11 @@ function Agents() {
           title="Agents"
           hint="Jeder Agent hat ein eigenes Kürzel und eigene Tokens. So siehst du im Verlauf, wer was getan hat."
         >
+          <Autonomy />
           <AgentList requested={neu === true} />
         </Section>
-        <Section id="agent-requests" title="Offene Anfragen">
-          <RequestLog />
+        <Section id="agent-handoffs" title="Übergaben">
+          <HandoffLog />
         </Section>
         <Section
           id="my-tokens"

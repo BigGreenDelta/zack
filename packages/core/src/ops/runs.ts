@@ -230,7 +230,6 @@ const start = defineOp({
     );
     await authorizeActionDispatch(ctx, payload, {
       taskId: task.id,
-      background: true,
     });
     const { executor, runner, minutes } = input;
     const deadline = new Date(

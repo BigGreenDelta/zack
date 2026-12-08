@@ -71,7 +71,7 @@ export async function runNotify(
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
   let requestId: string | undefined;
-  let handoffDecisions: ("once" | "always" | "deny")[] = [];
+  let handoffDecisions: ("once" | "deny")[] = [];
 
   if (typeof payload.event === "string") {
     const [event] = await db
@@ -166,12 +166,9 @@ export async function runNotify(
         ];
       } else if (row.action) options = ["Erledigt"];
       else if (row.handoff && target) {
-        handoffDecisions = row.handoff.capability
-          ? ["once", "always", "deny"]
-          : ["once", "deny"];
+        handoffDecisions = ["once", "deny"];
         const labels = {
           once: "Einmal erlauben",
-          always: "Für diese Art immer erlauben",
           deny: "Ablehnen",
         };
         options = handoffDecisions.map((decision) => labels[decision]);

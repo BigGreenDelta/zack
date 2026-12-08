@@ -45,15 +45,19 @@ export const credentialValue = z
     "Private credential input. Send it through REST or local CLI stdin.",
   );
 
+export function assertPrivateCredentialInput(ctx: RunContext) {
+  if (!["api", "cli", "ui"].includes(ctx.via))
+    forbidden(
+      "Send credentials through the private web form or CLI/REST, outside the transcript.",
+    );
+}
+
 export async function sealCredential(
   ctx: RunContext,
   row: typeof request.$inferSelect,
   value: string,
 ) {
-  if (!["api", "cli", "ui"].includes(ctx.via))
-    forbidden(
-      "Send credentials through the private web form or CLI/REST, outside the transcript.",
-    );
+  assertPrivateCredentialInput(ctx);
   const scope = {
     id: randomUUID(),
     requestId: row.id,
@@ -146,6 +150,7 @@ export const revokeSecret = defineOp({
       .select({
         secret: requestSecret,
         ownerId: request.ownerId,
+        reviewerId: request.reviewerId,
         targetId: request.targetId,
         taskId: request.taskId,
       })
@@ -154,9 +159,12 @@ export const revokeSecret = defineOp({
       .where(eq(requestSecret.id, id));
     if (
       !row ||
-      ![row.secret.recipientId, row.ownerId, row.targetId].includes(
-        ctx.actor.id,
-      )
+      ![
+        row.secret.recipientId,
+        row.ownerId,
+        row.reviewerId,
+        row.targetId,
+      ].includes(ctx.actor.id)
     )
       throw new OpError("not_found", "Credential not found.");
     await assertRequestTaskVisible(ctx, row.taskId);

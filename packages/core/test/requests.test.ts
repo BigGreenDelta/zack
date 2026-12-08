@@ -9,6 +9,7 @@ import {
   invokeOpWithEvents,
   type OpContext,
   provisionActor,
+  registerRequestSlot,
   schema,
 } from "../src/index.ts";
 
@@ -179,6 +180,7 @@ const handoff = (hour: number, form: "text" | "credential" = "credential") => ({
 
 it("gates handoffs until owner approval and stops standing dispatch on revocation", async () => {
   const hour = 5;
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "approval" });
   await database.db
     .update(schema.apiToken)
     .set({ lastUsedAt: at(hour).toISOString() })
@@ -229,7 +231,14 @@ it("gates handoffs until owner approval and stops standing dispatch on revocatio
   );
   await callOp(ctx(owner, hour), "request.decide", {
     id: reviewed.id,
-    decision: "always",
+    decision: "once",
+  });
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Browser am Laptop",
+    tags: ["browser"],
+    allowed: ["browser"],
   });
   const standing = await callOp(
     ctx(requester, hour),
@@ -266,10 +275,7 @@ it("encrypts, expires and redeems an approved credential only once despite concu
     "request.handoff",
     handoff(hour),
   );
-  await callOp(ctx(owner, hour), "request.decide", {
-    id: row.id,
-    decision: "once",
-  });
+
   const credential = randomBytes(24).toString("base64url");
   const result = await callOp(ctx(receiver, hour), "request.deliver", {
     id: row.id,
@@ -606,10 +612,7 @@ it("closes actionable requests when their task is trashed and retains their hist
     ...handoff(hour, "text"),
     task: task.num,
   });
-  await callOp(ctx(owner, hour), "request.decide", {
-    id: hand.id,
-    decision: "once",
-  });
+
   const payload = {
     kind: "delete",
     target: "Temporary draft",
@@ -671,6 +674,7 @@ it("routes only recently connected agents and returns unreachable handoffs to th
     description: "Browser",
     tags: ["browser"],
   });
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "approval" });
   const input = {
     ...handoff(hour, "text"),
     deadline: at(hour + 2).toISOString(),
@@ -681,12 +685,30 @@ it("routes only recently connected agents and returns unreachable handoffs to th
     .update(schema.apiToken)
     .set({ lastUsedAt: at(hour).toISOString() })
     .where(eq(schema.apiToken.actorId, receiver.id));
+  const connected = {
+    ...receiver,
+    capabilityProfile: {
+      description: "Browser",
+      tags: ["browser"],
+      allowed: [],
+    },
+  };
+  expect(
+    (await callOp(ctx(connected, hour), "prime", {})).availableNeeds,
+  ).toEqual([
+    expect.objectContaining({
+      id: offline.id,
+      from: "requester",
+      capability: "browser",
+    }),
+  ]);
   const live = await callOp(ctx(requester, hour), "request.handoff", input);
   expect(live.targetId).toBe(receiver.id);
   await callOp(ctx(owner, hour), "request.decide", {
     id: live.id,
     decision: "once",
   });
+
   await callOp(ctx(owner, hour + 0.1), "actor.update", {
     handle: receiver.handle,
     disabled: true,
@@ -725,6 +747,7 @@ it("routes only recently connected agents and returns unreachable handoffs to th
     "request.handoff",
     input,
   );
+
   await callOp(ctx(owner, hour + 1), "request.decide", {
     id: delayed.id,
     decision: "once",
@@ -734,4 +757,254 @@ it("routes only recently connected agents and returns unreachable handoffs to th
     (await callOp(ctx(owner, hour + 1.6), "request.list", { id: delayed.id }))
       .requests[0],
   ).toMatchObject({ targetId: null, decision: null, state: "pending" });
+  await callOp(ctx(owner, hour + 1.6), "agent.autonomy", { preset: "safe" });
+});
+
+it("takes a late capability need, resumes after hands needed, and revokes an unread credential", async () => {
+  const hour = 24;
+  const row = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour),
+    capability: "later",
+  });
+  expect(row.targetId).toBeNull();
+  expect(await callOp(ctx(owner, hour), "inbox.list", {})).not.toContainEqual(
+    expect.objectContaining({ requestId: row.id }),
+  );
+  expect(
+    (await callOp(ctx(receiver, hour), "prime", {})).availableNeeds,
+  ).toBeUndefined();
+  const profile = await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Browser",
+    tags: ["later"],
+  });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  const receiving = ctx({ ...receiver, capabilityProfile: profile }, hour);
+  const available = (await callOp(receiving, "prime", {})).availableNeeds;
+  expect(available).toEqual([
+    expect.objectContaining({ id: row.id, from: requester.handle }),
+  ]);
+  expect(
+    (await callOp(receiving, "request.list", { available: true })).requests.map(
+      ({ id }) => id,
+    ),
+  ).toEqual([row.id]);
+  expect(
+    (await callOp(ctx(outsider, hour), "request.list", { available: true }))
+      .requests,
+  ).toEqual([]);
+  const claimed = await callOp(receiving, "request.claim", { id: row.id });
+  expect(claimed).toMatchObject({
+    decision: "preset",
+    autonomy: "safe",
+    targetId: receiver.id,
+  });
+  expect((await callOp(receiving, "prime", {})).handoffs).toContainEqual(
+    expect.objectContaining({
+      id: row.id,
+      from: requester.handle,
+      autonomy: "safe",
+    }),
+  );
+  const hands = await callOp(receiving, "request.takeover", {
+    instruction: "Melde dich bitte an.",
+    where: "Lokaler Testbrowser",
+    deadline: new Date(row.deadline).toISOString(),
+  });
+  expect(await callOp(ctx(owner, hour), "inbox.list", {})).toContainEqual(
+    expect.objectContaining({ requestId: hands.id }),
+  );
+  await callOp(ctx(owner, hour), "request.answer", {
+    id: hands.id,
+    reply: "Erledigt",
+  });
+  expect(
+    (await callOp(receiving, "request.wait", { id: hands.id, seconds: 0 }))
+      .answer,
+  ).toBe("Erledigt");
+  const delivered = await callOp(receiving, "request.deliver", {
+    id: row.id,
+    result: "Bereit",
+    evidence: "Test",
+    credential: "fictional-test-value",
+  });
+  const result = await callOp(ctx(requester, hour), "request.wait", {
+    id: row.id,
+    seconds: 0,
+  });
+  expect(result).toMatchObject({
+    state: "answered",
+    credentialRef: delivered.credentialRef,
+  });
+  await expect(
+    callOp(ctx(outsider, hour), "request.stop", { id: row.id }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(owner, hour), "request.stop", { id: row.id });
+  await expect(
+    callOp(ctx(requester, hour), "secret.get", {
+      ref: delivered.credentialRef ?? "",
+    }),
+  ).rejects.toThrow("expired");
+  expect(
+    await callOp(ctx(requester, hour), "request.wait", {
+      id: row.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({
+    stoppedAt: expect.any(String),
+    credentialRef: null,
+  });
+});
+
+it("requires a one-time receiving-owner decision across owners even with full autonomy", async () => {
+  const hour = 26;
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "self" });
+  await callOp(ctx(outsider, hour), "agent.autonomy", { preset: "self" });
+  await callOp(ctx(outsider, hour), "agent.create", {
+    handle: "foreign-browser",
+  });
+  const [foreign] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, "foreign-browser"));
+  await callOp(ctx(outsider, hour), "token.create", {
+    name: "foreign",
+    actor: foreign.handle,
+  });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, foreign.id));
+  const row = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    capability: undefined,
+    target: foreign.handle,
+  });
+  expect(row).toMatchObject({
+    targetId: foreign.id,
+    decision: null,
+    reviewerId: outsider.id,
+  });
+  expect(await callOp(ctx(outsider, hour), "inbox.list", {})).toContainEqual(
+    expect.objectContaining({ requestId: row.id }),
+  );
+  const input = { id: row.id, result: "Fertig", evidence: "Geprüft" };
+  await expect(
+    callOp(ctx(foreign, hour), "request.claim", { id: row.id }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    callOp(ctx(foreign, hour), "request.deliver", input),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    callOp(ctx(owner, hour), "request.decide", {
+      id: row.id,
+      decision: "once",
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    callOp(ctx(outsider, hour), "request.decide", {
+      id: row.id,
+      decision: "always",
+    }),
+  ).rejects.toMatchObject({ code: "validation" });
+  await callOp(ctx(outsider, hour), "request.decide", {
+    id: row.id,
+    decision: "once",
+  });
+  await expect(
+    callOp(ctx(foreign, hour), "request.deliver", input),
+  ).resolves.toMatchObject({ answer: "Fertig" });
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
+});
+
+it("holds an already released handoff on a stricter preset and sends credentials to a scoped write-only slot", async () => {
+  const hour = 28;
+  const write = vi.fn(async () => {});
+  const revoke = vi.fn(async () => {});
+  registerRequestSlot("fake-field", { write, revoke });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  const row = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour),
+    capability: undefined,
+    target: receiver.handle,
+    slot: "fake-field",
+  });
+  expect(row.decision).toBe("preset");
+  await expect(
+    callOp(ctx(requester, hour), "agent.autonomy", { preset: "self" }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "approval" });
+  expect(
+    (await callOp(ctx(receiver, hour), "prime", {})).actionPolicy,
+  ).toMatchObject({
+    "run-task": "approval",
+    "move-money": "approval",
+    delete: "approval",
+  });
+  const credential = randomBytes(24).toString("base64url");
+  const input = {
+    id: row.id,
+    result: "Hinterlegt",
+    evidence: "Test",
+    credential,
+  };
+  await expect(
+    callOp(ctx(receiver, hour), "request.deliver", input),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect(write).not.toHaveBeenCalled();
+  await callOp(ctx(owner, hour), "request.decide", {
+    id: row.id,
+    decision: "once",
+  });
+  await expect(
+    callOp({ ...ctx(receiver, hour), via: "mcp" }, "request.deliver", input),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  const delivered = await callOp(ctx(receiver, hour), "request.deliver", input);
+  expect(delivered).toMatchObject({
+    credentialRef: null,
+    answer: "Hinterlegt",
+  });
+  expect(write).toHaveBeenCalledOnce();
+  const scope = expect.objectContaining({
+    requestId: row.id,
+    ownerId: owner.id,
+  });
+  expect(write).toHaveBeenCalledWith(scope, credential);
+  const log = await callOp(ctx(owner, hour), "request.list", {
+    handoffs: true,
+  });
+  expect(log.requests).toContainEqual(
+    expect.objectContaining({
+      id: row.id,
+      handoff: expect.objectContaining({ slot: "fake-field" }),
+    }),
+  );
+  expect(JSON.stringify(log)).not.toContain(credential);
+  expect(
+    JSON.stringify(await database.db.select().from(schema.event)),
+  ).not.toContain(credential);
+  await callOp(ctx(owner, hour), "request.stop", { id: row.id });
+  await callOp(ctx(owner, hour), "request.stop", { id: row.id });
+  expect(revoke).toHaveBeenCalledOnce();
+  expect(revoke).toHaveBeenCalledWith(scope);
+  const waiting = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    capability: undefined,
+    target: receiver.handle,
+  });
+  await callOp(ctx(owner, hour), "request.stop", { id: waiting.id });
+  await expect(
+    callOp(ctx(receiver, hour), "request.deliver", {
+      id: waiting.id,
+      result: "Ja",
+      evidence: "Test",
+    }),
+  ).rejects.toThrow("stopped");
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
 });

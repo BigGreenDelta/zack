@@ -47,6 +47,7 @@ export {
 } from "./ops/people.ts";
 export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";
 export { canSeeRequestTask } from "./ops/request-access.ts";
+export { registerRequestSlot } from "./ops/request-slots.ts";
 export {
   authorizeActionDispatch,
   consumeRequestApproval,

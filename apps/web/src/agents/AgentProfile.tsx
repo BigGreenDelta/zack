@@ -23,9 +23,11 @@ const actionKinds = Object.keys(actionLabels) as (keyof typeof actionLabels)[];
 function AgentActionPolicy({
   handle,
   policy,
+  preset,
 }: {
   handle: string;
   policy: Actor["actionPolicy"];
+  preset: NonNullable<Actor["autonomyPreset"]>;
 }) {
   const client = useQueryClient();
   const save = useMutation({
@@ -47,12 +49,18 @@ function AgentActionPolicy({
             className="well min-h-10 rounded-xl px-2 text-base"
             disabled={save.isPending}
             value={
-              policy?.[actionKind] ??
-              (actionKind === "move-money"
+              policy?.[actionKind] === "never"
                 ? "never"
-                : actionKind === "run-task"
-                  ? "self"
-                  : "approval")
+                : preset === "approval"
+                  ? "approval"
+                  : (policy?.[actionKind] ??
+                    (preset === "self"
+                      ? "self"
+                      : actionKind === "move-money"
+                        ? "never"
+                        : actionKind === "delete"
+                          ? "approval"
+                          : "self"))
             }
             onChange={(event) => {
               const mode = event.target.value;
@@ -60,7 +68,9 @@ function AgentActionPolicy({
                 save.mutate({ actionKind, mode });
             }}
           >
-            <option value="self">Selbst</option>
+            <option value="self" disabled={preset === "approval"}>
+              Selbst
+            </option>
             <option value="approval">Mit Freigabe</option>
             <option value="never">Nie</option>
           </select>
@@ -77,10 +87,12 @@ export function AgentProfile({
   handle,
   profile,
   policy,
+  preset,
 }: {
   handle: string;
   profile: Profile;
   policy: Actor["actionPolicy"];
+  preset: NonNullable<Actor["autonomyPreset"]>;
 }) {
   const client = useQueryClient();
   const id = useId();
@@ -143,7 +155,7 @@ export function AgentProfile({
         )}
         {save.isSuccess && <p role="status">Gespeichert.</p>}
       </form>
-      <AgentActionPolicy handle={handle} policy={policy} />
+      <AgentActionPolicy handle={handle} policy={policy} preset={preset} />
     </details>
   );
 }

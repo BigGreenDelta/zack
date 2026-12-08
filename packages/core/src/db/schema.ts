@@ -298,6 +298,8 @@ export const requestActionKinds = [
 ] as const;
 export type RequestActionKind = (typeof requestActionKinds)[number];
 export type ActionMode = "self" | "approval" | "never";
+export const autonomyPresets = ["self", "safe", "approval"] as const;
+export type AutonomyPreset = (typeof autonomyPresets)[number];
 
 export const actor = pgTable(
   "actor",
@@ -316,6 +318,7 @@ export const actor = pgTable(
     slackUserId: text("slack_user_id").unique(),
     disabledAt: time("disabled_at"),
     removedAt: time("removed_at"),
+    autonomyPreset: text("autonomy_preset").$type<AutonomyPreset>(),
     actionPolicy:
       jsonb("action_policy").$type<
         Partial<Record<RequestActionKind, ActionMode>>
@@ -726,9 +729,17 @@ export const request = pgTable(
       capability: string | null;
       evidenceNeeded: string;
       form: "text" | "credential";
+      target?: string;
+      slot?: string;
     }>(),
     targetId: uuid("target_id").references(() => actor.id),
-    decision: text("decision").$type<"once" | "standing" | "denied">(),
+    reviewerId: uuid("reviewer_id").references(() => actor.id),
+    routedAt: time("routed_at"),
+    stoppedAt: time("stopped_at"),
+    decision: text("decision").$type<
+      "once" | "standing" | "preset" | "denied"
+    >(),
+    autonomy: text("autonomy").$type<AutonomyPreset>(),
     decidedAt: time("decided_at"),
     evidence: text("evidence"),
     secretRef: uuid("secret_ref"),

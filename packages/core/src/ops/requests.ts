@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   desc,
   eq,
   gt,
@@ -46,8 +47,19 @@ import {
   requestTaskAvailable,
   requestTaskVisibility,
 } from "./request-access.ts";
-import { actionMode, setActionPolicy } from "./request-policy.ts";
-import { credentialValue, sealCredential } from "./request-secrets.ts";
+import {
+  autonomyPreset,
+  effectiveActionMode,
+  ownerPreset,
+  setActionPolicy,
+} from "./request-policy.ts";
+import {
+  assertPrivateCredentialInput,
+  credentialValue,
+  revokeSecret,
+  sealCredential,
+} from "./request-secrets.ts";
+import { requestSlot } from "./request-slots.ts";
 import { requestLine as line, requestText } from "./request-text.ts";
 
 type Request = typeof request.$inferSelect;
@@ -70,7 +82,8 @@ function state(row: Request, now: Date) {
 
 const presentation = (row: Request, now: Date) => ({
   ...row,
-  credentialRef: row.secretRef ? `secret://${row.secretRef}` : null,
+  credentialRef:
+    row.secretRef && !row.stoppedAt ? `secret://${row.secretRef}` : null,
   state: state(row, now),
 });
 
@@ -81,6 +94,7 @@ async function requestById(ctx: OpContext, id: string, actionable = false) {
     .where(and(eq(request.id, id), requestTaskVisibility(ctx, request.taskId)));
   const result = found(row, "Request");
   if (actionable) {
+    if (result.stoppedAt) conflict("This handoff was stopped.");
     if (result.closedAt)
       conflict("This request was closed when its task was trashed.");
     await assertRequestTaskAvailable(ctx, result.taskId);
@@ -110,15 +124,14 @@ async function insertRequest(
 }
 
 async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
-  if (row.taskId) {
-    const [recipient] = await ctx.db
-      .select()
-      .from(actor)
-      .where(eq(actor.id, row.ownerId));
-    if (!recipient || recipient.disabledAt)
-      forbidden("This request has no active human recipient.");
-    await assertRequestTaskVisible({ ...ctx, actor: recipient }, row.taskId);
-  }
+  const recipientId = row.reviewerId ?? row.ownerId;
+  const [recipient] = await ctx.db
+    .select()
+    .from(actor)
+    .where(eq(actor.id, recipientId));
+  if (!recipient || recipient.disabledAt)
+    forbidden("This request has no active human recipient.");
+  await assertRequestTaskVisible({ ...ctx, actor: recipient }, row.taskId);
   const [existing] = rerouted
     ? await ctx.db
         .select()
@@ -127,6 +140,7 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
     : [];
   if (existing) {
     await ctx.audit.update("inbox_item", existing, {
+      actorId: recipientId,
       clearedAt: null,
       action: "request-rerouted",
       createdAt: ctx.now.toISOString(),
@@ -134,7 +148,7 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
   } else {
     await ctx.audit.insert("inbox_item", {
       kind: "request",
-      actorId: row.ownerId,
+      actorId: recipientId,
       taskId: row.taskId,
       requestId: row.id,
       title: row.question.question,
@@ -143,7 +157,7 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
   const push = ctx.push ?? configuredPush;
   if (push)
     ctx.afterCommit.push((db) =>
-      sendPush(db, push, row.ownerId, {
+      sendPush(db, push, recipientId, {
         title: row.approval
           ? "Freigabe erforderlich"
           : row.action
@@ -287,6 +301,27 @@ const reportPrompt = defineOp({
 });
 
 const requestCursor = alias(request, "request_cursor");
+const releasedDecisions = ["once", "standing", "preset"] as const;
+
+function claimableNeeds(ctx: OpContext) {
+  const agent = ctx.actor;
+  const tags = agent.capabilityProfile?.tags ?? [];
+  if (agent.kind !== "agent" || !agent.ownerId || !tags.length)
+    return sql`false`;
+  return and(
+    eq(request.ownerId, agent.ownerId),
+    ne(request.requesterId, agent.id),
+    isNull(request.targetId),
+    isNull(request.routedAt),
+    isNull(request.answeredAt),
+    isNull(request.stoppedAt),
+    gt(request.deadline, ctx.now.toISOString()),
+    recentlyConnected(ctx, sql`${agent.id}::uuid`),
+    requestTaskAvailable(request.taskId),
+    inArray(sql`${request.handoff}->>'capability'`, tags),
+    sql`(${request.handoff}->>'target' is null or ${request.handoff}->>'target' = ${agent.handle})`,
+  );
+}
 
 const list = defineOp({
   name: "request.list",
@@ -295,7 +330,9 @@ const list = defineOp({
   input: z.strictObject({
     id: recordId.optional(),
     task: taskRef.optional(),
-    open: z.boolean().optional().describe("Only unresolved requests."),
+    open: z.boolean().optional(),
+    handoffs: z.boolean().optional(),
+    available: z.boolean().optional().describe("Needs you can claim."),
     before: recordId
       .optional()
       .describe("Cursor returned by the previous page."),
@@ -324,15 +361,19 @@ const list = defineOp({
       .leftJoin(target, eq(target.id, request.targetId))
       .where(
         and(
-          or(
-            eq(request.ownerId, ctx.actor.id),
-            eq(request.requesterId, ctx.actor.id),
-            and(
-              eq(request.targetId, ctx.actor.id),
-              inArray(request.decision, ["once", "standing"]),
-            ),
-          ),
+          input.available
+            ? claimableNeeds(ctx)
+            : or(
+                eq(request.reviewerId, ctx.actor.id),
+                eq(request.ownerId, ctx.actor.id),
+                eq(request.requesterId, ctx.actor.id),
+                and(
+                  eq(request.targetId, ctx.actor.id),
+                  inArray(request.decision, releasedDecisions),
+                ),
+              ),
           requestTaskVisibility(ctx, request.taskId),
+          input.handoffs ? isNotNull(request.handoff) : undefined,
           input.id ? eq(request.id, input.id) : undefined,
           taskId ? eq(request.taskId, taskId) : undefined,
           input.open
@@ -455,7 +496,11 @@ const answer = defineOp({
         if (
           !requester ||
           requester.disabledAt ||
-          actionMode(requester, row.approval.payload.kind) === "never"
+          (await effectiveActionMode(
+            ctx,
+            row.approval.payload.kind,
+            requester,
+          )) === "never"
         )
           forbidden("This agent’s action policy forbids the step.");
       }
@@ -500,8 +545,13 @@ const answer = defineOp({
     if (credential && reply?.includes(credential))
       validation("Keep the credential out of the reply text.");
     const text = reply ? requestText(reply) : null;
+    if (row.handoff?.slot) {
+      if (!credential) validation("This delivery requires a credential.");
+      if (state(row, ctx.now) !== "pending")
+        conflict("This delivery has expired.");
+    }
     const secretRef = credential
-      ? await sealCredential(ctx, row, credential)
+      ? await deliverCredential(ctx, row, credential)
       : null;
     const result = await ctx.audit.update("request", row, {
       secretRef,
@@ -549,7 +599,7 @@ async function persistFallback(ctx: RunContext, row: Request) {
   const settled = await ctx.audit.update("request", row, {
     fallbackAt: row.deadline,
   });
-  if (row.prompt || row.approval || row.targetId) await clearInbox(ctx, row.id);
+  if (row.prompt || row.approval || row.handoff) await clearInbox(ctx, row.id);
   await ctx.audit.flush("Applied request deadline fallback.");
   return settled;
 }
@@ -793,7 +843,10 @@ export async function rerouteUnavailableHandoffs(
   for (const { row, recipient } of unavailable) {
     const rerouted = await ctx.audit.update("request", row, {
       targetId: null,
+      reviewerId: null,
+      routedAt: row.routedAt ?? row.createdAt,
       decision: null,
+      autonomy: null,
       decidedAt: null,
       question: {
         ...row.question,
@@ -803,25 +856,50 @@ export async function rerouteUnavailableHandoffs(
     });
     if (
       !recipient.disabledAt &&
+      !row.autonomy &&
       (await canSeeRequestTask({ ...ctx, actor: recipient }, row.taskId))
     )
       await notifyOwner(ctx, rerouted, true);
   }
 }
 
+function handoffRoute(
+  ctx: RunContext,
+  owner: OpContext["actor"],
+  target: OpContext["actor"],
+  tag: string | null,
+) {
+  const autonomy = ownerPreset(owner);
+  const automatic = owner.id === target.ownerId && autonomy !== "approval";
+  const decision: Request["decision"] = automatic
+    ? tag && target.capabilityProfile?.allowed.includes(tag)
+      ? "standing"
+      : "preset"
+    : null;
+  return {
+    targetId: target.id,
+    routedAt: ctx.now.toISOString(),
+    reviewerId: automatic ? null : target.ownerId,
+    decision,
+    autonomy: automatic ? autonomy : null,
+    decidedAt: automatic ? ctx.now.toISOString() : null,
+  };
+}
+
 const handoff = defineOp({
   name: "request.handoff",
   kind: "write",
-  summary: "Request work from another agent.",
+  summary: "File a need; an exact capability can match an agent later.",
   input: z.strictObject({
     need: line(160),
     why: line(160),
     done: line(160),
     form: z.enum(["text", "credential"]),
-    capability: slug
-      .optional()
-      .describe("Exact capability tag; also scopes standing approval."),
+    capability: slug.optional().describe("Exact capability tag."),
     target: actorRef.optional(),
+    slot: slug
+      .optional()
+      .describe("Registered write-only credential destination."),
     deadline: datetime,
     task: taskRef.optional(),
   }),
@@ -829,6 +907,10 @@ const handoff = defineOp({
     const owner = await requestOwner(ctx);
     if (!input.target && !input.capability)
       validation("Provide a target agent or a capability tag.");
+    if (input.slot) {
+      if (input.form !== "credential") validation("A slot takes a credential.");
+      requestSlot(input.slot);
+    }
     const due = deadlineFor(ctx, input.deadline);
     for (const value of [input.need, input.why, input.done]) requestText(value);
     const taskId =
@@ -840,45 +922,41 @@ const handoff = defineOp({
       .from(actor)
       .where(
         and(
-          eq(actor.ownerId, owner.id),
+          input.target
+            ? eq(actor.handle, input.target)
+            : eq(actor.ownerId, owner.id),
           eq(actor.kind, "agent"),
+          isNotNull(actor.ownerId),
           ne(actor.id, ctx.actor.id),
           isNull(actor.disabledAt),
-          input.target ? eq(actor.handle, input.target) : undefined,
           tag ? sql`${actor.capabilityProfile}->'tags' ? ${tag}` : undefined,
           recentlyConnected(ctx, actor.id),
         ),
       )
-      .orderBy(
-        ...(tag
-          ? [
-              desc(
-                sql`coalesce(${actor.capabilityProfile}->'allowed' ? ${tag}, false)`,
-              ),
-            ]
-          : []),
-        actor.handle,
-      )
+      .orderBy(actor.handle)
       .limit(1);
-    const allowed = !!(tag && target?.capabilityProfile?.allowed.includes(tag));
+    const route =
+      target && (await canSeeRequestTask({ ...ctx, actor: target }, taskId))
+        ? handoffRoute(ctx, owner, target, tag ?? null)
+        : undefined;
     await limitRequests(ctx);
     const row = await insertRequest(ctx, {
       ownerId: owner.id,
       requesterId: ctx.actor.id,
-      targetId: target?.id,
-      decision: allowed ? "standing" : null,
-      decidedAt: allowed ? ctx.now.toISOString() : null,
+      ...route,
       taskId,
       handoff: {
         capability: tag ?? null,
         evidenceNeeded: input.done,
         form: input.form,
+        target: input.target,
+        slot: input.slot,
       },
       question: {
         activity: input.why,
-        blocker: target
+        blocker: route
           ? "Ein Agent kann übernehmen."
-          : "Kein passender verbundener Agent gefunden.",
+          : "Wartet auf einen passenden Agent.",
         question: input.need,
         options: [],
         recommended: "",
@@ -887,8 +965,52 @@ const handoff = defineOp({
       },
       deadline: due,
     });
-    if (!allowed) await notifyOwner(ctx, row);
+    if ((route && !route.decision) || (!route && !tag))
+      await notifyOwner(ctx, row);
     return presentation(row, ctx.now);
+  },
+});
+
+const claim = defineOp({
+  name: "request.claim",
+  kind: "write",
+  summary: "Take a compatible open need.",
+  positional: ["id"],
+  input: z.strictObject({ id: recordId }),
+  async handler(ctx, { id }) {
+    const owner = await requestOwner(ctx);
+    const row = await requestById(ctx, id, true);
+    if (
+      row.targetId === ctx.actor.id &&
+      row.handoff &&
+      state(row, ctx.now) === "pending"
+    ) {
+      if (!row.decision && row.ownerId !== owner.id)
+        forbidden("This handoff is waiting for its owner’s approval.");
+      const [requester] = await ctx.db
+        .select({ handle: actor.handle })
+        .from(actor)
+        .where(eq(actor.id, row.requesterId));
+      return { ...presentation(row, ctx.now), from: requester?.handle };
+    }
+    const [available] = await ctx.db
+      .select({ id: request.id })
+      .from(request)
+      .where(and(eq(request.id, id), claimableNeeds(ctx)));
+    if (!available || !row.handoff)
+      conflict("This need is no longer available to you.");
+    const route = handoffRoute(ctx, owner, ctx.actor, row.handoff.capability);
+    const claimed = await ctx.audit.update("request", row, {
+      ...route,
+      question: { ...row.question, blocker: "Ein Agent kann übernehmen." },
+    });
+    if (!route.decision) await notifyOwner(ctx, claimed, true);
+    else await clearInbox(ctx, id);
+    const [requester] = await ctx.db
+      .select({ handle: actor.handle })
+      .from(actor)
+      .where(eq(actor.id, row.requesterId));
+    return { ...presentation(claimed, ctx.now), from: requester?.handle };
   },
 });
 
@@ -903,8 +1025,11 @@ const decide = defineOp({
   }),
   async handler(ctx, { id, decision }) {
     const row = await requestById(ctx, id, true);
-    if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
-      forbidden("Only the owner can decide a handoff.");
+    if (
+      ctx.actor.kind !== "human" ||
+      (row.reviewerId ?? row.ownerId) !== ctx.actor.id
+    )
+      forbidden("Only the receiving agent’s owner can decide this handoff.");
     if (
       !row.handoff ||
       !row.targetId ||
@@ -926,6 +1051,11 @@ const decide = defineOp({
         );
       if (!target) conflict("The selected agent is unavailable.");
       if (decision === "always") {
+        if (
+          row.ownerId !== ctx.actor.id ||
+          ownerPreset(ctx.actor) === "approval"
+        )
+          validation("This handoff takes a one-time decision.");
         const tag = row.handoff.capability;
         const profile = target.capabilityProfile;
         if (!tag || !profile?.tags.includes(tag))
@@ -975,6 +1105,7 @@ const deliver = defineOp({
       forbidden("Only the approved recipient can deliver this handoff.");
     if (state(row, ctx.now) !== "pending")
       conflict("This handoff is closed or has expired.");
+    await assertHandoffRelease(ctx, row);
     if ((row.handoff.form === "credential") !== !!credential)
       validation(
         "Deliver the requested form. Use the private credential field for credentials.",
@@ -987,7 +1118,7 @@ const deliver = defineOp({
     requestText(result);
     requestText(evidence);
     const secretRef = credential
-      ? await sealCredential(ctx, row, credential)
+      ? await deliverCredential(ctx, row, credential)
       : null;
     const completed = await ctx.audit.update("request", row, {
       answer: result,
@@ -996,6 +1127,147 @@ const deliver = defineOp({
       answeredAt: ctx.now.toISOString(),
     });
     return presentation(completed, ctx.now);
+  },
+});
+
+async function assertHandoffRelease(ctx: RunContext, row: Request) {
+  if (
+    row.decision === "standing" &&
+    !ctx.actor.capabilityProfile?.allowed.includes(
+      row.handoff?.capability ?? "",
+    )
+  )
+    forbidden("This capability is no longer authorized.");
+  if (
+    row.handoff?.capability &&
+    !ctx.actor.capabilityProfile?.tags.includes(row.handoff.capability)
+  )
+    forbidden("This capability is no longer on your profile.");
+  if (row.decision === "standing" || row.decision === "preset") {
+    const owner = await requestOwner(ctx);
+    if (row.ownerId !== owner.id || ownerPreset(owner) === "approval")
+      forbidden("This handoff now needs owner approval.");
+  }
+}
+
+async function deliverCredential(ctx: RunContext, row: Request, value: string) {
+  if (!row.handoff?.slot) return sealCredential(ctx, row, value);
+  assertPrivateCredentialInput(ctx);
+  const slot = requestSlot(row.handoff.slot);
+  try {
+    await slot.write(
+      { db: ctx.db, ownerId: row.ownerId, requestId: row.id },
+      value,
+    );
+  } catch {
+    conflict("The credential destination could not save this delivery.");
+  }
+  return null;
+}
+
+const stop = defineOp({
+  name: "request.stop",
+  kind: "write",
+  summary: "Stop a handoff or revoke its delivery.",
+  positional: ["id"],
+  input: z.strictObject({ id: recordId }),
+  async handler(ctx, { id }) {
+    const row = await requestById(ctx, id);
+    if (
+      !row.handoff ||
+      ctx.actor.kind !== "human" ||
+      ![row.ownerId, row.reviewerId].includes(ctx.actor.id)
+    )
+      forbidden("Only the involved owners can stop a handoff.");
+    if (row.stoppedAt) return presentation(row, ctx.now);
+    if (row.secretRef)
+      await revokeSecret.handler(ctx, { ref: `secret://${row.secretRef}` });
+    if (
+      row.handoff.slot &&
+      row.answeredAt &&
+      row.decision !== "denied" &&
+      !row.closedAt
+    ) {
+      const slot = requestSlot(row.handoff.slot);
+      try {
+        await slot.revoke({
+          db: ctx.db,
+          ownerId: row.ownerId,
+          requestId: row.id,
+        });
+      } catch {
+        conflict("The credential destination could not revoke this delivery.");
+      }
+    }
+    const now = ctx.now.toISOString();
+    const stopped = await ctx.audit.update("request", row, {
+      stoppedAt: now,
+      answeredAt: row.answeredAt ?? now,
+      answer: row.answeredAt ? row.answer : "Übergabe gestoppt.",
+      acknowledged: null,
+    });
+    await clearInbox(ctx, id);
+    return presentation(stopped, ctx.now);
+  },
+});
+
+const setAutonomy = defineOp({
+  name: "agent.autonomy",
+  kind: "write",
+  summary: "Set the default for your own agents.",
+  positional: ["preset"],
+  input: z.strictObject({ preset: autonomyPreset }),
+  async handler(ctx, { preset }) {
+    if (ctx.actor.kind !== "human")
+      forbidden("Only a human can set their agents’ autonomy.");
+    if (ownerPreset(ctx.actor) !== preset)
+      await ctx.audit.update("actor", ctx.actor, { autonomyPreset: preset });
+    const pending = await ctx.db
+      .select({ row: request, target: actor })
+      .from(request)
+      .innerJoin(
+        actor,
+        and(eq(actor.id, request.targetId), eq(actor.ownerId, ctx.actor.id)),
+      )
+      .where(
+        and(
+          eq(request.ownerId, ctx.actor.id),
+          isNull(request.answeredAt),
+          gt(request.deadline, ctx.now.toISOString()),
+          preset === "approval"
+            ? inArray(request.decision, ["preset", "standing"])
+            : isNull(request.decision),
+        ),
+      );
+    for (const { row, target } of pending) {
+      if (!(await canSeeRequestTask(ctx, row.taskId))) continue;
+      if (preset === "approval") {
+        const held = await ctx.audit.update("request", row, {
+          decision: null,
+          decidedAt: null,
+          autonomy: null,
+          reviewerId: ctx.actor.id,
+        });
+        await notifyOwner(ctx, held, true);
+      } else if (
+        !target.disabledAt &&
+        (!row.handoff?.capability ||
+          target.capabilityProfile?.tags.includes(row.handoff.capability))
+      ) {
+        await ctx.audit.update(
+          "request",
+          row,
+          handoffRoute(
+            ctx,
+            { ...ctx.actor, autonomyPreset: preset },
+            target,
+            row.handoff?.capability ?? null,
+          ),
+        );
+        await clearInbox(ctx, row.id);
+      }
+    }
+    return { preset };
   },
 });
 
@@ -1081,22 +1353,40 @@ export const capabilityProfile = defineOp({
 
 export async function assignedHandoffs(ctx: OpContext) {
   const rows = await ctx.db
-    .select()
+    .select({ row: request, from: actor.handle })
     .from(request)
+    .innerJoin(actor, eq(actor.id, request.requesterId))
     .where(
       and(
         eq(request.targetId, ctx.actor.id),
         recentlyConnected(ctx, request.targetId),
         requestTaskVisibility(ctx, request.taskId),
         requestTaskAvailable(request.taskId),
-        inArray(request.decision, ["standing", "once"]),
+        inArray(request.decision, releasedDecisions),
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
       ),
     )
     .orderBy(desc(request.createdAt))
     .limit(21);
-  return rows.map((row) => presentation(row, ctx.now));
+  return rows.map(({ row, from }) => ({ ...presentation(row, ctx.now), from }));
+}
+
+export async function availableHandoffs(ctx: OpContext) {
+  const rows = await ctx.db
+    .select({ row: request, from: actor.handle })
+    .from(request)
+    .innerJoin(actor, eq(actor.id, request.requesterId))
+    .where(and(claimableNeeds(ctx), requestTaskVisibility(ctx, request.taskId)))
+    .orderBy(asc(request.deadline), asc(request.createdAt), asc(request.id))
+    .limit(11);
+  return rows.map(({ row, from }) => ({
+    id: row.id,
+    from,
+    need: row.question.question,
+    capability: row.handoff?.capability,
+    deadline: row.deadline,
+  }));
 }
 
 function deadlineFor(ctx: OpContext, deadline: string) {
@@ -1156,7 +1446,7 @@ const approval = defineOp({
   }),
   async handler(ctx, input) {
     const frozen = freezeApproval(input.payload);
-    if (actionMode(ctx.actor, frozen.payload.kind) === "never")
+    if ((await effectiveActionMode(ctx, frozen.payload.kind)) === "never")
       forbidden(
         "Your action policy forbids this step. Ask your owner to review the policy.",
       );
@@ -1280,7 +1570,7 @@ export async function consumeRequestApproval(
     row.approval.fingerprint !== fingerprint
   )
     forbidden("This approval does not cover the requested action.");
-  if (actionMode(ctx.actor, payload.kind) === "never")
+  if ((await effectiveActionMode(ctx, payload.kind)) === "never")
     forbidden("Your action policy forbids this step.");
   if (
     row.verdict !== "yes" ||
@@ -1299,11 +1589,11 @@ export async function consumeRequestApproval(
 export async function authorizeActionDispatch(
   ctx: RunContext,
   payload: z.output<typeof approvalPayload>,
-  { taskId, background }: { taskId: string | null; background: boolean },
+  { taskId }: { taskId: string | null },
 ) {
-  const mode = actionMode(ctx.actor, payload.kind);
+  const mode = await effectiveActionMode(ctx, payload.kind);
   if (mode === "never") forbidden("Your action policy forbids this dispatch.");
-  if (mode === "self" && (!background || payload.kind === "run-task")) return;
+  if (mode === "self") return;
   const { fingerprint } = freezeApproval(payload);
   const [approved] = await ctx.db
     .select({ id: request.id })
@@ -1348,8 +1638,11 @@ export const requestOps = [
   list,
   reportPrompt,
   handoff,
+  claim,
   decide,
   deliver,
+  stop,
+  setAutonomy,
   capabilityProfile,
   setActionPolicy,
   approval,

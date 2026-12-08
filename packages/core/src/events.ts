@@ -280,6 +280,11 @@ export class Audit {
       !change.before?.consumedAt
     )
       conflict("Consumed approval is irreversible.");
+    if (
+      entity === "request" &&
+      (change.before?.handoff || change.after?.handoff)
+    )
+      conflict("Manage handoffs through request operations.");
     if (entity === "request_secret")
       conflict("Credential delivery and expiry are irreversible.");
     if (entity === "push_subscription")

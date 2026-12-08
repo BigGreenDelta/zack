@@ -1,3 +1,4 @@
+import type { OpInput, OpName, OpOutput } from "@zack/core";
 import { expect, it, vi } from "vitest";
 import { dispatch } from "./work.ts";
 
@@ -158,7 +159,10 @@ it("reconciles a launch failure through the real run operation without a worker 
       assignee: agent.handle,
       project: "launch",
     });
-    const api: Parameters<typeof dispatch>[0] = async (name, input) => {
+    const api = async <N extends OpName>(
+      name: N,
+      input: OpInput<N>,
+    ): Promise<OpOutput<N>> => {
       try {
         return await callOp({ ...context, actor: agent }, name, input);
       } catch (error) {

@@ -2,7 +2,9 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import {
   type ActionMode,
+  type AutonomyPreset,
   actor,
+  autonomyPresets,
   type RequestActionKind,
   requestActionKinds,
 } from "../db/schema.ts";
@@ -13,22 +15,60 @@ import { actorRef } from "./fields.ts";
 export const actionKind = z.enum(requestActionKinds);
 const mode = z.enum(["self", "approval", "never"]);
 
-export function actionMode(
-  actor: Pick<OpContext["actor"], "actionPolicy">,
+export const autonomyPreset = z.enum(autonomyPresets);
+
+export function ownerPreset(owner: Pick<OpContext["actor"], "autonomyPreset">) {
+  return owner.autonomyPreset ?? "safe";
+}
+
+export function presetActionMode(
+  preset: AutonomyPreset,
   kind: RequestActionKind,
+): ActionMode {
+  if (preset === "self") return "self";
+  if (preset === "approval") return "approval";
+  if (kind === "move-money") return "never";
+  if (kind === "delete") return "approval";
+  return "self";
+}
+
+export async function effectiveActionPolicy(
+  ctx: OpContext,
+  requester = ctx.actor,
 ) {
-  return (
-    actor.actionPolicy?.[kind] ??
-    (
-      {
-        "move-money": "never",
-        "send-external": "approval",
-        delete: "approval",
-        other: "approval",
-        "run-task": "self",
-      } satisfies Record<RequestActionKind, ActionMode>
-    )[kind]
-  );
+  const [owner] = requester.ownerId
+    ? await ctx.db
+        .select({ autonomyPreset: actor.autonomyPreset })
+        .from(actor)
+        .where(
+          and(
+            eq(actor.id, requester.ownerId),
+            eq(actor.kind, "human"),
+            isNull(actor.disabledAt),
+          ),
+        )
+    : [];
+  function modeFor(kind: RequestActionKind): ActionMode {
+    if (requester.kind !== "agent") return "self";
+    if (!owner) return "never";
+    const override = requester.actionPolicy?.[kind];
+    if (override === "never") return override;
+    const preset = ownerPreset(owner);
+    return preset === "approval"
+      ? "approval"
+      : (override ?? presetActionMode(preset, kind));
+  }
+  return Object.fromEntries(
+    requestActionKinds.map((kind) => [kind, modeFor(kind)]),
+  ) as Record<RequestActionKind, ActionMode>;
+}
+
+export async function effectiveActionMode(
+  ctx: OpContext,
+  kind: RequestActionKind,
+  requester = ctx.actor,
+) {
+  return (await effectiveActionPolicy(ctx, requester))[kind];
 }
 
 export const setActionPolicy = defineOp({

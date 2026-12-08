@@ -165,6 +165,7 @@ export function AgentList({ requested }: { requested: boolean }) {
                 handle={agent.handle}
                 profile={agent.capabilityProfile}
                 policy={agent.actionPolicy}
+                preset={me.autonomyPreset ?? "safe"}
               />
             )}
             <Tokens actor={agent.handle} />

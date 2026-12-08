@@ -55,9 +55,11 @@ import {
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
 import { visibleRequestEvent } from "./request-access.ts";
+import { effectiveActionPolicy } from "./request-policy.ts";
 import { expireCredentials } from "./request-secrets.ts";
 import {
   assignedHandoffs,
+  availableHandoffs,
   requestBriefing,
   sweepRequests,
 } from "./requests.ts";
@@ -234,18 +236,25 @@ const prime = defineOp({
           summary: "",
         });
       }
-      const [requests, handoffs] =
+      const [requests, handoffs, availableNeeds, actionPolicy] =
         ctx.actor.kind === "agent"
           ? await Promise.all([
               requestBriefing({ ...ctx, now, db }),
               assignedHandoffs({ ...ctx, now, db }),
+              availableHandoffs({ ...ctx, now, db }),
+              effectiveActionPolicy({ ...ctx, now, db }),
             ])
-          : [[], []];
+          : [[], [], []];
       return {
+        ...(actionPolicy ? { actionPolicy } : {}),
         ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
         ...(requests.length > 20 ? { moreRequests: true } : {}),
         ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
         ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
+        ...(availableNeeds.length
+          ? { availableNeeds: availableNeeds.slice(0, 10) }
+          : {}),
+        ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
         actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
         tasks: tasks
           .slice(0, 20)
@@ -900,6 +909,12 @@ const revert = defineOp({
         .select()
         .from(s.actor)
         .where(eq(s.actor.id, actorId));
+      if (
+        change.entity === "actor" &&
+        (change.before?.autonomyPreset ?? null) !==
+          (change.after?.autonomyPreset ?? null)
+      )
+        conflict("Change autonomy through agent.autonomy.");
       if (
         change.entity === "actor" &&
         ["actionPolicy", "capabilityProfile"].some(
