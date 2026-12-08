@@ -657,7 +657,9 @@ it.each([
       return {
         snapshot,
         async call() {
-          const inbox = await callOp(ctx(), "inbox.list", {});
+          const inbox = await callOp(ctx(), "inbox.list", {
+            includeAllKinds: true,
+          });
           expect(inbox).toContainEqual(
             expect.objectContaining({ id: card.id }),
           );
