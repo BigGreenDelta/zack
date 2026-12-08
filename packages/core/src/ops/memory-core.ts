@@ -188,19 +188,13 @@ export function checkAgentMemorySafety(
   for (const { label, re } of secretPatterns) {
     if (re.test(text)) {
       const hint = `Remove the ${label} and reference where it lives instead of storing credentials in Zack memory.`;
-      validation(
-        `Refused (${field}): contains ${label}. ${hint}`,
-        hint,
-      );
+      validation(`Refused (${field}): contains ${label}. ${hint}`, hint);
     }
   }
   for (const { label, re } of bankPatterns) {
     if (re.test(text)) {
       const hint = `Remove the ${label} from shared memory; keep bank details in the banking/accounting tool only.`;
-      validation(
-        `Refused (${field}): contains ${label}. ${hint}`,
-        hint,
-      );
+      validation(`Refused (${field}): contains ${label}. ${hint}`, hint);
     }
   }
   for (const re of promptInjectionPatterns) {
@@ -217,7 +211,11 @@ export function checkAgentMemorySafety(
   if (field === "stand" || field === "verlauf") {
     const speakerLines = text
       .split(/\r?\n/)
-      .filter((line) => /^\s*(?:\[\d{1,2}:\d{2}(?::\d{2})?\]|\d{1,2}:\d{2}\s+|[A-ZÄÖÜ][a-zäöüß]{1,20}:\s+)/.test(line));
+      .filter((line) =>
+        /^\s*(?:\[\d{1,2}:\d{2}(?::\d{2})?\]|\d{1,2}:\d{2}\s+|[A-ZÄÖÜ][a-zäöüß]{1,20}:\s+)/.test(
+          line,
+        ),
+      );
     if (speakerLines.length >= 4) {
       const hint =
         "Summarize the key facts in short bullets and cite the source instead of copying a transcript or document verbatim.";
@@ -269,7 +267,7 @@ export function extractWikiLinks(
   texts: Array<string | null | undefined>,
 ): ParsedWikiLink[] {
   const seen = new Map<string, ParsedWikiLink>();
-  const re = /\[\[([^\[\]\r\n]+?)\]\]/g;
+  const re = /\[\[([^[\]\r\n]+?)\]\]/g;
   for (const text of texts) {
     if (!text) continue;
     for (const match of text.matchAll(re)) {
@@ -324,10 +322,7 @@ export async function syncDocLinks(ctx: OpContext, docId: string) {
     .select({ text: s.docEntry.text })
     .from(s.docEntry)
     .where(
-      and(
-        eq(s.docEntry.docId, docId),
-        ne(s.docEntry.reviewState, "rejected"),
-      ),
+      and(eq(s.docEntry.docId, docId), ne(s.docEntry.reviewState, "rejected")),
     );
   const parsed = extractWikiLinks([
     doc.standMd,
@@ -639,9 +634,10 @@ export async function findDuplicateDoc(
             similarity(left(${s.doc.bodyMd}, 1200), ${contentSample.slice(0, 1200)})
           )`.mapWith(Number)
         : sql<number>`0`.mapWith(Number),
-      aliasHit: sql<boolean>`${normalizedTitle} = any(${s.doc.aliases})`.mapWith(
-        Boolean,
-      ),
+      aliasHit:
+        sql<boolean>`${normalizedTitle} = any(${s.doc.aliases})`.mapWith(
+          Boolean,
+        ),
     })
     .from(s.doc)
     .where(
@@ -1237,7 +1233,10 @@ export async function searchMemory(
       kind: d.kind,
       entityType: d.entityType,
       project: d.project,
-      snippet: buildSnippet([d.standMd, d.agentNotes, d.verlaufText, d.bodyMd], q),
+      snippet: buildSnippet(
+        [d.standMd, d.agentNotes, d.verlaufText, d.bodyMd],
+        q,
+      ),
       verifiedAt: d.verifiedAt,
       stale: isDocStale(d, settings, ctx.now),
       faded: Boolean(d.fadedAt || d.archivedAt),
@@ -1290,7 +1289,8 @@ async function readTaskStand(
     status: taskRow.status,
     body: taskRow.body,
     blocker: taskRow.blocker,
-    stand: typeof maybeStand === "string" && maybeStand.trim() ? maybeStand : null,
+    stand:
+      typeof maybeStand === "string" && maybeStand.trim() ? maybeStand : null,
     recentNotes: latestComments.map((c) => ({
       at: c.at.slice(0, 10),
       by: c.author,

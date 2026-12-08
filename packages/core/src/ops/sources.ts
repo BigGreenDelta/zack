@@ -654,9 +654,7 @@ const ingest = defineOp({
         slackJobId,
         meetingDate: occurredAt,
         instruction,
-        ...(agentMode
-          ? { awaitingIntake: true }
-          : processingMeta(ctx)),
+        ...(agentMode ? { awaitingIntake: true } : processingMeta(ctx)),
       },
       occurredAt: occurredAt ?? stamp(ctx),
       createdBy: ctx.actor.id,

@@ -14,7 +14,10 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { createMemoryAssistant, type MemoryModelUsageReport } from "../ai/memory.ts";
+import {
+  createMemoryAssistant,
+  type MemoryModelUsageReport,
+} from "../ai/memory.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -67,11 +70,18 @@ export const docPlaybookStepSchema = z.strictObject({
   requiresApproval: z
     .boolean()
     .optional()
-    .describe("Marks irreversible step as needing human approval (braucht Freigabe)."),
+    .describe(
+      "Marks irreversible step as needing human approval (braucht Freigabe).",
+    ),
 });
 
 export const docPlaybookSchema = z.strictObject({
-  purpose: z.string().trim().min(1).max(400).describe("What the playbook is for."),
+  purpose: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .describe("What the playbook is for."),
   whenToUse: z
     .string()
     .trim()
@@ -107,10 +117,7 @@ export async function markDigestLineResolved(
       eq(s.memoryDigest.id, s.inboxItem.memoryDigestId),
     )
     .where(
-      and(
-        eq(s.inboxItem.kind, "memory_digest"),
-        isNull(s.inboxItem.clearedAt),
-      ),
+      and(eq(s.inboxItem.kind, "memory_digest"), isNull(s.inboxItem.clearedAt)),
     );
   for (const { inbox, digest } of openItems) {
     let changed = false;
@@ -204,7 +211,12 @@ const docRemember = defineOp({
       .max(300)
       .optional()
       .describe("Optional canonical source link or reference."),
-    quote: z.string().trim().max(500).optional().describe("Optional verbatim source quote."),
+    quote: z
+      .string()
+      .trim()
+      .max(500)
+      .optional()
+      .describe("Optional verbatim source quote."),
     saidBy: z.string().trim().max(120).optional().describe("Who stated this."),
     kind: z
       .enum(s.docEntryKind.enumValues)
@@ -227,13 +239,17 @@ const docRemember = defineOp({
       .array(z.string().trim().min(1).max(120))
       .max(30)
       .optional()
-      .describe("Verlauf entry IDs or source pointers that back the rewritten Stand."),
+      .describe(
+        "Verlauf entry IDs or source pointers that back the rewritten Stand.",
+      ),
     entityType: z
       .string()
       .trim()
       .max(40)
       .optional()
-      .describe("Entity type if creating a new page (e.g. product, customer, process)."),
+      .describe(
+        "Entity type if creating a new page (e.g. product, customer, process).",
+      ),
   }),
   async handler(ctx, input) {
     const settings = await getMemorySettings(ctx);
@@ -361,7 +377,9 @@ const docRemember = defineOp({
           const nextSources = input.standSources
             ? [...new Set([...input.standSources, entry.id])]
             : patch.standMd !== undefined
-              ? [...new Set([...(target.standSources ?? []), entry.id])].slice(-30)
+              ? [...new Set([...(target.standSources ?? []), entry.id])].slice(
+                  -30,
+                )
               : undefined;
           const updated = await ctx.audit.update("doc", target, {
             ...(patch.standMd !== undefined
@@ -603,8 +621,7 @@ const docRunPlaybook = defineOp({
 
     for (const step of doc.playbook.steps) {
       const requiresApproval = Boolean(step.requiresApproval);
-      const weight =
-        step.weight ?? (requiresApproval ? "big" : "easy");
+      const weight = step.weight ?? (requiresApproval ? "big" : "easy");
       let assigneeHandle: string | null = null;
       if (step.defaultAssignee === "owner") {
         assigneeHandle = ownerActor?.handle ?? ctx.actor.handle;
@@ -725,7 +742,9 @@ const docSettingsSet = defineOp({
       .min(0)
       .max(1000000)
       .optional()
-      .describe("Monthly server model budget in cents (default 3000 = €30; 0 disables server model)."),
+      .describe(
+        "Monthly server model budget in cents (default 3000 = €30; 0 disables server model).",
+      ),
   }),
   async handler(ctx, input) {
     owner(ctx);
@@ -743,7 +762,10 @@ const docSettingsSet = defineOp({
       await ctx.audit.update("memory_settings", existing, input);
     }
     const settings = await getMemorySettings(ctx);
-    return { ...settings, modelBudget: await getMonthlyModelBudget(ctx, settings) };
+    return {
+      ...settings,
+      modelBudget: await getMonthlyModelBudget(ctx, settings),
+    };
   },
 });
 
@@ -813,11 +835,21 @@ function detectStandAgentDrift(doc: typeof s.doc.$inferSelect): boolean {
     ? Date.parse(doc.agentNotesUpdatedAt)
     : 0;
   // Flag if the two faces diverged in age by more than 7 days, or if numeric/currency/status markers contradict.
-  if (standAt > 0 && agentAt > 0 && Math.abs(standAt - agentAt) > 7 * 86_400_000)
+  if (
+    standAt > 0 &&
+    agentAt > 0 &&
+    Math.abs(standAt - agentAt) > 7 * 86_400_000
+  )
     return true;
   const polarityPairs: Array<[RegExp, RegExp]> = [
-    [/\b(?:aktiv|live|läuft)\b/i, /\b(?:eingestellt|pausiert|geparkt|deprecated|disabled)\b/i],
-    [/\b(?:eingestellt|pausiert|geparkt|deprecated|disabled)\b/i, /\b(?:aktiv|live|läuft)\b/i],
+    [
+      /\b(?:aktiv|live|läuft)\b/i,
+      /\b(?:eingestellt|pausiert|geparkt|deprecated|disabled)\b/i,
+    ],
+    [
+      /\b(?:eingestellt|pausiert|geparkt|deprecated|disabled)\b/i,
+      /\b(?:aktiv|live|läuft)\b/i,
+    ],
   ];
   for (const [reA, reB] of polarityPairs) {
     if (reA.test(doc.standMd) && reB.test(doc.agentNotes)) return true;
@@ -853,7 +885,11 @@ export async function runMemoryUpkeep(
         lint: {
           staleStand: [] as string[],
           agentNotesDrift: [] as string[],
-          nearDuplicates: [] as Array<{ a: string; b: string; similarity: number }>,
+          nearDuplicates: [] as Array<{
+            a: string;
+            b: string;
+            similarity: number;
+          }>,
           brokenLinks: [] as Array<{ doc: string; target: string }>,
           orphans: [] as string[],
           oversized: [] as string[],
@@ -1055,7 +1091,8 @@ export async function runMemoryUpkeep(
 
     if (
       Array.from(doc.bodyMd).length > settings.oversizedDocChars ||
-      (doc.standMd && Array.from(doc.standMd).length > settings.standMaxChars) ||
+      (doc.standMd &&
+        Array.from(doc.standMd).length > settings.standMaxChars) ||
       (doc.agentNotes &&
         Array.from(doc.agentNotes).length > settings.agentNotesMaxChars)
     ) {
@@ -1086,7 +1123,8 @@ export async function runMemoryUpkeep(
     )
     .limit(30);
 
-  const nearDuplicates: Array<{ a: string; b: string; similarity: number }> = [];
+  const nearDuplicates: Array<{ a: string; b: string; similarity: number }> =
+    [];
   if (visibleDocs.length >= 2) {
     const dupPairs: unknown = await ctx.db.execute(sql`
       select a.slug as slug_a, b.slug as slug_b,
@@ -1103,8 +1141,11 @@ export async function runMemoryUpkeep(
     const rows: Array<{ slug_a: string; slug_b: string; sim: number }> =
       Array.isArray(dupPairs)
         ? dupPairs
-        : ((dupPairs as { rows?: Array<{ slug_a: string; slug_b: string; sim: number }> })
-            ?.rows ?? []);
+        : ((
+            dupPairs as {
+              rows?: Array<{ slug_a: string; slug_b: string; sim: number }>;
+            }
+          )?.rows ?? []);
     for (const pair of rows) {
       nearDuplicates.push({
         a: pair.slug_a,
@@ -1127,7 +1168,10 @@ export async function runMemoryUpkeep(
       .select({ id: s.docSuggestion.id })
       .from(s.docSuggestion)
       .where(
-        and(eq(s.docSuggestion.docId, docId), isNull(s.docSuggestion.resolvedAt)),
+        and(
+          eq(s.docSuggestion.docId, docId),
+          isNull(s.docSuggestion.resolvedAt),
+        ),
       )
       .limit(1);
     return Boolean(open);
@@ -1152,7 +1196,9 @@ export async function runMemoryUpkeep(
       .limit(1);
     if (existing) return;
     const agent =
-      activeAgents.find((a) => a.ownerId === ownerId) ?? activeAgents[0] ?? null;
+      activeAgents.find((a) => a.ownerId === ownerId) ??
+      activeAgents[0] ??
+      null;
     const [proj] = projectId
       ? await ctx.db
           .select({ slug: s.project.slug })
@@ -1181,7 +1227,11 @@ export async function runMemoryUpkeep(
   if (opts.adoptPlaybook) {
     const targetDoc = await getDoc(ctx, opts.adoptPlaybook);
     const ownerId = await docEffectiveOwnerId(ctx, targetDoc);
-    if (canCallModel() && assistant && !(await hasOpenDocSuggestion(targetDoc.id))) {
+    if (
+      canCallModel() &&
+      assistant &&
+      !(await hasOpenDocSuggestion(targetDoc.id))
+    ) {
       try {
         const res = await assistant.adoptPlaybook({
           slug: targetDoc.slug,
@@ -1200,7 +1250,9 @@ export async function runMemoryUpkeep(
           },
           res.reason,
         );
-        await ctx.audit.flush(`Proposed playbook adoption for ${targetDoc.slug}.`);
+        await ctx.audit.flush(
+          `Proposed playbook adoption for ${targetDoc.slug}.`,
+        );
         modelSuggestionsCreated++;
       } catch {
         await ensureUpkeepTask(
@@ -1617,7 +1669,9 @@ const importFactSchema = z.strictObject({
     .trim()
     .max(40)
     .optional()
-    .describe("Entry kind (note, decision, learning, correction; other labels map cleanly)."),
+    .describe(
+      "Entry kind (note, decision, learning, correction; other labels map cleanly).",
+    ),
   text: z.string().trim().min(1).max(1500).describe("Candidate fact text."),
   source: z
     .string()
@@ -1633,10 +1687,20 @@ const importFactSchema = z.strictObject({
     .optional()
     .describe("YYYY-MM-DD or ISO timestamp (digest reader field)."),
   at: datetime.optional().describe("ISO timestamp of the fact."),
-  quote: z.string().trim().max(500).optional().describe("Verbatim supporting quote."),
+  quote: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .describe("Verbatim supporting quote."),
   saidBy: z.string().trim().max(120).optional().describe("Speaker/author."),
   said_by: z.string().trim().max(120).optional().describe("Alias for saidBy."),
-  status: z.string().trim().max(40).optional().describe("Candidate status label."),
+  status: z
+    .string()
+    .trim()
+    .max(40)
+    .optional()
+    .describe("Candidate status label."),
   confidence: z
     .number()
     .min(0)
@@ -1671,7 +1735,8 @@ function normalizeEntryKind(
   if (!raw) return "note";
   const k = raw.toLowerCase();
   if (k === "decision" || k === "entscheidung") return "decision";
-  if (k === "learning" || k === "erkenntnis" || k === "lesson") return "learning";
+  if (k === "learning" || k === "erkenntnis" || k === "lesson")
+    return "learning";
   if (k === "correction" || k === "korrektur") return "correction";
   return "note";
 }
@@ -1799,7 +1864,8 @@ async function applyMemoryImport(
     agentNotes?: string;
   }) => {
     const slugKey = (spec.doc ?? spec.page)?.toLowerCase();
-    if (slugKey && docBySlug.has(slugKey)) return docBySlug.get(slugKey) ?? null;
+    if (slugKey && docBySlug.has(slugKey))
+      return docBySlug.get(slugKey) ?? null;
 
     const titleRaw = spec.title ?? spec.page ?? spec.doc;
     if (!titleRaw) validation("Each import item needs page, doc, or title.");
@@ -1807,21 +1873,26 @@ async function applyMemoryImport(
     const norm = normalizeMatchKey(titleRaw);
     if (docByNormTitle.has(norm)) return docByNormTitle.get(norm) ?? null;
 
-    // Fallback to pg_trgm duplicate check on DB for close spelling variants.
-    const dup = await findDuplicateDoc(ctx, {
-      title: titleRaw,
-      standMd: spec.standMd,
-    });
-    if (dup) {
-      const hit = docBySlug.get(dup.slug.toLowerCase());
-      if (hit) {
-        docByNormTitle.set(norm, hit);
-        return hit;
+    // Fallback to pg_trgm duplicate check only when no explicit distinct slug was given.
+    if (!slugKey || !/^[a-z0-9][a-z0-9-]*$/.test(slugKey)) {
+      const dup = await findDuplicateDoc(ctx, {
+        title: titleRaw,
+        standMd: spec.standMd,
+      });
+      if (dup) {
+        const hit = docBySlug.get(dup.slug.toLowerCase());
+        if (hit) {
+          docByNormTitle.set(norm, hit);
+          return hit;
+        }
       }
     }
 
     const project = await resolveProject(spec.project);
-    const docSlug = await freeDocSlug(ctx, titleRaw);
+    const docSlug = await freeDocSlug(
+      ctx,
+      slugKey && /^[a-z0-9][a-z0-9-]*$/.test(slugKey) ? slugKey : titleRaw,
+    );
     const ownerId =
       ctx.actor.kind === "agent" && ctx.actor.ownerId
         ? ctx.actor.ownerId
@@ -2061,7 +2132,9 @@ const docImport = defineOp({
       .describe("Short label for this import batch or meeting."),
     sourceId: recordId
       .optional()
-      .describe("Optional source UUID (e.g. meeting transcript from source.ingest)."),
+      .describe(
+        "Optional source UUID (e.g. meeting transcript from source.ingest).",
+      ),
     dryRun: z
       .boolean()
       .optional()
@@ -2071,17 +2144,23 @@ const docImport = defineOp({
       .min(0)
       .max(1)
       .optional()
-      .describe("Facts below this confidence go to the sidecar only (default 0.7)."),
+      .describe(
+        "Facts below this confidence go to the sidecar only (default 0.7).",
+      ),
     items: z
       .array(importFactSchema)
       .max(1000)
       .default([])
-      .describe("Up to 1000 candidate facts to match, dedupe and stage for review."),
+      .describe(
+        "Up to 1000 candidate facts to match, dedupe and stage for review.",
+      ),
     standSuggestions: z
       .array(importStandSuggestionSchema)
       .max(50)
       .optional()
-      .describe("Optional Stand / agentNotes proposals to review with this batch."),
+      .describe(
+        "Optional Stand / agentNotes proposals to review with this batch.",
+      ),
     tasks: z
       .array(importTaskSchema)
       .max(50)
@@ -2093,7 +2172,9 @@ const docImport = defineOp({
     const standSuggestions = input.standSuggestions ?? [];
     const tasks = input.tasks ?? [];
     if (!items.length && !standSuggestions.length && !tasks.length) {
-      validation("Supply at least one fact in items, standSuggestions, or tasks.");
+      validation(
+        "Supply at least one fact in items, standSuggestions, or tasks.",
+      );
     }
     const minConfidence = input.minConfidence ?? 0.7;
     if (input.dryRun) {
@@ -2135,7 +2216,9 @@ const docImport = defineOp({
       standSuggestions,
       tasks,
     });
-    const ev = await ctx.audit.flush(`Imported knowledge batch "${input.label}".`);
+    const ev = await ctx.audit.flush(
+      `Imported knowledge batch "${input.label}".`,
+    );
     if (ev) {
       await ctx.db
         .update(s.memoryImport)
@@ -2148,10 +2231,13 @@ const docImport = defineOp({
 
 const docImportList = defineOp({
   name: "doc.import_list",
-  summary: "List knowledge import batches and their pending items grouped by page.",
+  summary:
+    "List knowledge import batches and their pending items grouped by page.",
   kind: "read",
   input: z.strictObject({
-    importId: recordId.optional().describe("Inspect one specific import batch."),
+    importId: recordId
+      .optional()
+      .describe("Inspect one specific import batch."),
     includeReverted: z.boolean().optional(),
     limit,
   }),

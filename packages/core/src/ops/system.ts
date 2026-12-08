@@ -3,7 +3,6 @@ import {
   count,
   desc,
   eq,
-  exists,
   gt,
   inArray,
   isNotNull,
@@ -45,11 +44,7 @@ import {
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
 import { runMemoryUpkeep } from "./memory.ts";
-import {
-  buildPrimeBrief,
-  searchMemory,
-  syncDocLinks,
-} from "./memory-core.ts";
+import { buildPrimeBrief, searchMemory, syncDocLinks } from "./memory-core.ts";
 import { publicActor } from "./people.ts";
 import {
   listLinks,
@@ -87,7 +82,9 @@ const prime = defineOp({
       .describe("Last briefing or ISO timestamp."),
     project: projectRef
       .optional()
-      .describe("Project slug to build a budgeted context brief (<=2000 tokens)."),
+      .describe(
+        "Project slug to build a budgeted context brief (<=2000 tokens).",
+      ),
     topic: z
       .string()
       .trim()
@@ -97,7 +94,9 @@ const prime = defineOp({
       .describe("Topic to brief from shared memory (<=2000 tokens)."),
     task: taskRef
       .optional()
-      .describe("Task number (e.g. Z-12) to include its Stand and project brief."),
+      .describe(
+        "Task number (e.g. Z-12) to include its Stand and project brief.",
+      ),
     maxTokens: z
       .number()
       .int()

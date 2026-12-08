@@ -235,7 +235,10 @@ export class AnthropicMemoryAssistant implements MemoryAssistant {
       }),
       `</DATA>`,
     ].join("\n");
-    const { data, usage } = await this.callStructured(standRefreshSchema, prompt);
+    const { data, usage } = await this.callStructured(
+      standRefreshSchema,
+      prompt,
+    );
     return { ...data, usage };
   }
 
@@ -255,7 +258,10 @@ export class AnthropicMemoryAssistant implements MemoryAssistant {
       }),
       `</DATA>`,
     ].join("\n");
-    const { data, usage } = await this.callStructured(mergeProposalSchema, prompt);
+    const { data, usage } = await this.callStructured(
+      mergeProposalSchema,
+      prompt,
+    );
     return { ...data, usage };
   }
 
@@ -271,7 +277,10 @@ export class AnthropicMemoryAssistant implements MemoryAssistant {
       }),
       `</DATA>`,
     ].join("\n");
-    const { data, usage } = await this.callStructured(playbookAdoptSchema, prompt);
+    const { data, usage } = await this.callStructured(
+      playbookAdoptSchema,
+      prompt,
+    );
     return {
       playbook: {
         purpose: data.purpose,
@@ -312,7 +321,10 @@ export class FakeMemoryAssistant implements MemoryAssistant {
     }> = {},
   ) {}
 
-  private usage(inputTokens: number, outputTokens: number): MemoryModelUsageReport {
+  private usage(
+    inputTokens: number,
+    outputTokens: number,
+  ): MemoryModelUsageReport {
     const costCents =
       this.overrides.costCents ??
       estimateMemoryCostCents(defaultModel, inputTokens, outputTokens);
@@ -415,7 +427,9 @@ let memoryFactory:
   | undefined;
 
 export function registerMemoryAssistant(
-  implementation: ((env: NodeJS.ProcessEnv) => MemoryAssistant | null) | undefined,
+  implementation:
+    | ((env: NodeJS.ProcessEnv) => MemoryAssistant | null)
+    | undefined,
 ) {
   memoryFactory = implementation;
 }

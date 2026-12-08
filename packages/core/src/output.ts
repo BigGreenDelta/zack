@@ -172,7 +172,8 @@ export function formatResult(
             `## Playbook`,
             `Purpose: ${data.playbook.purpose ?? ""}`,
             `When: ${data.playbook.whenToUse ?? ""}`,
-            Array.isArray(data.playbook.requires) && data.playbook.requires.length
+            Array.isArray(data.playbook.requires) &&
+            data.playbook.requires.length
               ? `Requires: ${data.playbook.requires.join(", ")}`
               : "",
             ...steps.map(

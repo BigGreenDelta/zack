@@ -5,7 +5,6 @@ import {
   eq,
   getTableColumns,
   inArray,
-  isNotNull,
   isNull,
   lte,
   ne,
@@ -437,7 +436,9 @@ const docFields = {
     .string()
     .nullable()
     .optional()
-    .describe("Short dated current state for humans (pleasant German, <=1800 chars)."),
+    .describe(
+      "Short dated current state for humans (pleasant German, <=1800 chars).",
+    ),
   standSources: z
     .array(z.string().trim().min(1).max(120))
     .max(30)
@@ -447,7 +448,9 @@ const docFields = {
     .string()
     .nullable()
     .optional()
-    .describe("Dense technical notes for agents (IDs, commands, edge cases, <=4000 chars)."),
+    .describe(
+      "Dense technical notes for agents (IDs, commands, edge cases, <=4000 chars).",
+    ),
   bodyMd: z.string().optional().describe("Markdown document body."),
   kind: z
     .enum(s.docKind.enumValues)
@@ -626,7 +629,10 @@ const docList = defineOp({
     limit,
     offset,
   }),
-  async handler(ctx, { project, kind, drafts, faded, archived, limit, offset }) {
+  async handler(
+    ctx,
+    { project, kind, drafts, faded, archived, limit, offset },
+  ) {
     const vis = memoryVisibility(ctx.actor);
     const parent = project ? await getProject(ctx, project) : undefined;
     const settings = await getMemorySettings(ctx);
@@ -759,7 +765,10 @@ const docGet = defineOp({
           taskTitle: s.task.title,
         })
         .from(s.docLink)
-        .leftJoin(s.doc, and(eq(s.doc.id, s.docLink.targetDocId), vis.canSeeDoc()))
+        .leftJoin(
+          s.doc,
+          and(eq(s.doc.id, s.docLink.targetDocId), vis.canSeeDoc()),
+        )
         .leftJoin(
           s.project,
           and(eq(s.project.id, s.docLink.targetProjectId), vis.canSeeProject()),
@@ -958,7 +967,9 @@ const docUpdate = defineOp({
       .trim()
       .max(300)
       .optional()
-      .describe("Short reason or source for the change (shown on suggestions)."),
+      .describe(
+        "Short reason or source for the change (shown on suggestions).",
+      ),
     newSlug: slug.optional().describe("New URL slug."),
     expectedUpdatedAt: z
       .string()
@@ -1131,7 +1142,7 @@ const docRestore = defineOp({
   async handler(ctx, { slug, version }) {
     const doc = await getDoc(ctx, slug);
     if (!version)
-    return doc.archivedAt || doc.fadedAt || doc.staleFlaggedAt
+      return doc.archivedAt || doc.fadedAt || doc.staleFlaggedAt
         ? updateDoc(ctx, doc, {
             archivedAt: null,
             fadedAt: null,

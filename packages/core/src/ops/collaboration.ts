@@ -20,20 +20,19 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
+import { markDigestLineResolved } from "./memory.ts";
+import { syncDocLinks, touchProjectActivity } from "./memory-core.ts";
 import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
 import {
   closePortfolioSuggestion,
   getAsset,
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
-
 import {
   getRoutine,
   routineSuggestionInput,
   routineUpdate,
 } from "./routines.ts";
-import { markDigestLineResolved } from "./memory.ts";
-import { syncDocLinks, touchProjectActivity } from "./memory-core.ts";
 
 const commentAdd = defineOp({
   name: "comment.add",
