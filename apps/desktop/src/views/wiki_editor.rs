@@ -276,7 +276,7 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
         .min_h(280.0)
         .color(text_2())
         .caret(strom(), strom().alpha(0.28))
-        .placeholder("Schreib los oder tippe / für Blöcke …", text_3())
+        .placeholder("Schreib los, oder tippe / für Blöcke", text_3())
         .rich_style(rich_style)
         .code_block_style(code_style)
         .decorations(decorations)
@@ -544,6 +544,29 @@ fn mini_btn(key: String, caption: &str, active: bool, danger: bool, press: impl 
     btn
 }
 
+/// A table-bar button: a short caption, the full action as its name and tooltip (as on the web).
+fn tbar_btn(key: String, caption: &str, name: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    mini_btn(key, caption, false, false, press).label(name).help(name)
+}
+
+fn tbar_flag(key: String, caption: &str, name: &str, on: bool, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    mini_btn(key, caption, on, false, press).label(name).help(name)
+}
+
+fn tbar_icon(key: String, name: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .help(name)
+        .size(26.0, 24.0)
+        .center()
+        .radius(7.0)
+        .hover_fill(glut().alpha(0.15))
+        .on_press_tx(press)
+        .child(icon(&icons::TRASH, 14.0, glut()))
+}
+
 fn render_embed(state: &State, page: &Page, eid: u64, embed: &Embed) -> (f32, El) {
     let (h, widget) = match embed {
         Embed::Table { rows, has_header, .. } => render_table(page, eid, rows, *has_header),
@@ -600,7 +623,8 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 .center_y()
                 .radius(10.0),
         )
-        .child(mini_btn(format!("wt-ra-{eid}"), "Zeile oben", false, false, move |s, tx| {
+        .child(label("Zeile", KEY, text_3()).px(4.0))
+        .child(tbar_btn(format!("wt-ra-{eid}"), "+ oben", "Zeile darüber einfügen", move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     let c = rows.first().map_or(1, Vec::len);
@@ -609,7 +633,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(mini_btn(format!("wt-rb-{eid}"), "Zeile unten", false, false, move |s, tx| {
+        .child(tbar_btn(format!("wt-rb-{eid}"), "+ unten", "Zeile darunter einfügen", move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     let c = rows.first().map_or(1, Vec::len);
@@ -618,27 +642,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(mini_btn(format!("wt-cl-{eid}"), "Spalte links", false, false, move |s, tx| {
-            if let Some(p) = &mut s.wiki.page {
-                p.doc_editor.mutate_table(eid, |rows, _| {
-                    for r in rows.iter_mut() {
-                        r.insert(ac.min(r.len()), String::new());
-                    }
-                });
-                s.wiki_schedule_save(tx);
-            }
-        }))
-        .child(mini_btn(format!("wt-cr-{eid}"), "Spalte rechts", false, false, move |s, tx| {
-            if let Some(p) = &mut s.wiki.page {
-                p.doc_editor.mutate_table(eid, |rows, _| {
-                    for r in rows.iter_mut() {
-                        r.insert((ac + 1).min(r.len()), String::new());
-                    }
-                });
-                s.wiki_schedule_save(tx);
-            }
-        }))
-        .child(mini_btn(format!("wt-dr-{eid}"), "Zeile −", false, false, move |s, tx| {
+        .child(tbar_btn(format!("wt-dr-{eid}"), "löschen", "Zeile löschen", move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     if rows.len() > 1 && ar < rows.len() {
@@ -648,7 +652,29 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(mini_btn(format!("wt-dc-{eid}"), "Spalte −", false, false, move |s, tx| {
+        .child(el().w(1.0).h(18.0).mx(4.0).fill(line_strong()))
+        .child(label("Spalte", KEY, text_3()).px(4.0))
+        .child(tbar_btn(format!("wt-cl-{eid}"), "+ links", "Spalte links einfügen", move |s, tx| {
+            if let Some(p) = &mut s.wiki.page {
+                p.doc_editor.mutate_table(eid, |rows, _| {
+                    for r in rows.iter_mut() {
+                        r.insert(ac.min(r.len()), String::new());
+                    }
+                });
+                s.wiki_schedule_save(tx);
+            }
+        }))
+        .child(tbar_btn(format!("wt-cr-{eid}"), "+ rechts", "Spalte rechts einfügen", move |s, tx| {
+            if let Some(p) = &mut s.wiki.page {
+                p.doc_editor.mutate_table(eid, |rows, _| {
+                    for r in rows.iter_mut() {
+                        r.insert((ac + 1).min(r.len()), String::new());
+                    }
+                });
+                s.wiki_schedule_save(tx);
+            }
+        }))
+        .child(tbar_btn(format!("wt-dc-{eid}"), "löschen", "Spalte löschen", move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     if rows.first().is_some_and(|r| r.len() > 1) {
@@ -662,14 +688,15 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(mini_btn(format!("wt-hd-{eid}"), "Kopfzeile", has_header, false, move |s, tx| {
+        .child(el().w(1.0).h(18.0).mx(4.0).fill(line_strong()))
+        .child(tbar_flag(format!("wt-hd-{eid}"), "Kopfzeile", "Kopfzeile ein oder aus", has_header, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |_, hdr| *hdr = !*hdr);
                 s.wiki_schedule_save(tx);
             }
         }))
         .child(el().grow(1.0))
-        .child(mini_btn(format!("wt-del-{eid}"), "Löschen", false, true, move |s, tx| {
+        .child(tbar_icon(format!("wt-del-{eid}"), "Tabelle löschen", move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 if p.doc_editor.delete_embed(eid) {
                     s.wiki_schedule_save(tx);
@@ -839,8 +866,10 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
 
 fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, width: Option<u32>) -> (f32, El) {
     let max_w = width.map_or(660.0, |w| (w as f32).clamp(180.0, 660.0));
-    let id = doc::file_id(src);
+    let id = doc::attachment_src(src).then(|| doc::file_id(src)).flatten();
     let (pic_h, media) = match id.and_then(|id| state.wiki.image(id).map(|img| (id, img))) {
+        // An image from elsewhere does not load by itself (as on the web): a link to it.
+        _ if id.is_none() => (36.0, external_image(src, eid)),
         Some((id, crate::wiki::Image::Ready(picture))) if picture.is_ready() => {
             let [w, h] = picture.size().unwrap_or([640, 360]);
             let shown_w = (w as f32).min(max_w).max(120.0);
@@ -944,6 +973,31 @@ fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, widt
         .child(media)
         .child(caption);
     (total_h, col().w_full().py(4.0).child(card))
+}
+
+/// The line shown instead of an image from elsewhere: "Externes Bild: …", opening only when the
+/// link may open at all.
+pub fn external_image(src: &str, eid: u64) -> El {
+    let target = src.to_string();
+    let open = doc::allowed_href(src);
+    row()
+        .key(format!("wiki-image-external-{eid}"))
+        .role("link")
+        .label(&format!("Externes Bild: {src}"))
+        .w_full()
+        .h(32.0)
+        .px(4.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .hover_fill(fill_1())
+        .on_press_tx(move |s: &mut State, tx| {
+            if open {
+                s.wiki_follow_link(&target, true, None, tx);
+            }
+        })
+        .child(icon(&icons::LINK, 12.0, text_3()))
+        .child(label(&format!("Externes Bild: {src}"), META, text_2()).truncate().grow(1.0).min_w(0.0))
 }
 
 fn render_file(eid: u64, name: &str, src: &str) -> (f32, El) {
@@ -1386,7 +1440,7 @@ pub fn overlays(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_
     }
 
     // 5. Floating Link Bar / Link Editor (`wiki-design.md:33`).
-    if let Some(bar) = link_bar(page, look, cx, reading_left_x) {
+    if let Some(bar) = link_bar(state, page, look, cx, reading_left_x) {
         out.push(bar);
     }
 
@@ -1771,7 +1825,7 @@ fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_l
         label(
             match picker.trigger {
                 edit::LinkTrigger::Bracket => "Verlinken",
-                edit::LinkTrigger::Mention => "Erwähnen oder verlinken",
+                edit::LinkTrigger::Mention => "Verlinken",
             },
             EYEBROW,
             text_3(),
@@ -1780,7 +1834,7 @@ fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_l
         .pb(4.0),
     );
     if candidates.is_empty() {
-        list = list.child(label("Keine Treffer", META, text_3()).px(8.0).py(6.0));
+        list = list.child(label("Nichts gefunden. Tippe weiter oder Esc.", META, text_3()).px(8.0).py(6.0));
     } else {
         for (index, item) in candidates.iter().enumerate() {
             let glyph = match item.kind {
@@ -1830,7 +1884,7 @@ fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_l
     )
 }
 
-fn link_bar(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> Option<El> {
+fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> Option<El> {
     let bar = page.link_bar.as_ref()?;
     let anchor = cx
         .field_selection_rects("wiki-body")
@@ -1901,12 +1955,12 @@ fn link_bar(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> Opt
             well(row().w_full().h(34.0).px(10.0).center_y().radius(9.0)).child(
                 text_input(&bar.url, META)
                     .key("wiki-link-url")
-                    .label("Link-Adresse")
+                    .label("Link-Adresse oder Seite")
                     .single_line()
                     .grow(1.0)
                     .min_w(0.0)
                     .color(text_1())
-                    .placeholder("https://… oder /wiki/…", text_3())
+                    .placeholder("Adresse einfügen oder Seite suchen", text_3())
                     .on_edit(|s: &mut State| match s.wiki.page.as_mut().and_then(|p| p.link_bar.as_mut()) {
                         Some(bar) => &mut bar.url,
                         None => &mut s.wiki.spare,
@@ -1927,6 +1981,43 @@ fn link_bar(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> Opt
                     }),
             ),
         )
+        .children({
+            // Pages matching what was typed (as on the web): Enter takes the first.
+            let pages = state.wiki.link_pages(&bar.url.text);
+            (!pages.is_empty()).then(|| {
+                let mut list = col().key("wiki-link-pages").role("listbox").label("Seiten").w_full().gap(1.0);
+                for (index, (slug, title)) in pages.into_iter().enumerate() {
+                    let target = format!("/wiki/{slug}");
+                    let name = title.clone();
+                    let mut item = row()
+                        .key(format!("wiki-link-page-{slug}"))
+                        .role("option")
+                        .label(&title)
+                        .a11y_selected(index == 0)
+                        .w_full()
+                        .h(32.0)
+                        .px(10.0)
+                        .center_y()
+                        .radius(8.0)
+                        .hover_fill(fill_2())
+                        .on_press_tx(move |s: &mut State, tx| {
+                            if let Some(bar) = s.wiki.page.as_mut().and_then(|p| p.link_bar.as_mut()) {
+                                bar.url.replace_text(target.clone());
+                                if bar.text.text.trim().is_empty() {
+                                    bar.text.replace_text(name.clone());
+                                }
+                            }
+                            s.wiki_apply_link_bar(tx);
+                        })
+                        .child(label(&title, META, text_2()).truncate().min_w(0.0));
+                    if index == 0 {
+                        item = item.fill(fill_2());
+                    }
+                    list = list.child(item);
+                }
+                list
+            })
+        })
         .child(
             well(row().w_full().h(34.0).px(10.0).center_y().radius(9.0)).child(
                 text_input(&bar.text, META)

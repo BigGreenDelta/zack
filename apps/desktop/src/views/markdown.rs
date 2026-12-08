@@ -501,9 +501,10 @@ fn file_id(src: &str) -> Option<&str> {
 }
 
 fn image(state: &State, alt: &str, src: &str, width: Option<u32>) -> El {
-    let Some(id) = file_id(src) else {
-        // An image from elsewhere: a link to it.
-        return rich(&format!("[{}]({src})", if alt.is_empty() { "Bild" } else { alt }), LEDE, text_2());
+    let Some(id) = file_id(src).filter(|_| crate::wiki::doc::attachment_src(src)) else {
+        // An image from elsewhere does not load by itself (as on the web): a link to it.
+        let _ = alt;
+        return super::wiki_editor::external_image(src, crate::wiki::doc::hash_key(src));
     };
     let open = id.to_string();
     match state.wiki.image(id) {
