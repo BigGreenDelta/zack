@@ -3,7 +3,7 @@ import * as s from "../db/schema.ts";
 import type { RunContext } from "./define.ts";
 import type { Task } from "./fields.ts";
 
-type Field = "assigneeId" | "projectId" | "title" | "body" | "options";
+type Field = "assigneeId" | "projectId" | "title" | "body";
 
 // The audit trail also covers existing tasks, draft suggestions and compound writes.
 function latestChange(
@@ -52,7 +52,7 @@ export async function assignmentScope(ctx: RunContext, task: Task) {
   return record;
 }
 
-function humanText(task: Task, field: "title" | "body" | "options") {
+function humanText(task: Task, field: "title" | "body") {
   return sql<boolean>`exists (
     select 1 from ${s.actor} a
     where a.kind = 'human' and a.id = ${latestChange(
@@ -66,14 +66,35 @@ function humanText(task: Task, field: "title" | "body" | "options") {
   )`;
 }
 
+// Options change as one list, so the selected one is traced to whoever added it.
+function humanAnswer(task: Task) {
+  const listed = (side: "before" | "after") =>
+    sql`coalesce(c.change->${sql.raw(`'${side}'`)}->'options' @> to_jsonb(${s.task.answer}), false)`;
+  return sql<boolean>`exists (
+    select 1 from ${s.actor} a where a.kind = 'human' and a.id = ${s.task.answerBy}
+  ) and exists (
+    select 1 from ${s.actor} a
+    where a.kind = 'human' and a.id = (
+      select case when e.op not in ('suggestion.apply', 'history.revert')
+        and ${notInferred}
+      then e.actor_id end
+      from ${s.event} e
+      cross join lateral jsonb_array_elements(e.changes) with ordinality as c(change, position)
+      where c.change->>'entity' = 'task'
+        and c.change->>'id' = ${task.id}::text
+        and ${listed("after")} and not ${listed("before")}
+      order by e.created_at desc, e.at desc, e.id desc, c.position desc
+      limit 1
+    )
+  )`;
+}
+
 export async function runInstructions(ctx: RunContext, task: Task) {
   const [fields] = await ctx.db
     .select({
       title: humanText(task, "title"),
       body: humanText(task, "body"),
-      answer: sql<boolean>`${humanText(task, "options")} and exists (
-        select 1 from ${s.actor} a where a.kind = 'human' and a.id = ${s.task.answerBy}
-      )`,
+      answer: humanAnswer(task),
     })
     .from(s.task)
     .where(eq(s.task.id, task.id));

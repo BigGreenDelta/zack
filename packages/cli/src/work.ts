@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { connect, createServer, type Server } from "node:net";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -397,6 +398,36 @@ async function runnerIdentity(root: string) {
   return `${hostname().slice(0, 75)}:${(await readFile(path, "utf8")).trim()}`;
 }
 
+// A second runner with the same identity would close the first one's live runs.
+// A listening socket is released by the system when its process dies.
+export async function claimRunner(root: string, name: string) {
+  const path =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\zack-runner-${name}`
+      : join(root, `runner-${name}.sock`);
+  const listen = () =>
+    new Promise<Server>((done, fail) => {
+      const server = createServer().unref();
+      server.once("error", fail).listen(path, () => done(server));
+    });
+  try {
+    return await listen();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+  }
+  const live = await new Promise<boolean>((done) => {
+    const socket = connect(path);
+    socket.once("connect", () => done(true)).once("error", () => done(false));
+    socket.unref();
+  });
+  if (live)
+    throw new Usage(
+      "A Zack runner for this profile is already running on this computer.",
+    );
+  await rm(path, { force: true });
+  return listen();
+}
+
 function integer(
   value: string | undefined,
   fallback: number,
@@ -461,29 +492,42 @@ export async function work(
     key,
   );
   const runner = options.dryRun ? "dry-run" : await runnerIdentity(root);
+  const claim = options.dryRun
+    ? undefined
+    : await claimRunner(
+        root,
+        createHash("sha256")
+          .update(`${credentials.url}\n${profile()}`)
+          .digest("hex")
+          .slice(0, 24),
+      );
   if (!options.once && !options.dryRun)
     console.error(`Zack runner listening (${executor}).`);
   const api: WorkApi = (name, input) =>
     invoke(credentials, name, input) as Promise<OpOutput<typeof name>>;
-  return dispatch(
-    api,
-    options,
-    config.projects ?? {},
-    { root, runner, url: credentials.url },
-    signal,
-    async (wake, eventSignal) => {
-      while (!eventSignal.aborted) {
-        try {
-          await streamEvents(credentials, eventSignal, (event) => {
-            if (event.entity === "task" || event.op === "run.cancel") wake();
-          });
-        } catch {
-          // Polling continues during network errors or stream reconnects.
+  try {
+    return await dispatch(
+      api,
+      options,
+      config.projects ?? {},
+      { root, runner, url: credentials.url },
+      signal,
+      async (wake, eventSignal) => {
+        while (!eventSignal.aborted) {
+          try {
+            await streamEvents(credentials, eventSignal, (event) => {
+              if (event.entity === "task" || event.op === "run.cancel") wake();
+            });
+          } catch {
+            // Polling continues during network errors or stream reconnects.
+          }
+          await sleep(3000, undefined, { signal: eventSignal }).catch(
+            () => undefined,
+          );
         }
-        await sleep(3000, undefined, { signal: eventSignal }).catch(
-          () => undefined,
-        );
-      }
-    },
-  );
+      },
+    );
+  } finally {
+    claim?.close();
+  }
 }
