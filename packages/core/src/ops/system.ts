@@ -24,9 +24,10 @@ import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { searchPortfolio } from "./assets.ts";
-import { defineOp } from "./define.ts";
+import { defineOp, type RunContext } from "./define.ts";
 import {
   actorRef,
   datetime,
@@ -36,6 +37,7 @@ import {
   getTask,
   limit,
   notify,
+  owner,
   projectRef,
   recordId,
   searchLike,
@@ -81,6 +83,11 @@ const prime = defineOp({
   }),
   async handler(ctx, { since }) {
     return writeTransaction(ctx.db, async (db) => {
+      const current = await db.query.actor.findFirst({
+        where: eq(s.actor.id, ctx.actor.id),
+      });
+      if (!current || current.disabledAt)
+        forbidden("This actor is disabled or no longer exists.");
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
       const [checkpoint] = await db
@@ -243,7 +250,7 @@ const prime = defineOp({
           overdueExperiments: runningExps.filter(
             (e) => e.dueOn !== null && e.dueOn < todayDate,
           ).length,
-          note: "Ideenbörse: zack idea list, zack experiment list, zack playbook list (Vorlagen für Validierung).",
+          note: "Ideenbörse operations: idea.list, experiment.list and playbook.list.",
         },
         ...(since
           ? {
@@ -256,8 +263,8 @@ const prime = defineOp({
             }
           : {}),
         writingRules,
-        portfolio:
-          "Use asset.overview or zack asset overview for the portfolio. asset.map shows its connections.",
+        portfolio: "Portfolio operations: asset.overview and asset.map.",
+        skill: { name: "skill", path: "/skills/zack/SKILL.md" },
       };
     });
   },
@@ -300,128 +307,153 @@ const search = defineOp({
       )
       .orderBy(desc(s.event.at))
       .limit(1);
-    const [tasks, projects, docs, ideas, portfolio] = await Promise.all([
-      ctx.db
-        .select({
-          num: s.task.num,
-          title: s.task.title,
-          status: s.task.status,
-          project: s.project.slug,
-        })
-        .from(s.task)
-        .leftJoin(s.project, eq(s.task.projectId, s.project.id))
-        .where(
-          and(
-            inArray(s.task.status, [
-              "draft",
-              "backlog",
-              "todo",
-              "doing",
-              "review",
-              "done",
-            ]),
-            or(
-              taskId,
-              taskTitle,
-              searchLike(s.task.body, query),
-              exists(
-                ctx.db
-                  .select({ id: s.comment.id })
-                  .from(s.comment)
-                  .where(
-                    and(
-                      eq(s.comment.taskId, s.task.id),
-                      searchLike(s.comment.body, query),
+    const [tasks, projects, docs, ideas, portfolio, actors] = await Promise.all(
+      [
+        ctx.db
+          .select({
+            num: s.task.num,
+            title: s.task.title,
+            status: s.task.status,
+            project: s.project.slug,
+          })
+          .from(s.task)
+          .leftJoin(s.project, eq(s.task.projectId, s.project.id))
+          .where(
+            and(
+              inArray(s.task.status, [
+                "draft",
+                "backlog",
+                "todo",
+                "doing",
+                "review",
+                "done",
+              ]),
+              or(
+                taskId,
+                taskTitle,
+                searchLike(s.task.body, query),
+                exists(
+                  ctx.db
+                    .select({ id: s.comment.id })
+                    .from(s.comment)
+                    .where(
+                      and(
+                        eq(s.comment.taskId, s.task.id),
+                        searchLike(s.comment.body, query),
+                      ),
                     ),
-                  ),
+                ),
               ),
             ),
-          ),
-        )
-        .orderBy(
-          sql`case when ${taskId} then 0
+          )
+          .orderBy(
+            sql`case when ${taskId} then 0
                    when ${searchLike(s.task.title, query, true)} then 1
                    when ${taskTitle} then 2 else 3 end`,
-          desc(s.task.updatedAt),
-          s.task.num,
-        )
-        .limit(max),
-      ctx.db
-        .select({
-          slug: s.project.slug,
-          name: s.project.name,
-          tier: s.project.tier,
-        })
-        .from(s.project)
-        .where(
-          and(
-            isNull(s.project.archivedAt),
-            or(
-              projectTitle,
-              searchLike(s.project.slug, query),
-              searchLike(s.project.statusText, query),
+            desc(s.task.updatedAt),
+            s.task.num,
+          )
+          .limit(max),
+        ctx.db
+          .select({
+            slug: s.project.slug,
+            name: s.project.name,
+            tier: s.project.tier,
+          })
+          .from(s.project)
+          .where(
+            and(
+              isNull(s.project.archivedAt),
+              or(
+                projectTitle,
+                searchLike(s.project.slug, query),
+                searchLike(s.project.statusText, query),
+              ),
             ),
-          ),
-        )
-        .orderBy(
-          sql`case when ${projectSlug} then 0
+          )
+          .orderBy(
+            sql`case when ${projectSlug} then 0
                    when ${searchLike(s.project.name, query, true)} then 1
                    when ${projectTitle} then 2 else 3 end`,
-          desc(
-            sql`greatest(${s.project.createdAt}, ${s.project.statusAt}, (${latestProjectEvent}))`,
-          ),
-          s.project.slug,
-        )
-        .limit(max),
-      ctx.db
-        .select({ slug: s.doc.slug, title: s.doc.title })
-        .from(s.doc)
-        .where(
-          and(
-            isNull(s.doc.archivedAt),
-            or(docSlug, docTitle, searchLike(s.doc.bodyMd, query)),
-          ),
-        )
-        .orderBy(
-          sql`case when ${docSlug} then 0
+            desc(
+              sql`greatest(${s.project.createdAt}, ${s.project.statusAt}, (${latestProjectEvent}))`,
+            ),
+            s.project.slug,
+          )
+          .limit(max),
+        ctx.db
+          .select({ slug: s.doc.slug, title: s.doc.title })
+          .from(s.doc)
+          .where(
+            and(
+              isNull(s.doc.archivedAt),
+              or(
+                docSlug,
+                searchLike(s.doc.slug, query),
+                docTitle,
+                searchLike(s.doc.bodyMd, query),
+              ),
+            ),
+          )
+          .orderBy(
+            sql`case when ${docSlug} then 0
                    when ${searchLike(s.doc.title, query, true)} then 1
                    when ${docTitle} then 2 else 3 end`,
-          desc(s.doc.updatedAt),
-          s.doc.slug,
-        )
-        .limit(max),
-      ctx.db
-        .select({
-          num: s.idea.num,
-          title: s.idea.title,
-          stage: s.idea.stage,
-        })
-        .from(s.idea)
-        .where(
-          and(
-            isNull(s.idea.archivedAt),
-            eq(s.idea.draft, false),
-            or(
-              ideaIdCond,
-              ideaTitle,
-              searchLike(s.idea.summary, query),
-              searchLike(s.idea.briefProblem, query),
-              searchLike(s.idea.briefSolution, query),
-              searchLike(s.idea.notesMd, query),
+            desc(s.doc.updatedAt),
+            s.doc.slug,
+          )
+          .limit(max),
+        ctx.db
+          .select({
+            num: s.idea.num,
+            title: s.idea.title,
+            stage: s.idea.stage,
+          })
+          .from(s.idea)
+          .where(
+            and(
+              isNull(s.idea.archivedAt),
+              eq(s.idea.draft, false),
+              or(
+                ideaIdCond,
+                ideaTitle,
+                searchLike(s.idea.summary, query),
+                searchLike(s.idea.briefProblem, query),
+                searchLike(s.idea.briefSolution, query),
+                searchLike(s.idea.notesMd, query),
+              ),
             ),
-          ),
-        )
-        .orderBy(
-          sql`case when ${ideaIdCond} then 0
+          )
+          .orderBy(
+            sql`case when ${ideaIdCond} then 0
                    when ${searchLike(s.idea.title, query, true)} then 1
                    when ${ideaTitle} then 2 else 3 end`,
-          desc(s.idea.updatedAt),
-          s.idea.num,
-        )
-        .limit(max),
-      searchPortfolio(ctx, query, max),
-    ]);
-    return { tasks, projects, docs, ideas, ...portfolio };
+            desc(s.idea.updatedAt),
+            s.idea.num,
+          )
+          .limit(max),
+        searchPortfolio(ctx, query, max),
+        ctx.db
+          .select({
+            handle: s.actor.handle,
+            name: s.actor.name,
+            kind: s.actor.kind,
+          })
+          .from(s.actor)
+          .where(
+            and(
+              isNull(s.actor.disabledAt),
+              or(
+                searchLike(s.actor.handle, query.replace(/^@/, "")),
+                searchLike(s.actor.name, query),
+              ),
+            ),
+          )
+          .orderBy(s.actor.handle)
+          .limit(max),
+      ],
+    );
+    return { tasks, projects, docs, ideas, ...portfolio, actors };
   },
 });
 
@@ -453,6 +485,8 @@ const historyList = defineOp({
         id: s.event.id,
         at: s.event.at,
         actor: s.actor.handle,
+        actorName: s.actor.name,
+        actorRemovedAt: s.actor.removedAt,
         actorId: s.event.actorId,
         actorKind: s.actor.kind,
         via: s.event.via,
@@ -535,6 +569,45 @@ function projectEvents(id: string) {
 const sqlTaskId = (column: typeof s.event.before | typeof s.event.after) =>
   sql<string>`${column}->>'taskId'`;
 
+// A project move may change the project of protected hours while preserving the
+// client, task and every billing value. Undo has the same restriction.
+async function sameClientProjectMove(
+  ctx: RunContext,
+  event: typeof s.event.$inferSelect,
+  change: s.Change,
+) {
+  if (
+    ctx.actor.kind !== "human" ||
+    ctx.actor.role !== "owner" ||
+    !change.before ||
+    !change.after
+  )
+    return false;
+  const from = change.before.projectId;
+  const to = change.after.projectId;
+  if (
+    typeof from !== "string" ||
+    typeof to !== "string" ||
+    from === to ||
+    Object.keys(change.before).some(
+      (key) =>
+        key !== "projectId" &&
+        change.before?.[key] !== change.after?.[key] &&
+        JSON.stringify(change.before?.[key]) !==
+          JSON.stringify(change.after?.[key]),
+    )
+  )
+    return false;
+  const project = event.changes.find(
+    ({ entity, id }) => entity === "project" && id === from,
+  );
+  if (!project?.before || project.after) return false;
+  const target = await ctx.db.query.project.findFirst({
+    where: eq(s.project.id, to),
+  });
+  return target && (project.before.clientId ?? null) === target.clientId;
+}
+
 const revert = defineOp({
   name: "history.revert",
   summary: "Reverse an audited change.",
@@ -551,15 +624,56 @@ const revert = defineOp({
     if (
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||
-        event.changes.some(
-          (c) => c.entity === "actor" || c.entity === "api_token",
+        event.changes.some((c) =>
+          ["actor", "api_token", "project", "client", "removed_login"].includes(
+            c.entity,
+          ),
         ))
     ) {
       forbidden(
         "Agents may only revert agent changes outside actor and token management.",
       );
     }
-    if (event.changes.some((change) => change.entity === "agent_run"))
+    if (
+      event.op === "history.revert" &&
+      event.changes.some(
+        (change) =>
+          change.entity === "actor" &&
+          change.before?.removedAt !== change.after?.removedAt,
+      )
+    )
+      conflict(
+        "Remove the person or agent again through the corresponding operation.",
+      );
+    if (event.op === "idea.round.delete") owner(ctx);
+    if (
+      event.op === "token.revoke" ||
+      event.changes.every((change) => change.irreversible)
+    )
+      conflict(
+        "This action permanently revoked access. Create a new token or register the device again.",
+      );
+    if (
+      event.changes.some(
+        (change) =>
+          change.entity === "removed_login" ||
+          (change.entity === "actor" &&
+            (change.before ?? change.after)?.kind === "human" &&
+            (change.before === null ||
+              change.after === null ||
+              change.before.removedAt !== change.after.removedAt)),
+      )
+    )
+      owner(ctx);
+    if (
+      event.changes.some(
+        (change) =>
+          change.entity === "agent_run" &&
+          (ctx.actor.kind !== "human" ||
+            (change.before && change.after) ||
+            (change.before ?? change.after)?.state === "running"),
+      )
+    )
       conflict(
         "Use run.cancel to stop active execution. Run history is kept for audit.",
       );
@@ -583,6 +697,7 @@ const revert = defineOp({
       );
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
+      if (change.irreversible) continue;
       if (change.entity === "time_entry") {
         if (!money && event.op === "time.rerate")
           forbidden("Ask the workspace owner to reverse a rate change.");
@@ -591,7 +706,9 @@ const revert = defineOp({
           (event.op !== "time.invoice" && event.op !== "time.uninvoice")
         ) {
           const config = await settings(ctx);
-          await checkTimeChange(ctx, change, config);
+          if (!(await sameClientProjectMove(ctx, event, change))) {
+            await checkTimeChange(ctx, change, config);
+          }
         }
       }
       if (
@@ -722,6 +839,8 @@ const revert = defineOp({
           }
         }
       }
+      if (change.entity === "api_token" && change.before && !change.after)
+        conflict("Revoked credentials cannot be restored. Create a new token.");
       if (change.entity !== "actor" && change.entity !== "api_token") continue;
       const snapshot = change.before ?? change.after;
       const actorId =
@@ -738,15 +857,72 @@ const revert = defineOp({
       )
         forbidden("You cannot restore or remove this actor or token.");
     }
+    if (event.op === "client.delete" || event.op === "history.revert") {
+      const projects = event.changes.filter(
+        ({ entity, before, after }) =>
+          entity === "project" &&
+          before &&
+          after &&
+          before.clientId !== after.clientId,
+      );
+      if (projects.length)
+        await protectTime(
+          ctx,
+          await ctx.db.query.timeEntry.findMany({
+            where: inArray(
+              s.timeEntry.projectId,
+              projects.map(({ id }) => id),
+            ),
+          }),
+        );
+    }
     const [previous] = await ctx.db
       .select({ id: s.event.id })
       .from(s.event)
       .where(eq(s.event.revertsId, id));
     if (previous) conflict("This event has already been reverted.");
+    if (!event.changes.length)
+      conflict("This event changed nothing, so there is nothing to undo.");
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
     for (const { entity, id, before, after } of event.changes) {
       if (!before) continue;
+      if (
+        entity === "task" &&
+        typeof before.assigneeId === "string" &&
+        before.status !== "done" &&
+        before.status !== "trash"
+      ) {
+        const former = await ctx.db.query.actor.findFirst({
+          where: and(
+            eq(s.actor.id, before.assigneeId),
+            isNotNull(s.actor.removedAt),
+          ),
+        });
+        if (former) {
+          const task = await ctx.db.query.task.findFirst({
+            where: eq(s.task.id, id),
+          });
+          if (task?.assigneeId === former.id)
+            await ctx.audit.update("task", task, { assigneeId: null });
+        }
+      }
+      if (
+        entity === "routine" &&
+        !before.removedAt &&
+        typeof before.assigneeId === "string"
+      ) {
+        const former = await ctx.db.query.actor.findFirst({
+          where: and(
+            eq(s.actor.id, before.assigneeId),
+            isNotNull(s.actor.removedAt),
+          ),
+        });
+        if (former)
+          conflict(
+            "Restore the former member's access before undoing removal of their routine.",
+          );
+      }
       try {
         if (
           entity === "doc" &&
@@ -760,7 +936,7 @@ const revert = defineOp({
           await validateDocPlacement(
             ctx.db,
             doc,
-            before.projectId !== after?.projectId,
+            Boolean(after && before.projectId !== after.projectId),
           );
         }
         if (

@@ -16,6 +16,7 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
+import { FieldMessage } from "../ui/Input";
 import { IconChevron, IconHistory, IconSpark, IconUndo } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { ChangeDetail } from "./ChangeDetail";
@@ -29,7 +30,6 @@ import {
 } from "./describe";
 
 import { type HistoryFilters, historyQuery } from "./queries";
-import { revertError } from "./undo";
 
 const viaLabel: Record<string, string> = {
   cli: "über die CLI",
@@ -89,10 +89,15 @@ const Entry = memo(function Entry({
   const agent = event.actorKind === "agent";
   const automatic = event.op === "sweep";
   const { target } = description;
+  // Mirrors what history.revert refuses: a signed-in identity, push
+  // subscriptions, agent runs, and source processing (drafts are rejected one
+  // by one instead). No button that can only fail.
   const canRevert =
     !reverted &&
     event.op !== "actor.provision" &&
-    event.entity !== "push_subscription";
+    event.entity !== "push_subscription" &&
+    event.entity !== "agent_run" &&
+    event.entity !== "source";
   const via = viaLabel[event.via];
   const line = (
     <>
@@ -228,9 +233,9 @@ function RevertDialog({
     >
       <div className="px-5 pt-3 pb-5">
         {revert.error && (
-          <p role="alert" className="mb-3 text-meta text-danger">
-            {revertError(revert.error)}
-          </p>
+          <div className="mb-3">
+            <FieldMessage>{errorText(revert.error)}</FieldMessage>
+          </div>
         )}
         <p className="text-meta text-text-2">
           Der vorherige Zustand wird wiederhergestellt. Das steht danach selbst
@@ -322,7 +327,7 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
   if (isError && !data) return <EmptyState>{errorText(error)}</EmptyState>;
   if (!days.length)
     return (
-      <EmptyState>
+      <EmptyState hint="Jede Änderung, auch von Agents, landet hier. Fast alles lässt sich zurücknehmen.">
         {agentsOnly ? "Keine Änderungen von Agents." : "Noch nichts passiert."}
       </EmptyState>
     );

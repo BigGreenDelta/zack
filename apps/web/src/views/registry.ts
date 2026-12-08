@@ -1,12 +1,16 @@
 import type { ComponentType, ReactNode } from "react";
-import type { TaskFilter } from "../tasks/model";
-import { BoardView } from "./BoardView";
+import type { Status, TaskFilter } from "../tasks/model";
+import { BoardView, columns } from "./BoardView";
 import { GraphView } from "./GraphView";
 import { ListView } from "./ListView";
 import { TableView } from "./TableView";
 
 /** What every view of /alle gets: the filters from the URL as a `task.list` input. */
-export type ViewProps = { filter: TaskFilter; empty: ReactNode };
+export type ViewProps = {
+  filter: TaskFilter;
+  empty: ReactNode;
+  emptyHint?: ReactNode;
+};
 
 export type ViewDef = {
   id: string;
@@ -14,6 +18,8 @@ export type ViewDef = {
   component: ComponentType<ViewProps>;
   /** The view shows statuses itself (board columns): hide the status filter. */
   ownsStatus?: boolean;
+  /** The only statuses the view shows; the page count counts just these. */
+  statuses?: readonly Status[];
 };
 
 /**
@@ -21,7 +27,13 @@ export type ViewDef = {
  */
 export const views = [
   { id: "list", label: "Liste", component: ListView },
-  { id: "board", label: "Board", component: BoardView, ownsStatus: true },
+  {
+    id: "board",
+    label: "Board",
+    component: BoardView,
+    ownsStatus: true,
+    statuses: columns,
+  },
   { id: "table", label: "Tabelle", component: TableView },
   { id: "graph", label: "Graph", component: GraphView, ownsStatus: true },
 ] as const satisfies readonly ViewDef[];

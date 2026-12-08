@@ -4,6 +4,7 @@ import { z } from "zod";
 import { visibleInboxItems } from "../db/inbox.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
+import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp } from "./define.ts";
 import {
@@ -39,7 +40,7 @@ const commentAdd = defineOp({
   positional: ["id", "text"],
   input: z.strictObject({
     id: taskRef,
-    text: z.string().trim().min(1).describe("Comment text."),
+    text: z.string().trim().min(1).describe(agentCommentRule),
   }),
   async handler(ctx, { id, text }) {
     checkText(ctx, "comment", text);
@@ -59,6 +60,8 @@ const commentList = defineOp({
       .select({
         ...commentFields,
         author: s.actor.handle,
+        authorName: s.actor.name,
+        authorRemovedAt: s.actor.removedAt,
         actorKind: s.actor.kind,
       })
       .from(s.comment)
@@ -226,6 +229,7 @@ const inboxList = defineOp({
         weekActor: weekPerson.handle,
         body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
         status: s.task.status,
+        blocker: s.task.blocker,
         from: sql<
           string | null
         >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,

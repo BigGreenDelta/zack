@@ -73,7 +73,10 @@ export function requirement(
   finished: boolean,
 ) {
   if (config.requireProject && !projectId)
-    validation("Choose a project or a task in a project.");
+    validation(
+      "Choose a project or a task in a project.",
+      "Use project.list to find a project slug, or task.get to check the task’s project.",
+    );
   if (config.requireDescription && finished && !description.trim())
     validation("Add a description of the work.");
 }

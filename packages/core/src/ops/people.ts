@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -8,16 +8,38 @@ import type { EventBus } from "../events.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
-import { actorRef, getActor, human, owner, recordId, stamp } from "./fields.ts";
+import { Deletion, dryRun } from "./deletion.ts";
+import {
+  actorRef,
+  getActor,
+  human,
+  limit,
+  owner,
+  recordId,
+  searchLike,
+  stamp,
+} from "./fields.ts";
 
 export function publicActor(actor: Actor, money: boolean) {
-  const { userId, hourlyRateCents, costRateCents, inviteEmail, ...profile } =
-    actor;
+  const {
+    userId,
+    hourlyRateCents,
+    costRateCents,
+    inviteEmail,
+    removedAt: _removedAt,
+    ...profile
+  } = actor;
   return {
     ...profile,
     signedIn: userId !== null,
     ...(money ? { hourlyRateCents, costRateCents, inviteEmail } : {}),
   };
+}
+
+export async function loginRemoved(db: Db, email: string) {
+  return !!(await db.query.removedLogin.findFirst({
+    where: eq(s.removedLogin.email, email.toLowerCase()),
+  }));
 }
 
 async function actorForUser(db: Db, userId: string) {
@@ -28,16 +50,26 @@ async function actorForUser(db: Db, userId: string) {
   return actor;
 }
 
+export function handleBase(value: string) {
+  return value
+    .toLowerCase()
+    .normalize("NFC")
+    .replaceAll("ä", "ae")
+    .replaceAll("ö", "oe")
+    .replaceAll("ü", "ue")
+    .replaceAll("ß", "ss")
+    .normalize("NFD")
+    .replace(/\p{Mark}/gu, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 68);
+}
+
 export async function availableHandle(
   value: string,
   exists: (handle: string) => Promise<boolean>,
 ) {
-  const base =
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 68) || "user";
+  const base = handleBase(value) || "user";
   let handle = base;
   let suffix = 2;
   while (await exists(handle)) handle = `${base}-${suffix++}`;
@@ -50,8 +82,10 @@ export async function provisionActor(
   bus?: EventBus,
 ) {
   const existing = await actorForUser(db, user.id);
-  if (existing) return existing;
+  if (existing && !existing.removedAt) return existing;
   const result = await writeTransaction(db, async (tx) => {
+    if (await loginRemoved(tx, user.email))
+      forbidden("This person has been removed from the workspace.");
     const concurrent = await actorForUser(tx, user.id);
     if (concurrent) return { actor: concurrent, events: [] };
     const [invite] = await tx
@@ -61,6 +95,7 @@ export async function provisionActor(
         and(
           eq(s.actor.kind, "human"),
           isNull(s.actor.userId),
+          isNull(s.actor.removedAt),
           sql`lower(${s.actor.inviteEmail}) = lower(${user.email})`,
         ),
       );
@@ -173,23 +208,39 @@ const me = defineOp({
 });
 const list = defineOp({
   name: "actor.list",
-  summary: "List people and agents.",
+  summary: "Find mention handles by name or handle.",
   kind: "read",
   input: z.strictObject({
     kind: z.enum(s.actorKind.enumValues).optional().describe("Human or agent."),
     disabled: z.boolean().optional().describe("Include disabled actors."),
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Find a name or handle."),
+    limit,
   }),
-  async handler(ctx, { kind, disabled }) {
-    const actors = await ctx.db
+  async handler(ctx, { kind, disabled, query, limit }) {
+    const rows = ctx.db
       .select()
       .from(s.actor)
       .where(
         and(
           kind ? eq(s.actor.kind, kind) : undefined,
+          isNull(s.actor.removedAt),
           disabled ? undefined : isNull(s.actor.disabledAt),
+          query
+            ? or(
+                searchLike(s.actor.handle, query.replace(/^@/, "")),
+                searchLike(s.actor.name, query),
+              )
+            : undefined,
         ),
       )
       .orderBy(s.actor.handle);
+    const actors = await (limit === undefined ? rows : rows.limit(limit));
     const money = await isTimeOwner(ctx);
     return actors.map((actor) => publicActor(actor, money));
   },
@@ -239,6 +290,7 @@ const update = defineOp({
       values.slackUserId === undefined;
     if (!timeOnly) human(ctx);
     const actor = await getActor(ctx, handle, false);
+    if (actor.removedAt) forbidden("Restore this actor through history first.");
     if (timeFields && actor.kind !== "human")
       validation("Choose a human actor for time rates and capacity.");
     if (
@@ -316,6 +368,7 @@ const tokenCreate = defineOp({
     human(ctx);
     const actor = input.actor ? await getActor(ctx, input.actor) : ctx.actor;
     tokenAccess(ctx, actor);
+    if (actor.removedAt) forbidden("Restore this actor through history first.");
     const token = `zk_${randomBytes(32).toString("base64url")}`;
     const { tokenHash: _hash, ...info } = await ctx.audit.insert("api_token", {
       actorId: actor.id,
@@ -340,6 +393,7 @@ const tokenList = defineOp({
       ? await getActor(ctx, input.actor, false)
       : ctx.actor;
     tokenAccess(ctx, actor);
+    if (actor.removedAt) found(undefined, "Actor");
     return ctx.db
       .select(tokenFields)
       .from(s.apiToken)
@@ -357,8 +411,8 @@ const tokenRevoke = defineOp({
   summary: "Revoke a token.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Token ID.") }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: recordId.describe("Token ID."), dryRun }),
+  async handler(ctx, { id, dryRun }) {
     human(ctx);
     const [row] = await ctx.db
       .select({ token: s.apiToken, actor: s.actor })
@@ -367,9 +421,19 @@ const tokenRevoke = defineOp({
       .where(eq(s.apiToken.id, id));
     const { token, actor } = found(row, "Token");
     tokenAccess(ctx, actor);
-    if (!token.revokedAt)
-      await ctx.audit.update("api_token", token, { revokedAt: stamp(ctx) });
-    return { id, revoked: true };
+    const plan = new Deletion(ctx, id, dryRun);
+    if (!token.revokedAt) {
+      plan.add("deleted", "token access", [token.name], () =>
+        ctx.audit.update("api_token", token, { revokedAt: stamp(ctx) }, true),
+      );
+      plan.irreversible(
+        "API tokens cannot be reactivated. Create a new token if needed.",
+      );
+    }
+    return {
+      ...(await plan.finish("Revoked API token.")),
+      revoked: !dryRun || !!token.revokedAt,
+    };
   },
 });
 

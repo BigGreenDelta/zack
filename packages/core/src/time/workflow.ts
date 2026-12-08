@@ -1,9 +1,10 @@
 import { and, desc, eq, isNotNull, isNull, max, sum } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
-import { conflict, validation } from "../errors.ts";
+import { conflict, found, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
-import { actorRef, projectRef, recordId, stamp } from "../ops/fields.ts";
+import { blocked, counted, Deletion, dryRun } from "../ops/deletion.ts";
+import { actorRef, owner, projectRef, recordId, stamp } from "../ops/fields.ts";
 import {
   checkEditable,
   entryActor,
@@ -23,6 +24,7 @@ import {
   timeBound,
   timezone,
 } from "./calendar.ts";
+import { protectTime } from "./deletion.ts";
 import { calculations, getEntry, queryEntries } from "./entries.ts";
 import { assertMonday, findWeek, weekDate } from "./grid.ts";
 import { clientRef } from "./master.ts";
@@ -113,7 +115,7 @@ async function decide(
 ) {
   await timeOwner(ctx);
   assertMonday(week);
-  const person = await subject(ctx, actor, true);
+  const person = await subject(ctx, actor, true, true);
   const old = await findWeek(ctx, person.id, week);
   if (!old) conflict("Submit this week before deciding it.");
   if (state !== "open" && old.state !== "submitted")
@@ -350,11 +352,56 @@ const rerate = defineOp({
     return { ids, count: ids.length };
   },
 });
+const deleteWeek = defineOp({
+  name: "time.week_delete",
+  kind: "destructive",
+  summary:
+    "Owner only. Delete open or rejected timesheet metadata and retain recorded hours. Preview with dryRun.",
+  positional: ["actor", "week"],
+  input: z.strictObject({ ...personWeek, dryRun }),
+  async handler(ctx, { actor, week, dryRun }) {
+    owner(ctx);
+    const person = await subject(ctx, actor, true, true);
+    const row = found(await findWeek(ctx, person.id, week), "Timesheet week");
+    if (row.state === "submitted" || row.state === "approved")
+      blocked(
+        "Reopen the week before deleting its metadata.",
+        [counted("timesheet weeks", [`${actor}: ${week}`])],
+        [{ op: "time.reopen", input: { actor, week } }],
+      );
+    const entries = await ctx.db.query.timeEntry.findMany({
+      where: eq(s.timeEntry.weekId, row.id),
+    });
+    await protectTime(ctx, entries);
+    const plan = new Deletion(ctx, row.id, dryRun);
+    plan.add(
+      "moved",
+      "time entries detached from week",
+      entries.map(({ id }) => id),
+      async () => {
+        for (const entry of entries)
+          await ctx.audit.update("time_entry", entry, { weekId: null });
+      },
+    );
+    plan.remove(
+      "inbox_item",
+      await ctx.db.query.inboxItem.findMany({
+        where: eq(s.inboxItem.timeWeekId, row.id),
+      }),
+    );
+    plan.remove("time_week", [row], ({ week }) => week);
+    return plan.finish(`Deleted timesheet metadata for @${actor}, ${week}.`, {
+      entity: "time_week",
+      id: row.id,
+    });
+  },
+});
 export const workflowOps = [
   submit,
   approve,
   reject,
   reopen,
+  deleteWeek,
   invoice,
   uninvoice,
   invoices,

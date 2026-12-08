@@ -73,7 +73,15 @@ curl -fsSL '${url}' -o "$tmp"
 node -e 'const fs = require("node:fs"); const c = require("node:crypto"); if (c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex") !== process.argv[2]) { console.error("Zack checksum mismatch."); process.exit(1); }' "$tmp" '${manifest.sha256}'
 chmod 755 "$tmp"
 mv -f "$tmp" "$bin/zack"
-printf '%s\\n' 'Add ~/.local/bin to PATH if needed.' 'Next: zack login --url ${origin}'
+printf '%s\\n' 'Add Zack to PATH: export PATH="$HOME/.local/bin:$PATH"'
+if [ -n "\${ZACK_TOKEN-}" ]; then
+  if [ -z "\${ZACK_URL-}" ]; then
+    printf '%s\\n' 'export ZACK_URL=${origin}'
+  fi
+  printf '%s\\n' 'Next: zack skills install && zack doctor'
+else
+  printf '%s\\n' 'Next: zack login --url ${origin}, then zack skills install'
+fi
 `
       : `$ErrorActionPreference = 'Stop'
 node -e "if (+process.versions.node.split('.')[0] < 24) process.exit(1)"
@@ -92,8 +100,11 @@ node "%~dp0zack.mjs" %*
 } finally {
   Remove-Item -ErrorAction SilentlyContinue $tmp
 }
-Write-Output "Add $bin to PATH if needed."
-Write-Output 'Next: zack login --url ${origin}'
+Write-Output 'Add Zack to PATH: $env:Path = "$HOME\\.local\\bin;$env:Path"'
+if ($env:ZACK_TOKEN) {
+  if (!$env:ZACK_URL) { Write-Output '$env:ZACK_URL = "${origin}"' }
+  Write-Output 'Next: zack skills install, then zack doctor'
+} else { Write-Output 'Next: zack login --url ${origin}, then zack skills install' }
 `;
   return new Response(script, {
     headers: {

@@ -183,6 +183,7 @@ export const entity = pgEnum("event_entity", [
   "portfolio_suggestion",
   "routine",
   "routine_run",
+  "removed_login",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -301,6 +302,7 @@ export const actor = pgTable(
     color: text("color"),
     slackUserId: text("slack_user_id").unique(),
     disabledAt: time("disabled_at"),
+    removedAt: time("removed_at"),
     hourlyRateCents: integer("hourly_rate_cents"),
     costRateCents: integer("cost_rate_cents"),
     dailyCapacityMinutes: integer("daily_capacity_minutes"),
@@ -319,6 +321,12 @@ export const actor = pgTable(
     ),
   ],
 );
+// A removed invite must stay blocked even when its actor has no historical references.
+export const removedLogin = pgTable("removed_login", {
+  id: id(),
+  createdAt: created(),
+  email: text("email").notNull().unique(),
+});
 export const apiToken = pgTable(
   "api_token",
   {
@@ -669,6 +677,7 @@ export const pushSubscription = pgTable(
 export type Snapshot = Record<string, unknown>;
 export type ChangeEntity = (typeof entity.enumValues)[number] | "doc_version";
 export type Change = {
+  irreversible?: boolean;
   entity: ChangeEntity;
   id: string;
   before: Snapshot | null;

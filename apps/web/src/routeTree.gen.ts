@@ -48,6 +48,7 @@ import { Route as ApiV1FilesRouteImport } from './routes/api/v1/files'
 import { Route as ApiV1OnboardingDotpromptRouteImport } from './routes/api.v1.onboarding[.]prompt'
 import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
 import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
+import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
 import { Route as ApiV1FilesIdRouteImport } from './routes/api/v1/files/$id'
 import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
 
@@ -246,6 +247,11 @@ const ApiV1StreamRoute = ApiV1StreamRouteImport.update({
   path: '/api/v1/stream',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SkillsZackSplatRoute = SkillsZackSplatRouteImport.update({
+  id: '/skills/zack/$',
+  path: '/skills/zack/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1FilesIdRoute = ApiV1FilesIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -293,6 +299,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen/': typeof AppIdeenIndexRoute
   '/projekte/': typeof AppProjekteIndexRoute
   '/wiki/': typeof AppWikiIndexRoute
@@ -335,6 +342,7 @@ export interface FileRoutesByTo {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen': typeof AppIdeenIndexRoute
   '/projekte': typeof AppProjekteIndexRoute
   '/wiki': typeof AppWikiIndexRoute
@@ -379,6 +387,7 @@ export interface FileRoutesById {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/skills/zack/$': typeof SkillsZackSplatRoute
   '/_app/ideen/': typeof AppIdeenIndexRoute
   '/_app/projekte/': typeof AppProjekteIndexRoute
   '/_app/wiki/': typeof AppWikiIndexRoute
@@ -423,6 +432,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/skills/zack/$'
     | '/ideen/'
     | '/projekte/'
     | '/wiki/'
@@ -465,6 +475,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/skills/zack/$'
     | '/ideen'
     | '/projekte'
     | '/wiki'
@@ -508,6 +519,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/skills/zack/$'
     | '/_app/ideen/'
     | '/_app/projekte/'
     | '/_app/wiki/'
@@ -536,6 +548,7 @@ export interface RootRouteChildren {
   ApiV1OnboardingDotpromptRoute: typeof ApiV1OnboardingDotpromptRoute
   ApiV1OpsRoute: typeof ApiV1OpsRoute
   ApiV1StreamRoute: typeof ApiV1StreamRoute
+  SkillsZackSplatRoute: typeof SkillsZackSplatRoute
   ApiV1OpNameRoute: typeof ApiV1OpNameRoute
 }
 
@@ -814,6 +827,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1StreamRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/skills/zack/$': {
+      id: '/skills/zack/$'
+      path: '/skills/zack/$'
+      fullPath: '/skills/zack/$'
+      preLoaderRoute: typeof SkillsZackSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/files/$id': {
       id: '/api/v1/files/$id'
       path: '/$id'
@@ -918,6 +938,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1OnboardingDotpromptRoute: ApiV1OnboardingDotpromptRoute,
   ApiV1OpsRoute: ApiV1OpsRoute,
   ApiV1StreamRoute: ApiV1StreamRoute,
+  SkillsZackSplatRoute: SkillsZackSplatRoute,
   ApiV1OpNameRoute: ApiV1OpNameRoute,
 }
 export const routeTree = rootRouteImport

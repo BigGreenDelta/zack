@@ -617,7 +617,7 @@ export async function runAgentTurn(options: {
         });
         cards.push({ kind: "action", mode: "undo", action: undo.id, label });
       }
-      return `Ausgeführt für @${requester.handle}: ${resultText(data, label)}`;
+      return `Ausgeführt für @${requester.handle}: ${resultText(data, label, opName)}`;
     }
     // Inferred work runs as the agent actor, before or after a click; it never
     // becomes a write of the human.
@@ -670,7 +670,7 @@ export async function runAgentTurn(options: {
         });
         return `Als Vorschlag an Z-${item.num} gespeichert. Wartet auf Klick.`;
       }
-      return `Als Zack-Agent gespeichert: ${resultText(data, label)}`;
+      return `Als Zack-Agent gespeichert: ${resultText(data, label, opName)}`;
     }
     const mode = decision.mode === "confirm" ? "confirm" : "propose";
     // A click runs on the task as it is now, or not at all.

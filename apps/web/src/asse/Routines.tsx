@@ -168,7 +168,7 @@ export function RoutineSection({
       {editing === "new" && <RoutineForm assetId={assetId} close={close} />}
       {isError && (
         <p role="alert" className="asse-notice">
-          Die Routinen konnten nicht geladen werden.
+          Die Routinen konnten nicht geladen werden. Lade die Seite neu.
         </p>
       )}
       {!routines && !isError && (
@@ -259,7 +259,7 @@ function RoutineHistory({
   ) : (
     <p className="asse-notice">
       {isError
-        ? "Die Läufe konnten nicht geladen werden."
+        ? "Die Läufe konnten nicht geladen werden. Lade die Seite neu."
         : "Läufe werden geladen …"}
     </p>
   );

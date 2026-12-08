@@ -35,8 +35,11 @@ function FilterChip({
   onChange,
   icon,
   searchable = false,
+  allLabel = "Alle",
 }: {
   label: string;
+  /** The "no filter" row; say what it really shows. */
+  allLabel?: string;
   value?: string;
   options: Option[];
   onChange: (value: string | undefined) => void;
@@ -85,7 +88,7 @@ function FilterChip({
           </Command.Empty>
           <Item
             id=""
-            label="Alle"
+            label={allLabel}
             selected={!current}
             onSelect={() => choose(undefined)}
           />
@@ -262,6 +265,7 @@ export function FilterBar({
       {showStatus && (
         <FilterChip
           label="Status"
+          allLabel="Alle offenen"
           value={search.status}
           options={statusOptions.map((status) => ({
             value: status,

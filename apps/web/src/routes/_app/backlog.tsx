@@ -113,12 +113,15 @@ function Backlog() {
                 </>
               )}
             </>
-          ) : undefined
+          ) : (
+            "Deine Aufgaben für später"
+          )
         }
       />
       <TaskList
         sections={sections}
         empty="Der Backlog ist leer."
+        emptyHint="Was du für später aufhebst, wartet hier 7 Tage. Mit Termin bleibt es, bis er näher rückt."
         rowActions={(task) => (
           <Menu
             label="Aktionen"
@@ -139,7 +142,7 @@ function Backlog() {
                 onSelect: () => today(task),
               },
               {
-                label: "Verlängern",
+                label: "Um 7 Tage verlängern",
                 icon: <IconCalendar size={14} />,
                 shortcut: "task.extend",
                 disabled: !!task.dueOn,

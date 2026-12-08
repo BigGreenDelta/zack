@@ -43,6 +43,7 @@ const QUIET_MS = 400;
 let quietUntil = 0;
 let lastField: Element | null = null;
 let lastFieldKeyAt = 0;
+let lastEscapeAt = -Infinity;
 
 function quietLetter(event: KeyboardEvent) {
   if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey)
@@ -60,14 +61,25 @@ function quietLetter(event: KeyboardEvent) {
 
 function watchTyping() {
   const onKey = (event: KeyboardEvent) => {
+    // Esc closes on purpose: the next key is meant as a command.
+    if (event.key === "Escape") {
+      lastField = null;
+      lastEscapeAt = performance.now();
+      return;
+    }
     if (!typingIn(event.target)) return;
     lastField = event.target as Element;
     lastFieldKeyAt = performance.now();
   };
   const onFocusOut = (event: FocusEvent) => {
     // Focus left a field for nothing (route change, field hidden).
-    if (typingIn(event.target) && event.relatedTarget === null)
-      quietUntil = performance.now() + QUIET_MS;
+    const now = performance.now();
+    if (
+      typingIn(event.target) &&
+      event.relatedTarget === null &&
+      now - lastEscapeAt > QUIET_MS
+    )
+      quietUntil = now + QUIET_MS;
   };
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("focusout", onFocusOut, true);

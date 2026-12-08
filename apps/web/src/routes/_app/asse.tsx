@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { AssetDetailSheet } from "../../asse/AssetDetail";
 import { AssetsList } from "../../asse/AssetsList";
 import { PortfolioMap } from "../../asse/Map";
@@ -9,8 +9,10 @@ import { WinWall } from "../../asse/Wins";
 import { opQuery } from "../../lib/api";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
+import { asseTabHint, terms } from "../../shell/terms";
 import { Button } from "../../ui/Button";
 import { IconPlus } from "../../ui/icons";
+import { PageTabs } from "../../ui/PageTabs";
 
 const tabs = [
   ["ueberblick", "Überblick"],
@@ -69,23 +71,25 @@ function PortfolioPage() {
               </Button>
             )
           }
+          meta={terms.asse}
+          tabs={
+            <PageTabs
+              label="Asse"
+              tabs={tabs.map(([id, label]) => ({
+                id,
+                label,
+                hint: asseTabHint[id],
+              }))}
+              value={active}
+              onChange={(id) =>
+                void navigate({
+                  search: { tab: id === "ueberblick" ? undefined : id },
+                  resetScroll: false,
+                })
+              }
+            />
+          }
         />
-        <nav className="asse-tabs" aria-label="Asse">
-          {tabs.map(([key, label]) => (
-            <Link
-              key={key}
-              to="/asse"
-              search={{ tab: key === "ueberblick" ? undefined : key }}
-              data-selected={active === key ? "" : undefined}
-              activeOptions={{ exact: true, includeSearch: false }}
-              activeProps={{
-                "aria-current": active === key ? "page" : undefined,
-              }}
-            >
-              {label}
-            </Link>
-          ))}
-        </nav>
         <div className="asse-content">
           {tab === "ueberblick" && (
             <Overview open={select} capture={capture} openTask={openTask} />

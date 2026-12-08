@@ -13,6 +13,8 @@ describe("Zeit browser helpers", () => {
     expect(durationInput("1,5")).toBe("1,5h");
     expect(previewDuration("1,5")).toBe(5400);
     expect(previewDuration("90m")).toBe(5400);
+    expect(previewDuration("1h 30m")).toBe(5400);
+    expect(previewDuration("9000h")).toBeNull();
     expect(previewDuration("1:30")).toBe(5400);
     expect(previewDuration("1:30:15")).toBe(5415);
     expect(previewDuration("1:70")).toBeNull();

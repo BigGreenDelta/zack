@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
 import { actor } from "../db/schema.ts";
-import { OpError } from "../errors.ts";
+import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { audit, overview } from "../time/audit.ts";
 import { timeExport } from "../time/export.ts";
@@ -15,7 +15,11 @@ import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
+import { identifierCollision } from "./collision.ts";
 import type { OpContext } from "./define.ts";
+import { deleteContentOps } from "./delete-content.ts";
+import { deleteIdeaOps } from "./delete-ideas.ts";
+import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
@@ -23,6 +27,7 @@ import { peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
+import { removeActorOps } from "./remove-actors.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
@@ -35,6 +40,10 @@ export const operations = [
   ...projectOps,
   ...sourceOps,
   ...peopleOps,
+  ...removeActorOps,
+  ...deleteContentOps,
+  ...deleteIdeaOps,
+  ...deletePortfolioOps,
   ...pushOps,
   ...systemOps,
   ...runOps,
@@ -70,14 +79,14 @@ export const manifest: ManifestEntry[] = operations.map((op) => ({
   cli: { positional: op.positional },
 }));
 
-export function normalizeOpError(error: unknown): OpError {
+export function normalizeOpError(error: unknown, name?: string): OpError {
   if (error instanceof OpError) return error;
   if (error instanceof z.ZodError) {
     const issue = error.issues[0];
     return new OpError(
       "validation",
       `${issue.path.join(".") || "Input"}: ${issue.message}`,
-      "Check the operation's input schema.",
+      name ? operationHint(name) : "Check the operation's input schema.",
     );
   }
   const cause =
@@ -121,7 +130,16 @@ export async function invokeOpWithEvents(
   input: unknown,
 ) {
   const operation = byName.get(name);
-  if (!operation) throw new OpError("not_found", "Operation not found.");
+  if (!operation) {
+    const group = name.split(".")[0];
+    throw new OpError(
+      "not_found",
+      "Operation not found.",
+      manifest.some((op) => op.name.startsWith(`${group}.`))
+        ? operationHint(group)
+        : 'Read docs.get with {"name":"operations"} or GET /api/v1/ops to choose an operation.',
+    );
+  }
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
   if (ctx.readonly && operation.kind !== "read")
@@ -170,7 +188,9 @@ export async function invokeOpWithEvents(
     else settle(ctx.db);
     return { data: result.data, events: result.events };
   } catch (error) {
-    const normalized = normalizeOpError(error);
+    const normalized =
+      (await identifierCollision(ctx, error, name, input)) ??
+      normalizeOpError(error, name);
     if (normalized.code === "internal") throw error;
     throw normalized;
   }

@@ -611,7 +611,9 @@ export function Timeline({
       {loading ? (
         <div className="min-h-48" />
       ) : entries.length === 0 ? (
-        <EmptyState>Noch nichts in der Timeline.</EmptyState>
+        <EmptyState hint="Calls, Meetings, Mails und erledigte Aufgaben landen hier als kurze Einträge, mit Abstand nach Zeit.">
+          Noch nichts in der Timeline.
+        </EmptyState>
       ) : (
         <div
           ref={canvas}

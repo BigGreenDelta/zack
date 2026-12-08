@@ -37,10 +37,11 @@ const dimension = z.enum([
 ]);
 type Dimension = z.infer<typeof dimension>;
 export const groupBy = z
-  .array(dimension)
-  .min(1)
-  .max(3)
-  .describe("One to three distinct report dimensions.");
+  .union([z.array(dimension).min(1).max(3), dimension])
+  .transform((value) => (Array.isArray(value) ? value : [value]))
+  .describe(
+    "One report dimension or an array of up to three distinct dimensions.",
+  );
 export const rounding = z
   .boolean()
   .optional()

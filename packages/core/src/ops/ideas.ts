@@ -17,7 +17,9 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { agentCommentRule } from "../rules.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
   checkText,
@@ -36,7 +38,9 @@ import {
   slug,
   stamp,
   today,
+  workspaceUrl,
 } from "./fields.ts";
+import { handleBase } from "./people.ts";
 import { builtInPlaybooks } from "./playbooks-builtin.ts";
 import { createTask } from "./tasks.ts";
 
@@ -200,16 +204,21 @@ async function getPlaybook(ctx: OpContext, playbookSlug: string) {
 }
 
 function slugifyIdea(title: string, num: number) {
-  const base = title
-    .toLowerCase()
-    .replace(/ä/g, "ae")
-    .replace(/ö/g, "oe")
-    .replace(/ü/g, "ue")
-    .replace(/ß/g, "ss")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
-  return base || `idee-${num}`;
+  return handleBase(title).slice(0, 60).replace(/-+$/g, "") || `idee-${num}`;
+}
+
+function ideaPath(num: number, anchor?: string) {
+  return `/ideen/I-${num}${anchor ? `#${anchor}` : ""}`;
+}
+
+const playbookPath = (slug: string) =>
+  `/ideen?ansicht=vorlagen#playbook-${slug}`;
+
+function oneOrMany<T extends z.ZodType>(item: T, max?: number) {
+  const list = z.array(item);
+  return z
+    .union([max === undefined ? list : list.max(max), item])
+    .transform((value) => (Array.isArray(value) ? value : [value]));
 }
 
 export async function notifyIdeaInbox(
@@ -393,15 +402,13 @@ async function resolveHumanRecipient(
 }
 
 const shortText = z.string().trim().max(600).nullable().optional();
-const tagsSchema = z
-  .array(z.string().trim().min(1).max(60))
-  .max(20)
+const tagsSchema = oneOrMany(z.string().trim().min(1).max(60), 20)
   .optional()
-  .describe("Free tags.");
+  .describe("Tag or tags.");
 
 const ideaCreate = defineOp({
   name: "idea.create",
-  summary: "Capture a new idea in the Ideenbörse.",
+  summary: "Capture an idea. Agent submissions enter as Funke drafts.",
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
@@ -474,7 +481,7 @@ const ideaCreate = defineOp({
         ideaTitle: row.title,
       });
     }
-    return row;
+    return { ...row, url: workspaceUrl(ctx, ideaPath(row.num)) };
   },
 });
 
@@ -491,7 +498,7 @@ const ideaTextFields = [
 
 const ideaUpdate = defineOp({
   name: "idea.update",
-  summary: "Update an idea's brief, notes, tags or metadata.",
+  summary: "Edit an idea. Agent edits to approved text become suggestions.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -624,7 +631,7 @@ const ideaUpdate = defineOp({
 
 const ideaStageOp = defineOp({
   name: "idea.stage",
-  summary: "Move an idea between Funke, Auswahl and Validierung.",
+  summary: "Move an active idea. Reopen decided ideas first.",
   kind: "write",
   positional: ["id", "stage"],
   input: z.strictObject({
@@ -642,7 +649,10 @@ const ideaStageOp = defineOp({
       );
     }
     if ((decidedStages as readonly string[]).includes(existing.stage)) {
-      conflict("Use idea.reopen to reopen a decided idea.");
+      conflict(
+        `Idea I-${existing.num} is decided.`,
+        "Use idea.reopen to move it back to an active stage.",
+      );
     }
     if (existing.stage === stage) return existing;
     return ctx.audit.update("idea", existing, {
@@ -654,7 +664,8 @@ const ideaStageOp = defineOp({
 
 const ideaDecide = defineOp({
   name: "idea.decide",
-  summary: "Decide an idea as Bauen, Geparkt or Verworfen with a record.",
+  summary:
+    "Human decision with reason. Parking also needs learning and revisit trigger.",
   kind: "write",
   positional: ["id", "decision"],
   input: z.strictObject({
@@ -743,7 +754,7 @@ const ideaDecide = defineOp({
 
 const ideaReopen = defineOp({
   name: "idea.reopen",
-  summary: "Reopen a decided or archived idea.",
+  summary: "Reopen with a reason.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -787,7 +798,7 @@ const ideaReopen = defineOp({
 
 const ideaArchive = defineOp({
   name: "idea.archive",
-  summary: "Archive an idea.",
+  summary: "Archive an idea (human only).",
   kind: "destructive",
   positional: ["id"],
   input: z.strictObject({ id: ideaRef }),
@@ -815,7 +826,7 @@ const ideaArchive = defineOp({
 
 const ideaApprove = defineOp({
   name: "idea.approve",
-  summary: "Approve a proposed draft idea into stage Funke.",
+  summary: "Human approval moves a draft to Funke.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({ id: ideaRef }),
@@ -838,7 +849,7 @@ const ideaApprove = defineOp({
 
 const ideaReject = defineOp({
   name: "idea.reject",
-  summary: "Dismiss a proposed draft idea.",
+  summary: "Dismiss a draft (human only).",
   kind: "destructive",
   positional: ["id"],
   input: z.strictObject({ id: ideaRef }),
@@ -846,7 +857,10 @@ const ideaReject = defineOp({
     human(ctx);
     const existing = await getIdea(ctx, id);
     if (!existing.draft)
-      conflict("Only draft ideas can be dismissed. Use idea.decide instead.");
+      conflict(
+        `Idea I-${existing.num} is no longer a draft.`,
+        "Use idea.decide to record a decision.",
+      );
     const updated = await ctx.audit.update("idea", existing, {
       archivedAt: stamp(ctx),
       updatedAt: stamp(ctx),
@@ -862,7 +876,7 @@ const ideaReject = defineOp({
 
 const ideaVoteOp = defineOp({
   name: "idea.vote",
-  summary: "Back an idea with your vote.",
+  summary: "Vote publicly. Use the round action for blind voting.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({ id: ideaRef }),
@@ -893,11 +907,11 @@ const ideaVoteOp = defineOp({
 
 const ideaUnvoteOp = defineOp({
   name: "idea.unvote",
-  summary: "Remove your vote from an idea.",
-  kind: "write",
+  summary: "Remove your public vote. Preview with dryRun.",
+  kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: ideaRef }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: ideaRef, dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const existing = await getIdea(ctx, id);
     const [current] = await ctx.db
       .select()
@@ -908,12 +922,18 @@ const ideaUnvoteOp = defineOp({
           eq(s.ideaVote.actorId, ctx.actor.id),
         ),
       );
-    if (current) await ctx.audit.remove("idea_vote", current);
+    const plan = new Deletion(ctx, existing.id, dryRun);
+    if (current) plan.remove("idea_vote", [current]);
     const [{ total }] = await ctx.db
       .select({ total: count() })
       .from(s.ideaVote)
       .where(eq(s.ideaVote.ideaId, existing.id));
-    return { idea: existing.num, voted: false, votes: total };
+    return {
+      ...(await plan.finish("Removed idea vote.")),
+      idea: existing.num,
+      voted: !!(dryRun && current),
+      votes: total - (current && !dryRun ? 1 : 0),
+    };
   },
 });
 
@@ -1010,7 +1030,7 @@ async function resolveUniqueProjectSlug(
 
 const ideaPromote = defineOp({
   name: "idea.promote",
-  summary: "Promote an idea to a project (Bauen) or create a linked task.",
+  summary: "Human promotion to project or task. Entering Bauen needs a reason.",
   kind: "write",
   positional: ["id", "to"],
   input: z.strictObject({
@@ -1099,7 +1119,11 @@ const ideaPromote = defineOp({
         weight: input.weight ?? "hard",
         ideaId: existing.id,
       });
-      return { to: "task" as const, idea: existing.num, task };
+      return {
+        to: "task" as const,
+        idea: existing.num,
+        task: { ...task, url: workspaceUrl(ctx, `/?t=${task.num}`) },
+      };
     }
 
     // to === "project"
@@ -1112,6 +1136,10 @@ const ideaPromote = defineOp({
 
     // S9: Recognise a completed promotion only via promotedProjectId and an exact target match;
     // refuse conflicting requests with a clear message naming the promoted project.
+    if (!existing.promotedProjectId && existing.promotedSlug)
+      conflict(
+        `This idea was promoted to the deleted project '${existing.promotedSlug}'. Restore the project through history before retrying the promotion.`,
+      );
     let targetProject: typeof s.project.$inferSelect;
     if (existing.promotedProjectId) {
       const [promotedProj] = await ctx.db
@@ -1280,7 +1308,10 @@ const ideaPromote = defineOp({
     return {
       to: "project" as const,
       idea: updatedIdea,
-      project: targetProject,
+      project: {
+        ...targetProject,
+        url: workspaceUrl(ctx, `/projekte/${targetProject.slug}`),
+      },
       movedTasks,
     };
   },
@@ -1293,7 +1324,7 @@ const ideaCommentAdd = defineOp({
   positional: ["id", "text"],
   input: z.strictObject({
     id: ideaRef,
-    text: z.string().trim().min(1).describe("Comment text."),
+    text: z.string().trim().min(1).describe(agentCommentRule),
   }),
   async handler(ctx, { id, text }) {
     checkText(ctx, "comment", text);
@@ -1330,7 +1361,10 @@ function resolveIdeaSuggestion<
         );
       const suggestion = found(row, "Idea suggestion");
       if (suggestion.resolvedAt)
-        conflict("This suggestion has already been resolved.");
+        conflict(
+          `Idea suggestion ${suggestion.id} has already been resolved.`,
+          "Read the current idea before proposing another edit.",
+        );
       const [target] = await ctx.db
         .select()
         .from(s.idea)
@@ -1371,7 +1405,7 @@ function resolveIdeaSuggestion<
 
 const roundStart = defineOp({
   name: "idea.round.start",
-  summary: "Start a timed blind voting round on the brainstorm wall.",
+  summary: "Human opens a blind round with a deadline and vote budget.",
   kind: "write",
   input: z.strictObject({
     minutes: z
@@ -1394,7 +1428,11 @@ const roundStart = defineOp({
       .from(s.ideaRound)
       .where(isNull(s.ideaRound.closedAt))
       .limit(1);
-    if (active) conflict("A voting round is already open. Close it first.");
+    if (active)
+      conflict(
+        `Voting round ${active.id} is open until ${active.endsAt}.`,
+        "Use idea.round.close to reveal its results before starting another round.",
+      );
     const endsAt = new Date(ctx.now.getTime() + minutes * 60_000).toISOString();
     return ctx.audit.insert("idea_round", {
       createdBy: ctx.actor.id,
@@ -1407,7 +1445,7 @@ const roundStart = defineOp({
 
 const roundVote = defineOp({
   name: "idea.round.vote",
-  summary: "Cast or remove a blind vote in the active voting round.",
+  summary: "Vote or retract before the deadline.",
   kind: "write",
   positional: ["idea"],
   input: z.strictObject({
@@ -1419,8 +1457,11 @@ const roundVote = defineOp({
       .boolean()
       .optional()
       .describe("Set true to retract your vote for this idea."),
+    dryRun,
   }),
-  async handler(ctx, { idea: ref, roundId, remove }) {
+  async handler(ctx, { idea: ref, roundId, remove, dryRun }) {
+    if (dryRun && !remove)
+      validation("Preview is available when retracting a vote.");
     const targetIdea = await getIdea(ctx, ref);
     const [round] = await ctx.db
       .select()
@@ -1431,9 +1472,16 @@ const roundVote = defineOp({
       .orderBy(desc(s.ideaRound.createdAt))
       .limit(1);
     const active = found(round, "Active voting round");
-    if (active.closedAt) conflict("This voting round is already closed.");
+    if (active.closedAt)
+      conflict(
+        `Voting round ${active.id} is closed.`,
+        "Use idea.round.status to read results.",
+      );
     if (Date.parse(active.endsAt) <= ctx.now.getTime())
-      conflict("This voting round has expired. Close it to reveal results.");
+      conflict(
+        `Voting round ${active.id} expired at ${active.endsAt}.`,
+        "Use idea.round.close to reveal its results.",
+      );
 
     const myVotes = await ctx.db
       .select()
@@ -1446,8 +1494,16 @@ const roundVote = defineOp({
       );
     const existingVote = myVotes.find((v) => v.ideaId === targetIdea.id);
     if (remove) {
-      if (existingVote) await ctx.audit.remove("idea_round_vote", existingVote);
+      const plan = new Deletion(ctx, active.id, dryRun);
+      if (existingVote)
+        plan.remove(
+          "idea_round_vote",
+          [existingVote],
+          () => `I-${targetIdea.num}`,
+        );
+      const result = await plan.finish("Retracted blind vote.");
       return {
+        ...result,
         roundId: active.id,
         idea: targetIdea.num,
         voted: false,
@@ -1495,7 +1551,7 @@ async function roundResults(db: Db, roundId: string) {
 
 const roundClose = defineOp({
   name: "idea.round.close",
-  summary: "Close the blind voting round and reveal the results.",
+  summary: "Human closes the round and reveals totals.",
   kind: "write",
   input: z.strictObject({
     id: recordId.optional().describe("Round ID (defaults to active round)."),
@@ -1526,7 +1582,7 @@ const roundClose = defineOp({
 
 const roundStatus = defineOp({
   name: "idea.round.status",
-  summary: "Read the active or most recent blind voting round.",
+  summary: "Read own ballots while open and totals after close.",
   kind: "read",
   input: z.strictObject({
     id: recordId.optional().describe("Optional round ID."),
@@ -1590,17 +1646,16 @@ const creatorActor = alias(s.actor, "idea_creator");
 
 const ideaList = defineOp({
   name: "idea.list",
-  summary: "List ideas with votes, ratings, evidence and stage filters.",
+  summary: "Filter idea cards by stage, owner, project or text.",
   kind: "read",
   input: z.strictObject({
     stage: z
       .enum(s.ideaStage.enumValues)
       .optional()
       .describe("Filter by stage."),
-    stages: z
-      .array(z.enum(s.ideaStage.enumValues))
+    stages: oneOrMany(z.enum(s.ideaStage.enumValues))
       .optional()
-      .describe("Filter by multiple stages."),
+      .describe("One stage or a list of stages."),
     owner: actorRef.optional().describe("Filter by owner handle."),
     project: projectRef.optional().describe("Filter by linked project slug."),
     tag: z.string().optional().describe("Filter by tag."),
@@ -1809,8 +1864,7 @@ const ideaList = defineOp({
 
 const ideaGet = defineOp({
   name: "idea.get",
-  summary:
-    "Read an idea with assumptions, experiments, evidence, votes, ratings and decision.",
+  summary: "Read the brief, riskiest assumption, evidence and experiments.",
   kind: "read",
   positional: ["id"],
   input: z.strictObject({ id: ideaRef }),
@@ -1922,6 +1976,7 @@ const ideaGet = defineOp({
 
     return {
       ...base,
+      url: workspaceUrl(ctx, ideaPath(base.num)),
       owner: base.ownerId
         ? (actorById.get(base.ownerId)?.handle ?? null)
         : null,
@@ -2034,7 +2089,7 @@ const ideaGet = defineOp({
 
 const assumptionAdd = defineOp({
   name: "assumption.add",
-  summary: "Add an assumption that must be true for an idea to work.",
+  summary: "Record what must be true. Flag importance and uncertainty.",
   kind: "write",
   positional: ["idea", "statement"],
   input: z.strictObject({
@@ -2060,7 +2115,7 @@ const assumptionAdd = defineOp({
   async handler(ctx, { idea: ref, statement, kind, importance, uncertainty }) {
     checkText(ctx, "ideaShort", statement);
     const existing = await getIdea(ctx, ref);
-    return ctx.audit.insert("assumption", {
+    const row = await ctx.audit.insert("assumption", {
       ideaId: existing.id,
       statement,
       kind,
@@ -2070,12 +2125,16 @@ const assumptionAdd = defineOp({
       creatorId: ctx.actor.id,
       updatedAt: stamp(ctx),
     });
+    return {
+      ...row,
+      url: workspaceUrl(ctx, ideaPath(existing.num, `assumption-${row.id}`)),
+    };
   },
 });
 
 const assumptionUpdate = defineOp({
   name: "assumption.update",
-  summary: "Update an assumption's wording, placement or state.",
+  summary: "Edit an assumption. Human text is protected from agent edits.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -2116,11 +2175,11 @@ const assumptionUpdate = defineOp({
 
 const assumptionRemove = defineOp({
   name: "assumption.remove",
-  summary: "Remove an assumption.",
+  summary: "Remove an assumption. Agents can remove their own.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Assumption ID.") }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: recordId.describe("Assumption ID."), dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const [row] = await ctx.db
       .select()
       .from(s.assumption)
@@ -2132,15 +2191,38 @@ const assumptionRemove = defineOp({
       .select()
       .from(s.evidence)
       .where(eq(s.evidence.assumptionId, existing.id));
-    for (const ev of linkedEvidence) {
-      await ctx.audit.update("evidence", ev, { assumptionId: null });
-    }
-    await ctx.audit.remove("assumption", existing);
-    await ctx.audit.flush("Remove an assumption.", undefined, {
-      entity: "assumption",
-      id: existing.id,
+    const experiments = await ctx.db.query.experiment.findMany({
+      where: sql`${id}::uuid = any(${s.experiment.assumptionIds})`,
     });
-    return { removed: true, id };
+    const plan = new Deletion(ctx, id, dryRun);
+    plan.add(
+      "moved",
+      "evidence detached from assumption",
+      linkedEvidence.map(({ id }) => id),
+      async () => {
+        for (const ev of linkedEvidence)
+          await ctx.audit.update("evidence", ev, { assumptionId: null });
+      },
+    );
+    plan.add(
+      "moved",
+      "experiments detached from assumption",
+      experiments.map(({ id }) => id),
+      async () => {
+        for (const experiment of experiments)
+          await ctx.audit.update("experiment", experiment, {
+            assumptionIds: experiment.assumptionIds.filter((ref) => ref !== id),
+          });
+      },
+    );
+    plan.remove("assumption", [existing]);
+    return {
+      ...(await plan.finish("Removed assumption.", {
+        entity: "assumption",
+        id,
+      })),
+      removed: !dryRun,
+    };
   },
 });
 
@@ -2154,9 +2236,18 @@ async function activateExperiment(
   overrideWarning?: boolean,
 ) {
   if (exp.state === "laeuft")
-    return { experiment: exp, tasks: [] as (typeof s.task.$inferSelect)[] };
+    return {
+      experiment: {
+        ...exp,
+        url: workspaceUrl(ctx, ideaPath(ideaRow.num, `experiment-${exp.id}`)),
+      },
+      tasks: [] as (typeof s.task.$inferSelect)[],
+    };
   if (exp.state === "beendet")
-    conflict("This experiment has already concluded.");
+    conflict(
+      `Experiment ${exp.id} is concluded.`,
+      "Start a new experiment to run another test.",
+    );
 
   const [assumptionRows, evidenceRows] = await Promise.all([
     ctx.db
@@ -2263,7 +2354,13 @@ async function activateExperiment(
     }
   }
 
-  return { experiment: started, tasks: createdTasks };
+  return {
+    experiment: {
+      ...started,
+      url: workspaceUrl(ctx, ideaPath(ideaRow.num, `experiment-${started.id}`)),
+    },
+    tasks: createdTasks,
+  };
 }
 
 async function assertIdeaAssumptions(
@@ -2286,8 +2383,7 @@ async function assertIdeaAssumptions(
 
 const experimentCreate = defineOp({
   name: "experiment.create",
-  summary:
-    "Create a validation experiment for an idea (optionally from a playbook).",
+  summary: "Draft an experiment from a playbook or explicit test criteria.",
   kind: "write",
   positional: ["idea", "playbook"],
   input: z.strictObject({
@@ -2324,10 +2420,9 @@ const experimentCreate = defineOp({
       .optional()
       .describe("Success threshold agreed before start."),
     dueOn: date.optional(),
-    assumptions: z
-      .array(recordId)
+    assumptions: oneOrMany(recordId)
       .optional()
-      .describe("Assumption IDs tested by this experiment."),
+      .describe("Assumption UUID or UUIDs."),
     owner: actorRef.nullable().optional(),
     startNow: z
       .boolean()
@@ -2384,14 +2479,23 @@ const experimentCreate = defineOp({
         input.overrideWarning,
       );
     }
-    return { experiment: created, tasks: [] };
+    return {
+      experiment: {
+        ...created,
+        url: workspaceUrl(
+          ctx,
+          ideaPath(ideaRow.num, `experiment-${created.id}`),
+        ),
+      },
+      tasks: [],
+    };
   },
 });
 
 const experimentUpdate = defineOp({
   name: "experiment.update",
   summary:
-    "Update an experiment; changing the threshold after start is recorded.",
+    "Edit a draft or running test. Running threshold changes are logged.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -2407,7 +2511,7 @@ const experimentUpdate = defineOp({
       .optional()
       .describe("Reason when changing threshold after start."),
     dueOn: date.nullable().optional(),
-    assumptions: z.array(recordId).optional(),
+    assumptions: oneOrMany(recordId).optional(),
     owner: actorRef.nullable().optional(),
   }),
   async handler(
@@ -2420,7 +2524,10 @@ const experimentUpdate = defineOp({
       .where(eq(s.experiment.id, id));
     const existing = found(row, "Experiment");
     if (existing.state === "beendet")
-      conflict("Concluded experiments cannot be edited.");
+      conflict(
+        `Experiment ${existing.id} is concluded.`,
+        "Create a separate experiment for the next test.",
+      );
     const updates: Partial<typeof s.experiment.$inferInsert> = {
       ...fields,
       updatedAt: stamp(ctx),
@@ -2464,8 +2571,7 @@ const experimentTarget = z
 
 const experimentStart = defineOp({
   name: "experiment.start",
-  summary:
-    "Start a draft experiment, or create and start one from an idea and playbook.",
+  summary: "Start a test and set its deadline. Playbooks generate tasks.",
   kind: "write",
   positional: ["id", "playbook"],
   input: z.strictObject({
@@ -2480,7 +2586,7 @@ const experimentStart = defineOp({
     metric: z.string().trim().min(1).max(300).optional(),
     threshold: z.string().trim().min(1).max(300).optional(),
     dueOn: date.optional(),
-    assumptions: z.array(recordId).optional(),
+    assumptions: oneOrMany(recordId).optional(),
     owner: actorRef.nullable().optional(),
     overrideWarning: z.boolean().optional(),
   }),
@@ -2567,7 +2673,7 @@ const experimentStart = defineOp({
 
 const experimentConclude = defineOp({
   name: "experiment.conclude",
-  summary: "Conclude an experiment with result, outcome and learning.",
+  summary: "Close a running experiment with result, outcome and learning.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -2600,9 +2706,15 @@ const experimentConclude = defineOp({
       .where(eq(s.experiment.id, id));
     const existing = found(row, "Experiment");
     if (existing.state === "beendet")
-      conflict("This experiment is already concluded.");
+      conflict(
+        `Experiment ${existing.id} is already concluded.`,
+        "Read the recorded result with idea.get.",
+      );
     if (existing.state !== "laeuft")
-      conflict("Only a running experiment can be concluded. Start it first.");
+      conflict(
+        `Experiment ${existing.id} is still a draft.`,
+        "Use experiment.start before concluding it.",
+      );
     const concluded = await ctx.audit.update("experiment", existing, {
       state: "beendet",
       concludedAt: stamp(ctx),
@@ -2647,7 +2759,7 @@ const experimentConclude = defineOp({
 
 const experimentList = defineOp({
   name: "experiment.list",
-  summary: "List validation experiments across ideas.",
+  summary: "Filter experiments by state or deadline.",
   kind: "read",
   input: z.strictObject({
     idea: ideaRef.optional(),
@@ -2760,7 +2872,7 @@ const experimentList = defineOp({
 
 const evidenceAdd = defineOp({
   name: "evidence.add",
-  summary: "Record a piece of evidence (Beleg) for an idea.",
+  summary: "Record Meinung or Einsatz against an idea or test.",
   kind: "write",
   positional: ["idea", "text"],
   input: z.strictObject({
@@ -2830,7 +2942,7 @@ const evidenceAdd = defineOp({
       if (foundAssump.ideaId !== ideaRow.id)
         validation("Assumption does not belong to this idea.");
     }
-    return ctx.audit.insert("evidence", {
+    const row = await ctx.audit.insert("evidence", {
       ideaId: ideaRow.id,
       experimentId: input.experiment ?? null,
       assumptionId: input.assumption ?? null,
@@ -2846,12 +2958,16 @@ const evidenceAdd = defineOp({
       creatorId: ctx.actor.id,
       updatedAt: stamp(ctx),
     });
+    return {
+      ...row,
+      url: workspaceUrl(ctx, ideaPath(ideaRow.num, `evidence-${row.id}`)),
+    };
   },
 });
 
 const evidenceUpdate = defineOp({
   name: "evidence.update",
-  summary: "Update a recorded piece of evidence.",
+  summary: "Edit evidence. Agents can edit their own.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -2899,11 +3015,11 @@ const evidenceUpdate = defineOp({
 
 const evidenceRemove = defineOp({
   name: "evidence.remove",
-  summary: "Remove a piece of evidence.",
+  summary: "Remove evidence. Agents can remove their own.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Evidence ID.") }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: recordId.describe("Evidence ID."), dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const [row] = await ctx.db
       .select()
       .from(s.evidence)
@@ -2911,14 +3027,15 @@ const evidenceRemove = defineOp({
     const existing = found(row, "Evidence");
     if (ctx.actor.kind === "agent" && existing.creatorId !== ctx.actor.id)
       forbidden("Agents may only remove evidence they recorded.");
-    await ctx.audit.remove("evidence", existing);
-    return { removed: true, id };
+    const plan = new Deletion(ctx, id, dryRun);
+    plan.remove("evidence", [existing]);
+    return { ...(await plan.finish("Removed evidence.")), removed: !dryRun };
   },
 });
 
 const evidenceList = defineOp({
   name: "evidence.list",
-  summary: "List evidence entries, optionally filtered by idea or strength.",
+  summary: "Filter evidence by idea or strength.",
   kind: "read",
   input: z.strictObject({
     idea: ideaRef.optional(),
@@ -2983,7 +3100,7 @@ const playbookStepSchema = z.strictObject({
 
 const playbookList = defineOp({
   name: "playbook.list",
-  summary: "List validation playbooks (built-in and custom).",
+  summary: "List built-in and custom playbooks.",
   kind: "read",
   input: z.strictObject({
     archived: z.boolean().optional().describe("Include archived playbooks."),
@@ -3011,18 +3128,19 @@ const playbookList = defineOp({
 
 const playbookGet = defineOp({
   name: "playbook.get",
-  summary: "Read a validation playbook by slug.",
+  summary: "Read test criteria and task templates.",
   kind: "read",
   positional: ["slug"],
   input: z.strictObject({ slug }),
   async handler(ctx, { slug }) {
-    return getPlaybook(ctx, slug);
+    const row = await getPlaybook(ctx, slug);
+    return { ...row, url: workspaceUrl(ctx, playbookPath(row.slug)) };
   },
 });
 
 const playbookCreate = defineOp({
   name: "playbook.create",
-  summary: "Create a custom validation playbook.",
+  summary: "Create a custom playbook (human only).",
   kind: "write",
   positional: ["slug", "name"],
   input: z.strictObject({
@@ -3070,9 +3188,7 @@ const playbookCreate = defineOp({
       .max(60)
       .optional()
       .describe("Short duration display label (e.g. '1–2 Wochen')."),
-    steps: z
-      .array(playbookStepSchema)
-      .max(20)
+    steps: oneOrMany(playbookStepSchema, 20)
       .optional()
       .describe("Ordered task templates spawned on experiment start."),
     notice: z
@@ -3085,7 +3201,7 @@ const playbookCreate = defineOp({
   }),
   async handler(ctx, input) {
     human(ctx);
-    return ctx.audit.insert("playbook", {
+    const row = await ctx.audit.insert("playbook", {
       slug: input.slug,
       name: input.name,
       whenToUse: input.whenToUse,
@@ -3100,12 +3216,13 @@ const playbookCreate = defineOp({
       creatorId: ctx.actor.id,
       updatedAt: stamp(ctx),
     });
+    return { ...row, url: workspaceUrl(ctx, playbookPath(row.slug)) };
   },
 });
 
 const playbookUpdate = defineOp({
   name: "playbook.update",
-  summary: "Update a validation playbook.",
+  summary: "Edit a playbook (human only).",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
@@ -3117,7 +3234,7 @@ const playbookUpdate = defineOp({
     defaultThreshold: z.string().trim().min(1).max(300).optional(),
     typicalDurationDays: z.number().int().min(1).max(180).optional(),
     durationLabel: z.string().trim().min(1).max(60).optional(),
-    steps: z.array(playbookStepSchema).max(20).optional(),
+    steps: oneOrMany(playbookStepSchema, 20).optional(),
     notice: z.string().trim().max(1200).nullable().optional(),
   }),
   async handler(ctx, { slug: targetSlug, ...fields }) {
@@ -3132,7 +3249,7 @@ const playbookUpdate = defineOp({
 
 const playbookCopy = defineOp({
   name: "playbook.copy",
-  summary: "Copy an existing playbook to customize it.",
+  summary: "Copy to a new slug (human only).",
   kind: "write",
   positional: ["slug", "newSlug"],
   input: z.strictObject({
@@ -3143,7 +3260,7 @@ const playbookCopy = defineOp({
   async handler(ctx, { slug: sourceSlug, newSlug, name }) {
     human(ctx);
     const source = await getPlaybook(ctx, sourceSlug);
-    return ctx.audit.insert("playbook", {
+    const row = await ctx.audit.insert("playbook", {
       slug: newSlug,
       name: name ?? `${source.name} (Kopie)`,
       whenToUse: source.whenToUse,
@@ -3158,12 +3275,13 @@ const playbookCopy = defineOp({
       creatorId: ctx.actor.id,
       updatedAt: stamp(ctx),
     });
+    return { ...row, url: workspaceUrl(ctx, playbookPath(row.slug)) };
   },
 });
 
 const playbookArchive = defineOp({
   name: "playbook.archive",
-  summary: "Archive a validation playbook.",
+  summary: "Archive a playbook (human only).",
   kind: "destructive",
   positional: ["slug"],
   input: z.strictObject({ slug }),

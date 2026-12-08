@@ -407,7 +407,11 @@ function FindingDetail({ finding }: { finding: Finding }) {
   const { config, zone } = useTimeSettings();
   const person = finding.people[0];
   const query = useQuery({
-    ...opQuery("time.list", { ids: finding.entries.slice(0, 500), limit: 500 }),
+    ...opQuery("time.list", {
+      actor: "*",
+      ids: finding.entries.slice(0, 500),
+      limit: 500,
+    }),
     enabled: Boolean(finding.entries.length),
   });
   const rows =

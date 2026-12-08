@@ -18,9 +18,11 @@ export async function uploadFile(file: File): Promise<Uploaded> {
   );
   const result = await response?.json().catch(() => null);
   if (!response?.ok || !result?.ok)
-    throw new ApiError(
-      "validation",
-      result?.error?.message ?? "Hochladen fehlgeschlagen.",
-    );
+    throw result?.error
+      ? new ApiError(result.error.code, result.error.message, result.error.hint)
+      : new ApiError(
+          "internal",
+          "Hochladen fehlgeschlagen. Prüf die Verbindung und versuch es noch mal.",
+        );
   return result.data;
 }

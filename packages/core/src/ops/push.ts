@@ -9,6 +9,7 @@ import {
   sendPush,
 } from "../push.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import { human, recordId } from "./fields.ts";
 
 type Device = typeof devices.$inferSelect;
@@ -95,14 +96,23 @@ const subscribe = defineOp({
 const unsubscribe = defineOp({
   name: "push.unsubscribe",
   summary: "Remove one of my Web Push devices.",
-  kind: "write",
+  kind: "destructive",
   positional: ["id"],
-  input: deviceId,
-  async handler(ctx, { id }) {
+  input: deviceId.extend({ dryRun }),
+  async handler(ctx, { id, dryRun }) {
     human(ctx);
     const [row] = await ownedDevice(ctx, id);
-    if (row) await ctx.audit.remove("push_subscription", row);
-    return { removed: Boolean(row) };
+    const plan = new Deletion(ctx, id, dryRun);
+    if (row) {
+      plan.remove("push_subscription", [row], ({ device }) => device, true);
+      plan.irreversible(
+        "Register the push device again to receive notifications.",
+      );
+    }
+    return {
+      ...(await plan.finish("Removed push device.")),
+      removed: Boolean(row) && !dryRun,
+    };
   },
 });
 

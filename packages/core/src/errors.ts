@@ -1,10 +1,11 @@
-import type { ErrorCode } from "./contract.ts";
+import type { ErrorCode, ErrorDetails } from "./contract.ts";
 
 export class OpError extends Error {
   constructor(
     public code: ErrorCode,
     message: string,
     public hint?: string,
+    public details?: ErrorDetails,
   ) {
     super(message);
   }
@@ -21,4 +22,8 @@ export function conflict(message: string, hint?: string): never {
 export function found<T>(value: T | undefined, what: string): T {
   if (value === undefined) throw new OpError("not_found", `${what} not found.`);
   return value;
+}
+
+export function operationHint(name: string) {
+  return `Read docs.get with {"name":"operations","operation":"${name}"} for the input schema.`;
 }

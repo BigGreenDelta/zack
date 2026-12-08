@@ -1,3 +1,6 @@
+// Preloaded so text is set in the real face on first paint: a late swap
+// rewraps headers on a phone and moves everything below them.
+import sans from "@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2?url";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
@@ -52,6 +55,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       ],
       links: [
         { rel: "stylesheet", href: styles },
+        {
+          rel: "preload",
+          href: sans,
+          as: "font",
+          type: "font/woff2",
+          crossOrigin: "anonymous",
+        },
         { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
         { rel: "icon", href: "/favicon.ico", sizes: "32x32" },
         { rel: "manifest", href: "/manifest.webmanifest" },

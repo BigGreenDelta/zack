@@ -62,6 +62,7 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
             return (
               <article
                 key={pb.id}
+                id={`playbook-${pb.slug}`}
                 className="glass-tile flex flex-col gap-3 rounded-[18px] p-4 sm:p-5"
               >
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
