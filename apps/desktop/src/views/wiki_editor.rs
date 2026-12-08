@@ -543,7 +543,7 @@ fn mini_btn(key: String, caption: &str, active: bool, danger: bool, press: impl 
 
 fn render_embed(state: &State, page: &Page, eid: u64, embed: &Embed) -> (f32, El) {
     let (h, widget) = match embed {
-        Embed::Table { rows, has_header } => render_table(page, eid, rows, *has_header),
+        Embed::Table { rows, has_header, .. } => render_table(page, eid, rows, *has_header),
         Embed::Image { alt, src, width } => render_image(state, page, eid, alt, src, *width),
         Embed::File { name, src } => render_file(eid, name, src),
         Embed::Callout { kind, body } => render_callout(page, eid, *kind, body),
