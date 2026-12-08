@@ -28,7 +28,7 @@ const shortcuts: Record<
 
 export function commandTree(manifest: ManifestEntry[]): Command[] {
   const commands: Command[] = manifest.map((op) => ({
-    path: op.name.split("."),
+    path: op.name.replace(/^key\./, "keys.").split("."),
     op,
   }));
   for (const [command, { name, defaults }] of Object.entries(shortcuts)) {

@@ -1,4 +1,10 @@
 export const builtins = {
+  keys: {
+    usage:
+      "keys device | keys check | keys release <request> | keys run <bundle> -- <program>",
+    summary: "Use the configured device and local password store.",
+    example: "zack keys device",
+  },
   hook: {
     usage: "hook install | hook remove",
     summary: "Install or remove local prompt notifications.",
@@ -106,6 +112,8 @@ export function isBuiltin(
 ): name is keyof typeof builtins {
   return (
     Object.hasOwn(builtins, name) &&
+    (name !== "keys" ||
+      ["check", "device", "release", "run"].includes(action ?? "")) &&
     (name !== "file" ||
       !action ||
       action.startsWith("-") ||
