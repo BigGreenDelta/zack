@@ -30,7 +30,12 @@ export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
 export type { Actor, OpContext } from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";
-export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";
+export {
+  assignmentScope,
+  assignmentScope,
+  humanAssignment,
+  humanAssignment,
+} from "./ops/dispatch-policy.ts";
 export type { OpInput, OpName, OpOutput } from "./ops/index.ts";
 export {
   callOp,
@@ -45,7 +50,6 @@ export {
   loginRemoved,
   provisionActor,
 } from "./ops/people.ts";
-export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";
 export { canSeeRequestTask } from "./ops/request-access.ts";
 export { registerRequestSlot } from "./ops/request-slots.ts";
 export {

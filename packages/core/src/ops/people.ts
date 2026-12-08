@@ -426,8 +426,14 @@ const tokenRevoke = defineOp({
     const plan = new Deletion(ctx, id, dryRun);
     if (!token.revokedAt) {
       plan.add("deleted", "token access", [token.name], async () => {
-        await ctx.audit.update("api_token", token, { revokedAt: stamp(ctx) }, true);
-        if (actor.kind === "agent") await rerouteUnavailableHandoffs(ctx, actor.id);
+        await ctx.audit.update(
+          "api_token",
+          token,
+          { revokedAt: stamp(ctx) },
+          true,
+        );
+        if (actor.kind === "agent")
+          await rerouteUnavailableHandoffs(ctx, actor.id);
       });
       plan.irreversible(
         "API tokens cannot be reactivated. Create a new token if needed.",

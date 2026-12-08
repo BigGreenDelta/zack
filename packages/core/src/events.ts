@@ -238,15 +238,15 @@ export class Audit {
           actorId: record.actorId,
           ...(typeof taskId === "string" ? { taskId } : {}),
           ...(typeof runId === "string" ? { runId } : {}),
-        ...(this.changes.some(
-          (item) =>
-            (item.entity === "actor" &&
-              (!item.after || Boolean(item.after.disabledAt))) ||
-            (item.entity === "api_token" &&
-              (!item.after || Boolean(item.after.revokedAt))),
-        )
-          ? { accessChanged: true }
-          : {}),
+          ...(this.changes.some(
+            (item) =>
+              (item.entity === "actor" &&
+                (!item.after || Boolean(item.after.disabledAt))) ||
+              (item.entity === "api_token" &&
+                (!item.after || Boolean(item.after.revokedAt))),
+          )
+            ? { accessChanged: true }
+            : {}),
         });
       }
     }
