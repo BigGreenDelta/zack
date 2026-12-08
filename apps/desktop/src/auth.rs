@@ -299,8 +299,6 @@ impl State {
                 self.palette = None;
                 self.picker = None;
                 self.history = crate::views::history::History::default();
-                self.docs = None;
-                self.doc = None;
                 tx.clear_secret_clipboard();
                 self.agents = crate::views::agents::Agents::default();
                 self.settings = None;
