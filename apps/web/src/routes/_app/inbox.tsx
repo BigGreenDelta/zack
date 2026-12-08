@@ -48,7 +48,8 @@ function Inbox() {
         <PushHint unread={items.length} />
         <InboxTime items={items} />
         <RequestCards items={items} selected={r} />
-        {((!r && !items.some((item) => item.requestId)) || buildCards(items).length > 0) && <CardStack items={items} />}
+        {((!r && !items.some((item) => item.requestId)) ||
+          buildCards(items).length > 0) && <CardStack items={items} />}
       </div>
     </PageColumn>
   );

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { OpInput, OpOutput } from "@zack/core";
 import { useState } from "react";
-import { autonomyLabels } from "../agents/Autonomy";
+import { AutonomyLabel } from "../agents/Autonomy";
 import { op, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -559,7 +559,7 @@ export function HandoffLog() {
               </p>
               {row.autonomy && (
                 <p className="text-meta text-text-2">
-                  {autonomyLabels[row.autonomy]}
+                  <AutonomyLabel preset={row.autonomy} />
                 </p>
               )}
               {row.handoff?.slot && (

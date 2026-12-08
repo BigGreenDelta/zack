@@ -714,7 +714,7 @@ const revert = defineOp({
     )
       owner(ctx);
     for (const change of event.changes) {
-      if (change.entity !== "request") continue;
+      if (change.entity !== "request" || change.irreversible) continue;
       const snapshot = change.after ?? change.before;
       if (
         ctx.actor.kind === "agent"

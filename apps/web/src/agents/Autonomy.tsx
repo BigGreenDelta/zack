@@ -4,11 +4,15 @@ import { op } from "../lib/api";
 import { useMe } from "../shell/data";
 
 type Preset = OpInput<"agent.autonomy">["preset"];
-export const autonomyLabels: Record<Preset, string> = {
+const autonomyLabels: Record<Preset, string> = {
   self: "Alles selbst",
   safe: "Selbst, außer Geld bewegen und endgültig löschen",
   approval: "Alles mit Freigabe",
 };
+
+export function AutonomyLabel({ preset }: { preset: Preset }) {
+  return <>{autonomyLabels[preset]}</>;
+}
 
 export function Autonomy() {
   const me = useMe();

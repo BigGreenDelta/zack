@@ -1008,3 +1008,48 @@ it("holds an already released handoff on a stricter preset and sends credentials
   ).rejects.toThrow("stopped");
   await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
 });
+
+it("previews and permanently removes linked requests when a human deletes a task", async () => {
+  const hour = 30;
+  const task = await callOp(ctx(owner, hour), "task.create", {
+    title: "Discard this task and its deliveries",
+    assignee: requester.handle,
+  });
+  const row = await callOp(ctx(requester, hour), "request.ask", {
+    ...question(hour),
+    task: task.num,
+  });
+  const answer = await callOp(ctx(owner, hour), "request.answer", {
+    id: row.id,
+    credential: "fictional-retired-value",
+  });
+  await callOp(ctx(owner, hour), "task.status", {
+    id: task.num,
+    status: "trash",
+  });
+  const preview = await callOp(ctx(owner, hour), "task.delete", {
+    id: task.num,
+    dryRun: true,
+  });
+  expect(preview.deleted).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "request", count: 1 }),
+      expect.objectContaining({ kind: "request_secret", count: 1 }),
+    ]),
+  );
+  const result = await callOp(ctx(owner, hour), "task.delete", {
+    id: task.num,
+  });
+  await expect(
+    callOp(ctx(requester, hour), "secret.get", {
+      ref: answer.credentialRef ?? "",
+    }),
+  ).rejects.toMatchObject({ code: "not_found" });
+  await callOp(ctx(owner, hour), "history.revert", {
+    id: result.eventId ?? "",
+  });
+  expect(
+    (await callOp(ctx(owner, hour), "request.list", { task: task.num }))
+      .requests,
+  ).toEqual([]);
+});

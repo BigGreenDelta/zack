@@ -47,8 +47,8 @@ import { CommentComposer, Comments, Suggestions } from "./panel/Comments";
 import { InlineText } from "./panel/Editors";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
-import { TaskTags } from "./panel/Tags";
 import { TaskStand } from "./panel/Stand";
+import { TaskTags } from "./panel/Tags";
 import {
   type FieldKind,
   fieldLabel,

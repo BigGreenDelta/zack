@@ -229,6 +229,13 @@ export class Audit {
           (other) => other !== change && other.entity === "request",
         ),
       ];
+      const accessChanged = this.changes.some(
+        (item) =>
+          (item.entity === "actor" &&
+            (!item.after || Boolean(item.after.disabledAt))) ||
+          (item.entity === "api_token" &&
+            (!item.after || Boolean(item.after.revokedAt))),
+      );
       for (const item of wake) {
         const { taskId, runId } = item.after ?? item.before ?? {};
         this.events.push({
@@ -238,15 +245,7 @@ export class Audit {
           actorId: record.actorId,
           ...(typeof taskId === "string" ? { taskId } : {}),
           ...(typeof runId === "string" ? { runId } : {}),
-          ...(this.changes.some(
-            (item) =>
-              (item.entity === "actor" &&
-                (!item.after || Boolean(item.after.disabledAt))) ||
-              (item.entity === "api_token" &&
-                (!item.after || Boolean(item.after.revokedAt))),
-          )
-            ? { accessChanged: true }
-            : {}),
+          ...(accessChanged ? { accessChanged: true } : {}),
         });
       }
     }
