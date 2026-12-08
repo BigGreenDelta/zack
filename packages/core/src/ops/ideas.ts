@@ -1233,6 +1233,8 @@ const roundVote = defineOp({
       .limit(1);
     const active = found(round, "Active voting round");
     if (active.closedAt) conflict("This voting round is already closed.");
+    if (Date.parse(active.endsAt) <= ctx.now.getTime())
+      conflict("This voting round has expired. Close it to reveal results.");
 
     const myVotes = await ctx.db
       .select()

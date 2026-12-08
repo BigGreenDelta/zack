@@ -19,23 +19,33 @@ import {
 import { useIdeaMutations, useRoundStatus } from "./queries";
 
 function useCountdown(endsAt: string | null | undefined, active: boolean) {
-  const [left, setLeft] = useState("");
+  const [state, setState] = useState<{ label: string; expired: boolean }>({
+    label: "",
+    expired: false,
+  });
   useEffect(() => {
     if (!endsAt || !active) {
-      setLeft("");
+      setState({ label: "", expired: false });
       return;
     }
     const update = () => {
-      const diff = Math.max(0, new Date(endsAt).getTime() - Date.now());
+      const diff = new Date(endsAt).getTime() - Date.now();
+      if (diff <= 0) {
+        setState({ label: "Zeit abgelaufen", expired: true });
+        return;
+      }
       const mins = Math.floor(diff / 60_000);
       const secs = Math.floor((diff % 60_000) / 1000);
-      setLeft(`${mins}:${String(secs).padStart(2, "0")}`);
+      setState({
+        label: `${mins}:${String(secs).padStart(2, "0")}`,
+        expired: false,
+      });
     };
     update();
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
   }, [endsAt, active]);
-  return left;
+  return state;
 }
 
 export function WandView({
@@ -64,6 +74,7 @@ export function WandView({
   const { data: round } = useRoundStatus();
   const roundActive = Boolean(round && !round.closedAt);
   const countdown = useCountdown(round?.endsAt, roundActive);
+  const roundExpired = roundActive && countdown.expired;
   const localRef = useRef<HTMLInputElement>(null);
   const inputRef = captureRef ?? localRef;
 
@@ -117,6 +128,7 @@ export function WandView({
 
   async function toggleVote(item: IdeaListItem) {
     if (roundActive && round) {
+      if (roundExpired) return;
       const voted = round.myVotes.includes(item.num);
       await run("idea.round.vote", {
         idea: item.num,
@@ -236,15 +248,21 @@ export function WandView({
                 </span>
                 <Chip className="h-6 font-mono text-[12px]">
                   <IconClock size={12} />
-                  {countdown || "Zeit abgelaufen"}
+                  {countdown.label || "Zeit abgelaufen"}
                 </Chip>
               </div>
               <p className="text-meta text-text-2">
-                Du hast noch{" "}
-                <strong className="font-semibold text-text">
-                  {remainingRoundVotes} von {round.votesEach}
-                </strong>{" "}
-                Stimmen frei · Ergebnisse erst beim Aufdecken sichtbar.
+                {roundExpired ? (
+                  "Abstimmungszeit abgelaufen · Aufdecken, um die Ergebnisse anzuzeigen."
+                ) : (
+                  <>
+                    Du hast noch{" "}
+                    <strong className="font-semibold text-text">
+                      {remainingRoundVotes} von {round.votesEach}
+                    </strong>{" "}
+                    Stimmen frei · Ergebnisse erst beim Aufdecken sichtbar.
+                  </>
+                )}
               </p>
             </div>
             <Button
@@ -417,19 +435,22 @@ export function WandView({
                   </div>
                   <button
                     type="button"
+                    disabled={roundExpired}
                     onClick={() => void toggleVote(item)}
                     aria-pressed={isVoted}
                     aria-label={
-                      roundActive
-                        ? votedInRound
-                          ? "Verdeckte Stimme zurücknehmen"
-                          : "Verdeckt abstimmen"
-                        : item.myVote
-                          ? "Stimme zurücknehmen"
-                          : "Idee unterstützen"
+                      roundExpired
+                        ? "Abstimmungszeit abgelaufen"
+                        : roundActive
+                          ? votedInRound
+                            ? "Verdeckte Stimme zurücknehmen"
+                            : "Verdeckt abstimmen"
+                          : item.myVote
+                            ? "Stimme zurücknehmen"
+                            : "Idee unterstützen"
                     }
                     className={cx(
-                      "press inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12.5px] font-semibold transition-colors outline-none focus-visible:outline-solid",
+                      "press inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12.5px] font-semibold transition-colors outline-none focus-visible:outline-solid disabled:pointer-events-none disabled:opacity-45",
                       isVoted
                         ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]"
                         : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text",
