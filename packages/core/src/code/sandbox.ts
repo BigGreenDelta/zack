@@ -44,7 +44,10 @@ export async function executeCode(
   for (const { namespace, methods: entries } of providers) {
     for (const method of entries) {
       const path = [namespace, ...method.name.split(".")];
-      if (path.some((part) => !/^[a-zA-Z_$][\w$]*$/.test(part)))
+      if (
+        !/^[a-zA-Z_$][\w$]*$/.test(namespace) ||
+        path.slice(1).some((part) => !/^[a-zA-Z_$][\w$-]*$/.test(part))
+      )
         throw new Error("Invalid code provider method path.");
       const key = path.join(".");
       if (methods.has(key)) throw new Error("Duplicate code provider method.");

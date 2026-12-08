@@ -25,6 +25,8 @@ import {
   stamp,
 } from "./fields.ts";
 
+import { rerouteUnavailableHandoffs } from "./requests.ts";
+
 export function publicActor(actor: Actor, money: boolean) {
   const {
     userId,
@@ -319,15 +321,15 @@ const update = defineOp({
     if (disabled && actor.role === "owner")
       conflict("The workspace owner cannot be disabled.");
     if (disabled !== undefined && actor.kind === "human") owner(ctx);
-    return publicActor(
-      await ctx.audit.update("actor", actor, {
-        ...values,
-        handle: newHandle,
-        disabledAt:
-          disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
-      }),
-      await isTimeOwner(ctx),
-    );
+    const updated = await ctx.audit.update("actor", actor, {
+      ...values,
+      handle: newHandle,
+      disabledAt:
+        disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
+    });
+    if (disabled && actor.kind === "agent")
+      await rerouteUnavailableHandoffs(ctx, actor.id);
+    return publicActor(updated, await isTimeOwner(ctx));
   },
 });
 const agent = defineOp({
@@ -440,9 +442,16 @@ const tokenRevoke = defineOp({
     tokenAccess(ctx, actor);
     const plan = new Deletion(ctx, id, dryRun);
     if (!token.revokedAt) {
-      plan.add("deleted", "token access", [token.name], () =>
-        ctx.audit.update("api_token", token, { revokedAt: stamp(ctx) }, true),
-      );
+      plan.add("deleted", "token access", [token.name], async () => {
+        await ctx.audit.update(
+          "api_token",
+          token,
+          { revokedAt: stamp(ctx) },
+          true,
+        );
+        if (actor.kind === "agent")
+          await rerouteUnavailableHandoffs(ctx, actor.id);
+      });
       plan.irreversible(
         "API tokens cannot be reactivated. Create a new token if needed.",
       );
