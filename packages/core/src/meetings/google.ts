@@ -97,7 +97,7 @@ export function googleProblem(error: unknown) {
     )
       return "Google lehnt die Delegation ab: Client-ID und alle fünf Bereiche in der Admin-Konsole freigeben (Schritt 4).";
     if (error.reason === "invalid_grant")
-      return "Google kennt den Admin oder den Schlüssel nicht: Admin-E-Mail und Schlüsseldatei prüfen (Schritt 5).";
+      return "Google kennt den Admin oder den Schlüssel nicht: Admin-E-Mail und Schlüsseldatei prüfen (Schritt 3 und 6).";
     if (error.status === 403)
       return "Google verweigert den Zugriff: Ist die Meet-, Drive-, Kalender- und Admin-SDK-API im Projekt aktiviert (Schritt 2)?";
     if (error.status === 429)
@@ -141,7 +141,9 @@ export function createGoogleApi(
   admin: string,
   {
     fetcher = fetch,
-    base = process.env.ZACK_GOOGLE_API_BASE,
+    base = process.env.NODE_ENV === "production"
+      ? undefined
+      : process.env.ZACK_GOOGLE_API_BASE,
   }: { fetcher?: typeof fetch; base?: string } = {},
 ): GoogleApi {
   // A local fake serves every host under one base URL (tests and dev runs).

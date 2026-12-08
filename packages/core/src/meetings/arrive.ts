@@ -43,6 +43,35 @@ type Meeting = typeof s.meeting.$inferSelect;
 export const settleMinutes = 30;
 export const notesOnlyMinutes = 120;
 
+/** Deep equality for stored values: dates as instants, objects in any key order. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === "string" && typeof b === "string") {
+    const time = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+    return (
+      time.test(a) &&
+      time.test(b) &&
+      Date.parse(a.replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00")) ===
+        Date.parse(b.replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00"))
+    );
+  }
+  if (Array.isArray(a) && Array.isArray(b))
+    return (
+      a.length === b.length && a.every((item, index) => same(item, b[index]))
+    );
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const left = Object.entries(a).filter(([, value]) => value !== undefined);
+    const right = Object.entries(b).filter(([, value]) => value !== undefined);
+    return (
+      left.length === right.length &&
+      left.every(([key, value]) =>
+        same(value, (b as Record<string, unknown>)[key]),
+      )
+    );
+  }
+  return false;
+}
+
 /** Runs a write as the Zack KI agent, then publishes and starts its jobs. */
 export async function systemWrite<T>(
   env: MeetingEnv,
@@ -205,8 +234,16 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
       seriesId,
       meta: { ...existing?.meta, ...arrival.meta },
     };
+    // A sync that only looks again changes nothing and writes no history.
+    const unchanged =
+      existing &&
+      Object.entries(values).every(([key, value]) =>
+        same(value, existing[key as keyof Meeting]),
+      );
     let meeting = existing
-      ? await ctx.audit.update("meeting", existing, values)
+      ? unchanged
+        ? existing
+        : await ctx.audit.update("meeting", existing, values)
       : await ctx.audit.insert("meeting", {
           provider: arrival.provider,
           externalId: arrival.externalId,

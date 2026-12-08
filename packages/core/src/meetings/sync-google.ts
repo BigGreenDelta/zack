@@ -13,6 +13,7 @@ import {
 } from "./google.ts";
 
 const lookbackDays = 3;
+const recheckHours = 6;
 const done = new Set([
   "ready",
   "skipped",
@@ -95,7 +96,15 @@ export async function syncGoogle(env: MeetingEnv) {
       for (const record of records) {
         if (!record.endTime) continue;
         const previous = known.find((row) => row.externalId === record.name);
-        if (previous && done.has(previous.state) && previous.pending === 0)
+        // A finished meeting is looked at again for some hours: a notes
+        // document can still appear after the transcript was processed.
+        if (
+          previous &&
+          done.has(previous.state) &&
+          previous.pending === 0 &&
+          env.now.getTime() - Date.parse(record.endTime) >
+            recheckHours * 3_600_000
+        )
           continue;
         const read = new Set(Object.keys(previous?.documents ?? {}));
         const [code, people, transcripts, notes] = await Promise.all([
