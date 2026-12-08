@@ -902,6 +902,36 @@ const ideaRateOp = defineOp({
   },
 });
 
+async function resolveUniqueProjectSlug(
+  db: Db,
+  desiredSlug: string,
+  ideaNum: number,
+): Promise<string> {
+  const isTaken = async (candidate: string) => {
+    const [row] = await db
+      .select({ id: s.project.id })
+      .from(s.project)
+      .where(eq(s.project.slug, candidate))
+      .limit(1);
+    return Boolean(row);
+  };
+  if (!(await isTaken(desiredSlug))) return slug.parse(desiredSlug);
+  for (let attempt = 1; attempt <= 20; attempt++) {
+    const suffix = attempt === 1 ? `-i${ideaNum}` : `-i${ideaNum}-${attempt}`;
+    const base = desiredSlug
+      .slice(0, Math.max(1, 80 - suffix.length))
+      .replace(/-+$/g, "");
+    const candidate = `${base || `idee`}${suffix}`;
+    const parsed = slug.safeParse(candidate);
+    if (!parsed.success)
+      validation(
+        `Could not derive a valid project slug from '${desiredSlug}'.`,
+      );
+    if (!(await isTaken(parsed.data))) return parsed.data;
+  }
+  conflict(`Project slug '${desiredSlug}' is already in use.`);
+}
+
 const ideaPromote = defineOp({
   name: "idea.promote",
   summary: "Promote an idea to a project (Bauen) or create a linked task.",
@@ -1004,9 +1034,18 @@ const ideaPromote = defineOp({
     )
       validation("Provide a decision reason when promoting an idea to Bauen.");
 
+    // S9: Reuse an already-completed promotion on retry (even when web resends `name`/`slug`).
     let targetProject: typeof s.project.$inferSelect;
+    const alreadyPromoted =
+      existing.stage === "bauen" && Boolean(existing.projectId);
     if (input.project) {
       targetProject = await getProject(ctx, input.project);
+    } else if (alreadyPromoted && existing.projectId) {
+      const [currentProj] = await ctx.db
+        .select()
+        .from(s.project)
+        .where(eq(s.project.id, existing.projectId));
+      targetProject = found(currentProj, "Project");
     } else if (existing.projectId && !input.slug && !input.name) {
       const [currentProj] = await ctx.db
         .select()
@@ -1016,13 +1055,11 @@ const ideaPromote = defineOp({
     } else {
       const desiredSlug =
         input.slug ?? slugifyIdea(existing.title, existing.num);
-      const [collision] = await ctx.db
-        .select({ id: s.project.id })
-        .from(s.project)
-        .where(eq(s.project.slug, desiredSlug));
-      const finalSlug = collision
-        ? `${desiredSlug}-i${existing.num}`
-        : desiredSlug;
+      const finalSlug = await resolveUniqueProjectSlug(
+        ctx.db,
+        desiredSlug,
+        existing.num,
+      );
       const projectTier = input.tier ?? "produkt";
       targetProject = await ctx.audit.insert("project", {
         slug: finalSlug,
@@ -1040,19 +1077,29 @@ const ideaPromote = defineOp({
       });
     }
 
-    const updatedIdea = await ctx.audit.update("idea", existing, {
-      stage: "bauen",
-      draft: false,
-      projectId: targetProject.id,
-      decisionReason: resolvedReason,
-      decisionLearning:
-        input.learning !== undefined
-          ? input.learning
-          : existing.decisionLearning,
-      decidedAt: existing.decidedAt ?? stamp(ctx),
-      decidedBy: existing.decidedBy ?? ctx.actor.id,
-      updatedAt: stamp(ctx),
-    });
+    const needsIdeaUpdate =
+      existing.stage !== "bauen" ||
+      existing.draft ||
+      existing.projectId !== targetProject.id ||
+      (input.reason !== undefined &&
+        input.reason !== existing.decisionReason) ||
+      (input.learning !== undefined &&
+        input.learning !== existing.decisionLearning);
+    const updatedIdea = needsIdeaUpdate
+      ? await ctx.audit.update("idea", existing, {
+          stage: "bauen",
+          draft: false,
+          projectId: targetProject.id,
+          decisionReason: resolvedReason,
+          decisionLearning:
+            input.learning !== undefined
+              ? input.learning
+              : existing.decisionLearning,
+          decidedAt: existing.decidedAt ?? stamp(ctx),
+          decidedBy: existing.decidedBy ?? ctx.actor.id,
+          updatedAt: stamp(ctx),
+        })
+      : existing;
 
     // Move open tasks linked to this idea into the target project.
     const openIdeaTasks = await ctx.db
@@ -1082,26 +1129,41 @@ const ideaPromote = defineOp({
       movedTasks++;
     }
 
-    const evidenceRows = await ctx.db
-      .select({
-        strength: s.evidence.strength,
-        verdict: s.evidence.verdict,
-      })
-      .from(s.evidence)
-      .where(eq(s.evidence.ideaId, existing.id));
-    const einsatz = evidenceRows.filter((e) => e.strength === "einsatz").length;
-    await ctx.audit.insert("timeline", {
-      projectId: targetProject.id,
-      at: stamp(ctx),
-      kind: "decision",
-      level: 1,
-      title: `Aus Idee I-${existing.num} gestartet`,
-      body: `${existing.title} · ${evidenceRows.length} Belege (${einsatz} Einsatz)`.slice(
-        0,
-        400,
-      ),
-      actorId: ctx.actor.id,
-    });
+    const timelineTitle = `Aus Idee I-${existing.num} gestartet`;
+    const [existingTimeline] = await ctx.db
+      .select({ id: s.timelineEntry.id })
+      .from(s.timelineEntry)
+      .where(
+        and(
+          eq(s.timelineEntry.projectId, targetProject.id),
+          eq(s.timelineEntry.title, timelineTitle),
+        ),
+      )
+      .limit(1);
+    if (!existingTimeline) {
+      const evidenceRows = await ctx.db
+        .select({
+          strength: s.evidence.strength,
+          verdict: s.evidence.verdict,
+        })
+        .from(s.evidence)
+        .where(eq(s.evidence.ideaId, existing.id));
+      const einsatz = evidenceRows.filter(
+        (e) => e.strength === "einsatz",
+      ).length;
+      await ctx.audit.insert("timeline", {
+        projectId: targetProject.id,
+        at: stamp(ctx),
+        kind: "decision",
+        level: 1,
+        title: timelineTitle,
+        body: `${existing.title} · ${evidenceRows.length} Belege (${einsatz} Einsatz)`.slice(
+          0,
+          400,
+        ),
+        actorId: ctx.actor.id,
+      });
+    }
     await clearIdeaInbox(ctx, {
       kind: "idea_revisit",
       ideaId: existing.id,
