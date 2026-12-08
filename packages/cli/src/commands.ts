@@ -106,6 +106,9 @@ function exampleValue(key: string, field: Field): string {
     body: '"Check the tests"',
     bodyMd: '"# Notes"',
     id: "Z-12",
+    handle: "alex",
+    client: '"Example Client"',
+    tag: "release",
     name: '"Team wiki"',
     new: '"updated text"',
     note: '"bun run test passed"',
@@ -152,7 +155,16 @@ export function commandExample(command: Command) {
       `--${flag}`,
       exampleValue(key, schema),
     ]);
-  return ["zack", ...command.path, ...positionValues, ...flagValues].join(" ");
+  const preview =
+    command.op.kind === "destructive" &&
+    values.some(({ key }) => key === "dryRun");
+  return [
+    "zack",
+    ...command.path,
+    ...positionValues,
+    ...flagValues,
+    ...(preview ? ["--dry-run"] : []),
+  ].join(" ");
 }
 
 export function commandUsage(command: Command) {

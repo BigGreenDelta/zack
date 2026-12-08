@@ -4,6 +4,7 @@ import {
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError, operationHint } from "./errors.ts";
+import { formatDeletion } from "./output.ts";
 import { agentBodyRule, agentCommentRule } from "./rules.ts";
 
 // The grouped tool surface shared by MCP and the agent loop: one tool per
@@ -18,6 +19,8 @@ const groups = {
   doc: "Wiki documents",
   timeline: "Project timeline",
   source: "Source material",
+  file: "Uploaded attachments",
+  tag: "Task, time, idea and Asse tags",
   history: "Audit history",
   people: "People and API tokens",
   push: "Web Push devices",
@@ -37,7 +40,8 @@ const groups = {
 function address(name: string) {
   const [namespace, ...parts] = name.split(".");
   if (namespace === "suggestion") return ["comment", name];
-  if (["actor", "agent", "token"].includes(namespace)) return ["people", name];
+  if (["actor", "agent", "token", "person"].includes(namespace))
+    return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];
   if (namespace === "assumption" || (namespace === "idea" && parts.length > 1))
@@ -62,7 +66,9 @@ type Fields = Record<string, Field>;
 const wireKey = (name: string) => (name === "action" ? "resolution" : name);
 const opKey = (name: string) => (name === "resolution" ? "action" : name);
 
-export function resultText(data: unknown, summary: string) {
+export function resultText(data: unknown, summary: string, name = "") {
+  const deletion = formatDeletion(name, data, true);
+  if (deletion) return deletion;
   const serialized = JSON.stringify(data ?? null);
   if (serialized.length <= 240) return serialized;
   if (Array.isArray(data)) return `${data.length} records.`;
@@ -86,6 +92,13 @@ export function resultText(data: unknown, summary: string) {
 
 export function errorText(error: unknown) {
   const message = error instanceof Error ? error.message : "Operation failed.";
+  if (error instanceof OpError && error.details?.next?.length)
+    return [
+      message,
+      ...error.details.next.map(
+        ({ op, input }) => `- Next: ${op} ${JSON.stringify(input)}`,
+      ),
+    ].join("\n");
   const hint =
     error && typeof error === "object" && "hint" in error
       ? error.hint

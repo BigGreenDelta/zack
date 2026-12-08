@@ -17,6 +17,9 @@ import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
 import type { OpContext } from "./define.ts";
+import { deleteContentOps } from "./delete-content.ts";
+import { deleteIdeaOps } from "./delete-ideas.ts";
+import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
@@ -24,6 +27,7 @@ import { peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
+import { removeActorOps } from "./remove-actors.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
@@ -36,6 +40,10 @@ export const operations = [
   ...projectOps,
   ...sourceOps,
   ...peopleOps,
+  ...removeActorOps,
+  ...deleteContentOps,
+  ...deleteIdeaOps,
+  ...deletePortfolioOps,
   ...pushOps,
   ...systemOps,
   ...runOps,

@@ -43,7 +43,7 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
       ),
     };
   } catch (error) {
-    const { code, message, hint } = normalizeOpError(error);
-    return { ok: false, error: { code, message, hint } };
+    const { code, message, hint, details } = normalizeOpError(error);
+    return { ok: false, error: { code, message, hint, ...details } };
   }
 }

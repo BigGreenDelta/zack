@@ -4,6 +4,7 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { found, validation } from "../errors.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import { date, recordId, searchLike, stamp, today } from "./fields.ts";
 import {
   agentWritten,
@@ -48,16 +49,17 @@ const linkRemove = defineOp({
   summary: "Remove a portfolio connection.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: recordId, dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const [row] = await ctx.db
       .select()
       .from(s.portfolioLink)
       .where(eq(s.portfolioLink.id, id));
     const entry = found(row, "Link");
     requireProtectedRemoval(ctx, { textBy: entry.createdBy });
-    await ctx.audit.remove("portfolio_link", entry);
-    return { id };
+    const plan = new Deletion(ctx, id, dryRun);
+    plan.remove("portfolio_link", [entry]);
+    return plan.finish("Removed portfolio connection.");
   },
 });
 export function listLinks(ctx: OpContext, of?: string) {
@@ -197,11 +199,17 @@ const winRemove = defineOp({
   summary: "Remove a proof point.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: recordId, dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const row = await getWin(ctx, id);
     requireProtectedRemoval(ctx, row);
-    return ctx.audit.update("win", row, { removedAt: stamp(ctx) });
+    const plan = new Deletion(ctx, id, dryRun);
+    let result = row;
+    plan.add("deleted", "win", [row.sentence], async () => {
+      result = await ctx.audit.update("win", row, { removedAt: stamp(ctx) });
+    });
+    const preview = await plan.finish("Removed proof point.");
+    return { ...result, ...preview };
   },
 });
 const filters = z.strictObject({

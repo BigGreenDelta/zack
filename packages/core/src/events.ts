@@ -38,6 +38,7 @@ export class EventBus {
 
 const tables = {
   actor: s.actor,
+  removed_login: s.removedLogin,
   api_token: s.apiToken,
   project: s.project,
   task: s.task,
@@ -73,9 +74,9 @@ const tables = {
   routine: s.routine,
   routine_run: s.routineRun,
 };
-type Entity = keyof typeof tables;
+export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
-type Row<E extends Entity> = InferSelectModel<(typeof tables)[E]>;
+export type Row<E extends Entity> = InferSelectModel<(typeof tables)[E]>;
 type Identifiable = AnyPgTable & { id: AnyPgColumn };
 
 const revertibleFields = {
@@ -143,6 +144,7 @@ export class Audit {
     entity: E,
     before: Row<E>,
     values: Partial<Insert<E>>,
+    irreversible = false,
   ): Promise<Row<E>> {
     const table: Identifiable = tables[entity];
     const [after] = await this.db
@@ -150,26 +152,40 @@ export class Audit {
       .set(values)
       .where(eq(table.id, String(before.id)))
       .returning();
-    this.remember(entity, before, after);
+    this.remember(entity, before, after, irreversible);
     return after as Row<E>;
   }
 
-  async remove<E extends Entity>(entity: E, before: Row<E>) {
+  async remove<E extends Entity>(
+    entity: E,
+    before: Row<E>,
+    irreversible = false,
+  ) {
     const table: Identifiable = tables[entity];
     await this.db.delete(table).where(eq(table.id, String(before.id)));
-    this.remember(entity, before, null);
+    if (irreversible) {
+      this.changes.push({
+        entity,
+        id: String(before.id),
+        before: { id: before.id },
+        after: null,
+        irreversible: true,
+      });
+    } else this.remember(entity, before, null);
   }
 
   private remember(
     entity: Entity,
     before: s.Snapshot | null,
     after: s.Snapshot | null,
+    irreversible = false,
   ) {
     this.changes.push({
       entity,
       id: String((after ?? before)?.id),
       before: snapshot(entity, before),
       after: snapshot(entity, after),
+      ...(irreversible ? { irreversible } : {}),
     });
   }
 
@@ -208,14 +224,41 @@ export class Audit {
         op: record.op,
         actorId: record.actorId,
         ...(typeof taskId === "string" ? { taskId } : {}),
+        ...(this.changes.some(
+          (item) =>
+            (item.entity === "actor" &&
+              (!item.after || Boolean(item.after.disabledAt))) ||
+            (item.entity === "api_token" &&
+              (!item.after || Boolean(item.after.revokedAt))),
+        )
+          ? { accessChanged: true }
+          : {}),
       });
     }
     this.changes = [];
     return record;
   }
 
+  /** A reversal that kept everything still counts as done, so a retry cannot remove later what it kept now. */
+  async flushKept(summary: string, reverted: typeof s.event.$inferSelect) {
+    const [record] = await this.db
+      .insert(s.event)
+      .values({
+        ...this.identity,
+        entity: reverted.entity,
+        entityId: reverted.entityId,
+        changes: [],
+        summary,
+        revertsId: reverted.id,
+      })
+      .returning();
+    this.eventIds.push(record.id);
+    return record;
+  }
+
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
+    if (change.irreversible) return;
     if (entity === "push_subscription")
       conflict("Manage push devices through the push operations.");
     const table: Identifiable = tables[entity];
@@ -404,7 +447,12 @@ function sameSnapshot(left: unknown, right: unknown): boolean {
 
 export function publicSnapshot(value: s.Snapshot | null, money = false) {
   if (!value) return null;
-  const { tokenHash: _tokenHash, text: _sourceText, ...data } = value;
+  const {
+    tokenHash: _tokenHash,
+    text: _sourceText,
+    email: _emailBlock,
+    ...data
+  } = value;
   if (money) return data;
   const {
     hourlyRateCents: _hourly,

@@ -39,7 +39,7 @@ export function Links({ task }: { task: TaskDetail }) {
     })),
   });
   const change = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       to,
       kind,
       remove,
@@ -47,10 +47,10 @@ export function Links({ task }: { task: TaskDetail }) {
       to: number;
       kind: Kind;
       remove?: boolean;
-    }) =>
-      remove
-        ? op("task.unlink", { id: task.num, to, kind })
-        : op("task.link", { id: task.num, to, kind }),
+    }) => {
+      if (remove) await op("task.unlink", { id: task.num, to, kind });
+      else await op("task.link", { id: task.num, to, kind });
+    },
     onError: (error) => toast.error(errorText(error)),
     onSettled: () =>
       client.invalidateQueries({

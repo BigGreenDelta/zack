@@ -22,6 +22,7 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
   async function check(
     headers: HeadersInit,
     invalidate: () => Promise<unknown>,
+    immediate = false,
   ) {
     const abort = new AbortController();
     const response = await stream(
@@ -42,7 +43,7 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
         ": heartbeat\n\n",
       );
       await invalidate();
-      await vi.advanceTimersByTimeAsync(15_000);
+      if (!immediate) await vi.advanceTimersByTimeAsync(15_000);
       expect(await reader.read()).toMatchObject({ done: true });
     } finally {
       abort.abort();
@@ -78,11 +79,72 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
         .where(eq(schema.actor.id, actor.id));
     });
 
+    await db
+      .update(schema.actor)
+      .set({ disabledAt: null })
+      .where(eq(schema.actor.id, actor.id));
+    const third = await issueToken("Revoked stream");
+    await check(
+      { authorization: `Bearer ${third.token}` },
+      () =>
+        callOp(
+          { db, actor, bus, via: "api", now: new Date() },
+          "token.revoke",
+          { id: third.id },
+        ),
+      true,
+    );
+
     let session: Actor | null = actor;
     runtime.session.mockImplementation(async () => session);
     await check({}, async () => {
       session = null;
     });
+    const checking = Promise.withResolvers<Actor>();
+    runtime.session
+      .mockResolvedValueOnce(actor)
+      .mockReturnValueOnce(checking.promise)
+      .mockResolvedValue(actor);
+    const controller = new AbortController();
+    const response = await stream(
+      new Request("http://localhost:4310/api/v1/stream", {
+        signal: controller.signal,
+      }),
+    );
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Missing stream body");
+    try {
+      await reader.read();
+      const access = {
+        entity: "actor",
+        id: actor.id,
+        op: "person.remove",
+        actorId: actor.id,
+        accessChanged: true,
+      };
+      const write = {
+        entity: "task",
+        id: actor.id,
+        op: "task.update",
+        actorId: actor.id,
+      };
+      const events = [
+        access,
+        write,
+        { ...access, op: "agent.delete" },
+        { ...write, op: "task.status" },
+      ];
+      bus.publish(events);
+      checking.resolve(actor);
+      for (const expected of events) {
+        const { value } = await reader.read();
+        expect(new TextDecoder().decode(value)).toBe(
+          `data: ${JSON.stringify(expected)}\n\n`,
+        );
+      }
+    } finally {
+      controller.abort();
+    }
   } finally {
     vi.useRealTimers();
     await close();

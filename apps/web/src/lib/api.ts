@@ -7,6 +7,7 @@ import { createIsomorphicFn } from "@tanstack/react-start";
 import type {
   Envelope,
   ErrorCode,
+  ErrorDetails,
   OpInput,
   OpName,
   OpOutput,
@@ -27,6 +28,7 @@ export class ApiError extends Error {
     public code: ErrorCode,
     message: string,
     public hint?: string,
+    public details?: ErrorDetails,
   ) {
     super(message);
   }
@@ -80,6 +82,7 @@ export async function opWithEvents<N extends OpName>(
       result.error.code,
       result.error.message,
       result.error.hint,
+      { blockers: result.error.blockers, next: result.error.next },
     );
   return { data: result.data as OpOutput<N>, events: result.events ?? [] };
 }
