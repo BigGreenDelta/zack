@@ -54,7 +54,7 @@ export function TaskTags({
           <Link
             to="/alle"
             search={{ tag }}
-            className="max-w-48 truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
+            className="max-w-48 truncate rounded-[4px] max-sm:leading-[44px] pointer-coarse:leading-[44px] outline-none hover-fine:text-text focus-visible:outline-solid"
             title={`Alle Aufgaben mit „${tag}“`}
           >
             #{tag}

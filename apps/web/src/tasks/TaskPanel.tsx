@@ -67,7 +67,7 @@ import { useTask } from "./queries";
 import { VoiceMemo } from "./VoiceMemo";
 
 const TOUCH_CHIP =
-  "max-sm:h-11 max-sm:pr-4 max-sm:pl-3 max-sm:text-body pointer-coarse:h-11";
+  "max-sm:h-11! max-sm:pr-4 max-sm:pl-3 max-sm:text-body pointer-coarse:h-11!";
 const MIN_RESTORE_REASON = 3;
 
 /** The task panel. Opens on any page when the URL has `?t=<num>`. */
