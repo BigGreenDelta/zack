@@ -935,11 +935,16 @@ impl State {
                     self.asse.detail_routines = Some(Err(e));
                 }
             }
+            // A late history for a routine that was collapsed or pruned meanwhile is dropped.
             (AssePage::RoutineRuns(id), Ok(AsseLoaded::RoutineRuns(runs))) => {
-                self.asse.routine_runs.insert(id, Ok(runs));
+                if self.asse.expanded_runs.contains(&id) {
+                    self.asse.routine_runs.insert(id, Ok(runs));
+                }
             }
             (AssePage::RoutineRuns(id), Err(e)) => {
-                self.asse.routine_runs.insert(id, Err(e));
+                if self.asse.expanded_runs.contains(&id) {
+                    self.asse.routine_runs.insert(id, Err(e));
+                }
             }
             (AssePage::ProjectAssets(slug), Ok(AsseLoaded::ProjectAssets(cards))) => {
                 self.asse.project_assets.insert(slug, cards);
@@ -3251,6 +3256,13 @@ mod tests {
         assert!(!state.asse.routine_runs.contains_key("r-weg"), "no history request for a deleted routine");
         assert!(state.asse.expanded_runs.contains("r-1"));
         assert!(state.asse.routine_runs.contains_key("r-1"));
+
+        // A history response still in flight for the deleted routine does not bring it back.
+        state.asse_loaded(
+            AssePage::RoutineRuns("r-weg".into()),
+            Ok(Loaded::Asse(AsseLoaded::RoutineRuns(Vec::new()))),
+        );
+        assert!(!state.asse.routine_runs.contains_key("r-weg"));
     }
 
     #[test]
