@@ -131,6 +131,8 @@ export const inboxKind = pgEnum("inbox_kind", [
   "approval",
   "suggestion",
   "mention",
+  "time_submitted",
+  "time_rejected",
 ]);
 export const via = pgEnum("event_via", [
   "ui",
@@ -154,6 +156,10 @@ export const entity = pgEnum("event_entity", [
   "file",
   "push_subscription",
   "agent_run",
+  "client",
+  "time_settings",
+  "time_week",
+  "time_entry",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -180,6 +186,82 @@ export const sourceStatus = pgEnum("source_status", [
   "untranscribed",
 ]);
 
+// Time tracking master data.
+export const roundingMode = pgEnum("time_rounding_mode", ["up", "nearest"]);
+export const timeSource = pgEnum("time_source", [
+  "timer",
+  "manual",
+  "import",
+  "agent",
+]);
+export const weekState = pgEnum("time_week_state", [
+  "open",
+  "submitted",
+  "approved",
+  "rejected",
+]);
+
+export const client = pgTable(
+  "client",
+  {
+    id: id(),
+    createdAt: created(),
+    name: text("name").notNull(),
+    note: text("note"),
+    address: text("address"),
+    roundingMinutes: integer("rounding_minutes"),
+    archivedAt: time("archived_at"),
+    externalRef: text("external_ref").unique(),
+  },
+  (t) => [
+    uniqueIndex("client_name_ci").on(sql`lower(${t.name})`),
+    check("client_rounding_minutes", sql`${t.roundingMinutes} in (0, 6, 15)`),
+  ],
+);
+
+export const timeSettingsId = "00000000-0000-4000-8000-000000000001";
+export const timeSettings = pgTable(
+  "time_settings",
+  {
+    id: uuid("id").default(timeSettingsId).primaryKey(),
+    createdAt: created(),
+    currency: text("currency").notNull().default("EUR"),
+    defaultRateCents: integer("default_rate_cents"),
+    roundingMinutes: integer("rounding_minutes").notNull().default(0),
+    roundingMode: roundingMode("rounding_mode").notNull().default("up"),
+    dailyCapacityMinutes: integer("daily_capacity_minutes")
+      .notNull()
+      .default(480),
+    workdays: integer("workdays")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[1,2,3,4,5]`),
+    weekStart: integer("week_start").notNull().default(1),
+    requireProject: boolean("require_project").notNull().default(true),
+    requireDescription: boolean("require_description").notNull().default(false),
+    lockedUntil: date("locked_until"),
+    companyName: text("company_name"),
+    companyAddress: text("company_address"),
+  },
+  (t) => [
+    check(
+      "time_settings_singleton",
+      sql`${t.id} = '${sql.raw(timeSettingsId)}'::uuid`,
+    ),
+    check(
+      "time_settings_rounding_minutes",
+      sql`${t.roundingMinutes} in (0, 6, 15)`,
+    ),
+    check("time_settings_rate", sql`${t.defaultRateCents} >= 0`),
+    check(
+      "time_settings_capacity",
+      sql`${t.dailyCapacityMinutes} between 0 and 1440`,
+    ),
+    check("time_settings_workdays", sql`${t.workdays} <@ ARRAY[1,2,3,4,5,6,7]`),
+    check("time_settings_week_start", sql`${t.weekStart} between 1 and 7`),
+  ],
+);
+
 export const actor = pgTable(
   "actor",
   {
@@ -196,8 +278,23 @@ export const actor = pgTable(
     color: text("color"),
     slackUserId: text("slack_user_id").unique(),
     disabledAt: time("disabled_at"),
+    hourlyRateCents: integer("hourly_rate_cents"),
+    costRateCents: integer("cost_rate_cents"),
+    dailyCapacityMinutes: integer("daily_capacity_minutes"),
+    inviteEmail: text("invite_email"),
   },
-  (t) => [index().on(t.ownerId)],
+  (t) => [
+    index().on(t.ownerId),
+    uniqueIndex("actor_invite_email_ci").on(sql`lower(${t.inviteEmail})`),
+    check(
+      "actor_time_rates",
+      sql`${t.hourlyRateCents} >= 0 and ${t.costRateCents} >= 0`,
+    ),
+    check(
+      "actor_daily_capacity",
+      sql`${t.dailyCapacityMinutes} between 0 and 1440`,
+    ),
+  ],
 );
 export const apiToken = pgTable(
   "api_token",
@@ -231,9 +328,20 @@ export const project = pgTable(
     color: text("color"),
     sort: integer("sort").notNull().default(0),
     archivedAt: time("archived_at"),
+    clientId: uuid("client_id").references(() => client.id),
+    billable: boolean("billable").notNull().default(false),
+    hourlyRateCents: integer("hourly_rate_cents"),
+    budgetMinutes: integer("budget_minutes"),
+    externalRef: text("external_ref").unique(),
+    note: text("note"),
   },
   (t) => [
     index().on(t.parentId),
+    index().on(t.clientId),
+    check(
+      "project_time_values",
+      sql`${t.hourlyRateCents} >= 0 and ${t.budgetMinutes} >= 0`,
+    ),
     check("project_status_length", sql`length(${t.statusText}) <= 600`),
   ],
 );
@@ -396,6 +504,83 @@ export const comment = pgTable(
     check("comment_length", sql`length(${t.body}) <= 1500`),
   ],
 );
+export const timeWeek = pgTable(
+  "time_week",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    week: date("week").notNull(),
+    state: weekState("state").notNull().default("open"),
+    note: text("note"),
+    submittedAt: time("submitted_at"),
+    decidedBy: uuid("decided_by").references(() => actor.id),
+    decidedAt: time("decided_at"),
+    templateRows: jsonb("template_rows")
+      .$type<{ projectId: string | null; taskId: string | null }[]>()
+      .notNull()
+      .default([]),
+  },
+  (t) => [
+    uniqueIndex().on(t.actorId, t.week),
+    check("time_week_monday", sql`extract(isodow from ${t.week}) = 1`),
+  ],
+);
+
+export const timeEntry = pgTable(
+  "time_entry",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    projectId: uuid("project_id").references(() => project.id),
+    taskId: uuid("task_id").references(() => task.id),
+    description: text("description").notNull().default(""),
+    startedAt: time("started_at").notNull(),
+    endedAt: time("ended_at"),
+    billable: boolean("billable").notNull(),
+    tags: text("tags").array().notNull().default(sql`ARRAY[]::text[]`),
+    rateCents: integer("rate_cents"),
+    costRateCents: integer("cost_rate_cents"),
+    source: timeSource("source").notNull(),
+    externalRef: text("external_ref").unique(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    invoiceRef: text("invoice_ref"),
+    invoicedAt: time("invoiced_at"),
+    weekId: uuid("week_id").references(() => timeWeek.id),
+    // Generated timesheet adjustments can be distinguished from timed work.
+    cellDate: date("cell_date"),
+    // Fingerprint of the last upstream payload, independent of local edits.
+    importFingerprint: text("import_fingerprint"),
+  },
+  (t) => [
+    uniqueIndex("time_entry_running_actor")
+      .on(t.actorId)
+      .where(sql`${t.endedAt} is null`),
+    index().on(t.actorId, t.startedAt),
+    index().on(t.startedAt),
+    index().on(t.projectId),
+    index().on(t.taskId),
+    index().on(t.weekId),
+    check("time_entry_interval", sql`${t.endedAt} > ${t.startedAt}`),
+    check(
+      "time_entry_rates",
+      sql`${t.rateCents} >= 0 and ${t.costRateCents} >= 0`,
+    ),
+    check(
+      "time_entry_invoice",
+      sql`(${t.invoiceRef} is null) = (${t.invoicedAt} is null) and (${t.invoiceRef} is null or ${t.endedAt} is not null)`,
+    ),
+  ],
+);
+
 export const inboxItem = pgTable(
   "inbox_item",
   {
@@ -409,6 +594,8 @@ export const inboxItem = pgTable(
     commentId: uuid("comment_id").references(() => comment.id),
     clearedAt: time("cleared_at"),
     action: text("action"),
+    timeWeekId: uuid("time_week_id").references(() => timeWeek.id),
+    title: text("title"),
   },
   (t) => [
     index().on(t.actorId, t.clearedAt),
@@ -546,6 +733,7 @@ export const file = pgTable(
     size: integer("size").notNull(),
     data: bytes("data").notNull(),
     deletedAt: time("deleted_at"),
+    ownerOnly: boolean("owner_only").notNull().default(false),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => actor.id),
