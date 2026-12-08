@@ -107,7 +107,7 @@ function useTimerStatus(zone: string) {
       previousDay.current = today;
       setDay(today);
       const midnight = Date.parse(
-        dateTime(`${plusDays(today, 1)}T00:00`, zone),
+        dateTime(`${plusDays(today, 1)}T00:00`, zone, { shiftPastGap: true }),
       );
       alarm = setTimeout(
         () => {

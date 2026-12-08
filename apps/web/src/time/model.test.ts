@@ -19,6 +19,12 @@ describe("Zeit browser helpers", () => {
     expect(previewDuration("")).toBe(0);
   });
 
+  it("uses the first valid instant when Cairo skips midnight", () => {
+    expect(
+      dateTime("2026-04-24T00:00", "Africa/Cairo", { shiftPastGap: true }),
+    ).toBe("2026-04-23T22:00:00.000Z");
+  });
+
   it("moves focus through the grid without wrapping out of a week", () => {
     expect(gridMove(0, 0, "ArrowUp", 2)).toEqual({ row: 0, col: 0 });
     expect(gridMove(0, 4, "ArrowDown", 2)).toEqual({ row: 1, col: 4 });
