@@ -148,10 +148,7 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         if next != group {
             group = next;
             let count = tasks.iter().filter(|t| state.model.group(t) == next).count();
-            list = list.child(section(
-                if next == 1 { "Wartet auf Freigabe" } else { "Entwürfe, warten auf dich" },
-                Some(count),
-            ));
+            list = list.child(section(state.model.group_title(next), Some(count)));
         }
         list = list.child(task_row(state, task, index, look));
     }
@@ -455,9 +452,10 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
             .min_w(0.0)
             .h_full()
             .gap(8.0)
-            .pb(PILL_CLEARANCE)
+            // No pill over the board: the columns only soften their edges.
+            .pb(16.0)
             .scroll(ScrollSpec { stick_bottom: false })
-            .scroll_fade(under_pill())
+            .scroll_fade(rune::ScrollFade::strength(16.0))
             .child(
                 row()
                     .h(28.0)

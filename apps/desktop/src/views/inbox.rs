@@ -7,8 +7,9 @@ use crate::{
 use rune::{Drag, Live, Phase, ScrollSpec, Spring, SpringPair};
 
 const DURATION: f64 = 0.42;
-/// A card is as tall as what it says, from a short assignment up to four answer options;
-/// anything longer scrolls inside it.
+/// A card is as tall as everything on it (title, text, options, footer), from a short
+/// assignment up to four answer options, and never taller than the window leaves room for.
+/// Only what still does not fit scrolls inside it.
 const CARD_MIN: f32 = 200.0;
 const CARD_MAX: f32 = 468.0;
 const WIDTH: f32 = 560.0;
@@ -53,7 +54,7 @@ pub fn view(state: &State, look: Look) -> El {
         return wrap(column.child(empty));
     };
     // The card sits in the flow and sizes the stack; the cards behind it peek out underneath.
-    let mut stack = col().key("inbox-stack").w_full().px(16.0).pb(26.0);
+    let mut stack = col().key("inbox-stack").w_full().min_h(0.0).shrink().px(16.0).pb(26.0);
     for (depth, inset) in [(2usize, 32.0), (1, 16.0)] {
         if waiting > depth {
             stack = stack.child(tile(
@@ -65,6 +66,7 @@ pub fn view(state: &State, look: Look) -> El {
     }
     let mut card = card_face(state, item, true, look)
         .w_full()
+        .shrink()
         .key(format!("card-{}", item.id))
         .live_offset(state.drag.smooth(Spring::new(0.24, 0.0)))
         .on_drag(move |state: &mut State, drag, tx| drag_card(state, drag, tx, look.reduced));
@@ -169,13 +171,15 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
     let Some(task) = &item.task else {
         return card.child(label(item.comment.as_deref().unwrap_or("Eintrag"), CARD, text_1()).wrap());
     };
+    // Sized by its content (no grow: that would zero its flex basis), shrinking only when the
+    // card reaches its maximum or the window's height.
     let mut content = col()
         .w_full()
         .min_h(0.0)
-        .grow(1.0)
         .shrink()
         .gap(12.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(24.0)
         .child(label(&task.title, CARD, text_1()).w_full().wrap());
     match item.kind {
         InboxKind::Answer => {
@@ -229,7 +233,8 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
         .child(el().grow(1.0))
         .child(label(task.reference(), MONO, text_3()));
     let _ = look;
-    card.child(content).child(footer)
+    // A short card keeps its footer at the bottom.
+    card.child(content).child(el().grow(1.0)).child(footer)
 }
 
 fn outgoing(state: &State, flight: &Flight) -> El {
