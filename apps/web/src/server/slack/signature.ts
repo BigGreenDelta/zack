@@ -14,15 +14,31 @@ export function verifySlackSignature(
   secret: string,
   now = Date.now(),
 ) {
+  const verifier = slackBodyVerifier(headers, secret, now);
+  verifier?.update(bytes);
+  return verifier?.matches() ?? false;
+}
+
+export function slackBodyVerifier(
+  headers: Headers,
+  secret: string,
+  now = Date.now(),
+) {
   const timestamp = headers.get("x-slack-request-timestamp") ?? "";
   const signature = headers.get("x-slack-signature") ?? "";
-  return (
-    /^\d{1,12}$/.test(timestamp) &&
-    Math.abs(now / 1000 - Number(timestamp)) <= 300 &&
-    /^v0=[0-9a-f]{64}$/.test(signature) &&
-    timingSafeEqual(
-      Buffer.from(signature),
-      Buffer.from(signSlackBody(secret, timestamp, bytes)),
-    )
-  );
+  if (
+    !/^\d{1,12}$/.test(timestamp) ||
+    Math.abs(now / 1000 - Number(timestamp)) > 300 ||
+    !/^v0=[0-9a-f]{64}$/.test(signature)
+  )
+    return;
+  const mac = createHmac("sha256", secret).update(`v0:${timestamp}:`);
+  return {
+    update: (bytes: Uint8Array) => mac.update(bytes),
+    matches: () =>
+      timingSafeEqual(
+        Buffer.from(signature),
+        Buffer.from(`v0=${mac.digest("hex")}`),
+      ),
+  };
 }
