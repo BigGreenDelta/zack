@@ -85,10 +85,12 @@ const text = {
     task: "Aufgabe",
   },
   loading: "Die Anfrage wird geladen …",
+  loadFailed: "Die Anfrage konnte nicht geladen werden.",
+  retry: "Erneut laden",
   destination: {
     slot: (slot: string) => `Die Zugangsdaten gehen nur an: ${slot}`,
     private: (from: string) =>
-      `Die Zugangsdaten gehen nur an @${from}, privat, und werden nicht gespeichert.`,
+      `Der Wert wird verschlüsselt für @${from} hinterlegt. @${from} holt ihn einmal innerhalb einer Stunde ab, danach ist er weg.`,
   },
   noPayload: "Bitte lass die Freigabe erneut anfragen.",
   expiredApproval: "Freigabe abgelaufen. Der Schritt bleibt angehalten.",
@@ -226,10 +228,13 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ...(focusId ? [focusId] : []),
     ]),
   ].filter((id) => !listed.has(id));
+  // By id, not behind the open list: a direct link with no Inbox row, and a
+  // list that failed, still get their request. With a list on its way, wait
+  // for it first so one page does not turn into many lookups.
   const singles = useQueries({
     queries: missing.map((id) => ({
       ...opQuery("request.list", { id }),
-      enabled: open.isSuccess,
+      enabled: rows.length === 0 || !open.isPending,
     })),
   });
   const byId = new Map<string, Request>(
@@ -238,10 +243,19 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ...singles.flatMap((query) => query.data?.requests ?? []),
     ].map((row) => [row.id, row]),
   );
-  /** Still on its way, as opposed to confirmed missing. */
+  /** Still on its way, as opposed to confirmed missing or failed. */
+  const lookup = (id: string) => singles[missing.indexOf(id)];
   const unresolved = (id: string) =>
-    !byId.has(id) &&
-    (!open.isSuccess || singles[missing.indexOf(id)]?.isPending !== false);
+    !byId.has(id) && ((rows.length > 0 && open.isPending) || lookup(id)?.isPending !== false);
+  /** The lookup itself failed: that says nothing about the request. */
+  const failed = (id: string) => !byId.has(id) && !!lookup(id)?.isError;
+  const retry = (id: string): CardOption => ({
+    label: text.retry,
+    step: true,
+    run: async () => {
+      await lookup(id)?.refetch();
+    },
+  });
 
   const answer = (
     row: Request,
@@ -278,8 +292,16 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         eyebrow: text.eyebrow.settled,
         title: item.title ?? text.eyebrow.settled,
         project: item.project ?? undefined,
-        body: unresolved(item.requestId) ? text.loading : undefined,
-        options: unresolved(item.requestId) ? [] : [dismiss(item)],
+        body: unresolved(item.requestId)
+          ? text.loading
+          : failed(item.requestId)
+            ? text.loadFailed
+            : undefined,
+        options: unresolved(item.requestId)
+          ? []
+          : failed(item.requestId)
+            ? [retry(item.requestId)]
+            : [dismiss(item)],
         items: [item],
       });
       continue;
@@ -485,8 +507,12 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       // then the card has one private field and nothing else to type into,
       // and says where the value goes before it is sent.
       const credentialAsked = !row.prompt && row.handoff?.form === "credential";
+      const destination = row.handoff?.slot
+        ? text.destination.slot(row.handoff.slot)
+        : text.destination.private(row.from);
       const secretReply = {
         ...text.secret,
+        note: destination,
         secret: true,
         maxLength: 8192,
         undo: "none" as const,
@@ -508,10 +534,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         body: lines(
           q.blocker,
           q.reason,
-          credentialAsked &&
-            (row.handoff?.slot
-              ? text.destination.slot(row.handoff.slot)
-              : text.destination.private(row.from)),
+          credentialAsked && destination,
           ...promptLines(row),
           terminalOnly && text.terminal,
         ),
@@ -578,6 +601,18 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           },
         },
       ],
+      items: [],
+    });
+  // A link to a request outside the Inbox: a card while it loads, or fails.
+  if (focusId && !focusInStack && !byId.has(focusId))
+    cards.push({
+      key: `request:${focusId}`,
+      type: "request",
+      at: new Date(0).toISOString(),
+      eyebrow: text.eyebrow.settled,
+      title: text.eyebrow.settled,
+      body: failed(focusId) ? text.loadFailed : text.loading,
+      options: failed(focusId) ? [retry(focusId)] : [],
       items: [],
     });
   return cards;

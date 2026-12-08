@@ -405,7 +405,16 @@ function ReplyRow({
       setFilled(false);
     }
   }, [secret, disabled]);
+  // The field leaves the page (list view, another route): wipe the node itself,
+  // which the keyboard guard may still hold on to.
+  useEffect(() => {
+    const node = field.current;
+    return () => {
+      if (secret && node) node.value = "";
+    };
+  }, [secret]);
   return (
+    <div>
     <form
       className="flex h-12 items-center gap-2"
       onSubmit={(event) => {
@@ -472,5 +481,9 @@ function ReplyRow({
         {reply.label}
       </button>
     </form>
+    {reply.note && (
+      <p className="mt-1.5 text-meta leading-4 text-text-2">{reply.note}</p>
+    )}
+    </div>
   );
 }
