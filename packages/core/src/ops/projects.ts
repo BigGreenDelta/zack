@@ -5,6 +5,7 @@ import {
   eq,
   getTableColumns,
   inArray,
+  isNotNull,
   isNull,
   like,
   lte,
@@ -17,7 +18,7 @@ import { conflict, found, validation } from "../errors.ts";
 import {
   freeSlug,
   pickProjectColor,
-  sameProjectName,
+  projectNameKey,
   slugify,
 } from "../project-identity.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
@@ -97,10 +98,14 @@ const list = defineOp({
   kind: "read",
   input: z.strictObject({
     archived: z.boolean().optional().describe("Include archived projects."),
+    archivedOnly: z
+      .boolean()
+      .optional()
+      .describe("Only archived projects, newest archived first."),
     tier: fields.tier.optional(),
     limit,
   }),
-  async handler(ctx, { archived, tier, limit }) {
+  async handler(ctx, { archived, archivedOnly, tier, limit }) {
     const rows = await ctx.db
       .select({
         ...getTableColumns(s.project),
@@ -128,12 +133,20 @@ const list = defineOp({
       )
       .where(
         and(
-          archived ? undefined : isNull(s.project.archivedAt),
+          archivedOnly
+            ? isNotNull(s.project.archivedAt)
+            : archived
+              ? undefined
+              : isNull(s.project.archivedAt),
           tier ? eq(s.project.tier, tier) : undefined,
         ),
       )
       .groupBy(s.project.id, s.client.id)
-      .orderBy(s.project.sort, s.project.name)
+      .orderBy(
+        ...(archivedOnly ? [desc(s.project.archivedAt)] : []),
+        s.project.sort,
+        s.project.name,
+      )
       .limit(limit ?? 100);
     const money = await isTimeOwner(ctx);
     return rows.map((row) => publicProject(row, money));
@@ -191,12 +204,45 @@ function slugTaken(holder: typeof s.project.$inferSelect): never {
 }
 
 /**
- * The slug for a new project. Given explicitly it must be free. Derived from
- * the name, the same name (archived or not) is a conflict that points at the
- * existing project; a different name that happens to map to a taken slug gets
- * the next free one ("mueller-2").
+ * A project that already carries `name` (case and spacing aside) in the same
+ * place: top level, or under the same parent. An active one wins over an
+ * archived one. Independent of slugs, so "Müller!" is found after it got
+ * `mueller-2`, after a rename, or when it was created with its own slug.
  */
-async function newProjectSlug(ctx: RunContext, name: string, given?: string) {
+async function sameNamedProject(
+  ctx: RunContext,
+  name: string,
+  parentId: string | null,
+) {
+  const key = projectNameKey(name);
+  const rows = await ctx.db
+    .select()
+    .from(s.project)
+    .where(
+      and(
+        sql`btrim(lower(regexp_replace(${s.project.name}, '\\s+', ' ', 'g'))) = ${key}`,
+        parentId
+          ? eq(s.project.parentId, parentId)
+          : isNull(s.project.parentId),
+      ),
+    );
+  return rows.find((row) => !row.archivedAt) ?? rows[0];
+}
+
+/**
+ * The slug for a new project. The same name in the same place (archived or
+ * not) is a conflict that points at the existing project. Given explicitly,
+ * the slug must be free; derived from the name, a taken slug becomes the
+ * next free one ("mueller-2").
+ */
+async function newProjectSlug(
+  ctx: RunContext,
+  name: string,
+  parentId: string | null,
+  given?: string,
+) {
+  const twin = await sameNamedProject(ctx, name, parentId);
+  if (twin) slugTaken(twin);
   const base = given ?? slugify(name);
   const rows = await ctx.db
     .select()
@@ -204,7 +250,7 @@ async function newProjectSlug(ctx: RunContext, name: string, given?: string) {
     .where(like(s.project.slug, `${base}%`));
   const holder = rows.find((row) => row.slug === base);
   if (!holder) return base;
-  if (given || sameProjectName(holder.name, name)) slugTaken(holder);
+  if (given) slugTaken(holder);
   return freeSlug(base, new Set(rows.map((row) => row.slug)));
 }
 
@@ -230,7 +276,7 @@ const create = defineOp({
       validation("Only a product can have a focus.");
     const parentId = parent ? await validParent(ctx, parent) : null;
     const clientId = client ? (await getClient(ctx, client)).id : null;
-    const slug = await newProjectSlug(ctx, values.name, given);
+    const slug = await newProjectSlug(ctx, values.name, parentId, given);
     const used =
       color === undefined && !parentId
         ? await ctx.db
@@ -275,6 +321,11 @@ const update = defineOp({
       if (holder) slugTaken(holder);
     }
     const tier = values.tier ?? project.tier;
+    if (project.parentId && tier !== project.tier)
+      validation(
+        "A subproject stays in its parent's area.",
+        "Move the parent project instead; its subprojects move with it.",
+      );
     const focus = values.focus === undefined ? project.focus : values.focus;
     if (focus && tier !== "produkt")
       validation(
@@ -282,13 +333,25 @@ const update = defineOp({
         "Clear the focus when changing the tier.",
       );
     if (tier !== project.tier) {
+      // A subproject lives in its parent's area: the whole family moves, and
+      // every task's side follows the new area, in this one write.
+      const children = await ctx.db
+        .select()
+        .from(s.project)
+        .where(eq(s.project.parentId, project.id));
+      for (const child of children)
+        await ctx.audit.update("project", child, {
+          tier,
+          ...(tier !== "produkt" && child.focus ? { focus: null } : {}),
+        });
+      const family = [project.id, ...children.map((child) => child.id)];
       const tasks = await ctx.db
         .select()
         .from(s.task)
-        .where(eq(s.task.projectId, project.id));
+        .where(inArray(s.task.projectId, family));
       for (const task of tasks)
         await ctx.audit.update("task", task, {
-          side: tier === "produkt" ? "produkt" : null,
+          side: tier === "produkt" ? (task.side ?? "produkt") : null,
           updatedAt: stamp(ctx),
         });
     }

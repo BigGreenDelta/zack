@@ -63,7 +63,11 @@ export function freeSlug(base: string, taken: ReadonlySet<string>) {
 }
 
 /** Two names mean the same project when they differ only in case and spacing. */
+/** A project name for comparison: case and spacing do not count. */
+export function projectNameKey(name: string) {
+  return name.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 export function sameProjectName(a: string, b: string) {
-  const key = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
-  return key(a) === key(b);
+  return projectNameKey(a) === projectNameKey(b);
 }
