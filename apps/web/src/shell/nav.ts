@@ -43,7 +43,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { to: "/", label: "Heute", icon: IconToday, shortcut: "nav.heute", hint: terms.heute },
       { to: "/inbox", label: "Inbox", icon: IconInbox, shortcut: "nav.inbox", hint: terms.inbox },
-      { to: "/pinnwand", label: "Pinnwand", icon: IconPin, hint: terms.pinnwand },
+      { to: "/pinnwand", label: "Pinnwand", icon: IconPin, shortcut: "nav.pinnwand", hint: terms.pinnwand },
       { to: "/backlog", label: "Backlog", icon: IconBacklog, shortcut: "nav.backlog", hint: terms.backlog },
       { to: "/zeit", label: "Zeit", icon: IconClock, shortcut: "nav.zeit" },
     ],
@@ -63,7 +63,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { to: "/wiki", label: "Wiki", icon: IconWiki, shortcut: "nav.wiki", hint: terms.wiki },
       { to: "/verlauf", label: "Verlauf", icon: IconHistory, shortcut: "nav.verlauf", hint: terms.verlauf },
-      { to: "/agents", label: "Agents", icon: IconSpark, hint: terms.agents },
+      { to: "/agents", label: "Agents", icon: IconSpark, shortcut: "nav.agents", hint: terms.agents },
     ],
   },
 ];

@@ -50,6 +50,7 @@ export const shortcuts = {
   "nav.zeit": { keys: ["g z"], label: "Zeit", group: "Navigation" },
   "nav.heute": { keys: ["g h"], label: "Heute", group: "Navigation" },
   "nav.inbox": { keys: ["g i"], label: "Inbox", group: "Navigation" },
+  "nav.pinnwand": { keys: ["g n"], label: "Pinnwand", group: "Navigation" },
   "nav.backlog": { keys: ["g b"], label: "Backlog", group: "Navigation" },
   "nav.projekte": { keys: ["g p"], label: "Projekte", group: "Navigation" },
   "nav.asse": { keys: ["g s"], label: "Asse", group: "Navigation" },
@@ -58,6 +59,7 @@ export const shortcuts = {
   "nav.team": { keys: ["g t"], label: "Team", group: "Navigation" },
   "nav.wiki": { keys: ["g w"], label: "Wiki", group: "Navigation" },
   "nav.verlauf": { keys: ["g v"], label: "Verlauf", group: "Navigation" },
+  "nav.agents": { keys: ["g k"], label: "Agents", group: "Navigation" },
 
   "list.down": {
     keys: ["j", "ArrowDown"],
