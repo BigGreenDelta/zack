@@ -373,6 +373,22 @@ fn follow(state: &mut State, target: &str, tx: &mut Tx) {
     if let Some(slug) = target.strip_prefix("/wiki/") {
         let slug = slug.trim_end_matches('/').split(['#', '?']).next().unwrap_or_default();
         state.wiki_open(slug, tx);
+    } else if target == "/asse" || target.starts_with("/asse?") {
+        let query = target.split_once('?').map_or("", |(_, q)| q);
+        let mut tab = None;
+        let mut asset = None;
+        let mut win = None;
+        for part in query.split('&') {
+            if let Some((k, v)) = part.split_once('=') {
+                match k {
+                    "tab" => tab = super::asse::Tab::from_key(v),
+                    "ass" if !v.is_empty() => asset = Some(v.to_string()),
+                    "erfolg" if !v.is_empty() => win = Some(v.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        state.open_asse_deep(tab, asset, win, tx);
     } else if let Some(id) = target.strip_prefix(FILES) {
         state.wiki_open_file(id, tx);
     } else if target.starts_with("zack://") {

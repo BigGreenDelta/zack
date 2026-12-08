@@ -946,6 +946,7 @@ pub fn view(state: &State, look: Look) -> El {
             .child(header(&project.name, Some(caption), Some(browser_button())))
             .children(product.then(|| focus_switch(state, project)))
             .child(stand(state, data, project))
+            .children(super::asse::project_assets_view(state, &project.slug))
             .child(tabs)
             .child(body),
     )

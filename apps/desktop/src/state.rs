@@ -14,11 +14,12 @@ pub enum Screen {
     Wiki,
     Agents,
     Projects,
+    Asse,
 }
 
 impl Screen {
     pub const NAV: [Screen; 4] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog];
-    pub const MORE: [Screen; 6] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Projects];
+    pub const MORE: [Screen; 7] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Projects, Screen::Asse];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -33,6 +34,7 @@ impl Screen {
             Self::Wiki => "Wiki",
             Self::Agents => "Agents",
             Self::Projects => "Projekte",
+            Self::Asse => "Asse",
         }
     }
 
@@ -49,6 +51,7 @@ impl Screen {
             Self::Wiki => "wiki",
             Self::Agents => "agents",
             Self::Projects => "projekte",
+            Self::Asse => "asse",
         }
     }
 
@@ -66,6 +69,7 @@ impl Screen {
             Self::Wiki => "/wiki",
             Self::Agents => "/agents",
             Self::Projects => "/projekte",
+            Self::Asse => "/asse",
         }
     }
 

@@ -1,0 +1,995 @@
+use super::asse::*;
+use super::*;
+use crate::api::asse::{
+    AsseEdit, AssetDetail, AssetMetric, asset_state_label, format_day, format_number, ref_for,
+};
+use rune::{ScrollSpec, Spring, SpringPair};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+impl State {
+    fn start_edit_asset(&mut self, asset: &AssetDetail, tx: &mut Tx) {
+        let mut title = TextEdit::default();
+        title.text = asset.title.clone();
+        let mut summary = TextEdit::default();
+        summary.text = asset.summary.clone();
+        let mut relationship = TextEdit::default();
+        relationship.text = asset.relationship.clone().unwrap_or_default();
+        let mut use_for = TextEdit::default();
+        use_for.text = asset.use_for.clone().unwrap_or_default();
+        let mut last_contact = TextEdit::default();
+        last_contact.text = asset.last_contact.clone().unwrap_or_default();
+        let mut expected_effect = TextEdit::default();
+        expected_effect.text = asset.expected_effect.clone().unwrap_or_default();
+        let mut tags = TextEdit::default();
+        tags.text = asset.tags.join(", ");
+        let mut notes = TextEdit::default();
+        notes.text = asset.notes.clone();
+
+        self.asse.editing = Some(AssetEditForm {
+            id: asset.id.clone(),
+            kind: asset.kind.clone(),
+            title,
+            summary,
+            status: asset.status.clone(),
+            project: asset.project.as_ref().map(|p| p.slug.clone()),
+            relationship,
+            use_for,
+            last_contact,
+            expected_effect,
+            value: asset.value,
+            effort: asset.effort,
+            confidence: asset.confidence,
+            tags,
+            notes,
+            error: None,
+        });
+        tx.focus("asse-edit-title", true);
+    }
+
+    fn save_asset_edit(&mut self, tx: &mut Tx) {
+        let Some(form) = &mut self.asse.editing else {
+            return;
+        };
+        let title = form.title.text.trim().to_string();
+        if title.is_empty() {
+            form.error = Some("Bitte gib einen Namen ein.".into());
+            return;
+        }
+        let tags: Vec<String> = form
+            .tags
+            .text
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let mut payload = json!({
+            "id": form.id,
+            "title": title,
+            "summary": form.summary.text.trim(),
+            "notes": form.notes.text.trim(),
+            "tags": tags,
+            "value": form.value,
+            "effort": form.effort,
+            "confidence": form.confidence,
+        });
+        if form.kind == "produkt" {
+            payload["project"] = match &form.project {
+                Some(slug) if !slug.is_empty() => json!(slug),
+                _ => serde_json::Value::Null,
+            };
+        }
+        if form.kind == "kontakt" {
+            payload["relationship"] = trim_json_opt(&form.relationship.text);
+            payload["useFor"] = trim_json_opt(&form.use_for.text);
+            let lc = form.last_contact.text.trim();
+            if !lc.is_empty() && !is_iso_date(lc) {
+                form.error = Some("Datum bitte im Format JJJJ-MM-TT eingeben.".into());
+                return;
+            }
+            payload["lastContact"] = trim_json_opt(lc);
+        } else if let Some(st) = &form.status {
+            payload["status"] = json!(st);
+        }
+        if form.kind == "hebel" {
+            payload["expectedEffect"] = trim_json_opt(&form.expected_effect.text);
+        }
+        form.error = None;
+        self.submit_asse(AsseEdit::UpdateAsset(payload), Action::AssetUpdated, tx);
+    }
+
+    fn save_metric(&mut self, asset_id: String, tx: &mut Tx) {
+        let Some(form) = &mut self.asse.metric_form else {
+            return;
+        };
+        let label_text = form.label.text.trim().to_string();
+        if label_text.is_empty() {
+            form.error = Some("Bitte gib eine Kennzahl ein.".into());
+            return;
+        }
+        let raw_val = form.value.text.trim().replace(',', ".");
+        let Ok(value) = raw_val.parse::<f64>() else {
+            form.error = Some("Bitte gib eine gültige Zahl ein.".into());
+            return;
+        };
+        let date_text = form.date.text.trim().to_string();
+        if !date_text.is_empty() && !is_iso_date(&date_text) {
+            form.error = Some("Datum bitte im Format JJJJ-MM-TT eingeben.".into());
+            return;
+        }
+        form.error = None;
+        self.submit_asse(
+            AsseEdit::AddMetric {
+                id: asset_id,
+                label: label_text,
+                value,
+                at: (!date_text.is_empty()).then_some(date_text),
+            },
+            Action::MetricAdded,
+            tx,
+        );
+    }
+}
+
+pub(super) fn is_iso_date(s: &str) -> bool {
+    s.len() == 10 && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+}
+
+pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) -> El {
+    let top = if insets.trailing > 0.0 {
+        insets.height + 6.0
+    } else {
+        10.0
+    };
+    let mut panel = theme::sheet(
+        col()
+            .key("asse-detail-sheet")
+            .role("dialog")
+            .label("Ass im Detail")
+            .pin(None, Some(top), Some(10.0), Some(10.0))
+            .w((width - 20.0).clamp(0.0, 520.0))
+            .radius(22.0)
+            .pt(14.0)
+            .pb(14.0)
+            .gap(12.0),
+        look.blur,
+    );
+    if !look.reduced {
+        panel = panel.transition(
+            Transition::offset(36.0, 0.0)
+                .combined(Transition::opacity())
+                .springs(SpringPair::new(Spring::new(0.4, 0.12), Spring::new(0.26, 0.0))),
+        );
+    } else {
+        panel = panel.transition(Transition::opacity());
+    }
+
+    let close_btn = || {
+        round(
+            "asse-detail-close",
+            "Schließen",
+            &icons::CLOSE,
+            State::close_asset_detail,
+        )
+    };
+
+    let content = match &state.asse.detail {
+        Some(Ok(asset)) => detail_content(state, asset, close_btn()),
+        Some(Err(_)) => col()
+            .w_full()
+            .px(20.0)
+            .gap(12.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(
+                        label(
+                            "Das Ass konnte nicht geladen werden. Lade die Seite neu.",
+                            BODY,
+                            glut(),
+                        )
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                    )
+                    .child(close_btn()),
+            )
+            .child(row().child(ghost("asse-detail-retry", "Erneut versuchen", None, |s, _| {
+                if let Some(id) = s.asse.detail_id.clone() {
+                    s.load(crate::api::Page::Asse(crate::api::asse::AssePage::Detail(id)));
+                }
+            }))),
+        None => row()
+            .w_full()
+            .px(20.0)
+            .center_y()
+            .child(label("Ass wird geladen …", BODY, text_2()).grow(1.0))
+            .child(close_btn()),
+    };
+
+    panel = panel.child(content);
+
+    el().key("asse-detail-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .modal_trap()
+        .child(layer().fill(shade(0.25)).on_press_tx(State::close_asset_detail))
+        .child(panel)
+}
+
+fn detail_content(state: &State, asset: &AssetDetail, close_btn: El) -> El {
+    let mut bar = row()
+        .w_full()
+        .px(20.0)
+        .gap(8.0)
+        .center_y()
+        .child(asset_label(&asset.kind, asset.status.as_deref()));
+    if asset.agent_written {
+        bar = bar.child(agent_mark("Agent"));
+    }
+    if asset.archived_at.is_some() {
+        bar = bar.child(chip(label("Archiviert", META, text_2())));
+    }
+    bar = bar.child(el().grow(1.0));
+    if state.asse.editing.is_none() && asset.archived_at.is_none() {
+        let edit_asset = asset.clone();
+        bar = bar.child(ghost("asse-detail-edit", "Bearbeiten", None, move |s, tx| {
+            s.start_edit_asset(&edit_asset, tx);
+        }));
+    }
+    bar = bar.child(close_btn);
+
+    let mut body = col()
+        .key("asse-detail-scroll")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .px(22.0)
+        .pb(20.0)
+        .gap(18.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(label(&asset.title, PANEL, text_1()).w_full().wrap());
+    if !asset.summary.is_empty() {
+        body = body.child(label(&asset.summary, LEDE, text_2()).w_full().wrap());
+    }
+
+    if let Some(form) = &state.asse.editing {
+        body = body.child(edit_form_view(state, form));
+    } else {
+        body = body.child(read_body(state, asset));
+    }
+
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(12.0)
+        .child(bar)
+        .child(body)
+}
+
+fn read_body(state: &State, asset: &AssetDetail) -> El {
+    let own_ref = ref_for(&asset.id);
+    let archived = asset.archived_at.is_some();
+
+    // Ratings card with interactive 1..5 rating buttons (calls `asset.rate`)
+    let mut ratings = tile(
+        row()
+            .key("asse-detail-ratings")
+            .w_full()
+            .padding(14.0)
+            .gap(12.0)
+            .radius(18.0),
+    );
+    for (caption, field, current) in [
+        ("Wert", "value", asset.value),
+        ("Aufwand", "effort", asset.effort),
+        ("Sicherheit", "confidence", asset.confidence),
+    ] {
+        let mut steps = row().gap(3.0).center_y();
+        for step in 1..=5u8 {
+            let aid = asset.id.clone();
+            let filled = step <= current;
+            let mut dot = el()
+                .key(format!("asse-rate-{field}-{step}"))
+                .role("button")
+                .label(format!("{caption} {step} von 5"))
+                .help(format!("{caption}: {step} / 5"))
+                .focusable(!archived)
+                .press_on_return()
+                .size(14.0, 14.0)
+                .radius(4.0)
+                .fill(if filled {
+                    text_2()
+                } else {
+                    Color::WHITE.alpha(0.12)
+                })
+                .hover_fill(strom().alpha(0.8))
+                .focus_ring(2.0, 1.0, strom().alpha(0.7));
+            if !archived {
+                dot = dot.on_press_tx(move |s: &mut State, tx| {
+                    let edit = match field {
+                        "value" => AsseEdit::RateAsset {
+                            id: aid.clone(),
+                            value: Some(step),
+                            effort: None,
+                            confidence: None,
+                        },
+                        "effort" => AsseEdit::RateAsset {
+                            id: aid.clone(),
+                            value: None,
+                            effort: Some(step),
+                            confidence: None,
+                        },
+                        _ => AsseEdit::RateAsset {
+                            id: aid.clone(),
+                            value: None,
+                            effort: None,
+                            confidence: Some(step),
+                        },
+                    };
+                    s.submit_asse(edit, Action::AssetRated, tx);
+                });
+            }
+            steps = steps.child(dot);
+        }
+        ratings = ratings.child(
+            col()
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .gap(5.0)
+                .child(label(caption, META, text_2()))
+                .child(
+                    row()
+                        .gap(3.0)
+                        .items_end()
+                        .child(label(current.to_string(), PANEL, text_1()))
+                        .child(label("/ 5", META, text_3()).pb(2.0)),
+                )
+                .child(steps),
+        );
+    }
+
+    let mut sections = col().w_full().gap(18.0).child(ratings);
+
+    // Tags
+    if !asset.tags.is_empty() {
+        let mut seen = Vec::new();
+        let mut tag_row = row().w_full().gap(6.0).flex_wrap();
+        for tag in &asset.tags {
+            if !seen.contains(tag) {
+                seen.push(tag.clone());
+                tag_row = tag_row.child(chip(label(tag, META, text_2())));
+            }
+        }
+        sections = sections.child(tag_row);
+    }
+
+    // Facts (relationship, useFor, lastContact, expectedEffect)
+    let mut facts: Vec<(&str, String)> = Vec::new();
+    if let Some(v) = asset.relationship.as_deref().filter(|s| !s.is_empty()) {
+        facts.push(("Woher wir uns kennen", v.into()));
+    }
+    if let Some(v) = asset.use_for.as_deref().filter(|s| !s.is_empty()) {
+        facts.push(("Wofür", v.into()));
+    }
+    if let Some(v) = asset.last_contact.as_deref().filter(|s| !s.is_empty()) {
+        facts.push(("Zuletzt gesprochen", format_day(v)));
+    }
+    if let Some(v) = asset.expected_effect.as_deref().filter(|s| !s.is_empty()) {
+        facts.push(("Erwarteter Effekt", v.into()));
+    }
+    if !facts.is_empty() {
+        let mut list = tile(col().w_full().padding(14.0).gap(10.0).radius(18.0));
+        for (dt, dd) in facts {
+            list = list.child(
+                col()
+                    .w_full()
+                    .gap(2.0)
+                    .child(label(dt, META_STRONG, text_3()))
+                    .child(label(dd, BODY, text_1()).w_full().wrap()),
+            );
+        }
+        sections = sections.child(list);
+    }
+
+    // Markdown notes
+    if !asset.notes.trim().is_empty() {
+        sections = sections.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(heading("Notizen", None))
+                .child(tile(
+                    col()
+                        .w_full()
+                        .padding(14.0)
+                        .radius(18.0)
+                        .child(super::markdown::render(state, &asset.notes, false)),
+                )),
+        );
+    }
+
+    // Metrics (products only)
+    if asset.kind == "produkt" {
+        sections = sections.child(metrics_section(state, asset));
+    }
+
+    // Connections
+    let conn_from = own_ref.clone();
+    let conn_btn = (!archived).then(|| {
+        ghost(
+            "asse-detail-connect",
+            "Verbinden mit …",
+            Some(&icons::LINK),
+            move |s, tx| s.open_connect_dialog(conn_from.clone(), String::new(), true, tx),
+        )
+    });
+    let mut conn_sec = col()
+        .w_full()
+        .gap(10.0)
+        .child(heading("Verbindungen", conn_btn));
+    if asset.links.is_empty() {
+        conn_sec = conn_sec.child(
+            label(
+                "Zeig, welche Leute, Produkte oder Projekte zusammengehören.",
+                BODY,
+                text_2(),
+            )
+            .wrap(),
+        );
+    } else {
+        conn_sec = conn_sec.child(super::asse_map::connection_list(
+            state,
+            &asset.links,
+            Some(&own_ref),
+        ));
+    }
+    sections = sections.child(conn_sec);
+
+    // Wins
+    let win_of = own_ref.clone();
+    let win_btn = (!archived).then(|| {
+        ghost(
+            "asse-detail-add-win",
+            "Festhalten",
+            Some(&icons::PLUS),
+            move |s, tx| s.open_win_capture(None, Some(win_of.clone()), tx),
+        )
+    });
+    let mut wins_sec = col().w_full().gap(10.0).child(heading("Erfolge", win_btn));
+    if asset.wins.is_empty() {
+        wins_sec = wins_sec.child(
+            label("Halte einen konkreten Erfolg für dieses Ass fest.", BODY, text_2()).wrap(),
+        );
+    } else {
+        let mut stack = col().w_full().gap(8.0);
+        for win in &asset.wins {
+            stack = stack.child(super::asse_wins::win_card(state, win, false, None, None));
+        }
+        wins_sec = wins_sec.child(stack);
+    }
+    sections = sections.child(wins_sec);
+
+    // Routines (levers only, when not archived)
+    if asset.kind == "hebel" && !archived {
+        sections = sections.child(super::asse_routines::section_view(
+            state,
+            Some(&asset.id),
+            false,
+        ));
+    }
+
+    // Open project tasks (when linked to a project)
+    if let Some(project) = &asset.project {
+        let slug = project.slug.clone();
+        let mut proj_sec = col().w_full().gap(10.0).child(heading(
+            "Offene Aufgaben",
+            Some(text_link("asse-detail-project", "Zum Projekt", move |s, tx| {
+                s.close_asset_detail(tx);
+                s.show_project(&slug, tx);
+            })),
+        ));
+        if asset.open_tasks.is_empty() {
+            proj_sec = proj_sec.child(
+                label(
+                    format!("In {} ist gerade nichts offen.", project.name),
+                    BODY,
+                    text_2(),
+                )
+                .wrap(),
+            );
+        } else {
+            let mut list = col().w_full().gap(4.0);
+            for task in &asset.open_tasks {
+                let num = task.num;
+                list = list.child(
+                    row()
+                        .key(format!("asse-open-task-{num}"))
+                        .role("button")
+                        .label(&task.title)
+                        .focusable(true)
+                        .press_on_return()
+                        .w_full()
+                        .px(12.0)
+                        .py(9.0)
+                        .gap(10.0)
+                        .center_y()
+                        .radius(12.0)
+                        .fill(fill_1())
+                        .border(1.0, line())
+                        .hover_fill(fill_2())
+                        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                        .on_press_tx(move |s: &mut State, tx| {
+                            s.close_asset_detail(tx);
+                            s.open_task(num, tx);
+                        })
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(label(&task.title, STRONG, text_1()).wrap())
+                                .child(label(
+                                    format!("Z-{num} · {}", task.status.label()),
+                                    META,
+                                    text_2(),
+                                )),
+                        )
+                        .child(icon(&icons::CHEVRON, 14.0, text_3())),
+                );
+            }
+            proj_sec = proj_sec.child(list);
+        }
+        sections = sections.child(proj_sec);
+    }
+
+    sections
+}
+
+fn metrics_section(state: &State, asset: &AssetDetail) -> El {
+    let mut groups: BTreeMap<&str, Vec<&AssetMetric>> = BTreeMap::new();
+    for m in &asset.metrics {
+        groups.entry(m.label.as_str()).or_default().push(m);
+    }
+    let add_btn = (asset.archived_at.is_none() && state.asse.metric_form.is_none()).then(|| {
+        ghost(
+            "asse-metric-open",
+            "Zahl eintragen",
+            Some(&icons::PLUS),
+            |s, tx| {
+                s.asse.metric_form = Some(MetricForm {
+                    label: TextEdit::default(),
+                    value: TextEdit::default(),
+                    date: TextEdit::default(),
+                    error: None,
+                });
+                tx.focus("asse-metric-label", true);
+            },
+        )
+    });
+
+    let mut sec = col().w_full().gap(10.0).child(heading("Kennzahlen", add_btn));
+
+    if let Some(form) = &state.asse.metric_form {
+        let aid = asset.id.clone();
+        let aid_submit = asset.id.clone();
+        let mut card = tile(
+            col()
+                .key("asse-metric-form")
+                .w_full()
+                .padding(14.0)
+                .gap(10.0)
+                .radius(18.0),
+        )
+        .child(label("Kennzahl", META_STRONG, text_2()))
+        .child(
+            input(
+                &form.label,
+                "asse-metric-label",
+                "Kennzahl",
+                "z. B. Zahlende Kunden",
+            )
+            .max_len(60)
+            .on_edit(|s: &mut State| &mut s.asse.metric_form.as_mut().unwrap().label),
+        );
+        if !groups.is_empty() {
+            let mut chips = row().w_full().gap(5.0).flex_wrap();
+            for existing in groups.keys() {
+                let text = (*existing).to_string();
+                let preset = text.clone();
+                chips = chips.child(ghost(
+                    &format!("asse-metric-preset-{text}"),
+                    &text,
+                    None,
+                    move |s, tx| {
+                        if let Some(f) = &mut s.asse.metric_form {
+                            f.label.text = preset.clone();
+                        }
+                        tx.focus("asse-metric-value", true);
+                    },
+                ));
+            }
+            card = card.child(chips);
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .w(0.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(label("Wert", META_STRONG, text_2()))
+                        .child(
+                            input(&form.value, "asse-metric-value", "Wert", "0")
+                                .on_edit(|s: &mut State| &mut s.asse.metric_form.as_mut().unwrap().value)
+                                .on_submit(move |s: &mut State, tx| {
+                                    s.save_metric(aid_submit.clone(), tx);
+                                }),
+                        ),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .w(0.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(label("Datum", META_STRONG, text_2()))
+                        .child(
+                            input(&form.date, "asse-metric-date", "Datum", "JJJJ-MM-TT")
+                                .max_len(10)
+                                .on_edit(|s: &mut State| &mut s.asse.metric_form.as_mut().unwrap().date),
+                        ),
+                ),
+        );
+        if let Some(err) = &form.error {
+            card = card.child(label(err, META, glut()).wrap().role("status"));
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(ghost("asse-metric-cancel", "Abbrechen", None, |s, tx| {
+                    s.asse.metric_form = None;
+                    tx.blur();
+                }))
+                .child(
+                    ghost("asse-metric-submit", "Eintragen", None, move |s, tx| {
+                        s.save_metric(aid.clone(), tx);
+                    })
+                    .disabled(state.pending.is_some()),
+                ),
+        );
+        sec = sec.child(card);
+    }
+
+    if asset.metrics.is_empty() && state.asse.metric_form.is_none() {
+        return sec.child(
+            label(
+                "Trag eine Zahl ein, die du im Verlauf sehen willst.",
+                BODY,
+                text_2(),
+            )
+            .wrap(),
+        );
+    }
+
+    let mut stack = col().w_full().gap(8.0);
+    for (metric_label, readings) in groups {
+        let key_str = metric_label.to_string();
+        let expanded = state.asse.expanded_metrics.contains(&key_str);
+        let latest = readings[0].value;
+        let chart_vals: Vec<f64> = readings.iter().take(30).rev().map(|m| m.value).collect();
+        let toggle_key = key_str.clone();
+        let mut card = tile(col().w_full().padding(14.0).gap(10.0).radius(18.0)).child(
+            row()
+                .key(format!("asse-metric-group-{key_str}"))
+                .role("button")
+                .label(format!("{metric_label}: {}", format_number(latest)))
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .radius(10.0)
+                .hover_fill(fill_1())
+                .on_press_tx(move |s: &mut State, _| {
+                    if !s.asse.expanded_metrics.remove(&toggle_key) {
+                        s.asse.expanded_metrics.insert(toggle_key.clone());
+                    }
+                })
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(label(metric_label, META, text_2()).wrap())
+                        .child(label(format_number(latest), PANEL, text_1())),
+                )
+                .children(sparkline(&chart_vals))
+                .child(icon(&icons::CHEVRON, 14.0, text_3())),
+        );
+        if expanded {
+            let mut rows = col().w_full().gap(4.0);
+            for row_item in readings {
+                let mut line = row()
+                    .w_full()
+                    .pt(6.0)
+                    .gap(10.0)
+                    .center_y()
+                    .border_sides([1.0, 0.0, 0.0, 0.0], line())
+                    .child(label(format_day(&row_item.at), META, text_3()).grow(1.0))
+                    .child(label(format_number(row_item.value), STRONG, text_1()));
+                if row_item.agent_written {
+                    line = line.child(agent_mark("Agent"));
+                }
+                rows = rows.child(line);
+            }
+            card = card.child(rows);
+        }
+        stack = stack.child(card);
+    }
+    sec.child(stack)
+}
+
+fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
+    let mut col_form = col().key("asse-edit-form").w_full().gap(12.0);
+    col_form = col_form
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Name", META_STRONG, text_2()))
+                .child(
+                    input(&form.title, "asse-edit-title", "Name", "")
+                        .max_len(120)
+                        .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().title),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Kurzbeschreibung", META_STRONG, text_2()))
+                .child(
+                    input(&form.summary, "asse-edit-summary", "Kurzbeschreibung", "")
+                        .max_len(240)
+                        .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().summary),
+                ),
+        );
+
+    if form.kind != "kontakt" {
+        let current = form
+            .status
+            .as_deref()
+            .map(asset_state_label)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Zustand wählen");
+        col_form = col_form.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Zustand", META_STRONG, text_2()))
+                .child(select_field(
+                    "asse-edit-status",
+                    "Zustand",
+                    current,
+                    AssePick::AssetStatus,
+                )),
+        );
+    }
+
+    if form.kind == "produkt" {
+        let project_name = form
+            .project
+            .as_deref()
+            .and_then(|slug| {
+                state
+                    .model
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.projects.iter().find(|p| p.slug == slug))
+                    .map(|p| p.name.as_str())
+            })
+            .unwrap_or("Ohne Projekt");
+        col_form = col_form.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Projekt", META_STRONG, text_2()))
+                .child(select_field(
+                    "asse-edit-project",
+                    "Projekt",
+                    project_name,
+                    AssePick::AssetProject,
+                )),
+        );
+    }
+
+    if form.kind == "kontakt" {
+        col_form = col_form
+            .child(
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .child(label("Woher kennt ihr euch?", META_STRONG, text_2()))
+                    .child(
+                        super::compose_fields::multiline(
+                            &form.relationship,
+                            "asse-edit-relationship",
+                            "Woher kennt ihr euch?",
+                            70.0,
+                            500,
+                        )
+                        .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().relationship),
+                    ),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .child(label("Wofür?", META_STRONG, text_2()))
+                    .child(
+                        super::compose_fields::multiline(
+                            &form.use_for,
+                            "asse-edit-usefor",
+                            "Wofür?",
+                            70.0,
+                            500,
+                        )
+                        .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().use_for),
+                    ),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .child(label("Zuletzt gesprochen", META_STRONG, text_2()))
+                    .child(
+                        input(
+                            &form.last_contact,
+                            "asse-edit-last-contact",
+                            "Zuletzt gesprochen",
+                            "JJJJ-MM-TT",
+                        )
+                        .max_len(10)
+                        .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().last_contact),
+                    ),
+            );
+    }
+
+    if form.kind == "hebel" {
+        col_form = col_form.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Erwarteter Effekt", META_STRONG, text_2()))
+                .child(
+                    super::compose_fields::multiline(
+                        &form.expected_effect,
+                        "asse-edit-effect",
+                        "Erwarteter Effekt",
+                        70.0,
+                        500,
+                    )
+                    .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().expected_effect),
+                ),
+        );
+    }
+
+    // 3 rating selectors (1..=5)
+    let mut ratings = col().w_full().gap(8.0);
+    for (caption, field, current) in [
+        ("Wert", "value", form.value),
+        ("Aufwand", "effort", form.effort),
+        ("Sicherheit", "confidence", form.confidence),
+    ] {
+        let mut btns = row().gap(5.0);
+        for score in 1..=5u8 {
+            let active = score == current;
+            btns = btns.child(super::projects::selected_button(
+                ghost(
+                    &format!("asse-edit-{field}-{score}"),
+                    &format!("{score} / 5"),
+                    None,
+                    move |s, _| {
+                        if let Some(f) = &mut s.asse.editing {
+                            match field {
+                                "value" => f.value = score,
+                                "effort" => f.effort = score,
+                                _ => f.confidence = score,
+                            }
+                        }
+                    },
+                ),
+                active,
+            ));
+        }
+        ratings = ratings.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label(caption, META_STRONG, text_2()))
+                .child(btns),
+        );
+    }
+    col_form = col_form
+        .child(ratings)
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Tags, durch Kommas getrennt", META_STRONG, text_2()))
+                .child(
+                    input(&form.tags, "asse-edit-tags", "Tags", "pilot, vertrieb")
+                        .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().tags),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Notizen (Markdown)", META_STRONG, text_2()))
+                .child(
+                    super::compose_fields::multiline(
+                        &form.notes,
+                        "asse-edit-notes",
+                        "Notizen (Markdown)",
+                        130.0,
+                        8000,
+                    )
+                    .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().notes),
+                ),
+        );
+
+    if let Some(err) = &form.error {
+        col_form = col_form.child(label(err, META, glut()).wrap().role("status"));
+    }
+
+    let archive_id = form.id.clone();
+    let archive_kind = form.kind.clone();
+    col_form.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                row()
+                    .key("asse-edit-archive")
+                    .role("button")
+                    .label("Archivieren")
+                    .focusable(true)
+                    .press_on_return()
+                    .h(36.0)
+                    .px(12.0)
+                    .center_y()
+                    .radius(999.0)
+                    .hover_fill(glut().alpha(0.14))
+                    .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                    .disabled(state.pending.is_some())
+                    .on_press_tx(move |s: &mut State, tx| {
+                        s.submit_asse(
+                            AsseEdit::ArchiveAsset(archive_id.clone()),
+                            Action::AssetArchived(archive_kind.clone()),
+                            tx,
+                        );
+                    })
+                    .child(label("Archivieren", META_STRONG, glut())),
+            )
+            .child(el().grow(1.0))
+            .child(ghost("asse-edit-cancel", "Abbrechen", None, |s, tx| {
+                s.asse.editing = None;
+                tx.blur();
+            }))
+            .child(
+                primary(state, "asse-edit-save", "Speichern", 112.0, State::save_asset_edit)
+                    .disabled(state.pending.is_some()),
+            ),
+    )
+}

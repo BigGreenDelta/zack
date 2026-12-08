@@ -338,6 +338,7 @@ impl State {
                 self.timeline = crate::views::timeline::Timeline::default();
                 self.graph = crate::views::graph::Graph::default();
                 self.wiki = crate::wiki::Wiki::default();
+                self.asse = crate::views::asse::Asse::default();
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);

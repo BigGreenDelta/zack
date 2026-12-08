@@ -55,6 +55,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .gap(18.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .children(panel.extra.detail_error.as_ref().map(|message| label(message, META, glut()).wrap().role("status")))
+        .children(super::asse::task_routine_link(task))
         .child(super::task_detail::editor(panel, TextField::Title))
         .child(super::task_detail::editor(panel, TextField::Body))
         .children(super::task_detail::more(state, panel))

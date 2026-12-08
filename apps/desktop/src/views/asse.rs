@@ -1,0 +1,2596 @@
+use super::*;
+use crate::{
+    Submitted,
+    api::{
+        Edit, Loaded, Page, Result, Task,
+        asse::{
+            self, AsseEdit, AsseLoaded, AssePage, Asset, AssetDetail, AssetOverview,
+            PortfolioMap, ProjectAssetSummary, Routine, RoutineRun, Win, asset_state_label,
+            category_label, format_day, format_number, short_title, states_for_kind,
+        },
+    },
+};
+use rune::{Key, KeyEvent, ScrollSpec};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("G S", "Asse öffnen"),
+    ("1–6", "Reiter in Asse wechseln"),
+    ("+ / − / 0", "Karte vergrößern, verkleinern, einpassen"),
+    ("← ↑ → ↓", "Karte verschieben"),
+];
+
+pub const ASSE_META: &str =
+    "Was ihr schon habt: Produkte, Kontakte, Hebel und Erfolge, und wie sie zusammenhängen.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Overview,
+    Produkte,
+    Kontakte,
+    Hebel,
+    Erfolge,
+    Karte,
+    Routinen,
+}
+
+impl Tab {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Overview => "ueberblick",
+            Self::Produkte => "produkte",
+            Self::Kontakte => "kontakte",
+            Self::Hebel => "hebel",
+            Self::Erfolge => "erfolge",
+            Self::Karte => "karte",
+            Self::Routinen => "routinen",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "ueberblick" | "overview" | "" => Self::Overview,
+            "produkte" => Self::Produkte,
+            "kontakte" => Self::Kontakte,
+            "hebel" => Self::Hebel,
+            "erfolge" => Self::Erfolge,
+            "karte" => Self::Karte,
+            "routinen" => Self::Routinen,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Überblick",
+            Self::Produkte => "Produkte",
+            Self::Kontakte => "Kontakte",
+            Self::Hebel => "Hebel",
+            Self::Erfolge => "Erfolge",
+            Self::Karte => "Karte",
+            Self::Routinen => "Routinen",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Overview => {
+                "Fortschritt der Produkte, neue Erfolge, starke Kontakte und laufende Routinen."
+            }
+            Self::Produkte => {
+                "Produkte und wiederverwendbare Bausteine mit Stand und letzter Messung."
+            }
+            Self::Kontakte => {
+                "Menschen und Firmen: woher ihr euch kennt und wobei sie helfen können."
+            }
+            Self::Hebel => "Wege zu Reichweite oder Umsatz, nach Wert und Aufwand.",
+            Self::Erfolge => "Belege, dass etwas funktioniert: Kunden, Zusagen, Zahlen, Lob.",
+            Self::Karte => "Wie Produkte, Kontakte, Hebel, Projekte und Ideen verbunden sind.",
+            Self::Routinen => "Aufgaben, die regelmäßig wiederkommen.",
+        }
+    }
+
+    pub fn kind(self) -> Option<&'static str> {
+        match self {
+            Self::Produkte => Some("produkt"),
+            Self::Kontakte => Some("kontakt"),
+            Self::Hebel => Some("hebel"),
+            _ => None,
+        }
+    }
+
+    pub const VISIBLE: [Tab; 6] = [
+        Tab::Overview,
+        Tab::Produkte,
+        Tab::Kontakte,
+        Tab::Hebel,
+        Tab::Erfolge,
+        Tab::Karte,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortCol {
+    #[default]
+    Title,
+    State,
+    Value,
+    Effort,
+    Confidence,
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    AssetCreated(String),
+    AssetUpdated,
+    AssetRated,
+    AssetArchived(String),
+    MetricAdded,
+    LinkAdded,
+    LinkRemoved,
+    WinAdded,
+    WinUpdated,
+    WinRemoved,
+    RoutineSaved,
+    RoutineToggled,
+    RoutineRan,
+    RoutineRemoved,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum AssePick {
+    ListStatus,
+    WinFilterKind,
+    WinFilterOf,
+    AssetStatus,
+    AssetProject,
+    ConnectFrom,
+    ConnectTo,
+    WinKind,
+    WinOf,
+    WinContact,
+    RoutineProject,
+    RoutineAssignee,
+    RoutineWeight,
+    RoutineLever,
+}
+
+pub(super) struct AssetEditForm {
+    pub id: String,
+    pub kind: String,
+    pub title: TextEdit,
+    pub summary: TextEdit,
+    pub status: Option<String>,
+    pub project: Option<String>,
+    pub relationship: TextEdit,
+    pub use_for: TextEdit,
+    pub last_contact: TextEdit,
+    pub expected_effect: TextEdit,
+    pub value: u8,
+    pub effort: u8,
+    pub confidence: u8,
+    pub tags: TextEdit,
+    pub notes: TextEdit,
+    pub error: Option<String>,
+}
+
+pub(super) struct MetricForm {
+    pub label: TextEdit,
+    pub value: TextEdit,
+    pub date: TextEdit,
+    pub error: Option<String>,
+}
+
+pub(super) struct ConnectForm {
+    pub from: String,
+    pub to: String,
+    pub fixed_from: bool,
+    pub label: TextEdit,
+    pub note: TextEdit,
+    pub error: Option<String>,
+}
+
+pub(super) struct WinForm {
+    pub id: Option<String>,
+    pub sentence: TextEdit,
+    pub kind: String,
+    pub at: TextEdit,
+    pub of: Option<String>,
+    pub contact_id: Option<String>,
+    pub contact_fallback: Option<String>,
+    pub show_details: bool,
+    pub error: Option<String>,
+}
+
+pub(super) struct RoutineForm {
+    pub id: Option<String>,
+    pub scoped_asset: Option<String>,
+    pub title: TextEdit,
+    pub body: TextEdit,
+    pub project: String,
+    pub assignee: String,
+    pub weight: String,
+    pub asset_id: Option<String>,
+    pub time: TextEdit,
+    pub every_weeks: TextEdit,
+    pub weekdays: [bool; 7],
+    pub error: Option<String>,
+}
+
+pub struct Asse {
+    pub tab: Tab,
+    pub(super) overview: Option<Result<AssetOverview>>,
+    pub(super) map: Option<Result<PortfolioMap>>,
+    pub(super) list: Option<Result<Vec<Asset>>>,
+    pub(super) list_kind: Option<String>,
+    pub(super) wins: Option<Result<Vec<Win>>>,
+    pub(super) routines: Option<Result<Vec<Routine>>>,
+    pub(super) levers: Vec<Asset>,
+    pub(super) detail_id: Option<String>,
+    pub(super) detail: Option<Result<Box<AssetDetail>>>,
+    pub(super) detail_routines: Option<Result<Vec<Routine>>>,
+    pub(super) routine_runs: BTreeMap<String, Result<Vec<RoutineRun>>>,
+    pub(super) expanded_runs: BTreeSet<String>,
+    pub(super) project_assets: BTreeMap<String, Vec<ProjectAssetSummary>>,
+
+    // List filters & sorting
+    pub(super) search: TextEdit,
+    pub(super) last_search: String,
+    pub(super) status_filter: Option<String>,
+    pub(super) sort_col: SortCol,
+    pub(super) sort_asc: bool,
+    pub(super) matrix: bool,
+    pub(super) matrix_cell: Option<(u8, u8)>,
+    pub(super) inline_add: Option<TextEdit>,
+    pub(super) inline_error: Option<String>,
+
+    // Detail forms & toggles
+    pub(super) editing: Option<AssetEditForm>,
+    pub(super) metric_form: Option<MetricForm>,
+    pub(super) expanded_metrics: BTreeSet<String>,
+
+    // Map camera & selection
+    pub(super) map_pan: [f32; 2],
+    pub(super) map_zoom: f32,
+    pub(super) map_fitted: bool,
+    pub(super) map_selected: Option<String>,
+    pub(super) map_connect_from: Option<String>,
+    pub(super) map_drag_origin: Option<[f32; 2]>,
+    pub(super) map_viewport_w: f32,
+
+    // Wins filters & capture modal
+    pub(super) win_kind_filter: Option<String>,
+    pub(super) win_of_filter: Option<String>,
+    pub(super) win_focus: Option<String>,
+    pub(super) expanded_evidence: BTreeSet<String>,
+    pub(super) win_capture: Option<WinForm>,
+
+    // Routines form
+    pub(super) routine_form: Option<RoutineForm>,
+
+    // Connections modal
+    pub(super) connect: Option<ConnectForm>,
+
+    // Local picker sheet
+    pub(super) pick: Option<AssePick>,
+}
+
+impl Default for Asse {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Overview,
+            overview: None,
+            map: None,
+            list: None,
+            list_kind: None,
+            wins: None,
+            routines: None,
+            levers: Vec::new(),
+            detail_id: None,
+            detail: None,
+            detail_routines: None,
+            routine_runs: BTreeMap::new(),
+            expanded_runs: BTreeSet::new(),
+            project_assets: BTreeMap::new(),
+            search: TextEdit::default(),
+            last_search: String::new(),
+            status_filter: None,
+            sort_col: SortCol::Title,
+            sort_asc: true,
+            matrix: false,
+            matrix_cell: None,
+            inline_add: None,
+            inline_error: None,
+            editing: None,
+            metric_form: None,
+            expanded_metrics: BTreeSet::new(),
+            map_pan: [0.0, 0.0],
+            map_zoom: 1.0,
+            map_fitted: false,
+            map_selected: None,
+            map_connect_from: None,
+            map_drag_origin: None,
+            map_viewport_w: 800.0,
+            win_kind_filter: None,
+            win_of_filter: None,
+            win_focus: None,
+            expanded_evidence: BTreeSet::new(),
+            win_capture: None,
+            routine_form: None,
+            connect: None,
+            pick: None,
+        }
+    }
+}
+
+impl State {
+    pub fn asse_overlay_open(&self) -> bool {
+        self.asse.pick.is_some()
+            || self.asse.win_capture.is_some()
+            || self.asse.connect.is_some()
+            || self.asse.detail_id.is_some()
+    }
+
+    pub fn asse_path(&self) -> String {
+        let mut params = Vec::new();
+        if self.asse.tab != Tab::Overview {
+            params.push(format!("tab={}", self.asse.tab.key()));
+        }
+        if let Some(id) = &self.asse.detail_id {
+            params.push(format!("ass={id}"));
+        } else if let Some(win) = &self.asse.win_focus {
+            params.push(format!("erfolg={win}"));
+        }
+        if params.is_empty() {
+            "/asse".into()
+        } else {
+            format!("/asse?{}", params.join("&"))
+        }
+    }
+
+    pub fn load_asse_active(&mut self) {
+        self.load(Page::Asse(AssePage::Map));
+        match self.asse.tab {
+            Tab::Overview => self.load(Page::Asse(AssePage::Overview)),
+            Tab::Produkte | Tab::Kontakte | Tab::Hebel => self.load_asse_list(),
+            Tab::Erfolge => self.load_asse_wins(),
+            Tab::Karte => {}
+            Tab::Routinen => {
+                self.load(Page::Asse(AssePage::Routines(None)));
+                self.load(Page::Asse(AssePage::List {
+                    kind: "hebel".into(),
+                    status: None,
+                    query: None,
+                }));
+            }
+        }
+        if let Some(id) = self.asse.detail_id.clone() {
+            self.load(Page::Asse(AssePage::Detail(id.clone())));
+            self.load(Page::Asse(AssePage::Routines(Some(id))));
+        }
+    }
+
+    pub fn load_asse_list(&mut self) {
+        let Some(kind) = self.asse.tab.kind() else {
+            return;
+        };
+        let query = self.asse.search.text.trim().to_string();
+        self.asse.last_search = query.clone();
+        self.asse.list_kind = Some(kind.into());
+        self.load(Page::Asse(AssePage::List {
+            kind: kind.into(),
+            status: self.asse.status_filter.clone(),
+            query: (!query.is_empty()).then_some(query),
+        }));
+    }
+
+    pub fn load_asse_wins(&mut self) {
+        self.load(Page::Asse(AssePage::Wins {
+            kind: self.asse.win_kind_filter.clone(),
+            of: self.asse.win_of_filter.clone(),
+        }));
+    }
+
+    pub fn load_project_assets(&mut self) {
+        if let Some(slug) = self.model.project.clone() {
+            self.load(Page::Asse(AssePage::ProjectAssets(slug)));
+        }
+    }
+
+    pub fn show_asse_tab(&mut self, tab: Tab, tx: &mut Tx) {
+        let changed = self.asse.tab != tab;
+        self.asse.tab = tab;
+        if changed {
+            self.asse.search.clear();
+            self.asse.last_search.clear();
+            self.asse.status_filter = None;
+            self.asse.sort_col = SortCol::Title;
+            self.asse.sort_asc = true;
+            self.asse.matrix = false;
+            self.asse.matrix_cell = None;
+            self.asse.inline_add = None;
+            self.asse.inline_error = None;
+            self.asse.routine_form = None;
+            self.asse.win_focus = None;
+            if tab == Tab::Karte {
+                self.asse.map_fitted = false;
+            }
+        }
+        self.load_asse_active();
+        tx.scroll_to_instant("asse-scroll", 0.0, 0.0);
+    }
+
+    pub fn open_asse_deep(
+        &mut self,
+        tab: Option<Tab>,
+        asset_id: Option<String>,
+        win_id: Option<String>,
+        tx: &mut Tx,
+    ) {
+        self.show(Screen::Asse, tx);
+        if let Some(tab) = tab {
+            self.show_asse_tab(tab, tx);
+        }
+        if let Some(id) = asset_id {
+            self.open_asset_detail(id, tx);
+        }
+        if let Some(win) = win_id {
+            self.show_asse_tab(Tab::Erfolge, tx);
+            self.asse.win_focus = Some(win);
+        }
+    }
+
+    pub fn open_asset_detail(&mut self, id: String, tx: &mut Tx) {
+        self.asse.detail_id = Some(id.clone());
+        self.asse.detail = None;
+        self.asse.detail_routines = None;
+        self.asse.editing = None;
+        self.asse.metric_form = None;
+        self.asse.routine_form = None;
+        self.asse.pick = None;
+        self.load(Page::Asse(AssePage::Detail(id.clone())));
+        self.load(Page::Asse(AssePage::Routines(Some(id))));
+        if self.asse.map.is_none() {
+            self.load(Page::Asse(AssePage::Map));
+        }
+        tx.focus("asse-detail-close", false);
+    }
+
+    pub fn close_asset_detail(&mut self, tx: &mut Tx) {
+        self.asse.detail_id = None;
+        self.asse.detail = None;
+        self.asse.detail_routines = None;
+        self.asse.editing = None;
+        self.asse.metric_form = None;
+        self.asse.routine_form = None;
+        tx.blur();
+    }
+
+    pub fn open_win_capture(&mut self, win: Option<Win>, of: Option<String>, tx: &mut Tx) {
+        let mut sentence = TextEdit::default();
+        let mut at = TextEdit::default();
+        let (id, kind, belongs, contact_id, contact_fallback, show_details) = match win {
+            Some(win) => {
+                sentence.text = win.sentence;
+                at.text = win.at;
+                (
+                    Some(win.id),
+                    win.kind,
+                    win.of,
+                    win.contact_id,
+                    win.contact,
+                    true,
+                )
+            }
+            None => (None, "meilenstein".into(), of, None, None, false),
+        };
+        self.asse.win_capture = Some(WinForm {
+            id,
+            sentence,
+            kind,
+            at,
+            of: belongs,
+            contact_id,
+            contact_fallback,
+            show_details,
+            error: None,
+        });
+        self.asse.pick = None;
+        if self.asse.map.is_none() {
+            self.load(Page::Asse(AssePage::Map));
+        }
+        tx.focus("asse-win-sentence", true);
+    }
+
+    pub fn open_connect_dialog(&mut self, from: String, to: String, fixed_from: bool, tx: &mut Tx) {
+        self.asse.connect = Some(ConnectForm {
+            from,
+            to,
+            fixed_from,
+            label: TextEdit::default(),
+            note: TextEdit::default(),
+            error: None,
+        });
+        self.asse.pick = None;
+        self.asse.map_connect_from = None;
+        if self.asse.map.is_none() {
+            self.load(Page::Asse(AssePage::Map));
+        }
+        tx.focus("asse-connect-label", true);
+    }
+
+    pub fn close_asse_overlays(&mut self) {
+        self.asse.pick = None;
+        self.asse.win_capture = None;
+        self.asse.connect = None;
+        self.asse.detail_id = None;
+        self.asse.detail = None;
+        self.asse.editing = None;
+        self.asse.metric_form = None;
+        self.asse.routine_form = None;
+        self.asse.inline_add = None;
+        self.asse.map_connect_from = None;
+    }
+
+    pub fn back_asse(&mut self, tx: &mut Tx) -> bool {
+        if self.asse.pick.take().is_some() {
+            return true;
+        }
+        if self.asse.win_capture.take().is_some() {
+            tx.blur();
+            return true;
+        }
+        if self.asse.connect.take().is_some() {
+            tx.blur();
+            return true;
+        }
+        if self.asse.routine_form.take().is_some() {
+            tx.blur();
+            return true;
+        }
+        if self.asse.metric_form.take().is_some() {
+            tx.blur();
+            return true;
+        }
+        if self.asse.editing.take().is_some() {
+            tx.blur();
+            return true;
+        }
+        if self.asse.detail_id.is_some() {
+            self.close_asset_detail(tx);
+            return true;
+        }
+        if self.asse.inline_add.take().is_some() {
+            self.asse.inline_error = None;
+            tx.blur();
+            return true;
+        }
+        if self.asse.map_connect_from.take().is_some() {
+            return true;
+        }
+        false
+    }
+
+    pub fn poll_asse(&mut self) -> bool {
+        if self.model.screen == Screen::Asse && self.asse.tab.kind().is_some() {
+            let current = self.asse.search.text.trim().to_string();
+            if current != self.asse.last_search {
+                self.load_asse_list();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn asse_loaded(&mut self, page: AssePage, result: Result<Loaded>) {
+        let result = match result {
+            Ok(Loaded::Asse(data)) => Ok(data),
+            Err(error) => Err(error),
+            _ => return,
+        };
+        match (page, result) {
+            (AssePage::Overview, Ok(AsseLoaded::Overview(data))) => {
+                self.asse.overview = Some(Ok(data));
+            }
+            (AssePage::Overview, Err(e)) => self.asse.overview = Some(Err(e)),
+            (AssePage::Map, Ok(AsseLoaded::Map(map))) => {
+                self.asse.map = Some(Ok(map));
+            }
+            (AssePage::Map, Err(e)) => self.asse.map = Some(Err(e)),
+            (AssePage::List { kind, status, query }, Ok(AsseLoaded::List(items))) => {
+                if kind == "hebel" && status.is_none() && query.is_none() {
+                    self.asse.levers = items.clone();
+                }
+                if self.asse.tab.kind() == Some(kind.as_str()) {
+                    self.asse.list = Some(Ok(items));
+                    self.asse.list_kind = Some(kind);
+                }
+            }
+            (AssePage::List { kind, .. }, Err(e)) => {
+                if self.asse.tab.kind() == Some(kind.as_str()) {
+                    self.asse.list = Some(Err(e));
+                }
+            }
+            (AssePage::Detail(id), Ok(AsseLoaded::Detail(detail))) => {
+                if self.asse.detail_id.as_deref() == Some(id.as_str()) {
+                    self.asse.detail = Some(Ok(detail));
+                }
+            }
+            (AssePage::Detail(id), Err(e)) => {
+                if self.asse.detail_id.as_deref() == Some(id.as_str()) {
+                    self.asse.detail = Some(Err(e));
+                }
+            }
+            (AssePage::Wins { .. }, Ok(AsseLoaded::Wins(wins))) => {
+                self.asse.wins = Some(Ok(wins));
+            }
+            (AssePage::Wins { .. }, Err(e)) => self.asse.wins = Some(Err(e)),
+            (AssePage::Routines(None), Ok(AsseLoaded::Routines(list))) => {
+                self.asse.routines = Some(Ok(list));
+            }
+            (AssePage::Routines(None), Err(e)) => self.asse.routines = Some(Err(e)),
+            (AssePage::Routines(Some(id)), Ok(AsseLoaded::Routines(list))) => {
+                if self.asse.detail_id.as_deref() == Some(id.as_str()) {
+                    self.asse.detail_routines = Some(Ok(list));
+                }
+            }
+            (AssePage::Routines(Some(id)), Err(e)) => {
+                if self.asse.detail_id.as_deref() == Some(id.as_str()) {
+                    self.asse.detail_routines = Some(Err(e));
+                }
+            }
+            (AssePage::RoutineRuns(id), Ok(AsseLoaded::RoutineRuns(runs))) => {
+                self.asse.routine_runs.insert(id, Ok(runs));
+            }
+            (AssePage::RoutineRuns(id), Err(e)) => {
+                self.asse.routine_runs.insert(id, Err(e));
+            }
+            (AssePage::ProjectAssets(slug), Ok(AsseLoaded::ProjectAssets(cards))) => {
+                self.asse.project_assets.insert(slug, cards);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn submit_asse(&mut self, edit: AsseEdit, action: Action, tx: &mut Tx) {
+        self.submit(Edit::Asse(edit), Submitted::Asse(action), tx);
+    }
+
+    pub fn asse_edited(
+        &mut self,
+        action: Action,
+        outcome: &crate::api::Outcome,
+        tx: &mut Tx,
+    ) {
+        let caption = match &action {
+            Action::AssetCreated(kind) => Some(format!("{} angelegt.", category_label(kind))),
+            Action::AssetUpdated => Some("Änderungen gespeichert.".into()),
+            Action::AssetRated => Some("Bewertung gespeichert.".into()),
+            Action::AssetArchived(kind) => Some(format!("{} archiviert.", category_label(kind))),
+            Action::MetricAdded => Some("Zahl eingetragen.".into()),
+            Action::LinkAdded => Some("Verbindung angelegt.".into()),
+            Action::LinkRemoved => Some("Verbindung entfernt.".into()),
+            Action::WinAdded => Some("Erfolg festgehalten.".into()),
+            Action::WinUpdated => None,
+            Action::WinRemoved => Some("Erfolg entfernt.".into()),
+            Action::RoutineSaved => None,
+            Action::RoutineToggled => None,
+            Action::RoutineRan => None,
+            Action::RoutineRemoved => Some("Routine entfernt.".into()),
+        };
+        if outcome.suggested {
+            self.notice("Als Vorschlag in der Inbox abgelegt.", false);
+        } else if let Some(undo) = outcome.undo.clone() {
+            if let Some(caption) = caption {
+                self.record_undo(undo, Some(caption));
+            } else {
+                self.record_undo(undo, None);
+            }
+        } else if let Some(caption) = caption {
+            self.notice(caption, false);
+        }
+
+        match action {
+            Action::AssetCreated(_) => {
+                self.asse.inline_add = None;
+                self.asse.inline_error = None;
+                if let Some(id) = outcome.created_id.clone() {
+                    self.open_asset_detail(id, tx);
+                }
+            }
+            Action::AssetUpdated => {
+                self.asse.editing = None;
+            }
+            Action::AssetArchived(_) => {
+                self.close_asset_detail(tx);
+            }
+            Action::MetricAdded => {
+                self.asse.metric_form = None;
+            }
+            Action::LinkAdded => {
+                self.asse.connect = None;
+            }
+            Action::WinAdded | Action::WinUpdated | Action::WinRemoved => {
+                self.asse.win_capture = None;
+            }
+            Action::RoutineSaved | Action::RoutineRemoved => {
+                self.asse.routine_form = None;
+            }
+            Action::RoutineRan => {
+                if let Some(task_num) = outcome.created {
+                    self.open_task(task_num, tx);
+                }
+            }
+            Action::AssetRated | Action::LinkRemoved | Action::RoutineToggled => {}
+        }
+
+        if self.model.screen == Screen::Asse {
+            self.load_asse_active();
+        } else if self.model.screen == Screen::Project {
+            self.load_project_assets();
+        }
+        // Reload any expanded routine run histories.
+        let expanded: Vec<String> = self.asse.expanded_runs.iter().cloned().collect();
+        for id in expanded {
+            self.load(Page::Asse(AssePage::RoutineRuns(id)));
+        }
+    }
+
+    pub fn asse_edit_failed(&mut self, action: &Action, message: &str) -> bool {
+        match action {
+            Action::AssetCreated(_) if self.asse.inline_add.is_some() => {
+                self.asse.inline_error = Some(message.to_string());
+                true
+            }
+            Action::AssetUpdated | Action::AssetArchived(_) => {
+                if let Some(form) = &mut self.asse.editing {
+                    form.error = Some(message.to_string());
+                    return true;
+                }
+                false
+            }
+            Action::MetricAdded => {
+                if let Some(form) = &mut self.asse.metric_form {
+                    form.error = Some(message.to_string());
+                    return true;
+                }
+                false
+            }
+            Action::LinkAdded => {
+                if let Some(form) = &mut self.asse.connect {
+                    form.error = Some(message.to_string());
+                    return true;
+                }
+                false
+            }
+            Action::WinAdded | Action::WinUpdated | Action::WinRemoved => {
+                if let Some(form) = &mut self.asse.win_capture {
+                    form.error = Some(message.to_string());
+                    return true;
+                }
+                false
+            }
+            Action::RoutineSaved | Action::RoutineRemoved => {
+                if let Some(form) = &mut self.asse.routine_form {
+                    form.error = Some(message.to_string());
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub fn asse_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.model.screen != Screen::Asse
+            || self.asse_overlay_open()
+            || self.asse.inline_add.is_some()
+            || self.asse.routine_form.is_some()
+            || tx.text_focused()
+            || event.mods.ctrl
+            || event.mods.cmd
+            || event.mods.logo
+            || event.mods.alt
+        {
+            return false;
+        }
+        let letter =
+            |c: char| matches!(&event.key, Key::Text(s) if s.eq_ignore_ascii_case(&c.to_string()));
+        if !event.mods.shift {
+            for (idx, tab) in Tab::VISIBLE.into_iter().enumerate() {
+                if letter(char::from(b'1' + idx as u8)) {
+                    self.show_asse_tab(tab, tx);
+                    return true;
+                }
+            }
+        }
+        if self.asse.tab == Tab::Karte {
+            if letter('+') || letter('=') {
+                self.asse_map_zoom_step(1);
+                return true;
+            }
+            if letter('-') {
+                self.asse_map_zoom_step(-1);
+                return true;
+            }
+            if letter('0') {
+                self.asse_map_fit();
+                return true;
+            }
+            let step = 48.0;
+            match event.key {
+                Key::Left => {
+                    self.asse.map_pan[0] += step;
+                    return true;
+                }
+                Key::Right => {
+                    self.asse.map_pan[0] -= step;
+                    return true;
+                }
+                Key::Up => {
+                    self.asse.map_pan[1] += step;
+                    return true;
+                }
+                Key::Down => {
+                    self.asse.map_pan[1] -= step;
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub(super) fn submit_inline_asset(&mut self, tx: &mut Tx) {
+        let Some(kind) = self.asse.tab.kind() else {
+            return;
+        };
+        let Some(field) = &self.asse.inline_add else {
+            return;
+        };
+        let title = field.text.trim().to_string();
+        if title.is_empty() {
+            self.asse.inline_error = Some("Bitte gib einen Namen ein.".into());
+            return;
+        }
+        self.asse.inline_error = None;
+        self.submit_asse(
+            AsseEdit::CreateAsset {
+                kind: kind.into(),
+                title,
+            },
+            Action::AssetCreated(kind.into()),
+            tx,
+        );
+    }
+
+    pub(super) fn apply_asse_pick(&mut self, value: Option<String>) {
+        let Some(pick) = self.asse.pick.take() else {
+            return;
+        };
+        match pick {
+            AssePick::ListStatus => {
+                self.asse.status_filter = value;
+                self.load_asse_list();
+            }
+            AssePick::WinFilterKind => {
+                self.asse.win_kind_filter = value;
+                self.load_asse_wins();
+            }
+            AssePick::WinFilterOf => {
+                self.asse.win_of_filter = value;
+                self.load_asse_wins();
+            }
+            AssePick::AssetStatus => {
+                if let Some(form) = &mut self.asse.editing {
+                    form.status = value;
+                }
+            }
+            AssePick::AssetProject => {
+                if let Some(form) = &mut self.asse.editing {
+                    form.project = value;
+                }
+            }
+            AssePick::ConnectFrom => {
+                if let Some(form) = &mut self.asse.connect {
+                    form.from = value.unwrap_or_default();
+                }
+            }
+            AssePick::ConnectTo => {
+                if let Some(form) = &mut self.asse.connect {
+                    form.to = value.unwrap_or_default();
+                }
+            }
+            AssePick::WinKind => {
+                if let Some(form) = &mut self.asse.win_capture {
+                    form.kind = value.unwrap_or_else(|| "meilenstein".into());
+                }
+            }
+            AssePick::WinOf => {
+                if let Some(form) = &mut self.asse.win_capture {
+                    form.of = value;
+                }
+            }
+            AssePick::WinContact => {
+                if let Some(form) = &mut self.asse.win_capture {
+                    form.contact_id = value;
+                }
+            }
+            AssePick::RoutineProject => {
+                if let Some(form) = &mut self.asse.routine_form {
+                    form.project = value.unwrap_or_default();
+                }
+            }
+            AssePick::RoutineAssignee => {
+                if let Some(form) = &mut self.asse.routine_form {
+                    form.assignee = value.unwrap_or_default();
+                }
+            }
+            AssePick::RoutineWeight => {
+                if let Some(form) = &mut self.asse.routine_form {
+                    form.weight = value.unwrap_or_else(|| "easy".into());
+                }
+            }
+            AssePick::RoutineLever => {
+                if let Some(form) = &mut self.asse.routine_form {
+                    form.asset_id = value;
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Shared UI building blocks (Glut im Glas)
+// ============================================================================
+
+pub(super) fn heading(title: &str, action: Option<El>) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(
+            label(title, PANEL, text_1())
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .children(action)
+}
+
+pub(super) fn text_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(caption)
+        .focusable(true)
+        .press_on_return()
+        .h(32.0)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(10.0)
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(press)
+        .child(label(caption, META_STRONG, text_2()))
+        .child(icon(&icons::CHEVRON, 13.0, text_2()))
+}
+
+pub(super) fn asset_label(kind: &str, status: Option<&str>) -> El {
+    let text = status
+        .map(asset_state_label)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| category_label(kind));
+    let dot = match status {
+        Some("aktiv" | "läuft" | "automatisiert") => bead(strom(), 7.0),
+        Some("eingestellt" | "beendet") => el()
+            .size(7.0, 7.0)
+            .radius(4.0)
+            .border(1.0, text_3()),
+        _ => el().size(7.0, 7.0).radius(4.0).fill(text_3()),
+    };
+    row()
+        .gap(7.0)
+        .center_y()
+        .child(dot)
+        .child(label(text, META, text_2()))
+}
+
+pub(super) fn agent_mark(caption: &str) -> El {
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            el().size(7.0, 7.0)
+                .radius(4.0)
+                .conic_gradient([0.5, 0.5], 210f32.to_radians(), schimmer_stops()),
+        )
+        .child(label(caption, MONO, text_2()))
+}
+
+pub(super) fn rating_bars(caption: &str, value: u8) -> El {
+    let mut bars = row()
+        .gap(3.0)
+        .center_y()
+        .label(format!("{caption} {value} von 5"))
+        .help(format!("{caption} {value} von 5"));
+    for step in 1..=5u8 {
+        bars = bars.child(el().size(7.0, 7.0).radius(2.0).fill(if step <= value {
+            text_2()
+        } else {
+            Color::WHITE.alpha(0.14)
+        }));
+    }
+    bars
+}
+
+pub(super) fn initial_badge(title: &str) -> El {
+    el().size(36.0, 36.0)
+        .radius(18.0)
+        .center()
+        .fill(fill_1())
+        .border(1.0, line_strong())
+        .child(label(short_title(title), MONO, silber()))
+}
+
+pub(super) fn sparkline(values: &[f64]) -> Option<El> {
+    if values.len() < 2 {
+        return None;
+    }
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = max - min;
+    let pts: Vec<[f32; 2]> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &val)| {
+            let x = 3.0 + (i as f32 * 87.0) / (values.len() - 1) as f32;
+            let y = if span.abs() < f64::EPSILON {
+                17.0
+            } else {
+                30.0 - (26.0 * ((val - min) / span) as f32)
+            };
+            [x, y]
+        })
+        .collect();
+    let shape = rune::Shape::new().stroke(pts, 2.0, strom());
+    Some(rune::canvas(shape).size(94.0, 34.0))
+}
+
+pub(super) fn select_field(
+    key: &str,
+    field_label: &str,
+    current: &str,
+    pick: AssePick,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{field_label}: {current}"))
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .min_h(40.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(12.0)
+        .fill(shade(0.34))
+        .border(1.0, line_strong())
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(move |s: &mut State, _| {
+            s.asse.pick = Some(pick.clone());
+        })
+        .child(label(current, BODY, text_1()).grow(1.0).min_w(0.0).truncate())
+        .child(icon(&icons::CHEVRON, 14.0, text_3()))
+}
+
+pub(super) fn empty_tile(key: &str, message: &str, action: Option<El>) -> El {
+    tile(
+        col()
+            .key(key)
+            .w_full()
+            .padding(24.0)
+            .gap(12.0)
+            .items_center()
+            .radius(22.0),
+    )
+    .child(label(message, BODY, text_2()).wrap())
+    .children(action)
+}
+
+pub(super) fn node_title(map: Option<&Result<PortfolioMap>>, target: Option<&str>) -> Option<String> {
+    let target = target?;
+    let Ok(map) = map? else { return None };
+    map.nodes
+        .iter()
+        .find(|n| n.id == target)
+        .map(|n| n.title.clone())
+}
+
+// ============================================================================
+// Main Screen
+// ============================================================================
+
+pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
+    let win_w = cx.window_size().0;
+    let wide = win_w >= 1060.0;
+    let active_tab = if state.asse.tab == Tab::Routinen {
+        Tab::Hebel
+    } else {
+        state.asse.tab
+    };
+    let show_capture = matches!(state.asse.tab, Tab::Overview | Tab::Erfolge);
+    let header_action = show_capture.then(|| {
+        primary(state, "asse-capture-win", "Erfolg festhalten", 164.0, |s, tx| {
+            s.open_win_capture(None, None, tx);
+        })
+    });
+    let mut tabs = row()
+        .key("asse-tabs")
+        .role("tablist")
+        .w_full()
+        .gap(5.0)
+        .flex_wrap();
+    for tab in Tab::VISIBLE {
+        let active = active_tab == tab;
+        tabs = tabs.child(
+            super::projects::selected_button(
+                ghost(
+                    &format!("asse-tab-{}", tab.key()),
+                    tab.label(),
+                    None,
+                    move |s, tx| s.show_asse_tab(tab, tx),
+                )
+                .role("tab")
+                .help(tab.hint()),
+                active,
+            ),
+        );
+    }
+
+    let content = match state.asse.tab {
+        Tab::Overview => overview_view(state, wide),
+        Tab::Produkte => assets_list_view(state, "produkt", wide),
+        Tab::Kontakte => assets_list_view(state, "kontakt", wide),
+        Tab::Hebel => assets_list_view(state, "hebel", wide),
+        Tab::Erfolge => super::asse_wins::wall_view(state, wide),
+        Tab::Karte => super::asse_map::map_view(state, win_w),
+        Tab::Routinen => super::asse_routines::page_view(state, wide),
+    };
+
+    super::pages::page(
+        "asse-page",
+        1120.0,
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(header("Asse", Some(ASSE_META.into()), header_action))
+            .child(col().w_full().pb(14.0).child(tabs))
+            .child(super::pages::scroller("asse-scroll").gap(18.0).child(content)),
+    )
+}
+
+// ============================================================================
+// Overview Tab
+// ============================================================================
+
+fn overview_view(state: &State, wide: bool) -> El {
+    let data = match &state.asse.overview {
+        Some(Ok(data)) => data,
+        Some(Err(_)) => {
+            return tile(
+                col()
+                    .key("asse-overview-error")
+                    .role("alert")
+                    .w_full()
+                    .padding(20.0)
+                    .gap(10.0)
+                    .radius(20.0),
+            )
+            .child(
+                label(
+                    "Der Überblick konnte nicht geladen werden. Lade die Seite neu.",
+                    BODY,
+                    glut(),
+                )
+                .wrap(),
+            )
+            .child(row().child(ghost("asse-overview-retry", "Erneut versuchen", None, |s, _| {
+                s.load_asse_active();
+            })));
+        }
+        None => {
+            return label("Überblick wird geladen …", BODY, text_2())
+                .key("asse-overview-loading")
+                .role("status");
+        }
+    };
+
+    let map = state.asse.map.as_ref();
+    let lead = data.pinned_wins.first().or_else(|| data.latest_wins.first());
+    let mut supporting: Vec<&Win> = Vec::new();
+    for win in data
+        .pinned_wins
+        .iter()
+        .take(2)
+        .chain(data.latest_wins.iter())
+    {
+        if Some(win.id.as_str()) != lead.map(|w| w.id.as_str())
+            && !supporting.iter().any(|w| w.id == win.id)
+        {
+            supporting.push(win);
+        }
+    }
+
+    // Section 1: Wins
+    let mut wins_sec = col().key("asse-overview-wins").w_full().gap(12.0).child(heading(
+        "Was schon geklappt hat",
+        lead.map(|_| {
+            text_link("asse-ov-all-wins", "Alle Erfolge", |s, tx| {
+                s.show_asse_tab(Tab::Erfolge, tx);
+            })
+        }),
+    ));
+    if let Some(lead) = lead {
+        let belongs = node_title(map, lead.of.as_deref());
+        wins_sec = wins_sec.child(super::asse_wins::win_card(
+            state,
+            lead,
+            true,
+            belongs.as_deref(),
+            None,
+        ));
+        if !supporting.is_empty() {
+            let mut sup = row().w_full().gap(12.0).items_stretch();
+            if !wide {
+                let mut stack = col().w_full().gap(10.0);
+                for win in supporting.into_iter().take(2) {
+                    let belongs = node_title(map, win.of.as_deref());
+                    stack = stack.child(super::asse_wins::win_card(
+                        state,
+                        win,
+                        false,
+                        belongs.as_deref(),
+                        None,
+                    ));
+                }
+                wins_sec = wins_sec.child(stack);
+            } else {
+                for win in supporting.into_iter().take(2) {
+                    let belongs = node_title(map, win.of.as_deref());
+                    sup = sup.child(
+                        col().grow(1.0).w(0.0).min_w(0.0).child(super::asse_wins::win_card(
+                            state,
+                            win,
+                            false,
+                            belongs.as_deref(),
+                            None,
+                        )),
+                    );
+                }
+                wins_sec = wins_sec.child(sup);
+            }
+        }
+    } else {
+        wins_sec = wins_sec.child(empty_tile(
+            "asse-ov-wins-empty",
+            "Halte den ersten Erfolg fest, auf den du später zurückblicken willst.",
+            Some(ghost(
+                "asse-ov-first-win",
+                "Erfolg festhalten",
+                Some(&icons::PLUS),
+                |s, tx| s.open_win_capture(None, None, tx),
+            )),
+        ));
+    }
+
+    // Section 2: Products
+    let mut prod_sec = col()
+        .key("asse-overview-products")
+        .w_full()
+        .gap(12.0)
+        .child(heading(
+            "Was wir gebaut haben",
+            Some(text_link("asse-ov-products", "Produkte", |s, tx| {
+                s.show_asse_tab(Tab::Produkte, tx);
+            })),
+        ));
+    if data.products.is_empty() {
+        prod_sec = prod_sec.child(empty_tile(
+            "asse-ov-products-empty",
+            "Hier stehen deine Produkte und wiederverwendbaren Bausteine.",
+            Some(text_link(
+                "asse-ov-first-product",
+                "Erstes Produkt anlegen",
+                |s, tx| s.show_asse_tab(Tab::Produkte, tx),
+            )),
+        ));
+    } else {
+        let mut ledger = tile(col().w_full().padding(14.0).gap(12.0).radius(22.0));
+        let mut first_group = true;
+        for status in states_for_kind("produkt") {
+            let group: Vec<_> = data
+                .products
+                .iter()
+                .filter(|p| p.status.as_deref() == Some(*status))
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            if !first_group {
+                ledger = ledger.child(el().w_full().h(1.0).fill(line()));
+            }
+            first_group = false;
+            let mut block = col()
+                .w_full()
+                .gap(4.0)
+                .child(col().px(6.0).pb(2.0).child(asset_label("produkt", Some(status))));
+            for product in group {
+                let id = product.id.clone();
+                let mut left = col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(label(&product.title, TITLE, text_1()).wrap());
+                if !product.summary.is_empty() {
+                    left = left.child(label(&product.summary, META, text_2()).wrap());
+                }
+                let right = product.latest.as_ref().map(|m| {
+                    let mut val_row = row()
+                        .gap(4.0)
+                        .justify_end()
+                        .items_end()
+                        .child(label(format_number(m.value), STRONG, text_1()));
+                    if let Some(trend) = product.trend {
+                        let sign = if trend > 0.0 { "+" } else { "" };
+                        val_row = val_row.child(label(
+                            format!("{sign}{}", format_number(trend)),
+                            MONO,
+                            text_2(),
+                        ));
+                    }
+                    col()
+                        .items_end()
+                        .min_w(72.0)
+                        .child(val_row)
+                        .child(label(&m.label, META, text_2()).truncate())
+                });
+                block = block.child(
+                    row()
+                        .key(format!("asse-ov-product-{}", product.id))
+                        .role("button")
+                        .label(&product.title)
+                        .focusable(true)
+                        .press_on_return()
+                        .w_full()
+                        .min_h(52.0)
+                        .px(8.0)
+                        .py(7.0)
+                        .gap(12.0)
+                        .center_y()
+                        .radius(12.0)
+                        .hover_fill(fill_1())
+                        .press_scale(0.99)
+                        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                        .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
+                        .child(left)
+                        .children(right),
+                );
+            }
+            ledger = ledger.child(block);
+        }
+        prod_sec = prod_sec.child(ledger);
+    }
+
+    // Section 3: Routines
+    let mut routines_sec = col()
+        .key("asse-overview-routines")
+        .w_full()
+        .gap(12.0)
+        .child(heading(
+            "Was regelmäßig läuft",
+            Some(text_link("asse-ov-routines", "Routinen", |s, tx| {
+                s.show_asse_tab(Tab::Routinen, tx);
+            })),
+        ));
+    if data.routines.is_empty() {
+        routines_sec = routines_sec.child(empty_tile(
+            "asse-ov-routines-empty",
+            "Plane eine Aufgabe, die regelmäßig wiederkommen soll.",
+            Some(text_link(
+                "asse-ov-first-routine",
+                "Routine anlegen",
+                |s, tx| s.show_asse_tab(Tab::Routinen, tx),
+            )),
+        ));
+    } else {
+        let mut stack = col().w_full().gap(10.0);
+        for routine in &data.routines {
+            stack = stack.child(super::asse_routines::routine_card(routine, true, None));
+        }
+        routines_sec = routines_sec.child(stack);
+    }
+
+    // Section 4: Contacts
+    let mut contacts_sec = col()
+        .key("asse-overview-contacts")
+        .w_full()
+        .gap(12.0)
+        .child(heading(
+            "Auf wen wir zählen",
+            Some(text_link("asse-ov-contacts", "Kontakte", |s, tx| {
+                s.show_asse_tab(Tab::Kontakte, tx);
+            })),
+        ));
+    if data.contacts.is_empty() {
+        contacts_sec = contacts_sec.child(empty_tile(
+            "asse-ov-contacts-empty",
+            "Hier stehen die Leute, mit denen du etwas bewegen kannst.",
+            Some(text_link(
+                "asse-ov-first-contact",
+                "Kontakt eintragen",
+                |s, tx| s.show_asse_tab(Tab::Kontakte, tx),
+            )),
+        ));
+    } else {
+        let mut ledger = tile(col().w_full().padding(14.0).gap(4.0).radius(22.0));
+        for (idx, contact) in data.contacts.iter().enumerate() {
+            if idx > 0 {
+                ledger = ledger.child(el().w_full().h(1.0).fill(line()));
+            }
+            let id = contact.id.clone();
+            let sub = contact
+                .use_for
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| (!contact.summary.is_empty()).then(|| contact.summary.clone()))
+                .or_else(|| contact.last_contact.as_deref().map(format_day));
+            let mut info = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(&contact.title, TITLE, text_1()).wrap());
+            if let Some(sub) = sub {
+                info = info.child(label(sub, META, text_2()).wrap());
+            }
+            ledger = ledger.child(
+                row()
+                    .key(format!("asse-ov-contact-{}", contact.id))
+                    .role("button")
+                    .label(&contact.title)
+                    .focusable(true)
+                    .press_on_return()
+                    .w_full()
+                    .min_h(54.0)
+                    .px(8.0)
+                    .py(8.0)
+                    .gap(12.0)
+                    .center_y()
+                    .radius(12.0)
+                    .hover_fill(fill_1())
+                    .press_scale(0.99)
+                    .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                    .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
+                    .child(initial_badge(&contact.title))
+                    .child(info)
+                    .child(rating_bars("Sicherheit", contact.confidence)),
+            );
+        }
+        contacts_sec = contacts_sec.child(ledger);
+    }
+
+    if wide {
+        col()
+            .key("asse-overview")
+            .w_full()
+            .gap(24.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(24.0)
+                    .items_start()
+                    .child(col().grow(1.45).w(0.0).min_w(0.0).child(wins_sec))
+                    .child(col().grow(1.0).w(0.0).min_w(0.0).child(prod_sec)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(24.0)
+                    .items_start()
+                    .child(col().grow(1.45).w(0.0).min_w(0.0).child(routines_sec))
+                    .child(col().grow(1.0).w(0.0).min_w(0.0).child(contacts_sec)),
+            )
+    } else {
+        col()
+            .key("asse-overview")
+            .w_full()
+            .gap(24.0)
+            .child(wins_sec)
+            .child(prod_sec)
+            .child(routines_sec)
+            .child(contacts_sec)
+    }
+}
+
+// ============================================================================
+// Assets List + Lever Matrix
+// ============================================================================
+
+fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
+    let (title, create_label, empty_copy) = match kind {
+        "produkt" => (
+            "Produkte",
+            "Produkt anlegen",
+            "Hier sammelst du Produkte und Bausteine, die du wieder einsetzen kannst.",
+        ),
+        "kontakt" => (
+            "Kontakte",
+            "Kontakt anlegen",
+            "Halte fest, wen du kennst und wobei sie dir helfen können.",
+        ),
+        _ => (
+            "Hebel",
+            "Hebel anlegen",
+            "Sammle Wege zu mehr Reichweite oder Umsatz. Schätze Wert und Aufwand.",
+        ),
+    };
+
+    let mut root = col().key(format!("asse-list-{kind}")).w_full().gap(14.0);
+    let create_btn = state.asse.inline_add.is_none().then(|| {
+        primary(state, "asse-create-open", create_label, 160.0, |s, tx| {
+            s.asse.inline_add = Some(TextEdit::default());
+            s.asse.inline_error = None;
+            tx.focus("asse-inline-title", true);
+        })
+    });
+    root = root.child(heading(title, create_btn));
+
+    if let Some(inline) = &state.asse.inline_add {
+        let mut form = tile(
+            col()
+                .key("asse-inline-form")
+                .w_full()
+                .padding(12.0)
+                .gap(8.0)
+                .radius(18.0),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    input(
+                        inline,
+                        "asse-inline-title",
+                        &format!("Name für den Eintrag {}", category_label(kind)),
+                        &format!("{} benennen …", category_label(kind)),
+                    )
+                    .max_len(120)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .on_edit(|s: &mut State| s.asse.inline_add.as_mut().unwrap())
+                    .on_submit(State::submit_inline_asset),
+                )
+                .child(ghost("asse-inline-cancel", "Abbrechen", None, |s, tx| {
+                    s.asse.inline_add = None;
+                    s.asse.inline_error = None;
+                    tx.blur();
+                }))
+                .child(
+                    primary(state, "asse-inline-submit", "Anlegen", 104.0, State::submit_inline_asset)
+                        .disabled(state.pending.is_some()),
+                ),
+        );
+        if let Some(err) = &state.asse.inline_error {
+            form = form.child(label(err, META, glut()).wrap().role("status"));
+        }
+        root = root.child(form);
+    }
+
+    // Tools bar: search + status filter + lever tools
+    let mut filters = row().gap(8.0).center_y().flex_wrap().grow(1.0).min_w(0.0);
+    filters = filters.child(
+        row()
+            .w(230.0)
+            .min_w(160.0)
+            .child(
+                input(
+                    &state.asse.search,
+                    "asse-search",
+                    &format!("{title} durchsuchen"),
+                    "Suchen …",
+                )
+                .max_len(200)
+                .on_edit(|s: &mut State| &mut s.asse.search),
+            ),
+    );
+    if kind != "kontakt" {
+        let status_caption = state
+            .asse
+            .status_filter
+            .as_deref()
+            .map(asset_state_label)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Alle Zustände");
+        filters = filters.child(
+            ghost(
+                "asse-filter-status",
+                status_caption,
+                None,
+                |s, _| s.asse.pick = Some(AssePick::ListStatus),
+            )
+            .h(40.0),
+        );
+    }
+    let mut tools = row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .flex_wrap()
+        .child(filters);
+
+    if kind == "hebel" {
+        let lever_tools = row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                row()
+                    .gap(4.0)
+                    .child(super::projects::selected_button(
+                        ghost("asse-view-list", "Liste", None, |s, _| {
+                            s.asse.matrix = false;
+                        }),
+                        !state.asse.matrix,
+                    ))
+                    .child(super::projects::selected_button(
+                        ghost("asse-view-matrix", "Matrix", None, |s, _| {
+                            s.asse.matrix = true;
+                        }),
+                        state.asse.matrix,
+                    )),
+            )
+            .child(ghost(
+                "asse-open-routinen",
+                "Routinen",
+                Some(&icons::CLOCK),
+                |s, tx| s.show_asse_tab(Tab::Routinen, tx),
+            ));
+        tools = tools.child(lever_tools);
+    }
+    root = root.child(tools);
+
+    let list_res = state
+        .asse
+        .list
+        .as_ref()
+        .filter(|_| state.asse.list_kind.as_deref() == Some(kind));
+    let assets = match list_res {
+        Some(Ok(items)) => items,
+        Some(Err(_)) => {
+            return root
+                .child(
+                    label(
+                        "Die Liste konnte nicht geladen werden. Lade die Seite neu.",
+                        BODY,
+                        glut(),
+                    )
+                    .key("asse-list-error")
+                    .role("alert")
+                    .wrap(),
+                )
+                .child(row().child(ghost("asse-list-retry", "Erneut versuchen", None, |s, _| {
+                    s.load_asse_list();
+                })));
+        }
+        None => {
+            return root.child(
+                label("Liste wird geladen …", BODY, text_2())
+                    .key("asse-list-loading")
+                    .role("status"),
+            );
+        }
+    };
+
+    let filtered = !state.asse.search.text.trim().is_empty() || state.asse.status_filter.is_some();
+    if assets.is_empty() {
+        let action = if filtered {
+            Some(ghost("asse-filter-reset", "Filter zurücksetzen", None, |s, _| {
+                s.asse.search.clear();
+                s.asse.last_search.clear();
+                s.asse.status_filter = None;
+                s.load_asse_list();
+            }))
+        } else if state.asse.inline_add.is_none() {
+            Some(ghost("asse-empty-create", create_label, Some(&icons::PLUS), |s, tx| {
+                s.asse.inline_add = Some(TextEdit::default());
+                s.asse.inline_error = None;
+                tx.focus("asse-inline-title", true);
+            }))
+        } else {
+            None
+        };
+        return root.child(empty_tile(
+            "asse-list-empty",
+            if filtered {
+                "Zu diesen Filtern gibt es keine Einträge."
+            } else {
+                empty_copy
+            },
+            action,
+        ));
+    }
+
+    if kind == "hebel" && state.asse.matrix {
+        return root.child(lever_matrix_view(state, assets));
+    }
+
+    // Sort assets client-side (default Title ascending matches server order).
+    let mut rows: Vec<&Asset> = assets.iter().collect();
+    let asc = state.asse.sort_asc;
+    rows.sort_by(|a, b| {
+        let ord = match state.asse.sort_col {
+            SortCol::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            SortCol::State => {
+                if kind == "kontakt" {
+                    a.last_contact.cmp(&b.last_contact)
+                } else {
+                    a.status.cmp(&b.status)
+                }
+            }
+            SortCol::Value => a.value.cmp(&b.value),
+            SortCol::Effort => a.effort.cmp(&b.effort),
+            SortCol::Confidence => a.confidence.cmp(&b.confidence),
+        };
+        let ord = if asc { ord } else { ord.reverse() };
+        ord.then_with(|| a.title.cmp(&b.title))
+    });
+
+    let state_w = if wide { 142.0 } else { 114.0 };
+    let rate_w = if wide { 76.0 } else { 58.0 };
+    let sort_btn = |col_id: SortCol, caption: &str, key: &str| {
+        let active = state.asse.sort_col == col_id;
+        let suffix = if active {
+            if state.asse.sort_asc { " ↑" } else { " ↓" }
+        } else {
+            ""
+        };
+        row()
+            .key(key)
+            .role("button")
+            .label(caption)
+            .focusable(true)
+            .press_on_return()
+            .px(4.0)
+            .py(3.0)
+            .radius(6.0)
+            .hover_fill(fill_1())
+            .on_press_tx(move |s: &mut State, _| {
+                if s.asse.sort_col == col_id {
+                    s.asse.sort_asc = !s.asse.sort_asc;
+                } else {
+                    s.asse.sort_col = col_id;
+                    s.asse.sort_asc = matches!(col_id, SortCol::Title | SortCol::State);
+                }
+            })
+            .child(label(
+                format!("{caption}{suffix}"),
+                META,
+                if active { text_1() } else { text_3() },
+            ))
+    };
+
+    let state_col_label = if kind == "kontakt" {
+        "Zuletzt gesprochen"
+    } else {
+        "Zustand"
+    };
+    let head = row()
+        .w_full()
+        .px(14.0)
+        .py(4.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .items_start()
+                .child(sort_btn(SortCol::Title, category_label(kind), "asse-sort-title")),
+        )
+        .child(
+            col()
+                .w(state_w)
+                .items_start()
+                .child(sort_btn(SortCol::State, state_col_label, "asse-sort-state")),
+        )
+        .child(
+            col()
+                .w(rate_w)
+                .items_start()
+                .child(sort_btn(SortCol::Value, "Wert", "asse-sort-value")),
+        )
+        .child(
+            col()
+                .w(rate_w)
+                .items_start()
+                .child(sort_btn(SortCol::Effort, "Aufwand", "asse-sort-effort")),
+        )
+        .child(
+            col()
+                .w(rate_w)
+                .items_start()
+                .child(sort_btn(SortCol::Confidence, "Sicherheit", "asse-sort-confidence")),
+        )
+        .child(el().w(16.0));
+
+    let mut table = col().key("asse-table").w_full().gap(6.0).child(head);
+    for asset in rows {
+        let id = asset.id.clone();
+        let sub = asset
+            .use_for
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!asset.summary.is_empty()).then_some(asset.summary.as_str()))
+            .or_else(|| asset.expected_effect.as_deref().filter(|s| !s.is_empty()));
+        let mut name_col = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(label(&asset.title, TITLE, text_1()).wrap());
+        if let Some(sub) = sub {
+            name_col = name_col.child(label(sub, META, text_2()).wrap());
+        }
+        if asset.agent_written {
+            name_col = name_col.child(agent_mark("Agent"));
+        }
+        let mut lead = row().grow(1.0).min_w(0.0).gap(10.0).center_y();
+        if kind == "kontakt" {
+            lead = lead.child(initial_badge(&asset.title));
+        }
+        lead = lead.child(name_col);
+
+        let state_cell = if kind == "kontakt" {
+            let txt = asset
+                .last_contact
+                .as_deref()
+                .map(format_day)
+                .unwrap_or_else(|| "Kein Datum".into());
+            label(txt, META, text_2()).truncate()
+        } else {
+            asset_label(&asset.kind, asset.status.as_deref())
+        };
+
+        table = table.child(
+            row()
+                .key(format!("asse-row-{}", asset.id))
+                .role("button")
+                .label(&asset.title)
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .min_h(64.0)
+                .px(14.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(14.0)
+                .fill(fill_1())
+                .border(1.0, line())
+                .hover_fill(fill_2())
+                .press_scale(0.992)
+                .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
+                .child(lead)
+                .child(col().w(state_w).min_w(state_w).child(state_cell))
+                .child(col().w(rate_w).min_w(rate_w).child(rating_bars("Wert", asset.value)))
+                .child(col().w(rate_w).min_w(rate_w).child(rating_bars("Aufwand", asset.effort)))
+                .child(
+                    col()
+                        .w(rate_w)
+                        .min_w(rate_w)
+                        .child(rating_bars("Sicherheit", asset.confidence)),
+                )
+                .child(icon(&icons::CHEVRON, 16.0, text_3())),
+        );
+    }
+    root.child(table)
+}
+
+fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
+    let mut grid = col()
+        .key("asse-matrix")
+        .w_full()
+        .gap(5.0)
+        .child(label("Wert", META_STRONG, text_2()));
+
+    for value in (1u8..=5).rev() {
+        let mut line_row = row()
+            .w_full()
+            .gap(5.0)
+            .items_stretch()
+            .child(
+                el().w(20.0)
+                    .center()
+                    .child(label(value.to_string(), MONO, text_2())),
+            );
+        for effort in 1u8..=5 {
+            let entries: Vec<&Asset> = assets
+                .iter()
+                .filter(|a| a.value == value && a.effort == effort)
+                .collect();
+            let opportunity = value >= 4 && effort <= 2;
+            let mut cell = col()
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .min_h(64.0)
+                .padding(5.0)
+                .center()
+                .radius(10.0)
+                .fill(if opportunity {
+                    strom().alpha(0.11)
+                } else {
+                    fill_1()
+                })
+                .border(1.0, line());
+            if entries.len() == 1 {
+                let item = entries[0];
+                let id = item.id.clone();
+                let automated = item.status.as_deref() == Some("automatisiert");
+                cell = cell.child(
+                    row()
+                        .key(format!("asse-matrix-item-{}", item.id))
+                        .role("button")
+                        .label(format!("{} · Wert {value}, Aufwand {effort}", item.title))
+                        .focusable(true)
+                        .press_on_return()
+                        .w_full()
+                        .min_h(40.0)
+                        .px(6.0)
+                        .py(5.0)
+                        .gap(5.0)
+                        .center()
+                        .radius(8.0)
+                        .fill(fill_2())
+                        .border(1.0, line_strong())
+                        .hover_fill(Color::WHITE.alpha(0.14))
+                        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                        .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
+                        .children(automated.then(|| bead(strom(), 7.0)))
+                        .child(
+                            label(&item.title, META_STRONG, text_1())
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .shrink()
+                                .wrap()
+                                .max_lines(2),
+                        ),
+                );
+            } else if entries.len() > 1 {
+                let selected = state.asse.matrix_cell == Some((value, effort));
+                let any_auto = entries
+                    .iter()
+                    .any(|a| a.status.as_deref() == Some("automatisiert"));
+                let mut btn = row()
+                    .key(format!("asse-matrix-cell-{value}-{effort}"))
+                    .role("button")
+                    .label(format!("{} Hebel anzeigen", entries.len()))
+                    .a11y_selected(selected)
+                    .focusable(true)
+                    .press_on_return()
+                    .w_full()
+                    .min_h(40.0)
+                    .px(6.0)
+                    .py(5.0)
+                    .gap(5.0)
+                    .center()
+                    .radius(8.0)
+                    .fill(fill_2())
+                    .border(
+                        1.0,
+                        if selected { strom() } else { line_strong() },
+                    )
+                    .hover_fill(Color::WHITE.alpha(0.14))
+                    .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                    .on_press_tx(move |s: &mut State, _| {
+                        s.asse.matrix_cell = if selected { None } else { Some((value, effort)) };
+                    })
+                    .children(any_auto.then(|| bead(strom(), 7.0)))
+                    .child(label(format!("{} Hebel", entries.len()), META_STRONG, text_1()));
+                if selected {
+                    btn = lit(btn);
+                }
+                cell = cell.child(btn);
+            }
+            line_row = line_row.child(cell);
+        }
+        grid = grid.child(line_row);
+    }
+
+    let mut x_ticks = row().w_full().gap(5.0).child(el().w(20.0));
+    for level in 1..=5 {
+        x_ticks = x_ticks.child(
+            el().grow(1.0)
+                .w(0.0)
+                .center()
+                .child(label(level.to_string(), MONO, text_2())),
+        );
+    }
+    grid = grid
+        .child(x_ticks)
+        .child(row().w_full().justify_center().child(label("Aufwand", META_STRONG, text_2())));
+
+    let mut frame = tile(col().w_full().padding(18.0).gap(12.0).radius(22.0)).child(grid);
+
+    if let Some((val, eff)) = state.asse.matrix_cell {
+        let mut chosen = row().w_full().gap(6.0).flex_wrap();
+        for asset in assets.iter().filter(|a| a.value == val && a.effort == eff) {
+            let id = asset.id.clone();
+            let auto = asset.status.as_deref() == Some("automatisiert");
+            chosen = chosen.child(
+                ghost(
+                    &format!("asse-matrix-pick-{}", asset.id),
+                    &asset.title,
+                    None,
+                    move |s, tx| s.open_asset_detail(id.clone(), tx),
+                )
+                .children(auto.then(|| bead(strom(), 7.0))),
+            );
+        }
+        frame = frame.child(chosen);
+    }
+
+    if assets.iter().any(|a| a.status.as_deref() == Some("automatisiert")) {
+        frame = frame.child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(7.0)
+                .center_y()
+                .child(bead(strom(), 7.0))
+                .child(label("Automatisiert", META, text_2())),
+        );
+    }
+    frame
+}
+
+// ============================================================================
+// External Integration: Project Page & Task Detail Panel
+// ============================================================================
+
+pub fn project_assets_view(state: &State, slug: &str) -> Option<El> {
+    let cards = state.asse.project_assets.get(slug)?;
+    if cards.is_empty() {
+        return None;
+    }
+    let mut stack = col().key("project-assets").w_full().gap(8.0);
+    for card in cards {
+        let id = card.id.clone();
+        let metric = card.latest_metric.as_ref().map(|m| {
+            col()
+                .items_end()
+                .child(label(format_number(m.value), STRONG, text_1()))
+                .child(label(&m.label, META, text_2()))
+        });
+        let mut line = tile(
+            row()
+                .key(format!("project-asset-{}", card.id))
+                .role("button")
+                .label(&card.title)
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .gap(14.0)
+                .center_y()
+                .radius(18.0)
+                .hover_fill(fill_2())
+                .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                .on_press_tx(move |s: &mut State, tx| {
+                    s.open_asse_deep(Some(Tab::Produkte), Some(id.clone()), None, tx);
+                }),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(asset_label(&card.kind, card.status.as_deref()))
+                .child(label(&card.title, TITLE, text_1()).wrap())
+                .children(
+                    card.newest_win
+                        .as_deref()
+                        .map(|w| label(w, META, text_2()).wrap()),
+                ),
+        )
+        .children(metric)
+        .child(icon(&icons::CHEVRON, 16.0, text_3()));
+        line = line.press_scale(0.99);
+        stack = stack.child(line);
+    }
+    Some(stack)
+}
+
+pub fn task_routine_link(task: &Task) -> Option<El> {
+    let routine = task.routine.as_ref()?;
+    let asset_id = routine.asset_id.clone();
+    let caption = format!("Aus Routine {}", routine.title);
+    Some(
+        row()
+            .key("task-routine-link")
+            .role("button")
+            .label(&caption)
+            .focusable(true)
+            .press_on_return()
+            .gap(6.0)
+            .center_y()
+            .px(8.0)
+            .py(4.0)
+            .radius(8.0)
+            .hover_fill(fill_1())
+            .focus_ring(2.0, 2.0, strom().alpha(0.7))
+            .on_press_tx(move |s: &mut State, tx| {
+                s.panel = None;
+                if let Some(id) = asset_id.clone() {
+                    s.open_asse_deep(Some(Tab::Hebel), Some(id), None, tx);
+                } else {
+                    s.open_asse_deep(Some(Tab::Routinen), None, None, tx);
+                }
+            })
+            .child(icon(&icons::CLOCK, 13.0, text_2()))
+            .child(label(caption, META, text_2()).wrap()),
+    )
+}
+
+// ============================================================================
+// Overlays (Detail sheet, Connect dialog, Win capture, Local picker)
+// ============================================================================
+
+pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
+    let mut out = Vec::new();
+    let (width, _height) = cx.window_size();
+    let insets = cx.chrome_insets();
+    if state.asse.detail_id.is_some() {
+        out.push(super::asse_detail::sheet(state, look, insets, width));
+    }
+    if state.asse.connect.is_some() {
+        out.push(super::asse_map::connect_dialog(state, look));
+    }
+    if state.asse.win_capture.is_some() {
+        out.push(super::asse_wins::capture_dialog(state, look));
+    }
+    if let Some(pick) = &state.asse.pick {
+        out.push(pick_overlay(state, pick, look));
+    }
+    out
+}
+
+fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
+    let map_nodes: &[asse::MapNode] = state
+        .asse
+        .map
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map_or(&[], |m| m.nodes.as_slice());
+    let data = state.model.data.as_ref();
+
+    let (title, options): (&str, Vec<(String, Option<String>)>) = match pick {
+        AssePick::ListStatus => {
+            let kind = state.asse.tab.kind().unwrap_or("produkt");
+            let mut list = vec![("Alle Zustände".into(), None)];
+            list.extend(
+                states_for_kind(kind)
+                    .iter()
+                    .map(|s| (asset_state_label(s).into(), Some((*s).into()))),
+            );
+            ("Zustand filtern", list)
+        }
+        AssePick::WinFilterKind => {
+            let mut list = vec![("Alle Arten".into(), None)];
+            list.extend(
+                asse::WIN_KINDS
+                    .iter()
+                    .map(|(k, l)| ((*l).into(), Some((*k).into()))),
+            );
+            ("Art des Erfolgs", list)
+        }
+        AssePick::WinFilterOf => {
+            let mut list = vec![("Alle Asse".into(), None)];
+            list.extend(
+                map_nodes
+                    .iter()
+                    .filter(|n| n.kind != "project" && n.kind != "idea")
+                    .map(|n| (n.title.clone(), Some(n.id.clone()))),
+            );
+            ("Erfolge nach Ass filtern", list)
+        }
+        AssePick::AssetStatus => {
+            let kind = state
+                .asse
+                .editing
+                .as_ref()
+                .map_or("produkt", |f| f.kind.as_str());
+            let list = states_for_kind(kind)
+                .iter()
+                .map(|s| (asset_state_label(s).into(), Some((*s).into())))
+                .collect();
+            ("Zustand", list)
+        }
+        AssePick::AssetProject => {
+            let mut list = vec![("Ohne Projekt".into(), None)];
+            if let Some(d) = data {
+                list.extend(
+                    d.projects
+                        .iter()
+                        .map(|p| (p.name.clone(), Some(p.slug.clone()))),
+                );
+            }
+            ("Projekt", list)
+        }
+        AssePick::ConnectFrom => {
+            let skip = state
+                .asse
+                .connect
+                .as_ref()
+                .map(|c| c.to.as_str())
+                .unwrap_or("");
+            let list = map_nodes
+                .iter()
+                .filter(|n| n.id != skip)
+                .map(|n| {
+                    (
+                        format!("{} · {}", n.title, asse::node_kind_label(&n.kind)),
+                        Some(n.id.clone()),
+                    )
+                })
+                .collect();
+            ("Ausgang wählen", list)
+        }
+        AssePick::ConnectTo => {
+            let skip = state
+                .asse
+                .connect
+                .as_ref()
+                .map(|c| c.from.as_str())
+                .unwrap_or("");
+            let list = map_nodes
+                .iter()
+                .filter(|n| n.id != skip)
+                .map(|n| {
+                    (
+                        format!("{} · {}", n.title, asse::node_kind_label(&n.kind)),
+                        Some(n.id.clone()),
+                    )
+                })
+                .collect();
+            ("Ziel wählen", list)
+        }
+        AssePick::WinKind => {
+            let list = asse::WIN_KINDS
+                .iter()
+                .map(|(k, l)| ((*l).into(), Some((*k).into())))
+                .collect();
+            ("Art", list)
+        }
+        AssePick::WinOf => {
+            let mut list = vec![("Ohne Zuordnung".into(), None)];
+            list.extend(map_nodes.iter().map(|n| {
+                (
+                    format!("{} · {}", n.title, asse::node_kind_label(&n.kind)),
+                    Some(n.id.clone()),
+                )
+            }));
+            ("Gehört zu", list)
+        }
+        AssePick::WinContact => {
+            let mut list = vec![("Ohne Kontakt".into(), None)];
+            list.extend(
+                map_nodes
+                    .iter()
+                    .filter(|n| n.kind == "kontakt")
+                    .map(|n| {
+                        (
+                            n.title.clone(),
+                            Some(n.id.strip_prefix("asset:").unwrap_or(&n.id).to_string()),
+                        )
+                    }),
+            );
+            ("Von wem?", list)
+        }
+        AssePick::RoutineProject => {
+            let list = data
+                .map(|d| {
+                    d.projects
+                        .iter()
+                        .map(|p| (p.name.clone(), Some(p.slug.clone())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            ("Projekt wählen", list)
+        }
+        AssePick::RoutineAssignee => {
+            let list = data
+                .map(|d| {
+                    d.actors
+                        .iter()
+                        .filter(|a| a.disabled_at.is_none())
+                        .map(|a| {
+                            let label = if a.agent() {
+                                format!("{} · Agent", a.name)
+                            } else {
+                                a.name.clone()
+                            };
+                            (label, Some(a.handle.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            ("Zuständig", list)
+        }
+        AssePick::RoutineWeight => (
+            "Gewicht",
+            vec![
+                ("Einfach".into(), Some("easy".into())),
+                ("Anspruchsvoll".into(), Some("hard".into())),
+                ("Groß".into(), Some("big".into())),
+            ],
+        ),
+        AssePick::RoutineLever => {
+            let mut list = vec![("Ohne Hebel".into(), None)];
+            for lever in &state.asse.levers {
+                list.push((lever.title.clone(), Some(lever.id.clone())));
+            }
+            if list.len() == 1 {
+                for node in map_nodes.iter().filter(|n| n.kind == "hebel") {
+                    list.push((
+                        node.title.clone(),
+                        Some(node.id.strip_prefix("asset:").unwrap_or(&node.id).to_string()),
+                    ));
+                }
+            }
+            ("Hebel", list)
+        }
+    };
+
+    let mut list = col()
+        .key("asse-pick-options")
+        .role("listbox")
+        .w_full()
+        .max_h(360.0)
+        .gap(2.0)
+        .scroll(ScrollSpec { stick_bottom: false });
+    for (idx, (caption, value)) in options.into_iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("asse-pick-{idx}"))
+                .role("option")
+                .label(&caption)
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .min_h(38.0)
+                .px(12.0)
+                .py(8.0)
+                .center_y()
+                .radius(10.0)
+                .hover_fill(fill_2())
+                .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                .on_press_tx(move |s: &mut State, _| s.apply_asse_pick(value.clone()))
+                .child(label(caption, BODY, text_1()).w_full().wrap()),
+        );
+    }
+
+    let dialog = super::sheets::rise(
+        theme::sheet(
+            col()
+                .key("asse-picker")
+                .role("dialog")
+                .label(title)
+                .w(380.0)
+                .padding(14.0)
+                .gap(8.0)
+                .radius(22.0)
+                .modal_tx(true, |s: &mut State, _| {
+                    s.asse.pick = None;
+                }),
+            look.blur,
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(label(title, TITLE, text_1()).grow(1.0).px(6.0))
+                .child(round("asse-pick-close", "Schließen", &icons::CLOSE, |s, _| {
+                    s.asse.pick = None;
+                })),
+        )
+        .child(list),
+        look,
+        14.0,
+    );
+
+    super::sheets::scrim("asse-pick-overlay", look).child(layer().center().child(dialog))
+}
+
+// ============================================================================
+// Headless Scenes for smoke.py and visual verification
+// ============================================================================
+
+pub fn scene_overview(state: &mut State) {
+    state.show(Screen::Asse, &mut Tx::default());
+}
+
+pub fn scene_produkte(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.show_asse_tab(Tab::Produkte, tx);
+}
+
+pub fn scene_kontakte(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.show_asse_tab(Tab::Kontakte, tx);
+}
+
+pub fn scene_hebel(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.show_asse_tab(Tab::Hebel, tx);
+}
+
+pub fn scene_matrix(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.show_asse_tab(Tab::Hebel, tx);
+    state.asse.matrix = true;
+}
+
+pub fn scene_erfolge(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.show_asse_tab(Tab::Erfolge, tx);
+}
+
+pub fn scene_karte(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.show_asse_tab(Tab::Karte, tx);
+}
+
+pub fn scene_routinen(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.show_asse_tab(Tab::Routinen, tx);
+}
+
+pub fn scene_detail(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.show_asse_tab(Tab::Produkte, tx);
+    state.open_asset_detail("11111111-1111-4111-8111-000000000001".into(), tx);
+}
+
+pub fn scene_empty(state: &mut State) {
+    if let Some(mock) = &mut state.mock {
+        mock.clear_asse();
+    }
+    state.show(Screen::Asse, &mut Tx::default());
+}
+
+pub fn scene_error(state: &mut State) {
+    let tx = &mut Tx::default();
+    state.show(Screen::Asse, tx);
+    state.asse.overview = Some(Err(crate::api::ApiError::local(
+        "Zack ist gerade nicht erreichbar.",
+    )));
+}
+
+pub(super) fn trim_json_opt(s: &str) -> serde_json::Value {
+    let t = s.trim();
+    if t.is_empty() {
+        serde_json::Value::Null
+    } else {
+        json!(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Api;
+
+    #[test]
+    fn parses_asse_deep_links() {
+        use crate::desktop::{Target, parse_link};
+        assert_eq!(parse_link("zack://asse"), Some(Target::Screen(Screen::Asse)));
+        assert_eq!(
+            parse_link("zack://asse/karte"),
+            Some(Target::Asse { tab: Some(Tab::Karte), asset: None, win: None })
+        );
+        assert_eq!(
+            parse_link("zack://asse/ass/11111111-1111-4111-8111-000000000001"),
+            Some(Target::Asse {
+                tab: None,
+                asset: Some("11111111-1111-4111-8111-000000000001".into()),
+                win: None
+            })
+        );
+        assert_eq!(
+            parse_link("zack://asse/erfolg/w-1"),
+            Some(Target::Asse {
+                tab: Some(Tab::Erfolge),
+                asset: None,
+                win: Some("w-1".into())
+            })
+        );
+    }
+
+    #[test]
+    fn gs_shortcut_opens_asse_and_tabs_switch() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        assert!(state.sequence_key('g', &mut tx));
+        assert!(state.sequence_key('s', &mut tx));
+        assert_eq!(state.model.screen, Screen::Asse);
+        assert_eq!(state.asse.tab, Tab::Overview);
+        assert!(state.asse.overview.as_ref().is_some_and(Result::is_ok));
+        state.show_asse_tab(Tab::Karte, &mut tx);
+        assert_eq!(state.asse.tab, Tab::Karte);
+        assert_eq!(state.asse_path(), "/asse?tab=karte");
+    }
+
+    #[test]
+    fn mock_asse_crud_and_undo_round_trip() {
+        let mut mock = crate::mock::Mock::new();
+        let created = mock
+            .edit(Edit::Asse(AsseEdit::CreateAsset {
+                kind: "produkt".into(),
+                title: "Testprodukt".into(),
+            }))
+            .unwrap();
+        let id = created.created_id.expect("created asset id");
+        mock.edit(Edit::Asse(AsseEdit::RateAsset {
+            id: id.clone(),
+            value: Some(5),
+            effort: Some(1),
+            confidence: Some(4),
+        }))
+        .unwrap();
+        mock.edit(Edit::Asse(AsseEdit::AddMetric {
+            id: id.clone(),
+            label: "Nutzer".into(),
+            value: 42.0,
+            at: Some("2026-12-08".into()),
+        }))
+        .unwrap();
+        let Loaded::Asse(AsseLoaded::Detail(detail)) =
+            mock.load(&Page::Asse(AssePage::Detail(id.clone()))).unwrap()
+        else {
+            panic!("expected detail");
+        };
+        assert_eq!(detail.value, 5);
+        assert_eq!(detail.metrics.len(), 1);
+        assert_eq!(detail.metrics[0].value, 42.0);
+        // Undo removes the metric
+        mock.edit(Edit::Undo(crate::api::Undo::AsseMock)).unwrap();
+        let Loaded::Asse(AsseLoaded::Detail(detail)) =
+            mock.load(&Page::Asse(AssePage::Detail(id))).unwrap()
+        else {
+            panic!("expected detail");
+        };
+        assert!(detail.metrics.is_empty());
+    }
+}
