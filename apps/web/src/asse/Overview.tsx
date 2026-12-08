@@ -153,11 +153,7 @@ export function Overview({
       <section className="asse-overview-routines">
         <Heading
           action={
-            <Link
-              className="asse-text-link"
-              to="/asse"
-              search={{ tab: "routinen" }}
-            >
+            <Link className="asse-text-link" to="/" search={{ routinen: true }}>
               Routinen <IconChevron size={13} />
             </Link>
           }
@@ -181,8 +177,8 @@ export function Overview({
             action={
               <Link
                 className="asse-text-link"
-                to="/asse"
-                search={{ tab: "routinen" }}
+                to="/"
+                search={{ routinen: true }}
               >
                 Routine anlegen <IconChevron size={13} />
               </Link>

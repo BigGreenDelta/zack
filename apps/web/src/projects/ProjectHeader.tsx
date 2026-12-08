@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useState } from "react";
 import { errorText } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { useActors, useMe } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
 import { terms, tierHint } from "../shell/terms";
@@ -295,10 +296,11 @@ export function ProjectHeader({
 /** The project's wiki documents, one click from its page. */
 function ProjectDocs({ project }: { project: Project }) {
   const navigate = useNavigate();
-  const docs = (useQuery(docsQuery).data ?? []).filter(
+  const wiki = useAreaOn("wiki");
+  const docs = (useQuery({ ...docsQuery, enabled: wiki }).data ?? []).filter(
     (doc) => doc.project === project.slug && !doc.archivedAt,
   );
-  if (docs.length === 0) return null;
+  if (!wiki || docs.length === 0) return null;
   const link =
     "rounded-[4px] outline-none hover-fine:text-text hover-fine:underline underline-offset-4 focus-visible:outline-solid";
   const [first] = docs;

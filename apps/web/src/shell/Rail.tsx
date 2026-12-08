@@ -31,6 +31,7 @@ import { Kbd } from "../ui/Kbd";
 import { Menu } from "../ui/Menu";
 import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
+import { usePlaceVisible } from "./areas";
 import { shellQueries, useInboxCount, useMe, useProjects } from "./data";
 import { type NavItem, navGroups } from "./nav";
 import { useNewTask } from "./new-task";
@@ -351,6 +352,7 @@ export function Rail({
   inDrawer?: boolean;
   onTimer?: () => void;
 }) {
+  const visible = usePlaceVisible();
   const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
   return (
@@ -429,21 +431,23 @@ export function Rail({
               </h2>
             )}
             <ul className="flex min-h-0 flex-col rail-collapsed:items-center">
-              {group.items.map((item) => (
-                <li
-                  key={item.to}
-                  className={cx(
-                    "relative",
-                    item.tree ? "flex min-h-0 flex-col" : "shrink-0",
-                  )}
-                >
-                  <NavLink
-                    item={item}
-                    count={item.to === "/inbox" ? inbox : undefined}
-                  />
-                  {item.tree && <ProjectTree />}
-                </li>
-              ))}
+              {group.items
+                .filter((item) => visible(item.to))
+                .map((item) => (
+                  <li
+                    key={item.to}
+                    className={cx(
+                      "relative",
+                      item.tree ? "flex min-h-0 flex-col" : "shrink-0",
+                    )}
+                  >
+                    <NavLink
+                      item={item}
+                      count={item.to === "/inbox" ? inbox : undefined}
+                    />
+                    {item.tree && <ProjectTree />}
+                  </li>
+                ))}
             </ul>
           </section>
         ))}
