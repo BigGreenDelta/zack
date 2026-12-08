@@ -170,7 +170,7 @@ export function Invoice({ client }: { client: string }) {
         </Button>
         {agents.length > 1 && !draft.missing.length ? (
           <Menu
-            label="Agent wählen"
+            label="Rechnung an Agent geben"
             trigger={handButton}
             items={agents.map((agent) => ({
               label: agent.name,

@@ -138,7 +138,10 @@ function WeekCard({
   // The next card takes the keys, unless the person is typing somewhere.
   useEffect(() => {
     const active = document.activeElement;
-    if (!active || active === document.body || active.closest("article"))
+    if (
+      !active?.matches("input, textarea, select, [contenteditable='true']") ||
+      active.closest("article")
+    )
       card.current?.focus({ preventScroll: true });
   }, []);
   // Target hours show only for people who set them.
