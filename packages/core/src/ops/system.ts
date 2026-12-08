@@ -275,7 +275,12 @@ const prime = defineOp({
           : [[], [], []];
       return {
         ...(takeovers.length ? { takeovers } : {}),
-        ...(actionPolicy ? { actionPolicy } : {}),
+        ...(actionPolicy
+          ? {
+              actionPolicy,
+              wait: "After request.ask, start zack request wait <id> --until-answered in the background. For all addressed changes, use zack wait --since last.",
+            }
+          : {}),
         ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
         ...(requests.length > 20 ? { moreRequests: true } : {}),
         ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
