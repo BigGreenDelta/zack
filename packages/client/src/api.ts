@@ -442,4 +442,8 @@ export interface Zack {
     /** Run now even if paused. Skip while its last task remains open. */
     run(input: { /** Record UUID. */ "id": string; }): Promise<{ "id": string; "createdAt": string; "taskId": null | string; "routineId": string; "scheduledOn": null | string; "skipped": null | "previous-open" | "unavailable" | "reverted"; } | { "task": number; "id": string; "createdAt": string; "taskId": null | string; "routineId": string; "scheduledOn": null | string; "skipped": null | "previous-open" | "unavailable" | "reverted"; }>;
   };
+  readonly todo: {
+    /** Plan a task on a day; on null clears the day. */
+    plan(input: { /** Task number, e.g. Z-12. */ "id": number | string; /** Day, or null for no day. */ "on": string | null; }): Promise<{ "title": string; "status": "draft" | "todo" | "backlog" | "doing" | "review" | "done" | "trash"; "side": null | "sales" | "produkt"; "weight": "big" | "hard" | "easy"; "priority": "low" | "mid" | "high"; "dueOn": null | string; "options": null | Array<string>; "tags": Array<string>; "body": null | string; "id": string; "createdAt": string; "updatedAt": string; "num": number; "projectId": null | string; "assigneeId": null | string; "creatorId": string; "plannedOn": null | string; "expiresAt": null | string; "askedBy": null | string; "answer": null | string; "answerBy": null | string; "blocker": null | string; "sourceId": null | string; "ideaId": null | string; "experimentId": null | string; "approvedBy": null | string; "approvedAt": null | string; "doneAt": null | string; "trashedAt": null | string; }>;
+  };
 }

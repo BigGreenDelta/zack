@@ -549,8 +549,8 @@ const historyList = defineOp({
     const money = await isTimeOwner(ctx);
     return rows.map(({ before, after, ...row }) => ({
       ...row,
-      before: publicSnapshot(before, money),
-      after: publicSnapshot(after, money),
+      before: publicSnapshot(before, money, row.entity),
+      after: publicSnapshot(after, money, row.entity),
     }));
   },
 });

@@ -76,6 +76,10 @@ export function describeOp(name: string, input: Record<string, unknown>) {
       return `${id} ablehnen`;
     case "task.extend":
       return `${id} um 7 Tage verlängern`;
+    case "todo.plan":
+      return input.on
+        ? `${id} für ${input.on} einplanen`
+        : `${id} Tagesplanung entfernen`;
     case "task.restore":
       return `${id} wiederherstellen`;
     case "task.link":
@@ -136,6 +140,7 @@ const fieldName: Record<string, string> = {
   priority: "Priorität",
   weight: "Gewicht",
   dueOn: "Fällig",
+  on: "Geplant für",
   project: "Projekt",
   side: "Seite",
   tags: "Tags",

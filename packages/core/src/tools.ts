@@ -35,6 +35,7 @@ const groups = {
   link: "Portfolio connections",
   win: "Portfolio proof points",
   routine: "Recurring tasks and run evidence",
+  todo: "Task day planning",
 };
 
 function address(name: string) {

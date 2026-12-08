@@ -32,6 +32,7 @@ import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { planOps } from "./plan.ts";
 
 export const operations = [
   ...taskOps,
@@ -60,6 +61,7 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...planOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
