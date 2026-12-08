@@ -299,6 +299,9 @@ impl State {
                 self.agents = crate::views::agents::Agents::default();
                 self.notice = None;
                 self.settings = None;
+                self.projects = crate::views::projects::Projects::default();
+                self.timeline = crate::views::timeline::Timeline::default();
+                self.admin_undo = None;
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);
