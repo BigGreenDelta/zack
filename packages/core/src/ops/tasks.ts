@@ -306,6 +306,9 @@ function draftOnCreate(
 ) {
   if (source?.draft) return true;
   if (ctx.actor.kind !== "agent") return false;
+  // A task the server makes from a source (the AI hand-over) is confirmed
+  // by the server, not by the agent, so the own-circle limit does not apply.
+  if (source) return !confirmed;
   return !(confirmed && inOwnCircle(ctx.actor, assignee));
 }
 
