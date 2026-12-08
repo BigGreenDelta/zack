@@ -45,6 +45,8 @@ import {
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
 import { publicActor } from "./people.ts";
+import { listLinks, listWins } from "./portfolio-evidence.ts";
+import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
@@ -616,6 +618,21 @@ const revert = defineOp({
         change.before.currency !== change.after?.currency
       )
         await assertCurrencyChangeSafe(ctx, change.before.currency);
+      if (
+        !change.before &&
+        (change.entity === "asset" || change.entity === "project")
+      ) {
+        const ref =
+          change.entity === "asset"
+            ? `asset:${change.id}`
+            : `project:${change.after?.slug}`;
+        const [links, wins] = await Promise.all([
+          listLinks(ctx, ref),
+          listWins(ctx, { of: ref, max: 1 }),
+        ]);
+        if (links.length || wins.length)
+          conflict("Remove dependent portfolio connections and wins first.");
+      }
       if (change.entity === "file" && !change.before) {
         const [memo] = await ctx.db
           .select({ id: s.source.id })
@@ -753,8 +770,17 @@ const revert = defineOp({
             .where(eq(s.project.id, String(before.parentId)));
           await validateProjectParent(ctx.db, parent, id);
         }
+        if (entity === "portfolio_link") {
+          await validateRef(ctx, String(before.from), true);
+          await validateRef(ctx, String(before.to), true);
+        }
+        if (entity === "win" && before.of && !before.removedAt)
+          await validateRef(ctx, String(before.of), true);
       } catch (error) {
-        if (error instanceof OpError && error.code === "validation")
+        if (
+          error instanceof OpError &&
+          (error.code === "validation" || error.code === "not_found")
+        )
           conflict(error.message);
         throw error;
       }

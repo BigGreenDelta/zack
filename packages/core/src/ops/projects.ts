@@ -46,6 +46,8 @@ async function projectView(ctx: RunContext, project: Project) {
     client: client && { id: client.id, name: client.name },
   };
 }
+import { renamePortfolioProject } from "./portfolio-evidence.ts";
+
 const fields = {
   client: clientRef.nullable().optional(),
   billable: z
@@ -226,16 +228,16 @@ const update = defineOp({
         : client
           ? (await getClient(ctx, client)).id
           : null;
-    return projectView(
-      ctx,
-      await ctx.audit.update("project", project, {
-        ...values,
-        clientId,
-        slug: newSlug,
-        parentId,
-        focus,
-      }),
-    );
+    const updated = await ctx.audit.update("project", project, {
+      ...values,
+      clientId,
+      slug: newSlug,
+      parentId,
+      focus,
+    });
+    if (newSlug && newSlug !== project.slug)
+      await renamePortfolioProject(ctx, project.slug, newSlug);
+    return projectView(ctx, updated);
   },
 });
 export async function setProjectStatus(

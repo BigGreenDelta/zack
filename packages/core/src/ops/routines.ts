@@ -42,6 +42,10 @@ const fields = z.strictObject({
     .array(z.number().int().min(1).max(7))
     .min(1)
     .max(7)
+    .refine(
+      (days) => new Set(days).size === days.length,
+      "Choose each weekday once.",
+    )
     .optional()
     .describe("ISO weekdays 1 (Mon) to 7 (Sun). Default daily."),
   everyWeeks: z
@@ -148,9 +152,12 @@ export const routineUpdate = defineOp({
         ),
         title: row.title,
         preview: keys
-          .map(
-            (key) =>
-              `${key}: ${String(changes[key as keyof typeof changes] ?? "∅")}`,
+          .map((key) =>
+            String(
+              input[key as keyof typeof input] ??
+                (key === "projectId" ? project : assignee) ??
+                "∅",
+            ),
           )
           .join("\n"),
       });
@@ -342,7 +349,7 @@ export async function listRoutines(
     })),
   );
 }
-function listRuns(ctx: OpContext, id: string, limit = 100) {
+function listRuns(ctx: OpContext, id: string, limit?: number) {
   const evidence = ctx.db
     .select({ body: s.comment.body })
     .from(s.comment)
@@ -355,7 +362,7 @@ function listRuns(ctx: OpContext, id: string, limit = 100) {
     )
     .orderBy(desc(s.comment.createdAt), desc(s.comment.id))
     .limit(1);
-  return ctx.db
+  const rows = ctx.db
     .select({
       id: s.routineRun.id,
       at: s.routineRun.createdAt,
@@ -368,8 +375,8 @@ function listRuns(ctx: OpContext, id: string, limit = 100) {
     .from(s.routineRun)
     .leftJoin(s.task, eq(s.task.id, s.routineRun.taskId))
     .where(eq(s.routineRun.routineId, id))
-    .orderBy(desc(s.routineRun.createdAt), desc(s.routineRun.id))
-    .limit(limit);
+    .orderBy(desc(s.routineRun.createdAt), desc(s.routineRun.id));
+  return limit === undefined ? rows : rows.limit(limit);
 }
 const list = defineOp({
   name: "routine.list",

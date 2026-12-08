@@ -18,6 +18,14 @@ export const portfolioRef = z
   .string()
   .max(88)
   .regex(/^(?:asset|project|idea):[^:]+$/)
+  .refine((ref) => {
+    const [kind, id] = ref.split(":");
+    return kind === "project"
+      ? slug.safeParse(id).success
+      : id !== undefined &&
+          id === id.toLowerCase() &&
+          recordId.safeParse(id).success;
+  }, "Use a lowercase UUID or project slug in the reference.")
   .describe("Reference asset:<UUID>, project:<slug> or idea:<UUID>.");
 export const agentWritten = (ctx: OpContext) =>
   ctx.actor.kind === "agent" || !!ctx.proposed;
@@ -63,18 +71,25 @@ export async function ideaNodes(db: Db) {
   }));
 }
 
-export async function validateRef(ctx: OpContext, ref: string) {
+export async function validateRef(
+  ctx: OpContext,
+  ref: string,
+  archived = false,
+) {
   const [kind, id] = ref.split(":");
   if (kind === "project") {
     const [row] = await ctx.db
       .select({ id: s.project.id })
       .from(s.project)
       .where(
-        and(eq(s.project.slug, slug.parse(id)), isNull(s.project.archivedAt)),
+        and(
+          eq(s.project.slug, slug.parse(id)),
+          archived ? undefined : isNull(s.project.archivedAt),
+        ),
       );
     found(row, "Project");
   } else if (kind === "asset") {
-    await getAsset(ctx, recordId.parse(id));
+    await getAsset(ctx, recordId.parse(id), archived);
   } else {
     recordId.parse(id);
     if (!(await ideaNodes(ctx.db)).some((row) => row.id === ref))
@@ -145,7 +160,11 @@ export async function protectPortfolioText(
     input,
     title,
     base: Object.fromEntries(
-      [...changed, "textBy"].map((key) => [key, row[key]]),
+      Object.keys(input)
+        .filter((key) => input[key] !== undefined)
+        .map((key) => (key === "project" ? "projectId" : key))
+        .concat("textBy")
+        .map((key) => [key, row[key]]),
     ),
     preview: changed.map((key) => String(input[key] ?? "∅")).join("\n\n"),
   });

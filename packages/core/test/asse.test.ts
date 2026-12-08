@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import {
@@ -211,4 +212,149 @@ it("runs at Berlin wall time across DST, skips open work and keeps agent dispatc
   });
   await callOp(morning("2026-04-05T00:31:00Z"), "sweep", {});
   expect(await runs()).toHaveLength(2);
+});
+
+it("keeps project connections and wins attached across project renames and reverts", async () => {
+  const ctx = context();
+  const project = await callOp(ctx, "project.create", {
+    slug: "pfeiler",
+    name: "Pfeiler",
+    tier: "firma",
+  });
+  const product = await callOp(ctx, "asset.create", {
+    kind: "produkt",
+    title: "Kalendersteg",
+    project: project.slug,
+  });
+  const of = `asset:${product.id}`;
+  await callOp(ctx, "link.add", {
+    from: of,
+    to: "project:pfeiler",
+    label: "gehört zu",
+  });
+  await callOp(ctx, "win.add", {
+    sentence: "Erste Übergabe",
+    of: "project:pfeiler",
+  });
+  await callOp(ctx, "project.update", {
+    slug: "pfeiler",
+    newSlug: "pfeiler-neu",
+  });
+  expect((await callOp(ctx, "asset.get", { id: product.id })).links[0].to).toBe(
+    "project:pfeiler-neu",
+  );
+  expect(
+    await callOp(ctx, "win.list", { of: "project:pfeiler-neu" }),
+  ).toHaveLength(1);
+  const [event] = await callOp(ctx, "history.list", {
+    entity: "project",
+    entityId: project.id,
+    limit: 1,
+  });
+  await callOp(ctx, "history.revert", { id: event.id });
+  expect((await callOp(ctx, "asset.get", { id: product.id })).links[0].to).toBe(
+    "project:pfeiler",
+  );
+  expect(await callOp(ctx, "win.list", { of: "project:pfeiler" })).toHaveLength(
+    1,
+  );
+});
+
+it("uses the first occurrence across the autumn clock change and repeats every two weeks", async () => {
+  const saturday = context(owner, "2026-10-24T10:00:00Z");
+  const project = await callOp(saturday, "project.create", {
+    slug: "wochensteg",
+    name: "Wochensteg",
+    tier: "firma",
+  });
+  const routine = await callOp(saturday, "routine.create", {
+    title: "Bericht abgleichen",
+    project: project.slug,
+    assignee: agent.handle,
+    time: "02:30",
+    weekdays: [7],
+    everyWeeks: 2,
+  });
+  const first = context(owner, "2026-10-25T00:31:00Z");
+  await Promise.all([callOp(first, "sweep", {}), callOp(first, "sweep", {})]);
+  await callOp(context(owner, "2026-10-25T01:31:00Z"), "sweep", {});
+  const runs = () => callOp(first, "routine.runs", { id: routine.id });
+  const [run] = await runs();
+  expect(await runs()).toHaveLength(1);
+  expect(run).toMatchObject({ scheduledOn: "2026-10-25", taskStatus: "todo" });
+  const task = run.task ?? 0;
+  await callOp(context(agent, "2026-10-25T01:32:00Z"), "run.start", {
+    task,
+    project: project.slug,
+    executor: "claude",
+    runner: "test",
+  });
+  await callOp(context(owner, "2026-11-01T04:00:00Z"), "sweep", {});
+  expect(await runs()).toHaveLength(1);
+  await callOp(context(owner, "2026-11-08T01:31:00Z"), "sweep", {});
+  expect((await runs())[0]).toMatchObject({
+    scheduledOn: "2026-11-08",
+    skipped: "previous-open",
+  });
+});
+
+it("keeps an agent routine in the draft workflow and audits its manual run", async () => {
+  const ctx = context(agent);
+  const project = await callOp(context(), "project.create", {
+    slug: "probeplan",
+    name: "Probeplan",
+    tier: "firma",
+  });
+  const routine = await callOp(ctx, "routine.create", {
+    title: "Versand vorbereiten",
+    project: project.slug,
+    assignee: agent.handle,
+    time: "09:00",
+  });
+  const run = await callOp(context(), "routine.run", { id: routine.id });
+  expect(
+    await callOp(context(), "routine.runs", { id: routine.id }),
+  ).toMatchObject([{ taskStatus: "draft", scheduledOn: null }]);
+  expect(
+    await callOp(context(), "task.get", { id: "task" in run ? run.task : 0 }),
+  ).toMatchObject({ routine: { id: routine.id } });
+  const [event] = await callOp(context(), "history.list", {
+    entity: "task",
+    entityId: run.taskId ?? undefined,
+    limit: 1,
+  });
+  await callOp(context(), "history.revert", { id: event.id });
+  expect(await callOp(context(), "routine.runs", { id: routine.id })).toEqual(
+    [],
+  );
+});
+
+it("includes idea nodes and connects to them when the optional table is installed", async () => {
+  const id = crypto.randomUUID();
+  await database.db.execute(
+    sql`create table idea (id uuid primary key, title text not null, status text, archived_at timestamptz)`,
+  );
+  await database.db.execute(
+    sql`insert into idea (id, title, status) values (${id}, 'Versandfenster', 'offen')`,
+  );
+  const ctx = context();
+  const contact = await callOp(ctx, "asset.create", {
+    kind: "kontakt",
+    title: "Lamio Blattrand",
+  });
+  const edge = await callOp(ctx, "link.add", {
+    from: `asset:${contact.id}`,
+    to: `idea:${id}`,
+    label: "hilft bei",
+  });
+  const graph = await callOp(ctx, "asset.map", { focus: `idea:${id}` });
+  expect(graph.nodes).toContainEqual(
+    expect.objectContaining({
+      id: `idea:${id}`,
+      kind: "idea",
+      title: "Versandfenster",
+      status: "offen",
+    }),
+  );
+  expect(graph.edges).toEqual([edge]);
 });

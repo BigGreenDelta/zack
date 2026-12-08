@@ -71,6 +71,22 @@ export function listLinks(ctx: OpContext, of?: string) {
     )
     .orderBy(desc(s.portfolioLink.createdAt), s.portfolioLink.id);
 }
+export async function renamePortfolioProject(
+  ctx: RunContext,
+  fromSlug: string,
+  toSlug: string,
+) {
+  const from = `project:${fromSlug}`;
+  const to = `project:${toSlug}`;
+  const links = await listLinks(ctx, from);
+  for (const link of links)
+    await ctx.audit.update("portfolio_link", link, {
+      from: link.from === from ? to : link.from,
+      to: link.to === from ? to : link.to,
+    });
+  const wins = await ctx.db.select().from(s.win).where(eq(s.win.of, from));
+  for (const win of wins) await ctx.audit.update("win", win, { of: to });
+}
 const linkList = defineOp({
   name: "link.list",
   summary: "List portfolio connections.",
@@ -154,7 +170,12 @@ export const winUpdate = defineOp({
   input: z.strictObject(winFields).partial().extend({ id: recordId }),
   async handler(ctx, { id, ...input }) {
     const row = await getWin(ctx, id);
-    await checkWin(ctx, input);
+    if (!changedText(row, input, Object.keys(input)).length) return row;
+    await checkWin(ctx, {
+      contactId:
+        input.contactId === row.contactId ? undefined : input.contactId,
+      of: input.of === row.of ? undefined : input.of,
+    });
     const fields = ["sentence", "kind", "at", "contactId", "of"];
     const suggestion = await protectPortfolioText(
       ctx,
@@ -200,7 +221,7 @@ export function listWins(
   } = {},
 ) {
   const { of, kind, from, to, pinned, query, max, contactId } = filter;
-  return ctx.db
+  const queryRows = ctx.db
     .select({
       id: s.win.id,
       sentence: s.win.sentence,
@@ -236,8 +257,8 @@ export function listWins(
           : undefined,
       ),
     )
-    .orderBy(desc(s.win.at), desc(s.win.createdAt), s.win.id)
-    .limit(max ?? 1000);
+    .orderBy(desc(s.win.at), desc(s.win.createdAt), s.win.id);
+  return max === undefined ? queryRows : queryRows.limit(max);
 }
 const winList = defineOp({
   name: "win.list",

@@ -141,6 +141,8 @@ export const assetUpdate = defineOp({
   async handler(ctx, { id, project, ...input }) {
     const row = await getAsset(ctx, id);
     const projectId = await checkDetails(ctx, row.kind, { ...input, project });
+    const patch = { ...input, projectId };
+    if (!changedText(row, patch, Object.keys(patch)).length) return row;
     const suggestion = await protectPortfolioText(
       ctx,
       "asset.update",
@@ -216,9 +218,9 @@ const filters = z.strictObject({
 function listAssets(
   ctx: OpContext,
   { kind, status, tag, query, project }: z.output<typeof filters> = {},
-  max = 1000,
+  max?: number,
 ) {
-  return ctx.db
+  const rows = ctx.db
     .select({
       id: s.asset.id,
       title: s.asset.title,
@@ -256,8 +258,8 @@ function listAssets(
           : undefined,
       ),
     )
-    .orderBy(s.asset.title, s.asset.id)
-    .limit(max);
+    .orderBy(s.asset.title, s.asset.id);
+  return max === undefined ? rows : rows.limit(max);
 }
 const list = defineOp({
   name: "asset.list",
