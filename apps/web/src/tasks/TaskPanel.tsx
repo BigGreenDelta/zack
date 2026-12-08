@@ -32,7 +32,7 @@ import { Kbd } from "../ui/Kbd";
 import { Menu, Popover } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
 import { ringState, StateRing } from "../ui/StateRing";
-import { TaskRunHistory } from "./AgentRuns";
+import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import {
   dueLabel,
@@ -676,6 +676,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <Suggestions task={task} />
         <Links task={task} />
         <TaskDispatch task={task} />
+        <RunAcknowledgement task={task.num} uncertain={task.uncertainRunId} />
         <TaskRunHistory task={task.num} />
         <Comments task={task} />
         <History num={task.num} />

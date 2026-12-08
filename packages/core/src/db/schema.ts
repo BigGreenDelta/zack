@@ -431,6 +431,7 @@ export const task = pgTable(
     creatorId: uuid("creator_id")
       .notNull()
       .references(() => actor.id),
+    uncertainRunId: uuid("uncertain_run_id"),
     runPreference: jsonb("run_preference").$type<RunPreference>(),
     plannedOn: date("planned_on"),
     dueOn: date("due_on"),
@@ -530,6 +531,7 @@ export const agentRun = pgTable(
     workerId: uuid("worker_id").references(() => worker.id),
     harness: text("harness"),
     resumeAnswer: text("resume_answer"),
+    turnLeaseId: uuid("turn_lease_id"),
     launchedAt: time("launched_at"),
     finalMessage: text("final_message"),
     outputTail: text("output_tail"),

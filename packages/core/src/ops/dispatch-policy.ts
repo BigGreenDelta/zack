@@ -4,6 +4,7 @@ import {
   eq,
   exists,
   isNotNull,
+  isNull,
   or,
   type SQLWrapper,
   sql,
@@ -153,6 +154,7 @@ export function readyTask(agentId: string | SQLWrapper) {
   return and(
     sql`${s.task.assigneeId} = (${agentId})::uuid`,
     eq(s.task.weight, "easy"),
+    isNull(s.task.uncertainRunId),
     sql`${s.task.status} in ('todo', 'doing')`,
     sql`${s.task.blocker} is null`,
     sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,

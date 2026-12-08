@@ -104,6 +104,41 @@ export function TaskRunStatus({ task }: { task: number }) {
 }
 
 /** In the task panel: every run of this task, newest first. */
+export function RunAcknowledgement({
+  task,
+  uncertain,
+}: {
+  task: number;
+  uncertain: string | null;
+}) {
+  const me = useMe();
+  const client = useQueryClient();
+  const confirm = useMutation({
+    mutationFn: () => op("run.acknowledge", { task }),
+    onSuccess: () => client.invalidateQueries({ queryKey: opKey("task.get") }),
+    onError: (error) => toast.error(errorText(error)),
+  });
+  if (!uncertain) return null;
+  return (
+    <section className="text-meta text-bernstein">
+      <p>
+        Der vorige Lauf könnte Änderungen hinterlassen haben. Prüfe den letzten
+        Stand.
+      </p>
+      {me.kind === "human" && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={confirm.isPending}
+          onClick={() => confirm.mutate()}
+        >
+          Geprüft – weitere Läufe erlauben
+        </Button>
+      )}
+    </section>
+  );
+}
+
 export function TaskRunHistory({ task }: { task: number }) {
   const { data } = useQuery({
     ...opQuery("run.list", { task }),

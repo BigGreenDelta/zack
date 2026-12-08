@@ -72,6 +72,10 @@ type Api = <N extends OpName>(
   name: N,
   input: OpInput<N>,
 ) => Promise<OpOutput<N>>;
+// Starting the interval before the request charges its full round trip to the lease.
+export const localLeaseEnd = (requestStarted: number, remainingMs: number) =>
+  requestStarted + remainingMs - 1500;
+
 type Run = OpOutput<"run.start"> | OpOutput<"run.continue">;
 type Candidate = OpOutput<"worker.queue">["tasks"][number];
 const authFailed = (error: unknown) =>
@@ -80,7 +84,7 @@ const authFailed = (error: unknown) =>
 const claimRejected = (error: unknown) =>
   error instanceof RemoteError &&
   ["conflict", "not_found"].includes(error.code);
-const expired = (until: string) => Date.now() >= Date.parse(until);
+
 type Config = Awaited<ReturnType<typeof runnerConfig>>;
 type Workspace = { cwd: string; branch?: string; base?: string; repo?: string };
 type SessionSettings = {
@@ -236,6 +240,7 @@ export async function runManaged(
   async function supervise(
     run: Run,
     task: number,
+    requestStarted: number,
     prepare: (signal: AbortSignal) => Promise<{
       session: SessionSettings;
       prompt: string;
@@ -249,31 +254,33 @@ export async function runManaged(
     const active = new AbortController();
     const runSignal = AbortSignal.any([stopping, active.signal]);
     let cancelled = false;
-    let leaseUntil = run.leaseUntil;
+    let leaseEnd = 0;
+    const turnLeaseId = run.turnLeaseId ?? undefined;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     let wakeMonitor: (() => void) | undefined;
     setWake(() => wakeMonitor?.());
-    const setLease = (until: string) => {
-      leaseUntil = until;
+    const setLease = (started: number, remainingMs: number) => {
+      leaseEnd = localLeaseEnd(started, remainingMs);
       clearTimeout(watchdog);
       watchdog = setTimeout(
         () => active.abort(),
-        Math.max(0, Date.parse(until) - Date.now() - 1500),
+        Math.max(0, leaseEnd - performance.now()),
       );
       watchdog.unref();
     };
-    setLease(leaseUntil);
+    setLease(requestStarted, run.leaseRemainingMs);
     async function heartbeat(launch = false) {
+      const started = performance.now();
       const next = await api("run.heartbeat", {
         id,
         runner: workerId,
         launch: launch || undefined,
+        turnLeaseId,
       });
+      setLease(started, next.leaseRemainingMs);
       if (next.cancelRequestedAt) {
         cancelled = true;
         active.abort();
-      } else if (!runSignal.aborted) {
-        setLease(next.leaseUntil);
       }
     }
     const monitor = new AbortController();
@@ -304,6 +311,7 @@ export async function runManaged(
       await mkdir(folder, { recursive: true, mode: 0o700 });
       const prepared = await prepare(runSignal);
       await heartbeat(true);
+      if (performance.now() >= leaseEnd) active.abort();
       runSignal.throwIfAborted();
       started = true;
       const env = childEnvironment();
@@ -352,11 +360,12 @@ export async function runManaged(
     }
     if (!cancelled && (stopping.aborted || runSignal.aborted)) return;
     const report = safeReport(result, credentials);
-    while (!stopping.aborted && !expired(leaseUntil)) {
+    while (!stopping.aborted && performance.now() < leaseEnd) {
       try {
         await api("run.finish", {
           id,
           runner: workerId,
+          turnLeaseId,
           ...report,
           externalRef,
           outcome: cancelled ? "cancelled" : report.outcome,
@@ -381,6 +390,7 @@ export async function runManaged(
           await api("run.finish", {
             id,
             runner: workerId,
+            turnLeaseId,
             outcome: "blocked",
             evidence:
               "Zack hat das Ergebnis abgelehnt. Prüfe die lokale Sitzung.",
@@ -397,10 +407,11 @@ export async function runManaged(
   function track(
     run: Run,
     task: number,
-    prepare: Parameters<typeof supervise>[2],
+    requestStarted: number,
+    prepare: Parameters<typeof supervise>[3],
   ) {
     const entry = { work: Promise.resolve(), wake: () => {} };
-    entry.work = supervise(run, task, prepare, (wake) => {
+    entry.work = supervise(run, task, requestStarted, prepare, (wake) => {
       entry.wake = wake ?? (() => {});
     })
       .catch(() => undefined)
@@ -421,6 +432,7 @@ export async function runManaged(
         join(root, "runs", waiting.id, "session.json"),
       );
       if (!saved) continue;
+      const requestStarted = performance.now();
       const run = await api("run.continue", {
         id: waiting.id,
         runner: workerId,
@@ -430,7 +442,7 @@ export async function runManaged(
         throw error;
       });
       if (!run?.answer || !run.externalRef) continue;
-      track(run, waiting.task, async () => {
+      track(run, waiting.task, requestStarted, async () => {
         const { workspace } = saved;
         const cwd = await realpath(workspace.cwd);
         const roots = [await realpath(root), ...config.allowedDirectories];
@@ -455,6 +467,7 @@ export async function runManaged(
       if (stopping.aborted || running.size >= capacity) return;
       const executor = task.preference?.harness ?? config.harness;
       if (!installed.includes(executor)) continue;
+      const requestStarted = performance.now();
       const run = await api("run.start", {
         workerId,
         runner: workerId,
@@ -467,7 +480,7 @@ export async function runManaged(
         throw error;
       });
       if (!run) continue;
-      track(run, task.num, async (runSignal) => {
+      track(run, task.num, requestStarted, async (runSignal) => {
         const session = {
           workspace: await workspace(config, task, run.id, runSignal),
           model: task.preference?.model,

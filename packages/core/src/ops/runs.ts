@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   and,
   count,
@@ -97,9 +98,26 @@ async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
   );
 }
 
+const uncertainty =
+  "Verbindung verloren. Prüfe den letzten Stand vor einem neuen Lauf.";
+
+async function recordUncertainty(ctx: RunContext, task: Task, run: Run) {
+  if (!run.workerId || !run.launchedAt || task.uncertainRunId) return task;
+  return ctx.audit.update("task", task, {
+    uncertainRunId: run.id,
+    blocker: task.blocker ?? uncertainty,
+  });
+}
+
+const withLeaseTime = (ctx: RunContext, run: Run) => ({
+  ...run,
+  leaseRemainingMs: Math.max(0, Date.parse(run.leaseUntil) - ctx.now.getTime()),
+});
+
 async function loseChangedRun(ctx: RunContext, task: Task, run: Run) {
   const message =
     "Lauf beendet: Projekt oder Zuständigkeit der Aufgabe haben sich geändert.";
+  await recordUncertainty(ctx, task, run);
   await addComment(ctx, task, { body: message });
   return ctx.audit.update("agent_run", run, {
     state: "lost",
@@ -111,6 +129,11 @@ async function loseChangedRun(ctx: RunContext, task: Task, run: Run) {
 
 const byRun = z.strictObject({ id: recordId });
 const runnerInput = byRun.extend({ runner: runnerName });
+const turnInput = runnerInput.extend({ turnLeaseId: recordId.optional() });
+function requireTurn(run: Run, id?: string) {
+  if (run.workerId && (!id || id !== run.turnLeaseId))
+    conflict("This turn lease was replaced or has ended.");
+}
 
 async function getRun(ctx: RunContext, id: string) {
   const [run] = await ctx.db
@@ -145,16 +168,31 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
       ),
     );
   for (const run of expired) {
-    const task = await taskForRun(ctx, run);
+    let task = await taskForRun(ctx, run);
     if (await scopeChanged(ctx, task, run)) {
       await loseChangedRun(ctx, task, run);
       await ctx.audit.flush("Lauf beendet: Die Aufgabe hat sich geändert.");
       continue;
     }
-    const t3 = run.executor === "t3";
-    const uncertain = !!run.workerId && !!(run.launchedAt || run.externalRef);
-    const timedOut =
-      !!run.workerId && Date.parse(run.deadline) <= ctx.now.getTime();
+    if (
+      run.workerId &&
+      !run.launchedAt &&
+      run.resumeAnswer &&
+      run.externalRef &&
+      !run.cancelRequestedAt &&
+      stillAssigned(task, run)
+    ) {
+      await ctx.audit.update("agent_run", run, {
+        state: "needs_input",
+        turnLeaseId: null,
+      });
+      await ctx.audit.flush("Antwort wartet auf den nächsten Start.");
+      continue;
+    }
+    const t3 = !run.workerId && run.executor === "t3";
+    const uncertain = !!run.workerId && !!run.launchedAt;
+    task = await recordUncertainty(ctx, task, run);
+    const timedOut = uncertain && Date.parse(run.deadline) <= ctx.now.getTime();
     const cancelled = !!run.cancelRequestedAt;
     const message = timedOut
       ? "Zeitlimit erreicht. Prüfe das Ergebnis vor einem neuen Lauf."
@@ -164,7 +202,13 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
           ? "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
           : "Lauf verloren: Der Runner hat sich nicht mehr gemeldet.";
     await ctx.audit.update("agent_run", run, {
-      state: t3 || timedOut ? "blocked" : cancelled ? "cancelled" : "lost",
+      state:
+        t3 || timedOut
+          ? "blocked"
+          : cancelled && !uncertain
+            ? "cancelled"
+            : "lost",
+      resumeAnswer: null,
       endedAt: stamp(ctx),
       summary: message,
     });
@@ -234,6 +278,10 @@ const start = defineOp({
     workerId: recordId.optional(),
     minutes: z.number().int().min(1).max(45).default(45),
   }),
+  async prepare(ctx, { task }) {
+    if (ctx.actor.kind === "agent")
+      await expireRuns(ctx, (await getTask(ctx, task)).id);
+  },
   async handler(
     ctx,
     { task: ref, project, executor, runner, workerId, minutes },
@@ -243,10 +291,11 @@ const start = defineOp({
       conflict(
         "This agent receives assignment notifications instead of runner claims.",
       );
-    let task = await getTask(ctx, ref);
-    // Expiry and claim share the operation registry's write lock.
-    await expireRuns(ctx, task.id);
-    task = await getTask(ctx, ref);
+    const task = await getTask(ctx, ref);
+    if (task.uncertainRunId)
+      conflict(
+        "A human must acknowledge the previous run before this task can run.",
+      );
     const [active] = await ctx.db
       .select()
       .from(s.agentRun)
@@ -301,10 +350,11 @@ const start = defineOp({
       runner,
       deadline,
       scopeEventId: dispatch.scope,
+      turnLeaseId: workerId ? randomUUID() : null,
       leaseUntil: lease(ctx, deadline, !!workerId),
     });
     await transition(ctx, task, "doing");
-    return { ...run, instructions: dispatch.instructions };
+    return { ...withLeaseTime(ctx, run), instructions: dispatch.instructions };
   },
 });
 
@@ -313,13 +363,14 @@ const heartbeat = defineOp({
   summary: "Renew a run lease and check for cancellation.",
   kind: "write",
   positional: ["id", "runner"],
-  input: runnerInput.extend({
+  input: turnInput.extend({
     externalRef: shortLine(200).optional(),
     launch: z.boolean().optional(),
   }),
-  async handler(ctx, { id, runner, externalRef, launch }) {
+  async handler(ctx, { id, runner, turnLeaseId, externalRef, launch }) {
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
+    requireTurn(run, turnLeaseId);
     if (!live(ctx, run)) conflict("The run lease has ended.");
     const task = await taskForRun(ctx, run);
     const cancelRequestedAt =
@@ -338,20 +389,24 @@ const heartbeat = defineOp({
       cancelRequestedAt !== run.cancelRequestedAt ||
       (externalRef !== undefined && externalRef !== run.externalRef)
     )
-      return ctx.audit.update("agent_run", run, {
-        leaseUntil,
-        launchedAt,
-        outputTail: launchedAt ? "Harness gestartet." : undefined,
-        cancelRequestedAt,
-        externalRef,
-      });
+      return withLeaseTime(
+        ctx,
+        await ctx.audit.update("agent_run", run, {
+          leaseUntil,
+          launchedAt,
+          resumeAnswer: launchedAt ? null : undefined,
+          outputTail: launchedAt ? "Harness gestartet." : undefined,
+          cancelRequestedAt,
+          externalRef,
+        }),
+      );
     // A plain renewal is not history: one entry per heartbeat would bury the rest.
     const [renewed] = await ctx.db
       .update(s.agentRun)
       .set({ leaseUntil })
       .where(eq(s.agentRun.id, run.id))
       .returning();
-    return renewed;
+    return withLeaseTime(ctx, renewed);
   },
 });
 
@@ -360,7 +415,7 @@ const finish = defineOp({
   summary: "Record the outcome and send successful work to human review.",
   kind: "write",
   positional: ["id", "runner", "outcome"],
-  input: runnerInput.extend({
+  input: turnInput.extend({
     outcome: z.enum(["done", "blocked", "needs_input", "cancelled"]),
     bullets: z.array(shortLine(120)).max(5).default([]),
     evidence: shortLine(450),
@@ -378,6 +433,7 @@ const finish = defineOp({
     {
       id,
       runner,
+      turnLeaseId,
       outcome,
       bullets,
       evidence,
@@ -390,6 +446,7 @@ const finish = defineOp({
   ) {
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
+    requireTurn(run, turnLeaseId);
     if (run.state !== "running") return run;
     const t3 = !run.workerId && run.executor === "t3";
     if (leaseExpired(ctx, run)) {
@@ -493,6 +550,7 @@ const finish = defineOp({
     }
     return ctx.audit.update("agent_run", run, {
       state,
+      resumeAnswer: null,
       summary: bullets.join("\n") || evidence,
       evidence,
       branch,
@@ -589,18 +647,39 @@ const continueRun = defineOp({
     await checkCapacity(ctx, run.workerId, false);
     const task = await taskForRun(ctx, run);
     if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
-      return { ...(await loseChangedRun(ctx, task, run)), answer: null };
+      return {
+        ...withLeaseTime(ctx, await loseChangedRun(ctx, task, run)),
+        answer: null,
+      };
     const deadline = new Date(
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
     const resumed = await ctx.audit.update("agent_run", run, {
       state: "running",
-      resumeAnswer: null,
+      turnLeaseId: randomUUID(),
       launchedAt: null,
       deadline,
       leaseUntil: lease(ctx, deadline, true),
     });
-    return { ...resumed, answer: run.resumeAnswer };
+    return { ...withLeaseTime(ctx, resumed), answer: run.resumeAnswer };
+  },
+});
+
+const acknowledge = defineOp({
+  name: "run.acknowledge",
+  summary:
+    "After checking the previous run's effects, allow its task to be dispatched again.",
+  kind: "write",
+  positional: ["task"],
+  input: z.strictObject({ task: taskRef }),
+  async handler(ctx, { task: ref }) {
+    human(ctx);
+    const task = await getTask(ctx, ref);
+    if (!task.uncertainRunId) return task;
+    return ctx.audit.update("task", task, {
+      uncertainRunId: null,
+      blocker: task.blocker === uncertainty ? null : undefined,
+    });
   },
 });
 
@@ -679,5 +758,6 @@ export const runOps = [
   list,
   resume,
   continueRun,
+  acknowledge,
   output,
 ] as const;

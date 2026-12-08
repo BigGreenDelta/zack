@@ -107,12 +107,14 @@ it("claims once, enforces capacity, releases unlaunched claims and blocks uncert
   const retried = await take(first.num, worker.workerId, 44);
   await callOp(ctx(agent, 45), "run.heartbeat", {
     id: retried.id,
+    turnLeaseId: retried.turnLeaseId ?? undefined,
     runner: worker.workerId,
     launch: true,
   });
   await expect(
     callOp(ctx(agent, 46), "run.heartbeat", {
       id: retried.id,
+      turnLeaseId: retried.turnLeaseId ?? undefined,
       runner: worker.workerId,
       launch: true,
     }),
@@ -148,9 +150,10 @@ it("applies personal defaults and lets only the original worker resume a waiting
   });
   const id = { id: run.id };
   const lease = { ...id, runner: worker.workerId };
-  await callOp(ctx(agent, 3), "run.heartbeat", { ...lease, launch: true });
+  const turn = { ...lease, turnLeaseId: run.turnLeaseId ?? undefined };
+  await callOp(ctx(agent, 3), "run.heartbeat", { ...turn, launch: true });
   await callOp(ctx(agent, 4), "run.finish", {
-    ...lease,
+    ...turn,
     outcome: "needs_input",
     evidence: "Welches Format soll ich nehmen?",
     externalRef: "session-1",
@@ -159,9 +162,8 @@ it("applies personal defaults and lets only the original worker resume a waiting
   await expect(
     callOp(ctx(other, 6), "run.continue", lease),
   ).rejects.toMatchObject({ code: "forbidden" });
-  await expect(
-    callOp(ctx(agent, 6), "run.continue", lease),
-  ).resolves.toMatchObject({
+  const resumed = await callOp(ctx(agent, 6), "run.continue", lease);
+  expect(resumed).toMatchObject({
     id: run.id,
     externalRef: "session-1",
     answer: "PDF",
@@ -169,8 +171,21 @@ it("applies personal defaults and lets only the original worker resume a waiting
   await expect(
     callOp(ctx(agent, 7), "run.continue", lease),
   ).rejects.toMatchObject({ code: "conflict" });
-  await callOp(ctx(agent, 8), "run.finish", {
+  await expect(
+    callOp(ctx(agent, 8), "run.finish", {
+      ...turn,
+      outcome: "done",
+      evidence: "Stale",
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await callOp(ctx(owner, 47), "sweep", {});
+  await callOp(ctx(agent, 48), "worker.pulse", worker);
+  const retry = await callOp(ctx(agent, 49), "run.continue", lease);
+  expect(retry).toMatchObject({ answer: "PDF", leaseRemainingMs: 40_000 });
+  expect(retry.turnLeaseId).not.toBe(resumed.turnLeaseId);
+  await callOp(ctx(agent, 50), "run.finish", {
     ...lease,
+    turnLeaseId: retry.turnLeaseId ?? undefined,
     outcome: "done",
     evidence: "PDF geprüft",
   });
@@ -203,6 +218,7 @@ it("stops a paused worker, enforces its daily cap and retires a disconnected ide
   expect(
     await callOp(ctx(agent, 3), "run.heartbeat", {
       id: run.id,
+      turnLeaseId: run.turnLeaseId ?? undefined,
       runner: worker.workerId,
     }),
   ).toMatchObject({ cancelRequestedAt: expect.any(String) });
@@ -260,4 +276,48 @@ it("retries hosted work notifications by stable ID and skips agent-written instr
   await sendWorkNotices(database.db, at(100), send);
   expect(attempts.map(({ task }) => task)).toEqual([ready.num, ready.num]);
   expect(attempts[0].id).toBe(attempts[1].id);
+});
+
+it("commits an uncertain receipt after a rejected replacement claim even if the task moved", async () => {
+  const worker = await machine();
+  const item = await task("Mover");
+  const input = {
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+  };
+  const run = await callOp(ctx(agent, 1), "run.start", input);
+  await callOp(ctx(agent, 2), "run.heartbeat", {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+    launch: true,
+  });
+  await callOp(ctx(owner, 3), "project.create", {
+    slug: "moved",
+    name: "Moved",
+    tier: "firma",
+  });
+  await callOp(ctx(owner, 4), "task.update", {
+    id: item.num,
+    project: "moved",
+  });
+  await callOp(ctx(agent, 43), "worker.pulse", worker);
+  await expect(
+    callOp(ctx(agent, 44), "run.start", { ...input, project: "moved" }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(
+    (await callOp(ctx(owner, 45), "run.list", { task: item.num }))[0],
+  ).toMatchObject({ state: "lost" });
+  expect(
+    await callOp(ctx(owner, 45), "task.get", { id: item.num }),
+  ).toMatchObject({ uncertainRunId: run.id });
+  await expect(
+    callOp(ctx(agent, 46), "run.acknowledge", { task: item.num }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(owner, 47), "run.acknowledge", { task: item.num });
+  await expect(
+    callOp(ctx(agent, 48), "run.start", { ...input, project: "moved" }),
+  ).resolves.toMatchObject({ state: "running" });
 });

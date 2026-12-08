@@ -173,13 +173,36 @@ export async function invokeOpWithEvents(
           "This actor is disabled or no longer exists.",
         );
       const now = ctx.clock?.() ?? ctx.now;
-      const audit = new Audit(db, identity(now.toISOString()));
-      const data = await operation.run(
-        { ...ctx, actor: current, now, db, audit, afterCommit },
-        input,
-      );
-      await audit.flush(operation.summary);
-      return { data, events: audit.eventIds, liveEvents: audit.events };
+      const opContext = { ...ctx, actor: current, now, db, afterCommit };
+      const prepared = new Audit(db, identity(now.toISOString()));
+      await operation.prepareWrite?.({ ...opContext, audit: prepared }, input);
+      const run = async (tx: OpContext["db"]) => {
+        const audit = new Audit(tx, identity(now.toISOString()));
+        const data = await operation.run(
+          { ...opContext, db: tx, audit },
+          input,
+        );
+        await audit.flush(operation.summary);
+        return { data, events: audit.eventIds, liveEvents: audit.events };
+      };
+      if (!prepared.eventIds.length) return run(db);
+      // A rejected claim rolls back its own writes but preserves expiry receipts.
+      try {
+        const handled = await db.transaction(run);
+        return {
+          data: handled.data,
+          events: [...prepared.eventIds, ...handled.events],
+          liveEvents: [...prepared.events, ...handled.liveEvents],
+        };
+      } catch (error) {
+        if (!(error instanceof OpError)) throw error;
+        afterCommit.length = 0;
+        return {
+          rejection: error,
+          events: prepared.eventIds,
+          liveEvents: prepared.events,
+        };
+      }
     });
     const settle = (db: OpContext["db"]) => {
       ctx.bus?.publish(result.liveEvents);
@@ -188,6 +211,7 @@ export async function invokeOpWithEvents(
     // Inside a caller's transaction nothing is visible yet: publish on its commit.
     if (ctx.deferred) ctx.deferred.push(settle);
     else settle(ctx.db);
+    if ("rejection" in result && result.rejection) throw result.rejection;
     return { data: result.data, events: result.events };
   } catch (error) {
     const normalized =

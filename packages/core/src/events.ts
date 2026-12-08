@@ -105,7 +105,12 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   }
   if (entity === "push_subscription") return { id: row.id };
   if (entity === "agent_run") {
-    const { resumeAnswer: _answer, outputTail: _output, ...rest } = row;
+    const {
+      resumeAnswer: _answer,
+      outputTail: _output,
+      turnLeaseId: _lease,
+      ...rest
+    } = row;
     return rest;
   }
   if (entity === "file") {
