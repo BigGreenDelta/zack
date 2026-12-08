@@ -156,7 +156,6 @@ export function DayView({
                     lock={freezeReason(
                       entry,
                       config,
-                      me.role === "owner",
                       zone,
                       grid?.state === "approved" ? [week] : [],
                     )}

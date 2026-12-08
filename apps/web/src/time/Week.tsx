@@ -1,4 +1,5 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
+import type { OpInput } from "@zack/core";
 import { useId, useRef, useState } from "react";
 import { errorText, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
@@ -71,13 +72,12 @@ export function WeekGrid({
   const me = useMe();
   const projects = useProjects();
   const { config } = useTimeSettings();
-  const client = useQueryClient();
   const query = opQuery("time.week", { week, actor });
   const result = useQuery(query);
   const data = result.data;
   const [extras, setExtras] = useState<Row[]>([]);
   const [adding, setAdding] = useState(false);
-  const [active, setActive] = useState<string>();
+  const [editors, setEditors] = useState<Set<string>>(() => new Set());
   const { write, busy } = useTimeWrite();
   const table = useRef<HTMLTableElement>(null);
   if (result.isError)
@@ -99,7 +99,7 @@ export function WeekGrid({
   const mayEdit =
     !review &&
     (!actor || actor === me.handle || owner) &&
-    (owner || data.state !== "approved");
+    data.state !== "approved";
   const run = (withTime: boolean) => {
     void write(
       "time.copy_week",
@@ -179,103 +179,78 @@ export function WeekGrid({
                   {data.days.map((day, col) => {
                     const key = `${rowKey(row)}:${day}`;
                     const locked =
-                      !owner &&
-                      (data.state === "approved" ||
-                        Boolean(
-                          config?.lockedUntil && day <= config.lockedUntil,
-                        ));
-                    const unavailable = !mayEdit || locked || day > today;
+                      config?.lockedUntil && day <= config.lockedUntil
+                        ? "Zum Bearbeiten das Sperrdatum ändern."
+                        : data.state === "approved"
+                          ? "Zum Bearbeiten die Woche wieder öffnen."
+                          : undefined;
+                    const unavailable =
+                      !mayEdit || Boolean(locked) || day > today;
                     const cellLabel = `${row.task?.title ?? row.project?.name ?? "Ohne Projekt"} · ${dayLabel(day, true)}`;
                     return (
                       <td
                         key={day}
                         className={`min-w-[58px] p-0.5 text-center ${col > 4 ? "bg-fill-1" : ""}`}
                       >
-                        {active === key ? (
+                        {editors.has(key) ? (
                           <CellEditor
                             initial={row.seconds[col]}
                             label={cellLabel}
-                            close={() => {
-                              setActive(undefined);
-                              requestAnimationFrame(() =>
-                                table.current
-                                  ?.querySelector<HTMLButtonElement>(
-                                    `[data-cell="${i}:${col}"]`,
-                                  )
-                                  ?.focus(),
-                              );
+                            close={(restoreFocus) => {
+                              setEditors((current) => {
+                                const next = new Set(current);
+                                next.delete(key);
+                                return next;
+                              });
+                              if (restoreFocus)
+                                requestAnimationFrame(() => {
+                                  if (document.activeElement === document.body)
+                                    table.current
+                                      ?.querySelector<HTMLButtonElement>(
+                                        `[data-cell="${i}:${col}"]`,
+                                      )
+                                      ?.focus();
+                                });
                             }}
-                            save={async (value) => {
-                              const estimate = previewDuration(value);
-                              if (estimate === null)
-                                throw new Error(
-                                  "Gib eine Dauer wie 1:30, 1,5 oder 90m ein.",
-                                );
-                              await write(
-                                "time.set",
-                                {
-                                  actor,
-                                  date: day,
-                                  project: row.project?.slug ?? null,
-                                  task: row.task?.num,
-                                  duration: durationInput(value || "0"),
-                                },
-                                "Stundenzettel geändert",
-                                () => {
-                                  const prior = client.getQueryData(
-                                    query.queryKey,
-                                  );
-                                  client.setQueryData(
-                                    query.queryKey,
-                                    (current) =>
-                                      current && {
-                                        ...current,
-                                        rows: current.rows.map((item) =>
-                                          rowKey(item) === rowKey(row)
-                                            ? {
-                                                ...item,
-                                                seconds: item.seconds.map(
-                                                  (seconds, index) =>
-                                                    index === col
-                                                      ? estimate
-                                                      : seconds,
-                                                ),
-                                              }
-                                            : item,
-                                        ),
-                                        dayTotals: current.dayTotals.map(
-                                          (seconds, index) =>
-                                            index === col
-                                              ? seconds -
-                                                row.seconds[col] +
-                                                estimate
-                                              : seconds,
-                                        ),
-                                        totalSeconds:
-                                          current.totalSeconds -
-                                          row.seconds[col] +
-                                          estimate,
-                                      },
-                                  );
-                                  return () => {
-                                    client.setQueryData(query.queryKey, prior);
-                                  };
-                                },
-                              );
+                            cell={{
+                              actor,
+                              date: day,
+                              project: row.project?.slug ?? null,
+                              task: row.task?.num,
+                              defaultDescription: config?.requireDescription
+                                ? (row.task?.title ??
+                                  row.project?.name ??
+                                  "Stundenzettel")
+                                : undefined,
                             }}
-                            advance={() => setActive(undefined)}
                           />
                         ) : (
                           <Button
                             size="sm"
                             variant="ghost"
                             aria-label={`${cellLabel}, ${duration(row.seconds[col])}`}
-                            title={locked ? "Gesperrt" : undefined}
+                            title={locked}
                             aria-disabled={unavailable}
                             data-cell={`${i}:${col}`}
                             className={`!h-10 w-full !min-w-0 !px-1 font-mono tabular-nums ${row.seconds[col] ? "!text-text" : "!text-text-3"}`}
                             onClick={() => {
-                              if (!unavailable) setActive(key);
+                              if (unavailable) return;
+                              setExtras((current) =>
+                                current.some(
+                                  (item) => rowKey(item) === rowKey(row),
+                                )
+                                  ? current
+                                  : [
+                                      ...current,
+                                      {
+                                        ...row,
+                                        seconds: data.days.map(() => 0),
+                                      },
+                                    ],
+                              );
+                              setEditors(
+                                (current) => new Set([...current, key]),
+                              );
                             }}
                             onKeyDown={(event) => {
                               const next = gridMove(
@@ -342,22 +317,24 @@ export function WeekGrid({
               >
                 Zeile hinzufügen
               </Button>
-              <Menu
-                label="Letzte Woche übernehmen"
-                trigger={
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<IconCopy size={14} />}
-                  >
-                    Letzte Woche übernehmen
-                  </Button>
-                }
-                items={[
-                  { label: "Nur Zeilen", onSelect: () => run(false) },
-                  { label: "Zeilen und Zeiten", onSelect: () => run(true) },
-                ]}
-              />
+              {(!actor || actor === me.handle) && (
+                <Menu
+                  label="Letzte Woche übernehmen"
+                  trigger={
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<IconCopy size={14} />}
+                    >
+                      Letzte Woche übernehmen
+                    </Button>
+                  }
+                  items={[
+                    { label: "Nur Zeilen", onSelect: () => run(false) },
+                    { label: "Zeilen und Zeiten", onSelect: () => run(true) },
+                  ]}
+                />
+              )}
             </div>
           )}
         </div>
@@ -417,31 +394,40 @@ function CellEditor({
   initial,
   label,
   close,
-  save,
-  advance,
+  cell,
 }: {
   initial: number;
   label: string;
-  close: () => void;
-  save: (value: string) => Promise<void>;
-  advance: () => void;
+  close: (restoreFocus: boolean) => void;
+  cell: Omit<OpInput<"time.set">, "duration">;
 }) {
-  const [value, setValue] = useState(initial ? duration(initial) : "");
+  const [original] = useState(initial ? duration(initial) : "");
+  const [value, setValue] = useState(original);
+  const [message, setMessage] = useState("");
+  const { write, busy } = useTimeWrite();
   const pending = useRef(false);
   const cancelled = useRef(false);
   async function commit(blur: boolean) {
     if (pending.current || cancelled.current) return;
-    if (value === (initial ? duration(initial) : "")) {
-      if (blur) advance();
-      else close();
+    if (value === original) {
+      close(!blur);
+      return;
+    }
+    if (previewDuration(value) === null) {
+      setMessage("Gib eine Dauer wie 1:30, 1,5 oder 90m ein.");
       return;
     }
     pending.current = true;
+    setMessage("");
     try {
-      await save(value);
-      if (blur) advance();
-      else close();
+      await write(
+        "time.set",
+        { ...cell, duration: durationInput(value || "0") },
+        "Stundenzettel geändert",
+      );
+      close(!blur);
     } catch (error) {
+      setMessage(errorText(error));
       toast.error(errorText(error));
     } finally {
       pending.current = false;
@@ -453,6 +439,9 @@ function CellEditor({
       autoFocus
       onFocus={(event) => event.target.select()}
       value={value}
+      readOnly={busy}
+      aria-invalid={Boolean(message)}
+      title={message || undefined}
       className="!h-10 !px-1 text-center font-mono text-[13px]"
       placeholder="0:00"
       onChange={(event) => setValue(event.target.value)}
@@ -461,7 +450,7 @@ function CellEditor({
         if (event.key === "Escape") {
           event.stopPropagation();
           cancelled.current = true;
-          close();
+          if (!pending.current) close(true);
         }
         if (event.key === "Enter") {
           event.preventDefault();

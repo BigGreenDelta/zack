@@ -145,7 +145,9 @@ export function TeamTime({
                         .flatMap((day) => (day ? dayLabel(day) : []))
                         .join(", ")}
                     >
-                      {person.daysWithoutTime.length} Tage ohne Zeit
+                      {person.daysWithoutTime.length}{" "}
+                      {person.daysWithoutTime.length === 1 ? "Tag" : "Tage"}{" "}
+                      ohne Zeit
                     </span>
                     {person.lastActivity && (
                       <span>
@@ -422,7 +424,7 @@ function FindingDetail({ finding }: { finding: Finding }) {
           <EntryLine
             key={entry.id}
             entry={entry}
-            lock={freezeReason(entry, config, true, zone)}
+            lock={freezeReason(entry, config, zone)}
           />
         ))}
       </div>

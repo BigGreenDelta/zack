@@ -93,7 +93,6 @@ export function CalendarView({
     Math.max(...days.map((day) => day.end - day.start), 86400000),
   );
   const selected = result.data?.entries.find((entry) => entry.id === edit);
-  const owner = me.role === "owner";
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 7 * 60 * pixelPerMinute - 8;
   }, []);
@@ -121,8 +120,7 @@ export function CalendarView({
     if (event.button !== 0 || !column || event.pointerType !== "mouse") return;
     if (
       mode !== "create" &&
-      (!block?.entry.endedAt ||
-        freezeReason(block.entry, config, owner, zone).frozen)
+      (!block?.entry.endedAt || freezeReason(block.entry, config, zone).frozen)
     )
       return;
     event.preventDefault();
@@ -409,7 +407,7 @@ export function CalendarView({
                     const allowed =
                       !phone &&
                       entry.endedAt &&
-                      !freezeReason(entry, config, owner, zone).frozen;
+                      !freezeReason(entry, config, zone).frozen;
                     const overlap = block.lanes > 1;
                     return (
                       <div
@@ -514,7 +512,7 @@ export function CalendarView({
           <div className="p-5">
             <EntryLine
               entry={selected}
-              lock={freezeReason(selected, config, owner, zone)}
+              lock={freezeReason(selected, config, zone)}
             />
           </div>
         )}

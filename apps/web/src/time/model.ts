@@ -121,7 +121,6 @@ export const weekLabels = {
 export function freezeReason(
   entry: Entry,
   config: TimeSettings | undefined,
-  owner: boolean,
   zone: string,
   approvedWeeks: string[] = [],
 ) {
@@ -137,13 +136,13 @@ export function freezeReason(
           (week) => first <= plusDays(week, 6) && last >= week,
         );
   const label = entry.invoiceRef
-    ? `Abgerechnet · ${entry.invoiceRef}`
+    ? `Abgerechnet · ${entry.invoiceRef}. Zum Bearbeiten Abrechnung aufheben.`
     : week
-      ? `Freigegeben · KW ${weekNumber(week)}`
+      ? `Freigegeben · KW ${weekNumber(week)}. Zum Bearbeiten Woche wieder öffnen.`
       : config?.lockedUntil && first <= config.lockedUntil
-        ? `Gesperrt bis ${dayLabel(config.lockedUntil)}`
+        ? `Gesperrt bis ${dayLabel(config.lockedUntil)}. Zum Bearbeiten Sperrdatum ändern.`
         : null;
-  return { label, frozen: Boolean(label) && !owner };
+  return { label, frozen: Boolean(label) };
 }
 
 export function previewDuration(value: string) {
@@ -197,7 +196,7 @@ export function findingText({ kind, numbers, date }: Finding) {
     case "trashed_task":
       return "Zeit auf einer Aufgabe im Papierkorb";
     case "late_change":
-      return `Eintrag ${numbers.lateDays} Tage später erfasst oder geändert`;
+      return `Eintrag ${numbers.lateDays} ${numbers.lateDays === 1 ? "Tag" : "Tage"} später erfasst oder geändert`;
     case "changed_after_approval":
       return "Eintrag nach der Wochenfreigabe geändert";
     case "changed_after_invoice":

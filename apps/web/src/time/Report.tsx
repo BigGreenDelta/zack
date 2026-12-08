@@ -682,7 +682,7 @@ function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
             key={entry.id}
             entry={entry}
             canEdit={me.role === "owner" || entry.person.handle === me.handle}
-            lock={freezeReason(entry, config, me.role === "owner", zone)}
+            lock={freezeReason(entry, config, zone)}
           />
         ))}
       </div>

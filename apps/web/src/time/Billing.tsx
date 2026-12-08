@@ -321,7 +321,7 @@ export function BillingView({ today }: { today: string }) {
           <div className="p-5">
             <EntryLine
               entry={active}
-              lock={freezeReason(active, config, true, zone)}
+              lock={freezeReason(active, config, zone)}
             />
           </div>
         )}

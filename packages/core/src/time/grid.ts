@@ -142,6 +142,7 @@ async function setCell(
   target: Awaited<ReturnType<typeof placement>>,
   desired: number,
   text?: string,
+  defaultDescription?: string,
 ) {
   const zone = timezone(ctx);
   const localStart = midnight(day, zone);
@@ -258,7 +259,7 @@ async function setCell(
     endedAt: iso(start + length),
     taskId,
     cellDate: day,
-    description: text ?? previous?.description ?? "",
+    description: text ?? (previous?.description || defaultDescription || ""),
   };
   requirement(config, projectId, values.description, true);
   if (previous) {
@@ -288,6 +289,9 @@ const set = defineOp({
     task: taskRef.optional(),
     duration,
     description: description.optional(),
+    defaultDescription: description
+      .optional()
+      .describe("Description to use when there is no existing one."),
   }),
   async handler(ctx, input) {
     const person = await subject(ctx, input.actor, true);
@@ -300,6 +304,7 @@ const set = defineOp({
       target,
       parseDuration(input.duration),
       input.description,
+      input.defaultDescription,
     );
     return {
       actor: person.handle,
