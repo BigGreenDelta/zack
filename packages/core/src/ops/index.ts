@@ -11,6 +11,7 @@ import { gridOps } from "../time/grid.ts";
 import { importOps } from "../time/import.ts";
 import { masterOps } from "../time/master.ts";
 import { report } from "../time/report.ts";
+import { parseOps } from "../time/parse.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
 import { assetOps } from "./assets.ts";
@@ -49,6 +50,7 @@ export const operations = [
   ...runOps,
   ...masterOps,
   ...trackingOps,
+  ...parseOps,
   ...gridOps,
   ...workflowOps,
   report,
