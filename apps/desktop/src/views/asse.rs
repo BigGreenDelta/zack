@@ -400,6 +400,8 @@ pub struct Asse {
     pub(super) win_of_filter: Option<String>,
     pub(super) win_focus: Option<String>,
     pub(super) pending_win_scroll: Option<String>,
+    /// An unfiltered wall response arrived after the pending scroll target was set.
+    pub(super) win_scroll_fresh: bool,
     pub(super) expanded_evidence: BTreeSet<String>,
     pub(super) win_capture: Option<WinForm>,
 
@@ -453,6 +455,7 @@ impl Default for Asse {
             win_of_filter: None,
             win_focus: None,
             pending_win_scroll: None,
+            win_scroll_fresh: false,
             expanded_evidence: BTreeSet::new(),
             win_capture: None,
             routine_form: None,
@@ -485,6 +488,24 @@ impl State {
             kind: self.asse.win_kind_filter.clone(),
             of: self.asse.win_of_filter.clone(),
         }
+    }
+
+    /// The cached list, only when it answers the kind and status on screen now. A pending
+    /// search keeps the previous rows while typing (as the web list does); another kind or
+    /// status filter shows the loading state instead of rows that belong to it.
+    pub(super) fn visible_asset_list(&self, kind: &str) -> Option<&Result<Vec<Asset>>> {
+        let current = self.current_list_key()?;
+        self.asse
+            .list
+            .as_ref()
+            .filter(|(k, _)| k.kind == kind && k.kind == current.kind && k.status == current.status)
+            .map(|(_, res)| res)
+    }
+
+    /// The cached wall, only when it answers the filters on screen now.
+    pub(super) fn visible_wins(&self) -> Option<&Result<Vec<Win>>> {
+        let current = self.current_wins_key();
+        self.asse.wins.as_ref().filter(|(k, _)| *k == current).map(|(_, res)| res)
     }
 
     pub fn asse_overlay_open(&self) -> bool {
@@ -623,9 +644,12 @@ impl State {
         if let Some(win) = win_id {
             self.asse.win_kind_filter = None;
             self.asse.win_of_filter = None;
+            // show_asse_tab always requests the wall again; the target stays pending until it is
+            // found or that fresh response confirms it is absent.
             self.show_asse_tab(Tab::Erfolge, tx);
             self.asse.win_focus = Some(win.clone());
             self.asse.pending_win_scroll = Some(win);
+            self.asse.win_scroll_fresh = false;
             self.flush_pending_win_scroll(tx);
         }
     }
@@ -638,16 +662,22 @@ impl State {
             return false;
         }
         let expected = WinsKey { kind: None, of: None };
-        let Some((key, Ok(wins))) = &self.asse.wins else {
+        let Some((key, result)) = &self.asse.wins else {
             return false;
         };
         if *key != expected {
             return false;
         }
-        let target = self.asse.pending_win_scroll.take().unwrap();
-        if wins.iter().any(|w| w.id == target) {
+        let target = self.asse.pending_win_scroll.as_deref().unwrap();
+        let found = result.as_ref().is_ok_and(|wins| wins.iter().any(|w| w.id == target));
+        if found {
+            let target = self.asse.pending_win_scroll.take().unwrap();
             tx.scroll_into_view(format!("asse-win-{target}"));
             return true;
+        }
+        if self.asse.win_scroll_fresh {
+            // The fresh wall does not hold the target (or failed): stop waiting for it.
+            self.asse.pending_win_scroll = None;
         }
         false
     }
@@ -872,16 +902,26 @@ impl State {
             (AssePage::Wins { kind, of }, Ok(AsseLoaded::Wins(wins))) => {
                 let key = WinsKey { kind, of };
                 if self.current_wins_key() == key {
+                    if key.kind.is_none() && key.of.is_none() {
+                        self.asse.win_scroll_fresh = true;
+                    }
                     self.asse.wins = Some((key, Ok(wins)));
                 }
             }
             (AssePage::Wins { kind, of }, Err(e)) => {
                 let key = WinsKey { kind, of };
                 if self.current_wins_key() == key {
+                    if key.kind.is_none() && key.of.is_none() {
+                        self.asse.win_scroll_fresh = true;
+                    }
                     self.asse.wins = Some((key, Err(e)));
                 }
             }
             (AssePage::Routines(None), Ok(AsseLoaded::Routines(list))) => {
+                // Routines that no longer exist must not keep queueing history requests.
+                let ids: BTreeSet<&str> = list.iter().map(|r| r.id.as_str()).collect();
+                self.asse.expanded_runs.retain(|id| ids.contains(id.as_str()));
+                self.asse.routine_runs.retain(|id, _| ids.contains(id.as_str()));
                 self.asse.routines = Some(Ok(list));
             }
             (AssePage::Routines(None), Err(e)) => self.asse.routines = Some(Err(e)),
@@ -1016,12 +1056,19 @@ impl State {
     pub fn asse_edit_failed(&mut self, action: &Action, message: &str) -> bool {
         match action {
             Action::AssetCreated { form, .. }
-                if self.asse.inline_add.as_ref().is_some_and(|f| f.form_id == form.id) =>
+                if self.asse.inline_add.as_ref().is_some_and(|f| f.rev() == *form) =>
             {
                 self.asse.inline_error = Some(message.to_string());
                 true
             }
-            Action::AssetUpdated(form) | Action::AssetArchived { form, .. } => {
+            Action::AssetUpdated(form) => {
+                if let Some(editing) = self.asse.editing.as_mut().filter(|f| f.rev() == *form) {
+                    editing.error = Some(message.to_string());
+                    return true;
+                }
+                false
+            }
+            Action::AssetArchived { form, .. } => {
                 if let Some(editing) = self.asse.editing.as_mut().filter(|f| f.form_id == form.id) {
                     editing.error = Some(message.to_string());
                     return true;
@@ -1029,29 +1076,42 @@ impl State {
                 false
             }
             Action::MetricAdded(form) => {
-                if let Some(metric) = self.asse.metric_form.as_mut().filter(|f| f.form_id == form.id) {
+                if let Some(metric) = self.asse.metric_form.as_mut().filter(|f| f.rev() == *form) {
                     metric.error = Some(message.to_string());
                     return true;
                 }
                 false
             }
             Action::LinkAdded(form) => {
-                if let Some(conn) = self.asse.connect.as_mut().filter(|f| f.form_id == form.id) {
+                if let Some(conn) = self.asse.connect.as_mut().filter(|f| f.rev() == *form) {
                     conn.error = Some(message.to_string());
                     return true;
                 }
                 false
             }
-            Action::WinAdded(form)
-            | Action::WinUpdated(Some(form))
-            | Action::WinRemoved { form } => {
+            Action::WinAdded(form) | Action::WinUpdated(Some(form)) => {
+                if let Some(win) = self.asse.win_capture.as_mut().filter(|f| f.rev() == *form) {
+                    win.error = Some(message.to_string());
+                    return true;
+                }
+                false
+            }
+            // Removal concerns the record, not the draft text: match by form id, as on success.
+            Action::WinRemoved { form } => {
                 if let Some(win) = self.asse.win_capture.as_mut().filter(|f| f.form_id == form.id) {
                     win.error = Some(message.to_string());
                     return true;
                 }
                 false
             }
-            Action::RoutineSaved(form) | Action::RoutineRemoved { form } => {
+            Action::RoutineSaved(form) => {
+                if let Some(routine) = self.asse.routine_form.as_mut().filter(|f| f.rev() == *form) {
+                    routine.error = Some(message.to_string());
+                    return true;
+                }
+                false
+            }
+            Action::RoutineRemoved { form } => {
                 if let Some(routine) = self.asse.routine_form.as_mut().filter(|f| f.form_id == form.id) {
                     routine.error = Some(message.to_string());
                     return true;
@@ -1957,12 +2017,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
     }
     root = root.child(tools);
 
-    let list_res = state
-        .asse
-        .list
-        .as_ref()
-        .filter(|(k, _)| k.kind == kind)
-        .map(|(_, res)| res);
+    let list_res = state.visible_asset_list(kind);
     let assets = match list_res {
         Some(Ok(items)) => items,
         Some(Err(_)) => {
@@ -3084,6 +3139,118 @@ mod tests {
         assert_eq!(state.asse.pending_win_scroll, None);
         let wins = state.asse.wins.as_ref().unwrap().1.as_ref().unwrap();
         assert!(wins.iter().any(|w| w.id == target));
+    }
+
+    #[test]
+    fn stale_failure_does_not_mark_revised_draft() {
+        let mut state = State::new();
+        let mut tx = Tx::default();
+
+        // Submit a win, keep editing the same form while the save is pending, then it fails.
+        state.open_win_capture(None, None, &mut tx);
+        state.asse.win_capture.as_mut().unwrap().sentence.text = "Erster Satz".into();
+        let submitted = state.asse.win_capture.as_ref().unwrap().rev();
+        state.asse.win_capture.as_mut().unwrap().sentence.text = "Überarbeiteter Satz".into();
+        assert!(!state.asse_edit_failed(&Action::WinAdded(submitted), "Speichern fehlgeschlagen"));
+        assert_eq!(state.asse.win_capture.as_ref().unwrap().error, None);
+        // The unchanged draft still gets its own error.
+        state.asse.win_capture.as_mut().unwrap().sentence.text = "Erster Satz".into();
+        assert!(state.asse_edit_failed(&Action::WinAdded(submitted), "Speichern fehlgeschlagen"));
+
+        // Same for the inline asset add.
+        let form_id = state.asse.next_form_id();
+        let mut title = TextEdit::default();
+        title.text = "Alt".into();
+        state.asse.inline_add = Some(InlineAdd { form_id, title });
+        let submitted = state.asse.inline_add.as_ref().unwrap().rev();
+        state.asse.inline_add.as_mut().unwrap().title.text = "Neu".into();
+        assert!(!state.asse_edit_failed(
+            &Action::AssetCreated { kind: "produkt".into(), form: submitted },
+            "Fehler"
+        ));
+        assert_eq!(state.asse.inline_error, None);
+    }
+
+    #[test]
+    fn changed_filter_shows_loading_instead_of_other_filters_rows() {
+        let mut state = State::new();
+        state.model.screen = Screen::Asse;
+        state.asse.tab = Tab::Produkte;
+        let prod = Asset { id: "p-1".into(), kind: "produkt".into(), title: "Baustein".into(), ..Default::default() };
+        state.asse.list = Some((
+            ListKey { kind: "produkt".into(), status: None, query: None },
+            Ok(vec![prod]),
+        ));
+        assert!(state.visible_asset_list("produkt").is_some());
+        // Typing a search keeps the previous rows until the narrower list arrives.
+        state.asse.search.text = "Bau".into();
+        assert!(state.visible_asset_list("produkt").is_some());
+        // Another status filter must not show the unfiltered rows.
+        state.asse.status_filter = Some("archiviert".into());
+        assert!(state.visible_asset_list("produkt").is_none());
+
+        state.asse.tab = Tab::Erfolge;
+        state.asse.wins = Some((WinsKey { kind: None, of: None }, Ok(vec![Win::default()])));
+        assert!(state.visible_wins().is_some());
+        state.asse.win_kind_filter = Some("lob".into());
+        assert!(state.visible_wins().is_none());
+    }
+
+    #[test]
+    fn targeted_win_missing_from_cache_waits_for_fresh_wall() {
+        let mut state = State::new();
+        let mut tx = Tx::default();
+        // Live mode: requests are queued, responses arrive later.
+        state.model.screen = Screen::Asse;
+        state.asse.tab = Tab::Erfolge;
+        let win = |id: &str| Win { id: id.into(), sentence: "Satz".into(), kind: "lob".into(), ..Default::default() };
+        state.asse.wins = Some((WinsKey { kind: None, of: None }, Ok(vec![win("w-1")])));
+
+        state.open_asse_deep(Some(Tab::Erfolge), None, Some("w-neu".into()), &mut tx);
+        // The cached wall lacks the backdated win: the target stays pending.
+        assert_eq!(state.asse.pending_win_scroll.as_deref(), Some("w-neu"));
+        assert!(!state.poll_asse(&mut tx));
+        assert_eq!(state.asse.pending_win_scroll.as_deref(), Some("w-neu"));
+
+        // The fresh response holds it: the card is scrolled to.
+        state.asse_loaded(
+            AssePage::Wins { kind: None, of: None },
+            Ok(Loaded::Asse(AsseLoaded::Wins(vec![win("w-1"), win("w-neu")]))),
+        );
+        assert!(state.poll_asse(&mut tx));
+        assert_eq!(state.asse.pending_win_scroll, None);
+
+        // A target the fresh wall does not hold stops waiting.
+        state.open_asse_deep(Some(Tab::Erfolge), None, Some("w-weg".into()), &mut tx);
+        assert_eq!(state.asse.pending_win_scroll.as_deref(), Some("w-weg"));
+        state.asse_loaded(
+            AssePage::Wins { kind: None, of: None },
+            Ok(Loaded::Asse(AsseLoaded::Wins(vec![win("w-1")]))),
+        );
+        state.poll_asse(&mut tx);
+        assert_eq!(state.asse.pending_win_scroll, None);
+    }
+
+    #[test]
+    fn deleted_routine_stops_history_refresh() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.show(Screen::Asse, &mut tx);
+        state.show_asse_tab(Tab::Routinen, &mut tx);
+
+        // r-weg was expanded, then deleted elsewhere.
+        state.asse.expanded_runs.insert("r-1".into());
+        state.asse.expanded_runs.insert("r-weg".into());
+        state.asse.routine_runs.insert("r-weg".into(), Ok(Vec::new()));
+        state.load_asse_active();
+
+        assert!(!state.asse.expanded_runs.contains("r-weg"));
+        assert!(!state.asse.routine_runs.contains_key("r-weg"), "no history request for a deleted routine");
+        assert!(state.asse.expanded_runs.contains("r-1"));
+        assert!(state.asse.routine_runs.contains_key("r-1"));
     }
 
     #[test]

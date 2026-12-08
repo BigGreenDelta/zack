@@ -178,7 +178,7 @@ pub fn wall_view(state: &State, wide: bool) -> El {
 
     let root = col().key("asse-wins-wall").w_full().gap(14.0).child(filters);
 
-    let wins = match state.asse.wins.as_ref().map(|(_, res)| res) {
+    let wins = match state.visible_wins() {
         Some(Ok(list)) => list,
         Some(Err(_)) => {
             return root
