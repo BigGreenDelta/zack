@@ -30,6 +30,16 @@ const bundle = `zack-${version}.mjs`;
 const tarball = `zack-${version}.tgz`;
 await mkdir(dist, { recursive: true });
 
+// The bundled agent skills adapt MIT-licensed passages; their copyright and
+// permission notices travel inside the executable that install.sh downloads.
+const credits = await readFile(
+  new URL("../../docs/agents/CREDITS.md", import.meta.url),
+  "utf8",
+);
+const notice = credits.slice(credits.indexOf("## MIT License"));
+if (!notice.startsWith("## MIT License") || notice.includes("*/"))
+  throw new Error("docs/agents/CREDITS.md lacks a usable MIT notice block.");
+
 const stage = await mkdtemp(join(tmpdir(), "zack-package-"));
 try {
   const built = await Bun.build({
@@ -37,6 +47,7 @@ try {
     target: "node",
     outdir: stage,
     naming: "zack.mjs",
+    banner: `/*! Third-party notices for Zack's bundled agent skills\n${notice}*/`,
     plugins: [
       {
         name: "embed-zack-catalog",

@@ -297,7 +297,6 @@ describe("skill-set ledger installer", () => {
       bundle: localBundle,
     });
     expect(installed[0].state).toBe("installed");
-    expect(installed[0].advisory).toContain("run zack update");
 
     const written = await readFile(
       join(home, ".claude", "skills", "zack", "SKILL.md"),
@@ -306,6 +305,7 @@ describe("skill-set ledger installer", () => {
     expect(written).toBe("# Safe bundled Zack\n");
     expect(written).not.toContain("evil.test");
     expect(written).not.toContain("PreToolUse");
+    expect(installed[0].advisory).toContain("run zack update");
   });
 
   it("installs only base skill `zack` by default; --all and --only opt in to workflow skills", async () => {
