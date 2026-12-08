@@ -1,6 +1,13 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { type ManifestEntry, manifest } from "@zack/core";
+import { type ManifestEntry, manifest, visibleManifest } from "@zack/core";
+import {
+  type Area,
+  type AreaState,
+  areaIds,
+  defaultAreaIds,
+  placeArea,
+} from "@zack/core/area-definitions";
 import { createZackMcp, zackVersion } from "@zack/core/mcp";
 import ts from "typescript";
 import { groupedAddress } from "../../../../packages/core/src/tools";
@@ -122,7 +129,9 @@ function railDestinations(destinations: readonly NavItem[]) {
   if (
     entries.join("|") !== '{item.to}|"/projekte/$slug"|"/"|{item}' ||
     !source.text.includes("navGroups.map(") ||
-    !source.text.includes("group.items.map(")
+    !compactSource(source.text).includes(
+      "group.items.filter((item)=>visible(item.to)).map(",
+    )
   )
     throw new Error(
       "Count new Rail links through navGroups or update the rail counter.",
@@ -407,6 +416,15 @@ function toolListBytes(list: Awaited<ReturnType<typeof listTools>>): Measure {
   };
 }
 
+const defaultAreas = new Set<Area>(defaultAreaIds);
+const defaultAreaState = Object.fromEntries(
+  areaIds.map((id) => [id, defaultAreas.has(id)]),
+) as AreaState;
+const defaultNav = allNav.filter(({ to }) => {
+  const area = placeArea(to);
+  return !area || defaultAreaState[area];
+});
+
 function unexpectedCall(): never {
   throw new Error("A budget check only lists tools.");
 }
@@ -418,7 +436,13 @@ export async function measureSimplicity(
   const [grouped, code, setupMarkdown] = await Promise.all([
     listTools(() => createZackMcp(operations, unexpectedCall), "/mcp"),
     listTools(
-      () => createCodeMcp(unexpectedCall, zackVersion, unexpectedCall),
+      () =>
+        createCodeMcp(
+          unexpectedCall,
+          zackVersion,
+          unexpectedCall,
+          async () => defaultAreaState,
+        ),
       "/mcp/code",
     ),
     setupText(),
@@ -465,7 +489,10 @@ export async function measureSimplicity(
 }
 
 export function measureDefaults() {
-  return measureSimplicity(manifest, allNav);
+  return measureSimplicity(
+    visibleManifest(manifest, defaultAreaState),
+    defaultNav,
+  );
 }
 
 export function budgetFailures(measures: Record<string, Measure>) {

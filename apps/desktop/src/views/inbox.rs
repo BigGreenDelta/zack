@@ -21,7 +21,9 @@ const THRESHOLD: f32 = 96.0;
 
 pub fn view(state: &State, look: Look) -> El {
     let cards = state.model.inbox();
-    let waiting = cards.len();
+    let review = state.model.data.as_ref().and_then(|data| data.area_review.clone());
+    let has_review = review.is_some();
+    let waiting = cards.len() + usize::from(has_review);
     let mut squares = row().gap(4.0).pb(6.0);
     for index in 0..waiting.min(12) {
         squares = squares.child(
@@ -50,12 +52,23 @@ pub fn view(state: &State, look: Look) -> El {
         .min_h(0.0)
         .child(head)
         .child(cards::switch(state));
-    // Where the last answer went, right above the next card.
-    if let Some(receipt) = cards::receipt(state).filter(|_| !state.inbox_ui.notiert) {
-        column = column.child(receipt);
-    }
     if state.inbox_ui.notiert {
         return wrap(column.child(cards::records(state, look)));
+    }
+    if let Some(id) = review {
+        let dismiss = ghost("review-areas-dismiss", "Erledigt", None, move |state, tx| {
+            state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
+        }).disabled(state.pending.is_some());
+        column = column.child(col().w_full().gap(10.0).padding(20.0)
+            .child(label("Bereiche prüfen", PANEL, text_1()))
+            .child(label("Wir empfehlen Zeit, Wiki, Ideen und Agent-Ausführung. Die übrigen Bereiche kannst du in den Einstellungen ausschalten.", BODY, text_2()).wrap())
+            .child(row().gap(8.0)
+                .child(ghost("review-areas-settings", "Einstellungen öffnen", None, State::open_settings))
+                .child(dismiss)));
+    }
+    // Where the last answer went, right above the next card.
+    if let Some(receipt) = cards::receipt(state) {
+        column = column.child(receipt);
     }
     if newer > 0 {
         let notice = if newer == 1 {
@@ -66,7 +79,7 @@ pub fn view(state: &State, look: Look) -> El {
         column = column.child(row().px(16.0).pb(8.0).child(label(notice, META, text_2())));
     }
     let Some(item) = cards.first().copied() else {
-        if newer > 0 && state.flight.is_none() && state.undo.is_none() {
+        if (has_review || newer > 0) && state.flight.is_none() && state.undo.is_none() {
             return wrap(column);
         }
         let mut empty = super::empty("Alles erledigt.", "inbox-empty");
@@ -84,7 +97,7 @@ pub fn view(state: &State, look: Look) -> El {
     // The card sits in the flow and sizes the stack; the cards behind it peek out underneath.
     let mut stack = col().key("inbox-stack").w_full().min_h(0.0).shrink().px(16.0).pb(26.0);
     for (depth, inset) in [(2usize, 32.0), (1, 16.0)] {
-        if waiting > depth {
+        if cards.len() > depth {
             stack = stack.child(tile(
                 el().pin(Some(16.0 + inset), Some(0.0), Some(16.0 + inset), Some(26.0 - inset * 0.8))
                     .radius(26.0),

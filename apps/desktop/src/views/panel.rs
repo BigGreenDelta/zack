@@ -73,7 +73,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     body = body.child(people(state, task)).child(fields(state, task)).child(actions(state, panel))
         .children(super::task_detail::creator(state, task));
     body = body.child(super::task_detail::links(state, panel));
-    body = body.children(super::task_detail::run_section(state, panel.extra.runs.as_ref(), false))
+    body = body.children(state.area_on("runner").then(|| super::task_detail::run_section(state, panel.extra.runs.as_ref(), false)).flatten())
         .child(comments(state, panel))
         .child(super::task_detail::history(state, panel));
     // In the sheet's content column; Enter sends, Shift+Enter breaks the line.

@@ -3,6 +3,8 @@ import {
   type Db,
   type EventBus,
   type Extractor,
+  isAreaOn,
+  OpError,
   schema,
 } from "@zack/core";
 import {
@@ -40,7 +42,7 @@ import {
 } from "./client";
 import type { SlackConfig } from "./config";
 import { createUserLookup, unmappedHint } from "./identity";
-import { once, postOnce, RetryLater } from "./outbox";
+import { once, postOnce, RetryLater, requireSlackDelivery } from "./outbox";
 
 export type Runtime = { db: Db; bus: EventBus };
 export type SlackDeps = {
@@ -204,7 +206,7 @@ class StreamWriter {
       ...(update.output ? { output: update.output.slice(0, 200) } : {}),
     };
     this.chain = this.chain.then(async () => {
-      if (this.disabled) return;
+      if (this.disabled || !(await isAreaOn(this.db, "slack"))) return;
       if (!this.ts) {
         try {
           const key = `stream:${this.turnId}`;
@@ -256,7 +258,8 @@ class StreamWriter {
   }
 
   private async flush() {
-    if (!this.ts || !this.pending.length) return;
+    if (!this.ts || !this.pending.length || !(await isAreaOn(this.db, "slack")))
+      return;
     const chunks = this.pending.splice(0);
     try {
       await this.client.appendStream(this.target.channel, this.ts, chunks);
@@ -276,6 +279,7 @@ class StreamWriter {
   async finish(markdown: string, blocks: Block[], key: string) {
     await this.chain;
     clearTimeout(this.timer);
+    await requireSlackDelivery(this.db);
     if (!this.ts) throw new Error("No stream.");
     const ts = this.ts;
     const chunks = this.pending.splice(0);
@@ -356,9 +360,11 @@ export async function runTurn(
   payload: TurnPayload,
 ): Promise<boolean> {
   const { db } = runtime;
+  await requireSlackDelivery(db);
   const client = slackClient(config);
   const lookup = createUserLookup(db, client, config, payload.team);
   const { actor: requester } = await lookup(payload.user);
+  await requireSlackDelivery(db);
   if (!requester) {
     await privateReply(db, client, `hint:${job.id}`, payload, unmappedHint);
     return true;
@@ -417,6 +423,7 @@ export async function runTurn(
         .update(schema.agentSession)
         .set({ stopRequestedAt: null })
         .where(eq(schema.agentSession.id, session.id));
+      await requireSlackDelivery(db);
       await acknowledge(client, payload);
       await startTurn(
         db,
@@ -454,9 +461,15 @@ export async function runTurn(
       attachments,
       signal: controller.signal,
       onProgress: (update) => writer.progress(update),
-    }).catch((error: unknown) => {
+    }).catch(async (error: unknown) => {
       // A newer run of this session took over: it answers, this one stops.
       if (error instanceof Superseded) throw new RetryLater(30);
+      if (
+        error instanceof OpError &&
+        error.code === "area_disabled" &&
+        !(await isAreaOn(db, "slack"))
+      )
+        throw new RetryLater(3);
       throw error;
     });
     // Extractions still running: a durable job delivers their cards once,
@@ -479,6 +492,7 @@ export async function runTurn(
           })),
         )
         .onConflictDoNothing();
+    await requireSlackDelivery(db);
     const answer = linkTasks(result.answer, config);
     // An earlier attempt (before a manual retry) may have delivered this
     // answer in its own stream: reconcile its marker before posting anything.
@@ -513,6 +527,7 @@ export async function runTurn(
         // through its metadata on a retry.
       }
     }
+    await requireSlackDelivery(db);
     await postOnce(db, client, `answer:${turnId}`, {
       channel: payload.channel,
       thread_ts: payload.root,
