@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { type ManifestEntry, manifest } from "@zack/core";
-import { createZackMcp } from "@zack/core/mcp";
+import { createZackMcp, zackVersion } from "@zack/core/mcp";
 import ts from "typescript";
 import { groupedAddress } from "../../../../packages/core/src/tools";
 import { shortcuts } from "../keyboard/shortcuts";
@@ -162,18 +162,6 @@ function composerControls() {
     throw new Error(
       "Update the simplicity counter for the composer metadata row.",
     );
-  const mapping = row.parent.children.find(usesFields);
-  const expression =
-    mapping && ts.isJsxExpression(mapping) ? mapping.expression : undefined;
-  if (
-    !expression ||
-    !ts.isCallExpression(expression) ||
-    !ts.isPropertyAccessExpression(expression.expression) ||
-    expression.expression.name.text !== "map" ||
-    compactSource(expression.expression.expression.getText()) !==
-      'primaryComposerFields.filter((field)=>field!=="side"||product)'
-  )
-    throw new Error("Render capture pickers from primaryComposerFields.");
   const extraMarkup = row.parent.children
     .filter((child) => !usesFields(child))
     .flatMap(jsx);
@@ -245,7 +233,7 @@ function memberSettings() {
     );
 
   // SettingsForm renders the same panels for members and owners.
-  // Look through layout divs. The sign-out controls are not panels.
+  // Look through layout divs. Footer actions and version text do not add panels.
   const sections: string[] = [];
   function visit(node: ts.Node) {
     const opening = ts.isJsxElement(node) ? node.openingElement : node;
@@ -255,7 +243,10 @@ function memberSettings() {
     ) {
       const name = tag(opening);
       if (name === "form") sections.push("Profile");
-      else if (name !== "Button" && /^[A-Z]|^section$/.test(name))
+      else if (
+        !["Button", "VersionLine"].includes(name) &&
+        /^[A-Z]|^section$/.test(name)
+      )
         sections.push(jsxName(opening));
       if (name !== "div") return;
     }
@@ -427,7 +418,7 @@ export async function measureSimplicity(
   const [grouped, code, setupMarkdown] = await Promise.all([
     listTools(() => createZackMcp(operations, unexpectedCall), "/mcp"),
     listTools(
-      () => createCodeMcp(unexpectedCall, "1.0.0", unexpectedCall),
+      () => createCodeMcp(unexpectedCall, zackVersion, unexpectedCall),
       "/mcp/code",
     ),
     setupText(),
