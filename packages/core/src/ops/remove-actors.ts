@@ -7,17 +7,10 @@ import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
-import {
-  actorRef,
-  getActor,
-  human,
-  notify,
-  owner,
-  reviewers,
-  stamp,
-} from "./fields.ts";
+import { actorRef, getActor, human, notify, owner, stamp } from "./fields.ts";
 
 import { rerouteUnavailableHandoffs } from "./requests.ts";
+import { draftRecipient, moveDraft } from "./tasks.ts";
 
 const taskRef = (task: { num: number }) => `Z-${task.num}`;
 
@@ -83,8 +76,16 @@ async function assignmentPlan(
   plan.remove("inbox_item", cards);
   plan.add("moved", "task", tasks.map(taskRef), async () => {
     for (const task of tasks) {
+      // The same rule as task.assign: the draft takes its new role's expiry
+      // and goes to that role's recipient.
+      const { expiresAt } = await moveDraft(ctx, task, {
+        status: task.status,
+        sourceId: task.sourceId,
+        assignee,
+      });
       const updated = await ctx.audit.update("task", task, {
         assigneeId: assignee?.id ?? null,
+        expiresAt,
         status:
           task.status === "doing" || (task.status === "review" && !assignee)
             ? "todo"
@@ -93,7 +94,7 @@ async function assignmentPlan(
         updatedAt: stamp(ctx),
       });
       if (updated.status === "draft") {
-        const recipient = await reviewers(ctx, updated);
+        const recipient = await draftRecipient(ctx, updated);
         await notify(
           ctx,
           updated,

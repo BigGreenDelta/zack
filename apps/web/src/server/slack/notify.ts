@@ -1,13 +1,17 @@
 import {
   type Actor,
   canSeeRequestTask,
+  inboxRoleSql,
   invokeOp,
   isAreaOn,
   requestArea,
   schema,
+  taskIsRecord,
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
-import { eq, sql } from "drizzle-orm";
+import { waitingCards } from "@zack/core/inbox-cards";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
 import { type Block, escapeSlack, slackClient } from "./client";
 import type { SlackConfig } from "./config";
@@ -22,8 +26,24 @@ const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
   timeZone: tz(),
 });
 
+const queuedCreator = alias(schema.actor, "queued_creator");
+const queuedAssignee = alias(schema.actor, "queued_assignee");
+
 /** Queues one DM job per new inbox item or resolved blocker; the job id dedupes. */
 export async function scanNotifications(runtime: Runtime) {
+  // An agent's own record waits for nobody, so it is never queued.
+  const records = runtime.db
+    .select({ id: schema.inboxItem.id })
+    .from(schema.inboxItem)
+    .innerJoin(schema.task, eq(schema.task.id, schema.inboxItem.taskId))
+    .innerJoin(queuedCreator, eq(queuedCreator.id, schema.task.creatorId))
+    .leftJoin(queuedAssignee, eq(queuedAssignee.id, schema.task.assigneeId))
+    .where(
+      and(
+        isNull(schema.inboxItem.clearedAt),
+        sql`${inboxRoleSql(schema.inboxItem.kind, schema.task, queuedCreator, queuedAssignee)} = 'record'`,
+      ),
+    );
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
     select case
@@ -37,6 +57,7 @@ export async function scanNotifications(runtime: Runtime) {
     where i.cleared_at is null
       and i.created_at > now() - interval '2 hours'
       and a.kind = 'human' and a.disabled_at is null
+      and i.id not in (${records})
     on conflict do nothing`);
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
@@ -275,6 +296,8 @@ export async function runNotify(
           ];
           break;
         case "draft":
+          // An agent's own record waits for nobody: listed in Zack, not sent.
+          if (await taskIsRecord(db, task)) return true;
           lines = [`*Entwurf*${from}: ${ref}`];
           buttons = [
             {
@@ -532,8 +555,21 @@ type TaskCard = {
   priority: string;
   blocker?: string | null;
 };
-type InboxCard = { kind: string; task: number | null; title: string | null };
+type InboxCard = {
+  kind: string;
+  task: number | null;
+  title: string | null;
+  requestId: string | null;
+  card: string;
+  role: "blocker" | "record";
+};
 const inboxLabel: Record<string, string> = {
+  request: "Frage",
+  time_submitted: "Stundenzettel",
+  experiment_due: "Experiment",
+  idea_revisit: "Idee",
+  idea_draft: "Idee",
+  idea_suggestion: "Vorschlag",
   assigned: "neu",
   draft: "Entwurf",
   expiry: "läuft ab",
@@ -543,7 +579,7 @@ const inboxLabel: Record<string, string> = {
   mention: "erwähnt",
 };
 
-async function today(runtime: Runtime, actor: Actor) {
+export async function today(runtime: Runtime, actor: Actor) {
   const ctx = {
     ...runtime,
     actor,
@@ -557,15 +593,15 @@ async function today(runtime: Runtime, actor: Actor) {
       statuses: ["doing", "todo"],
       limit: 15,
     }) as Promise<TaskCard[]>,
+    // The same listing as the web Inbox, so the digest counts its pile.
     invokeOp(ctx, "inbox.list", {
-      limit: 50,
       includeAllKinds: true,
     }) as Promise<InboxCard[]>,
   ]);
   return { tasks, inbox };
 }
 
-function todayBlocks(
+export function todayBlocks(
   config: SlackConfig,
   { tasks, inbox }: Awaited<ReturnType<typeof today>>,
 ) {
@@ -583,7 +619,8 @@ function todayBlocks(
         : "*Heute*\nNichts auf deiner Liste.",
     },
   });
-  const waiting = inbox.filter((item) => item.task);
+  // The cards in the person's pile (inbox-cards.ts), one line each.
+  const waiting = waitingCards(inbox);
   blocks.push({
     type: "section",
     text: {
@@ -591,10 +628,15 @@ function todayBlocks(
       text: waiting.length
         ? `*Wartet auf dich (${waiting.length})*\n${waiting
             .slice(0, 8)
-            .map(
-              (item) =>
-                `• ${inboxLabel[item.kind] ?? item.kind}: ${mrkdwnTask(config, { num: item.task as number, title: item.title ?? "" })}`,
-            )
+            .map(({ rows: [item] }) => {
+              const label = inboxLabel[item.kind] ?? item.kind;
+              const title = escapeSlack(item.title ?? label);
+              if (item.task != null)
+                return `• ${label}: ${mrkdwnTask(config, { num: item.task, title: item.title ?? "" })}`;
+              if (item.requestId)
+                return `• ${label}: <${config.appUrl}/inbox?r=${item.requestId}|${title}>`;
+              return `• ${label}: <${config.appUrl}/inbox|${title}>`;
+            })
             .join("\n")}`
         : "*Posteingang*\nLeer.",
     },
@@ -617,7 +659,7 @@ export async function runDigest(
   const data = await today(runtime, actor);
   await postOnce(runtime.db, client, job.id, {
     channel,
-    text: `Heute ${data.tasks.length} Aufgaben, ${data.inbox.length} im Posteingang.`,
+    text: `Heute ${data.tasks.length} Aufgaben, ${waitingCards(data.inbox).length} im Posteingang.`,
     blocks: [
       ...todayBlocks(config, data),
       {
