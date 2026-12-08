@@ -172,10 +172,37 @@ const known: Known[] = [
   ],
   [/^This actor is disabled/, "Dein Zugang ist deaktiviert. Frag den Inhaber."],
   [
+    /^Answer options must be distinct/,
+    "Antwortoptionen müssen unterschiedlich sein.",
+  ],
+  [
+    /^options(?:\.\d+)?:.*(?:too big|<=120|at most 120)/i,
+    "Eine Antwortoption ist zu lang (höchstens 120 Zeichen).",
+  ],
+  [/^title: Too small/, "Gib zuerst einen Titel ein."],
+  [
+    /^Choose a valid IANA time zone/,
+    "Unbekannte Zeitzone. Verwende z. B. Europe/Berlin.",
+  ],
+  [
     /^(Task|Project|Document|Actor|Comment|Agent|Token|Source|File|Event)[\w ]* not found/,
     "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
   ],
 ];
+
+const germanField: Record<string, string> = {
+  Title: "Titel",
+  Body: "Details",
+  Comment: "Kommentar",
+  "Timeline title": "Titel",
+  "Timeline body": "Beschreibung",
+  Status: "Stand",
+  Document: "Dokument",
+  "Document title": "Dokumenttitel",
+  "Idea title": "Ideentitel",
+  "Idea summary": "Kurzbeschreibung",
+  "Idea notes": "Notizen",
+};
 
 const byCode: Record<ErrorCode, string> = {
   unauthorized: "Bitte neu anmelden.",
@@ -207,11 +234,22 @@ export function translateError(
   message: string,
   hint?: string,
 ) {
-  const long = /^Too long: (\d+)\/(\d+)\./.exec(message);
-  if (long)
-    return hint?.startsWith("Rewrite")
-      ? `Zu lang: ${long[1]}/${long[2]} Zeichen. Als höchstens 4 Stichpunkte schreiben.`
-      : `Zu lang: ${long[1]}/${long[2]} Zeichen. Bitte kürzen.`;
+  const long =
+    /^(?:(Title|Body|Comment|Timeline title|Timeline body|Status|Document|Document title|Idea title|Idea summary|Idea notes) is too long|Too long): (\d+)\/(\d+)/.exec(
+      message,
+    );
+  if (long) {
+    const fieldName = long[1] ? germanField[long[1]] : null;
+    const count = Number(long[2]);
+    const cap = Number(long[3]);
+    const over = count - cap;
+    const subject = fieldName ? `${fieldName} zu lang` : "Zu lang";
+    if (hint?.startsWith("Rewrite"))
+      return `${subject}: ${count}/${cap} Zeichen. Als höchstens 4 Stichpunkte schreiben.`;
+    return over > 0
+      ? `${subject}: ${count}/${cap} Zeichen. Kürze um ${over} Zeichen.`
+      : `${subject}: ${count}/${cap} Zeichen. Bitte kürzen.`;
+  }
   for (const [pattern, text] of known) {
     const match = pattern.exec(message);
     if (match) return typeof text === "string" ? text : text(match);

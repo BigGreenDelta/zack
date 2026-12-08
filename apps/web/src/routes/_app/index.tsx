@@ -3,7 +3,6 @@ import { useMemo } from "react";
 import { opQuery } from "../../lib/api";
 import { FirstSteps } from "../../shell/FirstSteps";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-import { TranscriptButton } from "../../sources/TranscriptDrop";
 import { DayBar } from "../../tasks/DayBar";
 import { isoDate, type TaskCard, type TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
@@ -63,7 +62,6 @@ function Heute() {
     <PageColumn>
       <PageHeader
         title="Heute"
-        actions={<TranscriptButton />}
         meta={
           // Server and browser may sit in different time zones around midnight.
           <time suppressHydrationWarning>{longDate.format(new Date())}</time>

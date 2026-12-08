@@ -268,7 +268,13 @@ function RevertDialog({
  * The audit trail, newest first, grouped by day. Humans and agents look
  * different; every entry can be opened and reverted.
  */
-export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
+export function HistoryFeed({
+  actor,
+  project,
+  agentsOnly,
+  from,
+  to,
+}: HistoryFilters) {
   const {
     data,
     isPending,
@@ -277,7 +283,7 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
-  } = useInfiniteQuery(historyQuery({ actor, project, agentsOnly }));
+  } = useInfiniteQuery(historyQuery({ actor, project, agentsOnly, from, to }));
   const actors = useActors();
   const { byId: projects } = useProjects();
   const tasks = useTaskIndex();

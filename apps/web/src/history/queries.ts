@@ -6,6 +6,8 @@ export type HistoryFilters = {
   actor?: string;
   project?: string;
   agentsOnly?: boolean;
+  from?: string;
+  to?: string;
 };
 
 export function historyQuery(filters: HistoryFilters) {

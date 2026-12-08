@@ -241,6 +241,11 @@ export function TaskList({
     act((task) => shell.openPicker("project", task)),
     on,
   );
+  useShortcut(
+    "task.due",
+    act((task) => shell.openPicker("due", task)),
+    on,
+  );
 
   if (!items.length)
     return (

@@ -51,7 +51,7 @@ function GlobalShortcuts() {
     scope: "*",
   });
   useShortcut("search", () => shell.setPaletteOpen(true), both);
-  useShortcut("newTask", newTask, both);
+  useShortcut("newTask", () => newTask({ instant: true }), both);
   useShortcut("help", () => shell.setHelpOpen(true), both);
   useShortcut("rail", toggleRail, both);
   useShortcut(
