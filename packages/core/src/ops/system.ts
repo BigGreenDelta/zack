@@ -720,6 +720,15 @@ const revert = defineOp({
     if (previous) conflict("This event has already been reverted.");
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
+    // A page's links come from its text and its accepted Verlauf entries.
+    const linkedDocs = new Set<string>();
+    for (const { entity, id, before, after } of event.changes) {
+      if (entity === "doc") linkedDocs.add(id);
+      const entryDoc = (before ?? after)?.docId;
+      if (entity === "doc_entry" && typeof entryDoc === "string")
+        linkedDocs.add(entryDoc);
+    }
+    for (const docId of linkedDocs) await syncDocLinks(ctx, docId);
     for (const { entity, id, before, after } of event.changes) {
       if (!before) continue;
       try {
@@ -760,9 +769,6 @@ const revert = defineOp({
         if (entity === "portfolio_link") {
           await validateRef(ctx, String(before.from), true);
           await validateRef(ctx, String(before.to), true);
-        }
-        if (entity === "doc") {
-          await syncDocLinks(ctx, id);
         }
         if (entity === "win" && before.of && !before.removedAt)
           await validateRef(ctx, String(before.of), true);
