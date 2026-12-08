@@ -186,9 +186,30 @@ it("applies personal defaults and lets only the original worker resume a waiting
   const retry = await callOp(ctx(agent, 49), "run.continue", lease);
   expect(retry).toMatchObject({ answer: "PDF", leaseRemainingMs: 40_000 });
   expect(retry.turnLeaseId).not.toBe(resumed.turnLeaseId);
-  await callOp(ctx(agent, 50), "run.finish", {
+  const reason = "Das Arbeitsverzeichnis der Sitzung fehlt.";
+  expect(
+    await callOp(ctx(agent, 50), "run.finish", {
+      ...lease,
+      turnLeaseId: retry.turnLeaseId ?? undefined,
+      outcome: "blocked",
+      evidence: reason,
+    }),
+  ).toMatchObject({
+    state: "needs_input",
+    resumeAnswer: "PDF",
+    externalRef: "session-1",
+    summary: reason,
+    endedAt: null,
+  });
+  expect(
+    (await callOp(ctx(agent, 51), "worker.queue", workerId(worker))).waiting,
+  ).toContainEqual(expect.objectContaining({ id: run.id, ready: false }));
+  await callOp(ctx(agent, 90), "worker.pulse", worker);
+  const restored = await callOp(ctx(agent, 91), "run.continue", lease);
+  expect(restored).toMatchObject({ answer: "PDF", externalRef: "session-1" });
+  await callOp(ctx(agent, 92), "run.finish", {
     ...lease,
-    turnLeaseId: retry.turnLeaseId ?? undefined,
+    turnLeaseId: restored.turnLeaseId ?? undefined,
     outcome: "done",
     evidence: "PDF geprüft",
   });

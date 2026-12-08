@@ -238,7 +238,7 @@ const queue = defineOp({
         task: s.task.num,
         harness: sql<string>`coalesce(${s.agentRun.harness}, ${s.agentRun.executor}::text)`,
         cancelRequestedAt: s.agentRun.cancelRequestedAt,
-        ready: sql<boolean>`${s.agentRun.resumeAnswer} is not null`,
+        ready: sql<boolean>`${s.agentRun.resumeAnswer} is not null and ${s.agentRun.leaseUntil} <= ${stamp(ctx)}`,
       })
       .from(s.agentRun)
       .innerJoin(s.task, eq(s.task.id, s.agentRun.taskId))

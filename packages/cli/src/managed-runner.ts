@@ -446,7 +446,8 @@ export async function runManaged(
           ...blocked("Auf dem Arbeitsbranch fehlt ein Commit."),
           branch,
         };
-    } catch {
+    } catch (error) {
+      if (!started && error instanceof Usage) result = blocked(error.message);
       if (started && !runSignal.aborted)
         result = blocked(
           "Der Harness-Lauf ist fehlgeschlagen. Prüfe die lokale Sitzung.",
@@ -545,7 +546,11 @@ export async function runManaged(
       if (!run?.answer || !run.externalRef) continue;
       track(run, waiting.task, requestStarted, async () => {
         const { workspace } = saved;
-        const cwd = await realpath(workspace.cwd);
+        const cwd = await realpath(workspace.cwd).catch(() => {
+          throw new Usage(
+            "Das Arbeitsverzeichnis der Sitzung ist nicht erreichbar.",
+          );
+        });
         const roots = [await realpath(root), ...config.allowedDirectories];
         if (
           !roots.some((path) => within(path, cwd)) ||

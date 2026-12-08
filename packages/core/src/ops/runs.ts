@@ -478,12 +478,29 @@ const finish = defineOp({
       validation("Request cancellation before acknowledging it.");
     if (
       !cancelled &&
+      outcome === "blocked" &&
+      run.workerId &&
+      !run.launchedAt &&
+      run.resumeAnswer &&
+      run.externalRef
+    )
+      return ctx.audit.update("agent_run", run, {
+        state: "needs_input",
+        summary: evidence,
+        finalMessage,
+        outputTail,
+        evidence,
+      });
+
+    if (
+      !cancelled &&
       outcome === "needs_input" &&
       run.workerId &&
       (externalRef ?? run.externalRef)
     ) {
       return ctx.audit.update("agent_run", run, {
         state: "needs_input",
+        leaseUntil: stamp(ctx),
         externalRef,
         summary: evidence,
         finalMessage,
@@ -656,6 +673,7 @@ const continueRun = defineOp({
       !run.workerId ||
       !run.externalRef ||
       !run.resumeAnswer ||
+      !leaseExpired(ctx, run) ||
       run.state !== "needs_input" ||
       run.endedAt
     )
