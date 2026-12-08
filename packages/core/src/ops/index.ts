@@ -4,6 +4,7 @@ import { writeTransaction } from "../db/index.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { serverKey } from "../sealed.ts";
 import { audit, overview } from "../time/audit.ts";
 import { timeExport } from "../time/export.ts";
 import { gridOps } from "../time/grid.ts";
@@ -22,7 +23,6 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
-import { configuredStore } from "./key-bundles.ts";
 import { keyOps } from "./keys.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
@@ -91,6 +91,14 @@ export const manifest: ManifestEntry[] = operations.map((op) => ({
 export function normalizeOpError(error: unknown, name?: string): OpError {
   if (error instanceof OpError) return error;
   if (error instanceof z.ZodError) {
+    if (
+      name &&
+      ["key.import", "key.set", "key.fetch", "key.reveal"].includes(name)
+    )
+      return new OpError(
+        "validation",
+        "Invalid private key input. Check field names, value size and the operation schema.",
+      );
     const issue = error.issues[0];
     return new OpError(
       "validation",
@@ -149,7 +157,7 @@ export async function invokeOpWithEvents(
         : 'Read docs.get with {"name":"operations"} or GET /api/v1/ops to choose an operation.',
     );
   }
-  if (name.startsWith("key.")) configuredStore();
+  if (name.startsWith("key.")) serverKey();
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
   if (ctx.readonly && operation.kind !== "read")

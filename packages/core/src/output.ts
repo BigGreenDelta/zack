@@ -261,6 +261,11 @@ export function formatResult(
       )
       .join("\n");
   if (isRecord(data)) {
+    if (
+      (name === "key.request" || name === "key.status") &&
+      typeof data.summary === "string"
+    )
+      return `${data.summary} Auftrag ${data.id}.`;
     if (name === "request.list") {
       const rows = recordRows(data.requests);
       return [

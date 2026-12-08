@@ -28,20 +28,54 @@ function useReply(id: string) {
   });
 }
 
+function KeyOutcome({ batch }: { batch: string }) {
+  const { data } = useQuery(opQuery("key.status", { id: batch }));
+  return data ? <p>{data.summary}</p> : null;
+}
+
 function ApprovalReply({ row }: { row: Request }) {
   const reply = useReply(row.id);
+  const review = row.approval?.review;
+  const [selected, setSelected] = useState<string[]>(review?.keys ?? []);
   if (!row.approval?.payload)
     return <p>Bitte lass die Freigabe erneut anfragen.</p>;
   if (row.state === "fallback")
     return <p>Freigabe abgelaufen. Der Schritt bleibt angehalten.</p>;
   return (
     <div className="grid gap-2">
+      {review && (
+        <fieldset>
+          <legend>Für das Programm freigeben</legend>
+          {review.keys.map((name) => (
+            <label key={name} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={selected.includes(name)}
+                onChange={(event) => {
+                  const checked = event.currentTarget.checked;
+                  setSelected((current) =>
+                    checked
+                      ? [...current, name]
+                      : current.filter((n) => n !== name),
+                  );
+                }}
+              />
+              {name}
+            </label>
+          ))}
+        </fieldset>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button
           className="min-h-10"
           variant="primary"
-          disabled={reply.isPending}
-          onClick={() => reply.mutate({ verdict: "yes" })}
+          disabled={reply.isPending || (!!review && !selected.length)}
+          onClick={() =>
+            reply.mutate({
+              verdict: "yes",
+              ...(review ? { approvedKeys: selected } : {}),
+            })
+          }
         >
           Ja, freigeben
         </Button>
@@ -491,6 +525,12 @@ export function RequestLog({ task }: { task?: number }) {
                   ? " · Wartet"
                   : ""}
             </p>
+            {row.approval?.review && (
+              <KeyOutcome batch={row.approval.review.batch} />
+            )}
+            {row.approval?.review && row.selections && (
+              <p>Ausgewählt: {row.selections.join(", ") || "keine"}</p>
+            )}
             {row.answer && <p>{row.answer}</p>}
             {row.evidence && (
               <p className="text-meta text-text-2">Beleg · {row.evidence}</p>

@@ -1,0 +1,389 @@
+import { randomUUID } from "node:crypto";
+import { and, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
+import {
+  actor,
+  agentRun,
+  keyBundle,
+  keyLease,
+  type request,
+  worker,
+} from "../db/schema.ts";
+import { forbidden, found, validation } from "../errors.ts";
+import { freezeApproval } from "./approval-action.ts";
+import { defineOp, type RunContext } from "./define.ts";
+import { getTask, recordId, taskRef } from "./fields.ts";
+import { minutes, standing } from "./key-bundles.ts";
+import {
+  assertRequestTaskAvailable,
+  assertRequestTaskVisible,
+} from "./request-access.ts";
+import { effectiveActionMode } from "./request-policy.ts";
+import { requestLine, requestText } from "./request-text.ts";
+import { limitRequests, notifyOwner } from "./requests.ts";
+
+type Lease = typeof keyLease.$inferSelect;
+type Bundle = typeof keyBundle.$inferSelect;
+type Person = typeof actor.$inferSelect;
+type Part = { lease: Lease; bundle: Bundle };
+const personOf = (p: Person) => (p.kind === "human" ? p.id : p.ownerId);
+async function parts(ctx: RunContext, batch: string) {
+  return ctx.db
+    .select({ lease: keyLease, bundle: keyBundle })
+    .from(keyLease)
+    .innerJoin(keyBundle, eq(keyBundle.id, keyLease.bundleId))
+    .where(eq(keyLease.batchId, batch))
+    .orderBy(keyBundle.name);
+}
+async function card(
+  ctx: RunContext,
+  reviewer: string,
+  stage: "person" | "owner",
+  items: Part[],
+  recipient: Person,
+) {
+  const { lease: first } = items[0];
+  const human = found(
+    await ctx.db.query.actor.findFirst({ where: eq(actor.id, reviewer) }),
+    "Reviewer",
+  );
+  if (human.kind !== "human" || human.disabledAt)
+    forbidden("The addressed person is unavailable.");
+  await assertRequestTaskVisible(
+    { ...ctx, actor: human },
+    first.context.taskId,
+  );
+  const keys = items.flatMap((p) => p.lease.selected);
+  const target =
+    stage === "person"
+      ? `Dein Agent @${recipient.handle} möchte ${keys.length} Schlüssel`
+      : `Schlüssel für @${recipient.handle} freigeben`;
+  const values: Record<string, string | number> = {
+    auftrag: first.batchId,
+    grund: first.context.reason,
+    minuten: first.minutes,
+    maschine: first.machine ?? "Nicht angegeben",
+    empfaenger: recipient.handle,
+    person: first.personId,
+    task: first.context.taskId ?? "",
+    run: first.context.runId ?? "",
+    worker: first.scope.workerId ?? "",
+  };
+  for (const [i, { lease, bundle }] of items.entries()) {
+    const owner = found(
+      await ctx.db.query.actor.findFirst({
+        where: eq(actor.id, bundle.ownerId),
+      }),
+      "Bundle owner",
+    );
+    values[`umfang-${i + 1}`] =
+      `${bundle.name} (Revision ${lease.revision}) · ${bundle.purpose}\nAngefragt: ${lease.selected.join(", ")}\n${stage === "person" && lease.scope.needsOwner ? `Geht danach an @${owner.handle}.` : "Keine weitere Freigabe."}`;
+  }
+  const approval = freezeApproval({
+    kind: "other",
+    target,
+    values: Object.entries(values).map(([name, value]) => ({ name, value })),
+  });
+  const row = await ctx.audit.insert("request", {
+    ownerId: reviewer,
+    requesterId: recipient.id,
+    taskId: first.context.taskId,
+    runId: first.context.runId,
+    deadline: first.context.deadline,
+    approval: {
+      ...approval,
+      resource: "key-review",
+      review: { batch: first.batchId, stage, keys },
+    },
+    question: {
+      question: target,
+      activity: first.context.reason,
+      blocker: "",
+      fallback: "Keine Freigabe.",
+      options: [],
+      recommended: "",
+      reason: "",
+    },
+  });
+  for (const { lease } of items)
+    await ctx.audit.update("key_lease", lease, { reviewId: row.id });
+  await notifyOwner(ctx, row);
+}
+async function advance(ctx: RunContext, batch: string, recipient: Person) {
+  const all = await parts(ctx, batch);
+  for (const { lease } of all) {
+    if (lease.stage === "ready" && !lease.revokedAt && !lease.expiresAt)
+      await ctx.audit.update("key_lease", lease, {
+        expiresAt: new Date(+ctx.now + lease.minutes * 60000).toISOString(),
+      });
+  }
+  const personal = all.filter(
+    (p) => p.lease.stage === "person" && !p.lease.revokedAt,
+  );
+  if (personal.length) {
+    if (!personal[0].lease.reviewId)
+      await card(
+        ctx,
+        personal[0].lease.personId,
+        "person",
+        personal,
+        recipient,
+      );
+    return;
+  }
+  const ownerGroups = new Map<string, Part[]>();
+  for (const p of all) {
+    if (p.lease.revokedAt) continue;
+    if (p.lease.stage === "owner" && !p.lease.reviewId) {
+      const group = ownerGroups.get(p.bundle.ownerId) ?? [];
+      group.push(p);
+      ownerGroups.set(p.bundle.ownerId, group);
+    }
+  }
+  for (const [id, items] of ownerGroups)
+    await card(ctx, id, "owner", items, recipient);
+}
+export async function applyKeyReview(
+  ctx: RunContext,
+  row: typeof request.$inferSelect,
+  selected: string[],
+) {
+  const review = row.approval?.review;
+  if (!review) return;
+  const recipient = found(
+    await ctx.db.query.actor.findFirst({
+      where: eq(actor.id, row.requesterId),
+    }),
+    "Requester",
+  );
+  for (const { lease, bundle } of await parts(ctx, review.batch)) {
+    if (lease.reviewId !== row.id || lease.stage !== review.stage) continue;
+    const keep = lease.selected.filter((name) => selected.includes(name));
+    const valid =
+      !lease.revokedAt &&
+      !bundle.archivedAt &&
+      bundle.revision === lease.revision;
+    const next =
+      !keep.length || !valid
+        ? "refused"
+        : review.stage === "person" && lease.scope.needsOwner
+          ? "owner"
+          : "ready";
+    await ctx.audit.update("key_lease", lease, {
+      stage: next,
+      vouched: lease.vouched || (valid && keep.length > 0),
+      selected: valid ? keep : [],
+      ownerApproved: next === "ready" && row.ownerId === bundle.ownerId,
+      reviewId: null,
+    });
+  }
+  await advance(ctx, review.batch, recipient);
+}
+export async function status(ctx: RunContext, batch: string) {
+  const all = (await parts(ctx, batch)).filter(
+    ({ lease, bundle }) =>
+      lease.requesterId === ctx.actor.id ||
+      lease.personId === ctx.actor.id ||
+      (bundle.ownerId === personOf(ctx.actor) && lease.vouched),
+  );
+  if (!all.length) forbidden("This key request is unavailable.");
+  const items = all.map(({ lease, bundle }) => {
+    const expired =
+      Date.parse(lease.expiresAt ?? lease.context.deadline) <= +ctx.now;
+    const state = lease.revokedAt
+      ? "revoked"
+      : expired
+        ? "expired"
+        : lease.stage === "refused" ||
+            lease.revision !== bundle.revision ||
+            bundle.archivedAt
+          ? "refused"
+          : lease.stage;
+    return {
+      id: lease.id,
+      bundle: bundle.name,
+      owner: bundle.ownerId,
+      state,
+      requested: lease.requested,
+      selected: lease.selected,
+      refused:
+        state === "refused"
+          ? lease.requested
+          : lease.requested.filter((k) => !lease.selected.includes(k)),
+      reviewId: lease.reviewId,
+      expiresAt: lease.expiresAt,
+      fetched: lease.fetched,
+    };
+  });
+  const pending = items
+    .filter((i) => i.state === "person" || i.state === "owner")
+    .flatMap((i) => i.selected);
+  const approved = items
+    .filter((i) => i.state === "ready")
+    .flatMap((i) => i.selected);
+  const refused = items.flatMap((i) => i.refused);
+  const ended = items
+    .filter((i) => i.state === "expired" || i.state === "revoked")
+    .flatMap((i) => i.selected);
+  return {
+    id: batch,
+    items,
+    pending,
+    approved,
+    ended,
+    refused,
+    summary: `Freigegeben: ${approved.join(", ") || "keine"} · ausstehend: ${pending.join(", ") || "keine"} · abgelehnt: ${refused.join(", ") || "keine"}.${ended.length ? ` Beendet: ${ended.join(", ")}` : ""}`,
+  };
+}
+export const orderStatus = defineOp({
+  name: "key.status",
+  kind: "read",
+  summary: "Show approved, pending and refused names for a request.",
+  positional: ["id"],
+  input: z.strictObject({ id: recordId }),
+  handler: (ctx, { id }) => status(ctx, id),
+});
+const names = z.array(requestLine(80)).min(1).max(64);
+export const ask = defineOp({
+  name: "key.request",
+  kind: "write",
+  summary:
+    "Ask for one or more service or variable names in one decision. Supply names, reason and minutes; check key.status, then inject approved names with zack keys run. Never print a value.",
+  positional: ["name"],
+  input: z.strictObject({
+    name: requestLine(80).optional(),
+    names: names.optional(),
+    reason: requestLine(160),
+    minutes,
+    machine: requestLine(120).optional(),
+    task: taskRef.optional(),
+  }),
+  async handler(ctx, input) {
+    const requested = input.names ?? (input.name ? [input.name] : []);
+    if (!requested.length || (input.names && input.name))
+      validation("Supply a service name or an array of names.");
+    const catalog = await ctx.db
+      .select()
+      .from(keyBundle)
+      .where(isNull(keyBundle.archivedAt));
+    const selected = new Map<Bundle, Set<string>>();
+    for (const name of requested) {
+      const hits = catalog.filter(
+        (b) =>
+          b.variables.includes(name) ||
+          Object.hasOwn(b.aliases, name) ||
+          b.name === name,
+      );
+      if (hits.length !== 1)
+        validation(
+          hits.length
+            ? "Ambiguous key name; choose a unique service alias."
+            : "Unknown key name; use key.list.",
+        );
+      const b = hits[0];
+      const set = selected.get(b) ?? new Set<string>();
+      for (const k of b.variables.includes(name)
+        ? [name]
+        : Object.hasOwn(b.aliases, name)
+          ? [b.aliases[name]]
+          : b.variables)
+        set.add(k);
+      selected.set(b, set);
+    }
+    const flat = [...selected.values()].flatMap((set) => [...set]);
+    if (
+      selected.size > 8 ||
+      flat.length > 64 ||
+      new Set(flat).size !== flat.length
+    )
+      validation(
+        "Choose up to 64 distinct variable names from up to eight bundles.",
+      );
+    const person = found(
+      await ctx.db.query.actor.findFirst({
+        where: eq(actor.id, personOf(ctx.actor) ?? ctx.actor.id),
+      }),
+      "Person",
+    );
+    if (person.kind !== "human" || person.disabledAt)
+      forbidden("An active human identity is required.");
+    const mode = await effectiveActionMode(ctx, "other");
+    if (mode === "never") forbidden("Agent policy forbids this request.");
+    await limitRequests(ctx);
+    const taskId = input.task ? (await getTask(ctx, input.task)).id : null;
+    await assertRequestTaskVisible(ctx, taskId);
+    await assertRequestTaskAvailable(ctx, taskId);
+    const run = taskId
+      ? await ctx.db.query.agentRun.findFirst({
+          where: and(
+            eq(agentRun.taskId, taskId),
+            eq(agentRun.agentId, ctx.actor.id),
+            eq(agentRun.state, "running"),
+          ),
+        })
+      : null;
+    let machine = input.machine ? requestText(input.machine) : null;
+    if (run?.workerId) {
+      const registered = await ctx.db.query.worker.findFirst({
+        where: and(
+          eq(worker.id, run.workerId),
+          eq(worker.agentId, ctx.actor.id),
+        ),
+      });
+      if (!registered || (machine && registered.machine !== machine))
+        forbidden(
+          "Request this run’s bundle from its registered worker machine.",
+        );
+      machine = registered.machine;
+    }
+    const batchId = randomUUID();
+    for (const [bundle, keys] of selected) {
+      const needsOwner =
+        person.id !== bundle.ownerId &&
+        (bundle.alwaysAsk || !(await standing(ctx, bundle, person)));
+      const automatic =
+        ctx.actor.kind === "agent" &&
+        mode === "self" &&
+        bundle.lowRisk &&
+        (bundle.rules[person.id] ?? 0) >= input.minutes &&
+        !(person.id === bundle.ownerId && bundle.alwaysAsk);
+      const stage =
+        ctx.actor.kind === "agent" && !automatic
+          ? "person"
+          : needsOwner
+            ? "owner"
+            : "ready";
+      await ctx.audit.insert("key_lease", {
+        id: randomUUID(),
+        batchId,
+        vouched: stage !== "person",
+        requesterId: ctx.actor.id,
+        bundleId: bundle.id,
+        stage,
+        requested: [...keys],
+        selected: [...keys],
+        ownerApproved:
+          ctx.actor.kind === "human" && person.id === bundle.ownerId,
+        context: {
+          reason: requestText(input.reason),
+          taskId,
+          runId: run?.id ?? null,
+          deadline: new Date(+ctx.now + 86400000).toISOString(),
+        },
+        scope: {
+          variables: bundle.variables,
+          rotationUrl: bundle.rotationUrl,
+          workerId: run?.workerId ?? null,
+          needsOwner,
+        },
+        revision: bundle.revision,
+        machine,
+        minutes: input.minutes,
+        personId: person.id,
+        automatic,
+      });
+    }
+    await advance(ctx, batchId, ctx.actor);
+    return status(ctx, batchId);
+  },
+});

@@ -50,7 +50,6 @@ const register = defineOp({
     );
     const row = await keyApproval(
       ctx,
-      "ssh",
       owner.id,
       `SSH @${ctx.actor.handle}`,
       {

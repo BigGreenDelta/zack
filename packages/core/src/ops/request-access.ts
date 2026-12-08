@@ -1,5 +1,5 @@
-import { eq, or, type SQLWrapper, sql } from "drizzle-orm";
-import { event, request, task } from "../db/schema.ts";
+import { and, eq, or, type SQLWrapper, sql } from "drizzle-orm";
+import { event, keyBundle, request, task } from "../db/schema.ts";
 import { conflict, forbidden } from "../errors.ts";
 import type { OpContext } from "./define.ts";
 
@@ -52,14 +52,22 @@ export async function assertRequestTaskAvailable(
 
 export function visibleRequestEvent(ctx: OpContext) {
   const snapshot = sql`coalesce(${event.after}, ${event.before})`;
-  return or(
-    sql`${event.entity} not in ('request', 'request_secret')`,
-    requestTaskVisibility(
-      ctx,
-      sql`case when ${event.entity} = 'request_secret' then (
+  const viewer = ctx.actor.id;
+  const reviewAudience = sql`(${event.entity} <> 'request' or coalesce(${snapshot}->'approval'->>'resource','') <> 'key-review' or ${viewer} in (${snapshot}->>'ownerId',${snapshot}->>'requesterId'))`;
+  const leaseAudience = sql`(${event.entity} <> 'key_lease' or ${viewer} in (${snapshot}->>'personId',${snapshot}->>'requesterId') or
+    ((${snapshot}->>'vouched')::boolean and exists(select 1 from ${keyBundle} where ${keyBundle.id}::text = ${snapshot}->>'bundleId' and ${keyBundle.ownerId}=${viewer})))`;
+  return and(
+    reviewAudience,
+    leaseAudience,
+    or(
+      sql`${event.entity} not in ('request', 'request_secret')`,
+      requestTaskVisibility(
+        ctx,
+        sql`case when ${event.entity} = 'request_secret' then (
       select ${request.taskId} from ${request}
       where ${request.id}::text = ${snapshot}->>'requestId'
     ) else (${snapshot}->>'taskId')::uuid end`,
+      ),
     ),
   );
 }

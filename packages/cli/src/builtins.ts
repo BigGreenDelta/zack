@@ -1,9 +1,9 @@
 export const builtins = {
   keys: {
     usage:
-      "keys device | keys check | keys release <request> | keys run <bundle> -- <program>",
-    summary: "Use the configured device and local password store.",
-    example: "zack keys device",
+      "keys set NAME [--bundle NAME] | keys import FILE [--bundle NAME] [--overwrite] | keys run <names…> -- <program> | keys run NAME --file PATH | keys reveal NAME",
+    summary: "Store a key privately or run a program with approved values.",
+    example: "zack keys set SEARCH_KEY",
   },
   hook: {
     usage: "hook install | hook remove",
@@ -113,7 +113,7 @@ export function isBuiltin(
   return (
     Object.hasOwn(builtins, name) &&
     (name !== "keys" ||
-      ["check", "device", "release", "run"].includes(action ?? "")) &&
+      ["set", "import", "reveal", "run"].includes(action ?? "")) &&
     (name !== "file" ||
       !action ||
       action.startsWith("-") ||

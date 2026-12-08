@@ -150,6 +150,9 @@ export const via = pgEnum("event_via", [
   "system",
 ]);
 export const entity = pgEnum("event_entity", [
+  "key_access",
+  "key_version",
+  "key_group",
   "key_bundle",
   "key_lease",
   "ssh_registration",
@@ -781,7 +784,8 @@ export const request = pgTable(
     promptKey: text("prompt_key"),
     approval: jsonb("approval").$type<{
       fingerprint: string;
-      resource?: "bundle" | "ssh";
+      resource?: "ssh" | "key-review";
+      review?: { batch: string; stage: "person" | "owner"; keys: string[] };
       // Rows issued before payload binding are visible in history and cannot authorize execution.
       payload?: {
         kind: RequestActionKind;
@@ -1725,6 +1729,22 @@ export const routineRun = pgTable(
   ],
 );
 
+// Each Zack deployment hosts one workspace. Its independent identity binds encrypted rows.
+export const keyWorkspace = pgTable(
+  "key_workspace",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    identity: uuid("identity").notNull().defaultRandom(),
+  },
+  (t) => [check("key_workspace_singleton", sql`${t.singleton}`)],
+);
+
+export const keyGroup = pgTable("key_group", {
+  id: id(),
+  createdAt: created(),
+  name: text("name").notNull().unique(),
+  members: uuid("members").array().notNull(),
+});
 export const keyBundle = pgTable("key_bundle", {
   id: id(),
   createdAt: created(),
@@ -1733,10 +1753,16 @@ export const keyBundle = pgTable("key_bundle", {
     .references(() => actor.id),
   name: text("name").notNull().unique(),
   purpose: text("purpose").notNull(),
-  vault: text("vault").notNull().unique(),
   variables: text("variables").array().notNull(),
-  rotationUrl: text("rotation_url").notNull(),
+  rotationUrl: text("rotation_url"),
   machines: text("machines").array().notNull(),
+  roles: text("roles").array().notNull().default(sql`'{}'`),
+  groups: uuid("groups").array().notNull().default(sql`'{}'`),
+  alwaysAsk: boolean("always_ask").notNull().default(false),
+  aliases: jsonb("aliases")
+    .$type<Record<string, string>>()
+    .notNull()
+    .default({}),
   lowRisk: boolean("low_risk").notNull().default(false),
   revision: integer("revision").notNull().default(1),
   standing: uuid("standing").array().notNull().default(sql`'{}'`),
@@ -1745,14 +1771,33 @@ export const keyBundle = pgTable("key_bundle", {
 });
 
 export const keyLease = pgTable("key_lease", {
-  // The provider account and its cleanup deadline survive permanent task/request deletion.
+  vouched: boolean("vouched").notNull(),
+  batchId: uuid("batch_id").notNull(),
+  requesterId: uuid("requester_id")
+    .notNull()
+    .references(() => actor.id),
+  stage: text("stage", {
+    enum: ["person", "owner", "ready", "refused"],
+  }).notNull(),
+  reviewId: uuid("review_id"),
+  ownerApproved: boolean("owner_approved").notNull().default(false),
+  requested: text("requested").array().notNull(),
+  selected: text("selected").array().notNull(),
+  context: jsonb("context")
+    .$type<{
+      reason: string;
+      taskId: string | null;
+      runId: string | null;
+      deadline: string;
+    }>()
+    .notNull(),
   id: uuid("id").primaryKey(),
   scope: jsonb("scope")
     .$type<{
-      vault: string;
       variables: string[];
-      rotationUrl: string;
+      rotationUrl: string | null;
       workerId: string | null;
+      needsOwner: boolean;
     }>()
     .notNull(),
   createdAt: created(),
@@ -1763,13 +1808,11 @@ export const keyLease = pgTable("key_lease", {
     .references(() => actor.id)
     .notNull(),
   revision: integer("revision").notNull(),
-  device: text("device").notNull(),
-  machine: text("machine").notNull(),
+  machine: text("machine"),
   minutes: integer("minutes").notNull(),
   automatic: boolean("automatic").notNull(),
-  store: text("store").notNull(),
+  fetched: text("fetched").array().notNull().default(sql`'{}'`),
   expiresAt: time("expires_at"),
-  releasedAt: time("released_at"),
   revokedAt: time("revoked_at"),
   remindedAt: time("reminded_at"),
 });
@@ -1784,3 +1827,33 @@ export const sshRegistration = pgTable("ssh_registration", {
     .notNull()
     .references(() => request.id, { onDelete: "cascade" }),
 });
+
+export const keyVersion = pgTable(
+  "key_version",
+  {
+    id: id(),
+    createdAt: created(),
+    bundleId: uuid("bundle_id")
+      .references(() => keyBundle.id)
+      .notNull(),
+    name: text("name").notNull(),
+    version: integer("version").notNull(),
+    ciphertext: text("ciphertext").notNull(),
+    wrapped: text("wrapped").notNull(),
+  },
+  (t) => [uniqueIndex().on(t.bundleId, t.name, t.version)],
+);
+export const keyAccess = pgTable(
+  "key_access",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .references(() => actor.id)
+      .notNull(),
+    bundleId: uuid("bundle_id").references(() => keyBundle.id),
+    action: text("action").notNull(),
+    names: text("names").array().notNull(),
+  },
+  (t) => [index().on(t.actorId, t.createdAt)],
+);

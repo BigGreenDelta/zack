@@ -40,6 +40,7 @@ import {
   slug,
   taskRef,
 } from "./fields.ts";
+import { applyKeyReview } from "./key-reviews.ts";
 
 import {
   assertRequestTaskAvailable,
@@ -214,6 +215,7 @@ export async function limitRequests(ctx: OpContext) {
     .where(
       and(
         eq(request.requesterId, ctx.actor.id),
+        sql`coalesce(${request.approval}->'review'->>'stage','') <> 'owner'`,
         gt(request.createdAt, new Date(+ctx.now - 3_600_000).toISOString()),
       ),
     )
@@ -527,18 +529,42 @@ const answer = defineOp({
     reply: line(240, "One option or short free text.").optional(),
     credential: credentialValue.optional(),
     verdict: z.enum(["yes", "change", "no"]).optional(),
+    approvedKeys: z
+      .array(line(80))
+      .max(64)
+      .optional()
+      .describe(
+        "Exact subset of the key review to release. Defaults to all displayed keys on yes.",
+      ),
     selections: z
       .array(line(120, "One exact option per clarification in order."))
       .min(1)
       .max(3)
       .optional(),
   }),
-  async handler(ctx, { id, reply, credential, verdict, selections }) {
+  async handler(
+    ctx,
+    { id, reply, credential, verdict, selections, approvedKeys },
+  ) {
     const row = await requestById(ctx, id, true);
     if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
       forbidden("Only the addressed person can answer this question.");
     if (row.handoff && row.targetId)
       conflict("Use request.decide to review an agent handoff.");
+    const review = row.approval?.review;
+    if (
+      approvedKeys &&
+      (!review ||
+        verdict !== "yes" ||
+        approvedKeys.some((k) => !review.keys.includes(k)) ||
+        new Set(approvedKeys).size !== approvedKeys.length)
+    )
+      validation("Choose only keys offered on this card.");
+    const keySelection = review
+      ? verdict === "yes"
+        ? review.keys.filter((k) => !approvedKeys || approvedKeys.includes(k))
+        : []
+      : undefined;
     if (row.approval) {
       if (row.approval.resource === "ssh" && ctx.actor.role !== "owner")
         forbidden("Only the workspace owner can confirm an SSH fingerprint.");
@@ -602,7 +628,8 @@ const answer = defineOp({
         !row.secretRef &&
         row.answer === (reply ?? null) &&
         row.verdict === (verdict ?? null) &&
-        JSON.stringify(row.selections) === JSON.stringify(selections ?? null)
+        JSON.stringify(row.selections) ===
+          JSON.stringify(keySelection ?? selections ?? null)
       )
         return presentation(row, ctx.now);
       conflict("This question already has an answer.");
@@ -621,11 +648,12 @@ const answer = defineOp({
     const result = await ctx.audit.update("request", row, {
       secretRef,
       verdict,
-      selections,
+      selections: keySelection ?? selections,
       fallbackAt: state(row, ctx.now) === "fallback" ? row.deadline : null,
       answer: text,
       answeredAt: ctx.now.toISOString(),
     });
+    if (review && keySelection) await applyKeyReview(ctx, row, keySelection);
     if (row.clarify && selections && row.taskId) {
       const [linked] = await ctx.db
         .select()
@@ -1640,13 +1668,12 @@ export async function consumeRequestApproval(
   ctx: RunContext,
   id: string,
   payload: z.output<typeof approvalPayload>,
-  resource?: "bundle",
 ) {
   const row = await requestById(ctx, id, true);
   const { fingerprint } = freezeApproval(payload);
   if (
     row.requesterId !== ctx.actor.id ||
-    row.approval?.resource !== resource ||
+    row.approval?.resource ||
     !row.approval?.payload ||
     row.approval.fingerprint !== fingerprint
   )

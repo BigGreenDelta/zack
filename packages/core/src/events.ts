@@ -76,6 +76,9 @@ const tables = {
   routine_run: s.routineRun,
   request: s.request,
   request_secret: s.requestSecret,
+  key_access: s.keyAccess,
+  key_version: s.keyVersion,
+  key_group: s.keyGroup,
   key_bundle: s.keyBundle,
   key_lease: s.keyLease,
   ssh_registration: s.sshRegistration,
@@ -121,6 +124,10 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
       ...rest
     } = row;
     return rest;
+  }
+  if (entity === "key_version") {
+    const { ciphertext: _ciphertext, wrapped: _wrapped, ...metadata } = row;
+    return metadata;
   }
   if (entity === "request_secret") {
     const { sealed: _sealed, ...rest } = row;
@@ -291,6 +298,9 @@ export class Audit {
     const { entity, id } = change;
     if (change.irreversible) return;
     if (
+      entity === "key_version" ||
+      entity === "key_access" ||
+      entity === "key_group" ||
       entity === "key_bundle" ||
       entity === "key_lease" ||
       entity === "ssh_registration" ||
