@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
@@ -9,6 +9,7 @@ import type {
   ManifestEntry,
 } from "@zack/core/contract";
 import { embeddedVersion } from "./embedded.ts";
+import { keychainDelete, keychainGet, keychainSet } from "./keychain.ts";
 
 export const directory = join(
   process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
@@ -22,14 +23,47 @@ export function profile() {
     );
   return name;
 }
-const configPath = () =>
+export const configPath = () =>
   join(
     directory,
     profile() === "default" ? "config.json" : `profile-${profile()}.json`,
   );
-export const logout = () => rm(configPath(), { force: true });
 const staleAfter = 5 * 60_000;
-export type Credentials = { url: string; token: string };
+export type Credentials = { url: string; token: string; cacheKey?: string };
+
+/** OAuth tokens of this installation's agent connection. */
+export type OAuthTokens = {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+};
+/** A device approval this profile is waiting for (short-lived). */
+export type Pending = {
+  clientId: string;
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresAt: number;
+  interval: number;
+};
+/**
+ * The profile file (mode 0600). OAuth tokens live in the OS keychain when one
+ * works (`oauth.store: "keychain"`), otherwise in this file.
+ */
+export type Profile = {
+  url?: string;
+  token?: string;
+  oauth?: {
+    clientId: string;
+    store: "keychain" | "file";
+    tokens?: OAuthTokens;
+  };
+  pending?: Pending;
+  name?: string;
+  /** From `zack connect`: applied once the human approved. */
+  start?: string;
+  can?: string[];
+};
 
 export class RemoteError extends Error {
   readonly code: ErrorCode;
@@ -83,8 +117,76 @@ export function normalizeUrl(address: string) {
   }
   return url.href.replace(/\/+$/, "");
 }
+export async function readProfile(): Promise<Profile> {
+  return (await readJson(configPath())) ?? {};
+}
+export async function writeProfile(next: Profile) {
+  await saveJson(configPath(), next);
+}
+const account = () => `${profile()}`;
+export async function oauthTokens(saved: Profile) {
+  if (!saved.oauth) return null;
+  if (saved.oauth.store === "file") return saved.oauth.tokens ?? null;
+  const text = await keychainGet(account());
+  try {
+    return text ? (JSON.parse(text) as OAuthTokens) : null;
+  } catch {
+    return null;
+  }
+}
+/** Stores fresh tokens: keychain first, else the 0600 profile file. */
+export async function storeTokens(
+  saved: Profile,
+  clientId: string,
+  tokens: OAuthTokens,
+) {
+  const inKeychain = await keychainSet(account(), JSON.stringify(tokens));
+  const next: Profile = {
+    ...saved,
+    token: undefined,
+    pending: undefined,
+    oauth: inKeychain
+      ? { clientId, store: "keychain" }
+      : { clientId, store: "file", tokens },
+  };
+  await writeProfile(next);
+  return next;
+}
+export async function logout() {
+  const saved = await readProfile();
+  if (saved.oauth && saved.url) {
+    // Ends the connection on the server, so Zack shows it as disconnected.
+    await getCredentials()
+      .then(async (credentials) => {
+        if (!credentials) return;
+        const me = (await invoke(credentials, "me", {})) as {
+          connection?: { id: string };
+        };
+        if (me.connection)
+          await invoke(credentials, "connection.revoke", {
+            id: me.connection.id,
+          });
+      })
+      .catch(() => undefined);
+    const tokens = await oauthTokens(saved);
+    if (tokens)
+      await fetchApi(saved.url, "/api/auth/oauth2/revoke", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          token: tokens.refreshToken,
+          token_type_hint: "refresh_token",
+          client_id: saved.oauth.clientId,
+        }),
+      }).catch(() => undefined);
+  }
+  if (saved.oauth?.store === "keychain") await keychainDelete(account());
+  await rm(configPath(), { force: true });
+  // Keep the host, so `zack connect` alone reconnects.
+  if (saved.url) await writeProfile({ url: saved.url });
+}
 export async function getConfig() {
-  const saved = await readJson(configPath());
+  const saved = await readProfile();
   const url = process.env.ZACK_URL || saved?.url;
   const sameOrigin =
     !process.env.ZACK_URL ||
@@ -95,14 +197,95 @@ export async function getConfig() {
   return {
     url: typeof url === "string" && url ? url : undefined,
     token: typeof token === "string" && token ? token : undefined,
+    /** A browser-approved connection is stored for this host. */
+    connected: !process.env.ZACK_TOKEN && sameOrigin && !!saved.oauth,
   };
 }
-export async function getCredentials(): Promise<Credentials | null> {
-  const { url, token } = await getConfig();
-  return url && token ? { url: normalizeUrl(url), token } : null;
+
+/** Exchanges the refresh token; one process at a time per profile. */
+async function refreshed(url: string): Promise<OAuthTokens> {
+  const lock = `${configPath()}.lock`;
+  const started = Date.now();
+  for (;;) {
+    try {
+      await mkdir(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const age = await stat(lock)
+        .then((info) => Date.now() - info.mtimeMs)
+        .catch(() => 0);
+      if (age > 30_000) await rm(lock, { recursive: true, force: true });
+      else if (Date.now() - started > 20_000)
+        throw new Error(`Another zack process holds ${lock}.`);
+      else await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  try {
+    // Another process may have refreshed while this one waited.
+    const current = await readProfile();
+    const tokens = await oauthTokens(current);
+    if (!current.oauth || !tokens) throw disconnected();
+    if (tokens.expiresAt - Date.now() > 60_000) return tokens;
+    const response = await fetchApi(url, "/api/auth/oauth2/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: tokens.refreshToken,
+        client_id: current.oauth.clientId,
+        resource: `${url}/mcp`,
+      }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || typeof body?.access_token !== "string") {
+      if (response.status >= 400 && response.status < 500) throw disconnected();
+      throw new Error(
+        `Zack could not refresh the sign-in (HTTP ${response.status}).`,
+      );
+    }
+    const next: OAuthTokens = {
+      accessToken: body.access_token,
+      refreshToken: body.refresh_token ?? tokens.refreshToken,
+      expiresAt: Date.now() + (Number(body.expires_in) || 900) * 1000,
+    };
+    await storeTokens(current, current.oauth.clientId, next);
+    return next;
+  } finally {
+    await rm(lock, { recursive: true, force: true });
+  }
 }
+export const disconnected = () =>
+  new RemoteError(
+    "unauthorized",
+    "This agent is no longer connected to Zack (disconnected or expired).",
+    "Run zack connect and send your human the approval link.",
+  );
+
+/**
+ * The credential every command uses: `ZACK_TOKEN`, a saved `zk_` token, or
+ * this installation's OAuth connection with a fresh access token.
+ */
+export async function getCredentials(): Promise<Credentials | null> {
+  const { url, token, connected } = await getConfig();
+  if (!url) return null;
+  const origin = normalizeUrl(url);
+  if (token) return { url: origin, token };
+  if (!connected) return null;
+  const saved = await readProfile();
+  let tokens = await oauthTokens(saved);
+  if (!tokens || !saved.oauth) return null;
+  if (tokens.expiresAt - Date.now() < 60_000) tokens = await refreshed(origin);
+  return {
+    url: origin,
+    token: tokens.accessToken,
+    cacheKey: `${profile()}:${saved.oauth.clientId}`,
+  };
+}
+/** Alias for other local services (runner): read the stored credential. */
+export const readCredential = getCredentials;
 export async function saveCredentials(credentials: Credentials) {
-  await saveJson(configPath(), credentials);
+  await writeProfile({ url: credentials.url, token: credentials.token });
 }
 
 export async function request<T>(
@@ -216,7 +399,7 @@ export async function getManifest(
 function manifestPath(credentials: Credentials) {
   const key = createHash("sha256")
     .update(credentials.url)
-    .update(credentials.token)
+    .update(credentials.cacheKey ?? credentials.token)
     .digest("hex")
     .slice(0, 24);
   return join(directory, `ops-${key}.json`);
