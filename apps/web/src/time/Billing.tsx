@@ -25,7 +25,6 @@ export function BillingView({ today }: { today: string }) {
   const { config, zone } = useTimeSettings();
   const range = useRange(today, "month");
   const [customer, setCustomer] = useState("");
-  const [selection, setSelection] = useState<string[]>([]);
   const filterKey = JSON.stringify([
     range.range.from,
     range.range.to,
@@ -34,16 +33,30 @@ export function BillingView({ today }: { today: string }) {
   const [paging, setPaging] = useState<{
     filter: string;
     cursors: (string | undefined)[];
-  }>();
-  const cursors = paging?.filter === filterKey ? paging.cursors : [undefined];
-  function page(cursors: (string | undefined)[]) {
-    setPaging({ filter: filterKey, cursors });
-    setSelection([]);
-  }
+    selection: string[];
+  }>(() => ({ filter: filterKey, cursors: [undefined], selection: [] }));
   const [checked, setChecked] = useState<string>();
   const [amounts, setAmounts] = useState(true);
   const [ref, setRef] = useState("");
   const [message, setMessage] = useState("");
+  const [confirmation, setConfirmation] = useState<{
+    ref: string;
+    ids: string[];
+    total: number;
+  }>();
+  if (paging.filter !== filterKey) {
+    setPaging({ filter: filterKey, cursors: [undefined], selection: [] });
+    setConfirmation(undefined);
+    setChecked(undefined);
+    setMessage("");
+  }
+  const { cursors, selection } = paging;
+  function page(cursors: (string | undefined)[]) {
+    setPaging({ filter: filterKey, cursors, selection: [] });
+    setConfirmation(undefined);
+    setChecked(undefined);
+    setMessage("");
+  }
   const { write, busy } = useTimeWrite();
   const download = useDownload();
   const id = useId();
@@ -80,12 +93,17 @@ export function BillingView({ today }: { today: string }) {
   const active = pending.find((entry) => entry.id === checked);
   const select = (entries: Entry[], checked: boolean) => {
     const ids = new Set(entries.map(({ id }) => id));
-    setSelection((prior) =>
-      checked
-        ? [...new Set([...prior, ...ids])]
-        : prior.filter((id) => !ids.has(id)),
-    );
+    setPaging((prior) => ({
+      ...prior,
+      selection: checked
+        ? [...new Set([...prior.selection, ...ids])]
+        : prior.selection.filter((id) => !ids.has(id)),
+    }));
   };
+  const total = selected.reduce(
+    (sum, entry) => sum + (entry.amountCents ?? 0),
+    0,
+  );
   const makeAttachment = (format: "pdf" | "xlsx") => {
     void download.prepare({
       kind: "leistungsnachweis",
@@ -95,19 +113,29 @@ export function BillingView({ today }: { today: string }) {
       ref: ref.trim() || undefined,
     });
   };
-  const mark = async () => {
+  const requestMark = () => {
     if (!ref.trim()) {
       setMessage("Gib die Rechnungsnummer ein.");
       return;
     }
     setMessage("");
+    setConfirmation({
+      ref: ref.trim(),
+      ids: selected.map(({ id }) => id),
+      total,
+    });
+  };
+  const mark = async () => {
+    if (!confirmation) return;
+    setMessage("");
     try {
       await write(
         "time.invoice",
-        { ref, ids: selected.map(({ id }) => id) },
+        { ref: confirmation.ref, ids: confirmation.ids },
         "Als abgerechnet markiert",
       );
-      setSelection([]);
+      setConfirmation(undefined);
+      setPaging((prior) => ({ ...prior, selection: [] }));
       setRef("");
     } catch (error) {
       setMessage(errorText(error));
@@ -120,10 +148,7 @@ export function BillingView({ today }: { today: string }) {
         <ChoiceField
           label="Kunde"
           value={customer}
-          onChange={(value) => {
-            setCustomer(value);
-            setSelection([]);
-          }}
+          onChange={setCustomer}
           options={[
             ["", "Alle Kunden"],
             ...clients.map((client): [string, string] => [
@@ -293,13 +318,7 @@ export function BillingView({ today }: { today: string }) {
             <div className="flex items-center justify-between gap-2 border-b border-line pb-3 text-meta">
               <span className="text-text-2">{selected.length} ausgewählt</span>
               <span className="text-right font-mono font-semibold">
-                {money(
-                  selected.reduce(
-                    (sum, entry) => sum + (entry.amountCents ?? 0),
-                    0,
-                  ),
-                  currency,
-                )}
+                {money(total, currency)}
               </span>
             </div>
             <label htmlFor={id} className="time-field">
@@ -344,15 +363,56 @@ export function BillingView({ today }: { today: string }) {
                 className="!whitespace-normal"
                 variant="secondary"
                 disabled={!selected.length || busy}
+                onClick={requestMark}
+              >
+                Als abgerechnet markieren
+              </Button>
+            </div>
+            {!confirmation && <FieldMessage>{message}</FieldMessage>}
+          </div>
+        </TimeSection>
+      </div>
+      <Dialog
+        open={Boolean(confirmation)}
+        onOpenChange={(open) => {
+          if (!open && !busy) {
+            setConfirmation(undefined);
+            setMessage("");
+          }
+        }}
+        title="Als abgerechnet markieren"
+      >
+        {confirmation && (
+          <div className="space-y-3 p-5">
+            <p className="text-body text-text-2">
+              {confirmation.ids.length}{" "}
+              {confirmation.ids.length === 1 ? "Leistung" : "Leistungen"} ·{" "}
+              {money(confirmation.total, currency)} · Rechnung{" "}
+              {confirmation.ref}
+            </p>
+            <FieldMessage>{message}</FieldMessage>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmation(undefined);
+                  setMessage("");
+                }}
+              >
+                Abbrechen
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy}
                 onClick={() => void mark()}
               >
                 Als abgerechnet markieren
               </Button>
             </div>
-            <FieldMessage>{message}</FieldMessage>
           </div>
-        </TimeSection>
-      </div>
+        )}
+      </Dialog>
       <PastInvoices amounts={amounts} />
       <Dialog
         open={Boolean(active)}
