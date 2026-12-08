@@ -7,6 +7,7 @@ import { useIdeas } from "../../ideas/queries";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectHeader, StandCard } from "../../projects/ProjectHeader";
 import { ProjectTasks, projectTasksQuery } from "../../projects/ProjectTasks";
+import { areasQuery, useAreaOn } from "../../shell/areas";
 import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
@@ -35,7 +36,13 @@ export const Route = createFileRoute("/_app/projekte/$slug")({
       queryClient.query(shellQueries.projects),
       queryClient.query(projectTasksQuery(params.slug)).catch(() => null),
       // The header links the project's documents; no line growing later.
-      queryClient.query(docsQuery).catch(() => null),
+      queryClient
+        .query(areasQuery)
+        .then((areas) =>
+          areas.some((area) => area.id === "wiki" && area.enabled)
+            ? queryClient.query(docsQuery).catch(() => null)
+            : null,
+        ),
     ]);
     const project = projects.find((p) => p.slug === params.slug);
     return { name: project?.name };
@@ -53,7 +60,10 @@ function ProjectPage() {
   const { list, bySlug, byId, hue } = useProjects();
   const { openComposer } = useShell();
   const project = bySlug.get(slug);
-  const { data: linkedIdeas = [] } = useIdeas({ project: slug });
+  const time = useAreaOn("time");
+  const asse = useAreaOn("asse");
+  const ideas = useAreaOn("ideas");
+  const { data: linkedIdeas = [] } = useIdeas({ project: slug }, ideas);
   const children = useMemo(
     () => (project ? list.filter((p) => p.parentId === project.id) : []),
     [list, project],
@@ -113,8 +123,8 @@ function ProjectPage() {
       />
       <div className="mb-6">
         <StandCard project={project} hue={hue(project.slug)} />
-        <ProjectTime project={project} />
-        {linkedIdeas.length > 0 && (
+        {time && <ProjectTime project={project} />}
+        {ideas && linkedIdeas.length > 0 && (
           <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
             <span className="text-text-3">Herkunft aus Ideenbörse:</span>
             {linkedIdeas.map((idea) => (
@@ -137,7 +147,7 @@ function ProjectPage() {
             ))}
           </div>
         )}
-        <ProjectAssets slug={slug} />
+        {asse && <ProjectAssets slug={slug} />}
       </div>
       <div role="tabpanel" aria-label={tabs.find((t) => t.id === tab)?.label}>
         {tab === "aufgaben" && (

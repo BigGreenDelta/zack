@@ -2,6 +2,7 @@ import { Link, useSearch } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { TaskTime } from "../time/TaskTime";
@@ -159,6 +160,7 @@ export function requestBlocker(num: number) {
 }
 
 function PanelContent({ task }: { task: TaskDetail }) {
+  const asse = useAreaOn("asse");
   const me = useMe();
   const actors = useActors();
   const projects = useProjects();
@@ -373,7 +375,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
       </PanelHeader>
 
       <div className="relative flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-6 pt-2 pb-8 max-sm:px-5">
-        {task.routine && (
+        {asse && task.routine && (
           <Link
             to="/asse"
             search={
@@ -617,7 +619,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           />
         )}
 
-        <TaskTime task={task} />
+        <EnabledTaskTime task={task} />
 
         {editingOptions ? (
           <OptionsForm
@@ -821,4 +823,8 @@ function OptionsForm({
       </div>
     </form>
   );
+}
+
+function EnabledTaskTime(props: Parameters<typeof TaskTime>[0]) {
+  return useAreaOn("time") ? <TaskTime {...props} /> : null;
 }

@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { opQuery } from "../../lib/api";
+import { useAreaOn } from "../../shell/areas";
 import { FirstSteps } from "../../shell/FirstSteps";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { TranscriptButton } from "../../sources/TranscriptDrop";
@@ -71,7 +72,7 @@ function Heute() {
         aside={
           <div className="flex flex-wrap items-center gap-3">
             <DayBar open={open} />
-            <TodayTime />
+            <EnabledTodayTime />
           </div>
         }
       />
@@ -84,4 +85,8 @@ function Heute() {
       />
     </PageColumn>
   );
+}
+
+function EnabledTodayTime() {
+  return useAreaOn("time") ? <TodayTime /> : null;
 }

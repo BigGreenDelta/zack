@@ -2,7 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { opQuery } from "../lib/api";
+import { Areas } from "../settings/Areas";
 import { StateRing } from "../ui/StateRing";
+import { useAreaOn } from "./areas";
 import { useActors, useMe, useProjects } from "./data";
 import { useNewTask } from "./new-task";
 
@@ -12,7 +14,7 @@ const anyTask = opQuery("task.list", {
 });
 const docs = opQuery("doc.list", { limit: 1 });
 /** Per account in this browser: steps once done, and whether it was put away. */
-type Saved = { done: string[]; hidden: boolean };
+type Saved = { done: string[]; hidden: boolean; areasDone?: boolean };
 const key = (actorId: string) => `zack.firstSteps.${actorId}`;
 function load(actorId: string): Saved {
   try {
@@ -75,7 +77,8 @@ export function FirstSteps() {
   const { list: projects } = useProjects();
   const { humans, agents } = useActors();
   const tasks = useQuery(anyTask);
-  const wiki = useQuery(docs);
+  const wikiOn = useAreaOn("wiki");
+  const wiki = useQuery({ ...docs, enabled: wikiOn });
   const newTask = useNewTask();
   const me = useMe();
   // Read after mount: the server render cannot see this browser's storage.
@@ -100,7 +103,7 @@ export function FirstSteps() {
     save(me.id, next);
     setSaved(next);
   }, [saved, newlyDone, me.id]);
-  if (!saved || !tasks.data || !wiki.data) return null;
+  if (!saved || !tasks.data) return null;
   const steps = Object.fromEntries(
     Object.entries(live).map(([step, done]) => [
       step,
@@ -108,6 +111,8 @@ export function FirstSteps() {
     ]),
   ) as typeof live;
   const all = Object.values(steps).every(Boolean);
+  const chooseAreas =
+    me.role === "owner" && !saved.areasDone && !live.project && !live.task;
   if (saved.hidden || all) return null;
   const hide = () => {
     const next = { ...saved, hidden: true };
@@ -136,6 +141,17 @@ export function FirstSteps() {
         Agents. Eine Aufgabe ist eine Überschrift und zwei Sätze. Was du für
         heute vorhast, steht auf dieser Seite.
       </p>
+      {chooseAreas && (
+        <div className="mt-4 border-y border-line py-3">
+          <Areas
+            done={() => {
+              const next = { ...saved, areasDone: true };
+              save(me.id, next);
+              setSaved(next);
+            }}
+          />
+        </div>
+      )}
       <ol className="mt-2 flex flex-col">
         <Step done={steps.project} title="Ein Projekt anlegen">
           Unter{" "}
@@ -171,7 +187,7 @@ export function FirstSteps() {
         <Link to="/desktop-app" className={linkClass}>
           Desktop-App
         </Link>
-        {wiki.data.length > 0 ? (
+        {wikiOn && (wiki.data?.length ?? 0) > 0 ? (
           <>
             , und im{" "}
             <Link to="/wiki" className={linkClass}>
