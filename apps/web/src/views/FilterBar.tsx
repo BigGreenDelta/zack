@@ -28,13 +28,13 @@ import {
 } from "./filters";
 
 const chip =
-  "press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-solid pointer-coarse:h-10 pointer-coarse:px-3.5 pointer-coarse:text-body";
+  "press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-solid max-sm:h-11 max-sm:px-3.5 max-sm:text-body pointer-coarse:h-11 pointer-coarse:px-3.5 pointer-coarse:text-body";
 const chipIdle =
   "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text data-[popup-open]:bg-fill-2 data-[popup-open]:text-text";
 const chipOn =
   "bg-[rgb(111_157_255/0.2)] text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55),inset_0_1px_0_rgb(255_255_255/0.14)]";
 const select =
-  "well select-field h-10 w-full rounded-[10px] px-3 text-body text-text outline-none focus-visible:outline-solid max-sm:text-[16px]";
+  "well select-field h-10 w-full rounded-[10px] px-3 text-body text-text outline-none focus-visible:outline-solid max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11";
 
 const statusOptions: StatusFilter[] = [
   "todo",
@@ -43,6 +43,7 @@ const statusOptions: StatusFilter[] = [
   "backlog",
   "draft",
   "done",
+  "trash",
   "alle",
 ];
 

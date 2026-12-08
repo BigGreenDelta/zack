@@ -916,10 +916,12 @@ const historyList = defineOp({
       before: publicSnapshot(
         visibleRecordFields(areas, row.entity, before),
         money,
+        row.entity,
       ),
       after: publicSnapshot(
         visibleRecordFields(areas, row.entity, after),
         money,
+        row.entity,
       ),
     }));
   },
