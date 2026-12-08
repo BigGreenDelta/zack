@@ -11,11 +11,10 @@ import type { TaskCard, TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
 import { PageTabs } from "../../ui/PageTabs";
+import { type BacklogTab, backlogTabs } from "../../views/pageTabs";
 import { TrashList, trashFilter } from "../../views/Trash";
 
 const backlog: TaskFilter = { statuses: ["backlog"], limit: 500 };
-export const backlogTabs = ["meine", "alle", "papierkorb"] as const;
-type BacklogTab = (typeof backlogTabs)[number];
 
 export const Route = createFileRoute("/_app/backlog")({
   validateSearch: (search: Record<string, unknown>): { tab?: BacklogTab } => ({

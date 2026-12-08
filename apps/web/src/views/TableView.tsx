@@ -349,14 +349,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                     ))}
                   {compare === "date" &&
                     (date ? (
-                      <span
-                        className={cx(
-                          "tabular block truncate",
-                          date.kind === "plan"
-                            ? "text-[#bfd3ff]"
-                            : "text-text-2",
-                        )}
-                      >
+                      <span className="tabular block truncate text-text-2">
                         {date.text}
                       </span>
                     ) : (
@@ -538,15 +531,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                   </td>
                   <td className={cx(cell, "tabular text-right")}>
                     {date ? (
-                      <span
-                        className={
-                          date.kind === "plan"
-                            ? "text-[#bfd3ff]"
-                            : "text-text-2"
-                        }
-                      >
-                        {date.text}
-                      </span>
+                      <span className="text-text-2">{date.text}</span>
                     ) : (
                       <span className="text-text-3">–</span>
                     )}

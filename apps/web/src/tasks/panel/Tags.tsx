@@ -49,7 +49,7 @@ export function TaskTags({
       {tags.map((tag) => (
         <span
           key={tag}
-          className="inline-flex h-[30px] items-center rounded-full bg-fill-1 pl-2.5 text-meta text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] max-sm:h-11 max-sm:pl-3.5 max-sm:text-body pointer-coarse:h-11"
+          className="group/tag inline-flex h-[30px] items-center rounded-full bg-fill-1 pl-2.5 text-meta text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] max-sm:h-11 max-sm:pl-3.5 max-sm:text-body pointer-coarse:h-11"
         >
           <Link
             to="/alle"
@@ -66,7 +66,7 @@ export function TaskTags({
               type="button"
               aria-label={`Tag ${tag} entfernen`}
               onClick={() => save(tags.filter((t) => t !== tag))}
-              className="grid size-7 place-items-center rounded-full text-text-3 outline-none hover-fine:text-text focus-visible:outline-solid max-sm:size-11 pointer-coarse:size-11"
+              className="grid size-7 place-items-center rounded-full text-text-3 outline-none transition-opacity duration-150 hover-fine:text-text focus-visible:outline-solid focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/tag:opacity-100 max-sm:size-11 pointer-coarse:size-11"
             >
               <IconClose size={12} />
             </button>

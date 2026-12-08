@@ -486,6 +486,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
     },
   ];
 
+  const startable = ["todo", "backlog", "doing"].includes(task.status);
   const statusText =
     task.blocker && !closed ? "Blockiert" : statusShortLabel[task.status];
 
@@ -548,7 +549,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               }
               className="press -ml-1 grid size-9 shrink-0 place-items-center rounded-full outline-none transition-colors duration-150 focus-visible:outline-solid disabled:opacity-45 hover-fine:enabled:bg-fill-2 max-sm:size-11 pointer-coarse:size-11"
             >
-              <StateRing state={done ? "done" : "open"} size={20} />
+              <StateRing state={done ? "done" : ringState(task)} size={20} />
             </button>
           )}
           {/* Real status control with all states one step away. */}
@@ -560,12 +561,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 type="button"
                 aria-label={`Status: ${statusText}`}
                 className={cx(
-                  "press flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 pr-2.5 pl-2.5 text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
+                  "press flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 pr-2.5 pl-3 text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
                   task.blocker && !closed && "text-bernstein",
                   review && !task.blocker && "text-[#ffd9cd]",
                 )}
               >
-                <StateRing state={done ? "done" : ringState(task)} size={15} />
                 <span className="whitespace-nowrap">{statusText}</span>
                 <IconChevron
                   size={12}
@@ -575,6 +575,25 @@ function PanelContent({ task }: { task: TaskDetail }) {
             }
             items={statusItems}
           />
+          {/* Starting is the most frequent change: one click, next to the status. */}
+          {startable && (
+            <Button
+              size="sm"
+              variant="ghost"
+              title={task.status === "doing" ? "Pausieren (S)" : "Starten (S)"}
+              icon={
+                task.status === "doing" ? (
+                  <IconPause size={14} />
+                ) : (
+                  <IconPlay size={14} />
+                )
+              }
+              className="max-sm:h-11 pointer-coarse:h-11"
+              onClick={() => actions.toggleStart(task)}
+            >
+              {task.status === "doing" ? "Pausieren" : "Starten"}
+            </Button>
+          )}
           <span className="shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-3 max-sm:hidden">
             {taskId(task.num)}
           </span>

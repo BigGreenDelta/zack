@@ -477,7 +477,7 @@ const BoardCard = memo(function BoardCard({
         openTask(task.num);
       }}
       className={cx(
-        "group relative flex min-h-[56px] w-full flex-col gap-2 rounded-[14px] px-3.5 pt-3 pb-2.5 text-left outline-none transition-[opacity,filter,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:brightness-125 active:scale-[0.985]",
+        "group relative flex min-h-[56px] w-full shrink-0 flex-col gap-2 rounded-[14px] px-3.5 pt-3 pb-2.5 text-left outline-none transition-[opacity,filter,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:brightness-125 active:scale-[0.985]",
         draggableCard && "cursor-grab active:cursor-grabbing",
         selected ? "glass-lit" : "glass-tile",
         draft && "border border-dashed border-[rgb(190_200_255/0.38)]",

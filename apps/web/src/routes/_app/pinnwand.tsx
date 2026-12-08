@@ -18,8 +18,6 @@ import { Bead } from "../../ui/Bead";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 
-export const pinnwandTabs = [] as const;
-
 const filter: TaskFilter = {
   assignee: null,
   statuses: ["todo", "backlog", "doing"],

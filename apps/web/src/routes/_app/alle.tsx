@@ -16,10 +16,6 @@ import {
 } from "../../views/filters";
 import { viewById, views } from "../../views/registry";
 
-/** Exported for page-budget tests: /alle uses one view menu, zero page tabs. */
-export const alleTabs = [] as const;
-export { views as alleViewOptions };
-
 export const Route = createFileRoute("/_app/alle")({
   validateSearch: (
     search: Record<string, unknown>,

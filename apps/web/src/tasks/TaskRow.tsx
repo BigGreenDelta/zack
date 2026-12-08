@@ -220,8 +220,8 @@ export const TaskRow = memo(function TaskRow({
                   {sideLabel[task.side]}
                 </span>
               )}
-              {/* Phone only: person moves under the title so the title keeps full width. */}
-              {!hideAssignee && (
+              {/* Phone only: person moves under the title so the title keeps full width; a working agent is already named by its live line. */}
+              {!hideAssignee && !working && (
                 <span className="hidden shrink-0 items-center gap-1.5 max-sm:inline-flex">
                   {assignee ? (
                     <>
@@ -247,19 +247,17 @@ export const TaskRow = memo(function TaskRow({
                 </span>
               )}
               {draft && (
-                <Chip tone="draft" className="hidden max-sm:inline-flex">
-                  Entwurf
-                </Chip>
+                <span className="hidden max-sm:inline-flex">
+                  <Chip tone="draft">Entwurf</Chip>
+                </span>
               )}
               {task.status === "review" && (
-                <Chip tone="gold" className="hidden max-sm:inline-flex">
-                  Freigabe
-                </Chip>
+                <span className="hidden max-sm:inline-flex">
+                  <Chip tone="gold">Freigabe</Chip>
+                </span>
               )}
               {planned && (
-                <span className="shrink-0 text-[#bfd3ff]">
-                  Geplant {planned}
-                </span>
+                <span className="shrink-0 text-text-2">Geplant {planned}</span>
               )}
               {due && (
                 <span
@@ -321,7 +319,7 @@ export const TaskRow = memo(function TaskRow({
                 <Button
                   size="sm"
                   variant="secondary"
-                  className="h-11 px-3.5 text-meta"
+                  className="max-sm:h-11 max-sm:px-3.5"
                   onClick={(event) => {
                     event.stopPropagation();
                     onExtend(task);
