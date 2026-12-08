@@ -227,6 +227,7 @@ export const docEntryReview = pgEnum("doc_entry_review", [
   "accepted",
   "pending",
   "rejected",
+  "reverted",
 ]);
 export const docLinkTargetKind = pgEnum("doc_link_target_kind", [
   "doc",
@@ -467,6 +468,15 @@ export const task = pgTable(
     index().on(t.sourceId),
     index().on(t.ideaId),
     index().on(t.experimentId),
+    index("task_search_de").using(
+      "gin",
+      sql`to_tsvector('german', ${taskSearchText(t)})`,
+    ),
+    index("task_search_simple").using(
+      "gin",
+      sql`to_tsvector('simple', ${taskSearchText(t)})`,
+    ),
+    index("task_title_trgm").using("gin", sql`lower(${t.title}) gin_trgm_ops`),
     check(
       "task_text_length",
       sql`length(${t.title}) <= 120 and length(${t.body}) <= 800`,
@@ -735,6 +745,19 @@ export const event = pgTable(
     index().on(t.at),
   ],
 );
+// Search expressions shared by the GIN indexes and the queries that use them;
+// Postgres only uses an expression index when the query repeats it exactly.
+export function docSearchText(t: {
+  title: AnyPgColumn;
+  standMd: AnyPgColumn;
+  agentNotes: AnyPgColumn;
+  bodyMd: AnyPgColumn;
+}) {
+  return sql`(${t.title} || ' ' || coalesce(${t.standMd}, '') || ' ' || coalesce(${t.agentNotes}, '') || ' ' || left(${t.bodyMd}, 20000))`;
+}
+export function taskSearchText(t: { title: AnyPgColumn; body: AnyPgColumn }) {
+  return sql`(${t.title} || ' ' || coalesce(${t.body}, ''))`;
+}
 export const doc = pgTable(
   "doc",
   {
@@ -785,6 +808,20 @@ export const doc = pgTable(
     index().on(t.ownerId),
     index().on(t.kind, t.archivedAt, t.fadedAt),
     index().on(t.importId),
+    index("doc_search_de").using(
+      "gin",
+      sql`to_tsvector('german', ${docSearchText(t)})`,
+    ),
+    index("doc_search_simple").using(
+      "gin",
+      sql`to_tsvector('simple', ${docSearchText(t)})`,
+    ),
+    index("doc_title_trgm").using("gin", sql`lower(${t.title}) gin_trgm_ops`),
+    index("doc_stand_trgm").using(
+      "gin",
+      sql`lower(coalesce(${t.standMd}, '')) gin_trgm_ops`,
+    ),
+    index("doc_aliases_gin").using("gin", t.aliases),
   ],
 );
 export const docVersion = pgTable(
@@ -1598,7 +1635,8 @@ export type MemoryDigestLine = {
     | "stale_doc"
     | "doc_suggestion"
     | "doc_draft"
-    | "lint";
+    | "lint"
+    | "more";
   label: string;
   ref: string;
   actionId: string;
@@ -1631,9 +1669,9 @@ export const memorySettings = pgTable(
     standDriftEntries: integer("stand_drift_entries").notNull().default(3),
     upkeepHourBerlin: integer("upkeep_hour_berlin").notNull().default(2),
     digestHourBerlin: integer("digest_hour_berlin").notNull().default(8),
-    monthlyModelBudgetCents: integer("monthly_model_budget_cents")
-      .notNull()
-      .default(3000),
+    // Nothing that existed before this moment fades until its period has
+    // passed again from here (set when the migration runs).
+    rolloutAt: time("rollout_at").notNull().defaultNow(),
   },
   (t) => [
     check(
@@ -1642,7 +1680,7 @@ export const memorySettings = pgTable(
     ),
     check(
       "memory_settings_bounds",
-      sql`${t.projectDormantDays} between 1 and 365 and ${t.pageVerifyDays} between 7 and 730 and ${t.playbookVerifyDays} between 7 and 365 and ${t.staleFadeGraceDays} between 1 and 180 and ${t.draftExpireDays} between 1 and 180 and ${t.agentMaxPagesPerDay} between 1 and 100 and ${t.agentMaxSuggestionsPerDay} between 1 and 200 and ${t.standMaxChars} between 300 and 4000 and ${t.agentNotesMaxChars} between 500 and 12000 and ${t.oversizedDocChars} between 2000 and 100000 and ${t.standDriftEntries} between 1 and 50 and ${t.upkeepHourBerlin} between 0 and 23 and ${t.digestHourBerlin} between 0 and 23 and ${t.monthlyModelBudgetCents} between 0 and 1000000`,
+      sql`${t.projectDormantDays} between 1 and 365 and ${t.pageVerifyDays} between 7 and 730 and ${t.playbookVerifyDays} between 7 and 365 and ${t.staleFadeGraceDays} between 1 and 180 and ${t.draftExpireDays} between 1 and 180 and ${t.agentMaxPagesPerDay} between 1 and 100 and ${t.agentMaxSuggestionsPerDay} between 1 and 200 and ${t.standMaxChars} between 300 and 4000 and ${t.agentNotesMaxChars} between 500 and 12000 and ${t.oversizedDocChars} between 2000 and 100000 and ${t.standDriftEntries} between 1 and 50 and ${t.upkeepHourBerlin} between 0 and 23 and ${t.digestHourBerlin} between 0 and 23`,
     ),
   ],
 );
@@ -1676,7 +1714,7 @@ export const docEntry = pgTable(
     createdAt: created(),
     docId: uuid("doc_id")
       .notNull()
-      .references(() => doc.id, { onDelete: "cascade" }),
+      .references(() => doc.id),
     at: time("at").notNull(),
     kind: docEntryKind("kind").notNull().default("note"),
     text: text("text").notNull(),
@@ -1701,6 +1739,12 @@ export const docEntry = pgTable(
     index().on(t.docId, t.at),
     index().on(t.importId),
     index().on(t.reviewState),
+    index("doc_entry_search_de")
+      .using("gin", sql`to_tsvector('german', ${t.text})`)
+      .where(sql`${t.reviewState} = 'accepted'`),
+    index("doc_entry_search_simple")
+      .using("gin", sql`to_tsvector('simple', ${t.text})`)
+      .where(sql`${t.reviewState} = 'accepted'`),
     check("doc_entry_text_length", sql`length(${t.text}) <= 1500`),
   ],
 );
@@ -1741,7 +1785,7 @@ export const docSuggestion = pgTable(
     createdAt: created(),
     docId: uuid("doc_id")
       .notNull()
-      .references(() => doc.id, { onDelete: "cascade" }),
+      .references(() => doc.id),
     authorId: uuid("author_id")
       .notNull()
       .references(() => actor.id),
@@ -1762,13 +1806,19 @@ export const docSuggestion = pgTable(
         bodyMd?: string;
         kind?: string;
         playbook?: DocPlaybook | null;
+        standSources?: string[];
       }>()
       .notNull(),
+    standSources: text("stand_sources").array(),
+    // A merge proposal: applying it archives this page into docId.
+    mergeDocId: uuid("merge_doc_id").references((): AnyPgColumn => doc.id),
     reason: text("reason"),
     importId: uuid("import_id").references(() => memoryImport.id),
     resolvedAt: time("resolved_at"),
     resolvedBy: uuid("resolved_by").references(() => actor.id),
-    resolution: text("resolution").$type<"applied" | "dismissed" | "expired">(),
+    resolution: text("resolution").$type<
+      "applied" | "dismissed" | "expired" | "reverted"
+    >(),
   },
   (t) => [
     index().on(t.docId, t.resolvedAt),
@@ -1799,23 +1849,3 @@ export const memoryUpkeepRun = pgTable("memory_upkeep_run", {
   ranAt: time("ran_at").notNull(),
   summary: jsonb("summary").$type<Record<string, unknown>>().notNull(),
 });
-
-export const memoryModelUsage = pgTable(
-  "memory_model_usage",
-  {
-    id: id(),
-    createdAt: created(),
-    monthBerlin: text("month_berlin").notNull(),
-    job: text("job")
-      .$type<
-        "stand_refresh" | "merge_proposal" | "playbook_adopt" | "intake_sort"
-      >()
-      .notNull(),
-    model: text("model").notNull(),
-    inputTokens: integer("input_tokens").notNull().default(0),
-    outputTokens: integer("output_tokens").notNull().default(0),
-    costCents: numeric("cost_cents", { mode: "number" }).notNull().default(0),
-    docId: uuid("doc_id").references(() => doc.id, { onDelete: "set null" }),
-  },
-  (t) => [index().on(t.monthBerlin)],
-);
