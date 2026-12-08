@@ -388,7 +388,8 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
             let lang = doc.code_langs.get(code_run_idx).cloned().unwrap_or_default();
             let code_text = doc.edit.text[paras[run_start].range.start..paras[run_end].range.end].to_string();
             let bar = code_block_bar(code_run_idx, &lang, code_text);
-            field = field.line_widget(paras[run_end].range.start, 34.0, bar);
+            // Anchored at the end of the run's last line, so a wrapped line keeps the bar below it.
+            field = field.line_widget(paras[run_end].range.end, 34.0, bar);
             code_run_idx += 1;
             i = run_end + 1;
             continue;
@@ -427,7 +428,9 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
                     }
                 };
                 if gap > 0.0 {
-                    field = field.line_widget(p.range.start, gap, el().key(format!("wiki-gap-{i}")));
+                    // After the paragraph's last visual line, not its first: a wrapped paragraph
+                    // keeps even leading and the gap lands above the next block.
+                    field = field.line_widget(p.range.end, gap, el().key(format!("wiki-gap-{i}")));
                 }
             }
         }
@@ -597,7 +600,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 .center_y()
                 .radius(10.0),
         )
-        .child(mini_btn(format!("wt-ra-{eid}"), "+ Zeile oben", false, false, move |s, tx| {
+        .child(mini_btn(format!("wt-ra-{eid}"), "Zeile oben", false, false, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     let c = rows.first().map_or(1, Vec::len);
@@ -606,7 +609,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(mini_btn(format!("wt-rb-{eid}"), "+ Zeile unten", false, false, move |s, tx| {
+        .child(mini_btn(format!("wt-rb-{eid}"), "Zeile unten", false, false, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     let c = rows.first().map_or(1, Vec::len);
@@ -615,7 +618,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(mini_btn(format!("wt-cl-{eid}"), "+ Spalte links", false, false, move |s, tx| {
+        .child(mini_btn(format!("wt-cl-{eid}"), "Spalte links", false, false, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     for r in rows.iter_mut() {
@@ -625,7 +628,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(mini_btn(format!("wt-cr-{eid}"), "+ Spalte rechts", false, false, move |s, tx| {
+        .child(mini_btn(format!("wt-cr-{eid}"), "Spalte rechts", false, false, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     for r in rows.iter_mut() {
@@ -1531,6 +1534,11 @@ fn format_bar(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
 
 fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> Vec<El> {
     let Some(caret) = cx.caret("wiki-body") else { return Vec::new() };
+    // While a table cell is being edited, the body caret is not where the person writes:
+    // no handle, no "Tippe /" hint.
+    if page.doc_editor.active_cell.is_some() {
+        return Vec::new();
+    }
     let (a, b) = page.doc_editor.edit.range();
     if a != b {
         return Vec::new();
