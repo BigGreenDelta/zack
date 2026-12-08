@@ -166,6 +166,7 @@ export async function dispatch(
     const claimed = new Set(active.map((run) => run.task));
     return {
       executor: options.executor,
+      runner: state.runner,
       candidates: candidates
         .filter(({ task }) => !claimed.has(task.num))
         .map(({ task, repo }) => ({ task: task.num, title: task.title, repo })),
@@ -314,8 +315,12 @@ export async function dispatch(
         executor: options.executor,
         runner: state.runner,
         minutes: options.minutes,
+        broaderPermissions: options.allowBroaderPermissions,
       }).catch((error) => {
-        if (error instanceof RemoteError && error.code === "conflict")
+        if (
+          error instanceof RemoteError &&
+          ["conflict", "forbidden"].includes(error.code)
+        )
           return null;
         throw error;
       });
@@ -327,7 +332,7 @@ export async function dispatch(
         task: task.num,
         executor: options.executor,
         prompt: promptFor(task, run.instructions, state.url),
-        allowBroaderPermissions: options.allowBroaderPermissions,
+        allowBroaderPermissions: run.broaderPermissions,
         branch: runBranch({ task: task.num, id: run.id }),
         leaseUntil: run.leaseUntil,
         deadline: run.deadline,
@@ -502,7 +507,7 @@ export async function work(
     "zack",
     key,
   );
-  const runner = options.dryRun ? "dry-run" : await runnerIdentity(root);
+  const runner = await runnerIdentity(root);
   const claim = options.dryRun ? undefined : await claimRunner(root);
   if (!options.once && !options.dryRun)
     console.error(`Zack runner listening (${executor}).`);

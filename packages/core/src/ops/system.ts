@@ -183,7 +183,6 @@ const prime = defineOp({
             tier: s.project.tier,
             focus: s.project.focus,
             statusText: s.project.statusText,
-            approvalSteps: s.project.approvalSteps,
             statusAt: s.project.statusAt,
           })
           .from(s.project)

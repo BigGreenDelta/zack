@@ -6,7 +6,6 @@ import {
   type Actor,
   callOp,
   EventBus,
-  effectiveActionMode,
   type OpContext,
   provisionActor,
   schema,
@@ -361,20 +360,6 @@ it("binds an irreversible approval to the fingerprint and policy at consumption"
   await expect(
     callOp(ctx(requester, hour), "request.consume", consume),
   ).rejects.toMatchObject({ code: "conflict" });
-  expect(
-    await effectiveActionMode(
-      {
-        ...ctx(requester, hour),
-        actor: { ...requester, actionPolicy: { "move-money": "self" } },
-      },
-      {
-        kind: "move-money",
-        step: "monthly-transfer",
-        taskId: null,
-        background: true,
-      },
-    ),
-  ).toBe("approval");
 });
 
 it("puts clarification in the task and keeps earlier Stand versions while handing over", async () => {
@@ -480,4 +465,65 @@ it("sends a single deep-link push and a single reminder for a risky fallback", a
   expect(links).toEqual(
     Array(2).fill(`https://zack.example.test/inbox?r=${row.id}`),
   );
+});
+
+it("enforces owner action policy on the actual run dispatch inputs", async () => {
+  const hour = 15;
+  const project = "policy-run";
+  await callOp(ctx(owner, hour), "project.create", {
+    slug: project,
+    name: "Run policy",
+    tier: "firma",
+  });
+  const task = await callOp(ctx(owner, hour), "task.create", {
+    title: "Verify runner policy",
+    project,
+    assignee: requester.handle,
+  });
+  const dispatch = {
+    task: task.num,
+    project,
+    executor: "claude",
+    runner: "fixture",
+    minutes: 5,
+  } as const;
+  const policy = { agent: requester.handle, actionKind: "run-task" } as const;
+  await callOp(ctx(owner, hour), "agent.action-policy", {
+    ...policy,
+    mode: "never",
+  });
+  await expect(
+    callOp(ctx(requester, hour), "run.start", dispatch),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(owner, hour), "agent.action-policy", {
+    ...policy,
+    mode: "approval",
+  });
+  await expect(
+    callOp(ctx(requester, hour), "run.start", dispatch),
+  ).rejects.toMatchObject({ code: "conflict" });
+  const payload = await callOp(ctx(requester, hour), "run.preview", dispatch);
+  const approval = await callOp(ctx(requester, hour), "request.approval", {
+    payload,
+    task: task.num,
+    deadline: at(hour + 0.1).toISOString(),
+  });
+  await callOp(ctx(owner, hour), "request.answer", {
+    id: approval.id,
+    verdict: "yes",
+  });
+  await expect(
+    callOp(ctx(requester, hour), "run.start", { ...dispatch, minutes: 6 }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await expect(
+    callOp(ctx(requester, hour), "run.start", dispatch),
+  ).resolves.toMatchObject({ state: "running" });
+  expect(
+    (
+      await callOp(ctx(requester, hour), "request.wait", {
+        id: approval.id,
+        seconds: 0,
+      })
+    ).consumedAt,
+  ).toBeTruthy();
 });

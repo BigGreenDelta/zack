@@ -1162,6 +1162,36 @@ export async function consumeRequestApproval(
   });
 }
 
+/** The caller constructs the payload from actual dispatch inputs inside its write transaction. */
+export async function authorizeActionDispatch(
+  ctx: RunContext,
+  payload: z.output<typeof approvalPayload>,
+  { taskId, background }: { taskId: string | null; background: boolean },
+) {
+  const mode = actionMode(ctx.actor, payload.kind);
+  if (mode === "never") forbidden("Your action policy forbids this dispatch.");
+  if (mode === "self" && (!background || payload.kind === "run-task")) return;
+  const { fingerprint } = freezeApproval(payload);
+  const [approved] = await ctx.db
+    .select({ id: request.id })
+    .from(request)
+    .where(
+      and(
+        eq(request.requesterId, ctx.actor.id),
+        taskId ? eq(request.taskId, taskId) : isNull(request.taskId),
+        sql`${request.approval}->>'fingerprint' = ${fingerprint}`,
+        eq(request.verdict, "yes"),
+        isNull(request.consumedAt),
+        gt(request.deadline, ctx.now.toISOString()),
+      ),
+    )
+    .orderBy(desc(request.createdAt))
+    .limit(1);
+  if (!approved)
+    conflict("This dispatch needs approval for its exact payload.");
+  await consumeRequestApproval(ctx, approved.id, payload);
+}
+
 const consume = defineOp({
   name: "request.consume",
   kind: "write",
@@ -1170,6 +1200,8 @@ const consume = defineOp({
   positional: ["id"],
   input: z.strictObject({ id: recordId, payload: approvalPayload }),
   async handler(ctx, input) {
+    if (input.payload.kind === "run-task")
+      validation("Run approval is consumed by run.start.");
     const row = await consumeRequestApproval(ctx, input.id, input.payload);
     return { id: row.id, consumedAt: row.consumedAt };
   },

@@ -47,6 +47,8 @@ export {
 } from "./ops/people.ts";
 export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";
 export { canSeeRequestTask } from "./ops/request-access.ts";
-export { effectiveActionMode } from "./ops/request-policy.ts";
-export { consumeRequestApproval } from "./ops/requests.ts";
+export {
+  authorizeActionDispatch,
+  consumeRequestApproval,
+} from "./ops/requests.ts";
 export { resumeSources } from "./ops/sources.ts";

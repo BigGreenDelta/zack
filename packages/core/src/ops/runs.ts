@@ -17,6 +17,7 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { authorizeActionDispatch } from "./requests.ts";
 import { requireStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
 
@@ -135,27 +136,86 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
   }
 }
 
+const runInput = z.strictObject({
+  task: taskRef,
+  project: projectRef.describe("Expected mapped project slug."),
+  executor: z.enum(s.runExecutor.enumValues),
+  runner: runnerName,
+  minutes: z.number().int().min(1).max(45).default(45),
+  broaderPermissions: z.boolean().default(false),
+});
+
+async function prepareDispatch(
+  ctx: RunContext,
+  task: Task,
+  input: z.output<typeof runInput>,
+) {
+  if (ctx.actor.kind !== "agent") forbidden("An agent token is required.");
+  const [project] = task.projectId
+    ? await ctx.db
+        .select()
+        .from(s.project)
+        .where(eq(s.project.id, task.projectId))
+    : [];
+  if (
+    !project ||
+    project.slug !== input.project ||
+    project.archivedAt ||
+    !clean(task, ctx.actor.id) ||
+    !["todo", "doing"].includes(task.status)
+  )
+    conflict("Only assigned, ready easy tasks in an active project can run.");
+  const assignment = await assignmentScope(ctx, task);
+  if (!assignment.human || !assignment.scope)
+    conflict("A human must assign this task to the agent before it can run.");
+  const instructions = await runInstructions(ctx, task);
+  if (
+    !instructions.title &&
+    !instructions.body &&
+    !instructions.answer &&
+    !instructions.comments.length
+  )
+    conflict("A human must write instructions before this task can run.");
+  const payload = {
+    kind: "run-task" as const,
+    target: `Z-${task.num}`,
+    values: [
+      { name: "task-id", value: task.id },
+      { name: "project", value: project.slug },
+      { name: "assignment", value: assignment.scope },
+      { name: "executor", value: input.executor },
+      { name: "runner", value: input.runner },
+      { name: "minutes", value: input.minutes },
+      { name: "broader-permissions", value: input.broaderPermissions },
+      { name: "instructions", value: JSON.stringify(instructions) },
+    ],
+  };
+  return { assignment: assignment.scope, instructions, payload };
+}
+
+const preview = defineOp({
+  name: "run.preview",
+  summary: "Read the exact action for a runner approval.",
+  kind: "read",
+  positional: ["task", "executor", "runner"],
+  input: runInput,
+  async handler(ctx, input) {
+    return (await prepareDispatch(ctx, await getTask(ctx, input.task), input))
+      .payload;
+  },
+});
+
 const start = defineOp({
   name: "run.start",
   summary: "Claim an assigned easy task with an execution lease.",
   kind: "write",
   positional: ["task", "executor", "runner"],
-  input: z.strictObject({
-    task: taskRef,
-    project: projectRef.describe("Expected mapped project slug."),
-    executor: z.enum(s.runExecutor.enumValues),
-    runner: runnerName,
-    minutes: z.number().int().min(1).max(45).default(45),
-  }),
-  async handler(
-    ctx,
-    { task: ref, project: expectedProject, executor, runner, minutes },
-  ) {
+  input: runInput,
+  async handler(ctx, input) {
     if (ctx.actor.kind !== "agent") forbidden("An agent token is required.");
-    let task = await getTask(ctx, ref);
-    // Expiry and claim share the operation registry's write lock.
+    let task = await getTask(ctx, input.task);
     await expireRuns(ctx, task.id);
-    task = await getTask(ctx, ref);
+    task = await getTask(ctx, input.task);
     const [active] = await ctx.db
       .select()
       .from(s.agentRun)
@@ -163,31 +223,16 @@ const start = defineOp({
         and(eq(s.agentRun.taskId, task.id), eq(s.agentRun.state, "running")),
       );
     if (active) conflict("This task already has an active run.");
-    const [project] = task.projectId
-      ? await ctx.db
-          .select()
-          .from(s.project)
-          .where(eq(s.project.id, task.projectId))
-      : [];
-    if (
-      !project ||
-      project.slug !== expectedProject ||
-      project.archivedAt ||
-      !clean(task, ctx.actor.id) ||
-      !["todo", "doing"].includes(task.status)
-    )
-      conflict("Only assigned, ready easy tasks in an active project can run.");
-    const assignment = await assignmentScope(ctx, task);
-    if (!assignment.human || !assignment.scope)
-      conflict("A human must assign this task to the agent before it can run.");
-    const instructions = await runInstructions(ctx, task);
-    if (
-      !instructions.title &&
-      !instructions.body &&
-      !instructions.answer &&
-      !instructions.comments.length
-    )
-      conflict("A human must write instructions before this task can run.");
+    const { assignment, instructions, payload } = await prepareDispatch(
+      ctx,
+      task,
+      input,
+    );
+    await authorizeActionDispatch(ctx, payload, {
+      taskId: task.id,
+      background: true,
+    });
+    const { executor, runner, minutes } = input;
     const deadline = new Date(
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
@@ -197,11 +242,15 @@ const start = defineOp({
       executor,
       runner,
       deadline,
-      scopeEventId: assignment.scope,
+      scopeEventId: assignment,
       leaseUntil: lease(ctx, deadline),
     });
     await transition(ctx, task, "doing");
-    return { ...run, instructions };
+    return {
+      ...run,
+      instructions,
+      broaderPermissions: input.broaderPermissions,
+    };
   },
 });
 
@@ -419,4 +468,11 @@ const list = defineOp({
   },
 });
 
-export const runOps = [start, heartbeat, finish, cancel, list] as const;
+export const runOps = [
+  preview,
+  start,
+  heartbeat,
+  finish,
+  cancel,
+  list,
+] as const;

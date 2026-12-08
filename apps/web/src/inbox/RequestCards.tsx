@@ -413,6 +413,7 @@ function RequestCard({ row }: { row: Request }) {
                 "send-external": "Extern senden",
                 delete: "Löschen",
                 other: "Sonstige Aktion",
+                "run-task": "Aufgabe per Runner starten",
               }[row.approval.payload.kind]
             }
           </dd>

@@ -3,12 +3,8 @@ import { z } from "zod";
 import {
   type ActionMode,
   actor,
-  experiment,
-  playbook,
-  project,
   type RequestActionKind,
   requestActionKinds,
-  task,
 } from "../db/schema.ts";
 import { forbidden, found } from "../errors.ts";
 import { defineOp, type OpContext } from "./define.ts";
@@ -22,38 +18,17 @@ export function actionMode(
   kind: RequestActionKind,
 ) {
   return (
-    actor.actionPolicy?.[kind] ?? (kind === "move-money" ? "never" : "approval")
+    actor.actionPolicy?.[kind] ??
+    (
+      {
+        "move-money": "never",
+        "send-external": "approval",
+        delete: "approval",
+        other: "approval",
+        "run-task": "self",
+      } satisfies Record<RequestActionKind, ActionMode>
+    )[kind]
   );
-}
-
-/** Supply trusted action classification and run context at the dispatch boundary. */
-export async function effectiveActionMode(
-  ctx: OpContext,
-  input: {
-    kind: RequestActionKind;
-    step: string;
-    taskId: string | null;
-    background: boolean;
-  },
-): Promise<ActionMode> {
-  const configured = actionMode(ctx.actor, input.kind);
-  if (configured !== "self") return configured;
-  if (input.background) return "approval";
-  if (!input.taskId) return "self";
-  const [record] = await ctx.db
-    .select({
-      projectSteps: project.approvalSteps,
-      playbookSteps: playbook.approvalSteps,
-    })
-    .from(task)
-    .leftJoin(project, eq(project.id, task.projectId))
-    .leftJoin(experiment, eq(experiment.id, task.experimentId))
-    .leftJoin(playbook, eq(playbook.id, experiment.playbookId))
-    .where(eq(task.id, input.taskId));
-  return record?.projectSteps?.includes(input.step) ||
-    record?.playbookSteps?.includes(input.step)
-    ? "approval"
-    : "self";
 }
 
 export const setActionPolicy = defineOp({

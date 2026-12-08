@@ -16,6 +16,7 @@ const actionLabels = {
   "send-external": "Extern senden",
   delete: "Löschen",
   other: "Sonstige irreversible Schritte",
+  "run-task": "Aufgaben per Runner starten",
 } as const;
 const actionKinds = Object.keys(actionLabels) as (keyof typeof actionLabels)[];
 
@@ -47,7 +48,11 @@ function AgentActionPolicy({
             disabled={save.isPending}
             value={
               policy?.[actionKind] ??
-              (actionKind === "move-money" ? "never" : "approval")
+              (actionKind === "move-money"
+                ? "never"
+                : actionKind === "run-task"
+                  ? "self"
+                  : "approval")
             }
             onChange={(event) => {
               const mode = event.target.value;

@@ -294,6 +294,7 @@ export const requestActionKinds = [
   "send-external",
   "delete",
   "other",
+  "run-task",
 ] as const;
 export type RequestActionKind = (typeof requestActionKinds)[number];
 export type ActionMode = "self" | "approval" | "never";
@@ -380,7 +381,6 @@ export const project = pgTable(
     color: text("color"),
     sort: integer("sort").notNull().default(0),
     archivedAt: time("archived_at"),
-    approvalSteps: text("approval_steps").array(),
     clientId: uuid("client_id").references(() => client.id),
     billable: boolean("billable").notNull().default(false),
     hourlyRateCents: integer("hourly_rate_cents"),
@@ -1315,7 +1315,6 @@ export const playbook = pgTable(
     durationLabel: text("duration_label").notNull(),
     steps: jsonb("steps").$type<PlaybookStep[]>().notNull(),
     notice: text("notice"),
-    approvalSteps: text("approval_steps").array(),
     builtIn: boolean("built_in").notNull().default(false),
     creatorId: uuid("creator_id").references(() => actor.id),
     archivedAt: time("archived_at"),

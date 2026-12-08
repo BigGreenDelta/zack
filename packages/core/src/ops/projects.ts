@@ -14,7 +14,7 @@ import {
 import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import { conflict, found, validation } from "../errors.ts";
 import {
   freeSlug,
   pickProjectColor,
@@ -62,11 +62,6 @@ async function projectView(ctx: RunContext, project: Project) {
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 
 const fields = {
-  approvalSteps: z
-    .array(slug)
-    .max(12)
-    .optional()
-    .describe("Human-set step tags requiring Freigabe."),
   client: clientRef.nullable().optional(),
   billable: z
     .boolean()
@@ -288,8 +283,6 @@ const create = defineOp({
     ),
   }),
   async handler(ctx, { parent, client, slug: given, color, ...values }) {
-    if (values.approvalSteps !== undefined && ctx.actor.kind !== "human")
-      forbidden("Only humans can set project approval steps.");
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
@@ -332,8 +325,6 @@ const update = defineOp({
     newSlug: slug.optional().describe("New project slug."),
   }),
   async handler(ctx, { slug, newSlug, parent, client, ...values }) {
-    if (values.approvalSteps !== undefined && ctx.actor.kind !== "human")
-      forbidden("Only humans can set project approval steps.");
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     const project = await getProject(ctx, slug);
     if (newSlug && newSlug !== project.slug) {
