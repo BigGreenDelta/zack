@@ -1,8 +1,8 @@
 use super::*;
-use crate::api::history::{HistoryQuery, PAGE_SIZE};
+use crate::api::history::{HistoryPage, HistoryQuery, PAGE_SIZE};
 
 impl Mock {
-    pub(super) fn load_history(&self, query: &HistoryQuery) -> Vec<HistoryEvent> {
+    pub(super) fn load_history(&self, query: &HistoryQuery) -> HistoryPage {
         let mut events = self.history.iter();
         if let Some(before) = &query.before {
             events.by_ref().find(|event| &event.id == before);
@@ -13,7 +13,7 @@ impl Mock {
                 .iter()
                 .find(|project| &project.slug == slug)
         });
-        events
+        let mut filtered = events
             .filter(|event| {
                 !query.filter.agents_only || event.actor_kind.as_deref() == Some("agent")
             })
@@ -32,9 +32,14 @@ impl Mock {
                         })
                 })
             })
-            .take(PAGE_SIZE * query.pages)
-            .cloned()
-            .collect()
+            .cloned();
+        let mut history = HistoryPage::default();
+        loop {
+            let page = filtered.by_ref().take(PAGE_SIZE).collect();
+            if history.include(page, query.through.as_deref()) {
+                return history;
+            }
+        }
     }
 
     pub(super) fn revert_history(&mut self, id: &str) -> Result<Outcome> {

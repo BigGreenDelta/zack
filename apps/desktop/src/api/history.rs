@@ -16,28 +16,50 @@ pub struct HistoryFilter {
 pub struct HistoryQuery {
     pub filter: HistoryFilter,
     pub before: Option<String>,
-    pub pages: usize,
+    pub through: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HistoryPage {
+    pub events: Vec<HistoryEvent>,
+    pub next: Option<String>,
+}
+
+impl HistoryPage {
+    /// Include the loaded boundary and use it as the next-page cursor, even when
+    /// the server page also contains older events.
+    pub fn include(&mut self, mut page: Vec<HistoryEvent>, through: Option<&str>) -> bool {
+        let full = page.len() == PAGE_SIZE;
+        let boundary = through.and_then(|id| page.iter().position(|event| event.id == id));
+        let more = full || boundary.is_some_and(|index| index + 1 < page.len());
+        if let Some(index) = boundary {
+            page.truncate(index + 1);
+        }
+        self.next = if more {
+            page.last().map(|event| event.id.clone())
+        } else {
+            None
+        };
+        self.events.extend(page);
+        through.is_none() || boundary.is_some() || !full
+    }
 }
 
 impl Http {
-    pub(super) fn load_history(&self, query: &HistoryQuery) -> Result<Vec<HistoryEvent>> {
-        let mut events = Vec::new();
-        let mut before = query.before.clone();
+    pub(super) fn load_history(&self, query: &HistoryQuery) -> Result<HistoryPage> {
+        let mut history = HistoryPage::default();
         let mut body = json!(query.filter);
         body["limit"] = json!(PAGE_SIZE);
-        for _ in 0..query.pages {
-            if let Some(cursor) = &before {
-                body["before"] = json!(cursor);
-            }
-            let page: Vec<HistoryEvent> = self.call("history.list", &body)?;
-            let full = page.len() == PAGE_SIZE;
-            before = page.last().map(|event| event.id.clone());
-            events.extend(page);
-            if !full {
-                break;
-            }
+        if let Some(cursor) = &query.before {
+            body["before"] = json!(cursor);
         }
-        Ok(events)
+        loop {
+            let page = self.call("history.list", &body)?;
+            if history.include(page, query.through.as_deref()) {
+                return Ok(history);
+            }
+            body["before"] = json!(history.next);
+        }
     }
 
     pub(super) fn load_history_index(&self) -> Result<Vec<Task>> {
@@ -80,4 +102,30 @@ pub(super) fn revert_error(mut error: ApiError) -> ApiError {
         }
     }
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_retains_oldest_loaded_event_and_cursor() {
+        let page = |start, end| {
+            (start..end)
+                .map(|id: u32| HistoryEvent {
+                    id: id.to_string(),
+                    ..HistoryEvent::default()
+                })
+                .collect()
+        };
+
+        let mut history = HistoryPage::default();
+        // One new event at the head shifts the old boundary onto the next server page.
+        assert!(!history.include(page(0, 100), Some("200")));
+        assert!(!history.include(page(100, 200), Some("200")));
+        assert!(history.include(page(200, 300), Some("200")));
+        assert_eq!(history.events.len(), 201);
+        assert_eq!(history.events.last().unwrap().id, "200");
+        assert_eq!(history.next.as_deref(), Some("200"));
+    }
 }
