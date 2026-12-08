@@ -7,7 +7,7 @@ use crate::{
 use rune::{ScrollSpec, Spring, SpringPair};
 use serde_json::Value;
 
-pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets) -> El {
+pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets, width: f32) -> El {
     let task = &panel.task;
     // Keep clear of Windows' caption buttons, which sit over the top right corner.
     let top = if insets.trailing > 0.0 { insets.height + 6.0 } else { 10.0 };
@@ -17,7 +17,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
             .role("dialog")
             .label("Aufgabendetails")
             .pin(None, Some(top), Some(10.0), Some(10.0))
-            .w(468.0)
+            .w((width - 20.0).clamp(0.0, 468.0))
             .radius(22.0)
             .pt(14.0)
             .pb(14.0)
