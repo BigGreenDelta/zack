@@ -281,3 +281,115 @@ it("resumes a listening runner on the next workspace change", async () => {
   await result;
   expect(polls).toBe(2);
 });
+
+it.each(["heartbeat", "finish"] as const)(
+  "retains the live T3 waiter after area_disabled from %s",
+  async (blockedCall) => {
+    const controller = new AbortController();
+    onTestFinished(() => controller.abort());
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => diagnostic.mockRestore());
+    const startedAt = Date.now();
+    const now = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => startedAt + (runStarted ? 31_000 : 0));
+    onTestFinished(() => now.mockRestore());
+    const finished = Promise.withResolvers<{
+      outcome: "done";
+      evidence: string;
+      bullets: string[];
+    }>();
+    const paused = Promise.withResolvers<void>();
+    const finishedByServer = Promise.withResolvers<unknown>();
+    const lease = {
+      id: "run-t3",
+      runner: "laptop",
+      task: 13,
+      executor: "t3",
+      checkout,
+      instructions: { title: "Work", comments: [] },
+      leaseUntil: new Date(startedAt + 60_000).toISOString(),
+    };
+    let runStarted = false;
+    let areaOff = true;
+    let wake: (() => void) | undefined;
+    const api = (async (name: string, input: unknown) => {
+      switch (name) {
+        case "me":
+          return { kind: "agent" };
+        case "run.list":
+          return runStarted ? [lease] : [];
+        case "task.list":
+          return [{ num: 13, title: "Work", project: "notes" }];
+        case "run.start":
+          return lease;
+        case "run.heartbeat":
+        case "run.finish":
+          if (areaOff && name === `run.${blockedCall}`) {
+            paused.resolve();
+            throw new RemoteError("area_disabled", "Runner disabled");
+          }
+          if (name === "run.finish") {
+            finishedByServer.resolve(input);
+            controller.abort();
+            return { state: "succeeded" };
+          }
+          return lease;
+        default:
+          throw new Error(name);
+      }
+    }) as Parameters<typeof dispatch>[0];
+    const waiter = vi.fn(
+      async (_job, _folder, _signal, running: (active: boolean) => void) => {
+        running(true);
+        if (blockedCall === "finish")
+          finished.resolve({
+            outcome: "done",
+            evidence: "Original waiter",
+            bullets: [],
+          });
+        return finished.promise;
+      },
+    );
+    const worker = dispatch(
+      api,
+      {
+        executor: "t3",
+        concurrency: 1,
+        once: false,
+        minutes: 45,
+        dryRun: false,
+      },
+      { notes: "/repo" },
+      { root: "/state", url: "http://localhost", runner: "laptop" },
+      controller.signal,
+      async (notify) => {
+        wake = notify;
+      },
+      {
+        checkout: async () => checkout,
+        launch: async () => {},
+        read: async () => {
+          runStarted = true;
+          return null;
+        },
+        save: async () => {},
+        waitForT3: waiter,
+      },
+    );
+    await paused.promise;
+    finished.resolve({
+      outcome: "done",
+      evidence: "Original waiter",
+      bullets: [],
+    });
+    areaOff = false;
+    wake?.();
+    expect(await finishedByServer.promise).toMatchObject({
+      outcome: "done",
+      evidence: "Original waiter",
+    });
+    expect(waiter).toHaveBeenCalledTimes(1);
+    await worker;
+  },
+);

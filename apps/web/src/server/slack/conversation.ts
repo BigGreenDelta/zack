@@ -42,7 +42,7 @@ import {
 } from "./client";
 import type { SlackConfig } from "./config";
 import { createUserLookup, unmappedHint } from "./identity";
-import { once, postOnce, RetryLater } from "./outbox";
+import { once, postOnce, RetryLater, requireSlackDelivery } from "./outbox";
 
 export type Runtime = { db: Db; bus: EventBus };
 export type SlackDeps = {
@@ -279,7 +279,7 @@ class StreamWriter {
   async finish(markdown: string, blocks: Block[], key: string) {
     await this.chain;
     clearTimeout(this.timer);
-    if (!(await isAreaOn(this.db, "slack"))) throw new RetryLater(3);
+    await requireSlackDelivery(this.db);
     if (!this.ts) throw new Error("No stream.");
     const ts = this.ts;
     const chunks = this.pending.splice(0);
@@ -360,10 +360,11 @@ export async function runTurn(
   payload: TurnPayload,
 ): Promise<boolean> {
   const { db } = runtime;
-  if (!(await isAreaOn(db, "slack"))) throw new RetryLater(3);
+  await requireSlackDelivery(db);
   const client = slackClient(config);
   const lookup = createUserLookup(db, client, config, payload.team);
   const { actor: requester } = await lookup(payload.user);
+  await requireSlackDelivery(db);
   if (!requester) {
     await privateReply(db, client, `hint:${job.id}`, payload, unmappedHint);
     return true;
@@ -422,6 +423,7 @@ export async function runTurn(
         .update(schema.agentSession)
         .set({ stopRequestedAt: null })
         .where(eq(schema.agentSession.id, session.id));
+      await requireSlackDelivery(db);
       await acknowledge(client, payload);
       await startTurn(
         db,
@@ -490,7 +492,7 @@ export async function runTurn(
           })),
         )
         .onConflictDoNothing();
-    if (!(await isAreaOn(db, "slack"))) throw new RetryLater(3);
+    await requireSlackDelivery(db);
     const answer = linkTasks(result.answer, config);
     // An earlier attempt (before a manual retry) may have delivered this
     // answer in its own stream: reconcile its marker before posting anything.
@@ -525,7 +527,7 @@ export async function runTurn(
         // through its metadata on a retry.
       }
     }
-    if (!(await isAreaOn(db, "slack"))) throw new RetryLater(3);
+    await requireSlackDelivery(db);
     await postOnce(db, client, `answer:${turnId}`, {
       channel: payload.channel,
       thread_ts: payload.root,

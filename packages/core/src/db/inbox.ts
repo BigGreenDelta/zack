@@ -1,39 +1,10 @@
-import { and, eq, isNull, ne, notInArray, or, sql } from "drizzle-orm";
-import type { Area, AreaState } from "../area-definitions.ts";
+import { and, eq, isNull, ne, notInArray, or } from "drizzle-orm";
+import type { AreaState } from "../area-definitions.ts";
+import { visibleInboxRecord } from "./record-areas.ts";
 import * as s from "./schema.ts";
 
-export function inboxArea(
-  item: typeof s.inboxItem.$inferSelect,
-): Area | undefined {
-  if (item.timeWeekId) return "time";
-  if (item.ideaId || item.experimentId || item.ideaCommentId) return "ideas";
-  if (item.portfolioSuggestionId) return "asse";
-}
-
-export const coreRequest = () =>
-  and(
-    isNull(s.request.handoff),
-    sql`(${s.request.approval}->'payload'->>'kind') is distinct from 'run-task'`,
-  );
-
 export function visibleInboxAreas(areas: AreaState) {
-  return and(
-    areas.time ? undefined : isNull(s.inboxItem.timeWeekId),
-    areas.ideas
-      ? undefined
-      : and(
-          isNull(s.inboxItem.ideaId),
-          isNull(s.inboxItem.experimentId),
-          isNull(s.inboxItem.ideaCommentId),
-        ),
-    areas.asse ? undefined : isNull(s.inboxItem.portfolioSuggestionId),
-    areas.runner
-      ? undefined
-      : sql`not exists (
-      select 1 from ${s.request}
-      where ${s.request.id} = ${s.inboxItem.requestId} and not (${coreRequest()})
-    )`,
-  );
+  return visibleInboxRecord(areas, (field) => s.inboxItem[field]);
 }
 
 // A revert can reopen the inbox row without changing its task or suggestion.

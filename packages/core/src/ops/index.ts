@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { namespaceArea } from "../area-definitions.ts";
-import { areaDisabled, isAreaOn } from "../areas.ts";
+import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
+import { visibleRecordFields } from "../db/record-areas.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -194,7 +195,18 @@ export async function invokeOpWithEvents(
           input,
         );
         await audit.flush(operation.summary);
-        return { data, events: audit.eventIds, liveEvents: audit.events };
+        const result =
+          name.startsWith("task.") &&
+          data &&
+          typeof data === "object" &&
+          "ideaId" in data
+            ? visibleRecordFields(await readAreas(db), "task", data)
+            : data;
+        return {
+          data: result,
+          events: audit.eventIds,
+          liveEvents: audit.events,
+        };
       },
       ctx.deadline,
     );

@@ -3,6 +3,7 @@ import {
   canSeeRequestTask,
   invokeOp,
   isAreaOn,
+  requestArea,
   schema,
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
@@ -149,11 +150,8 @@ export async function runNotify(
         ))
       )
         return true;
-      if (
-        (row.handoff || row.approval?.payload?.kind === "run-task") &&
-        !(await isAreaOn(db, "runner"))
-      )
-        throw new RetryLater(30);
+      const area = requestArea(row);
+      if (area && !(await isAreaOn(db, area))) throw new RetryLater(30);
       requestId = row.id;
       const [author, target] = await Promise.all([
         actorById(runtime, row.requesterId),

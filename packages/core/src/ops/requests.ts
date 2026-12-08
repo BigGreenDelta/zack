@@ -16,9 +16,13 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { areaDisabled, isAreaOn } from "../areas.ts";
-import { coreRequest } from "../db/inbox.ts";
+import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
+import {
+  coreRequest,
+  requestArea,
+  requireRecordChange,
+} from "../db/record-areas.ts";
 import {
   actor,
   agentRun,
@@ -96,11 +100,8 @@ async function requestById(ctx: OpContext, id: string, actionable = false) {
     .from(request)
     .where(and(eq(request.id, id), requestTaskVisibility(ctx, request.taskId)));
   const result = found(row, "Request");
-  if (
-    (result.handoff || result.approval?.payload?.kind === "run-task") &&
-    !(await isAreaOn(ctx.db, "runner"))
-  )
-    throw areaDisabled("runner");
+  const area = requestArea(result);
+  if (area && !(await isAreaOn(ctx.db, area))) throw areaDisabled(area);
   if (actionable) {
     if (result.stoppedAt) conflict("This handoff was stopped.");
     if (result.closedAt)
@@ -163,11 +164,8 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
   const push = ctx.push ?? configuredPush;
   if (push)
     ctx.afterCommit.push(async (db) => {
-      if (
-        (row.handoff || row.approval?.payload?.kind === "run-task") &&
-        !(await isAreaOn(db, "runner"))
-      )
-        return;
+      const area = requestArea(row);
+      if (area && !(await isAreaOn(db, area))) return;
       const current = await db.query.inboxItem.findFirst({
         where: and(eq(inboxItem.id, delivery.id), isNull(inboxItem.clearedAt)),
       });
@@ -511,6 +509,9 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
         ),
       ),
     );
+  const areas = await readAreas(ctx.db);
+  for (const row of active)
+    await requireRecordChange(ctx.db, async () => areas, "request", row, row);
   const now = ctx.now.toISOString();
   for (const row of active) {
     await ctx.audit.update(
@@ -830,7 +831,7 @@ export async function requestBriefing(ctx: OpContext) {
 
 export async function sweepRequests(ctx: RunContext) {
   const runner = await isAreaOn(ctx.db, "runner");
-  if (runner) await rerouteUnavailableHandoffs(ctx);
+  await rerouteUnavailableHandoffs(ctx);
   const push = ctx.push ?? configuredPush;
   if (push) {
     const near = await ctx.db
@@ -902,6 +903,7 @@ export async function rerouteUnavailableHandoffs(
   ctx: RunContext,
   targetId?: string,
 ) {
+  if (!(await isAreaOn(ctx.db, "runner"))) return;
   const unavailable = await ctx.db
     .select({ row: request, recipient: actor })
     .from(request)
@@ -1322,6 +1324,7 @@ const setAutonomy = defineOp({
       .where(
         and(
           eq(request.ownerId, ctx.actor.id),
+          isNotNull(request.handoff),
           isNull(request.answeredAt),
           gt(request.deadline, ctx.now.toISOString()),
           preset === "approval"
@@ -1329,8 +1332,10 @@ const setAutonomy = defineOp({
             : isNull(request.decision),
         ),
       );
+    const areas = await readAreas(ctx.db);
     for (const { row, target } of pending) {
       if (!(await canSeeRequestTask(ctx, row.taskId))) continue;
+      await requireRecordChange(ctx.db, async () => areas, "request", row, row);
       if (preset === "approval") {
         const held = await ctx.audit.update("request", row, {
           decision: null,

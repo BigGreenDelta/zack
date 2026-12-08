@@ -25,14 +25,17 @@ import {
   operationNamespaces,
   runnerOperations,
 } from "../area-definitions.ts";
-import {
-  areaForEntity,
-  assertAreaCanChange,
-  readAreas,
-  requireEnabled,
-} from "../areas.ts";
+import { assertAreaCanChange, readAreas, requireEnabled } from "../areas.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
+import {
+  coreRequest,
+  requireRecordChange,
+  visibleInboxRecord,
+  visibleRecordFields,
+  visibleReference,
+  visibleSuggestionRecord,
+} from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
@@ -43,6 +46,7 @@ import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { searchPortfolio } from "./assets.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { portfolioDependencies } from "./delete-portfolio.ts";
 import {
   actorRef,
   datetime,
@@ -62,11 +66,7 @@ import {
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
-import {
-  listLinks,
-  listWins,
-  renamePortfolioProject,
-} from "./portfolio-evidence.ts";
+import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
 import { visibleRequestEvent } from "./request-access.ts";
@@ -90,14 +90,6 @@ function visibleAreaEvents(areas: AreaState) {
   const hidden = areaIds.filter((area) => !areas[area]);
   const entities = hidden.flatMap((area) => areaEntities[area]);
   const namespaces = hidden.flatMap((area) => operationNamespaces[area]);
-  const hasInboxLink = (fields: string[]) =>
-    or(
-      ...fields.flatMap((field) =>
-        [s.event.before, s.event.after].map(
-          (snapshot) => sql`${snapshot}->>${field} is not null`,
-        ),
-      ),
-    );
   return and(
     entities.length
       ? notInArray(sql<string>`${s.event.entity}::text`, entities)
@@ -105,24 +97,44 @@ function visibleAreaEvents(areas: AreaState) {
     namespaces.length
       ? notInArray(sql<string>`split_part(${s.event.op}, '.', 1)`, namespaces)
       : undefined,
-    areas.runner
-      ? undefined
-      : and(
-          notInArray(s.event.op, [...runnerOperations]),
-          sql`not (${s.event.entity} = 'request' and (
-        ${hasInboxLink(["handoff"])} or
-        coalesce(${s.event.after}->'approval'->'payload'->>'kind', ${s.event.before}->'approval'->'payload'->>'kind', '') = 'run-task'
-      ))`,
+    areas.runner ? undefined : notInArray(s.event.op, [...runnerOperations]),
+    ...[s.event.before, s.event.after].map((snapshot) => {
+      const field = (key: string) => sql`${snapshot}->>${key}`;
+      const when = (entity: string, predicate: ReturnType<typeof and>) =>
+        predicate
+          ? sql`(${s.event.entity} <> ${entity} or ${snapshot} is null or (${predicate}))`
+          : undefined;
+      return and(
+        areas.runner
+          ? undefined
+          : when(
+              "request",
+              coreRequest(field("handoff"), sql`${snapshot}->'approval'`),
+            ),
+        when("inbox_item", visibleInboxRecord(areas, field)),
+        when(
+          "portfolio_suggestion",
+          visibleSuggestionRecord(
+            areas,
+            field("op"),
+            sql`${snapshot}->'input'`,
+            sql`${snapshot}->'base'`,
+          ),
         ),
-    areas.time
-      ? undefined
-      : sql`not (${s.event.entity} = 'inbox_item' and ${hasInboxLink(["timeWeekId"])})`,
-    areas.ideas
-      ? undefined
-      : sql`not (${s.event.entity} = 'inbox_item' and ${hasInboxLink(["ideaId", "experimentId", "ideaCommentId"])})`,
-    areas.asse
-      ? undefined
-      : sql`not (${s.event.entity} = 'inbox_item' and ${hasInboxLink(["portfolioSuggestionId"])})`,
+        areas.ideas
+          ? undefined
+          : and(
+              when(
+                "portfolio_link",
+                and(
+                  visibleReference(field("from")),
+                  visibleReference(field("to")),
+                ),
+              ),
+              when("win", visibleReference(field("of"))),
+            ),
+      );
+    }),
   );
 }
 
@@ -687,8 +699,14 @@ const historyList = defineOp({
     const money = areas.time && (await isTimeOwner(ctx));
     return rows.map(({ before, after, ...row }) => ({
       ...row,
-      before: publicSnapshot(before, money),
-      after: publicSnapshot(after, money),
+      before: publicSnapshot(
+        visibleRecordFields(areas, row.entity, before),
+        money,
+      ),
+      after: publicSnapshot(
+        visibleRecordFields(areas, row.entity, after),
+        money,
+      ),
     }));
   },
 });
@@ -809,18 +827,13 @@ const revert = defineOp({
           change.before?.enabled === true,
         );
       }
-      if (
-        change.entity === "request" &&
-        [change.before, change.after].some(
-          (row) =>
-            row?.handoff ||
-            (row?.approval as { payload?: { kind?: string } } | undefined)
-              ?.payload?.kind === "run-task",
-        )
-      )
-        requireEnabled(areas, "runner");
-      const area = areaForEntity(change.entity);
-      if (area) requireEnabled(areas, area);
+      await requireRecordChange(
+        ctx.db,
+        async () => areas,
+        change.entity,
+        change.before,
+        change.after,
+      );
     }
     if (event.op === "idea.round.delete") owner(ctx);
     if (
@@ -936,10 +949,16 @@ const revert = defineOp({
           change.entity === "asset"
             ? `asset:${change.id}`
             : `project:${change.after?.slug}`;
-        const [links, wins] = await Promise.all([
-          listLinks(ctx, ref),
-          listWins(ctx, { of: ref, max: 1 }),
-        ]);
+        const { links, wins } = await portfolioDependencies(ctx, [ref]);
+        for (const link of links)
+          await requireRecordChange(
+            ctx.db,
+            async () => areas,
+            "portfolio_link",
+            link,
+          );
+        for (const win of wins)
+          await requireRecordChange(ctx.db, async () => areas, "win", win);
         if (links.length || wins.length)
           conflict("Remove dependent portfolio connections and wins first.");
       }
@@ -1280,7 +1299,7 @@ const sweep = defineOp({
     }
     await sweepRoutines(ctx);
     await sweepRequests(ctx);
-    await expireCredentials(ctx);
+    if (areas.runner) await expireCredentials(ctx);
     return result;
   },
 });

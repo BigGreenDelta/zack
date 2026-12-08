@@ -251,18 +251,20 @@ export async function decideAction(
     };
   return deferredTransaction(db, async (tx, deferred) => {
     const op = approve ? current.op : current.declineOp;
-    const area =
-      via === "slack" && !(await isAreaOn(tx, "slack"))
-        ? "slack"
-        : op
-          ? namespaceArea(op)
-          : undefined;
-    if (area && area !== "core" && !(await isAreaOn(tx, area)))
-      return {
-        status: "forbidden",
-        action: current,
-        message: areaDisabled(area).message,
-      };
+    const areas = [
+      via === "slack" ? ("slack" as const) : undefined,
+      namespaceArea(current.op),
+      !approve && current.declineOp
+        ? namespaceArea(current.declineOp)
+        : undefined,
+    ];
+    for (const area of new Set(areas))
+      if (area && area !== "core" && !(await isAreaOn(tx, area)))
+        return {
+          status: "forbidden",
+          action: current,
+          message: areaDisabled(area).message,
+        };
     const [claimed] = await tx
       .update(s.agentAction)
       .set({

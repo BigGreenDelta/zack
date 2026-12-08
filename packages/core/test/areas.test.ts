@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createAction, decideAction } from "../src/agent/session.ts";
 import { defaultAreas } from "../src/areas.ts";
@@ -207,6 +207,9 @@ it("keeps Slack approvals pending while their operation is unavailable", async (
   });
   try {
     expect(
+      await decideAction({ db: database.db }, action.id, owner, false, "slack"),
+    ).toMatchObject({ status: "forbidden" });
+    expect(
       await decideAction({ db: database.db }, action.id, owner, true, "slack"),
     ).toMatchObject({
       status: "forbidden",
@@ -333,3 +336,356 @@ it("keeps ordinary request operations when runner tools are disabled", async () 
   expect(brief.actionPolicy).toHaveProperty("delete", "approval");
   expect(brief.actionPolicy).not.toHaveProperty("run-task");
 });
+
+async function boundaryAgent(handle: string) {
+  await callOp(ctx(), "agent.create", { handle });
+  const [agent] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, handle));
+  return agent;
+}
+
+async function boundaryRoutine(label: string) {
+  const agent = await boundaryAgent(`routine-${label}`);
+  const project = await callOp(ctx(), "project.create", {
+    name: `Routine ${label}`,
+    tier: "firma",
+  });
+  const asset = await callOp(ctx(), "asset.create", {
+    title: `Lever ${label}`,
+    kind: "hebel",
+  });
+  const routine = await callOp(ctx(), "routine.create", {
+    title: `Routine ${label}`,
+    project: project.slug,
+    time: "09:00",
+    assignee: owner.handle,
+    assetId: asset.id,
+  });
+  return { agent, routine, asset };
+}
+
+async function boundaryRequests(label: string) {
+  const agent = await boundaryAgent(`ask-${label}`);
+  const target = await boundaryAgent(`target-${label}`);
+  const task = await callOp(ctx(), "task.create", {
+    title: `Task ${label}`,
+    assignee: agent.handle,
+  });
+  const deadline = "2026-12-08T12:15:00Z";
+  const [handoff] = await database.db
+    .insert(schema.request)
+    .values({
+      requesterId: agent.id,
+      ownerId: owner.id,
+      reviewerId: owner.id,
+      targetId: target.id,
+      handoff: {
+        capability: null,
+        form: "text",
+        evidenceNeeded: "Observed result",
+      },
+      question: {
+        activity: "",
+        blocker: "",
+        question: "Can you check this?",
+        options: [],
+        recommended: "",
+        reason: "",
+        fallback: "",
+      },
+      taskId: task.id,
+      deadline,
+    })
+    .returning();
+  const [card] = await database.db
+    .insert(schema.inboxItem)
+    .values({
+      actorId: owner.id,
+      kind: "request",
+      requestId: handoff.id,
+      taskId: task.id,
+    })
+    .returning();
+  const runApproval = await callOp(ctx(agent), "request.approval", {
+    payload: {
+      kind: "run-task",
+      target: "Run task",
+      values: [{ name: "task", value: task.num }],
+    },
+    deadline,
+    task: task.num,
+  });
+  const ids = [handoff.id, runApproval.id];
+  const snapshot = () =>
+    Promise.all([
+      database.db
+        .select()
+        .from(schema.request)
+        .where(inArray(schema.request.id, ids))
+        .orderBy(schema.request.id),
+      database.db
+        .select()
+        .from(schema.inboxItem)
+        .where(inArray(schema.inboxItem.requestId, ids))
+        .orderBy(schema.inboxItem.id),
+    ]);
+  return { target, task, card, snapshot };
+}
+
+async function boundaryLink() {
+  const idea = await callOp(ctx(), "idea.create", {
+    title: "Keep idea connections",
+  });
+  const asset = await callOp(ctx(), "asset.create", {
+    title: "Linked contact",
+    kind: "kontakt",
+  });
+  const project = await callOp(ctx(), "project.create", {
+    name: "Linked project",
+    tier: "firma",
+  });
+  const [link, projectLink] = await Promise.all([
+    callOp(ctx(), "link.add", {
+      from: `asset:${asset.id}`,
+      to: `idea:${idea.id}`,
+      label: "Asset idea",
+    }),
+    callOp(ctx(), "link.add", {
+      from: `project:${project.slug}`,
+      to: `idea:${idea.id}`,
+      label: "Project idea",
+    }),
+  ]);
+  const win = await callOp(ctx(), "win.add", {
+    sentence: "Proof tied to the idea",
+    of: `idea:${idea.id}`,
+    contactId: asset.id,
+  });
+  const snapshot = () =>
+    Promise.all([
+      database.db
+        .select()
+        .from(schema.portfolioLink)
+        .where(inArray(schema.portfolioLink.id, [link.id, projectLink.id]))
+        .orderBy(schema.portfolioLink.id),
+      database.db.select().from(schema.win).where(eq(schema.win.id, win.id)),
+    ]);
+  return { link, asset, project, win, snapshot };
+}
+
+const disabledArea = { code: "area_disabled" };
+
+it.each([
+  {
+    label: "N1 routine suggestions remain core",
+    area: "asse",
+    async prepare() {
+      const { agent, routine, asset } = await boundaryRoutine("suggestions");
+      const first = await callOp(ctx(agent), "routine.update", {
+        id: routine.id,
+        title: "First edit",
+      });
+      if (!("suggestionId" in first))
+        throw new Error("Missing routine suggestion");
+      const assetEdit = await callOp(ctx(agent), "asset.update", {
+        id: asset.id,
+        title: "Hidden edit",
+      });
+      if (!("suggestionId" in assetEdit))
+        throw new Error("Missing asset suggestion");
+      return {
+        snapshot: () =>
+          Promise.all([
+            database.db.query.portfolioSuggestion.findFirst({
+              where: eq(schema.portfolioSuggestion.id, assetEdit.suggestionId),
+            }),
+            database.db.query.inboxItem.findFirst({
+              where: eq(
+                schema.inboxItem.portfolioSuggestionId,
+                assetEdit.suggestionId,
+              ),
+            }),
+          ]),
+        async call() {
+          const inbox = await callOp(ctx(), "inbox.list", {});
+          expect(inbox).toContainEqual(
+            expect.objectContaining({
+              portfolioSuggestionId: first.suggestionId,
+            }),
+          );
+          expect(inbox).not.toContainEqual(
+            expect.objectContaining({
+              portfolioSuggestionId: assetEdit.suggestionId,
+            }),
+          );
+          await expect(
+            callOp(ctx(), "suggestion.dismiss", { id: assetEdit.suggestionId }),
+          ).rejects.toMatchObject(disabledArea);
+          await callOp(ctx(), "suggestion.apply", { id: first.suggestionId });
+          const second = await callOp(ctx(agent), "routine.update", {
+            id: routine.id,
+            title: "Second edit",
+            assetId: null,
+          });
+          expect(second).toHaveProperty("suggestionId");
+          if ("suggestionId" in second)
+            await callOp(ctx(), "suggestion.dismiss", {
+              id: second.suggestionId,
+            });
+        },
+      };
+    },
+  },
+  {
+    label: "N2 trash refuses hidden request dependencies",
+    area: "runner",
+    async prepare() {
+      const { task, snapshot } = await boundaryRequests("trash");
+      return {
+        snapshot,
+        async call() {
+          await expect(
+            callOp(ctx(), "task.status", { id: task.num, status: "trash" }),
+          ).rejects.toMatchObject({
+            ...disabledArea,
+            message: expect.stringContaining("Agent-Ausführung"),
+          });
+          expect(
+            await callOp(ctx(), "task.get", { id: task.num }),
+          ).toMatchObject({ status: task.status });
+        },
+      };
+    },
+  },
+  {
+    label: "N3 autonomy and disabling an agent leave hidden routing untouched",
+    area: "runner",
+    async prepare() {
+      const { target, snapshot } = await boundaryRequests("autonomy");
+      return {
+        snapshot,
+        async call() {
+          await expect(
+            callOp(ctx(), "agent.autonomy", { preset: "self" }),
+          ).rejects.toMatchObject(disabledArea);
+          await callOp(ctx(), "actor.update", {
+            handle: target.handle,
+            disabled: true,
+          });
+        },
+      };
+    },
+  },
+  {
+    label: "N4 clearing a hidden Inbox item is refused",
+    area: "runner",
+    async prepare() {
+      const { card, snapshot } = await boundaryRequests("clear");
+      return {
+        snapshot,
+        async call() {
+          const inbox = await callOp(ctx(), "inbox.list", {});
+          expect(inbox).not.toContainEqual(
+            expect.objectContaining({ id: card.id }),
+          );
+          await expect(
+            callOp(ctx(), "inbox.clear", { id: card.id }),
+          ).rejects.toMatchObject(disabledArea);
+        },
+      };
+    },
+  },
+  {
+    label: "N6 portfolio endpoints remain hidden and protected",
+    area: "ideas",
+    async prepare() {
+      const { link, asset, project, win, snapshot } = await boundaryLink();
+      return {
+        snapshot,
+        async call() {
+          expect(await callOp(ctx(), "link.list", {})).not.toContainEqual(
+            expect.objectContaining({ id: link.id }),
+          );
+          expect(
+            await callOp(ctx(), "asset.get", { id: asset.id }),
+          ).toMatchObject({ links: [], wins: [] });
+          await expect(
+            callOp(ctx(), "link.remove", { id: link.id }),
+          ).rejects.toMatchObject(disabledArea);
+          await expect(
+            callOp(ctx(), "win.update", { id: win.id, of: null }),
+          ).rejects.toMatchObject(disabledArea);
+          await expect(
+            callOp(ctx(), "project.update", {
+              slug: project.slug,
+              newSlug: "rename-hidden-link",
+            }),
+          ).rejects.toMatchObject(disabledArea);
+        },
+      };
+    },
+  },
+  {
+    label: "N7 round-tripped routine edits preserve their hidden asset",
+    area: "asse",
+    async prepare() {
+      const { routine } = await boundaryRoutine("masked-link");
+      const snapshot = () =>
+        database.db
+          .select({ assetId: schema.routine.assetId })
+          .from(schema.routine)
+          .where(eq(schema.routine.id, routine.id));
+      return {
+        snapshot,
+        async call() {
+          const list = await callOp(ctx(), "routine.list", {});
+          const row = list.find(({ id }) => id === routine.id);
+          expect(row?.assetId).toBeNull();
+          await expect(
+            callOp(ctx(), "routine.update", {
+              id: routine.id,
+              body: "Edited",
+              assetId: row?.assetId,
+            }),
+          ).resolves.toMatchObject({ assetId: null });
+          await expect(
+            callOp(ctx(), "routine.update", { id: routine.id }),
+          ).resolves.toMatchObject({ assetId: null });
+          await expect(
+            callOp(ctx(), "routine.pause", { id: routine.id }),
+          ).resolves.toMatchObject({ assetId: null });
+          const history = await callOp(ctx(), "history.list", {
+            entity: "routine",
+            entityId: routine.id,
+          });
+          expect(history.length).toBeGreaterThan(0);
+          expect(
+            history.every(
+              ({ before, after }) => !before?.assetId && !after?.assetId,
+            ),
+          ).toBe(true);
+        },
+      };
+    },
+  },
+] as const)(
+  "$label and preserves records across the switch",
+  async ({ area, prepare }) => {
+    const initial = await readAreas(database.db);
+    for (const id of ["asse", "ideas", "runner"] as const)
+      await callOp(ctx(), "area.set", { area: id, enabled: true });
+    try {
+      const { call, snapshot } = await prepare();
+      const before = await snapshot();
+      await callOp(ctx(), "area.set", { area, enabled: false });
+      await call();
+      await callOp(ctx(), "area.set", { area, enabled: true });
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      for (const id of ["asse", "ideas", "runner"] as const)
+        await callOp(ctx(), "area.set", { area: id, enabled: initial[id] });
+    }
+  },
+);

@@ -1,5 +1,7 @@
 import { and, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { readAreas } from "../areas.ts";
+import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { found } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -26,6 +28,16 @@ export async function planPortfolioReferences(
   { links, wins }: Awaited<ReturnType<typeof portfolioDependencies>>,
   target?: string,
 ) {
+  const areas = await readAreas(ctx.db);
+  for (const link of links)
+    await requireRecordChange(
+      ctx.db,
+      async () => areas,
+      "portfolio_link",
+      link,
+    );
+  for (const win of wins)
+    await requireRecordChange(ctx.db, async () => areas, "win", win);
   if (target) {
     const linksAtTarget = await portfolioDependencies(ctx, [target]);
     const handled = new Set(links.map(({ id }) => id));

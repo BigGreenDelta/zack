@@ -8,9 +8,10 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
-import { areaForEntity, readAreas, requireEnabled } from "./areas.ts";
+import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
+import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
 
@@ -120,6 +121,21 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
 
 export class Audit {
   private changes: s.Change[] = [];
+  private areas?: ReturnType<typeof readAreas>;
+
+  private guard(
+    entity: Entity,
+    before: s.Snapshot | null,
+    after: s.Snapshot | null,
+  ) {
+    return requireRecordChange(
+      this.db,
+      () => (this.areas ??= readAreas(this.db)),
+      entity,
+      before,
+      after,
+    );
+  }
   readonly events: LiveEvent[] = [];
   readonly eventIds: string[] = [];
 
@@ -144,6 +160,7 @@ export class Audit {
       .insert(table)
       .values({ createdAt: this.identity.at, ...values })
       .returning();
+    await this.guard(entity, null, row);
     this.remember(entity, null, row);
     return row as Row<E>;
   }
@@ -160,6 +177,7 @@ export class Audit {
       .set(values)
       .where(eq(table.id, String(before.id)))
       .returning();
+    await this.guard(entity, before, after);
     this.remember(entity, before, after, irreversible);
     return after as Row<E>;
   }
@@ -170,6 +188,7 @@ export class Audit {
     irreversible = false,
   ) {
     const table: Identifiable = tables[entity];
+    await this.guard(entity, before, null);
     await this.db.delete(table).where(eq(table.id, String(before.id)));
     if (irreversible) {
       this.changes.push({
@@ -203,18 +222,6 @@ export class Audit {
     primary?: { entity: (typeof s.event.$inferSelect)["entity"]; id: string },
   ) {
     if (!this.changes.length) return;
-    // Core writes can have dependent records in optional areas. A disabled
-    // dependency must survive the whole transaction, including cascaded edits.
-    const affected = new Set(
-      this.changes.flatMap(({ entity }) => {
-        const area = areaForEntity(entity);
-        return area ? [area] : [];
-      }),
-    );
-    if (affected.size) {
-      const areas = await readAreas(this.db);
-      for (const area of affected) requireEnabled(areas, area);
-    }
     const change = primary
       ? this.changes.find(
           (item) => item.entity === primary.entity && item.id === primary.id,
@@ -287,6 +294,7 @@ export class Audit {
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
     if (change.irreversible) return;
+    await this.guard(entity, change.after, change.before);
     if (
       entity === "request" &&
       change.after?.consumedAt &&
@@ -380,6 +388,7 @@ export class Audit {
       return;
     }
     const [row] = await this.db.insert(table).values(before).returning(columns);
+    await this.guard(entity, null, row);
     this.remember(entity, null, row);
   }
 }

@@ -25,6 +25,7 @@ export {
   deferredTransaction,
   writeTransaction,
 } from "./db/index.ts";
+export { requestArea } from "./db/record-areas.ts";
 export * as schema from "./db/schema.ts";
 export { readBundledDoc, skillBundle } from "./docs.ts";
 export { OpError } from "./errors.ts";

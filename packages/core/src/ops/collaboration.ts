@@ -1,12 +1,9 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { readAreas, requireEnabled } from "../areas.ts";
-import {
-  inboxArea,
-  visibleInboxAreas,
-  visibleInboxItems,
-} from "../db/inbox.ts";
+import { readAreas } from "../areas.ts";
+import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
+import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -127,6 +124,13 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       if (portfolio) {
         if (portfolio.recipientId !== ctx.actor.id)
           forbidden("This proposal belongs to another inbox.");
+        await requireRecordChange(
+          ctx.db,
+          () => readAreas(ctx.db),
+          "portfolio_suggestion",
+          portfolio,
+          portfolio,
+        );
         if (portfolio.resolvedAt)
           conflict("This suggestion has already been resolved.");
         if (apply && portfolio.op === "win.add")
@@ -357,8 +361,13 @@ const inboxClear = defineOp({
         and(eq(s.inboxItem.id, id), eq(s.inboxItem.actorId, ctx.actor.id)),
       );
     const item = found(row, "Inbox item");
-    const area = inboxArea(item);
-    if (area) requireEnabled(await readAreas(ctx.db), area);
+    await requireRecordChange(
+      ctx.db,
+      () => readAreas(ctx.db),
+      "inbox_item",
+      item,
+      item,
+    );
     if (item.kind === "expiry" && !item.clearedAt)
       conflict(
         "Use task.extend or task.status trash to answer an expiry notice.",

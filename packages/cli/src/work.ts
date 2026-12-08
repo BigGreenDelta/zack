@@ -126,6 +126,7 @@ function promptFor(
 }
 
 type LocalExecution = {
+  waitForT3?: typeof waitForT3;
   launch: typeof launchWorker;
   checkout?: typeof resolveCheckout;
   read: typeof readJson;
@@ -305,14 +306,6 @@ export async function dispatch(
         }
       } catch (error) {
         if (ended(error)) return;
-        if (error instanceof RemoteError && error.code === "area_disabled") {
-          if (run.executor !== "t3")
-            await execution.save(join(folder, "control.json"), {
-              leaseUntil,
-              cancelled: true,
-            });
-          return;
-        }
         if (error instanceof RemoteError && error.code === "validation")
           throw error;
       }
@@ -401,9 +394,14 @@ export async function dispatch(
         const waiter: { running: boolean; result?: RunResult } = {
           running: false,
         };
-        void waitForT3(job, folder, signal, (running) => {
-          waiter.running = running;
-        }).then((result) => {
+        void (execution.waitForT3 ?? waitForT3)(
+          job,
+          folder,
+          signal,
+          (running) => {
+            waiter.running = running;
+          },
+        ).then((result) => {
           waiter.result = result;
         });
         track(task.num, monitor(activeRun, folder, waiter));
