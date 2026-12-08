@@ -88,14 +88,16 @@ pub fn view(state: &State, look: Look) -> El {
     };
     let mut column = col()
         .w_full()
-        .max_w(if screen == Screen::Alle && state.model.board { 1180.0 } else { COLUMN + 32.0 })
+        .max_w(if screen == Screen::Alle && (state.model.board || state.model.graph) { 1180.0 } else { COLUMN + 32.0 })
         .grow(1.0)
         .min_h(0.0)
         .child(header);
-    if screen == Screen::Alle {
+    if screen == Screen::Alle && !state.model.graph {
         column = column.child(filters(state));
     }
-    let list = if screen == Screen::Alle && state.model.board {
+    let list = if screen == Screen::Alle && state.model.graph {
+        super::pages::scroller("alle-graph-scroll").child(super::graph::view(state, data.unwrap()))
+    } else if screen == Screen::Alle && state.model.board {
         board(state, &tasks, look)
     } else {
         list(state, &tasks, look)
@@ -340,7 +342,7 @@ pub fn capsule(caption: &str, color: Color) -> El {
 
 fn segmented(state: &State) -> El {
     let option = |key: &str, caption: &str, glyph: &'static rune::Icon, board: bool| {
-        let active = state.model.board == board;
+        let active = !state.model.graph && state.model.board == board;
         let mut button = row()
             .key(key)
             .role("button")
@@ -354,7 +356,7 @@ fn segmented(state: &State) -> El {
             .center_y()
             .radius(999.0)
             .hover_fill(fill_1())
-            .on_press_tx(move |state: &mut State, _| state.model.board = board)
+            .on_press_tx(move |state: &mut State, _| { state.model.graph = false; state.model.board = board; })
             .child(icon(glyph, 14.0, if active { text_1() } else { text_3() }))
             .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
         if active {
@@ -370,6 +372,8 @@ fn segmented(state: &State) -> El {
         .border(1.0, line())
         .child(option("view-list", "Liste", &icons::ALL, false))
         .child(option("view-board", "Board", &icons::BOARD, true))
+        .child(super::projects::selected_button(ghost("view-graph", "Graph", Some(&icons::LINK),
+            State::show_alle_graph).h(28.0).px(10.0).help(super::graph::SHORTCUTS[0].0), state.model.graph))
 }
 
 fn filters(state: &State) -> El {

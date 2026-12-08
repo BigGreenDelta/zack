@@ -22,6 +22,7 @@ pub enum Tab {
     #[default]
     Tasks,
     Timeline,
+    Graph,
 }
 
 struct NewProject {
@@ -211,7 +212,6 @@ impl State {
             }
             Action::Undo => {
                 self.notice("Rückgängig gemacht.".into(), tx);
-
             }
         }
         self.projects.error = None;
@@ -247,8 +247,10 @@ impl State {
     pub fn show_project_tab(&mut self, tab: Tab, tx: &mut Tx) {
         if self.projects.tab != tab {
             self.projects.tab = tab;
-            if tab == Tab::Timeline {
-                self.load_timeline();
+            match tab {
+                Tab::Timeline => self.load_timeline(),
+                Tab::Graph => self.load_graph(),
+                Tab::Tasks => {}
             }
             tx.scroll_to_instant("project-page-scroll", 0.0, 0.0);
         }
@@ -877,24 +879,19 @@ pub fn view(state: &State, look: Look) -> El {
         ));
     }
     let mut tabs = row().key("project-tabs").role("tablist").gap(5.0);
-    for (tab, text) in [(Tab::Tasks, "Aufgaben"), (Tab::Timeline, "Timeline")] {
+    for (tab, text, key) in [
+        (Tab::Tasks, "Aufgaben", "project-tab-tasks"),
+        (Tab::Timeline, "Timeline", "project-tab-timeline"),
+        (Tab::Graph, "Graph", "project-tab-graph"),
+    ] {
         tabs = tabs.child(selected_button(
-            ghost(
-                if tab == Tab::Tasks {
-                    "project-tab-tasks"
-                } else {
-                    "project-tab-timeline"
-                },
-                text,
-                None,
-                move |s, tx| s.show_project_tab(tab, tx),
-            )
-            .role("tab"),
+            ghost(key, text, None, move |s, tx| s.show_project_tab(tab, tx)).role("tab"),
             state.projects.tab == tab,
         ));
     }
     let body = match state.projects.tab {
         Tab::Timeline => super::timeline::view(state, data),
+        Tab::Graph => super::graph::view(state, data),
         Tab::Tasks if product => {
             let all = state.model.tasks();
             let mut columns = row()
