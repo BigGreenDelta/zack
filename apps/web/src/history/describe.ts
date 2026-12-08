@@ -78,6 +78,7 @@ const entityLabel: Record<string, string> = {
   win: "einen Erfolg",
   routine: "eine Routine",
   routine_run: "einen Routinendurchlauf",
+  invitation: "eine Einladung",
 };
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
@@ -470,6 +471,16 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     }
     case "token.revoke":
       return { text: `hat den Token ${quote(row.name)} widerrufen` };
+    case "invite.create":
+      return {
+        text: `hat ${str(row.email) || str(row.inviteEmail)} eingeladen`,
+      };
+    case "invite.resend":
+      return { text: `hat die Einladung an ${str(row.email)} erneut gesendet` };
+    case "invite.withdraw":
+      return {
+        text: `hat die Einladung an ${str(row.email)} zurückgezogen`,
+      };
     case "history.revert": {
       const original = event.revertsId
         ? lookup.event(event.revertsId)

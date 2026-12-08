@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo } from "react";
+import { Invitations } from "../../access/Invitations";
 import { opQuery } from "../../lib/api";
 import { useActors, useMe, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -120,6 +121,7 @@ function Team() {
           />
         ))}
       </div>
+      <Invitations />
     </PageColumn>
   );
 }
