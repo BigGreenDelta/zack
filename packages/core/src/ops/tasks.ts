@@ -126,6 +126,49 @@ function checkAssignee(
     validation("Hard tasks require a human assignee.");
 }
 
+async function resolveTaskIdeaLinks(
+  ctx: OpContext,
+  current: { ideaId: string | null; experimentId: string | null },
+  input: {
+    idea?: string | number | null;
+    ideaId?: string | null;
+    experiment?: string | null;
+    experimentId?: string | null;
+  },
+): Promise<{ ideaId: string | null; experimentId: string | null }> {
+  const hasExplicitIdea =
+    input.idea !== undefined || input.ideaId !== undefined;
+  let ideaId =
+    input.idea !== undefined
+      ? input.idea === null
+        ? null
+        : (await getIdea(ctx, input.idea)).id
+      : input.ideaId !== undefined
+        ? input.ideaId
+        : current.ideaId;
+
+  const experimentInput =
+    input.experiment !== undefined ? input.experiment : input.experimentId;
+  const experimentId =
+    experimentInput !== undefined ? experimentInput : current.experimentId;
+
+  if (experimentId !== null) {
+    const [exp] = await ctx.db
+      .select({ id: s.experiment.id, ideaId: s.experiment.ideaId })
+      .from(s.experiment)
+      .where(eq(s.experiment.id, experimentId));
+    const foundExp = found(exp, "Experiment");
+    if (hasExplicitIdea && ideaId !== foundExp.ideaId) {
+      validation(
+        "The linked experiment belongs to a different idea. Match the idea or unlink the experiment first.",
+      );
+    }
+    ideaId = foundExp.ideaId;
+  }
+
+  return { ideaId, experimentId };
+}
+
 export async function createTask(
   ctx: RunContext,
   input: Details &
@@ -140,24 +183,11 @@ export async function createTask(
   checkText(ctx, "title", input.title, !!source?.draft);
   checkText(ctx, "body", input.body, !!source?.draft);
   const project = input.project ? await getProject(ctx, input.project) : null;
-  let ideaId = input.ideaId ?? null;
-  let experimentId = input.experimentId ?? null;
-  if (input.idea !== undefined) {
-    ideaId = input.idea === null ? null : (await getIdea(ctx, input.idea)).id;
-  }
-  if (input.experiment !== undefined) {
-    if (input.experiment === null) {
-      experimentId = null;
-    } else {
-      const [exp] = await ctx.db
-        .select({ id: s.experiment.id, ideaId: s.experiment.ideaId })
-        .from(s.experiment)
-        .where(eq(s.experiment.id, input.experiment));
-      const foundExp = found(exp, "Experiment");
-      experimentId = foundExp.id;
-      if (!ideaId) ideaId = foundExp.ideaId;
-    }
-  }
+  const { ideaId, experimentId } = await resolveTaskIdeaLinks(
+    ctx,
+    { ideaId: null, experimentId: null },
+    input,
+  );
   const assignee =
     input.assignee === undefined
       ? ctx.actor
@@ -629,21 +659,15 @@ const update = defineOp({
           : side,
       );
     }
-    if (idea !== undefined) {
-      change.ideaId = idea === null ? null : (await getIdea(ctx, idea)).id;
-    }
-    if (experiment !== undefined) {
-      if (experiment === null) {
-        change.experimentId = null;
-      } else {
-        const [exp] = await ctx.db
-          .select({ id: s.experiment.id, ideaId: s.experiment.ideaId })
-          .from(s.experiment)
-          .where(eq(s.experiment.id, experiment));
-        const foundExp = found(exp, "Experiment");
-        change.experimentId = foundExp.id;
-        if (idea === undefined && !task.ideaId) change.ideaId = foundExp.ideaId;
-      }
+    if (idea !== undefined || experiment !== undefined) {
+      const resolved = await resolveTaskIdeaLinks(
+        ctx,
+        { ideaId: task.ideaId, experimentId: task.experimentId },
+        { idea, experiment },
+      );
+      if (resolved.ideaId !== task.ideaId) change.ideaId = resolved.ideaId;
+      if (resolved.experimentId !== task.experimentId)
+        change.experimentId = resolved.experimentId;
     }
     if (fields.weight === "hard" && task.assigneeId) {
       const [person] = await ctx.db
