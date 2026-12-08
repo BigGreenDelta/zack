@@ -4,7 +4,7 @@ import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { OpInput, OpOutput } from "@zack/core";
-import { getCredentials, invoke } from "./client.ts";
+import { getCredentials, invoke, profile } from "./client.ts";
 import { Usage } from "./commands.ts";
 
 const harnesses = {
@@ -50,7 +50,7 @@ function commandFor(harness: Harness) {
   const cli = [process.execPath, resolve(process.argv[1])];
   if (process.platform !== "win32") {
     const quote = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`;
-    return `${cli.map(quote).join(" ")} __zack-request-hook ${harness}`;
+    return `${cli.map(quote).join(" ")} __zack-request-hook ${harness} ${profile()}`;
   }
   throw new Usage("Zack hook installation currently supports macOS and Linux.");
 }
@@ -79,8 +79,10 @@ export async function changeHooks(action: "install" | "remove") {
     config.hooks ??= {};
     for (const [event, matcher, timeout] of entries) {
       const current = config.hooks[event] ?? [];
-      const owned = (handler: Handler) =>
-        handler.command?.endsWith(` __zack-request-hook ${harness}`);
+      const marker = new RegExp(
+        ` __zack-request-hook ${harness}(?: [a-zA-Z0-9_-]+)?$`,
+      );
+      const owned = (handler: Handler) => marker.test(handler.command ?? "");
       const groups = current.flatMap((group) => {
         if (!group.hooks.some(owned)) return [group];
         const kept = group.hooks.filter((handler) => !owned(handler));

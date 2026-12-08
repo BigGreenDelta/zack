@@ -9,6 +9,11 @@ import { createUserLookup, slackUserFor, unmappedHint } from "./identity";
 import { once, postOnce } from "./outbox";
 
 const tz = () => process.env.ZACK_TZ ?? "Europe/Berlin";
+const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
+  dateStyle: "short",
+  timeStyle: "short",
+  timeZone: tz(),
+});
 
 /** Queues one DM job per new inbox item or resolved blocker; the job id dedupes. */
 export async function scanNotifications(runtime: Runtime) {
@@ -133,11 +138,7 @@ export async function runNotify(
         actorById(runtime, row.targetId),
       ]);
       const q = row.question;
-      const deadline = new Intl.DateTimeFormat("de-DE", {
-        dateStyle: "short",
-        timeStyle: "short",
-        timeZone: tz(),
-      }).format(new Date(row.deadline));
+      const deadline = requestDeadlineFormat.format(new Date(row.deadline));
       lines = [
         `*${row.handoff ? "Übergabe" : "Frage"} von @${escapeSlack(author?.handle ?? "agent")}${target ? ` an @${escapeSlack(target.handle)}` : ""}* · <${config.appUrl}/inbox?r=${row.id}|In Zack öffnen>`,
         escapeSlack(q.activity),
