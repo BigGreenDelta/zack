@@ -13,6 +13,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { describeOp } from "../agent/labels.ts";
 import {
   extractBatches,
   hasEvidence,
@@ -44,6 +45,17 @@ const systemHandle = "zack-ki";
 const systemName = "Zack KI";
 const aiIdentity = sql`(${s.actor.kind} = 'agent' and ${s.actor.name} = ${systemName} and ${s.actor.ownerId} is null)`;
 const activeJobs = new Set<string>();
+
+/** The agent turn a source was ingested for: its drafts become that turn's buttons. */
+type AgentOrigin = { sessionId: string; turnId: string; requesterId: string };
+function agentOrigin(meta: Record<string, unknown> | null | undefined) {
+  const value = meta?.agent as Partial<AgentOrigin> | undefined;
+  return typeof value?.sessionId === "string" &&
+    typeof value.turnId === "string" &&
+    typeof value.requesterId === "string"
+    ? (value as AgentOrigin)
+    : undefined;
+}
 
 function metaString(source: Source, key: string) {
   const value = source.meta?.[key];
@@ -113,6 +125,29 @@ async function processSource(ctx: OpContext, source: Source) {
         metaString(current, "processingAttempt") !== attempt
       )
         return [];
+      // A stopped turn gets no drafts: Stop and this result serialise on the
+      // session row, so a turn reported stopped never gains drafts later.
+      const origin = agentOrigin(current.meta);
+      if (origin) {
+        const [session] = await db
+          .select({
+            at: s.agentSession.stopRequestedAt,
+            meta: s.agentSession.meta,
+            journal: s.agentSession.journal,
+          })
+          .from(s.agentSession)
+          .where(eq(s.agentSession.id, origin.sessionId))
+          .for("update");
+        if (
+          !session ||
+          (session.at && session.meta?.stopTurn === origin.turnId) ||
+          session.journal.turns[origin.turnId]?.stopped
+        ) {
+          result = undefined;
+          error = "Angehalten.";
+        }
+      }
+      const made: { num: number; title: string }[] = [];
       const now = ctx.clock?.() ?? new Date();
       const audit = new Audit(db, {
         actorId: ctx.actor.id,
@@ -220,6 +255,7 @@ async function processSource(ctx: OpContext, source: Source) {
             },
             source.id,
           );
+          made.push({ num: task.num, title: task.title });
           if (project) linkedProjects.add(project.slug);
           if (aiActor)
             await audit.insert("comment", {
@@ -318,6 +354,35 @@ async function processSource(ctx: OpContext, source: Source) {
         if (defaultProject) linkedProjects.add(defaultProject.slug);
         if (timelineSuggestions.length)
           meta.timelineSuggestions = timelineSuggestions;
+        if (origin) {
+          // The buttons commit with the drafts they belong to. A draft button
+          // only ever approves a task that is still a draft.
+          for (const [index, entry] of timelineSuggestions.entries())
+            await db.insert(s.agentAction).values({
+              sessionId: origin.sessionId,
+              kind: "propose",
+              actorId: origin.requesterId,
+              op: "timeline.add",
+              input: entry,
+              label: describeOp("timeline.add", entry),
+              meta: { source: source.id, marker: `timeline:${index}` },
+            });
+          for (const task of made)
+            await db.insert(s.agentAction).values({
+              sessionId: origin.sessionId,
+              kind: "draft",
+              op: "task.approve",
+              input: { id: task.num },
+              declineOp: "task.reject",
+              declineInput: { id: task.num },
+              label: `Z-${task.num} ${task.title}`,
+              meta: {
+                source: source.id,
+                marker: `draft:${task.num}`,
+                expect: { num: task.num, status: "draft" },
+              },
+            });
+        }
         const fallbackTitle = Array.from(source.title).slice(0, 100).join("");
         for (const slug of suggestOnly ? [] : linkedProjects) {
           if (recordedProjects.has(slug)) continue;
@@ -421,6 +486,15 @@ const ingest = defineOp({
     }
     const projectId = project ? (await getProject(ctx, project)).id : null;
     const metadata = { ...meta };
+    // Only a person's own agent, working in Slack, ties a source to their turn.
+    const origin = agentOrigin(meta);
+    if (
+      !origin ||
+      ctx.via !== "slack" ||
+      ctx.actor.kind !== "agent" ||
+      ctx.actor.ownerId !== origin.requesterId
+    )
+      delete metadata.agent;
     for (const key of [
       "duplicates",
       "furtherMentions",

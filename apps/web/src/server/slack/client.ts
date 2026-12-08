@@ -235,6 +235,7 @@ export function slackClient(config: SlackConfig) {
       chunks?: StreamChunk[];
       markdown_text?: string;
       blocks?: Block[];
+      metadata?: Record<string, unknown>;
     }) {
       await call("chat.stopStream", args);
     },

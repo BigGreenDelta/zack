@@ -1,12 +1,12 @@
 import type { ManifestEntry } from "../contract.ts";
-import type { Authorization, AuthorizedWrite } from "./authorize.ts";
+import type { AuthorizedWrite, DirectOp } from "./authorize.ts";
 
 /**
  * How the agent may carry out one operation for the person it works for.
  *
  * - read:     run as the requester.
- * - direct:   covered by the requester's own instruction of this turn; run as
- *             the requester (history: the person, via the surface), with undo.
+ * - direct:   one of the requester's verified commands of this turn; the
+ *             command (not the model's arguments) runs as the requester, with undo.
  * - delegate: inferred; run as the requester's agent actor, so the server's
  *             agent guards apply (drafts, suggestions, agent comments).
  * - propose:  inferred change of state; waits for an approve/decline click.
@@ -16,11 +16,17 @@ import type { Authorization, AuthorizedWrite } from "./authorize.ts";
  */
 export type Decision =
   | { mode: "read" | "delegate" }
-  /** entry: the authorisation entry this write uses up. */
+  /** entry: the verified command this write runs and uses up. */
   | { mode: "direct"; entry: number }
   | { mode: "propose"; asDelegate?: boolean }
   | { mode: "confirm"; reason: string; entry?: number }
   | { mode: "refuse"; reason: string };
+
+/**
+ * A verified authorisation entry: the complete input code built from the
+ * requester's message alone. This is what a direct write runs.
+ */
+export type Command = { op: DirectOp; input: Record<string, unknown> };
 
 export type TaskFacts = { num: number; weight: string; status: string };
 export type PersonFacts = { handle: string; name: string };
@@ -28,9 +34,9 @@ export type TurnFacts = {
   /** The requester's own words in this turn. Thread text, files and tool results never count. */
   request: string;
   requester: PersonFacts;
-  /** What the requester's message explicitly authorises, read from that message alone. */
-  authorization: Authorization;
-  /** Authorisation entries already used by a write of this turn. */
+  /** Verified commands by authorisation entry; null: the entry authorises nothing. */
+  commands: (Command | null)[];
+  /** Entries already used by a write of this turn (read from the receipts). */
   used: number[];
   /** Writes carried out in this turn, direct and delegated. */
   writes: number;
@@ -68,161 +74,388 @@ export function agentMayUse(op: ManifestEntry) {
   return !refused.has(op.name);
 }
 
-const fold = (text: string) =>
-  text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-/** Case, accents and whitespace normalised; nothing else. */
-const norm = (text: string) => fold(text).replace(/\s+/g, " ").trim();
-/** Whether the value is written, literally, in the requester's message. */
-const literal = (request: string, value: string) => {
-  const said = norm(value);
-  return !!said && norm(request).includes(said);
-};
+/** What a mention of someone outside Zack becomes; it never resolves to anyone. */
+export const unresolvedMention = "@(unbekannt)";
 
-/** Canonical names a value can resolve to, loaded by the caller. */
+// The one documented normalisation: case and whitespace. No accent or
+// compatibility folding, so "schon" never matches "schön".
+const said = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
+const quote = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+const pattern = (text: string) =>
+  text.trim().split(/\s+/).filter(Boolean).map(quote).join("\\s+");
+
+/** The exact span of the message a dictated value stands for, or nothing. */
+export function span(request: string, value: string) {
+  const body = pattern(value);
+  return body ? new RegExp(body, "iu").exec(request)?.[0] : undefined;
+}
+/** Whether a word or phrase stands on its own in the message. */
+function word(request: string, value: string) {
+  const body = pattern(value);
+  return (
+    !!body &&
+    new RegExp(`(?<![\\p{L}\\p{N}_@-])${body}(?![\\p{L}\\p{N}_-])`, "iu").test(
+      request,
+    )
+  );
+}
+
+/** Canonical names a value can resolve to: active humans, open projects. */
 export type Refs = {
   people: PersonFacts[];
   projects: { slug: string; name: string }[];
 };
 export const noRefs: Refs = { people: [], projects: [] };
 
-/** A person's canonical handle: "me", an exact handle, or one exact name. */
-export function resolvePerson(given: string, facts: TurnFacts, refs: Refs) {
-  if (norm(given) === "me") return facts.requester.handle;
-  const said = norm(given).replace(/^@/, "");
-  const handles = refs.people.filter((person) => norm(person.handle) === said);
-  if (handles.length === 1) return handles[0].handle;
-  const names = refs.people.filter(
-    (person) =>
-      norm(person.name) === said || norm(person.name.split(/\s+/)[0]) === said,
+/**
+ * The handle of a person named in the message: an `@handle` written there, or
+ * a name or handle written there that fits exactly one active human.
+ */
+export function resolvePerson(
+  request: string,
+  given: string,
+  refs: Refs,
+): string | undefined {
+  const value = given.trim();
+  if (value.startsWith("@")) {
+    const handle = value.slice(1);
+    if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(handle)) return undefined;
+    if (
+      !new RegExp(
+        `(?<![\\p{L}\\p{N}_@-])@${quote(handle)}(?![\\p{L}\\p{N}_-])`,
+        "u",
+      ).test(request)
+    )
+      return undefined;
+    const found = refs.people.filter((person) => person.handle === handle);
+    return found.length === 1 ? found[0].handle : undefined;
+  }
+  if (!word(request, value))
+    // Written as a mention: the same handle check as above.
+    return /^[a-z0-9][a-z0-9-]{0,79}$/.test(value)
+      ? resolvePerson(request, `@${value}`, refs)
+      : undefined;
+  const key = said(value);
+  const found = new Set(
+    refs.people
+      .filter(
+        (person) =>
+          person.handle === key ||
+          said(person.name) === key ||
+          said(person.name.split(/\s+/)[0] ?? "") === key,
+      )
+      .map((person) => person.handle),
   );
-  return names.length === 1 ? names[0].handle : undefined;
+  return found.size === 1 ? [...found][0] : undefined;
 }
-/** A project's canonical slug: an exact slug or an exact name. */
-export function resolveProject(given: string, refs: Refs) {
-  const said = norm(given);
+/** The slug of a project named in the message by its exact slug or name. */
+export function resolveProject(request: string, given: string, refs: Refs) {
+  if (!word(request, given)) return undefined;
+  const key = said(given);
   const found = refs.projects.filter(
-    (project) => norm(project.slug) === said || norm(project.name) === said,
+    (project) => project.slug === key || said(project.name) === key,
   );
   return found.length === 1 ? found[0].slug : undefined;
 }
 
-type FieldKind = "text" | "person" | "project" | "exact";
-// Per operation: the fields a direct write may change and how a value is matched.
-const allowed: Record<string, Record<string, FieldKind>> = {
+// Enumerated values derive from words in the message through these tables.
+const statusWords: Record<string, string[]> = {
+  done: [
+    "erledigt",
+    "fertig",
+    "abgeschlossen",
+    "abschließen",
+    "schließ",
+    "schließe",
+    "schließen",
+    "done",
+  ],
+  doing: ["in arbeit", "anfangen", "angefangen", "fange", "starte", "doing"],
+  todo: ["to-do", "todo", "zu erledigen"],
+  backlog: ["backlog"],
+  review: ["zur freigabe", "in review", "review"],
+  trash: [
+    "papierkorb",
+    "löschen",
+    "lösch",
+    "lösche",
+    "wegwerfen",
+    "wirf",
+    "weg",
+  ],
+};
+const priorityWords: Record<string, string[]> = {
+  high: [
+    "hoch",
+    "hohe",
+    "hoher",
+    "dringend",
+    "dringende",
+    "dringenden",
+    "wichtig",
+    "wichtige",
+    "high",
+  ],
+  mid: ["mittel", "mittlere", "normal", "normale", "mid"],
+  low: ["niedrig", "niedrige", "unwichtig", "low"],
+};
+const weightWords: Record<string, string[]> = {
+  big: ["groß", "große", "gross", "grosse", "big"],
+  hard: ["schwer", "schwere", "schwierig", "schwierige", "hard"],
+  easy: ["leicht", "leichte", "klein", "kleine", "einfach", "einfache", "easy"],
+};
+const kindWords: Record<string, string[]> = {
+  blocks: ["blockiert", "blockt", "blockieren", "blocks"],
+  relates: [
+    "verknüpf",
+    "verknüpfe",
+    "verknüpfen",
+    "hängt zusammen",
+    "bezieht sich",
+    "verwandt",
+    "relates",
+  ],
+};
+const fromTable = (
+  table: Record<string, string[]>,
+  value: string,
+  request: string,
+) => !!table[value]?.some((phrase) => word(request, phrase));
+
+const weekdays = [
+  "sonntag",
+  "montag",
+  "dienstag",
+  "mittwoch",
+  "donnerstag",
+  "freitag",
+  "samstag",
+];
+/** Every date the message's own words can mean, relative to `today`. */
+export function datesIn(request: string, today: string) {
+  const base = new Date(`${today}T00:00:00Z`);
+  const day = (offset: number) =>
+    new Date(base.getTime() + offset * 86_400_000).toISOString().slice(0, 10);
+  const dates = new Set<string>();
+  for (const [, y, m, d] of request.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g))
+    dates.add(`${y}-${m}-${d}`);
+  for (const [, d, m, y] of request.matchAll(
+    /(?<!\d)(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?!\d)/g,
+  )) {
+    const pad = (value: string) => value.padStart(2, "0");
+    const year = y
+      ? y.length === 2
+        ? `20${y}`
+        : y
+      : base.getUTCFullYear().toString();
+    let date = `${year}-${pad(m)}-${pad(d)}`;
+    if (!y && date < today) date = `${Number(year) + 1}-${pad(m)}-${pad(d)}`;
+    dates.add(date);
+  }
+  if (word(request, "heute")) dates.add(day(0));
+  if (word(request, "morgen")) dates.add(day(1));
+  if (word(request, "übermorgen")) dates.add(day(2));
+  for (const [index, name] of weekdays.entries())
+    if (word(request, name)) {
+      const ahead = (index - base.getUTCDay() + 7) % 7;
+      dates.add(day(ahead));
+      if (ahead === 0) dates.add(day(7));
+    }
+  return dates;
+}
+
+// Per operation: the entry fields it needs and the ones it may carry.
+const shapes: Record<
+  DirectOp,
+  { required: (keyof AuthorizedWrite)[]; optional: (keyof AuthorizedWrite)[] }
+> = {
   "task.create": {
-    title: "text",
-    body: "text",
-    assignee: "person",
-    status: "exact",
-    priority: "exact",
-    weight: "exact",
-    dueOn: "exact",
-    project: "project",
+    required: ["title"],
+    optional: ["body", "assignee", "priority", "weight", "dueOn", "project"],
   },
   "task.update": {
-    title: "text",
-    body: "text",
-    priority: "exact",
-    weight: "exact",
-    dueOn: "exact",
-    project: "project",
+    required: [],
+    optional: ["priority", "weight", "dueOn", "project"],
   },
-  "task.status": { status: "exact" },
-  "task.assign": { assignee: "person" },
-  "task.claim": {},
-  "task.block": { text: "text" },
-  "task.unblock": {},
-  "task.decline": { reason: "text" },
-  "task.answer": { answer: "text" },
-  "task.extend": {},
-  "task.link": { to: "exact", kind: "exact" },
-  "task.approve": {},
-  "comment.add": { text: "text" },
+  "task.status": { required: ["status"], optional: ["note"] },
+  "task.assign": { required: ["assignee"], optional: [] },
+  "task.claim": { required: [], optional: [] },
+  "task.decline": { required: [], optional: ["reason"] },
+  "task.block": { required: ["text"], optional: [] },
+  "task.unblock": { required: [], optional: [] },
+  "task.link": { required: ["to", "kind"], optional: [] },
+  "comment.add": { required: ["text"], optional: [] },
 };
-// Set by the code, not by the model: the evidence line of a direct close.
-const ignored = new Set(["id", "note"]);
+const entryFields = [
+  "title",
+  "body",
+  "text",
+  "note",
+  "reason",
+  "assignee",
+  "status",
+  "priority",
+  "weight",
+  "dueOn",
+  "project",
+  "to",
+  "kind",
+] as const;
+
+/** Task numbers written in the message: "Z-12", "#12", a Zack link "?t=12". */
+function taskNumbers(request: string) {
+  return new Set(
+    [
+      ...request.matchAll(/(?:(?<![\p{L}\p{N}])z-|#|[?&]t=)(\d{1,9})(?!\d)/giu),
+    ].map((match) => Number(match[1])),
+  );
+}
+
+/**
+ * Checks one authorisation entry against the requester's message and builds
+ * the complete operation input from it. Any check failing: null, the entry
+ * authorises nothing.
+ */
+export function verifyEntry(
+  entry: AuthorizedWrite,
+  context: {
+    request: string;
+    requester: PersonFacts;
+    today: string;
+    refs: Refs;
+  },
+): Command | null {
+  const shape = shapes[entry.op];
+  if (!shape) return null;
+  // A mention of someone outside Zack is no name at all.
+  const request = context.request.split(unresolvedMention).join(" ");
+  const { refs } = context;
+  for (const field of entryFields) {
+    const present = entry[field] !== null && entry[field] !== undefined;
+    if (shape.required.includes(field) && !present) return null;
+    if (present && ![...shape.required, ...shape.optional].includes(field))
+      return null;
+  }
+  const numbers = taskNumbers(request);
+  if (entry.op === "task.create") {
+    if (entry.task !== null) return null;
+  } else if (entry.task === null || !numbers.has(entry.task)) return null;
+  const text = (value: string | null) =>
+    value === null ? undefined : span(request, value);
+  const input: Record<string, unknown> =
+    entry.op === "task.create" ? {} : { id: entry.task };
+  for (const field of ["title", "body", "text", "reason"] as const) {
+    if (entry[field] === null) continue;
+    const value = text(entry[field]);
+    if (!value) return null;
+    input[field] = value;
+  }
+  if (entry.assignee !== null) {
+    const handle = resolvePerson(request, entry.assignee, refs);
+    if (!handle) return null;
+    input.assignee = handle;
+  }
+  if (entry.project !== null) {
+    const slug = resolveProject(request, entry.project, refs);
+    if (!slug) return null;
+    input.project = slug;
+  }
+  if (entry.status !== null) {
+    if (!fromTable(statusWords, entry.status, request)) return null;
+    input.status = entry.status;
+  }
+  if (entry.priority !== null) {
+    if (!fromTable(priorityWords, entry.priority, request)) return null;
+    input.priority = entry.priority;
+  }
+  if (entry.weight !== null) {
+    if (!fromTable(weightWords, entry.weight, request)) return null;
+    input.weight = entry.weight;
+  }
+  if (entry.kind !== null) {
+    if (!fromTable(kindWords, entry.kind, request)) return null;
+    input.kind = entry.kind;
+  }
+  if (entry.dueOn !== null) {
+    if (!datesIn(request, context.today).has(entry.dueOn)) return null;
+    input.dueOn = entry.dueOn;
+  }
+  if (entry.to !== null) {
+    if (!numbers.has(entry.to) || entry.to === entry.task) return null;
+    input.to = entry.to;
+  }
+  if (entry.op === "task.update" && Object.keys(input).length < 2) return null;
+  if (entry.op === "task.status") {
+    if (entry.note !== null && entry.status !== "done") return null;
+    if (entry.status === "done") {
+      // The evidence line is set by code: the person's own words, or a plain record.
+      const note = text(entry.note);
+      if (entry.note !== null && !note) return null;
+      input.note = note
+        ? note.replace(/\s+/g, " ").trim()
+        : `In Slack von @${context.requester.handle} als erledigt gemeldet.`;
+    }
+  }
+  if (entry.op === "task.create")
+    // Nothing is left to the operation's defaults. Nobody named: it is the
+    // requester's own task, as in Zack itself.
+    Object.assign(input, {
+      body: input.body ?? null,
+      assignee: input.assignee ?? context.requester.handle,
+      priority: input.priority ?? "mid",
+      weight: input.weight ?? "easy",
+      dueOn: input.dueOn ?? null,
+      project: input.project ?? null,
+      side: null,
+      options: null,
+      tags: [],
+      status: "todo",
+    });
+  return { op: entry.op, input };
+}
 
 function taskNumber(value: unknown) {
   const num = Number(String(value ?? "").replace(/^z-/i, ""));
   return Number.isInteger(num) && num > 0 ? num : undefined;
 }
-
-function valueCovered(
-  kind: FieldKind,
-  value: unknown,
-  given: unknown,
-  facts: TurnFacts,
-  refs: Refs,
-) {
-  if (given === null || given === undefined || value === null) return false;
-  switch (kind) {
-    case "text":
-      // Dictated words: written literally in the message, and exactly what is stored.
-      return (
-        typeof value === "string" &&
-        typeof given === "string" &&
-        norm(given) === norm(value) &&
-        literal(facts.request, value)
-      );
-    case "person": {
-      if (typeof value !== "string" || typeof given !== "string") return false;
-      if (norm(given) !== "me" && !literal(facts.request, given)) return false;
-      const handle = resolvePerson(given, facts, refs);
-      return !!handle && handle === resolvePerson(value, facts, refs);
-    }
-    case "project": {
-      if (typeof value !== "string" || typeof given !== "string") return false;
-      if (!literal(facts.request, given)) return false;
-      const slug = resolveProject(given, refs);
-      return !!slug && slug === resolveProject(value, refs);
-    }
-    default:
-      return String(value) === String(given);
-  }
+// The model's arguments only select a command; these never matter.
+const selectorIgnored = new Set(["note", "confirmed"]);
+function sameValue(key: string, given: unknown, expected: unknown) {
+  if (key === "id" || key === "to")
+    return (
+      taskNumber(given) !== undefined &&
+      taskNumber(given) === taskNumber(expected)
+    );
+  if (given === null || expected === null) return given === expected;
+  if (key === "assignee" && typeof given === "string")
+    return given.replace(/^@/, "") === expected;
+  if (typeof given === "string" && typeof expected === "string")
+    return said(given) === said(expected);
+  return JSON.stringify(given) === JSON.stringify(expected);
 }
 
 /**
- * The authorisation entry that covers this write: same operation, same target,
- * every changed value, and not yet used by another write of this turn.
- * -1: not covered; the write takes the inferred route.
+ * The unused command the model's call selects: same operation, and every value
+ * the model gave equal to the command's. -1: none; the call is inferred.
  */
-export function coverage(
+export function select(
   op: string,
   input: Record<string, unknown>,
   facts: TurnFacts,
-  refs: Refs = noRefs,
 ) {
-  const fields = allowed[op];
-  if (!fields) return -1;
-  if (op === "task.create" && typeof input.title !== "string") return -1;
-  const target = op === "task.create" ? undefined : taskNumber(input.id);
-  if (op !== "task.create" && target === undefined) return -1;
-  return facts.authorization.writes.findIndex(
-    (given: AuthorizedWrite, index: number) =>
+  return facts.commands.findIndex(
+    (command, index) =>
+      !!command &&
       !facts.used.includes(index) &&
-      given.op === op &&
-      (op === "task.create" || given.task === target) &&
+      command.op === op &&
       Object.entries(input).every(
         ([key, value]) =>
-          ignored.has(key) ||
           value === undefined ||
-          (key in fields &&
-            valueCovered(
-              fields[key],
-              value,
-              given[key as keyof AuthorizedWrite],
-              facts,
-              refs,
-            )),
-      ),
+          selectorIgnored.has(key) ||
+          (key in command.input && sameValue(key, value, command.input[key])),
+      ) &&
+      (op === "task.create" || input.id !== undefined),
   );
-}
-
-/** The evidence line for a direct close: the person's own words, or a plain record. */
-export function authorizedNote(entry: AuthorizedWrite, facts: TurnFacts) {
-  return entry.note && literal(facts.request, entry.note)
-    ? entry.note.replace(/\s+/g, " ").trim()
-    : `In Slack von @${facts.requester.handle} als erledigt gemeldet.`;
 }
 
 export function decide(
@@ -230,23 +463,23 @@ export function decide(
   input: Record<string, unknown>,
   facts: TurnFacts,
   task?: TaskFacts,
-  refs: Refs = noRefs,
 ): Decision {
   if (refused.has(op.name))
     return { mode: "refuse", reason: "Das geht über Slack nicht." };
   if (op.kind === "read") return { mode: "read" };
   if (op.kind === "destructive" || alwaysConfirm.has(op.name))
     return { mode: "confirm", reason: "Weitreichende Änderung." };
+  const found = select(op.name, input, facts);
+  const entry = found >= 0 ? found : undefined;
   if (op.name === "task.status" && input.status === "trash")
-    return { mode: "confirm", reason: "Aufgabe in den Papierkorb." };
+    return { mode: "confirm", reason: "Aufgabe in den Papierkorb.", entry };
   const closing =
     (op.name === "task.status" && input.status === "done") ||
     (op.name === "task.approve" && task?.status === "review");
   if (closing && task?.weight === "big")
-    return { mode: "confirm", reason: "Große Aufgabe abschließen." };
+    return { mode: "confirm", reason: "Große Aufgabe abschließen.", entry };
   const over = facts.writes >= maxWritesPerTurn;
-  const entry = coverage(op.name, input, facts, refs);
-  if (entry >= 0)
+  if (entry !== undefined)
     return over
       ? {
           mode: "confirm",
@@ -271,3 +504,13 @@ export function decide(
 export function needsTaskFacts(name: string) {
   return name === "task.status" || name === "task.approve";
 }
+
+/** Operations whose effect depends on the task's status: a click expects it unchanged. */
+export const stateful = new Set([
+  "task.approve",
+  "task.reject",
+  "task.status",
+  "task.claim",
+  "task.decline",
+  "task.restore",
+]);

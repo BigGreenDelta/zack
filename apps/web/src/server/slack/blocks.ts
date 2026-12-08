@@ -62,7 +62,6 @@ export function actionRow(
   yes: string,
   no?: string,
   style?: "primary" | "danger",
-  full = false,
 ): Block[] {
   return [
     {
@@ -76,8 +75,6 @@ export function actionRow(
       elements: [
         button(yes, "zack:yes", id, style),
         ...(no ? [button(no, "zack:no", id)] : []),
-        // The preview shortened or reflowed a value: show all of it first.
-        ...(full ? [button("Ganz ansehen", "zack:view", id)] : []),
       ],
     },
   ];
@@ -85,12 +82,71 @@ export function actionRow(
 
 /** What the click will write, from the stored action, under the card's label. */
 function detailed(label: string, card: AgentCard) {
-  if (card.kind !== "action" || !card.detail) return label;
+  if (card.kind !== "action" || !card.detail)
+    return { text: label, cut: false };
   const lines = card.detail
     .split("\n")
     .map((line) => `> ${escapeSlack(line)}`)
     .join("\n");
-  return `${label}\n${lines}`.slice(0, 2_900);
+  const text = `${label}\n${lines}`;
+  return { text: text.slice(0, 2_900), cut: text.length > 2_900 };
+}
+
+function itemUrl(config: SlackConfig, target?: string) {
+  if (target?.startsWith("task:"))
+    return taskUrl(config, Number(target.slice(5)));
+  if (target?.startsWith("doc:")) return docUrl(config, target.slice(4));
+  return new URL("/", config.appUrl).toString();
+}
+
+/**
+ * A row that approves a stored action. Approval is offered only where the
+ * person can see everything it writes: on the card when nothing is clipped,
+ * else in the complete view ("Ganz ansehen"), and when even that cannot hold
+ * it, only in Zack itself.
+ */
+function reviewRow(
+  card: Extract<AgentCard, { kind: "action" }>,
+  label: string,
+  yes: string,
+  no: string,
+  style: "primary" | "danger",
+  config: SlackConfig,
+): Block[] {
+  const shown = detailed(label, card);
+  if (!card.large && !card.full && !shown.cut)
+    return actionRow(card.action, shown.text, yes, no, style);
+  return [
+    {
+      type: "section",
+      block_id: `txt:${card.action}`,
+      text: { type: "mrkdwn", text: shown.text },
+    },
+    {
+      type: "actions",
+      block_id: `act:${card.action}`,
+      elements: [
+        card.large
+          ? {
+              type: "button",
+              text: {
+                type: "plain_text",
+                text: "In Zack öffnen",
+                emoji: false,
+              },
+              action_id: "zack:link",
+              url: itemUrl(config, card.target),
+            }
+          : button("Ganz ansehen", "zack:view", card.action, style),
+        button(no, "zack:no", card.action),
+      ],
+    },
+    context(
+      card.large
+        ? "Zu groß für Slack: in Zack ansehen und dort selbst ändern."
+        : "Gekürzt: freigeben geht nach „Ganz ansehen“.",
+    ),
+  ];
 }
 
 export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
@@ -112,24 +168,24 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
       );
     else if (card.mode === "confirm")
       blocks.push(
-        ...actionRow(
-          card.action,
-          detailed(`*Bestätigen:* ${escapeSlack(card.label)}`, card),
+        ...reviewRow(
+          card,
+          `*Bestätigen:* ${escapeSlack(card.label)}`,
           "Bestätigen",
           "Abbrechen",
           "danger",
-          card.full,
+          config,
         ),
       );
     else
       blocks.push(
-        ...actionRow(
-          card.action,
-          detailed(`*Vorschlag:* ${escapeSlack(card.label)}`, card),
+        ...reviewRow(
+          card,
+          `*Vorschlag:* ${escapeSlack(card.label)}`,
           card.mode === "suggestion" ? "Übernehmen" : "Ausführen",
           "Ablehnen",
           "primary",
-          card.kind === "action" && card.full,
+          config,
         ),
       );
   }
@@ -157,7 +213,8 @@ export function answerBlocks(
   ];
 }
 
-export function retryBlocks(jobId: string): Block[] {
+/** The retry button is bound to the failed attempt it belongs to. */
+export function retryBlocks(jobId: string, attempt: number): Block[] {
   return [
     {
       type: "section",
@@ -168,8 +225,38 @@ export function retryBlocks(jobId: string): Block[] {
     },
     {
       type: "actions",
-      block_id: `retry:${jobId}`,
-      elements: [button("Nochmal versuchen", "zack:retry", jobId, "primary")],
+      block_id: `retry:${jobId}:${attempt}`,
+      elements: [
+        button(
+          "Nochmal versuchen",
+          "zack:retry",
+          `${jobId}#${attempt}`,
+          "primary",
+        ),
+      ],
+    },
+  ];
+}
+
+/** A failed or undelivered extraction: retry, keyed to the source and round. */
+export function sourceRetryBlocks(
+  text: string,
+  sourceId: string,
+  round: number,
+): Block[] {
+  return [
+    { type: "section", text: { type: "mrkdwn", text: escapeSlack(text) } },
+    {
+      type: "actions",
+      block_id: `source:${sourceId}:${round}`,
+      elements: [
+        button(
+          "Nochmal versuchen",
+          "zack:source",
+          `${sourceId}#${round}`,
+          "primary",
+        ),
+      ],
     },
   ];
 }
@@ -178,16 +265,3 @@ export const context = (text: string): Block => ({
   type: "context",
   elements: [{ type: "mrkdwn", text }],
 });
-
-/** Replaces the clicked row with one line saying who did what. */
-export function resolveRow(
-  blocks: Block[] | undefined,
-  id: string,
-  line: string,
-) {
-  if (!blocks) return undefined;
-  return blocks.flatMap((block) => {
-    if (block.block_id === `act:${id}`) return [context(line)];
-    return [block];
-  });
-}

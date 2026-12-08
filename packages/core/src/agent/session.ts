@@ -92,18 +92,46 @@ export async function startTurn(
   return saved;
 }
 
+/** A newer run of the turn took the session over; this run may change nothing. */
+export class Superseded extends Error {
+  constructor() {
+    super("Superseded by a newer run of this session.");
+  }
+}
+
+/**
+ * Takes the session for one run: the next fencing token. Every save and write
+ * of an older run is refused from now on.
+ */
+export async function claimLease(db: Db, id: string) {
+  const [session] = await db
+    .update(s.agentSession)
+    .set({ lease: sql`${s.agentSession.lease} + 1` })
+    .where(eq(s.agentSession.id, id))
+    .returning();
+  return session;
+}
+
 export async function saveSession(
   db: Db,
   session: Pick<Session, "id" | "messages" | "journal">,
+  lease?: number,
 ) {
-  await db
+  const saved = await db
     .update(s.agentSession)
     .set({
       messages: session.messages,
       journal: session.journal,
       updatedAt: new Date().toISOString(),
     })
-    .where(eq(s.agentSession.id, session.id));
+    .where(
+      and(
+        eq(s.agentSession.id, session.id),
+        lease === undefined ? undefined : eq(s.agentSession.lease, lease),
+      ),
+    )
+    .returning({ id: s.agentSession.id });
+  if (lease !== undefined && !saved.length) throw new Superseded();
 }
 
 export async function resetSession(db: Db, id: string) {
@@ -218,6 +246,33 @@ export async function decideAction(
     const input = approve ? claimed.input : claimed.declineInput;
     let status: "done" | "declined" | "failed" = approve ? "done" : "declined";
     let message = approve ? "Erledigt." : "Abgelehnt.";
+    // A button decides on the task as it was shown: a draft button never
+    // finishes reviewed work, a proposal never runs on a task that moved on.
+    const expect = claimed.meta?.expect as
+      | { num?: unknown; status?: unknown }
+      | undefined;
+    if (op && typeof expect?.num === "number") {
+      const [task] = await tx
+        .select({ status: s.task.status })
+        .from(s.task)
+        .where(eq(s.task.num, expect.num))
+        .for("update");
+      if (task?.status !== expect.status) {
+        const [action] = await tx
+          .update(s.agentAction)
+          .set({
+            status: "failed",
+            result: `Z-${expect.num} hat sich inzwischen geändert. Bitte in Zack ansehen.`,
+          })
+          .where(eq(s.agentAction.id, id))
+          .returning();
+        return {
+          status: "failed" as const,
+          action,
+          message: action.result ?? "",
+        };
+      }
+    }
     if (op) {
       try {
         const runAs = claimed.meta?.runAs;

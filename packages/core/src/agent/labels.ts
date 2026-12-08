@@ -155,12 +155,28 @@ const fieldName: Record<string, string> = {
 /**
  * The stored target and every value a click would write, one line each, so a
  * person approves what will actually run. `full`: some value is shortened or
- * its line breaks and spacing are not shown; the card then offers the complete
- * stored input.
+ * its line breaks and spacing are not shown; approval then goes through the
+ * view of the complete stored input. `large`: even that view cannot hold it;
+ * the card links to `target` in Zack and offers no approval in Slack.
  */
 export function describeChanges(name: string, input: Record<string, unknown>) {
   const lines: string[] = [];
   let full = false;
+  // The complete view: a heading, then per value a label and 2,900-character parts.
+  let viewBlocks = 1;
+  for (const value of Object.values(input)) {
+    if (value === undefined) continue;
+    const text =
+      typeof value === "string" ? value : JSON.stringify(value, null, 2);
+    viewBlocks += 1 + Math.max(1, Math.ceil(Array.from(text).length / 2_900));
+  }
+  const large = viewBlocks > 99;
+  const target =
+    name.startsWith("task.") && input.id !== undefined
+      ? `task:${String(input.id).replace(/^z-/i, "")}`
+      : name.startsWith("doc.") && typeof input.slug === "string"
+        ? `doc:${input.slug}`
+        : undefined;
   if (input.id !== undefined && name !== "history.revert")
     lines.push(`Ziel: ${ref(input.id)}`);
   for (const [key, value] of Object.entries(input)) {
@@ -180,7 +196,12 @@ export function describeChanges(name: string, input: Record<string, unknown>) {
     if (shown !== raw) full = true;
     lines.push(`${label}: ${shown}`);
   }
-  return { detail: lines.join("\n"), ...(full ? { full: true } : {}) };
+  return {
+    detail: lines.join("\n"),
+    ...(full || large ? { full: true } : {}),
+    ...(large ? { large: true } : {}),
+    ...(target ? { target } : {}),
+  };
 }
 
 export { statusName };

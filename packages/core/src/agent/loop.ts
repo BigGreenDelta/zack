@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -16,28 +16,30 @@ import { errorText, groupedTools, resultText } from "../tools.ts";
 import {
   type Authorization,
   type Authorizer,
-  nothingAuthorized,
   parseAuthorization,
 } from "./authorize.ts";
 import { describeChanges, describeOp } from "./labels.ts";
 import type { AgentModel, AgentToolSpec } from "./model.ts";
 import {
   agentMayUse,
-  authorizedNote,
+  type Command,
   type Decision,
   decide,
   needsTaskFacts,
   noRefs,
   type Refs,
+  stateful,
   type TaskFacts,
   type TurnFacts,
+  verifyEntry,
 } from "./policy.ts";
 import { agentSystemPrompt } from "./prompt.ts";
 import {
+  claimLease,
   createAction,
-  loadSession,
   repairMessages,
   type Session,
+  Superseded,
   saveSession,
 } from "./session.ts";
 
@@ -67,8 +69,12 @@ export type AgentCard =
       label: string;
       /** The stored target and changes, so the click decides on what will run. */
       detail?: string;
-      /** The preview shortens or reflows a value: offer the full stored input. */
+      /** The preview shortens or reflows a value: approve only from the full view. */
       full?: boolean;
+      /** Too large even for the full view: no approval in Slack. */
+      large?: boolean;
+      /** The item in Zack ("task:12", "doc:slug"). */
+      target?: string;
     };
 export type AgentTurnResult = {
   answer: string;
@@ -246,80 +252,44 @@ async function refsFor(db: Db): Promise<Refs> {
 }
 
 /**
- * The buttons for one extraction result: a proposal per suggested timeline
- * entry and an approve/decline row per draft. Keyed to the source, so every
- * caller (the turn, a replay, the late completion job) gets the same set once.
+ * The buttons for one extraction result, as stored with the result itself
+ * (the source processor writes them in the same transaction as the drafts).
+ * Every caller (the turn, a replay, the late completion job) gets the same set.
  */
 export async function sourceCards(
   db: Db,
-  input: { sessionId: string; requesterId: string; sourceId: string },
+  input: { sessionId: string; sourceId: string },
 ): Promise<AgentCard[]> {
-  const [source] = await db
-    .select({ meta: s.source.meta })
-    .from(s.source)
-    .where(eq(s.source.id, input.sourceId));
-  if (!source) return [];
-  const entries = (source.meta?.timelineSuggestions ?? []) as Record<
-    string,
-    unknown
-  >[];
-  const drafts = await db
-    .select({ num: s.task.num, title: s.task.title })
-    .from(s.task)
-    .where(and(eq(s.task.sourceId, input.sourceId), isNull(s.task.trashedAt)))
-    .orderBy(s.task.num);
-  const existing = await db
+  const actions = await db
     .select()
     .from(s.agentAction)
     .where(
       and(
         eq(s.agentAction.sessionId, input.sessionId),
+        eq(s.agentAction.status, "pending"),
         sql`${s.agentAction.meta}->>'source' = ${input.sourceId}`,
       ),
-    );
-  const byMarker = new Map(
-    existing.map((action) => [String(action.meta?.marker), action]),
-  );
-  const ensure = async (
-    marker: string,
-    values: Omit<typeof s.agentAction.$inferInsert, "sessionId" | "meta">,
-  ) =>
-    byMarker.get(marker) ??
-    (await createAction(db, {
-      ...values,
-      sessionId: input.sessionId,
-      meta: { source: input.sourceId, marker },
-    }));
-  const cards: AgentCard[] = [];
-  for (const [index, entry] of entries.entries()) {
-    const label = describeOp("timeline.add", entry);
-    const action = await ensure(`timeline:${index}`, {
-      kind: "propose",
-      actorId: input.requesterId,
-      op: "timeline.add",
-      input: entry,
-      label,
-    });
-    cards.push({
-      kind: "action",
-      mode: "propose",
-      action: action.id,
-      label,
-      ...describeChanges("timeline.add", entry),
-    });
+    )
+    .orderBy(s.agentAction.createdAt);
+  const timeline: AgentCard[] = [];
+  const drafts: AgentCard[] = [];
+  for (const action of actions) {
+    if (action.kind === "draft") {
+      const [task] = await db
+        .select({ num: s.task.num, title: s.task.title })
+        .from(s.task)
+        .where(eq(s.task.num, Number(action.input.id)));
+      if (task) drafts.push({ kind: "draft", ...task, action: action.id });
+    } else
+      timeline.push({
+        kind: "action",
+        mode: "propose",
+        action: action.id,
+        label: action.label,
+        ...describeChanges(action.op, action.input),
+      });
   }
-  for (const draft of drafts) {
-    const action = await ensure(`draft:${draft.num}`, {
-      kind: "draft",
-      op: "task.approve",
-      input: { id: draft.num },
-      declineOp: "task.reject",
-      declineInput: { id: draft.num },
-      label: `Z-${draft.num} ${draft.title}`,
-    });
-    cards.push({ kind: "draft", ...draft, action: action.id });
-  }
-  return cards;
+  return [...timeline, ...drafts];
 }
 
 function finalText(message: Message | undefined) {
@@ -382,7 +352,10 @@ export async function runAgentTurn(options: {
   const { runtime, model, requester, via } = options;
   const { db } = runtime;
   const maxSteps = options.maxSteps ?? 8;
-  let session = await loadSession(db, options.sessionId);
+  // This run takes the session: an older run still going is fenced off.
+  let session = await claimLease(db, options.sessionId);
+  if (!session) throw new Error("Unknown session.");
+  const lease = session.lease;
   const record = session.journal.turns[options.turnId];
   if (!record) throw new Error("Turn was not started.");
   // The person first, before anything stored is handed out (also after a
@@ -399,7 +372,8 @@ export async function runAgentTurn(options: {
     steps?: number;
     writes?: number;
     authorization?: Authorization;
-    used?: number[];
+    /** The verified commands, one per authorisation entry (null: none). */
+    commands?: (Command | null)[];
     /** The one extraction this request may run (tool call id). */
     extraction?: string;
     pending?: string[];
@@ -415,8 +389,8 @@ export async function runAgentTurn(options: {
   const facts: TurnFacts = {
     request: options.request,
     requester: { handle: requester.handle, name: requester.name },
-    authorization: state.authorization ?? nothingAuthorized,
-    used: [...(state.used ?? [])],
+    commands: state.commands ?? [],
+    used: [],
     writes: state.writes ?? 0,
   };
   // A resumed turn belongs to one place in the transcript.
@@ -435,71 +409,139 @@ export async function runAgentTurn(options: {
   };
   const remember = () => {
     state.writes = facts.writes;
-    state.used = [...facts.used];
     state.cards = cards;
   };
   const save = async () => {
     remember();
-    await saveSession(db, { ...session, messages });
+    await saveSession(db, { ...session, messages }, lease);
   };
-  const stopped = async (tx: Db = db) => {
-    if (options.signal?.aborted) return true;
-    const [row] = await tx
+  const isStopped = (row: {
+    at: string | null;
+    meta: Record<string, unknown> | null;
+  }) =>
+    // Stop belongs to the turn it was pressed on.
+    !!options.signal?.aborted ||
+    (!!row.at && row.meta?.stopTurn === options.turnId);
+  const stopped = async () => {
+    const [row] = await db
       .select({ at: s.agentSession.stopRequestedAt, meta: s.agentSession.meta })
       .from(s.agentSession)
       .where(eq(s.agentSession.id, session.id));
-    // Stop belongs to the turn it was pressed on.
-    return !!row?.at && row.meta?.stopTurn === options.turnId;
+    return !row || isStopped(row);
   };
   /**
-   * Every change of a turn: Stop is checked inside the transaction, right
-   * before the change; the change and its journal receipt commit together, and
-   * its live events go out only after that commit. After a crash the call
-   * either happened and its result is stored, or neither, and it may run again.
+   * Admits a write: inside its transaction, the session row is locked (Stop
+   * updates the same row, so it waits or is seen), the run must still hold the
+   * lease, and Stop must not have been pressed.
+   */
+  async function admit(tx: Db) {
+    const [row] = await tx
+      .select({
+        lease: s.agentSession.lease,
+        at: s.agentSession.stopRequestedAt,
+        meta: s.agentSession.meta,
+      })
+      .from(s.agentSession)
+      .where(eq(s.agentSession.id, session.id))
+      .for("update");
+    if (!row || row.lease !== lease) throw new Superseded();
+    if (isStopped(row)) throw new Error("stopped");
+  }
+  /**
+   * Every change of a turn. Its receipt is inserted first, in the change's own
+   * transaction: a second worker on the same call conflicts and gets the
+   * stored outcome; a consumed authorisation entry is unique per turn. The
+   * change, its receipt and the journal commit together; live events go out
+   * only after that commit.
    */
   async function commit(
     useId: string,
-    run: (tx: Db, deferred: Deferred) => Promise<string>,
+    run: (
+      tx: Db,
+      deferred: Deferred,
+    ) => Promise<{ text: string; entry?: number }>,
   ) {
     const before = {
       cards: cards.length,
       writes: facts.writes,
-      used: facts.used.length,
       pending: state.pending,
     };
     try {
       return await deferredTransaction(db, async (tx, deferred) => {
-        if (await stopped(tx)) throw new Error("stopped");
-        const text = await run(tx, deferred);
+        await admit(tx);
+        const receipt = and(
+          eq(s.agentReceipt.sessionId, session.id),
+          eq(s.agentReceipt.callId, useId),
+        );
+        const claimed = await tx
+          .insert(s.agentReceipt)
+          .values({
+            sessionId: session.id,
+            turnId: options.turnId,
+            callId: useId,
+          })
+          .onConflictDoNothing()
+          .returning();
+        if (!claimed.length) {
+          const [prior] = await tx
+            .select({ result: s.agentReceipt.result })
+            .from(s.agentReceipt)
+            .where(receipt);
+          return prior?.result ?? "";
+        }
+        facts.used = (
+          await tx
+            .select({ entry: s.agentReceipt.entry })
+            .from(s.agentReceipt)
+            .where(
+              and(
+                eq(s.agentReceipt.sessionId, session.id),
+                eq(s.agentReceipt.turnId, options.turnId),
+                isNotNull(s.agentReceipt.entry),
+              ),
+            )
+        ).map((row) => Number(row.entry));
+        const { text, entry } = await run(tx, deferred);
+        await tx
+          .update(s.agentReceipt)
+          .set({ result: text, entry: entry ?? null })
+          .where(receipt);
         session.journal.calls[useId] = { status: "done", result: text };
         remember();
-        await saveSession(tx, { ...session, messages });
+        await saveSession(tx, { ...session, messages }, lease);
         return text;
       });
     } catch (error) {
       cards.length = before.cards;
       facts.writes = before.writes;
-      facts.used.length = before.used;
       state.pending = before.pending;
       delete session.journal.calls[useId];
       throw error;
     }
   }
   const authorize = async () => {
-    if (state.authorization) return;
+    if (state.commands) return;
     const today = new Intl.DateTimeFormat("en-CA", {
       timeZone: process.env.ZACK_TZ ?? "Europe/Berlin",
     }).format(new Date());
-    // Whoever supplies the authoriser, its answer passes the strict schema.
+    // Whoever supplies the authoriser, its answer passes the strict schema,
+    // and code checks every entry against the message before it counts. The
+    // references are resolved here, once, and stored with the turn.
     state.authorization = parseAuthorization(
       await options.authorizer
-        ?.authorize(
-          { request: options.request, requester: facts.requester, today },
-          options.signal,
-        )
+        ?.authorize({ request: options.request, today }, options.signal)
         .catch(() => undefined),
     );
-    facts.authorization = state.authorization;
+    const refs = await refsFor(db);
+    state.commands = state.authorization.writes.map((entry) =>
+      verifyEntry(entry, {
+        request: options.request,
+        requester: facts.requester,
+        today,
+        refs,
+      }),
+    );
+    facts.commands = state.commands;
     await save();
   };
   const ctx = (actor: Actor, tx: Db = db, deferred?: Deferred): OpContext => ({
@@ -627,6 +669,10 @@ export async function runAgentTurn(options: {
       return `Als Zack-Agent gespeichert: ${resultText(data, label)}`;
     }
     const mode = decision.mode === "confirm" ? "confirm" : "propose";
+    // A click runs on the task as it is now, or not at all.
+    const current = stateful.has(opName)
+      ? await taskFacts(tx, input.id)
+      : undefined;
     const action = await createAction(tx, {
       sessionId: session.id,
       kind: mode,
@@ -634,7 +680,12 @@ export async function runAgentTurn(options: {
       op: opName,
       input,
       label,
-      meta: delegate ? { runAs: delegate.id } : undefined,
+      meta: {
+        ...(delegate ? { runAs: delegate.id } : {}),
+        ...(current
+          ? { expect: { num: current.num, status: current.status } }
+          : {}),
+      },
     });
     cards.push({
       kind: "action",
@@ -656,6 +707,7 @@ export async function runAgentTurn(options: {
       declineOp: "task.reject",
       declineInput: { id: num },
       label: `Z-${num} ${title}`,
+      meta: { expect: { num, status: "draft" } },
     });
     cards.push({ kind: "draft", num, title, action: action.id });
   }
@@ -679,7 +731,7 @@ export async function runAgentTurn(options: {
     // Inferred work: it runs as the requester's agent actor, so its drafts and
     // timeline entries wait for the requester's click. Idempotent per call.
     const source = await deferredTransaction(db, async (tx, deferred) => {
-      if (await stopped(tx)) throw new Error("stopped");
+      await admit(tx);
       const delegate = await ensureDelegate(
         { ...runtime, db: tx },
         requester,
@@ -698,7 +750,16 @@ export async function runAgentTurn(options: {
             : undefined,
         project: typeof args.project === "string" ? args.project : undefined,
         occurredAt: attachment.occurredAt,
-        meta: { slackJobId: `${session.id}:${use.id}` },
+        meta: {
+          slackJobId: `${session.id}:${use.id}`,
+          // Its drafts and buttons commit with the result, unless this turn
+          // was stopped by then.
+          agent: {
+            sessionId: session.id,
+            turnId: options.turnId,
+            requesterId: requester.id,
+          },
+        },
       })) as { id: string; status: string };
     });
     const deadline = Date.now() + (options.extractionWait ?? 150_000);
@@ -722,7 +783,9 @@ export async function runAgentTurn(options: {
       return {
         text: await commit(use.id, async () => {
           state.pending = [...new Set([...(state.pending ?? []), source.id])];
-          return "Die Auswertung läuft noch. Die Entwürfe kommen hier, sobald sie fertig sind.";
+          return {
+            text: "Die Auswertung läuft noch. Die Entwürfe kommen hier, sobald sie fertig sind.",
+          };
         }),
         ok: true,
       };
@@ -731,7 +794,6 @@ export async function runAgentTurn(options: {
       text: await commit(use.id, async (tx) => {
         const made = await sourceCards(tx, {
           sessionId: session.id,
-          requesterId: requester.id,
           sourceId: source.id,
         });
         addCards(made);
@@ -740,9 +802,11 @@ export async function runAgentTurn(options: {
         const more = timeline
           ? ` ${timeline} Timeline-Einträge warten auf Klick.`
           : "";
-        return drafts.length
-          ? `Entwürfe: ${drafts.map((draft) => (draft.kind === "draft" ? `Z-${draft.num} ${draft.title}` : "")).join("; ")}.${more}`
-          : `Keine neuen Aufgaben gefunden.${more}`;
+        return {
+          text: drafts.length
+            ? `Entwürfe: ${drafts.map((draft) => (draft.kind === "draft" ? `Z-${draft.num} ${draft.title}` : "")).join("; ")}.${more}`
+            : `Keine neuen Aufgaben gefunden.${more}`,
+        };
       }),
       ok: true,
     };
@@ -780,24 +844,24 @@ export async function runAgentTurn(options: {
       const task = needsTaskFacts(op.name)
         ? await taskFacts(tx, input.id)
         : undefined;
-      const decision = decide(op, input, facts, task, await refsFor(tx));
+      const decision = decide(op, input, facts, task);
       const entry =
         decision.mode === "direct" || decision.mode === "confirm"
           ? decision.entry
           : undefined;
-      if (entry !== undefined) facts.used.push(entry);
-      if (op.name === "task.create") {
+      const command = entry === undefined ? undefined : facts.commands[entry];
+      // The verified command is the write; the model's arguments only chose it.
+      const values: Record<string, unknown> = command
+        ? structuredClone(command.input)
+        : { ...input };
+      if (!command && op.name === "task.create") {
         // Only the person's own words can make a task live: an inferred task is
         // always a draft, also when it waits for a click.
-        delete input.confirmed;
-        if (entry === undefined) delete input.status;
+        delete values.confirmed;
+        delete values.status;
       }
-      if (op.name === "task.status") {
-        // The evidence line is the person's words or a plain record, never the model's.
-        delete input.note;
-        if (entry !== undefined && input.status === "done")
-          input.note = authorizedNote(facts.authorization.writes[entry], facts);
-      }
+      // The evidence line of a close is set by code, never by the model.
+      if (!command && op.name === "task.status") delete values.note;
       titles.set(
         use.id,
         decision.mode === "direct"
@@ -806,7 +870,10 @@ export async function runAgentTurn(options: {
             ? `${title} · als Entwurf`
             : `${title} · wartet auf Klick`,
       );
-      return act(tx, deferred, decision, op.name, input);
+      return {
+        text: await act(tx, deferred, decision, op.name, values),
+        entry,
+      };
     });
     return { text, ok: true };
   }

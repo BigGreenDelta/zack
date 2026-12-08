@@ -7,6 +7,7 @@ export type {
 export {
   AnthropicAuthorizer,
   createAuthorizer,
+  directOps,
   nothingAuthorized,
   parseAuthorization,
   write as authorizedWrite,
@@ -38,16 +39,27 @@ export {
   defaultAgentModel,
   FakeAgentModel,
 } from "./model.ts";
-export type { Decision, PersonFacts, Refs, TurnFacts } from "./policy.ts";
+export type {
+  Command,
+  Decision,
+  PersonFacts,
+  Refs,
+  TurnFacts,
+} from "./policy.ts";
 export {
-  coverage,
+  datesIn,
   decide,
   resolvePerson,
   resolveProject,
+  select,
+  span,
+  unresolvedMention,
+  verifyEntry,
 } from "./policy.ts";
 export { agentSystemPrompt } from "./prompt.ts";
 export type { ActionOutcome, AgentActionRow, Session } from "./session.ts";
 export {
+  claimLease,
   createAction,
   decideAction,
   findSession,
@@ -55,5 +67,6 @@ export {
   openSession,
   requestStop,
   resetSession,
+  Superseded,
   startTurn,
 } from "./session.ts";

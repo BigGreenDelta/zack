@@ -295,7 +295,8 @@ function interactionPlan(
     if (
       typeof actionId !== "string" ||
       !actionId.startsWith("zack:") ||
-      actionId === "zack:open"
+      actionId === "zack:open" ||
+      actionId === "zack:link"
     )
       return ack();
     const container = (body.container ?? {}) as Record<string, unknown>;

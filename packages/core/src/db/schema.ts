@@ -10,6 +10,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -533,6 +534,9 @@ export const agentSession = pgTable("agent_session", {
     .default(sql`'{"turns":{},"calls":{}}'::jsonb`),
   lockedBy: text("locked_by"),
   lockedAt: time("locked_at"),
+  // Fencing token: every run of a turn takes the next value; a write or save
+  // with an older value is refused, so a superseded worker can change nothing.
+  lease: integer("lease").notNull().default(0),
   stopRequestedAt: time("stop_requested_at"),
   meta: jsonb("meta").$type<Record<string, unknown>>(),
   updatedAt: time("updated_at").notNull().defaultNow(),
@@ -561,6 +565,29 @@ export const agentAction = pgTable(
     meta: jsonb("meta").$type<Record<string, unknown>>(),
   },
   (t) => [index().on(t.sessionId)],
+);
+
+// One row per write of a turn, inserted in the write's own transaction before
+// the operation runs: a second worker conflicts here and returns the stored
+// outcome. An authorisation entry can be consumed by one write only.
+export const agentReceipt = pgTable(
+  "agent_receipt",
+  {
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => agentSession.id),
+    turnId: text("turn_id").notNull(),
+    callId: text("call_id").notNull(),
+    entry: integer("entry"),
+    result: text("result"),
+    createdAt: created(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sessionId, t.callId] }),
+    uniqueIndex()
+      .on(t.sessionId, t.turnId, t.entry)
+      .where(sql`${t.entry} is not null`),
+  ],
 );
 
 // ---- Slack integration state ----

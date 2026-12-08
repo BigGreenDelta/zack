@@ -1,7 +1,6 @@
 import {
   type Actor,
   type Db,
-  deferredTransaction,
   type EventBus,
   type Extractor,
   schema,
@@ -16,8 +15,10 @@ import {
   requestStop,
   resetSession,
   runAgentTurn,
+  Superseded,
   sourceCards,
   startTurn,
+  unresolvedMention,
 } from "@zack/core/agent";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import {
@@ -26,6 +27,7 @@ import {
   linkTasks,
   plainText,
   retryBlocks,
+  sourceRetryBlocks,
 } from "./blocks";
 import {
   type Block,
@@ -270,7 +272,8 @@ class StreamWriter {
     }
   }
 
-  async finish(markdown: string, blocks: Block[]) {
+  /** Ends the stream with the answer; `key` marks the final message as ours. */
+  async finish(markdown: string, blocks: Block[], key: string) {
     await this.chain;
     clearTimeout(this.timer);
     if (!this.ts) throw new Error("No stream.");
@@ -281,6 +284,7 @@ class StreamWriter {
       ts,
       chunks: [...chunks, { type: "markdown_text", text: markdown }],
       ...(blocks.length ? { blocks } : {}),
+      metadata: { event_type: "zack_post", event_payload: { key } },
     });
   }
 }
@@ -449,6 +453,10 @@ export async function runTurn(
       attachments,
       signal: controller.signal,
       onProgress: (update) => writer.progress(update),
+    }).catch((error: unknown) => {
+      // A newer run of this session took over: it answers, this one stops.
+      if (error instanceof Superseded) throw new RetryLater(30);
+      throw error;
     });
     // Extractions still running: a durable job delivers their cards once,
     // stored before this turn's job can complete.
@@ -475,7 +483,7 @@ export async function runTurn(
       const stopKey = `stop:${attempt}`;
       try {
         await once(db, stopKey, payload.channel, () =>
-          writer.finish(answer, cardBlocks(result.cards, config)),
+          writer.finish(answer, cardBlocks(result.cards, config), stopKey),
         );
         return true;
       } catch (error) {
@@ -488,8 +496,9 @@ export async function runTurn(
         if (!ended) throw error;
         // The stream has ended: by an earlier stop we never heard back about,
         // by expiry or by the person. Look at the message first: if it carries
-        // the final answer, it was delivered.
-        if (await delivered(client, payload, writer.ts, answer)) {
+        // our final marker, it was delivered. A failed read throws: retried,
+        // never taken as "not delivered".
+        if (await delivered(client, payload, writer.ts, stopKey)) {
           await db
             .update(schema.slackPost)
             .set({ ts: writer.ts })
@@ -518,19 +527,16 @@ export async function runTurn(
   }
 }
 
-const flat = (text: string) => text.replace(/\s+/g, " ").trim();
-/** Whether the streamed message already shows the final answer. */
+/** Whether the streamed message carries the final payload's own marker. */
 async function delivered(
   client: SlackClient,
   payload: TurnPayload,
   ts: string,
-  answer: string,
+  key: string,
 ) {
-  const thread = await client
-    .thread(payload.channel, payload.root)
-    .catch(() => [] as SlackMessage[]);
+  const thread = await client.thread(payload.channel, payload.root, true);
   const message = thread.find((item) => item.ts === ts);
-  return !!message?.text && flat(message.text).includes(flat(answer));
+  return message?.metadata?.event_payload?.key === key;
 }
 
 async function acknowledge(client: SlackClient, payload: TurnPayload) {
@@ -553,7 +559,8 @@ async function requestText(lookup: Lookup, payload: TurnPayload) {
   for (const [, id] of payload.text.matchAll(/<@([A-Z0-9]+)/g)) {
     if (handles.has(id) || id === payload.botUser) continue;
     const { actor } = await lookup(id).catch(() => ({ actor: undefined }));
-    handles.set(id, actor ? `@${actor.handle}` : "@unbekannt");
+    // Someone outside Zack stays unresolved; the marker never matches a handle.
+    handles.set(id, actor ? `@${actor.handle}` : unresolvedMention);
   }
   const text = readable(
     payload.text.replace(/<#[A-Z0-9]+(?:\|[^>]*)?>/g, "#kanal"),
@@ -732,11 +739,12 @@ export async function failTurn(
         chunks: [{ type: "markdown_text", text: "Abgebrochen." }],
       })
       .catch(() => undefined);
-  await postOnce(runtime.db, client, `fail:${job.id}:${payload.retry ?? 0}`, {
+  const attempt = payload.retry ?? 0;
+  await postOnce(runtime.db, client, `fail:${job.id}:${attempt}`, {
     channel: payload.channel,
     thread_ts: payload.root,
     text: "Das hat nicht geklappt.",
-    blocks: retryBlocks(job.id),
+    blocks: retryBlocks(job.id, attempt),
   });
   await client
     .setStatus(payload.channel, payload.root, "active")
@@ -751,7 +759,30 @@ export type ExtractedPayload = {
   sessionId: string;
   requesterId: string;
   sourceId: string;
+  /** Retry round, bound into the retry button. */
+  round?: number;
 };
+
+/** The thread hears that late results could not be delivered, with a retry. */
+export async function failExtracted(
+  runtime: Runtime,
+  config: SlackConfig,
+  payload: ExtractedPayload,
+  text: string,
+) {
+  const round = payload.round ?? 0;
+  await postOnce(
+    runtime.db,
+    slackClient(config),
+    `extracted:${payload.sourceId}:${round}:failed`,
+    {
+      channel: payload.channel,
+      thread_ts: payload.root,
+      text,
+      blocks: sourceRetryBlocks(text, payload.sourceId, round),
+    },
+  );
+}
 
 /** Late extraction results: the source's cards, posted once into the thread. */
 export async function runExtracted(
@@ -769,21 +800,35 @@ export async function runExtracted(
     .where(eq(schema.source.id, payload.sourceId));
   if (!source) return true;
   if (source.status === "processing") {
-    // Extraction gives up on its own; after half an hour there is nothing to wait for.
-    if (source.stale) return true;
+    // Extraction gives up on its own; after half an hour, say so in the thread.
+    if (source.stale) {
+      await postOnce(
+        db,
+        slackClient(config),
+        `extracted:${payload.sourceId}:${payload.round ?? 0}:stale`,
+        {
+          channel: payload.channel,
+          thread_ts: payload.root,
+          text: "Die Auswertung hängt. Bitte in Zack nachsehen.",
+        },
+      );
+      return true;
+    }
     throw new RetryLater(10);
   }
   const client = slackClient(config);
-  const key = `extracted:${payload.sourceId}`;
+  const key = `extracted:${payload.sourceId}:${payload.round ?? 0}`;
   const target = { channel: payload.channel, thread_ts: payload.root };
   if (source.status === "failed") {
-    await postOnce(db, client, key, {
-      ...target,
-      text: "Die Auswertung ist fehlgeschlagen.",
-    });
+    await failExtracted(
+      runtime,
+      config,
+      payload,
+      "Die Auswertung ist fehlgeschlagen.",
+    );
     return true;
   }
-  const cards = await deferredTransaction(db, (tx) => sourceCards(tx, payload));
+  const cards = await sourceCards(db, payload);
   const text = cards.length
     ? "Die Auswertung ist fertig."
     : "Die Auswertung ist fertig: keine neuen Aufgaben.";
