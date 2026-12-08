@@ -104,6 +104,8 @@ function exampleValue(key: string, field: Field): string {
   const example: Record<string, string> = {
     assignee: "alex",
     body: '"Check the tests"',
+    baseCommit: "a".repeat(40),
+    repo: "/path/to/repository",
     bodyMd: '"# Notes"',
     id: "Z-12",
     handle: "alex",

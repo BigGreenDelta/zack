@@ -77,7 +77,7 @@ export const builtins = {
   },
   work: {
     usage:
-      "work [--executor t3|claude|codex] [--once] [--dry-run] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
+      "work [--executor t3|claude|codex] [--once] [--dry-run] [--json] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
     summary: "Run ready easy tasks assigned to this agent.",
     example: "zack work --executor claude --once",
   },

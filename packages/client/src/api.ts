@@ -148,7 +148,7 @@ export interface Zack {
     /** Set a profile and exact standing handoff tags for an agent you own. */
     profile(input: { /** Actor handle. */ "agent": string; /** In your own words, what this agent can reach and do. */ "description": string; "tags": Array<string>; /** Subset of tags that your agents may request without another approval. */ "allowed"?: Array<string>; }): Promise<{ "description": string; "tags": Array<string>; "allowed": Array<string>; }>;
     /** As owner, set one action category to self, approval, or never. */
-    action-policy(input: { /** Actor handle. */ "agent": string; "actionKind": "move-money" | "send-external" | "delete" | "other" | "run-task"; "mode": "self" | "approval" | "never"; }): Promise<{ "agent": string; "actionPolicy": { "move-money"?: undefined | "never" | "self" | "approval"; "send-external"?: undefined | "never" | "self" | "approval"; "delete"?: undefined | "never" | "self" | "approval"; "other"?: undefined | "never" | "self" | "approval"; "run-task"?: undefined | "never" | "self" | "approval"; }; }>;
+    "action-policy"(input: { /** Actor handle. */ "agent": string; "actionKind": "move-money" | "send-external" | "delete" | "other" | "run-task"; "mode": "self" | "approval" | "never"; }): Promise<{ "agent": string; "actionPolicy": { "move-money"?: undefined | "never" | "self" | "approval"; "send-external"?: undefined | "never" | "self" | "approval"; "delete"?: undefined | "never" | "self" | "approval"; "other"?: undefined | "never" | "self" | "approval"; "run-task"?: undefined | "never" | "self" | "approval"; }; }>;
   };
   readonly token: {
     /** Mint a token and show it once. */
