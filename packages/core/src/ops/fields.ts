@@ -63,8 +63,8 @@ export const options = z
 
 const textLimits = {
   title: [120, 100],
-  body: [800, 400],
-  comment: [1500, 500],
+  body: [800, 600],
+  comment: [1500, 600],
   timelineTitle: [120, 100],
   timelineBody: [400, 300],
   status: [600, 600],
@@ -128,35 +128,21 @@ export function checkText(
     if (closers)
       validation(`Found ${closers} chatbot closer(s) (limit 0).`, example);
   }
+  // Text a person reads: up to five plain sentences (or short labelled
+  // lines such as "Warum: …"), so it makes sense outside the agent's
+  // session; the character cap still stops essays.
   if (shortProse) {
-    const paragraphs = value.trim().split(/\r?\n\s*\r?\n/);
-    const prose = paragraphs
-      .map((paragraph) =>
-        paragraph
-          .split(/\r?\n/)
-          .filter((line) => !bullet.test(line))
-          .join("\n")
-          .trim(),
-      )
-      .filter(Boolean);
-    if (prose.length > 1)
-      validation(
-        `Too many prose paragraphs: ${prose.length} (limit 1).`,
-        example,
-      );
-    const sentenceLimit = field === "body" ? 2 : 3;
-    const sentences = Math.max(
-      0,
-      ...prose.map(
-        (paragraph) =>
-          paragraph
-            .trim()
-            .split(/[.!?]+(?:\s+|$)/)
-            .filter((part) =>
-              part.replace(/(?:^|\s)@[a-z0-9][a-z0-9-]*(?=\s|$)/gi, "").trim(),
-            ).length,
-      ),
-    );
+    const prose = value
+      .split(/\r?\n/)
+      .filter((line) => !bullet.test(line))
+      .join("\n");
+    const sentenceLimit = 5;
+    const sentences = prose
+      .trim()
+      .split(/[.!?]+(?:\s+|$)/)
+      .filter((part) =>
+        part.replace(/(?:^|\s)@[a-z0-9][a-z0-9-]*(?=\s|$)/gi, "").trim(),
+      ).length;
     if (sentences > sentenceLimit)
       validation(
         `Too many prose sentences: ${sentences} (limit ${sentenceLimit}).`,
