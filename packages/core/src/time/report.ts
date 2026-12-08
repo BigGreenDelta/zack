@@ -368,6 +368,10 @@ export const report = defineOp({
   input: z.strictObject({
     ...reportFields,
     groupBy,
+    finishedOnly: z
+      .boolean()
+      .optional()
+      .describe("Only include completed entries."),
     includeAgentRuns: z
       .boolean()
       .optional()
@@ -375,11 +379,15 @@ export const report = defineOp({
   }),
   async handler(
     ctx,
-    { from, to, groupBy, rounding, includeAgentRuns, ...filters },
+    { from, to, groupBy, rounding, includeAgentRuns, finishedOnly, ...filters },
   ) {
     const config = await settings(ctx);
     const bounds = period(ctx, from, to);
-    const entries = await queryEntries(ctx, { ...bounds, ...filters });
+    const entries = await queryEntries(ctx, {
+      ...bounds,
+      ...filters,
+      onlyFinished: finishedOnly,
+    });
     return buildReport(
       ctx,
       config,

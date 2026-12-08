@@ -1,25 +1,98 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { useTimeSettings } from "../../time/actions";
+import { DayView } from "../../time/Day";
+import { localDate, monday } from "../../time/model";
+import { ReportView } from "../../time/Report";
 import { useTimer } from "../../time/Timer";
+import { WeekView } from "../../time/Week";
 import { Button } from "../../ui/Button";
+import { IconClock } from "../../ui/icons";
+
+const tabs = [
+  { id: "tag", label: "Tag" },
+  { id: "woche", label: "Woche" },
+  { id: "auswertung", label: "Auswertung" },
+] as const;
+export type TimeTab = (typeof tabs)[number]["id"];
+type TimeSearch = { tab?: TimeTab; week?: string; person?: string };
 
 export const Route = createFileRoute("/_app/zeit")({
+  validateSearch: (search: Record<string, unknown>): TimeSearch => ({
+    tab: tabs.find(({ id }) => id === search.tab)?.id,
+    week:
+      typeof search.week === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(search.week) &&
+      Number.isFinite(Date.parse(search.week))
+        ? monday(search.week)
+        : undefined,
+    person: typeof search.person === "string" ? search.person : undefined,
+  }),
   head: () => ({ meta: [{ title: "Zeit · Zack" }] }),
   component: Zeit,
 });
 
 function Zeit() {
   const timer = useTimer();
+  const me = useMe();
+  const { zone } = useTimeSettings();
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const today = localDate(new Date(), zone);
+  const week = search.week ?? monday(today);
+  const tab = search.tab ?? "tag";
+  const setWeek = (next: string) => {
+    void navigate({
+      search: (previous) => ({ ...previous, week: next }),
+      resetScroll: false,
+    });
+  };
   return (
     <PageColumn wide>
       <PageHeader
         title="Zeit"
         actions={
-          <Button variant="primary" onClick={timer?.openStart}>
-            Timer starten
+          <Button
+            variant="secondary"
+            icon={<IconClock size={17} />}
+            onClick={timer?.entry ? timer.stop : timer?.openStart}
+          >
+            {timer?.entry ? "Timer stoppen" : "Timer starten"}
           </Button>
         }
       />
+      <nav
+        aria-label="Zeitansichten"
+        className="mb-5 flex gap-1 overflow-x-auto border-b border-line"
+      >
+        {tabs.map(({ id, label }) => (
+          <Link
+            key={id}
+            to="/zeit"
+            search={{ tab: id, week: search.week, person: search.person }}
+            aria-current={tab === id ? "page" : undefined}
+            className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-[15px] font-medium ${tab === id ? "border-strom text-text" : "border-transparent text-text-2"}`}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+      {tab === "auswertung" && <ReportView today={today} />}
+      {tab === "tag" && (
+        <DayView key={week} week={week} setWeek={setWeek} today={today} />
+      )}
+      {tab === "woche" &&
+        (me.role === "owner" && search.person && search.person !== me.handle ? (
+          <WeekView
+            week={week}
+            setWeek={setWeek}
+            today={today}
+            actor={search.person}
+          />
+        ) : (
+          <WeekView week={week} setWeek={setWeek} today={today} />
+        ))}
     </PageColumn>
   );
 }

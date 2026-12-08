@@ -132,3 +132,32 @@ export function freezeReason(
         : null;
   return { label, frozen: Boolean(label) && !owner };
 }
+
+export function previewDuration(value: string) {
+  const clean = durationInput(value);
+  if (!clean) return 0;
+  if (/^\d+:[0-5]\d(?::[0-5]\d)?$/.test(clean)) {
+    const [hours, minutes, seconds = 0] = clean.split(":").map(Number);
+    return hours * 3600 + minutes * 60 + seconds;
+  }
+  const match = /^(\d+(?:[.,]\d+)?)\s*([hm]?)$/i.exec(clean);
+  if (!match) return null;
+  const seconds =
+    Number(match[1].replace(",", ".")) *
+    (match[2].toLowerCase() === "h" ? 3600 : 60);
+  return seconds <= 366 * 86400 ? Math.round(seconds) : null;
+}
+
+export function gridMove(row: number, col: number, key: string, rows: number) {
+  const step = {
+    ArrowRight: [0, 1],
+    ArrowLeft: [0, -1],
+    ArrowDown: [1, 0],
+    ArrowUp: [-1, 0],
+  }[key];
+  if (!step || !rows) return null;
+  return {
+    row: Math.min(rows - 1, Math.max(0, row + step[0])),
+    col: Math.min(6, Math.max(0, col + step[1])),
+  };
+}

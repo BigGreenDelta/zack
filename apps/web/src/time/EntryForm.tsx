@@ -25,6 +25,7 @@ export type EntrySeed = {
   description?: string;
   actor?: string;
   billable?: boolean;
+  duration?: string;
 };
 
 export function EntryForm({
@@ -60,7 +61,7 @@ export function EntryForm({
       ? localInput(entry.endedAt, zone)
       : (seed?.end ?? `${initialDay}T10:00`),
   );
-  const [length, setLength] = useState("");
+  const [length, setLength] = useState(seed?.duration ?? "");
   const [project, setProject] = useState(
     entry?.project?.slug ?? seed?.project ?? "",
   );
