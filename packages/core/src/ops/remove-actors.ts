@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
+import { disconnect } from "./connections.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
 import {
@@ -167,6 +168,27 @@ async function credentials(ctx: RunContext, plan: Deletion, ids: string[]) {
   if (tokens.length)
     plan.irreversible(
       "API tokens are revoked permanently. Create new tokens after restoring access.",
+    );
+  const connections = await ctx.db.query.agentConnection.findMany({
+    where: and(
+      or(
+        inArray(s.agentConnection.agentId, ids),
+        inArray(s.agentConnection.ownerId, ids),
+      ),
+      isNull(s.agentConnection.revokedAt),
+    ),
+  });
+  plan.add(
+    "deleted",
+    "agent connection",
+    connections.map(({ id }) => id),
+    async () => {
+      for (const connection of connections) await disconnect(ctx, connection);
+    },
+  );
+  if (connections.length)
+    plan.irreversible(
+      "Agent connections end permanently. Connect the agent again after restoring access.",
     );
 }
 
@@ -406,6 +428,14 @@ export async function actorHistory(
         eq(s.portfolioSuggestion.resolvedBy, id),
       ),
     }),
+    // Ended connections stay as the record of who approved which agent.
+    ctx.db.query.agentConnection.findMany({
+      columns: { id: true },
+      where: or(
+        eq(s.agentConnection.agentId, id),
+        eq(s.agentConnection.ownerId, id),
+      ),
+    }),
   ]);
   const [tasks, ...rest] = rows;
   const refs = [
@@ -438,6 +468,7 @@ export async function actorHistory(
     "asset_metric",
     "portfolio_link",
     "portfolio_suggestion",
+    "agent_connection",
   ];
   return [
     {
