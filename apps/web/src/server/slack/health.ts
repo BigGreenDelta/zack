@@ -151,3 +151,45 @@ export const recordSlackProblem = (db: Db, job: Job, reason: string) =>
 
 export const recordSlackReply = (db: Db, job: Job) =>
   updateHealth(db, job, { slackReplyAt: new Date().toISOString() });
+
+// Receipt-only rows are disposable diagnostics. Job rows also serve as the
+// worker's deduplication and retry history, so never remove them here.
+export async function pruneSlackReceipts(db: Db) {
+  await db.execute(sql`
+    with receipts as (
+      select id, created_at,
+        state->'slackReceipt'->>'workspace' as workspace,
+        state->'slackReceipt'->>'request' as request,
+        state->'slackProblem'->>'at' as problem_at,
+        state->>'slackReplyAt' as reply_at
+      from ${schema.slackJob}
+      where id like 'receipt:%' and payload is null
+    ), ranked as (
+      select *,
+        row_number() over (
+          partition by (problem_at is not null) order by created_at desc, id desc
+        ) as recent,
+        row_number() over (
+          partition by workspace, request order by created_at desc, id desc
+        ) as latest_receipt,
+        row_number() over (
+          partition by workspace order by reply_at desc nulls last, id desc
+        ) as latest_reply,
+        row_number() over (
+          partition by workspace order by problem_at desc nulls last, id desc
+        ) as latest_problem
+      from receipts
+    )
+    delete from ${schema.slackJob}
+    using ranked
+    where ${schema.slackJob.id} = ranked.id
+      and ${schema.slackJob.payload} is null
+      and latest_receipt > 1
+      and (reply_at is null or latest_reply > 1)
+      and (problem_at is null or latest_problem > 1)
+      and case when problem_at is null
+        then ranked.created_at < now() - interval '24 hours' or recent > 2000
+        else ranked.created_at < now() - interval '30 days' or recent > 1000
+      end
+  `);
+}
