@@ -496,12 +496,8 @@ fn artifact() -> El {
         .child(ghost("doc-open-browser", "Im Browser öffnen", Some(&icons::EXTERNAL), State::open_in_browser))
 }
 
-fn file_id(src: &str) -> Option<&str> {
-    src.strip_prefix(FILES).map(|id| id.split(['?', '#']).next().unwrap_or(id)).filter(|id| !id.is_empty())
-}
-
 fn image(state: &State, alt: &str, src: &str, width: Option<u32>) -> El {
-    let Some(id) = file_id(src).filter(|_| crate::wiki::doc::attachment_src(src)) else {
+    let Some(id) = crate::wiki::doc::file_id(src) else {
         // An image from elsewhere does not load by itself (as on the web): a link to it.
         let _ = alt;
         return super::wiki_editor::external_image(src, crate::wiki::doc::hash_key(src));
@@ -544,7 +540,7 @@ fn image(state: &State, alt: &str, src: &str, width: Option<u32>) -> El {
 }
 
 fn file_card(name: &str, src: &str, note: Option<&str>) -> El {
-    let id = file_id(src).unwrap_or_default().to_string();
+    let id = crate::wiki::doc::file_id(src).unwrap_or_default().to_string();
     let name = if name.is_empty() { "Datei".to_string() } else { name.to_string() };
     let (open, save, keep) = (id.clone(), id.clone(), name.clone());
     tile(row().key(format!("wiki-file-{id}")).w_full().min_h(56.0).px(14.0).py(10.0).gap(12.0).center_y().radius(16.0))
