@@ -275,3 +275,9 @@ export const IconDownload = (p: IconProps) => (
     <path d="M8 2.6v7.6M4.6 6.9 8 10.3l3.4-3.4M3 13.2h10" />
   </Icon>
 );
+export const IconBulb = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M5.6 11.4c0-1.1-.6-1.8-1.3-2.6a4.4 4.4 0 1 1 7.4 0c-.7.8-1.3 1.5-1.3 2.6" />
+    <path d="M6 13.6h4M6.6 11.4h2.8" />
+  </Icon>
+);
