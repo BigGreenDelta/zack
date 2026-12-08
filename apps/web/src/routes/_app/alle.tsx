@@ -1,12 +1,13 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useGraphSize } from "../../graph/TaskGraph";
 import { type AlleView, alleViews } from "../../keyboard/shortcuts";
 import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { alleMoreViews } from "../../shell/views";
 import { useTasks } from "../../tasks/queries";
-import { PageTabs } from "../../ui/PageTabs";
+import { ViewSwitcher } from "../../ui/ViewSwitcher";
 import { FilterBar } from "../../views/FilterBar";
 import {
   type AlleSearch,
@@ -109,13 +110,25 @@ function Alle() {
       <PageHeader
         title="Alle"
         meta={
-          <span className="tabular">
-            {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
-            {view.id === "graph" && " im Graph"}
-          </span>
+          <>
+            <span className="tabular">
+              {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
+              {view.id === "graph" && " im Graph"}
+            </span>
+            <span className="px-1.5 text-text-3">·</span>
+            {/* Recurring tasks live under Asse; the way there starts here. */}
+            <Link
+              to="/asse"
+              search={{ tab: "routinen" }}
+              className="rounded-[4px] underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid pointer-coarse:py-3"
+            >
+              Routinen
+            </Link>
+          </>
         }
         tabs={
-          <PageTabs
+          <ViewSwitcher
+            secondary={alleMoreViews}
             label="Ansicht"
             tabs={views.map((v) => ({ id: v.id as AlleView, label: v.label }))}
             value={view.id as AlleView}

@@ -10,9 +10,10 @@ import { opQuery } from "../../lib/api";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
 import { asseTabHint, terms } from "../../shell/terms";
+import { asseMoreViews } from "../../shell/views";
 import { Button } from "../../ui/Button";
 import { IconPlus } from "../../ui/icons";
-import { PageTabs } from "../../ui/PageTabs";
+import { ViewSwitcher } from "../../ui/ViewSwitcher";
 
 const tabs = [
   ["ueberblick", "Überblick"],
@@ -73,7 +74,8 @@ function PortfolioPage() {
           }
           meta={terms.asse}
           tabs={
-            <PageTabs
+            <ViewSwitcher
+              secondary={asseMoreViews}
               label="Asse"
               tabs={tabs.map(([id, label]) => ({
                 id,
