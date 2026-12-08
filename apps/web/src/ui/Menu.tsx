@@ -24,6 +24,7 @@ export const listHeading =
 export type MenuEntry =
   | {
       label: string;
+      id?: string;
       icon?: ReactNode;
       shortcut?: ShortcutId;
       onSelect: () => void;
@@ -38,14 +39,16 @@ export function Menu({
   items,
   align = "end",
   label,
+  onOpenChange,
 }: {
   trigger: ReactElement;
   items: MenuEntry[];
   align?: "start" | "center" | "end";
   label?: string;
+  onOpenChange?: (open: boolean) => void;
 }) {
   return (
-    <Base.Root>
+    <Base.Root onOpenChange={onOpenChange}>
       <Base.Trigger render={trigger} aria-label={label} />
       <Base.Portal>
         <Base.Positioner sideOffset={8} align={align} className="z-50">
@@ -59,7 +62,7 @@ export function Menu({
                 />
               ) : (
                 <Base.Item
-                  key={item.label}
+                  key={item.id ?? item.label}
                   disabled={item.disabled}
                   onClick={item.onSelect}
                   className={cx(
