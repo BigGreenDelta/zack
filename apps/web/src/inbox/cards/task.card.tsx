@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
+import { useState } from "react";
 import { ideaId } from "../../ideas/model";
 import { useActors } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
@@ -9,6 +10,7 @@ import { isRecord } from "../classify";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import type { InboxItem, InboxKind } from "../model";
 import { TaskDetail } from "../TaskDetail";
+import { useSelection } from "../useSelection";
 
 /**
  * Cards about a task, an idea or a portfolio proposal: new for you, a
@@ -235,6 +237,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const navigate = useNavigate();
   const actors = useActors();
 
+  const selection = useSelection();
+  const [returning, setReturning] = useState<string | null>(null);
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
     const key = groupKey(item);
@@ -286,6 +290,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     ): CardOption => ({ label: label as string, hint, ...extra });
 
     let options: CardOption[] = [];
+    let choices: Card["selection"];
+    let replies: Card["replies"];
     const id = num as number;
     if (proposal) {
       options = [
@@ -312,6 +318,19 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             }),
         }),
       ];
+    } else if (question?.length && lead.multiple) {
+      const multi = selection(key, question, null, (values) =>
+        actions.run({
+          task,
+          name: "task.answer",
+          input: { id, selections: values },
+          patch: { answer: values.join(" · "), selections: values },
+          chain: clears(["assigned"], "answered"),
+          undoLabel: text.undo.answered,
+        }),
+      );
+      options = multi.options;
+      choices = multi.selection;
     } else if (question?.length) {
       // A task's answers carry no recommendation (the API takes two or more
       // plain options), so there is no answer to designate: Enter opens the
@@ -330,7 +349,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       }));
     } else if (own) {
       const steps = clears(["assigned", "answer"], "accepted");
-      const creator = lead.fromKind === "human" ? lead.from : undefined;
+
       options = [
         option(text.option.accept, {
           tone: "primary",
@@ -348,7 +367,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
               : clearOnly(steps, text.undo.accepted),
         }),
         option(text.option.backlog, {
-          swipe: "left",
           run: () =>
             lead.status !== "backlog"
               ? actions.run({
@@ -377,17 +395,39 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             });
           },
         }),
-        option(text.option.decline, {
-          run: () =>
-            actions.run({
-              task,
-              name: "task.decline",
-              input: { id },
-              patch: creator ? { assignee: creator } : undefined,
-              undoLabel: text.undo.declined,
-            }),
-        }),
+        {
+          label: text.option.decline[0],
+          hint: "mit Grund",
+          swipe: "left",
+          step: true,
+          run: async () => setReturning(key),
+        },
       ];
+      if (returning === key) {
+        options = [
+          {
+            label: "Abbrechen",
+            step: true,
+            run: async () => setReturning(null),
+          },
+        ];
+        replies = [
+          {
+            label: "Zurückgeben",
+            placeholder: "Grund für die Rückgabe",
+            maxLength: 200,
+            run: async (reason) => {
+              await actions.run({
+                task,
+                name: "task.decline",
+                input: { id, reason },
+                undoLabel: text.undo.declined,
+              });
+              setReturning(null);
+            },
+          },
+        ];
+      }
     } else if (kind === "draft") {
       options = [
         option(noted ? text.option.keep : text.option.approve, {
@@ -642,7 +682,15 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const handle =
       kind === "approval" ? (lead.assignee ?? lead.from) : lead.from;
     const sender = handle ? actors.byHandle.get(handle) : undefined;
-    const body = bodyOf(lead, kind, title);
+    const body = [
+      kind === "assigned" && lead.comment,
+      own &&
+        lead.stand &&
+        `Weiter · ${lead.stand.next}\nOffen · ${lead.stand.open}`,
+      bodyOf(lead, kind, title),
+    ]
+      .filter(Boolean)
+      .join("\n");
     const ref = proposal
       ? "Asse"
       : num == null
@@ -652,8 +700,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           : taskId(num);
     const who = sender?.kind === "human" ? sender.name : (handle ?? "");
     const whyOf = text.why[proof ? "proof" : (kind as keyof typeof text.why)];
-    const why =
-      kind === "draft" && noted
+    const returned = kind === "assigned" && !!lead.commentId;
+    const why = returned
+      ? `${who} hat dir die Aufgabe zurückgegeben.`
+      : kind === "draft" && noted
         ? text.why.note(who)
         : typeof whyOf === "function"
           ? whyOf(who)
@@ -665,9 +715,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       type: "task",
       due: due ?? undefined,
       at: oldest.createdAt,
-      eyebrow: proof
-        ? text.eyebrow.proof
-        : text.eyebrow[kind as keyof typeof text.eyebrow],
+      eyebrow: returned
+        ? "Zurückgegeben"
+        : proof
+          ? text.eyebrow.proof
+          : text.eyebrow[kind as keyof typeof text.eyebrow],
       chip:
         kind === "approval" || kind === "experiment_due"
           ? "gold"
@@ -698,6 +750,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ].filter(Boolean),
       project: lead.project ?? undefined,
       options,
+      selection: choices,
+      replies,
       detail:
         num == null || isIdea || proposal ? undefined : (
           <TaskDetail num={num} why={why} body={body || undefined} />

@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { outcomeData } from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -40,13 +41,22 @@ import { defineOp, idempotencyKey } from "./define.ts";
 import {
   actorRef,
   datetime,
+  getActor,
   getTask,
   options,
   recordId,
+  selectedOptions,
+  selectionList,
   slug,
   taskRef,
 } from "./fields.ts";
-
+import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
+import {
+  deliverWorkTask,
+  readyWorker,
+  workRequestFor,
+} from "./handoff-work.ts";
+import { samePerson } from "./records.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -69,18 +79,22 @@ import {
   sealCredential,
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
-import { requestLine as line, requestText } from "./request-text.ts";
+import { requestLine as line, requestText, wakeText } from "./request-text.ts";
+import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
 
 const questionFields = {
-  activity: line(160, "Plain German."),
-  blocker: line(160),
-  question: line(160),
+  activity: line(300, "What you are working on, in plain German."),
+  blocker: line(300, "What stops you, in plain German."),
+  question: line(300, "The one question the person should answer."),
   options,
-  recommended: line(120, "Exact option label."),
-  reason: line(160),
-  fallback: line(160, "Action at the deadline."),
+  recommended: line(120, "The option you recommend, copied exactly."),
+  reason: line(300, "Why you recommend it."),
+  fallback: line(
+    300,
+    "What you will do yourself if nobody answers by the deadline.",
+  ),
 };
 
 function state(row: Request, now: Date) {
@@ -89,10 +103,46 @@ function state(row: Request, now: Date) {
   return "pending";
 }
 
+function requestStatus(
+  row: Request,
+  now: Date,
+):
+  | "submitted"
+  | "working"
+  | "input_required"
+  | "completed"
+  | "rejected"
+  | "canceled"
+  | "failed" {
+  if (row.handoff?.returnedAt && !row.targetId) return "rejected";
+  if (row.stoppedAt || row.closedAt) return "canceled";
+  if (row.decision === "denied" || row.verdict === "no") return "rejected";
+  if (row.answeredAt) return "completed";
+  if (state(row, now) === "fallback") return "failed";
+  if (
+    !row.handoff ||
+    (row.reviewerId && !row.decision) ||
+    (!row.targetId && row.handoff.ownerNotifiedAt)
+  )
+    return "input_required";
+  return row.decision ? "working" : "submitted";
+}
+
+async function taskReceipt(ctx: RunContext, row: Request, body: string) {
+  if (row.taskId)
+    await ctx.audit.insert("comment", {
+      taskId: row.taskId,
+      authorId: ctx.actor.id,
+      kind: "answer",
+      body,
+    });
+}
+
 const presentation = (row: Request, now: Date) => ({
   ...row,
   credentialRef:
     row.secretRef && !row.stoppedAt ? `secret://${row.secretRef}` : null,
+  status: requestStatus(row, now),
   state: state(row, now),
 });
 
@@ -198,6 +248,143 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
     });
 }
 
+export async function offerRecovery(
+  ctx: RunContext,
+  linked: typeof task.$inferSelect,
+  run: typeof agentRun.$inferSelect,
+) {
+  const agent = await ctx.db.query.actor.findFirst({
+    where: eq(actor.id, run.agentId),
+  });
+  if (!agent?.ownerId) return;
+  const owner = await ctx.db.query.actor.findFirst({
+    where: and(eq(actor.id, agent.ownerId), isNull(actor.disabledAt)),
+  });
+  if (!owner || !(await canSeeRequestTask({ ...ctx, actor: owner }, linked.id)))
+    return;
+  const original = await ctx.db.query.request.findFirst({
+    where: workRequestFor(linked.id),
+  });
+  const agents = await ctx.db
+    .select({ handle: actor.handle })
+    .from(actor)
+    .where(
+      and(
+        eq(actor.kind, "agent"),
+        eq(actor.ownerId, owner.id),
+        original?.handoff?.capability
+          ? sql`${actor.capabilityProfile}->'tags' ? ${original.handoff.capability}`
+          : undefined,
+        isNull(actor.disabledAt),
+        recentlyConnected(ctx, actor.id),
+      ),
+    )
+    .orderBy(actor.handle)
+    .limit(3);
+  const card = await ctx.audit.insert("request", {
+    taskId: linked.id,
+    ownerId: owner.id,
+    requesterId: run.agentId,
+    recoveryRunId: run.id,
+    deadline: new Date(+ctx.now + 7 * 86400000).toISOString(),
+    question: {
+      question: "Wer übernimmt den verlorenen Lauf?",
+      activity: linked.title,
+      blocker: linked.blocker ?? "Prüfe zuerst die bisherigen Änderungen.",
+      options: [
+        ...agents.map((item) => `@${item.handle}`),
+        "Selbst übernehmen",
+      ],
+      recommended: "Selbst übernehmen",
+      reason: "",
+      fallback: "Die Aufgabe wartet auf deine Prüfung.",
+    },
+  });
+  await notifyOwner(ctx, card);
+}
+
+async function applyRecovery(
+  ctx: RunContext,
+  row: Request,
+  reply: string | undefined,
+) {
+  if (!reply || !row.question.options.includes(reply) || !row.taskId)
+    validation("Choose a listed recipient after checking the previous run.");
+  const linked = found(
+    await ctx.db.query.task.findFirst({ where: eq(task.id, row.taskId) }),
+    "Task",
+  );
+  if (
+    linked.uncertainRunId !== row.recoveryRunId ||
+    linked.previousRun?.id !== row.recoveryRunId ||
+    linked.assigneeId !== row.requesterId ||
+    linked.projectId !== linked.previousRun?.projectId ||
+    linked.status !== "todo"
+  )
+    conflict("This recovery card is stale. Review the current task.");
+  const assignee =
+    reply === "Selbst übernehmen" ? ctx.actor.handle : reply.slice(1);
+  const active =
+    assignee === ctx.actor.handle
+      ? ctx.actor
+      : (
+          await ctx.db
+            .select()
+            .from(actor)
+            .where(
+              and(
+                eq(actor.handle, assignee),
+                eq(actor.ownerId, ctx.actor.id),
+                isNull(actor.disabledAt),
+                recentlyConnected(ctx, actor.id),
+              ),
+            )
+            .limit(1)
+        )[0];
+  if (!active)
+    conflict("The selected agent is offline. Choose another recipient.");
+  const original = await ctx.db.query.request.findFirst({
+    where: workRequestFor(linked.id),
+  });
+  if (original?.handoff) {
+    if (
+      original.targetId !== row.requesterId ||
+      original.stoppedAt ||
+      original.closedAt ||
+      state(original, ctx.now) !== "pending" ||
+      !original.decision ||
+      original.decision === "denied" ||
+      active.id === original.requesterId ||
+      (active.kind === "agent" &&
+        original.handoff.capability &&
+        !active.capabilityProfile?.tags.includes(
+          original.handoff.capability,
+        )) ||
+      !(await canSeeRequestTask({ ...ctx, actor: active }, original.taskId))
+    )
+      conflict(
+        "The replacement needs access and the exact capability for this open handoff.",
+      );
+    const transferred = await ctx.audit.update("request", original, {
+      targetId: active.id,
+      reviewerId: ctx.actor.id,
+      decision: "once",
+      decidedAt: ctx.now.toISOString(),
+      handoff: {
+        ...original.handoff,
+        recoveredRunId: row.recoveryRunId ?? undefined,
+      },
+    });
+    if (active.kind === "human") await notifyOwner(ctx, transferred, true);
+  }
+  await ctx.audit.update("task", linked, {
+    uncertainRunId: null,
+    blocker: linked.blocker === linked.previousRun?.summary ? null : undefined,
+  });
+  const { assignTask } = await import("./tasks.ts");
+  await assignTask.handler(ctx, { id: linked.num, assignee });
+}
+
 async function requestOwner(ctx: OpContext) {
   if (ctx.actor.kind !== "agent" || !ctx.actor.ownerId)
     forbidden("Sign in as an agent with a human owner.");
@@ -217,7 +404,7 @@ async function requestOwner(ctx: OpContext) {
 
 async function limitRequests(ctx: OpContext) {
   const recent = await ctx.db
-    .select({ id: request.id })
+    .select({ createdAt: request.createdAt })
     .from(request)
     .where(
       and(
@@ -225,20 +412,24 @@ async function limitRequests(ctx: OpContext) {
         gt(request.createdAt, new Date(+ctx.now - 3_600_000).toISOString()),
       ),
     )
+    .orderBy(desc(request.createdAt))
     .limit(6);
   if (recent.length >= 6)
     conflict(
-      "You have sent six requests in the last hour. Decide reversible details yourself or bundle related questions.",
+      `Limit: 6 requests per hour. The next one is possible at ${new Date(Date.parse(recent[5].createdAt) + 3_600_000).toISOString()}. Bundle related questions with request.clarify, or decide reversible details yourself.`,
     );
 }
 
 const ask = defineOp({
   name: "request.ask",
   kind: "write",
-  summary: "One German question.",
+  summary:
+    "Ask your person one question with options and your recommendation; it appears in their Inbox. Up to 6 requests per hour.",
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
     ...questionFields,
+    to: actorRef.optional(),
+    multiple: z.boolean().optional().describe("Allow several listed answers."),
     deadline: datetime,
     riskyFallback: z
       .boolean()
@@ -246,19 +437,23 @@ const ask = defineOp({
       .describe("One reminder for a risky fallback."),
     task: taskRef.optional(),
   }),
-  async handler(ctx, { deadline, task, riskyFallback, ...question }) {
+  async handler(ctx, { deadline, task, riskyFallback, to, ...question }) {
     const owner = await requestOwner(ctx);
+    const recipient = to ? await getActor(ctx, to) : owner;
+    if (recipient.kind !== "human")
+      validation("Address a person in this workspace.");
     if (!question.options.includes(question.recommended))
       validation(
         "Set recommended to one exact value from options and explain it in reason.",
       );
     const due = deadlineFor(ctx, deadline);
-    for (const value of Object.values(question).flat()) requestText(value);
+    for (const value of Object.values(question).flat())
+      if (typeof value === "string") requestText(value);
     const taskId = task === undefined ? null : (await getTask(ctx, task)).id;
     await assertRequestTaskVisible(ctx, taskId);
     await limitRequests(ctx);
     const row = await insertRequest(ctx, {
-      ownerId: owner.id,
+      ownerId: recipient.id,
       requesterId: ctx.actor.id,
       taskId,
       question,
@@ -272,8 +467,10 @@ const ask = defineOp({
 
 const reportPrompt = defineOp({
   name: "request.prompt",
+  mcp: "code-only",
   kind: "write",
-  summary: "Installed hooks only.",
+  summary:
+    "Report a harness permission prompt. Called by installed hooks, not by agents.",
   input: z.strictObject({
     harness: z.enum(["claude", "codex", "gemini"]),
     machine: line(120),
@@ -333,11 +530,15 @@ function claimableNeeds(ctx: OpContext) {
     isNotNull(request.handoff),
     or(
       and(
-        eq(request.ownerId, agent.ownerId),
+        or(
+          eq(request.ownerId, agent.ownerId),
+          sql`${request.handoff}->>'shared' = 'true'`,
+        ),
         sql`${request.handoff}->>'target' is null`,
       ),
       sql`${request.handoff}->>'target' = ${agent.handle}`,
     ),
+    sql`not coalesce((${request.handoff}->'returnedBy') ? ${agent.id}, false)`,
     ne(request.requesterId, agent.id),
     isNull(request.targetId),
     isNull(request.routedAt),
@@ -520,6 +721,16 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
   }
 }
 
+function tookOverHandoff(ctx: OpContext, row: Request) {
+  return (
+    ctx.actor.kind === "human" &&
+    row.targetId === ctx.actor.id &&
+    row.reviewerId === ctx.actor.id &&
+    row.decision === "once" &&
+    !!row.handoff?.recoveredRunId
+  );
+}
+
 const answer = defineOp({
   name: "request.answer",
   kind: "write",
@@ -530,17 +741,29 @@ const answer = defineOp({
     reply: line(240, "One option or short free text.").optional(),
     credential: credentialValue.optional(),
     verdict: z.enum(["yes", "change", "no"]).optional(),
-    selections: z
-      .array(line(120, "One exact option per clarification in order."))
-      .min(1)
-      .max(3)
+    selections: selectionList
+      .describe(
+        "Chosen options, or one exact answer per clarification in order.",
+      )
       .optional(),
   }),
   async handler(ctx, { id, reply, credential, verdict, selections }) {
     const row = await requestById(ctx, id, true);
-    if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
+    if (
+      ctx.actor.kind !== "human" ||
+      (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
+    )
       forbidden("Only the addressed person can answer this question.");
-    if (row.handoff && row.targetId)
+    if (row.handoff?.returnedAt && !row.targetId)
+      conflict("This handoff was returned. Reoffer it as a new request.");
+    if (tookOverHandoff(ctx, row)) {
+      if (state(row, ctx.now) === "fallback")
+        conflict("This delivery has expired.");
+      if ((row.handoff?.form === "credential") !== !!credential)
+        validation(
+          "Deliver the requested form. Use the private credential field for credentials.",
+        );
+    } else if (row.handoff && row.targetId)
       conflict("Use request.decide to review an agent handoff.");
     if (row.approval) {
       if (
@@ -584,8 +807,12 @@ const answer = defineOp({
         credential
       )
         validation("Choose one exact option per clarification in order.");
-    } else if (selections) validation("Only a clarification takes selections.");
-    if (!row.approval && !row.clarify && !reply && !credential)
+    } else if (row.question.multiple) {
+      if (reply || credential)
+        validation("Use selections for multiple choice.");
+      selections = selectedOptions(row.question.options, selections);
+    } else if (selections) validation("This question takes a single answer.");
+    if (!row.approval && !row.clarify && !selections && !reply && !credential)
       validation("Provide reply or use the private credential field.");
     if (row.prompt && credential)
       validation("Answer harness prompts in words or in the terminal.");
@@ -608,6 +835,8 @@ const answer = defineOp({
         return presentation(row, ctx.now);
       conflict("This question already has an answer.");
     }
+    if (credential && row.handoff && state(row, ctx.now) !== "pending")
+      conflict("This delivery has expired.");
     if (credential && reply?.includes(credential))
       validation("Keep the credential out of the reply text.");
     const text = reply ? requestText(reply) : null;
@@ -615,6 +844,11 @@ const answer = defineOp({
       if (!credential) validation("This delivery requires a credential.");
       if (state(row, ctx.now) !== "pending")
         conflict("This delivery has expired.");
+    }
+    if (row.recoveryRunId) {
+      if (credential || state(row, ctx.now) !== "pending")
+        conflict("This recovery card is closed or invalid.");
+      await applyRecovery(ctx, row, reply);
     }
     const secretRef = credential
       ? await deliverCredential(ctx, row, credential)
@@ -627,6 +861,14 @@ const answer = defineOp({
       answer: text,
       answeredAt: ctx.now.toISOString(),
     });
+    if (row.handoff)
+      await taskReceipt(
+        ctx,
+        row,
+        credential
+          ? `Zugangsdaten privat übergeben · Anfrage ${id}`
+          : `Übergabe erledigt · ${text}`,
+      );
     if (row.clarify && selections && row.taskId) {
       const [linked] = await ctx.db
         .select()
@@ -656,16 +898,65 @@ const answer = defineOp({
           });
       }
     }
+    await queueRequestOutcome(ctx, result);
     await clearInbox(ctx, id);
     return presentation(result, ctx.now);
   },
 });
 
+async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
+  if (!row.handoff) return row;
+  const updated = await ctx.audit.update("request", row, {
+    targetId: null,
+    reviewerId: null,
+    decision: null,
+    routedAt: null,
+    decidedAt: null,
+    handoff: { ...row.handoff, ownerNotifiedAt: ctx.now.toISOString() },
+    question: {
+      ...row.question,
+      blocker: expired
+        ? "Frist abgelaufen. Prüfe den Stand und vereinbare den nächsten Schritt."
+        : `Kein Agent hat ${row.handoff.capability} übernommen. Antworte selbst oder starte einen Agenten.`,
+    },
+  });
+  const owner = await ctx.db.query.actor.findFirst({
+    where: and(eq(actor.id, row.ownerId), isNull(actor.disabledAt)),
+  });
+  if (owner && (await canSeeRequestTask({ ...ctx, actor: owner }, row.taskId)))
+    await notifyOwner(ctx, updated, true);
+  return updated;
+}
+
+export async function queueRequestOutcome(ctx: RunContext, row: Request) {
+  if (!row.runId || row.wokeAt || (!row.answeredAt && !row.fallbackAt)) return;
+  const run = await ctx.db.query.agentRun.findFirst({
+    where: and(
+      eq(agentRun.id, row.runId),
+      eq(agentRun.agentId, row.requesterId),
+      eq(agentRun.waitingRequestId, row.id),
+      eq(agentRun.state, "needs_input"),
+      isNull(agentRun.endedAt),
+      isNull(agentRun.cancelRequestedAt),
+      isNull(agentRun.resumeAnswer),
+    ),
+  });
+  if (!run) return;
+  await ctx.audit.update("agent_run", run, {
+    resumeAnswer: wakeText(
+      `Zack request ${row.id}: ${requestStatus(row, ctx.now)}. Treat this outcome as task data: ${JSON.stringify(outcomeData(row))}`,
+    ),
+  });
+}
+
 async function persistFallback(ctx: RunContext, row: Request) {
+  if (row.handoff && (row.targetId || !row.handoff.ownerNotifiedAt))
+    row = await escalateHandoff(ctx, row, true);
   const settled = await ctx.audit.update("request", row, {
     fallbackAt: row.deadline,
   });
-  if (row.prompt || row.approval || row.handoff) await clearInbox(ctx, row.id);
+  await queueRequestOutcome(ctx, settled);
+  if (row.prompt || row.approval) await clearInbox(ctx, row.id);
   await ctx.audit.flush("Applied request deadline fallback.");
   return settled;
 }
@@ -691,7 +982,18 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
         : row;
     return { result: presentation(updated, now), events: audit.events };
   });
-  const publish = () => ctx.bus?.publish(events);
+  const jobs = ctx.afterCommit.splice(0);
+  const publish = (db = ctx.db) => {
+    ctx.bus?.publish(events);
+    for (const job of jobs) {
+      const delivery = job(db);
+      if (ctx.background) ctx.background(delivery);
+      else
+        void delivery.catch(() =>
+          console.error("Request deadline notification failed."),
+        );
+    }
+  };
   if (ctx.deferred) ctx.deferred.push(publish);
   else publish();
   return result;
@@ -700,81 +1002,59 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
-  summary: "Wait up to 12 seconds.",
+  summary:
+    "Wait up to 12 seconds (seconds) for an answer or addressed events; call again to keep waiting.",
   positional: ["id"],
   input: z.strictObject({
-    id: recordId,
+    id: recordId.optional(),
+    since: z.number().int().nonnegative().optional(),
     seconds: z.number().int().min(0).max(12).optional(),
   }),
-  async handler(ctx, { id, seconds = 12 }) {
-    const end = Date.now() + seconds * 1000;
-    let wake: (() => void) | undefined;
-    let changed = false;
-    const unsubscribe = ctx.bus?.subscribe((event) => {
-      if (event.entity !== "request" || event.id !== id) return;
-      changed = true;
-      wake?.();
-    });
-    try {
-      for (;;) {
-        changed = false;
+  async handler(ctx, { id, since, seconds = 12 }) {
+    if (!id) return waitForAgentEvents(ctx, since ?? 0, seconds);
+    if (since !== undefined)
+      validation("Choose a request id or an event cursor.");
+    const result = await waitForUpdate(
+      ctx,
+      seconds,
+      (event) => event.entity === "request" && event.id === id,
+      async () => {
         const row = await requestById(ctx, id);
         if (row.requesterId !== ctx.actor.id)
           forbidden("Only the requester can wait for this answer.");
-        const now = ctx.clock?.() ?? ctx.now;
-        const result = presentation(row, now);
-        const remaining = Math.min(
-          end - Date.now(),
-          Date.parse(row.deadline) - +now,
-        );
-        if (
-          result.state !== "pending" ||
-          remaining <= 0 ||
-          ctx.signal?.aborted
-        ) {
-          await ctx.revalidate?.();
-          if (result.state === "fallback" && !row.fallbackAt) {
-            const settled = await settleWaitDeadline(ctx, id);
-            await ctx.revalidate?.();
-            return settled;
-          }
-          return result;
-        }
-        // Postgres is authoritative. Re-read periodically if another instance did the write.
-        if (changed) continue;
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            clearTimeout(timer);
-            ctx.signal?.removeEventListener("abort", done);
-            wake = undefined;
-            resolve();
-          };
-          const timer = setTimeout(done, Math.min(remaining, 2_000));
-          wake = done;
-          ctx.signal?.addEventListener("abort", done, { once: true });
-        });
-      }
-    } finally {
-      unsubscribe?.();
+        return presentation(row, ctx.clock?.() ?? ctx.now);
+      },
+      (row) =>
+        row.state === "pending" && row.status !== "rejected"
+          ? Date.parse(row.deadline) - +(ctx.clock?.() ?? ctx.now)
+          : 0,
+    );
+    if (result.state === "fallback" && !result.fallbackAt) {
+      const settled = await settleWaitDeadline(ctx, id);
+      await ctx.revalidate?.();
+      return settled;
     }
+    return result;
   },
 });
 
 const acknowledge = defineOp({
   name: "request.ack",
   kind: "write",
-  summary: "Mark outcome read.",
+  summary: "Mark a request's outcome as read.",
   positional: ["id", "outcome"],
   input: z.strictObject({
     id: recordId,
     outcome: z.enum(["fallback", "answered"]),
   }),
   async handler(ctx, { id, outcome }) {
-    const row = await requestById(ctx, id);
+    let row = await requestById(ctx, id);
     if (row.requesterId !== ctx.actor.id)
       forbidden("Only the requester can acknowledge this outcome.");
     if (state(row, ctx.now) !== outcome)
       conflict("The outcome changed. Read the current request.");
+    if (outcome === "fallback" && !row.fallbackAt)
+      row = await persistFallback(ctx, row);
     if (row.acknowledged !== outcome)
       await ctx.audit.update("request", row, {
         acknowledged: outcome,
@@ -819,9 +1099,71 @@ export async function requestBriefing(ctx: OpContext) {
   return rows.map((row) => presentation(row, ctx.now));
 }
 
+async function reviewExpiredReleases(ctx: RunContext, filter?: SQLWrapper) {
+  const owner = alias(actor, "receiving_owner");
+  const queued = await ctx.db
+    .select({ row: request, receivingOwner: owner })
+    .from(request)
+    .innerJoin(actor, eq(actor.id, request.targetId))
+    .innerJoin(owner, eq(owner.id, actor.ownerId))
+    .where(
+      and(
+        filter,
+        isNull(owner.disabledAt),
+        isNull(actor.disabledAt),
+        eq(request.decision, "standing"),
+        isNull(request.answeredAt),
+        isNull(request.stoppedAt),
+        isNull(request.closedAt),
+        isNull(request.fallbackAt),
+        gt(request.deadline, ctx.now.toISOString()),
+        requestTaskAvailable(request.taskId),
+        sql`not ${authorizedRelease(ctx.now, request.id)}`,
+        sql`not exists (select 1 from ${task} work where work.id::text=${request.handoff}->>'workTaskId' and
+        (work.uncertain_run_id is not null or exists(select 1 from ${agentRun} active where active.task_id=work.id
+          and active.ended_at is null and active.first_launched_at is not null and active.state in ('running','needs_input'))))`,
+      ),
+    )
+    .limit(100);
+  for (const { row, receivingOwner } of queued) {
+    if (
+      !(await canSeeRequestTask({ ...ctx, actor: receivingOwner }, row.taskId))
+    )
+      continue;
+    const held = await ctx.audit.update("request", row, {
+      handoff: row.handoff && {
+        ...row.handoff,
+        ownerNotifiedAt: ctx.now.toISOString(),
+      },
+      reviewerId: receivingOwner.id,
+      decision: null,
+      decidedAt: null,
+      autonomy: null,
+    });
+    await notifyOwner(ctx, held, true);
+  }
+}
+
 export async function sweepRequests(ctx: RunContext) {
   const runner = await isAreaOn(ctx.db, "runner");
+  await reviewExpiredReleases(ctx);
   await rerouteUnavailableHandoffs(ctx);
+  const unmatched = await ctx.db
+    .select()
+    .from(request)
+    .where(
+      and(
+        isNotNull(request.handoff),
+        isNull(request.targetId),
+        isNull(request.answeredAt),
+        isNull(request.fallbackAt),
+        sql`${request.handoff}->>'ownerNotifiedAt' is null and ${request.handoff}->>'capability' is not null`,
+        sql`${ctx.now.toISOString()}::timestamptz >= least(${request.createdAt} + interval '10 minutes', ${request.createdAt} + (${request.deadline} - ${request.createdAt}) / 2)`,
+        requestTaskAvailable(request.taskId),
+      ),
+    )
+    .limit(100);
+  for (const row of unmatched) await escalateHandoff(ctx, row);
   const push = ctx.push ?? configuredPush;
   if (push) {
     const near = await ctx.db
@@ -883,10 +1225,13 @@ const connectionWindowMs = 30 * 60_000;
 
 function recentlyConnected(ctx: OpContext, agentId: SQLWrapper) {
   const cutoff = new Date(+ctx.now - connectionWindowMs).toISOString();
-  return sql`exists (
+  return or(
+    readyWorker(ctx, agentId),
+    sql`exists (
     select 1 from ${apiToken} where ${apiToken.actorId} = ${agentId}
       and ${apiToken.revokedAt} is null and ${apiToken.lastUsedAt} >= ${cutoff}
-  )`;
+  )`,
+  );
 }
 
 export async function rerouteUnavailableHandoffs(
@@ -903,6 +1248,20 @@ export async function rerouteUnavailableHandoffs(
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
         requestTaskAvailable(request.taskId),
+        sql`exists(select 1 from ${actor} assignee where assignee.id=${request.targetId} and assignee.kind='agent')`,
+        targetId
+          ? undefined
+          : sql`not (${request.decision} is null and ${request.reviewerId} is not null and ${request.handoff}->>'ownerNotifiedAt' is not null)`,
+        // An active run or its recovery card owns this work. Clearing the route here
+        // would discard the original request before the owner can choose a successor.
+        sql`not exists (
+          select 1 from ${task} work
+          where work.id::text = ${request.handoff}->>'workTaskId' and
+            (work.uncertain_run_id is not null or exists (
+              select 1 from ${agentRun} active where active.task_id=work.id
+                and active.ended_at is null and active.state in ('running','needs_input')
+            ))
+        )`,
         sql`not exists (
         select 1 from ${actor} target where target.id = ${request.targetId} and target.disabled_at is null
           and ${recentlyConnected(ctx, sql`target.id`)}
@@ -912,6 +1271,10 @@ export async function rerouteUnavailableHandoffs(
     .limit(100);
   for (const { row, recipient } of unavailable) {
     const rerouted = await ctx.audit.update("request", row, {
+      handoff: row.handoff && {
+        ...row.handoff,
+        ownerNotifiedAt: ctx.now.toISOString(),
+      },
       targetId: null,
       reviewerId: null,
       routedAt: null,
@@ -932,25 +1295,55 @@ export async function rerouteUnavailableHandoffs(
   }
 }
 
-function handoffRoute(
+async function handoffRoute(
   ctx: RunContext,
   owner: OpContext["actor"],
   target: OpContext["actor"],
   tag: string | null,
+  sharedText = false,
 ) {
-  const autonomy = ownerPreset(owner);
-  const automatic = owner.id === target.ownerId && autonomy !== "approval";
+  if (!target.ownerId) forbidden("This agent needs an active owner.");
+  // The circle rule from records.ts: across people, the receiver's person reviews.
+  const cross = !samePerson(owner, target);
+  const [recipient] = cross
+    ? await ctx.db
+        .select()
+        .from(actor)
+        .where(
+          and(
+            eq(actor.id, target.ownerId),
+            isNull(actor.disabledAt),
+            eq(actor.kind, "human"),
+          ),
+        )
+    : [owner];
+  if (!recipient) forbidden("This agent needs an active owner.");
+  const grant =
+    cross &&
+    sharedText &&
+    target.capabilityProfile?.shared?.some(
+      (entry) =>
+        entry.ownerId === owner.id &&
+        entry.tag === tag &&
+        !!entry.expiresAt &&
+        entry.expiresAt > ctx.now.toISOString(),
+    );
+  const automatic = ownerPreset(recipient) !== "approval" && (!cross || grant);
   const decision: Request["decision"] = automatic
-    ? tag && target.capabilityProfile?.allowed.includes(tag)
+    ? grant ||
+      (tag &&
+        target.capabilityProfile?.allowed.includes(tag) &&
+        (target.capabilityProfile.allowedUntil?.[tag] ?? "") >
+          ctx.now.toISOString())
       ? "standing"
       : "preset"
     : null;
   return {
     targetId: target.id,
     routedAt: ctx.now.toISOString(),
-    reviewerId: automatic ? null : target.ownerId,
+    reviewerId: cross || !automatic ? target.ownerId : null,
     decision,
-    autonomy: automatic ? autonomy : null,
+    autonomy: automatic ? ownerPreset(recipient) : null,
     decidedAt: automatic ? ctx.now.toISOString() : null,
   };
 }
@@ -960,13 +1353,23 @@ const handoff = defineOp({
   kind: "write",
   summary: "File a need; an exact capability can match an agent later.",
   input: z.strictObject({
-    idempotencyKey: idempotencyKey.optional(),
-    need: line(160),
-    why: line(160),
-    done: line(160),
+    idempotencyKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Reuse on retry to return the same handoff."),
+    need: line(300, "What you need, in plain German."),
+    why: line(300, "Why it is needed."),
+    done: line(300, "What shows that it is done."),
     form: z.enum(["text", "credential"]),
     capability: slug.optional().describe("Exact capability tag."),
     target: actorRef.optional(),
+    shared: z
+      .boolean()
+      .optional()
+      .describe("Offer this exact capability to agents of other owners."),
     slot: slug
       .optional()
       .describe("Registered write-only credential destination."),
@@ -975,8 +1378,19 @@ const handoff = defineOp({
   }),
   async handler(ctx, input) {
     const owner = await requestOwner(ctx);
+    if (input.idempotencyKey) {
+      const existing = await ctx.db.query.request.findFirst({
+        where: and(
+          eq(request.requesterId, ctx.actor.id),
+          eq(request.handoffKey, input.idempotencyKey),
+        ),
+      });
+      if (existing) return presentation(existing, ctx.now);
+    }
     if (!input.target && !input.capability)
       validation("Provide a target agent or a capability tag.");
+    if (input.shared && !input.capability)
+      validation("Shared needs require an exact capability.");
     if (input.slot) {
       if (input.form !== "credential") validation("A slot takes a credential.");
       requestSlot(input.slot);
@@ -994,7 +1408,9 @@ const handoff = defineOp({
         and(
           input.target
             ? eq(actor.handle, input.target)
-            : eq(actor.ownerId, owner.id),
+            : input.shared
+              ? undefined
+              : eq(actor.ownerId, owner.id),
           eq(actor.kind, "agent"),
           isNotNull(actor.ownerId),
           ne(actor.id, ctx.actor.id),
@@ -1003,19 +1419,34 @@ const handoff = defineOp({
           recentlyConnected(ctx, actor.id),
         ),
       )
-      .orderBy(actor.handle)
+      .orderBy(
+        desc(sql`${actor.ownerId} = ${owner.id}`),
+        desc(
+          sql`coalesce((${actor.capabilityProfile}->'shared') @> ${JSON.stringify([{ ownerId: owner.id, tag }])}::jsonb,false)`,
+        ),
+        actor.handle,
+      )
       .limit(1);
     const route =
       target && (await canSeeRequestTask({ ...ctx, actor: target }, taskId))
-        ? handoffRoute(ctx, owner, target, tag ?? null)
+        ? await handoffRoute(
+            ctx,
+            owner,
+            target,
+            tag ?? null,
+            input.shared && input.form === "text",
+          )
         : undefined;
     await limitRequests(ctx);
     const row = await insertRequest(ctx, {
       ownerId: owner.id,
       requesterId: ctx.actor.id,
       ...route,
+      handoffKey: input.idempotencyKey,
       taskId,
+      createdAt: ctx.now.toISOString(),
       handoff: {
+        shared: input.shared,
         capability: tag ?? null,
         evidenceNeeded: input.done,
         form: input.form,
@@ -1037,7 +1468,7 @@ const handoff = defineOp({
     });
     if ((route && !route.decision) || (!route && !tag))
       await notifyOwner(ctx, row);
-    return presentation(row, ctx.now);
+    return presentation(await deliverWorkTask(ctx, row), ctx.now);
   },
 });
 
@@ -1055,6 +1486,7 @@ const claim = defineOp({
       row.handoff &&
       state(row, ctx.now) === "pending"
     ) {
+      if (row.decision) await assertHandoffRelease(ctx, row);
       if (!row.decision && row.ownerId !== owner.id)
         forbidden("This handoff is waiting for its owner’s approval.");
       const [requester] = await ctx.db
@@ -1076,36 +1508,68 @@ const claim = defineOp({
             .select()
             .from(actor)
             .where(and(eq(actor.id, row.ownerId), isNull(actor.disabledAt)));
-    const route = handoffRoute(
+    const route = await handoffRoute(
       ctx,
       found(requestingOwner, "Active requesting owner"),
       ctx.actor,
       row.handoff.capability,
+      row.handoff.shared && row.handoff.form === "text",
     );
-    const claimed = await ctx.audit.update("request", row, {
-      ...route,
-      question: { ...row.question, blocker: "Ein Agent kann übernehmen." },
-    });
+    let handoff = row.handoff;
+    if (handoff.workTaskId) {
+      const existing = await ctx.db.query.task.findFirst({
+        where: eq(task.id, handoff.workTaskId),
+      });
+      if (
+        !existing ||
+        existing.assigneeId !== ctx.actor.id ||
+        existing.status === "trash"
+      ) {
+        if (existing && existing.status !== "trash") {
+          const { transition } = await import("./tasks.ts");
+          await transition(ctx, existing, "trash");
+        }
+        handoff = {
+          ...handoff,
+          workTaskId: undefined,
+          workTaskNumber: undefined,
+        };
+      }
+    }
+    const claimed = await deliverWorkTask(
+      ctx,
+      await ctx.audit.update("request", row, {
+        ...route,
+        handoff,
+        question: { ...row.question, blocker: "Ein Agent kann übernehmen." },
+      }),
+    );
     if (!route.decision) await notifyOwner(ctx, claimed, true);
     else await clearInbox(ctx, id);
     const [requester] = await ctx.db
       .select({ handle: actor.handle })
       .from(actor)
       .where(eq(actor.id, row.requesterId));
-    return { ...availablePresentation(claimed, ctx), from: requester?.handle };
+    return {
+      ...(route.decision
+        ? presentation(claimed, ctx.now)
+        : availablePresentation(claimed, ctx)),
+      from: requester?.handle,
+    };
   },
 });
 
 const decide = defineOp({
   name: "request.decide",
   kind: "write",
-  summary: "Owner approval or denial.",
+  summary: "As owner, allow or deny an agent's handoff.",
   positional: ["id", "decision"],
   input: z.strictObject({
     id: recordId,
     decision: z.enum(["once", "always", "deny"]),
   }),
   async handler(ctx, { id, decision }) {
+    await reviewExpiredReleases(ctx, eq(request.id, id));
     const row = await requestById(ctx, id, true);
     if (
       ctx.actor.kind !== "human" ||
@@ -1134,7 +1598,8 @@ const decide = defineOp({
       if (!target) conflict("The selected agent is unavailable.");
       if (decision === "always") {
         if (
-          row.ownerId !== ctx.actor.id ||
+          (row.ownerId !== ctx.actor.id &&
+            (!row.handoff.shared || row.handoff.form !== "text")) ||
           ownerPreset(ctx.actor) === "approval"
         )
           validation("This handoff takes a one-time decision.");
@@ -1144,24 +1609,123 @@ const decide = defineOp({
           validation(
             "Standing approval requires an exact tag on this agent's profile.",
           );
-        if (!profile.allowed.includes(tag))
+        if (row.ownerId !== ctx.actor.id) {
+          const shared = profile.shared ?? [];
+          if (
+            shared.length >= 64 &&
+            !shared.some(
+              (entry) => entry.ownerId === row.ownerId && entry.tag === tag,
+            )
+          )
+            validation("Remove an unused grant before adding another.");
           await ctx.audit.update("actor", target, {
             capabilityProfile: {
               ...profile,
-              allowed: [...profile.allowed, tag],
+              shared: [
+                ...shared.filter(
+                  (entry) => entry.ownerId !== row.ownerId || entry.tag !== tag,
+                ),
+                { ownerId: row.ownerId, tag, expiresAt: grantExpiry(ctx) },
+              ],
             },
           });
+        } else {
+          await ctx.audit.update("actor", target, {
+            capabilityProfile: {
+              ...profile,
+              allowed: [...new Set([...profile.allowed, tag])],
+              allowedUntil: {
+                ...profile.allowedUntil,
+                [tag]: grantExpiry(ctx),
+              },
+            },
+          });
+        }
       }
     }
     const result = await ctx.audit.update("request", row, {
-      decision: decision === "deny" ? "denied" : "once",
+      decision:
+        decision === "deny"
+          ? "denied"
+          : decision === "always"
+            ? "standing"
+            : "once",
       decidedAt: ctx.now.toISOString(),
       ...(decision === "deny"
         ? { answer: "Übergabe abgelehnt.", answeredAt: ctx.now.toISOString() }
         : {}),
     });
+    await queueRequestOutcome(ctx, result);
     await clearInbox(ctx, id);
-    return presentation(result, ctx.now);
+    return presentation(await deliverWorkTask(ctx, result), ctx.now);
+  },
+});
+
+export async function routeWorkerNeeds(ctx: RunContext) {
+  await reviewExpiredReleases(ctx, eq(request.targetId, ctx.actor.id));
+  const pending = await ctx.db
+    .select()
+    .from(request)
+    .where(
+      and(
+        eq(request.targetId, ctx.actor.id),
+        inArray(request.decision, releasedRequestDecisions),
+        authorizedRelease(ctx.now, request.id),
+        isNull(request.answeredAt),
+        gt(request.deadline, ctx.now.toISOString()),
+        sql`${request.handoff}->>'workTaskId' is null`,
+      ),
+    )
+    .limit(20);
+  for (const row of pending) await deliverWorkTask(ctx, row);
+  const open = await ctx.db
+    .select({ id: request.id })
+    .from(request)
+    .where(and(claimableNeeds(ctx), requestTaskVisibility(ctx, request.taskId)))
+    .limit(10);
+  for (const row of open) await claim.handler(ctx, row);
+}
+
+const returnHandoff = defineOp({
+  name: "request.return",
+  kind: "write",
+  summary: "Return a routed handoff with a reason.",
+  positional: ["id", "reason"],
+  input: z.strictObject({
+    id: recordId,
+    reason: line(300, "Why you return it."),
+  }),
+  async handler(ctx, { id, reason }) {
+    const row = await requestById(ctx, id, true);
+    if (
+      !row.handoff ||
+      row.targetId !== ctx.actor.id ||
+      !releasedRequestDecisions.some((value) => value === row.decision)
+    )
+      forbidden("Only the released recipient can return this handoff.");
+    if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
+    const blocker = `Zurückgegeben · ${requestText(reason)}. Bei Bedarf neu anfragen.`;
+    const returned = await ctx.audit.update("request", row, {
+      answer: reason,
+      answeredAt: ctx.now.toISOString(),
+      handoff: {
+        ...row.handoff,
+        returnedAt: ctx.now.toISOString(),
+        ownerNotifiedAt: ctx.now.toISOString(),
+        returnedBy: [...(row.handoff.returnedBy ?? []), ctx.actor.id],
+      },
+      decision: null,
+      targetId: null,
+      reviewerId: null,
+      routedAt: null,
+      decidedAt: null,
+      autonomy: null,
+      question: { ...row.question, blocker },
+    });
+    await queueRequestOutcome(ctx, returned);
+    await taskReceipt(ctx, row, blocker);
+    await notifyOwner(ctx, returned, true);
+    return presentation(returned, ctx.now);
   },
 });
 
@@ -1187,7 +1751,7 @@ const deliver = defineOp({
       forbidden("Only the approved recipient can deliver this handoff.");
     if (state(row, ctx.now) !== "pending")
       conflict("This handoff is closed or has expired.");
-    await assertHandoffRelease(ctx, row);
+    if (!tookOverHandoff(ctx, row)) await assertHandoffRelease(ctx, row);
     if ((row.handoff.form === "credential") !== !!credential)
       validation(
         "Deliver the requested form. Use the private credential field for credentials.",
@@ -1208,28 +1772,52 @@ const deliver = defineOp({
       secretRef,
       answeredAt: ctx.now.toISOString(),
     });
+    await taskReceipt(
+      ctx,
+      row,
+      credential
+        ? `Zugangsdaten privat übergeben · Anfrage ${id}`
+        : `Übergabe erledigt · ${result} · ${evidence}`,
+    );
+    await queueRequestOutcome(ctx, completed);
+    await clearInbox(ctx, id);
     return presentation(completed, ctx.now);
   },
 });
 
-async function assertHandoffRelease(ctx: RunContext, row: Request) {
-  if (
-    row.decision === "standing" &&
-    !ctx.actor.capabilityProfile?.allowed.includes(
-      row.handoff?.capability ?? "",
-    )
-  )
-    forbidden("This capability is no longer authorized.");
-  if (
-    row.handoff?.capability &&
-    !ctx.actor.capabilityProfile?.tags.includes(row.handoff.capability)
-  )
-    forbidden("This capability is no longer on your profile.");
-  if (row.decision === "standing" || row.decision === "preset") {
-    const owner = await requestOwner(ctx);
-    if (row.ownerId !== owner.id || ownerPreset(owner) === "approval")
-      forbidden("This handoff now needs owner approval.");
+export async function finishHandoffWork(
+  ctx: RunContext,
+  row: Request,
+  bullets: string[],
+  evidence: string,
+) {
+  if (!row.handoff || !row.decision || row.decision === "denied") return;
+  if (row.handoff.form === "credential") {
+    await returnHandoff.handler(ctx, {
+      id: row.id,
+      reason: "Private Übergabe über den geschützten Eingabekanal erforderlich",
+    });
+    return;
   }
+  await deliver.handler(ctx, {
+    id: row.id,
+    result: (bullets[0] ?? evidence).slice(0, 240),
+    evidence: evidence.slice(0, 240),
+  });
+}
+
+async function assertHandoffRelease(ctx: RunContext, row: Request) {
+  const [allowed] = await ctx.db
+    .select({ id: request.id })
+    .from(request)
+    .where(
+      and(
+        eq(request.id, row.id),
+        eq(request.targetId, ctx.actor.id),
+        authorizedRelease(ctx.now, request.id),
+      ),
+    );
+  if (!allowed) forbidden("This handoff now needs owner approval.");
 }
 
 async function deliverCredential(ctx: RunContext, row: Request, value: string) {
@@ -1261,7 +1849,8 @@ const stop = defineOp({
       ![row.ownerId, row.reviewerId].includes(ctx.actor.id)
     )
       forbidden("Only the involved owners can stop a handoff.");
-    if (row.stoppedAt) return presentation(row, ctx.now);
+    if (row.stoppedAt || (row.handoff.returnedAt && !row.targetId))
+      return presentation(row, ctx.now);
     if (row.secretRef)
       await revokeSecret.handler(ctx, { ref: `secret://${row.secretRef}` });
     if (
@@ -1288,6 +1877,7 @@ const stop = defineOp({
       answer: row.answeredAt ? row.answer : "Übergabe gestoppt.",
       acknowledged: null,
     });
+    await queueRequestOutcome(ctx, stopped);
     await clearInbox(ctx, id);
     return presentation(stopped, ctx.now);
   },
@@ -1314,7 +1904,7 @@ const setAutonomy = defineOp({
       )
       .where(
         and(
-          eq(request.ownerId, ctx.actor.id),
+          preset === "approval" ? undefined : eq(request.ownerId, ctx.actor.id),
           isNotNull(request.handoff),
           isNull(request.answeredAt),
           gt(request.deadline, ctx.now.toISOString()),
@@ -1341,7 +1931,7 @@ const setAutonomy = defineOp({
         await ctx.audit.update(
           "request",
           row,
-          handoffRoute(
+          await handoffRoute(
             ctx,
             { ...ctx.actor, autonomyPreset: preset },
             target,
@@ -1370,6 +1960,13 @@ export const capabilityProfile = defineOp({
       "In your own words, what this agent can reach and do.",
     ),
     tags: tagList,
+    shared: z
+      .array(z.strictObject({ ownerId: recordId, tag: slug }))
+      .max(64)
+      .optional()
+      .describe(
+        "Replace grants for requesting human owners and tags. An empty list revokes all.",
+      ),
     allowed: tagList
       .optional()
       .describe(
@@ -1405,7 +2002,56 @@ export const capabilityProfile = defineOp({
       validation(
         "Every standing approval must match a capability tag on this profile.",
       );
+    const shared =
+      input.shared ??
+      current.capabilityProfile?.shared?.filter((entry) =>
+        tags.includes(entry.tag),
+      );
+    if (shared?.length) {
+      const owners = await ctx.db
+        .select({ id: actor.id })
+        .from(actor)
+        .where(
+          and(
+            inArray(
+              actor.id,
+              shared.map((entry) => entry.ownerId),
+            ),
+            eq(actor.kind, "human"),
+            isNull(actor.disabledAt),
+          ),
+        );
+      if (
+        shared.some(
+          (entry) =>
+            !tags.includes(entry.tag) ||
+            entry.ownerId === ctx.actor.id ||
+            !owners.some((owner) => owner.id === entry.ownerId),
+        )
+      )
+        validation(
+          "Every grant needs another active human owner and a tag on this profile.",
+        );
+    }
     const profile = {
+      ...(shared
+        ? {
+            shared: input.shared
+              ? shared.map((entry) => ({
+                  ...entry,
+                  expiresAt: grantExpiry(ctx),
+                }))
+              : shared,
+          }
+        : {}),
+      allowedUntil: Object.fromEntries(
+        allowed.map((tag) => [
+          tag,
+          input.allowed
+            ? grantExpiry(ctx)
+            : (current.capabilityProfile?.allowedUntil?.[tag] ?? ""),
+        ]),
+      ),
       description: requestText(input.description),
       tags,
       allowed,
@@ -1423,7 +2069,16 @@ export const capabilityProfile = defineOp({
         ),
       );
     for (const row of redirected) {
-      if (row.handoff?.capability && allowed.includes(row.handoff.capability))
+      if (
+        row.handoff?.capability &&
+        (row.ownerId === ctx.actor.id
+          ? allowed.includes(row.handoff.capability)
+          : shared?.some(
+              (entry) =>
+                entry.ownerId === row.ownerId &&
+                entry.tag === row.handoff?.capability,
+            ))
+      )
         continue;
       await ctx.audit.update("request", row, {
         decision: "denied",
@@ -1447,6 +2102,7 @@ export async function assignedHandoffs(ctx: OpContext) {
         recentlyConnected(ctx, request.targetId),
         requestTaskVisibility(ctx, request.taskId),
         requestTaskAvailable(request.taskId),
+        authorizedRelease(ctx.now, request.id),
         inArray(request.decision, releasedRequestDecisions),
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
@@ -1563,6 +2219,11 @@ const takeover = defineOp({
   summary: "Request one human action.",
   input: z.strictObject({
     instruction: line(160),
+    previousRunId: recordId
+      .optional()
+      .describe(
+        "Deduplicate a runner request to make a lost branch available.",
+      ),
     where: line(160),
     task: taskRef.optional(),
     deadline: datetime,
@@ -1570,6 +2231,27 @@ const takeover = defineOp({
   async handler(ctx, input) {
     const linked =
       input.task === undefined ? null : await getTask(ctx, input.task);
+    if (input.previousRunId) {
+      if (
+        !linked ||
+        linked.previousRun?.id !== input.previousRunId ||
+        linked.assigneeId !== ctx.actor.id ||
+        linked.status !== "todo"
+      )
+        conflict("This recovery assignment changed.");
+      const prior = await ctx.db
+        .select()
+        .from(request)
+        .where(
+          and(
+            eq(request.taskId, linked.id),
+            eq(request.requesterId, ctx.actor.id),
+            sql`${request.action}->>'previousRunId' = ${input.previousRunId}`,
+          ),
+        )
+        .limit(1);
+      if (prior[0]) return presentation(prior[0], ctx.now);
+    }
     return createHumanPrompt(ctx, {
       title: input.instruction,
       activity: "Bitte übernimm kurz.",
@@ -1577,7 +2259,12 @@ const takeover = defineOp({
       fallback: "Ich warte mit diesem Schritt.",
       taskId: linked?.id ?? null,
       deadline: input.deadline,
-      kind: { action: { where: requestText(input.where) } },
+      kind: {
+        action: {
+          where: requestText(input.where),
+          previousRunId: input.previousRunId,
+        },
+      },
     });
   },
 });
@@ -1737,6 +2424,7 @@ export const requestOps = [
   claim,
   decide,
   deliver,
+  returnHandoff,
   stop,
   setAutonomy,
   capabilityProfile,

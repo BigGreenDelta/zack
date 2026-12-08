@@ -86,15 +86,15 @@ export function HandoffLog() {
                 (row.secretRef || row.handoff?.slot) &&
                 row.decision !== "denied" &&
                 !row.closedAt));
-          const status = row.stoppedAt
-            ? "Gestoppt"
-            : row.state === "fallback"
-              ? "Frist abgelaufen"
-              : row.state === "answered"
-                ? "Abgeschlossen"
-                : row.to
-                  ? "In Übergabe"
-                  : "Wartet auf passenden Agent";
+          const status = {
+            submitted: "Wartet auf passenden Agent",
+            working: "In Übergabe",
+            input_required: "Braucht eine Entscheidung",
+            completed: "Abgeschlossen",
+            rejected: "Abgelehnt",
+            canceled: "Gestoppt",
+            failed: "Frist abgelaufen",
+          }[row.status];
           return (
             <li
               key={row.id}

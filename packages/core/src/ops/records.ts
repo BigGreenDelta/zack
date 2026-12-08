@@ -16,7 +16,7 @@ type Db = OpContext["db"];
  * Creation and duplicate matching (arrival), assignment, undo and actor
  * removal (moveDraft), the sweep, the Inbox list, prime, push and its badge,
  * the chat agent's approval buttons, Slack's queue, DMs and digest all ask
- * these helpers.
+ * these helpers; hand-over routing uses the same circle (samePerson).
  */
 export const recordDays = 7;
 
@@ -38,18 +38,32 @@ export function isRecord(
   );
 }
 
+/** The person an actor works for: a person themselves, an agent its owner. */
+export function personOf(actor: Pick<Who, "id" | "kind" | "ownerId">) {
+  return actor.kind === "agent" ? actor.ownerId : actor.id;
+}
+
+/**
+ * Both work for the same person. The circle rule: within it an agent's
+ * confirmed task and a hand-over go through without the receiver accepting;
+ * across it the receiver's person accepts first (a draft, or the hand-over's
+ * review).
+ */
+export function samePerson(
+  a: Pick<Who, "id" | "kind" | "ownerId">,
+  b: Pick<Who, "id" | "kind" | "ownerId">,
+) {
+  const person = personOf(a);
+  return !!person && person === personOf(b);
+}
+
 /**
  * Whose time an agent may commit on its person's word: its own, its person's,
  * or another agent's of the same person. Anyone else accepts a draft first.
  */
 export function inOwnCircle(agent: Who, other: Who | null | undefined) {
   if (!other) return false;
-  if (other.id === agent.id) return true;
-  if (!agent.ownerId) return false;
-  return (
-    other.id === agent.ownerId ||
-    (other.kind === "agent" && other.ownerId === agent.ownerId)
-  );
+  return other.id === agent.id || samePerson(agent, other);
 }
 
 /** The creator and assignee of a task, as isRecord needs them. */

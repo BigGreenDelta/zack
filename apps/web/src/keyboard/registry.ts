@@ -29,7 +29,10 @@ function typingIn(target: EventTarget | null) {
   return (
     target instanceof HTMLElement &&
     (target.isContentEditable ||
-      target.matches("input, textarea, select, [role='combobox']"))
+      // An Inbox checkbox owns Space and leaves the other keys to its card.
+      target.matches(
+        "input:not([data-inbox-choice]), textarea, select, [role='combobox']",
+      ))
   );
 }
 

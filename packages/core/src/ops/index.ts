@@ -146,6 +146,22 @@ export function normalizeOpError(error: unknown, name?: string): OpError {
   return new OpError("internal", "An internal error occurred.");
 }
 
+type WaitResult = OpOutput<"request.wait">;
+export function callOp(
+  ctx: OpContext,
+  name: "request.wait",
+  input: { id: string; seconds?: number },
+): Promise<Extract<WaitResult, { id: string }>>;
+export function callOp(
+  ctx: OpContext,
+  name: "request.wait",
+  input: { since?: number; seconds?: number },
+): Promise<Extract<WaitResult, { events: unknown[] }>>;
+export function callOp<N extends OpName>(
+  ctx: OpContext,
+  name: N,
+  input: OpInput<N>,
+): Promise<OpOutput<N>>;
 export function callOp<N extends OpName>(
   ctx: OpContext,
   name: N,

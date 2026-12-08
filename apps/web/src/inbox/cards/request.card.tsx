@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
 import { useState } from "react";
 import { errorText, op, opQuery } from "../../lib/api";
-import { useMe } from "../../shell/data";
+import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
 import { taskId } from "../../tasks/model";
@@ -12,6 +12,7 @@ import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import { deliveryLine } from "../delivery";
 import type { InboxItem } from "../model";
 import { TaskDetail } from "../TaskDetail";
+import { useSelection } from "../useSelection";
 
 /**
  * What agents ask of a person: questions, approvals ("Freigabe"), short
@@ -151,7 +152,11 @@ function settledLines(row: Request) {
     row.closedAt ? text.settled.closed : "",
     row.stoppedAt ? text.settled.stopped : "",
     row.verdict ? text.verdicts[row.verdict] : "",
-    row.answer ? `${text.settled.answer} · ${row.answer}` : "",
+    row.question.multiple
+      ? row.selections?.join(" · ")
+      : row.answer
+        ? `${text.settled.answer} · ${row.answer}`
+        : "",
     ...(row.clarify ?? []).map(
       (item, index) => `${item.question} · ${row.selections?.[index]}`,
     ),
@@ -204,10 +209,12 @@ function RequestDetail({
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const me = useMe();
+  const actors = useActors();
   const actions = useTaskActions();
   const client = useQueryClient();
   const openTask = useOpenTask();
   const navigate = useNavigate();
+  const selection = useSelection();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
 
   const rows = items.filter((item) => item.requestId);
@@ -307,10 +314,30 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       });
       continue;
     }
-    if (row.state === "answered") continue;
+    if (row.state === "answered") {
+      if (row.handoff?.returnedAt) {
+        const senderId = row.handoff.returnedBy?.at(-1);
+        const sender = senderId ? actors.byId.get(senderId) : undefined;
+        cards.push({
+          key,
+          type: "request",
+          at: item.createdAt,
+          group: "noted",
+          eyebrow: "Zurückgegeben",
+          from: sender && { handle: sender.handle, kind: sender.kind },
+          title: `Zurückgegeben · ${row.question.question} · ${row.answer ?? row.question.blocker}`,
+          open:
+            row.task == null ? undefined : () => openTask(row.task as number),
+          options: [dismiss(item)],
+          items: [item],
+        });
+      }
+      continue;
+    }
     const q = row.question;
     const handoffMine =
       !!row.handoff && !!row.to && (row.reviewerId ?? row.ownerId) === me.id;
+    const tookOver = !!row.handoff?.recoveredRunId && row.targetId === me.id;
     const expired = row.state === "fallback";
     const kind = row.approval
       ? "approval"
@@ -318,11 +345,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         ? "action"
         : row.clarify
           ? "clarify"
-          : row.handoff && row.to
+          : row.handoff && row.to && !tookOver
             ? "handoff"
             : row.prompt
               ? "prompt"
               : "ask";
+    const why = tookOver
+      ? "Du hast diese Übergabe übernommen."
+      : text.why[kind](row.from, q.activity);
     const base = {
       key,
       type: "request",
@@ -330,11 +360,9 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: row.createdAt,
       eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
       chip: kind === "approval" ? ("gold" as const) : undefined,
-      why: text.why[kind](row.from, q.activity),
+      why,
       project: item.project ?? undefined,
-      detail: (
-        <RequestDetail row={row} why={text.why[kind](row.from, q.activity)} />
-      ),
+      detail: <RequestDetail row={row} why={why} />,
       from: { handle: row.from, kind: "agent" as const },
       meta: [row.task == null ? "" : taskId(row.task)].filter(Boolean),
       open: row.task == null ? undefined : () => openTask(row.task as number),
@@ -436,22 +464,28 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           clarify.length > 1
             ? text.stepOf(step + 1, clarify.length)
             : undefined,
-        options: current.options.map((choice) => ({
-          label: choice,
-          hint: choice === current.recommended ? text.recommended : undefined,
-          tone: choice === current.recommended ? "primary" : undefined,
-          swipe: choice === current.recommended ? "right" : undefined,
-          step: !last,
-          run: last
-            ? () =>
-                answer(
-                  row,
-                  { selections: [...chosen, choice] },
-                  deliveryLine(row.from, row),
-                )
-            : async () =>
-                setPicked({ ...picked, [row.id]: [...chosen, choice] }),
-        })),
+        options: [...current.options]
+          .sort(
+            (a, b) =>
+              Number(b === current.recommended) -
+              Number(a === current.recommended),
+          )
+          .map((choice) => ({
+            label: choice,
+            hint: choice === current.recommended ? text.recommended : undefined,
+            tone: choice === current.recommended ? "primary" : undefined,
+            swipe: choice === current.recommended ? "right" : undefined,
+            step: !last,
+            run: last
+              ? () =>
+                  answer(
+                    row,
+                    { selections: [...chosen, choice] },
+                    deliveryLine(row.from, row),
+                  )
+              : async () =>
+                  setPicked({ ...picked, [row.id]: [...chosen, choice] }),
+          })),
         back:
           step > 0
             ? () => {
@@ -461,7 +495,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             : undefined,
       });
     } else if (kind === "handoff") {
-      const decide = (decision: "once" | "deny", undoLabel: string) =>
+      const decide = (
+        decision: "once" | "always" | "deny",
+        undoLabel: string,
+      ) =>
         actions
           .run({
             name: "request.decide",
@@ -500,7 +537,38 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                   undo: "none",
                   run: () => decide("deny", text.undo.denied),
                 },
+                ...(row.handoff?.shared &&
+                row.handoff.form === "text" &&
+                row.handoff.capability &&
+                me.autonomyPreset !== "approval"
+                  ? [
+                      {
+                        label: "Bis Mitternacht erlauben",
+                        hint: row.handoff.capability,
+                        arm: true,
+                        undo: "none" as const,
+                        run: () => decide("always", text.undo.approved),
+                      },
+                    ]
+                  : []),
               ],
+      });
+    } else if (tookOver && expired) {
+      cards.push({
+        ...base,
+        title: q.question,
+        body: text.expiredHandoff(q.fallback),
+        options: [dismiss(item)],
+      });
+    } else if (q.multiple) {
+      cards.push({
+        ...base,
+        question: true,
+        title: q.question,
+        body: lines(q.blocker, q.reason),
+        ...selection(key, q.options, q.recommended, (values) =>
+          answer(row, { selections: values }, deliveryLine(row.from, row)),
+        ),
       });
     } else {
       const terminalOnly = !!row.prompt && (!row.prompt.interactive || expired);
@@ -532,8 +600,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         ...base,
         question: !terminalOnly && q.options.length > 0,
         title: q.question,
+        eyebrow: row.recoveryRunId
+          ? "Verlorener Lauf"
+          : tookOver
+            ? "Übergabe übernommen"
+            : base.eyebrow,
         body: lines(
-          q.blocker,
+          !tookOver && q.blocker,
+          ...handoffLines(row),
           q.reason,
           credentialAsked && destination,
           ...promptLines(row),
@@ -548,26 +622,55 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           ? !row.prompt?.interactive && row.state === "pending"
             ? [reply(text.seen)]
             : [dismiss(item)]
-          : q.options.map((option) => ({
-              label: option,
-              hint: option === q.recommended ? text.recommended : undefined,
-              tone: option === q.recommended ? "primary" : undefined,
-              swipe: option === q.recommended ? "right" : undefined,
-              run: () =>
-                answer(row, { reply: option }, deliveryLine(row.from, row)),
-            })),
+          : [...q.options]
+              .sort(
+                (a, b) =>
+                  Number(b === q.recommended) - Number(a === q.recommended),
+              )
+              .map((option) => ({
+                label: option,
+                hint: option === q.recommended ? text.recommended : undefined,
+                tone: option === q.recommended ? "primary" : undefined,
+                swipe: option === q.recommended ? "right" : undefined,
+                run: () =>
+                  answer(row, { reply: option }, deliveryLine(row.from, row)),
+              })),
         replies: terminalOnly
           ? undefined
-          : credentialAsked
-            ? [secretReply]
-            : [
-                {
-                  ...text.reply,
-                  maxLength: 240,
-                  run: (value: string) =>
-                    answer(row, { reply: value }, deliveryLine(row.from, row)),
-                },
-              ],
+          : [
+              credentialAsked
+                ? secretReply
+                : {
+                    ...(tookOver
+                      ? {
+                          label: "Liefern",
+                          placeholder: "Ergebnis der Übergabe",
+                        }
+                      : text.reply),
+                    maxLength: 240,
+                    run: (value: string) =>
+                      answer(
+                        row,
+                        { reply: value },
+                        deliveryLine(row.from, row),
+                      ),
+                  },
+              ...(tookOver
+                ? [
+                    {
+                      label: "Zurückgeben",
+                      placeholder: "Grund für die Rückgabe",
+                      maxLength: 300,
+                      undo: "none" as const,
+                      run: (reason: string) =>
+                        actions.run({
+                          name: "request.return",
+                          input: { id: row.id, reason },
+                        }),
+                    },
+                  ]
+                : []),
+            ],
       });
     }
   }

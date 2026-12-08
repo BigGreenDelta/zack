@@ -345,6 +345,24 @@ const prime = defineOp({
           });
         }
       }
+      const takeovers = await db
+        .select({
+          task: s.task.num,
+          by: s.task.assigneeId,
+          at: s.task.assignmentTakenAt,
+        })
+        .from(s.task)
+        .where(
+          and(
+            ne(s.task.status, "trash"),
+            and(
+              isNotNull(s.task.assignmentTakenAt),
+              eq(s.task.assignedBy, ctx.actor.id),
+            ),
+          ),
+        )
+        .orderBy(desc(s.task.assignmentTakenAt))
+        .limit(10);
       const [requests, handoffs, availableNeeds, actionPolicy] =
         ctx.actor.kind === "agent"
           ? await Promise.all([
@@ -357,12 +375,14 @@ const prime = defineOp({
       const { "run-task": runPolicy, ...humanActionPolicy } =
         actionPolicy ?? {};
       return {
+        ...(takeovers.length ? { takeovers } : {}),
         ...(actionPolicy
           ? {
               actionPolicy: {
                 ...humanActionPolicy,
                 ...(areas.runner ? { "run-task": runPolicy } : {}),
               },
+              wait: "After request.ask, start zack request wait <id> --until-answered in the background. For all addressed changes, use zack wait --since last.",
             }
           : {}),
         ...(requests.length ? { requests: requests.slice(0, 20) } : {}),

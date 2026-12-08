@@ -53,6 +53,23 @@ export const offset = z
   .max(2147483647)
   .optional()
   .describe("Skip this many matching records when paging (default 0).");
+export const selectionList = z
+  .array(z.string().trim().min(1).max(120))
+  .min(1)
+  .max(4);
+export function selectedOptions(
+  options: string[] | null,
+  selections?: string[],
+) {
+  if (
+    !options ||
+    !selections?.length ||
+    new Set(selections).size !== selections.length ||
+    selections.some((choice) => !options.includes(choice))
+  )
+    validation("Choose one or more distinct listed options.");
+  return options.filter((choice) => selections.includes(choice));
+}
 export const options = z
   .array(z.string().trim().min(1).max(120))
   .min(2)
@@ -253,7 +270,12 @@ export async function notify(
     ctx.afterCommit.push((db) =>
       sendPush(db, push, actorId, {
         title: pushTitles[kind],
-        body: `Z-${task.num} · ${task.title}`,
+        body: [
+          `Z-${task.num} · ${task.title}`,
+          ...(kind === "assigned" && task.stand
+            ? [task.stand.next, task.stand.open]
+            : []),
+        ].join(" · "),
         path: `/inbox?t=${task.num}`,
         tag: `zack-task-${task.num}`,
       }),

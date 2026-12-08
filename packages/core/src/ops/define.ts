@@ -58,9 +58,15 @@ export type RunContext = OpContext & {
 // every tool, so grouped discovery stays small; idempotency.ts checks it.
 export const idempotencyKey = z.string();
 
-/** An operation that accepts an optional `idempotencyKey` replays its first result. */
-export const idempotent = (op: { input: z.ZodObject }) =>
-  "idempotencyKey" in op.input.shape;
+/**
+ * An operation that accepts the shared optional `idempotencyKey` replays its
+ * first result. An operation with its own key field (request.handoff returns
+ * the existing hand-over for a reused key) keeps that behaviour.
+ */
+export const idempotent = (op: { input: z.ZodObject }) => {
+  const field = op.input.shape.idempotencyKey;
+  return field instanceof z.ZodOptional && field.unwrap() === idempotencyKey;
+};
 
 export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
   name: N;
