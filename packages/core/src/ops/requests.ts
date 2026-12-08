@@ -45,6 +45,8 @@ import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
   canSeeRequestTask,
+  releasedRequestDecisions,
+  requestParticipant,
   requestTaskAvailable,
   requestTaskVisibility,
 } from "./request-access.ts";
@@ -312,7 +314,6 @@ const reportPrompt = defineOp({
 });
 
 const requestCursor = alias(request, "request_cursor");
-const releasedDecisions = ["once", "standing", "preset"] as const;
 
 function claimableNeeds(ctx: OpContext) {
   const agent = ctx.actor;
@@ -408,17 +409,7 @@ const list = defineOp({
       .leftJoin(target, eq(target.id, request.targetId))
       .where(
         and(
-          input.available
-            ? claimableNeeds(ctx)
-            : or(
-                eq(request.reviewerId, ctx.actor.id),
-                eq(request.ownerId, ctx.actor.id),
-                eq(request.requesterId, ctx.actor.id),
-                and(
-                  eq(request.targetId, ctx.actor.id),
-                  inArray(request.decision, releasedDecisions),
-                ),
-              ),
+          input.available ? claimableNeeds(ctx) : requestParticipant(ctx),
           requestTaskVisibility(ctx, request.taskId),
           input.handoffs ? isNotNull(request.handoff) : undefined,
           input.id ? eq(request.id, input.id) : undefined,
@@ -1285,6 +1276,7 @@ const stop = defineOp({
 
 const setAutonomy = defineOp({
   name: "agent.autonomy",
+  mcp: "code-only",
   kind: "write",
   summary: "Set the default for your own agents.",
   positional: ["preset"],
@@ -1346,6 +1338,7 @@ const setAutonomy = defineOp({
 const tagList = z.array(slug).max(8);
 export const capabilityProfile = defineOp({
   name: "agent.profile",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Set a profile and exact standing handoff tags for an agent you own.",
@@ -1434,7 +1427,7 @@ export async function assignedHandoffs(ctx: OpContext) {
         recentlyConnected(ctx, request.targetId),
         requestTaskVisibility(ctx, request.taskId),
         requestTaskAvailable(request.taskId),
-        inArray(request.decision, releasedDecisions),
+        inArray(request.decision, releasedRequestDecisions),
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
       ),

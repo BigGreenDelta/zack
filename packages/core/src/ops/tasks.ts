@@ -593,12 +593,8 @@ const create = defineOp({
       .enum(["draft", "todo", "backlog"])
       .optional()
       .describe("Initial status (default todo)."),
-    allowDuplicate: z
-      .boolean()
-      .optional()
-      .describe(
-        "Agents: create even when an open task with the same title exists in the same project (or for the same assignee without a project).",
-      ),
+    // Named in the duplicate notice; no description keeps discovery small.
+    allowDuplicate: z.boolean().optional(),
   }),
   async handler(ctx, { allowDuplicate, ...input }) {
     if (ctx.actor.kind === "agent" && onlyAChoice(input.title, input.body))

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Extractor } from "../ai/index.ts";
 import type { Transcriber } from "../ai/transcribe.ts";
-import type { OpKind } from "../contract.ts";
+import type { ManifestEntry, OpKind } from "../contract.ts";
 import type { Db } from "../db/index.ts";
 import type { actor, via } from "../db/schema.ts";
 import type { DispatchDeadline } from "../deadline.ts";
@@ -52,14 +52,9 @@ export type RunContext = OpContext & {
   deletion?: { operation: string; parameters: Record<string, unknown> };
   afterCommit: ((db: Db) => Promise<void>)[];
 };
-export const idempotencyKey = z
-  .string()
-  .trim()
-  .min(1)
-  .max(200)
-  .describe(
-    "Optional retry key. The same key from you within a day returns the first result instead of creating again.",
-  );
+// Described once in the MCP server instructions and the docs rather than on
+// every tool, so grouped discovery stays small; idempotency.ts checks it.
+export const idempotencyKey = z.string();
 
 /** An operation that accepts an optional `idempotencyKey` replays its first result. */
 export const idempotent = (op: { input: z.ZodObject }) =>
@@ -69,6 +64,8 @@ export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
   name: N;
   summary: string;
   kind: OpKind;
+  /** Discovery in grouped MCP. Other adapters always include the operation. */
+  mcp?: ManifestEntry["mcp"];
   input: S;
   positional?: string[];
   prepare?: (ctx: RunContext, input: z.output<S>) => Promise<void>;
