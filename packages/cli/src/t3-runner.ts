@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { blocked, readResult, resultSchema } from "./executor.ts";
 
 export type T3Control = {
@@ -207,6 +208,7 @@ export async function runT3Turn(
     );
     runId = turn.runId;
     if (!runId) throw new Error("T3 did not return the turn ID.");
+    let staleReceipts = 0;
     while (!signal.aborted) {
       const reply = await call(
         "t3_thread_wait",
@@ -215,7 +217,20 @@ export async function runT3Turn(
       );
       if (reply.threadId && reply.threadId !== threadId) break;
       const ended = terminal.includes(reply.status ?? "");
-      if (ended && reply.runId !== runId) break;
+      if (ended && reply.runId !== runId) {
+        signal.throwIfAborted();
+        if (++staleReceipts > 3)
+          return {
+            result: blocked(
+              "T3 hat keinen Status für den aktuellen Lauf bestätigt.",
+            ),
+            externalRef: threadId,
+            unknown: true,
+          };
+        await sleep(200, undefined, { signal });
+        continue;
+      }
+      staleReceipts = 0;
       // A restarted thread can report a replacement for the originally sent turn.
       runId = reply.runId || runId;
       if (reply.status === "waiting" && !reply.runId)

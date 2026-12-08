@@ -110,29 +110,47 @@ it("does not confirm a stop before sending an answer to a legacy session", async
   expect(reply).toMatchObject({ unknown: true });
 });
 
-it("rejects the previous turn's terminal receipt after an answer starts a new turn", async () => {
-  const interrupted: unknown[] = [];
-  const reply = await runT3Turn(
-    async (name, args) => {
-      if (name === "t3_thread_send") return { runId: "resumed-turn" };
-      if (name === "t3_thread_interrupt") interrupted.push(args.runId);
-      return {
-        status: "interrupted",
-        threadId: "thread-1",
-        runId: "previous-turn",
-      };
-    },
-    {
-      projectId: "project",
-      task: 1,
-      prompt: "Answer",
-      lease: "new-lease",
-      previous: "thread-1",
-      previousRunId: "previous-turn",
-    },
-    async () => {},
-    AbortSignal.timeout(1000),
-  );
-  expect(reply).toMatchObject({ unknown: true });
-  expect(interrupted).toEqual(["resumed-turn"]);
-});
+it.each(["matching receipt", "only stale receipts"])(
+  "waits for the resumed turn without interrupting it after %s",
+  async (scenario) => {
+    const calls: string[] = [];
+    let waits = 0;
+    const reply = await runT3Turn(
+      async (name, args) => {
+        calls.push(name);
+        if (name === "t3_thread_send") return { runId: "resumed-turn" };
+        if (name === "t3_thread_wait") {
+          expect(args.runId).toBe("resumed-turn");
+          if (++waits === 2 && scenario === "matching receipt")
+            return { status: "waiting", runId: "resumed-turn" };
+        }
+        return {
+          status: "interrupted",
+          threadId: "thread-1",
+          runId: "previous-turn",
+        };
+      },
+      {
+        projectId: "project",
+        task: 1,
+        prompt: "Answer",
+        lease: "new-lease",
+        previous: "thread-1",
+        previousRunId: "previous-turn",
+      },
+      async () => {},
+      AbortSignal.timeout(3000),
+    );
+    expect(calls).not.toContain("t3_thread_interrupt");
+    if (scenario === "matching receipt") {
+      expect(waits).toBe(2);
+      expect(reply).toMatchObject({
+        providerRunId: "resumed-turn",
+        result: { outcome: "needs_input" },
+      });
+    } else {
+      expect(waits).toBe(4);
+      expect(reply).toMatchObject({ unknown: true });
+    }
+  },
+);
