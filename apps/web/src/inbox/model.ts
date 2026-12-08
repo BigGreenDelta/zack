@@ -36,6 +36,7 @@ const rank: Record<InboxKind, number> = {
   mention: 6,
   time_submitted: 7,
   time_rejected: 8,
+  notice: 9,
   agent_connected: 9,
 };
 
@@ -44,16 +45,16 @@ export function buildCards(items: InboxItem[]): InboxCard[] {
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
     if (item.kind === "request") continue;
-    const notice = item.kind === "agent_connected";
+    const single = item.kind === "notice" || item.kind === "agent_connected";
     if (
-      !notice &&
+      !single &&
       item.task == null &&
       item.idea == null &&
       !item.portfolioSuggestionId
     )
       continue;
-    const key = notice
-      ? `agent_connected:${item.id}`
+    const key = single
+      ? `${item.kind}:${item.id}`
       : item.portfolioSuggestionId
         ? `portfolio:${item.portfolioSuggestionId}`
         : item.kind === "suggestion" || item.kind === "mention"
@@ -106,6 +107,7 @@ export const eyebrow: Record<InboxKind, string> = {
   idea_revisit: "Geparkte Idee",
   idea_draft: "Ideen-Vorschlag",
   idea_suggestion: "Ideen-Vorschlag",
+  notice: "Hinweis",
   agent_connected: "Neuer Agent",
 };
 
@@ -119,6 +121,12 @@ export const directionLabels: Record<
   request: { later: null, accept: null, pass: null, drop: null },
   time_submitted: { later: null, accept: null, pass: null, drop: null },
   time_rejected: { later: null, accept: null, pass: null, drop: null },
+  notice: {
+    later: { label: "Später", hint: "Überspringen" },
+    accept: { label: "Einstellungen" },
+    pass: null,
+    drop: { label: "Gelesen" },
+  },
   agent_connected: {
     later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Gelesen" },

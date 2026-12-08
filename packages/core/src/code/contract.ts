@@ -14,6 +14,8 @@ export const codeLimits = {
   cpu: 150,
   concurrent: 4,
 } as const;
+/** States the limits so a program can be split before it is retried. */
+export const codeTimeout = `Code execution timed out (limits: ${codeLimits.wall / 1000} s in total, ${codeLimits.cpu} ms of script CPU time).`;
 
 export const codeInput = z.object({
   code: z.string().min(1).max(codeLimits.source),

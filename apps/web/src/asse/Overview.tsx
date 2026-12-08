@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { opQuery } from "../lib/api";
+import { useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { IconChevron, IconPlus } from "../ui/icons";
@@ -20,6 +21,7 @@ export function Overview({
 }) {
   const { data, isError } = useQuery(opQuery("asset.overview", {}));
   const { data: map } = useQuery(opQuery("asset.map", {}));
+  const projects = useProjects();
   if (!data)
     return (
       <p className="asse-notice" role={isError ? "alert" : "status"}>
@@ -104,30 +106,50 @@ export function Overview({
                 ? [
                     <div key={status} className="asse-ledger-group">
                       <AssetLabel asset={{ kind: "produkt", status }} />
-                      {products.map((product) => (
-                        <button
-                          key={product.id}
-                          className="asse-ledger-row press"
-                          type="button"
-                          onClick={() => open(product.id)}
-                        >
-                          <span>
-                            <strong>{product.title}</strong>
-                            {product.summary && (
-                              <small>{product.summary}</small>
-                            )}
-                          </span>
-                          {product.latest && (
-                            <span className="asse-ledger-number">
-                              <strong>
-                                {number.format(product.latest.value)}{" "}
-                                <Trend value={product.trend} />
-                              </strong>
-                              <small>{product.latest.label}</small>
+                      {products.map((product) => {
+                        // A product that is a project has one truth: the
+                        // project's page and its Stand. The row leads there.
+                        const project = product.project
+                          ? projects.bySlug.get(product.project)
+                          : undefined;
+                        const line = project?.statusText ?? product.summary;
+                        const inner = (
+                          <>
+                            <span>
+                              <strong>{product.title}</strong>
+                              {line && <small>{line}</small>}
                             </span>
-                          )}
-                        </button>
-                      ))}
+                            {product.latest && (
+                              <span className="asse-ledger-number">
+                                <strong>
+                                  {number.format(product.latest.value)}{" "}
+                                  <Trend value={product.trend} />
+                                </strong>
+                                <small>{product.latest.label}</small>
+                              </span>
+                            )}
+                          </>
+                        );
+                        return project ? (
+                          <Link
+                            key={product.id}
+                            className="asse-ledger-row press"
+                            to="/projekte/$slug"
+                            params={{ slug: project.slug }}
+                          >
+                            {inner}
+                          </Link>
+                        ) : (
+                          <button
+                            key={product.id}
+                            className="asse-ledger-row press"
+                            type="button"
+                            onClick={() => open(product.id)}
+                          >
+                            {inner}
+                          </button>
+                        );
+                      })}
                     </div>,
                   ]
                 : [];

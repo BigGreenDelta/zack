@@ -23,7 +23,7 @@ const groups = {
   file: "Uploaded attachments",
   tag: "Task, time, idea and Asse tags",
   history: "Audit history",
-  people: "People and API tokens",
+  people: "People, invitations and API tokens",
   connection: "Agent connections (Code Mode and CLI only)",
   push: "Web Push devices",
   worker: "Worker machines and task assignment",
@@ -45,7 +45,7 @@ export function groupedAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
   if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
-  if (["actor", "agent", "token", "person"].includes(namespace))
+  if (["actor", "agent", "token", "person", "invite"].includes(namespace))
     return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];
