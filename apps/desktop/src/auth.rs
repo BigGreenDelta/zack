@@ -292,6 +292,9 @@ impl State {
                 self.pending = None;
                 self.undo = None;
                 self.activity = crate::activity::Activity::default();
+                self.lists = crate::list_tools::Lists::default();
+                self.active_runs = None;
+                self.run_target = None;
                 self.flight = None;
                 self.palette = None;
                 self.picker = None;

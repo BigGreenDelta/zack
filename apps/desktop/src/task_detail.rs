@@ -240,7 +240,7 @@ impl State {
             .panel
             .as_ref()
             .map(|panel| Some(panel.task.num))
-            .or_else(|| (self.model.screen == crate::Screen::Team).then_some(None));
+            .or_else(|| self.model.data.is_some().then_some(None));
         if let Some(task) = target {
             if clock >= self.next_runs || Some(task) != self.run_target {
                 self.next_runs = clock + 30.0;

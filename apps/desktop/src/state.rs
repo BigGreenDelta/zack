@@ -86,6 +86,9 @@ pub struct Filter {
     pub weight: Option<&'static str>,
     pub priority: Option<Priority>,
     pub tag: Option<String>,
+    pub status: Option<Status>,
+    pub show_done: bool,
+    pub tier: Option<String>,
 }
 
 impl Filter {
@@ -106,6 +109,9 @@ pub struct Model {
     pub graph: bool,
     /// Inbox cards put back with "Später", in the order they were skipped.
     pub skipped: Vec<String>,
+    pub table: bool,
+    pub sort: Option<(crate::list_tools::Column, bool)>,
+    pub all_done: Vec<Task>,
 }
 
 impl Model {
@@ -117,6 +123,8 @@ impl Model {
         let mut tasks: Vec<_> = data
             .tasks
             .iter()
+            .chain(self.all_done.iter().filter(|_| self.screen == Screen::Alle && !self.board
+                && (self.filter.show_done || self.filter.status == Some(Status::Done))))
             .filter(|task| match self.screen {
                 Screen::Today => {
                     data.mine(task)
@@ -145,6 +153,11 @@ impl Model {
         } else {
             tasks.sort_by_key(|task| (self.group(task), std::cmp::Reverse(task.priority), task.num));
         }
+        if self.screen == Screen::Alle && self.table {
+            if let Some(sort) = self.sort {
+                tasks.sort_by(|a, b| crate::list_tools::compare(data, a, b, sort));
+            }
+        }
         tasks
     }
 
@@ -170,7 +183,10 @@ impl Model {
 
     fn matches(&self, data: &Snapshot, task: &Task) -> bool {
         let f = &self.filter;
-        f.person.as_ref().is_none_or(|handle| {
+        (self.board || f.status.is_none_or(|status| task.status == status))
+        && f.tier.as_ref().is_none_or(|tier| data.project(task).is_some_and(|p| p.tier.as_ref() == Some(tier)))
+        && f.person.as_ref().is_none_or(|handle| {
+            if handle == "__none" { return task.assignee_id.is_none() && task.assignee.is_none(); }
             data.actor(task.assignee_id.as_deref(), task.assignee.as_deref())
                 .is_some_and(|a| &a.handle == handle)
         }) && f.project.as_ref().is_none_or(|slug| {

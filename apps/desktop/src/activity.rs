@@ -108,6 +108,8 @@ impl Edit {
                 }
                 .into(),
             ),
+            Self::Extend(task) => (task.num, "Verlängert".into()),
+            Self::Restore(task, _) => (task.num, "Zurückgeholt".into()),
             _ => return None,
         };
         Some(format!("{action} · Z-{num}"))

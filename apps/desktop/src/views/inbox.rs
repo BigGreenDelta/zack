@@ -181,6 +181,9 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(24.0)
         .child(label(&task.title, CARD, text_1()).w_full().wrap());
+    if item.kind == InboxKind::Draft && task.source_id.is_some() {
+        content = content.child(label("aus einem Transkript", META, text_2()));
+    }
     match item.kind {
         InboxKind::Answer => {
             if let Some(options) = &task.options {
