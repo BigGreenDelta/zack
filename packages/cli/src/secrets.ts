@@ -29,16 +29,24 @@ export async function getCredential(credentials: Credentials, args: string[]) {
       console.log("Credential saved to the private file.");
       return;
     }
-    // No shell interpolation. The child receives the value in its environment only.
-    process.exitCode = await new Promise<number>((resolve, reject) => {
-      const child = spawn(command[0], command.slice(1), {
-        env: { ...process.env, [target]: result.value },
-        stdio: "inherit",
-        shell: false,
+    if (result.value.includes("\0"))
+      throw new Usage(
+        "A credential containing NUL cannot be delivered through the environment.",
+      );
+    // Both synchronous spawn validation and asynchronous OS errors may contain private inputs.
+    try {
+      process.exitCode = await new Promise<number>((resolve, reject) => {
+        const child = spawn(command[0], command.slice(1), {
+          env: { ...process.env, [target]: result.value },
+          stdio: "inherit",
+          shell: false,
+        });
+        child.once("error", reject);
+        child.once("exit", (code) => resolve(code ?? 1));
       });
-      child.once("error", reject);
-      child.once("exit", (code) => resolve(code ?? 1));
-    });
+    } catch {
+      throw new Error("Could not launch the command for credential delivery.");
+    }
   } catch (error) {
     if (output) {
       await output.close().catch(() => undefined);
