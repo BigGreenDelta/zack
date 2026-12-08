@@ -107,7 +107,15 @@ export function acceptsThinking(model: string, type: "between_tools") {
   if (caps) return !!caps.thinking?.types?.[type]?.supported;
   return model === pinnedModels.balanced;
 }
-const displayName = (id: string) => names.get(id) ?? id;
+/** The API's display name; before the first answer, "Claude Haiku 5.5" from the id. */
+const displayName = (id: string) => {
+  const known = names.get(id);
+  if (known) return known;
+  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/u.exec(id);
+  if (!match) return id;
+  const [, line, major, minor] = match;
+  return `Claude ${line[0].toUpperCase()}${line.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
+};
 
 /**
  * The model a tier uses now. The owner's override wins; otherwise the stored
