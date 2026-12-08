@@ -865,14 +865,16 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
 }
 
 fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, width: Option<u32>) -> (f32, El) {
-    let max_w = width.map_or(660.0, |w| (w as f32).clamp(180.0, 660.0));
+    // Never wider than the page column (inside the card's padding), however wide the picture is.
+    let avail = (state.wiki.reading_w.get() - 24.0).max(160.0);
+    let max_w = width.map_or(660.0, |w| (w as f32).clamp(180.0, 660.0)).min(avail);
     let id = doc::attachment_src(src).then(|| doc::file_id(src)).flatten();
     let (pic_h, media) = match id.and_then(|id| state.wiki.image(id).map(|img| (id, img))) {
         // An image from elsewhere does not load by itself (as on the web): a link to it.
         _ if id.is_none() => (36.0, external_image(src, eid)),
         Some((id, crate::wiki::Image::Ready(picture))) if picture.is_ready() => {
             let [w, h] = picture.size().unwrap_or([640, 360]);
-            let shown_w = (w as f32).min(max_w).max(120.0);
+            let shown_w = (w as f32).min(max_w).max(120.0f32.min(max_w));
             let ratio = w.max(1) as f32 / h.max(1) as f32;
             let shown_h = (shown_w / ratio).clamp(80.0, 520.0);
             let open = id.to_string();
