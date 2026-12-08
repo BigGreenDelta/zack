@@ -37,7 +37,9 @@ export const Route = createFileRoute("/willkommen")({
       {
         title: `${access.welcome[loaderData?.language ?? "de"].title} · Zack`,
       },
-      { name: "referrer", content: "no-referrer" },
+      // As the response header (tokenReferrer in auth.server): the browser
+      // must still name this origin on the button's POST.
+      { name: "referrer", content: "same-origin" },
       { name: "robots", content: "noindex" },
     ],
   }),

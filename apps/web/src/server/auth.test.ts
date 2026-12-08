@@ -203,7 +203,7 @@ it("mails one link and the code, and the page's button signs in once, in the ask
   const signedIn = await click(url, browser);
   expect(signedIn?.status).toBe(303);
   expect(signedIn?.headers.get("location")).toBe(`${origin}/team`);
-  expect(signedIn?.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(signedIn?.headers.get("referrer-policy")).toBe("same-origin");
   expect(session(signedIn)).toBe(true);
 
   const again = await click(url, browser);
@@ -240,6 +240,16 @@ it("leaves a forwarded link useless in any other browser", async () => {
   // The person's own click still works afterwards.
   const signedIn = await click(url, browser);
   expect(session(signedIn)).toBe(true);
+});
+
+it("lets the browser name the page's origin on the button's post", async () => {
+  // Under no-referrer a browser sends `Origin: null` with a form POST, and
+  // the origin check would refuse the person's own click.
+  const { browser, url } = await askForLink();
+  pageHeaders.length = 0;
+  expect(await bound(url, browser)).toBe(true);
+  expect(pageHeaders.at(-1)?.get("referrer-policy")).toBe("same-origin");
+  expect((await click(url, browser, "null"))?.status).toBe(403);
 });
 
 it("takes the click only from the page's own origin", async () => {
@@ -438,5 +448,5 @@ it("keeps the welcome page's lookup out of caches and referrers", async () => {
     expired: false,
   });
   expect(pageHeaders.at(-1)?.get("cache-control")).toBe("no-store");
-  expect(pageHeaders.at(-1)?.get("referrer-policy")).toBe("no-referrer");
+  expect(pageHeaders.at(-1)?.get("referrer-policy")).toBe("same-origin");
 });

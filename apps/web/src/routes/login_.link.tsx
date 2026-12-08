@@ -41,7 +41,9 @@ export const Route = createFileRoute("/login_/link")({
       {
         title: `${loaderData?.bound ? access.link.confirmTitle : access.link.title} · Zack`,
       },
-      { name: "referrer", content: "no-referrer" },
+      // As the response header (tokenReferrer in auth.server): the browser
+      // must still name this origin on the button's POST.
+      { name: "referrer", content: "same-origin" },
       { name: "robots", content: "noindex" },
     ],
   }),

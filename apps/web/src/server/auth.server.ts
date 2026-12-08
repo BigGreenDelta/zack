@@ -308,13 +308,20 @@ export async function sessionIdentity(
   };
 }
 
-const noReferrer = {
-  "referrer-policy": "no-referrer",
+/**
+ * The referrer policy of pages whose address carries a token: the address
+ * never leaves Zack's origin. Not no-referrer: under that policy a browser
+ * sends `Origin: null` with the page's form POST, and the origin check would
+ * refuse the person's own click.
+ */
+export const tokenReferrer = "same-origin";
+const privateHeaders = {
+  "referrer-policy": tokenReferrer,
   "cache-control": "no-store",
 };
 /** For pages whose address carries a token: never sent on, never cached. */
 export function privatePage() {
-  setResponseHeaders(new Headers(noReferrer));
+  setResponseHeaders(new Headers(privateHeaders));
 }
 
 /**
@@ -385,7 +392,7 @@ export async function linkSignIn(request: Request) {
   const next = safeNext(String(form?.get("next") ?? "/"));
   const expired = `/login?link=abgelaufen${next === "/" ? "" : `&next=${encodeURIComponent(next)}`}`;
   const clear = `${linkCookie()}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secureCookies() ? "; Secure" : ""}`;
-  const headers = new Headers(noReferrer);
+  const headers = new Headers(privateHeaders);
   headers.append("set-cookie", clear);
   // Claiming the binding and checking it is one statement, so two clicks
   // racing each other cannot both get through.
@@ -418,7 +425,7 @@ export async function linkSignIn(request: Request) {
     else headers.set(key, value);
   for (const cookie of response.headers.getSetCookie())
     headers.append("set-cookie", cookie);
-  for (const [key, value] of Object.entries(noReferrer))
+  for (const [key, value] of Object.entries(privateHeaders))
     headers.set(key, value);
   return new Response(null, { status: 303, headers });
 }
@@ -468,7 +475,10 @@ export async function invitationSignIn(request: Request) {
   const { db } = await getRuntime();
   const invitation = await redeemInvitation(db, token);
   const redirect = (location: string) =>
-    new Response(null, { status: 303, headers: { location, ...noReferrer } });
+    new Response(null, {
+      status: 303,
+      headers: { location, ...privateHeaders },
+    });
   if (invitation.status === "expired")
     return redirect(
       `/login?einladung=abgelaufen&email=${encodeURIComponent(invitation.email)}`,
@@ -483,7 +493,7 @@ export async function invitationSignIn(request: Request) {
       "/",
     );
     const headers = new Headers(response.headers);
-    for (const [key, value] of Object.entries(noReferrer))
+    for (const [key, value] of Object.entries(privateHeaders))
       headers.set(key, value);
     return new Response(null, { status: 303, headers });
   } catch {
