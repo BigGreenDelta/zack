@@ -5,7 +5,7 @@ pub fn help_scene(state: &mut State) {
     state.open_help(&mut Tx::default());
 }
 
-pub fn help(look: Look, (width, height): (f32, f32)) -> El {
+pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
     let modifier = if cfg!(target_os = "macos") {
         "⌘"
     } else {
@@ -13,12 +13,18 @@ pub fn help(look: Look, (width, height): (f32, f32)) -> El {
     };
     let mut groups = col().w_full().gap(10.0);
     for &(heading, items) in crate::shell::SHORTCUTS {
+        if heading == "Wiki" && !state.area_on("wiki") { continue; }
         let mut group = col()
             .key(format!("keys-{heading}"))
             .w_full()
             .gap(4.0)
             .child(section(heading, None));
         for &(key, meaning) in items {
+            let (key, meaning) = if key == "G V · G W · G M" && !state.area_on("wiki") {
+                ("G V · G M", "Verlauf, Agents")
+            } else {
+                (key, meaning)
+            };
             group = group.child(
                 row()
                     .w_full()
@@ -102,7 +108,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
             &icons::PLUS,
             State::open_composer,
         ));
-    for screen in Screen::NAV.into_iter().chain(Screen::MORE) {
+    for screen in Screen::NAV.into_iter().chain(Screen::MORE).filter(|screen| state.screen_visible(*screen)) {
         let caption = if screen == Screen::Inbox {
             let count = state.model.data.as_ref().map_or(0, |data| data.inbox.len());
             if count > 0 {

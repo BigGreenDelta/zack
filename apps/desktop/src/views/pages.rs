@@ -55,7 +55,7 @@ pub fn team(state: &State, look: Look) -> El {
             .min_h(0.0)
             .child(header("Team", Some(lede), Some(browser_button())))
             .child(scroller("team-grid").gap(14.0)
-                .children(super::task_detail::run_section(state, state.active_runs.as_ref(), true))
+                .children(state.area_on("runner").then(|| super::task_detail::run_section(state, state.active_runs.as_ref(), true)).flatten())
                 .child(row().w_full().px(8.0).gap(16.0).items_start().child(left).child(right))),
     )
 }
