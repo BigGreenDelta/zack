@@ -85,9 +85,18 @@ export function ProjectTasks({
 
   const sides: Side[] =
     focus === "produkt" ? ["produkt", "sales"] : ["sales", "produkt"];
+  const occupied = sides.filter((side) =>
+    groups.some((group) => group.tasks.some((t) => t.side === side)),
+  );
+  const visible = occupied.length ? occupied : [focus ?? "produkt"];
   return (
-    <div className="grid gap-x-8 gap-y-10 lg:grid-cols-2">
-      {sides.map((side) => {
+    <div
+      className={cx(
+        "grid gap-x-8 gap-y-3",
+        visible.length === 2 && "lg:grid-cols-2",
+      )}
+    >
+      {visible.map((side) => {
         const count = groups.reduce((n, g) => n + g.project.open[side], 0);
         const emphasized = !focus || focus === side;
         return (
@@ -98,7 +107,8 @@ export function ProjectTasks({
             onFocus={() => setActive(side)}
             className={cx(
               "min-w-0",
-              side === "sales" ? "lg:order-1" : "lg:order-2",
+              visible.length === 2 &&
+                (side === "sales" ? "lg:order-1" : "lg:order-2"),
             )}
           >
             <h2 className="flex h-9 items-center gap-2.5 border-b border-line text-title font-semibold">
@@ -122,7 +132,7 @@ export function ProjectTasks({
               <TaskList
                 sections={sections(groups, (t) => t.side === side)}
                 hideProject
-                keyboard={active === side}
+                keyboard={visible.length === 1 || active === side}
                 empty={<span className="text-text-3">Nichts offen.</span>}
                 footer={<AddTask project={project.slug} side={side} />}
               />
@@ -130,6 +140,11 @@ export function ProjectTasks({
           </section>
         );
       })}
+      {sides
+        .filter((side) => !visible.includes(side))
+        .map((side) => (
+          <AddTask key={side} project={project.slug} side={side} />
+        ))}
     </div>
   );
 }

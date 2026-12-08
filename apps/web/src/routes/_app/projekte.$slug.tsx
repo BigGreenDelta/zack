@@ -2,25 +2,26 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { ProjectAssets } from "../../asse/Overview";
 import { TaskGraph } from "../../graph/TaskGraph";
-import { ideaId } from "../../ideas/model";
-import { useIdeas } from "../../ideas/queries";
 import { useShortcut } from "../../keyboard/registry";
-import { ProjectHeader, StandCard } from "../../projects/ProjectHeader";
+import { ProjectBudget, ProjectOrigin } from "../../projects/ProjectGlance";
+import {
+  ProjectHeader,
+  type ProjectView,
+  StandCard,
+} from "../../projects/ProjectHeader";
 import { ProjectTasks, projectTasksQuery } from "../../projects/ProjectTasks";
 import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
-import { ProjectTime } from "../../time/TimeSettings";
 import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
-import { PageTabs } from "../../ui/PageTabs";
 import { docsQuery } from "../../wiki/actions";
 
 const tabs = [
   { id: "aufgaben", label: "Aufgaben" },
   { id: "timeline", label: "Timeline" },
   { id: "graph", label: "Graph" },
-] as const;
+] as const satisfies readonly { id: ProjectView; label: string }[];
 type Tab = (typeof tabs)[number]["id"];
 type ProjectSearch = { tab?: Exclude<Tab, "aufgaben"> };
 
@@ -53,7 +54,6 @@ function ProjectPage() {
   const { list, bySlug, byId, hue } = useProjects();
   const { openComposer } = useShell();
   const project = bySlug.get(slug);
-  const { data: linkedIdeas = [] } = useIdeas({ project: slug });
   const children = useMemo(
     () => (project ? list.filter((p) => p.parentId === project.id) : []),
     [list, project],
@@ -107,41 +107,23 @@ function ProjectPage() {
           children.reduce((n, child) => n + child.open.total, 0)
         }
         hue={hue(project.slug)}
-        tabs={
-          <PageTabs label="Ansicht" tabs={tabs} value={tab} onChange={show} />
-        }
+        views={{ tabs, value: tab, onChange: show }}
       />
-      <div className="mb-6">
-        <StandCard project={project} hue={hue(project.slug)} />
-        <ProjectTime project={project} />
-        {linkedIdeas.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
-            <span className="text-text-3">Herkunft aus Ideenbörse:</span>
-            {linkedIdeas.map((idea) => (
-              <Link
-                key={idea.id}
-                to="/ideen/$ref"
-                params={{ ref: ideaId(idea.num) }}
-                className="glass-tile inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] text-text transition-colors hover-fine:brightness-120"
-              >
-                <span className="font-mono text-[12px] text-text-3">
-                  {ideaId(idea.num)}
-                </span>
-                <span className="max-w-[260px] truncate font-medium">
-                  {idea.title}
-                </span>
-                <span className="text-[12px] text-minze">
-                  {idea.evidence.einsatz} Einsatz · {idea.evidence.total} Belege
-                </span>
-              </Link>
-            ))}
-          </div>
-        )}
-        <ProjectAssets slug={slug} />
-      </div>
+      {tab === "aufgaben" && (
+        <div className="mb-6">
+          <StandCard project={project} hue={hue(project.slug)} />
+          <ProjectBudget project={project} />
+          <ProjectOrigin slug={slug} />
+        </div>
+      )}
       <div role="tabpanel" aria-label={tabs.find((t) => t.id === tab)?.label}>
         {tab === "aufgaben" && (
-          <ProjectTasks project={project} subprojects={children} />
+          <>
+            <ProjectTasks project={project} subprojects={children} />
+            <div className="mt-8 empty:hidden">
+              <ProjectAssets slug={slug} />
+            </div>
+          </>
         )}
         {tab === "timeline" && (
           <Timeline project={project} subprojects={children} />

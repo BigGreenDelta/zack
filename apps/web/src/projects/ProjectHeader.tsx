@@ -1,60 +1,34 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type CSSProperties, type ReactNode, useState } from "react";
+import { type CSSProperties, useState } from "react";
 import { errorText } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
-import { terms, tierHint } from "../shell/terms";
-import { type Project, type Side, sideLabel, tierLabel } from "../tasks/model";
-import { ActorName, Avatar } from "../ui/Avatar";
+import { tierHint } from "../shell/terms";
+import { projectMoreViews } from "../shell/views";
+import { type Project, sideLabel, tierLabel } from "../tasks/model";
+import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
-import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { FieldMessage, Textarea } from "../ui/Input";
-import { IconChevron, IconPencil } from "../ui/icons";
-import { Menu } from "../ui/Menu";
+import { IconCheck, IconChevron, IconPencil } from "../ui/icons";
+import { Menu, type MenuEntry } from "../ui/Menu";
+import type { PageTab } from "../ui/PageTabs";
 import { Tooltip } from "../ui/Tooltip";
+import { ViewSwitcher } from "../ui/ViewSwitcher";
 import { docsQuery } from "../wiki/actions";
 import { useProjectActions } from "./data";
 import { ProjectSettings } from "./ProjectSettings";
 import { fade } from "./Stand";
-import { ageDays, ago, freshness, sinceLabel } from "./time";
+import { ago, freshness } from "./time";
 
 const STATUS_MAX = 600;
 
-/** Sales | Produkt as a two-button toggle; pressing the active side clears it. */
-function FocusToggle({ project }: { project: Project }) {
-  const actions = useProjectActions();
-  return (
-    <fieldset className="flex items-center gap-2">
-      <legend className="sr-only">Fokus</legend>
-      <Tooltip content={terms.fokus}>
-        <span className="text-meta text-text-2 max-sm:sr-only">Fokus</span>
-      </Tooltip>
-      <div className="segmented h-8 pointer-coarse:h-[38px]">
-        {(["sales", "produkt"] as Side[]).map((side) => {
-          const on = project.focus === side;
-          return (
-            <button
-              key={side}
-              type="button"
-              aria-pressed={on}
-              title={on ? "Fokus aufheben" : `Fokus auf ${sideLabel[side]}`}
-              onClick={() => void actions.setFocus(project, on ? null : side)}
-              className="segment px-3 outline-none focus-visible:outline-solid"
-            >
-              {sideLabel[side]}
-            </button>
-          );
-        })}
-      </div>
-    </fieldset>
-  );
-}
-
 /**
- * "Stand": the short, current state every agent reads before working.
- * Shows who set it and when; old text fades and says how old it is.
+ * "Stand": the short, current state every agent reads before working, as one
+ * quiet strip on the project page: the text (two lines at most), who wrote
+ * it and how old it is. Click it to write; Enter saves, Shift+Enter starts a
+ * new line, Esc leaves it as it was. Old text fades and says how old it is.
  */
 export function StandCard({
   project,
@@ -74,56 +48,36 @@ export function StandCard({
   const state = project.statusAt ? freshness(project.statusAt) : null;
   const editing = draft !== null;
 
-  const save = () => {
-    if (draft === null) return;
-    const text = draft.trim();
+  const save = (value: string) => {
+    const text = value.trim();
     if (text === (project.statusText ?? "")) return setDraft(null);
     setError(null);
     setDraft(null);
     actions.setStatus(project, text, me.id).catch((failure) => {
       setDraft(text);
-      setError(errorText(failure));
+      setError(`${errorText(failure)} Versuche es noch einmal.`);
     });
   };
 
   return (
     <section
-      aria-labelledby="stand-heading"
+      aria-label="Stand"
       style={{ "--h": hue } as CSSProperties}
-      className="glass-tile relative overflow-hidden rounded-[18px] px-5 pt-3.5 pb-4"
+      className="glass-tile relative overflow-hidden rounded-[16px]"
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_120%_at_0%_0%,color-mix(in_oklab,var(--h)_22%,transparent),transparent_70%)]"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_160%_at_0%_0%,color-mix(in_oklab,var(--h)_20%,transparent),transparent_70%)]"
       />
-      <div className="relative flex h-7 items-center gap-2">
-        <Tooltip content={terms.stand}>
-          <h2
-            id="stand-heading"
-            className="text-eyebrow font-semibold text-text-2"
-          >
-            Stand
-          </h2>
-        </Tooltip>
-        {!editing && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-mr-2 ml-auto"
-            onClick={() => setDraft(project.statusText ?? "")}
-          >
-            {project.statusText ? "Aktualisieren" : "Stand setzen"}
-          </Button>
-        )}
-      </div>
       {editing ? (
-        <div className="relative mt-1">
+        <div className="relative p-2.5">
           <Textarea
             autoFocus
             value={draft}
+            maxLength={STATUS_MAX}
             aria-label="Stand des Projekts"
             aria-invalid={error ? true : undefined}
-            placeholder="Was ist gerade der Stand? Kurz, für Menschen und Agents."
+            placeholder="Was läuft gerade? Ein, zwei Sätze, für Menschen und Agents."
             onChange={(event) => {
               setDraft(event.target.value);
               setError(null);
@@ -137,7 +91,7 @@ export function StandCard({
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
-                save();
+                save(event.currentTarget.value);
               }
               if (event.key === "Escape") {
                 event.preventDefault();
@@ -146,69 +100,45 @@ export function StandCard({
                 setDraft(null);
               }
             }}
-            className="min-h-[88px] text-body"
+            onBlur={(event) => save(event.currentTarget.value)}
+            className="min-h-[44px] text-body"
           />
           <FieldMessage>{error}</FieldMessage>
-          <div className="mt-2 flex items-center gap-2">
-            <span
-              className={cx(
-                "text-meta tabular",
-                draft.length > STATUS_MAX ? "text-danger" : "text-text-3",
-              )}
-            >
-              {draft.length}/{STATUS_MAX}
-            </span>
-            <span className="text-meta text-text-3 max-sm:hidden">
-              · Enter speichert, Shift+Enter neue Zeile
-            </span>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="ml-auto"
-              onClick={() => {
-                setError(null);
-                setDraft(null);
-              }}
-            >
-              Abbrechen
-            </Button>
-            <Button size="sm" variant="primary" onClick={save}>
-              Speichern
-            </Button>
-          </div>
         </div>
-      ) : project.statusText && project.statusAt && state ? (
-        <>
-          <p
-            className={cx(
-              "relative mt-1 max-w-[68ch] text-lede whitespace-pre-line",
-              state === "fresh" ? "text-text" : fade[state],
-            )}
-          >
-            {project.statusText}
-          </p>
-          <p className="relative mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-text-3">
-            {author && (
-              <Avatar actor={author} size="xs" me={author.id === me.id} />
-            )}
-            {author && <ActorName actor={author} className="text-text-2" />}
-            {author && <span aria-hidden="true">·</span>}
-            <time dateTime={project.statusAt} suppressHydrationWarning>
-              {ago(project.statusAt)}
-            </time>
-            {state === "stale" && (
-              <span className="text-text-2">
-                · Seit {sinceLabel(ageDays(project.statusAt))} nicht
-                aktualisiert
-              </span>
-            )}
-          </p>
-        </>
       ) : (
-        <p className="relative mt-1 text-body text-text-2">
-          Noch kein Stand. Ein, zwei Sätze, was gerade läuft, helfen jedem
-          Agent.
-        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setError(null);
+            setDraft(project.statusText ?? "");
+          }}
+          title="Stand schreiben"
+          className="press relative flex min-h-12 w-full items-start gap-3 rounded-[16px] px-4 py-3 text-left outline-none focus-visible:outline-solid pointer-coarse:min-h-14"
+        >
+          {project.statusText && project.statusAt && state ? (
+            <>
+              <span
+                className={cx(
+                  "line-clamp-2 min-w-0 flex-1 text-body whitespace-pre-line",
+                  state === "fresh" ? "text-text" : fade[state],
+                )}
+              >
+                {project.statusText}
+              </span>
+              <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-meta text-text-3">
+                {author && (
+                  <Avatar actor={author} size="xs" me={author.id === me.id} />
+                )}
+                <time dateTime={project.statusAt} suppressHydrationWarning>
+                  {ago(project.statusAt)}
+                  {state === "stale" && " · veraltet"}
+                </time>
+              </span>
+            </>
+          ) : (
+            <span className="text-body text-text-3">Stand schreiben …</span>
+          )}
+        </button>
       )}
     </section>
   );
@@ -224,16 +154,43 @@ export function ProjectHeader({
   parent,
   open,
   hue,
-  tabs,
+  views,
 }: {
   project: Project;
   parent?: Project;
   open: number;
   /** The project's bead hue. */
   hue?: string;
-  tabs?: ReactNode;
+  /** The page's views: tabs, the open one, and how to change it. */
+  views: {
+    tabs: readonly PageTab<ProjectView>[];
+    value: ProjectView;
+    onChange: (view: ProjectView) => void;
+  };
 }) {
   const [editing, setEditing] = useState(false);
+  const actions = useProjectActions();
+  // Everything that is not tasks or timeline sits in one menu at the end of
+  // the tabs: the graph, the focus of a product, the settings.
+  const menu: MenuEntry[] = [
+    ...(project.tier === "produkt"
+      ? (["sales", "produkt"] as const).map((side) => ({
+          label: `Fokus auf ${sideLabel[side]}`,
+          icon: project.focus === side ? <IconCheck size={14} /> : undefined,
+          onSelect: () =>
+            void actions.setFocus(
+              project,
+              project.focus === side ? null : side,
+            ),
+        }))
+      : []),
+    ...(project.tier === "produkt" ? (["separator"] as const) : []),
+    {
+      label: "Bearbeiten",
+      icon: <IconPencil size={14} />,
+      onSelect: () => setEditing(true),
+    },
+  ];
   return (
     <>
       <PageHeader
@@ -268,20 +225,17 @@ export function ProjectHeader({
             <ProjectDocs project={project} />
           </span>
         }
-        actions={
-          <>
-            {project.tier === "produkt" && <FocusToggle project={project} />}
-            <Button
-              icon={<IconPencil size={14} />}
-              onClick={() => setEditing(true)}
-              aria-label={`${project.name} bearbeiten`}
-              className="max-sm:aspect-square max-sm:px-0 max-sm:[&>span]:sr-only"
-            >
-              <span>Bearbeiten</span>
-            </Button>
-          </>
+        tabs={
+          <ViewSwitcher
+            label="Ansicht"
+            tabs={views.tabs}
+            value={views.value}
+            onChange={views.onChange}
+            secondary={projectMoreViews}
+            moreLabel={null}
+            extraItems={menu}
+          />
         }
-        tabs={tabs}
       />
       <ProjectSettings
         project={project}
@@ -328,3 +282,5 @@ function ProjectDocs({ project }: { project: Project }) {
     </>
   );
 }
+
+export type ProjectView = "aufgaben" | "timeline" | "graph";
