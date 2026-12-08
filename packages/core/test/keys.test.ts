@@ -244,7 +244,9 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
       ...names.slice(0, 4),
     ];
     expect(await runKey(b, names.slice(0, 4), cmd)).toBe(0);
-    expect(JSON.stringify(stdout.mock.calls)).toContain("[hidden]");
+    expect(
+      stdout.mock.calls.map(([chunk]) => chunk.toString()).join(""),
+    ).toContain("[hidden]");
     await a("key.set", { name: "SPEECH_KEY", credential: canary + "\0" });
     await expect(runKey(b, ["sprache"], cmd)).rejects.toThrow(
       /^A value contains a NUL byte/,
@@ -304,6 +306,20 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
       ),
     ).toBe(true);
     await b("key.fetch", { names: ["sprache"] });
+    await a("key.grant", { bundle: "staging", person: member.handle });
+    await a("key.grant", { bundle: "staging", role: "member" });
+    const direct = await a("key.revoke", {
+      bundle: "staging",
+      person: member.handle,
+    });
+    expect(direct.remainingAccess).toEqual([
+      { person: member.handle, via: ["role member", "group Entwicklung"] },
+    ]);
+    const role = await a("key.revoke", { bundle: "staging", role: "member" });
+    expect(role.remainingAccess).toContainEqual({
+      person: member.handle,
+      via: ["group Entwicklung"],
+    });
     expect(
       (
         await a("key.revoke", { bundle: "staging", group: "Entwicklung" })
@@ -336,8 +352,8 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
       JSON.stringify([
         trace,
         pushes,
-        stdout.mock.calls,
-        stderr.mock.calls,
+        stdout.mock.calls.map(([chunk]) => chunk.toString()),
+        stderr.mock.calls.map(([chunk]) => chunk.toString()),
         logs.map((s) => s.mock.calls),
       ]),
     ).not.toContain(canary);
@@ -371,6 +387,11 @@ it("binds encrypted versions to their workspace and name, rewraps without rewrit
   if (!old) throw new Error("Missing test wrapping key.");
   vi.stubEnv("ZACK_PREVIOUS_REQUEST_SECRET_KEY", old);
   vi.stubEnv("ZACK_REQUEST_SECRET_KEY", randomBytes(32).toString("base64"));
+  vi.stubEnv("ZACK_PREVIOUS_REQUEST_SECRET_KEY", "bad");
+  await expect(a("key.rewrap", {})).rejects.toThrow(
+    "ZACK_PREVIOUS_REQUEST_SECRET_KEY",
+  );
+  vi.stubEnv("ZACK_PREVIOUS_REQUEST_SECRET_KEY", old);
   expect((await a("key.rewrap", {})).rewrapped).toBeGreaterThan(2);
   vi.stubEnv("ZACK_PREVIOUS_REQUEST_SECRET_KEY", "");
   const fresh = await database.db.query.keyVersion.findFirst({

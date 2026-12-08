@@ -371,8 +371,6 @@ export const ask = defineOp({
           deadline: new Date(+ctx.now + 86400000).toISOString(),
         },
         scope: {
-          variables: bundle.variables,
-          rotationUrl: bundle.rotationUrl,
           workerId: run?.workerId ?? null,
           needsOwner,
         },

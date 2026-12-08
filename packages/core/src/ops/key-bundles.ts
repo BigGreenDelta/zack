@@ -31,7 +31,7 @@ export const variable = z
   .regex(/^[A-Z][A-Z0-9_]{0,79}$/)
   .refine(
     (v) =>
-      !/^(?:OP_|ZACK_|LD_|DYLD_|NODE_|BUN_|PYTHON|BASH|GIT_|SSH_|PATH$|HOME$|ENV$|SHELL$)/.test(
+      !/^(?:OP_|ZACK_|LD_|DYLD_|NODE_|BUN_|PYTHON|BASH|GIT_|SSH_|NPM_CONFIG_|PERL5OPT$|RUBYOPT$|JAVA_TOOL_OPTIONS$|GLIBC_TUNABLES$|GCONV_PATH$|PROMPT_COMMAND$|PATH$|HOME$|ENV$|SHELL$)/.test(
         v,
       ),
     "Choose an application variable name.",
@@ -139,24 +139,35 @@ function validateAliases(aliases: Record<string, string>, variables: string[]) {
   if (Object.values(aliases).some((name) => !variables.includes(name)))
     validation("A service alias must identify a variable in this bundle.");
 }
+type Bundle = typeof keyBundle.$inferSelect;
+type Person = typeof actor.$inferSelect;
+async function grantedGroups(ctx: RunContext, bundle: Bundle) {
+  return bundle.groups.length
+    ? ctx.db.select().from(keyGroup).where(inArray(keyGroup.id, bundle.groups))
+    : [];
+}
+function standingPaths(
+  bundle: Bundle,
+  person: Person,
+  groups: (typeof keyGroup.$inferSelect)[],
+) {
+  if (person.disabledAt || bundle.archivedAt) return [];
+  const paths: string[] = [];
+  if (person.id === bundle.ownerId) paths.push("bundle owner");
+  if (bundle.standing.includes(person.id)) paths.push("person");
+  if (bundle.roles.includes(person.role)) paths.push("role " + person.role);
+  for (const group of groups)
+    if (group.members.includes(person.id)) paths.push("group " + group.name);
+  return paths;
+}
 export async function standing(
   ctx: RunContext,
-  bundle: typeof keyBundle.$inferSelect,
-  person: typeof actor.$inferSelect,
+  bundle: Bundle,
+  person: Person,
 ) {
-  if (person.disabledAt) return false;
-  if (
-    person.id === bundle.ownerId ||
-    bundle.standing.includes(person.id) ||
-    bundle.roles.includes(person.role)
-  )
-    return true;
-  if (!bundle.groups.length) return false;
-  const groups = await ctx.db
-    .select()
-    .from(keyGroup)
-    .where(inArray(keyGroup.id, bundle.groups));
-  return groups.some((group) => group.members.includes(person.id));
+  return (
+    standingPaths(bundle, person, await grantedGroups(ctx, bundle)).length > 0
+  );
 }
 const groups = defineOp({
   name: "key.groups",
@@ -273,13 +284,13 @@ const revoke = defineOp({
   mcp: "code-only",
   kind: "write",
   summary:
-    "Withdraw standing access and outstanding grants. Rotate upstream values.",
+    "Remove one access path and end outstanding grants. List remaining paths per person and fetched values to rotate.",
   positional: ["bundle", "person"],
   input: who,
   async handler(ctx, input) {
     const bundle = await bundleByName(ctx, input.bundle, true);
     const { field, value, people } = await subject(ctx, input);
-    await ctx.audit.update("key_bundle", bundle, {
+    const updated = await ctx.audit.update("key_bundle", bundle, {
       [field]: bundle[field].filter((id) => id !== value),
     });
     const leases = await ctx.db
@@ -306,7 +317,16 @@ const revoke = defineOp({
           inArray(keyAccess.actorId, people),
         ),
       );
+    const affected = await ctx.db
+      .select()
+      .from(actor)
+      .where(inArray(actor.id, people));
+    const groups = await grantedGroups(ctx, updated);
     return {
+      remainingAccess: affected.map((person) => ({
+        person: person.handle,
+        via: standingPaths(updated, person, groups),
+      })),
       rotate: [
         ...new Set([
           ...leases.flatMap((l) => l.fetched),

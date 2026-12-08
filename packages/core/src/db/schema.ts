@@ -1794,8 +1794,6 @@ export const keyLease = pgTable("key_lease", {
   id: uuid("id").primaryKey(),
   scope: jsonb("scope")
     .$type<{
-      variables: string[];
-      rotationUrl: string | null;
       workerId: string | null;
       needsOwner: boolean;
     }>()

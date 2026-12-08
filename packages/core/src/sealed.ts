@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { conflict } from "./errors.ts";
 
-function decode(value: string) {
+function decode(value: string, setting = "ZACK_REQUEST_SECRET_KEY") {
   const bytes = Buffer.from(value, "base64");
   if (
     bytes.length !== 32 ||
@@ -9,7 +9,7 @@ function decode(value: string) {
       value.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "")
   )
     conflict(
-      "Configure ZACK_REQUEST_SECRET_KEY with 32 random bytes encoded as base64 to enable secure storage.",
+      `Configure ${setting} with 32 random bytes encoded as base64 to enable secure storage.`,
     );
   return bytes;
 }
@@ -39,8 +39,9 @@ export function openServer(aad: Buffer, sealed: string) {
   } catch {
     const old = process.env.ZACK_PREVIOUS_REQUEST_SECRET_KEY;
     if (old) {
+      const previous = decode(old, "ZACK_PREVIOUS_REQUEST_SECRET_KEY");
       try {
-        return unseal(decode(old), aad, sealed);
+        return unseal(previous, aad, sealed);
       } catch {
         /* fail closed */
       }

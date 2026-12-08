@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { forbidden, found } from "../errors.ts";
 import { defineOp } from "./define.ts";
+import { variable } from "./key-bundles.ts";
 import { activeGrants, approvedKey } from "./key-grants.ts";
 import { countAttempt, readValue, versionsOf } from "./key-values.ts";
 import { requestLine } from "./request-text.ts";
@@ -33,6 +34,7 @@ export const fetchKeys = defineOp({
         inputName,
         input.machine,
       );
+      variable.parse(name); // Also protect grants created before a name was reserved.
       const row = found((await versionsOf(ctx, bundle, name))[0], "Key value");
       values[name] = await readValue(ctx, row);
       const names = fetched.get(lease.id) ?? new Set(lease.fetched);
