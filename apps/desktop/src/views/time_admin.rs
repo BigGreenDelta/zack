@@ -721,208 +721,9 @@ pub fn team_view(state: &State) -> El {
         .map(|a| a.findings.clone())
         .unwrap_or_default();
 
-    // 1. Freigaben card stack (zeit-design.md)
-    let stack = state.time_pending_stack();
-    let clean_count = stack
-        .iter()
-        .filter(|w| {
-            w.person
-                .as_ref()
-                .is_some_and(|h| !all_findings.iter().any(|f| f.people.contains(h)))
-        })
-        .count();
-
-    let stack_action = (clean_count > 0).then(|| {
-        ghost(
-            "team-approve-all-clean",
-            &format!("Alle ohne Auffälligkeiten freigeben ({clean_count})"),
-            None,
-            State::time_approve_all_clean,
-        )
-        .disabled(state.pending.is_some())
-    });
-
-    let stack_body = if stack.is_empty() {
-        quiet("Keine eingereichte Woche wartet auf Freigabe.")
-    } else {
-        let top = &stack[0];
-        let handle = top.person.clone().unwrap_or_default();
-        let profile = data.and_then(|d| d.actor(None, Some(&handle)));
-        let person_name = profile
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| handle.clone());
-        let person_ov = t
-            .overview
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .and_then(|ov| ov.people.iter().find(|p| p.handle == handle));
-        let target = state.time_team_target(&handle);
-        let hrs_text = person_ov
-            .map(|p| {
-                if let Some((target_secs, _)) = target.filter(|(t, _)| *t > 0) {
-                    format!(
-                        "{} von {} Std.",
-                        format_duration(p.seconds, false),
-                        format_duration(target_secs, false)
-                    )
-                } else {
-                    format!("{} Std.", format_duration(p.seconds, false))
-                }
-            })
-            .unwrap_or_else(|| "Eingereicht".into());
-        let person_findings: Vec<&Finding> = all_findings
-            .iter()
-            .filter(|f| f.people.contains(&handle))
-            .take(3)
-            .collect();
-
-        // 7 mini day bars (Mo–So)
-        let mut mini_bars = row().w_full().gap(4.0).h(22.0).items_end();
-        let days_missing: Vec<&str> = person_ov
-            .map(|p| p.days_without_time.iter().filter_map(|d| d.as_deref()).collect())
-            .unwrap_or_default();
-        for idx in 0..7usize {
-            let d = plus_days(&top.week, idx as i64);
-            let missing = days_missing.contains(&d.as_str());
-            let fill_h = if idx >= 5 {
-                4.0
-            } else if missing {
-                5.0
-            } else {
-                18.0
-            };
-            mini_bars = mini_bars.child(
-                el().grow(1.0)
-                    .h(fill_h)
-                    .radius(4.0)
-                    .fill(if missing {
-                        glut().alpha(0.55)
-                    } else if idx >= 5 {
-                        fill_2()
-                    } else {
-                        strom().alpha(0.75)
-                    }),
-            );
-        }
-
-        let review_actor = handle.clone();
-        let review_week = top.week.clone();
-
-        let mut card = tile(
-            col()
-                .key(format!("approval-card-{}", top.id))
-                .w_full()
-                .padding(16.0)
-                .gap(12.0)
-                .radius(18.0),
-        )
-        .border(1.0, strom().alpha(0.28))
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(avatar(profile, 34.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(label(
-                            format!("{person_name} · KW {}", iso_week_number(&top.week)),
-                            TITLE,
-                            text_1(),
-                        ))
-                        .child(label(
-                            format!("{hrs_text} · Karte 1 von {}", stack.len()),
-                            META,
-                            text_2(),
-                        )),
-                )
-                .child(ghost(
-                    "approval-card-details",
-                    "Woche prüfen",
-                    None,
-                    move |s: &mut State, _| {
-                        s.time_open_review(review_actor.clone(), review_week.clone());
-                    },
-                )),
-        )
-        .child(mini_bars);
-
-        for f in &person_findings {
-            let dot = if f.severity == "error" { glut() } else { bernstein() };
-            card = card.child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(bead(dot, 6.0))
-                    .child(label(finding_text(f), META, text_2()).wrap().grow(1.0)),
-            );
-        }
-
-        if let Some(rej) = &t.reject_card {
-            card = card.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        input(
-                            rej,
-                            "team-reject-card-input",
-                            "Begründung",
-                            "Grund für die Rückgabe (Enter sendet) …",
-                        )
-                        .grow(1.0)
-                        .on_edit(|s: &mut State| s.time.team.reject_card.as_mut().unwrap())
-                        .on_submit(State::time_submit_card_reject),
-                    )
-                    .child(primary(
-                        state,
-                        "team-reject-card-send",
-                        "Zurückgeben",
-                        128.0,
-                        State::time_submit_card_reject,
-                    )),
-            );
-        } else {
-            card = card.child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        primary(
-                            state,
-                            "approval-card-approve",
-                            "Freigeben →",
-                            132.0,
-                            State::time_approve_top_card,
-                        )
-                        .disabled(state.pending.is_some()),
-                    )
-                    .child(ghost(
-                        "approval-card-reject",
-                        "← Zurückgeben",
-                        None,
-                        |s: &mut State, tx| {
-                            s.time.team.reject_card = Some(TextEdit::default());
-                            tx.focus("team-reject-card-input", true);
-                        },
-                    ))
-                    .child(ghost(
-                        "approval-card-later",
-                        "↓ Später",
-                        None,
-                        |s: &mut State, _| s.time_skip_top_approval(),
-                    )),
-            );
-        }
-        card
-    };
-
-    page = page.child(time_section(Some("Freigaben"), stack_action, stack_body));
+    // 1. Freigaben: submitted weeks one card at a time, like the Inbox (`Sweep.tsx`)
+    let _ = &all_findings;
+    page = page.child(freigaben(state));
 
     // 2. People this week (with quiet period selector)
     let picker = range_picker(
@@ -1172,6 +973,190 @@ pub fn team_view(state: &State) -> El {
     page
 }
 
+/// Freigaben (`Sweep.tsx`): → approves, ← gives back with one line, ↓ is later.
+/// Clean weeks go in one sweep.
+fn freigaben(state: &State) -> El {
+    let t = &state.time.team;
+    let data = state.model.data.as_ref();
+    let stack: Vec<PendingWeek> = state.time_pending_stack().into_iter().filter(|w| w.person.is_some()).collect();
+    let clean = state.time_clean_weeks().len();
+    let mut head = row()
+        .w_full()
+        .flex_wrap()
+        .gap(8.0)
+        .px(4.0)
+        .center_y()
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .grow(1.0)
+                .child(label("Freigaben", TITLE, text_1()))
+                .child(label(stack.len().to_string(), MONO, text_2())),
+        );
+    if clean > 1 {
+        head = head.child(
+            ghost(
+                "team-approve-all-clean",
+                &format!("Alle ohne Auffälligkeiten freigeben ({clean})"),
+                None,
+                State::time_approve_clean,
+            )
+            .disabled(state.pending.is_some()),
+        );
+    }
+    let section = col().key("team-freigaben").w_full().gap(12.0).child(head);
+    let Some(top) = stack.first() else {
+        return section.child(quiet("Keine Woche wartet auf Freigabe."));
+    };
+    let handle = top.person.clone().unwrap_or_default();
+    let profile = data.and_then(|d| d.actor(None, Some(&handle)));
+    let name = profile.map(|a| a.name.clone()).unwrap_or_else(|| handle.clone());
+    let sheet = state.time_card_sheet(&handle, &top.week);
+    let findings = state.time_stack_findings(&handle, &top.week);
+    let rest = stack.len() - 1;
+    // Target hours show only for people who set them.
+    let targets = sheet.and_then(|s| s.target.clone());
+    let target: Option<i64> = targets.as_ref().map(|t| t.iter().sum());
+    let max = targets
+        .iter()
+        .flatten()
+        .chain(sheet.map(|s| &s.day_totals[..]).unwrap_or(&[]))
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let mut totals = col().items_end().child(label(
+        sheet.map(|s| format_duration(s.total_seconds, false)).unwrap_or_else(|| "–".into()),
+        CARD,
+        text_1(),
+    ));
+    if let Some(target) = target {
+        totals = totals.child(label(format!("von {}", format_duration(target, false)), MONO, text_2()));
+    }
+    const SHORT: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+    let mut bars = row().w_full().h(64.0).gap(8.0).items_end();
+    for (i, short) in SHORT.iter().enumerate() {
+        let seconds = sheet.and_then(|s| s.day_totals.get(i).copied()).unwrap_or(0);
+        let day_target = targets.as_ref().and_then(|t| t.get(i).copied()).unwrap_or(0);
+        let empty_target = day_target > 0 && seconds == 0;
+        let value = if seconds > 0 { seconds as f32 } else if day_target > 0 { max * 0.22 } else { 0.0 };
+        let height = (44.0 * value / max).max(if empty_target { 10.0 } else { 2.0 });
+        let bar = el().w_full().max_w(28.0).h(height).radius(4.0);
+        let bar = if empty_target { bar.border(1.0, text_3().alpha(0.6)) } else { bar.fill(strom().alpha(0.45)) };
+        bars = bars.child(
+            col()
+                .grow(1.0)
+                .h_full()
+                .gap(4.0)
+                .items_center()
+                .justify_end()
+                .child(bar)
+                .child(label(*short, KEY, text_3())),
+        );
+    }
+    let mut card = tile(
+        col()
+            .key(format!("approval-card-{}", top.id))
+            .w_full()
+            .padding(20.0)
+            .gap(16.0)
+            .radius(22.0),
+    )
+    .border(1.0, Color::WHITE.alpha(0.09))
+    .child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(avatar(profile, 36.0))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(label(&name, TITLE, text_1()).truncate())
+                    .child(label(
+                        if rest > 0 {
+                            format!("KW {} · noch {rest} danach", iso_week_number(&top.week))
+                        } else {
+                            format!("KW {}", iso_week_number(&top.week))
+                        },
+                        META,
+                        text_2(),
+                    )),
+            )
+            .child(totals),
+    )
+    .child(bars);
+    card = card.child(match &findings {
+        None => label("Wird geprüft …", META, text_3()),
+        Some(list) if list.is_empty() => label("Keine Auffälligkeiten.", META, minze()),
+        Some(list) => {
+            let mut items = col().w_full().gap(4.0);
+            for f in list.iter().take(3) {
+                items = items.child(label(finding_text(f), META, bernstein()).wrap());
+            }
+            if list.len() > 3 {
+                items = items.child(label(format!("und {} weitere", list.len() - 3), META, text_2()));
+            }
+            items
+        }
+    });
+    if let Some(note) = &t.reject_card {
+        card = card.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    input(note, "team-reject-card-input", "Was soll geprüft werden?", "Was soll geprüft werden?")
+                        .grow(1.0)
+                        .on_edit(|s: &mut State| s.time.team.reject_card.get_or_insert_with(TextEdit::default))
+                        .on_submit(|s: &mut State, tx| s.time_reject_card(tx)),
+                )
+                .child(
+                    ghost("team-reject-card-send", "Zurückgeben", None, |s: &mut State, tx| s.time_reject_card(tx))
+                        .disabled(state.pending.is_some() || note.text.trim().is_empty()),
+                ),
+        );
+    }
+    let (review_actor, review_week) = (handle.clone(), top.week.clone());
+    let busy = state.pending.is_some();
+    let mut decide = row().gap(6.0).flex_wrap().center_y();
+    if t.reject_card.is_none() {
+        decide = decide.child(
+            ghost("approval-card-reject", "Zurückgeben", None, |s: &mut State, tx| {
+                s.time.team.reject_card = Some(TextEdit::default());
+                tx.focus("team-reject-card-input", true);
+            })
+            .disabled(busy)
+            .child(keycap("←")),
+        );
+    }
+    decide = decide
+        .child(ghost("approval-card-later", "Später", None, |s: &mut State, _| s.time_later_card()).disabled(busy).child(keycap("↓")))
+        .child(
+            primary(state, "approval-card-approve", "Freigeben →", 132.0, State::time_approve_card)
+                .disabled(busy || sheet.is_none()),
+        );
+    card = card.child(
+        row()
+            .w_full()
+            .flex_wrap()
+            .gap(8.0)
+            .center_y()
+            .child(
+                ghost("approval-card-details", "Alle Einträge", None, move |s: &mut State, _| {
+                    s.time_open_review(review_actor.clone(), review_week.clone());
+                })
+                .grow(0.0),
+            )
+            .child(el().grow(1.0))
+            .child(decide),
+    );
+    section.child(card)
+}
+
 pub fn week_review_modal(state: &State, review: &WeekReviewState, look: Look) -> El {
     let person_name = state
         .model
@@ -1347,82 +1332,369 @@ pub fn finding_detail_modal(state: &State, detail: &FindingDetailState, look: Lo
 // BillingView (`Billing.tsx`, owner-only)
 // ---------------------------------------------------------------------------
 
+/// Abrechnung as the web's `Billing.tsx`: the number first, the picked client
+/// opens in place with its invoice and the single entries, then budgets and
+/// what was billed.
 pub fn billing_view(state: &State) -> El {
-    let today = state.time_today();
-    let zone = state.time_zone();
     let b = &state.time.billing;
-    let (_, _, valid) = state.time_billing_range();
-    let currency = state
-        .time
-        .settings
-        .as_ref()
-        .map(|s| s.currency.as_str())
-        .unwrap_or("EUR");
+    let currency = billing_currency(state);
+    let rows = state.time_open_clients();
+    let mut money = col()
+        .key("billing-hero")
+        .w_full()
+        .px(4.0)
+        .gap(2.0)
+        .child(label("Offen zur Abrechnung", META, text_2()));
+    match &b.open_by_client {
+        Some(Ok(open)) => {
+            money = money
+                .child(label(format_money(open.totals.amount_cents.unwrap_or(0), Some(currency)), PAGE, text_1()))
+                .child(label(
+                    format!(
+                        "{} Std. bei {} {}",
+                        format_decimal_hours(open.totals.rounded_seconds),
+                        rows.len(),
+                        if rows.len() == 1 { "Kunde" } else { "Kunden" }
+                    ),
+                    META,
+                    text_2(),
+                ));
+        }
+        Some(Err(err)) => money = money.child(label(err.one_line(), META, glut()).wrap()),
+        None => money = money.child(label("…", PAGE, text_2())),
+    }
+    let mut list = col().key("billing-clients").w_full().gap(4.0);
+    for client in &rows {
+        let Some(id) = client.key.clone() else { continue };
+        let picked = b.customer.as_deref() == Some(id.as_str());
+        let pick = id.clone();
+        list = list.child(
+            tile(
+                el().key(format!("billing-client-{id}"))
+                    .role("button")
+                    .label(&client.label)
+                    .focusable(true)
+                    .press_on_return()
+                    .w_full()
+                    .min_h(56.0)
+                    .px(16.0)
+                    .py(10.0)
+                    .radius(14.0)
+                    .on_press_tx(move |s: &mut State, _| s.time_pick_client(pick.clone())),
+            )
+            .border(1.0, if picked { strom().alpha(0.45) } else { Color::WHITE.alpha(0.07) })
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(label(&client.label, STRONG, text_1()).truncate())
+                            .child(label(format!("{} Std.", format_decimal_hours(client.rounded_seconds)), META, text_2())),
+                    )
+                    .child(label(format_money(client.amount_cents.unwrap_or(0), Some(currency)), CARD, text_1())),
+            ),
+        );
+        if picked {
+            list = list.child(
+                col()
+                    .w_full()
+                    .gap(12.0)
+                    .pt(4.0)
+                    .pb(12.0)
+                    .child(invoice_block(state, &id))
+                    .child(entries_fold(state)),
+            );
+        }
+    }
+    if matches!(b.open_by_client, Some(Ok(_))) && rows.is_empty() {
+        list = list.child(quiet("Alles abgerechnet."));
+    }
+    col()
+        .w_full()
+        .gap(24.0)
+        .child(col().key("billing-open").w_full().gap(12.0).child(money).child(list))
+        .children(budgets_section(state))
+        .child(past_invoices(state))
+}
 
-    let pending: &[TimeEntry] = b
-        .open_page
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .map(|p| &p.entries[..])
-        .unwrap_or(&[]);
+fn billing_currency(state: &State) -> &str {
+    state.time.settings.as_ref().map(|s| s.currency.as_str()).unwrap_or("EUR")
+}
 
-    // 1. The number first: "Offen 12.430,00 €" over everything not invoiced
-    let open_total_cents: i64 = pending.iter().map(|e| e.amount_cents.unwrap_or(0)).sum();
-    let open_total_secs: i64 = pending.iter().map(|e| e.rounded_seconds).sum();
+/// Hours as an invoice shows them, from the draft's decimal hours.
+fn draft_hours(hours: f64) -> String {
+    format_decimal_hours((hours * 3600.0).round() as i64)
+}
 
-    let mut hero = tile(
-        col()
-            .key("billing-hero")
-            .w_full()
-            .padding(18.0)
-            .gap(10.0)
-            .radius(18.0),
-    )
-    .child(
+/// One client's invoice, ready (`Invoice.tsx`): the positions as the invoice shows them,
+/// what is missing (asked here, once), and the ways out.
+fn invoice_block(state: &State, client: &str) -> El {
+    let b = &state.time.billing;
+    let draft = b.draft.as_ref().filter(|(c, _)| c == client).map(|(_, d)| d);
+    let d = match draft {
+        None => return quiet("…"),
+        Some(Err(err)) => return label(err.one_line(), META, glut()).wrap(),
+        Some(Ok(d)) if d.entry_ids.is_empty() => {
+            return quiet(&format!("Für {} ist alles abgerechnet.", d.client.name));
+        }
+        Some(Ok(d)) => d,
+    };
+    let cur = if d.currency.is_empty() { billing_currency(state) } else { d.currency.as_str() };
+    let data = state.model.data.as_ref();
+    let mut section = tile(col().key(format!("billing-draft-{}", d.client.id)).w_full().padding(18.0).gap(14.0).radius(18.0))
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .center_y()
+                .child(label(format!("Rechnung für {}", d.client.name), TITLE, text_1()).grow(1.0))
+                .child(label(format!("{} – {}", day_label(&d.from, false), day_label(&d.to, false)), META, text_2())),
+        );
+    let mut positions = col().w_full().gap(4.0);
+    for p in &d.positions {
+        let hue = p
+            .project
+            .as_ref()
+            .and_then(|pp| data.and_then(|dd| dd.projects.iter().find(|x| x.slug == pp.slug)))
+            .map(|pp| crate::theme::project_hue(data, pp))
+            .unwrap_or_else(text_3);
+        positions = positions.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(bead(hue, 7.0))
+                        .child(label(p.project.as_ref().map_or("Ohne Projekt", |p| p.name.as_str()), BODY, text_1()).truncate()),
+                )
+                .child(label(
+                    format!(
+                        "{} Std. × {}",
+                        draft_hours(p.hours),
+                        p.rate_cents.map(|r| format_money(r, Some(cur))).unwrap_or_else(|| "Satz fehlt".into())
+                    ),
+                    MONO,
+                    if p.rate_cents.is_some() { text_2() } else { bernstein() },
+                ))
+                .child(col().w(112.0).items_end().child(label(format_money(p.amount_cents, Some(cur)), MONO, text_1()))),
+        );
+    }
+    positions = positions.child(
         row()
             .w_full()
             .gap(12.0)
+            .pt(8.0)
             .center_y()
-            .flex_wrap()
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(200.0)
-                    .gap(2.0)
-                    .child(label(
-                        format!("Offen zur Abrechnung {}", format_money(open_total_cents, Some(currency))),
-                        PANEL,
-                        text_1(),
-                    ))
-                    .child(label(
-                        format!(
-                            "{} Std. · {} offene {}",
-                            format_decimal_hours(open_total_secs),
-                            pending.len(),
-                            if pending.len() == 1 { "Leistung" } else { "Leistungen" }
-                        ),
-                        META,
-                        text_2(),
-                    )),
-            )
-            .child(ghost(
-                "billing-range-toggle",
-                if b.show_range { "Alle offenen" } else { "Zeitraum filtern" },
-                None,
-                |s: &mut State, _| {
-                    s.time.billing.show_range = !s.time.billing.show_range;
-                    if s.time.billing.show_range {
-                        s.time.billing.preset = RangePreset::Month;
-                    }
-                    s.time.billing.cursors = vec![None];
-                    s.time.billing.selection.clear();
-                    s.time_load_billing();
-                },
-            )),
+            .border_sides([1.0, 0.0, 0.0, 0.0], line())
+            .child(label("Summe netto", STRONG, text_1()).grow(1.0))
+            .child(label(format!("{} Std.", draft_hours(d.totals.hours)), MONO, text_2()))
+            .child(col().w(112.0).items_end().child(label(format_money(d.totals.amount_cents, Some(cur)), MONO, text_1()))),
     );
+    section = section.child(positions);
+    if let Some(held) = &d.claim {
+        section = section.child(
+            label(
+                match &held.task {
+                    Some(t) => format!(
+                        "Bei Z-{} in Arbeit: diese Einträge bleiben, wie sie sind, bis die Rechnungsnummer eingetragen ist.",
+                        t.num
+                    ),
+                    None => "Für eine Rechnung reserviert, bis die Rechnungsnummer eingetragen ist.".into(),
+                },
+                META,
+                text_2(),
+            )
+            .wrap(),
+        );
+    }
+    if d.remaining > 0 {
+        section = section.child(
+            label(format!("Noch {} weitere Einträge kommen in die nächste Rechnung.", d.remaining), META, text_2()).wrap(),
+        );
+    }
+    if d.missing.iter().any(|m| m == "address") {
+        let id_save = d.client.id.clone();
+        section = section.child(
+            col()
+                .key(format!("billing-missing-addr-{}", d.client.id))
+                .w_full()
+                .gap(8.0)
+                .padding(12.0)
+                .radius(12.0)
+                .border(1.0, bernstein().alpha(0.6))
+                .child(label(format!("Rechnungsadresse für {} fehlt", d.client.name), META, bernstein()))
+                .child(
+                    input(&b.address_input, "billing-addr-input", "Rechnungsadresse", "Straße und Nummer, PLZ Ort")
+                        .w_full()
+                        .on_edit(|s: &mut State| &mut s.time.billing.address_input),
+                )
+                .child(row().w_full().justify_end().child(ghost("billing-addr-save", "Speichern", None, move |s: &mut State, tx| {
+                    s.time_billing_save_address(id_save.clone(), tx);
+                }))),
+        );
+    }
+    let missing_rates: Vec<&str> = d.missing.iter().filter_map(|m| m.strip_prefix("rate:")).collect();
+    for slug in &missing_rates {
+        let name = data
+            .and_then(|dd| dd.projects.iter().find(|p| p.slug == *slug))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| slug.to_string());
+        let slug = slug.to_string();
+        let existing = b.rate_inputs.get(&slug).cloned().unwrap_or_default();
+        let (slug_edit, slug_save, from, to) = (slug.clone(), slug.clone(), d.from.clone(), d.to.clone());
+        section = section.child(
+            row()
+                .key(format!("billing-missing-rate-{slug}"))
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .padding(12.0)
+                .radius(12.0)
+                .center_y()
+                .border(1.0, bernstein().alpha(0.6))
+                .child(label(format!("Stundensatz für {name} fehlt"), META, bernstein()).grow(1.0))
+                .child(
+                    input(&existing, &format!("billing-rate-{slug}"), "Stundensatz", "95,00")
+                        .w(120.0)
+                        .on_edit(move |s: &mut State| s.time.billing.rate_inputs.entry(slug_edit.clone()).or_default()),
+                )
+                .child(ghost(&format!("billing-rate-save-{slug}"), "Speichern", None, move |s: &mut State, tx| {
+                    s.time_billing_save_project_rate(slug_save.clone(), from.clone(), to.clone(), tx);
+                })),
+        );
+    }
+    let busy = state.pending.is_some();
+    let mut actions = row()
+        .w_full()
+        .flex_wrap()
+        .gap(8.0)
+        .justify_end()
+        .center_y()
+        .child(
+            ghost("billing-draft-proof", "Leistungsnachweis", None, |s: &mut State, tx| s.time_draft_proof(tx))
+                .disabled(busy || state.time.export_busy),
+        );
+    let agents = state.time_owner_agents();
+    if d.claim.is_some() {
+        actions = actions.child(
+            ghost("billing-release", "Zurückholen", None, |s: &mut State, tx| s.time_release_claim(tx)).disabled(busy),
+        );
+    } else {
+        let blocked = busy || agents.is_empty() || !d.missing.is_empty();
+        let only = (agents.len() == 1).then(|| agents[0].0.clone());
+        actions = actions.child(
+            el().key("billing-send-agent")
+                .role("button")
+                .label("Rechnung an Agent geben")
+                .help(if agents.is_empty() {
+                    "Verbinde zuerst einen Agenten unter Einstellungen"
+                } else if !d.missing.is_empty() {
+                    "Erst Adresse und Stundensatz ergänzen"
+                } else {
+                    "Rechnung an Agent geben"
+                })
+                .focusable(!blocked)
+                .press_on_return()
+                .h(36.0)
+                .px(14.0)
+                .radius(10.0)
+                .center()
+                .fill(if blocked { fill_2() } else { strom() })
+                .hover_fill(strom().alpha(0.88))
+                .on_press_tx(move |s: &mut State, tx| match &only {
+                    Some(agent) => s.time_hand_off(agent.clone(), tx),
+                    None => s.time.billing.agent_menu = !s.time.billing.agent_menu,
+                })
+                .child(label("Rechnung an Agent geben", META_STRONG, if blocked { text_3() } else { text_1() }))
+                .disabled(blocked),
+        );
+    }
+    section = section.child(actions);
+    if b.agent_menu && d.claim.is_none() && agents.len() > 1 {
+        let mut menu = row().key("billing-agent-menu").w_full().flex_wrap().gap(6.0).justify_end();
+        for (handle, name) in agents {
+            menu = menu.child(ghost(&format!("billing-agent-{handle}"), &name, None, move |s: &mut State, tx| {
+                s.time_hand_off(handle.clone(), tx)
+            }));
+        }
+        section = section.child(menu);
+    }
+    section
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .pt(12.0)
+                .center_y()
+                .border_sides([1.0, 0.0, 0.0, 0.0], line())
+                .child(label("Rechnung geschrieben?", META, text_2()))
+                .child(
+                    input(&b.draft_ref, "billing-draft-ref", "Rechnungsnummer", "Rechnungsnummer")
+                        .w(200.0)
+                        .max_len(120)
+                        .on_edit(|s: &mut State| &mut s.time.billing.draft_ref)
+                        .on_submit(|s: &mut State, tx| s.time_mark_draft(tx)),
+                )
+                .child(
+                    ghost("billing-draft-mark", "Als abgerechnet markieren", None, |s: &mut State, tx| s.time_mark_draft(tx))
+                        .disabled(busy || !missing_rates.is_empty()),
+                ),
+        )
+        .children(b.draft_error.as_ref().map(|e| label(e, META, glut()).wrap().role("status")))
+}
 
+/// "Einzelne Leistungen auswählen": the picked client's open entries, page by page.
+fn entries_fold(state: &State) -> El {
+    let b = &state.time.billing;
+    let currency = billing_currency(state);
+    let zone = state.time_zone();
+    let today = state.time_today();
+    let open = b.entries_open;
+    let mut fold = tile(col().key("billing-entries-fold").w_full().padding(14.0).gap(12.0).radius(16.0)).child(
+        row()
+            .key("billing-entries-toggle")
+            .role("button")
+            .label("Einzelne Leistungen auswählen")
+            .focusable(true)
+            .press_on_return()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .on_press_tx(|s: &mut State, _| s.time.billing.entries_open = !s.time.billing.entries_open)
+            .child(label(if open { "▾" } else { "▸" }, META, text_3()))
+            .child(label("Einzelne Leistungen auswählen", META_STRONG, text_2())),
+    );
+    if !open {
+        return fold;
+    }
+    let (_, _, valid) = state.time_billing_range();
+    let mut range = row().w_full().flex_wrap().gap(8.0).center_y().child(ghost(
+        "billing-range-toggle",
+        if b.show_range { "Alle offenen" } else { "Zeitraum filtern" },
+        None,
+        |s: &mut State, _| {
+            s.time.billing.show_range = !s.time.billing.show_range;
+            if s.time.billing.show_range {
+                s.time.billing.preset = RangePreset::Month;
+            }
+            s.time.billing.cursors = vec![None];
+            s.time.billing.selection.clear();
+            s.time_load_billing();
+        },
+    ));
     if b.show_range {
-        let picker = range_picker(
+        range = range.child(range_picker(
             "billing",
             b.preset,
             &b.custom_from,
@@ -1447,620 +1719,362 @@ pub fn billing_view(state: &State) -> El {
                 s.time.billing.selection.clear();
                 s.time_load_billing();
             },
-        );
-        hero = hero.child(picker);
+        ));
     }
+    fold = fold.child(range);
+    if !valid {
+        fold = fold.child(label("Wähle ein Enddatum nach dem Startdatum.", META, glut()).wrap());
+    }
+    if let Some(Err(err)) = &b.open_page {
+        fold = fold.child(label(err.one_line(), META, glut()).wrap());
+    }
+    let page = b.open_page.as_ref().and_then(|r| r.as_ref().ok());
+    let pending: &[TimeEntry] = page.map(|p| &p.entries[..]).unwrap_or(&[]);
+    let selected: Vec<&TimeEntry> = pending.iter().filter(|e| b.selection.contains(&e.id)).collect();
+    let total: i64 = selected.iter().map(|e| e.amount_cents.unwrap_or(0)).sum();
 
-    // 2. Group open entries by client: one row per client (name, hours, bold amount, oldest open day)
-    let mut by_client: BTreeMap<(Option<String>, String), Vec<&TimeEntry>> = BTreeMap::new();
+    // Offene Leistungen, by client and project
+    let mut groups: Vec<((String, String), Vec<&TimeEntry>)> = Vec::new();
     for e in pending {
         let key = (
-            e.client.as_ref().map(|c| c.id.clone()),
-            e.client
-                .as_ref()
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| "Ohne Kunde".into()),
+            e.client.as_ref().map(|c| c.name.clone()).unwrap_or_else(|| "Ohne Kunde".into()),
+            e.project.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "Ohne Projekt".into()),
         );
-        by_client.entry(key).or_default().push(e);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, list)) => list.push(e),
+            None => groups.push((key, vec![e])),
+        }
     }
-
-    let mut clients_body = col().w_full().gap(8.0);
-    if let Some(Err(err)) = &b.open_page {
-        clients_body = clients_body.child(label(err.one_line(), META, glut()).wrap());
-    } else if by_client.is_empty() {
-        clients_body = clients_body.child(quiet(if b.open_page.is_none() {
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut entries = col().w_full().gap(10.0);
+    if pending.is_empty() && !matches!(b.open_page, Some(Err(_))) {
+        entries = entries.child(quiet(if b.open_page.is_none() {
             "Leistungen werden geladen …"
         } else {
-            "Keine offenen Leistungen."
+            "Keine offenen Leistungen im Zeitraum."
         }));
-    } else {
-        for ((cid, cname), entries) in by_client {
-            let c_secs: i64 = entries.iter().map(|e| e.rounded_seconds).sum();
-            let c_cents: i64 = entries.iter().map(|e| e.amount_cents.unwrap_or(0)).sum();
-            let oldest = entries
-                .iter()
-                .map(|e| local_date(&e.started_at, zone))
-                .min()
-                .unwrap_or_default();
-            let is_open = b.selected_client.as_ref() == Some(&cid);
-            let click_cid = cid.clone();
-            let all_ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
-
-            let mut client_card = col()
-                .key(format!("billing-client-{}", cid.as_deref().unwrap_or("none")))
-                .w_full()
-                .padding(12.0)
-                .gap(10.0)
-                .radius(14.0)
-                .border(1.0, if is_open { strom().alpha(0.45) } else { line() })
-                .child(
-                    row()
-                        .role("button")
-                        .label(&cname)
-                        .focusable(true)
-                        .press_on_return()
-                        .w_full()
-                        .gap(10.0)
-                        .center_y()
-                        .on_press_tx(move |s: &mut State, _| {
-                            if s.time.billing.selected_client.as_ref() == Some(&click_cid) {
-                                s.time.billing.selected_client = None;
-                            } else {
-                                s.time.billing.selected_client = Some(click_cid.clone());
-                                s.time.billing.selection = all_ids.iter().cloned().collect();
-                                if let Some(id) = click_cid.clone() {
-                                    s.load(crate::api::Page::Time(crate::api::time::TimePage::InvoiceDraft(id)));
-                                }
-                            }
-                        })
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .child(label(&cname, STRONG, text_1()).truncate())
-                                .child(label(
-                                    format!("Ältester offener Tag: {}", day_label(&oldest, false)),
-                                    KEY,
-                                    text_3(),
-                                )),
-                        )
-                        .child(label(
-                            format!("{} Std.", format_decimal_hours(c_secs)),
-                            MONO,
-                            text_2(),
-                        ))
-                        .child(label(
-                            format_money(c_cents, Some(currency)),
-                            STRONG,
-                            text_1(),
-                        )),
-                );
-
-            // Expanded client: entries grouped by project + Leistungsnachweis PDF/Excel + Rechnungsnummer + Markieren
-            if is_open {
-                let mut by_proj: BTreeMap<String, Vec<&TimeEntry>> = BTreeMap::new();
-                for e in &entries {
-                    let pname = e
-                        .project
-                        .as_ref()
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| "Ohne Projekt".into());
-                    by_proj.entry(pname).or_default().push(*e);
-                }
-                for (proj, p_entries) in by_proj {
-                    client_card = client_card.child(label(proj, META_STRONG, text_2()).pt(4.0));
-                    for e in p_entries {
-                        let checked = b.selection.contains(&e.id);
-                        let toggle_id = e.id.clone();
-                        let inspect_id = e.id.clone();
-                        let title = if !e.description.is_empty() {
-                            e.description.as_str()
-                        } else if let Some(tk) = &e.task {
-                            tk.title.as_str()
-                        } else {
-                            e.person.name.as_str()
-                        };
-                        client_card = client_card.child(
-                            row()
-                                .key(format!("bill-entry-{}", e.id))
-                                .w_full()
-                                .py(6.0)
-                                .gap(8.0)
-                                .center_y()
-                                .border_sides([1.0, 0.0, 0.0, 0.0], line())
-                                .child(checkbox(
-                                    &format!("bill-chk-{}", e.id),
-                                    "",
-                                    checked,
-                                    move |s: &mut State, _| {
-                                        if !s.time.billing.selection.remove(&toggle_id) {
-                                            s.time.billing.selection.insert(toggle_id.clone());
-                                        }
-                                    },
-                                ))
-                                .child(
-                                    col()
-                                        .grow(1.0)
-                                        .min_w(0.0)
-                                        .role("button")
-                                        .label(title)
-                                        .focusable(true)
-                                        .on_press_tx(move |s: &mut State, _| {
-                                            s.time.billing.checked_entry = Some(inspect_id.clone());
-                                        })
-                                        .child(label(title, META_STRONG, text_1()).truncate())
-                                        .child(label(
-                                            format!(
-                                                "{} · {}",
-                                                day_label(&local_date(&e.started_at, zone), false),
-                                                e.person.name
-                                            ),
-                                            KEY,
-                                            text_3(),
-                                        )),
-                                )
-                                .child(
-                                    col()
-                                        .items_end()
-                                        .child(label(format_decimal_hours(e.rounded_seconds), MONO, text_1()))
-                                        .child(label(
-                                            format_money(e.amount_cents.unwrap_or(0), Some(currency)),
-                                            KEY,
-                                            text_3(),
-                                        )),
-                                ),
-                        );
-                    }
-                }
-
-                let sel_count = entries.iter().filter(|e| b.selection.contains(&e.id)).count();
-                let sel_cents: i64 = entries
-                    .iter()
-                    .filter(|e| b.selection.contains(&e.id))
-                    .map(|e| e.amount_cents.unwrap_or(0))
-                    .sum();
-
-                // The invoice as the server drafts it (`time.invoice_draft`): positions,
-                // total, and missing data asked right here, once.
-                let draft = cid.as_ref().and_then(|id| {
-                    b.draft.as_ref().filter(|(c, _)| c == id).map(|(_, d)| d)
-                });
-                let draft_ok = draft.and_then(|d| d.as_ref().ok());
-                let mut footer = col()
-                    .w_full()
-                    .pt(10.0)
-                    .gap(8.0)
-                    .border_sides([1.0, 0.0, 0.0, 0.0], line());
-
-                match draft {
-                    Some(Ok(d)) if !d.entry_ids.is_empty() => {
-                        let cur = if d.currency.is_empty() { currency } else { d.currency.as_str() };
-                        let mut positions = col()
-                            .key(format!("billing-draft-{}", d.client.id))
-                            .w_full()
-                            .gap(4.0)
-                            .child(label(
-                                format!(
-                                    "Rechnung für {} · {} – {}",
-                                    d.client.name,
-                                    day_label(&d.from, false),
-                                    day_label(&d.to, false)
-                                ),
-                                META_STRONG,
-                                text_1(),
-                            ));
-                        for p in &d.positions {
-                            positions = positions.child(
-                                row()
-                                    .w_full()
-                                    .gap(10.0)
-                                    .center_y()
-                                    .child(
-                                        label(
-                                            p.project.as_ref().map(|p| p.name.as_str()).unwrap_or("Ohne Projekt"),
-                                            META,
-                                            text_1(),
-                                        )
-                                        .grow(1.0)
-                                        .truncate(),
-                                    )
-                                    .child(label(
-                                        format!(
-                                            "{} Std. × {}",
-                                            format_decimal_hours(p.rounded_seconds),
-                                            p.rate_cents
-                                                .map(|r| format_money(r, Some(cur)))
-                                                .unwrap_or_else(|| "Satz fehlt".into())
-                                        ),
-                                        MONO,
-                                        if p.rate_cents.is_some() { text_2() } else { bernstein() },
-                                    ))
-                                    .child(
-                                        col()
-                                            .w(110.0)
-                                            .items_end()
-                                            .child(label(format_money(p.amount_cents, Some(cur)), MONO, text_1())),
-                                    ),
-                            );
-                        }
-                        positions = positions.child(
-                            row()
-                                .w_full()
-                                .gap(10.0)
-                                .pt(4.0)
-                                .center_y()
-                                .border_sides([1.0, 0.0, 0.0, 0.0], line())
-                                .child(label("Summe netto", META_STRONG, text_1()).grow(1.0))
-                                .child(label(
-                                    format!("{} Std.", format_decimal_hours(d.totals.rounded_seconds)),
-                                    MONO,
-                                    text_2(),
-                                ))
-                                .child(
-                                    col()
-                                        .w(110.0)
-                                        .items_end()
-                                        .child(label(format_money(d.totals.amount_cents, Some(cur)), MONO, text_1())),
-                                ),
-                        );
-                        footer = footer.child(positions);
-                    }
-                    Some(Ok(d)) => {
-                        footer = footer.child(quiet(&format!("Für {} ist alles abgerechnet.", d.client.name)));
-                    }
-                    Some(Err(err)) => {
-                        footer = footer.child(label(err.one_line(), META, glut()).wrap());
-                    }
-                    None if cid.is_some() => {
-                        footer = footer.child(quiet("Rechnung wird vorbereitet …"));
-                    }
-                    None => {
-                        footer = footer.child(quiet(
-                            "Leistungen ohne Kunde: ordne das Projekt einem Kunden zu, dann lässt sich eine Rechnung schreiben.",
-                        ));
-                    }
-                }
-
-                let missing: &[String] = draft_ok.map(|d| &d.missing[..]).unwrap_or(&[]);
-                if missing.iter().any(|m| m == "address") {
-                    if let Some(id_save) = cid.clone() {
-                        footer = footer.child(
-                            row()
-                                .key(format!("billing-missing-addr-{id_save}"))
-                                .w_full()
-                                .flex_wrap()
-                                .gap(8.0)
-                                .center_y()
-                                .child(label("Rechnungsadresse fehlt", META, bernstein()))
-                                .child(
-                                    input(
-                                        &b.address_input,
-                                        "billing-addr-input",
-                                        "Rechnungsadresse",
-                                        "Straße, PLZ Ort",
-                                    )
-                                    .grow(1.0)
-                                    .min_w(180.0)
-                                    .on_edit(|s: &mut State| &mut s.time.billing.address_input),
-                                )
-                                .child(ghost("billing-addr-save", "Speichern", None, move |s: &mut State, tx| {
-                                    s.time_billing_save_address(id_save.clone(), tx);
-                                })),
-                        );
-                    }
-                }
-                let (range_from, range_to) = draft_ok
-                    .map(|d| (d.from.clone(), d.to.clone()))
-                    .unwrap_or_else(|| (today.clone(), today.clone()));
-                for slug in missing.iter().filter_map(|m| m.strip_prefix("rate:")) {
-                    if slug == "ohne-projekt" {
-                        footer = footer.child(label(
-                            "Stundensatz fehlt für Leistungen ohne Projekt: ordne sie einem Projekt zu.",
-                            META,
-                            bernstein(),
-                        ));
-                        continue;
-                    }
-                    let pname = state
-                        .model
-                        .data
-                        .as_ref()
-                        .and_then(|d| d.projects.iter().find(|p| p.slug == slug))
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| slug.to_string());
-                    let slug = slug.to_string();
-                    let existing = b.rate_inputs.get(&slug).cloned().unwrap_or_default();
-                    let slug_edit = slug.clone();
-                    let slug_save = slug.clone();
-                    let rf = range_from.clone();
-                    let rt = range_to.clone();
-                    footer = footer.child(
-                        row()
-                            .key(format!("billing-missing-rate-{slug}"))
-                            .w_full()
-                            .flex_wrap()
-                            .gap(8.0)
-                            .center_y()
-                            .child(label(format!("Stundensatz fehlt für {pname}"), META, bernstein()))
-                            .child(
-                                input(&existing, &format!("billing-rate-{slug}"), "Stundensatz", "z. B. 140")
-                                    .w(110.0)
-                                    .on_edit(move |s: &mut State| {
-                                        s.time.billing.rate_inputs.entry(slug_edit.clone()).or_default()
-                                    }),
-                            )
-                            .child(ghost(
-                                &format!("billing-rate-save-{slug}"),
-                                "Speichern",
-                                None,
-                                move |s: &mut State, tx| {
-                                    s.time_billing_save_project_rate(slug_save.clone(), rf.clone(), rt.clone(), tx);
-                                },
-                            )),
-                    );
-                }
-
-                // "Rechnung an Agent geben": pick any connected agent
-                let agents = state.time_invoice_agents();
-                let chosen_agent = b
-                    .agent_handle
-                    .as_deref()
-                    .filter(|h| agents.iter().any(|(ah, _)| ah == h))
-                    .or_else(|| agents.first().map(|(h, _)| h.as_str()));
-                let ready = draft_ok.is_some_and(|d| !d.entry_ids.is_empty() && d.missing.is_empty());
-
-                let mut agent_row = row()
+    }
+    let settings = state.time.settings.as_ref();
+    for ((customer, project), list) in groups {
+        let secs: i64 = list.iter().map(|e| e.rounded_seconds).sum();
+        let cents: i64 = list.iter().map(|e| e.amount_cents.unwrap_or(0)).sum();
+        let rounding = list[0]
+            .client
+            .as_ref()
+            .and_then(|c| state.time.clients.iter().find(|x| x.id == c.id))
+            .and_then(|c| c.rounding_minutes)
+            .or(settings.map(|s| s.rounding_minutes))
+            .unwrap_or(0);
+        let rounding_text = if rounding > 0 {
+            format!(
+                "{rounding} Min. · {}",
+                if settings.is_some_and(|s| s.rounding_mode == "nearest") { "Nächster Schritt" } else { "Aufrunden" }
+            )
+        } else {
+            "Ohne Rundung".into()
+        };
+        let ids: Vec<String> = list.iter().map(|e| e.id.clone()).collect();
+        let all = ids.iter().all(|id| b.selection.contains(id));
+        let mut group = col()
+            .w_full()
+            .padding(12.0)
+            .gap(6.0)
+            .radius(14.0)
+            .border(1.0, line())
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(label(&project, STRONG, text_1()))
+                    .child(label(&customer, META, text_3())),
+            )
+            .child(
+                row()
                     .w_full()
                     .flex_wrap()
                     .gap(8.0)
-                    .center_y()
-                    .child(label(
-                        format!("{sel_count} ausgewählt · {}", format_money(sel_cents, Some(currency))),
-                        META_STRONG,
-                        text_1(),
-                    ))
-                    .child(el().grow(1.0));
-
-                if agents.len() > 1 && ready {
-                    for (ah, aname) in &agents {
-                        let active = chosen_agent == Some(ah.as_str());
-                        let h_click = ah.clone();
-                        agent_row = agent_row.child(selected_pill(
-                            &format!("billing-agent-{ah}"),
-                            aname,
-                            active,
-                            move |s| s.time.billing.agent_handle = Some(h_click.clone()),
-                        ));
+                    .child(label(format!("{} Std. · {}", format_decimal_hours(secs), format_money(cents, Some(currency))), MONO, text_2()).grow(1.0))
+                    .child(label(rounding_text, META, text_2())),
+            )
+            .child(checkbox(
+                &format!("bill-group-{project}-{customer}"),
+                "Projekt auf dieser Seite auswählen",
+                all,
+                move |s: &mut State, _| {
+                    if all {
+                        for id in &ids {
+                            s.time.billing.selection.remove(id);
+                        }
+                    } else {
+                        s.time.billing.selection.extend(ids.iter().cloned());
                     }
-                }
-                if let Some(cid_agent) = cid.clone() {
-                    let blocked = agents.is_empty() || !ready || state.pending.is_some();
-                    agent_row = agent_row.child(
-                        el().key("billing-send-agent")
-                            .role("button")
-                            .label("Rechnung an Agent geben")
-                            .help(if agents.is_empty() {
-                                "Verbinde zuerst einen Agenten unter Einstellungen"
-                            } else if !ready {
-                                "Erst Adresse und Stundensatz ergänzen"
-                            } else {
-                                "Der Agent bekommt eine Aufgabe mit allen Rechnungsdaten und dem Leistungsnachweis"
-                            })
-                            .focusable(!blocked)
-                            .press_on_return()
-                            .h(34.0)
-                            .px(14.0)
-                            .radius(10.0)
-                            .center()
-                            .fill(if blocked { fill_2() } else { strom() })
-                            .hover_fill(strom().alpha(0.88))
-                            .on_press_tx(move |s: &mut State, tx| {
-                                s.time_billing_send_to_agent(cid_agent.clone(), tx);
-                            })
-                            .child(label(
-                                "Rechnung an Agent geben",
-                                META_STRONG,
-                                if blocked { text_3() } else { text_1() },
-                            ))
-                            .disabled(blocked),
-                    );
-                    if agents.is_empty() {
-                        footer = footer.child(quiet("Verbinde zuerst einen Agenten unter Einstellungen, dann schreibt er die Rechnung."));
-                    }
-                }
-                agent_row = agent_row
-                    .child(
-                        ghost("billing-export-pdf", "Leistungsnachweis", Some(&icons::DOWNLOAD), |s, tx| {
-                            s.time_export_billing("pdf", None, tx);
-                        })
-                        .disabled(sel_count == 0 || state.pending.is_some() || state.time.export_busy),
-                    )
-                    .child(
-                        ghost("billing-export-xlsx", "Excel", Some(&icons::DOWNLOAD), |s, tx| {
-                            s.time_export_billing("xlsx", None, tx);
-                        })
-                        .disabled(sel_count == 0 || state.pending.is_some() || state.time.export_busy),
-                    );
-
-                footer = footer
-                    .child(agent_row)
-                    .child(
-                        row()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(8.0)
-                            .center_y()
-                            .child(
-                                input(
-                                    &b.invoice_ref,
-                                    "billing-ref-input",
-                                    "Rechnungsnummer",
-                                    "Rechnungsnummer eintragen, z. B. RE-2026-042",
-                                )
-                                .grow(1.0)
-                                .max_len(120)
-                                .on_edit(|s: &mut State| {
-                                    s.time.billing.error = None;
-                                    &mut s.time.billing.invoice_ref
-                                }),
-                            )
-                            .child(
-                                ghost(
-                                    "billing-mark-btn",
-                                    "Als abgerechnet markieren",
-                                    None,
-                                    |s: &mut State, _| s.time_billing_request_mark(),
-                                )
-                                .disabled(sel_count == 0 || state.pending.is_some()),
-                            ),
-                    )
-                    .children(
-                        (b.confirmation.is_none())
-                            .then(|| b.error.as_ref())
-                            .flatten()
-                            .map(|err| label(err, META, glut()).wrap().role("status")),
-                    );
-                client_card = client_card.child(footer);
-            }
-
-            clients_body = clients_body.child(client_card);
-        }
-    }
-
-    // 3. Budgets section from `time.budgets` (hours + money, total or monthly)
-    let mut budgets_body = col().w_full().gap(10.0);
-    let mut has_budgets = false;
-    if let Some(budgets) = &state.time.budgets {
-        for pb in &budgets.projects {
-            has_budgets = true;
-            let slug = pb.slug.clone();
-            let month_suffix = if pb.monthly {
-                let m_name = match pb.period.get(5..7) {
-                    Some("01") => "im Januar",
-                    Some("02") => "im Februar",
-                    Some("03") => "im März",
-                    Some("04") => "im April",
-                    Some("05") => "im Mai",
-                    Some("06") => "im Juni",
-                    Some("07") => "im Juli",
-                    Some("08") => "im August",
-                    Some("09") => "im September",
-                    Some("10") => "im Oktober",
-                    Some("11") => "im November",
-                    Some("12") => "im Dezember",
-                    _ => "monatlich",
-                };
-                format!(" · {m_name}")
+                },
+            ));
+        for e in list {
+            let checked = b.selection.contains(&e.id);
+            let toggle_id = e.id.clone();
+            let inspect_id = e.id.clone();
+            let title = if !e.description.is_empty() {
+                e.description.as_str()
+            } else if let Some(tk) = &e.task {
+                tk.title.as_str()
             } else {
-                String::new()
+                e.person.name.as_str()
             };
-            let mut detail_parts = Vec::new();
-            let mut max_pct = 0i64;
-            let mut bar_used = 0i64;
-            let mut bar_limit = 1i64;
-            if let Some(budget_min) = pb.budget_minutes.filter(|m| *m > 0) {
-                let limit = budget_min * 60;
-                let pct = pb.hours_percent.unwrap_or(0.0).round() as i64;
-                max_pct = max_pct.max(pct);
-                bar_used = pb.used_seconds;
-                bar_limit = limit;
-                detail_parts.push(format!(
-                    "{} von {} Std.",
-                    format_decimal_hours(pb.used_seconds),
-                    format_decimal_hours(limit)
-                ));
-            }
-            if let Some(budget_c) = pb.budget_cents.filter(|c| *c > 0) {
-                let used_c = pb.used_cents.unwrap_or(0);
-                let pct = pb.money_percent.unwrap_or(0.0).round() as i64;
-                if pct >= max_pct {
-                    max_pct = pct;
-                    bar_used = used_c;
-                    bar_limit = budget_c;
-                }
-                let curr = pb.currency.as_deref().unwrap_or(currency);
-                detail_parts.push(format!(
-                    "{} von {}",
-                    format_money(used_c, Some(curr)),
-                    format_money(budget_c, Some(curr))
-                ));
-            }
-            let over = max_pct >= 100;
-            budgets_body = budgets_body.child(
-                col()
-                    .key(format!("billing-budget-{}", pb.slug))
+            group = group.child(
+                row()
+                    .key(format!("bill-entry-{}", e.id))
                     .w_full()
-                    .gap(6.0)
+                    .py(6.0)
+                    .gap(8.0)
+                    .center_y()
+                    .border_sides([1.0, 0.0, 0.0, 0.0], line())
+                    .child(checkbox(&format!("bill-chk-{}", e.id), "", checked, move |s: &mut State, _| {
+                        if !s.time.billing.selection.remove(&toggle_id) {
+                            s.time.billing.selection.insert(toggle_id.clone());
+                        }
+                    }))
                     .child(
-                        row()
-                            .w_full()
-                            .gap(8.0)
-                            .center_y()
-                            .child(
-                                row()
-                                    .role("button")
-                                    .label(&pb.name)
-                                    .focusable(true)
-                                    .on_press_tx(move |s: &mut State, tx| s.show_project(&slug, tx))
-                                    .child(label(
-                                        format!("{}{month_suffix}", pb.name),
-                                        META_STRONG,
-                                        text_1(),
-                                    )),
-                            )
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .role("button")
+                            .label(title)
+                            .focusable(true)
+                            .on_press_tx(move |s: &mut State, _| s.time.billing.checked_entry = Some(inspect_id.clone()))
+                            .child(label(title, META_STRONG, text_1()).truncate())
                             .child(label(
-                                format!("{max_pct} %"),
-                                MONO,
-                                if over { glut() } else { strom() },
-                            ))
-                            .child(el().grow(1.0))
-                            .child(label(detail_parts.join(" · "), MONO, text_2())),
+                                format!("{} · {}", day_label(&local_date(&e.started_at, zone), false), e.person.name),
+                                KEY,
+                                text_3(),
+                            )),
                     )
-                    .child(capacity_bar(bar_used, bar_limit)),
+                    .child(
+                        col()
+                            .items_end()
+                            .child(label(format_decimal_hours(e.rounded_seconds), MONO, text_1()))
+                            .child(label(format_money(e.amount_cents.unwrap_or(0), Some(currency)), KEY, text_3())),
+                    ),
             );
         }
+        entries = entries.child(group);
     }
-
-    // 4. Abgerechnet (past invoices, folded until opened)
-    let inv_count = b
-        .invoices
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .map(|l| l.len())
-        .unwrap_or(0);
-    let inv_toggle = ghost(
-        "billing-invoices-toggle",
-        if b.invoices_open { "Einklappen" } else { "Aufklappen" },
-        None,
-        |s: &mut State, _| s.time.billing.invoices_open = !s.time.billing.invoices_open,
-    );
-
-    let past_section = if b.invoices_open {
-        let mut past_body = col().w_full().gap(4.0);
-        match &b.invoices {
-            None => past_body = past_body.child(quiet("Rechnungen werden geladen …")),
-            Some(Err(err)) => past_body = past_body.child(label(err.one_line(), META, glut()).wrap()),
-            Some(Ok(list)) if list.is_empty() => {
-                past_body = past_body.child(quiet("Noch keine Zeiten abgerechnet."));
+    let pages = b.cursors.len();
+    let more = page.and_then(|p| p.before.clone());
+    if pages > 1 || more.is_some() {
+        let n = pending.len();
+        entries = entries.child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .center_y()
+                .child(label(format!("Seite {pages} · {n} {}", if n == 1 { "Leistung" } else { "Leistungen" }), META, text_2()).grow(1.0))
+                .child(
+                    ghost("billing-page-back", "Zurück", None, |s: &mut State, _| {
+                        s.time.billing.cursors.pop();
+                        s.time.billing.selection.clear();
+                        s.time_load_billing();
+                    })
+                    .disabled(pages == 1),
+                )
+                .child(
+                    ghost("billing-page-more", "Weitere Leistungen", None, move |s: &mut State, _| {
+                        if let Some(before) = more.clone() {
+                            s.time.billing.cursors.push(Some(before));
+                            s.time.billing.selection.clear();
+                            s.time_load_billing();
+                        }
+                    })
+                    .disabled(page.and_then(|p| p.before.as_ref()).is_none()),
+                ),
+        );
+    }
+    let page_ids: Vec<String> = pending.iter().map(|e| e.id.clone()).collect();
+    let whole_page = !pending.is_empty() && selected.len() == pending.len();
+    let page_action = (!pending.is_empty()).then(|| {
+        checkbox("billing-select-page", "Diese Seite auswählen", whole_page, move |s: &mut State, _| {
+            if whole_page {
+                s.time.billing.selection.clear();
+            } else {
+                s.time.billing.selection.extend(page_ids.iter().cloned());
             }
-            Some(Ok(list)) => {
-                for inv in list {
-                    let r_pdf = inv.r#ref.clone();
-                    let r_xlsx = inv.r#ref.clone();
-                    let r_undo = inv.r#ref.clone();
-                    past_body = past_body.child(
+        })
+    });
+    let busy = state.pending.is_some();
+    let proof = col()
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .pb(10.0)
+                .center_y()
+                .border_sides([0.0, 0.0, 1.0, 0.0], line())
+                .child(label(format!("{} ausgewählt", selected.len()), META, text_2()).grow(1.0))
+                .child(label(format_money(total, Some(currency)), MONO, text_1())),
+        )
+        .child(
+            input(&b.invoice_ref, "billing-ref-input", "Rechnungsnummer", "z. B. RE-2026-042")
+                .w_full()
+                .max_len(120)
+                .on_edit(|s: &mut State| {
+                    s.time.billing.error = None;
+                    &mut s.time.billing.invoice_ref
+                }),
+        )
+        .child(checkbox("billing-amounts", "Beträge im Nachweis zeigen", b.amounts, |s: &mut State, _| {
+            s.time.billing.amounts = !s.time.billing.amounts
+        }))
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .center_y()
+                .child(label("Leistungsnachweis", META_STRONG, text_1()))
+                .child(
+                    ghost("billing-export-pdf", "PDF", Some(&icons::DOWNLOAD), |s, tx| s.time_export_billing("pdf", None, tx))
+                        .disabled(selected.is_empty() || state.time.export_busy),
+                )
+                .child(
+                    ghost("billing-export-xlsx", "Excel", Some(&icons::DOWNLOAD), |s, tx| s.time_export_billing("xlsx", None, tx))
+                        .disabled(selected.is_empty() || state.time.export_busy),
+                ),
+        )
+        .child(
+            row().w_full().pt(10.0).border_sides([1.0, 0.0, 0.0, 0.0], line()).child(
+                ghost("billing-mark-btn", "Als abgerechnet markieren", None, |s: &mut State, _| s.time_billing_request_mark())
+                    .disabled(selected.is_empty() || busy),
+            ),
+        )
+        .children(
+            b.confirmation
+                .is_none()
+                .then(|| b.error.as_ref())
+                .flatten()
+                .map(|err| label(err, META, glut()).wrap().role("status")),
+        );
+    fold.child(time_section(Some("Offene Leistungen"), page_action, entries))
+        .child(time_section(Some("Leistungsnachweis"), None, proof))
+}
+
+/// Every budget, fullest first: hours and money, total or this month.
+fn budgets_section(state: &State) -> Option<El> {
+    let budgets = state.time.budgets.as_ref()?;
+    if budgets.projects.is_empty() {
+        return None;
+    }
+    let data = state.model.data.as_ref();
+    let currency = billing_currency(state);
+    let mut rows: Vec<(&crate::api::time::ProjectBudget, f64)> = budgets
+        .projects
+        .iter()
+        .map(|p| (p, p.hours_percent.unwrap_or(0.0).max(p.money_percent.unwrap_or(0.0)) / 100.0))
+        .collect();
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut list = col().w_full().gap(4.0);
+    for (pb, ratio) in rows {
+        let over = ratio >= 1.0;
+        let hue = data
+            .and_then(|d| d.projects.iter().find(|p| p.slug == pb.slug))
+            .map(|p| crate::theme::project_hue(data, p))
+            .unwrap_or_else(text_3);
+        let mut detail = Vec::new();
+        if let Some(minutes) = pb.budget_minutes {
+            detail.push(format!("{} von {} Std.", format_decimal_hours(pb.used_seconds), format_decimal_hours(minutes * 60)));
+        }
+        if let (Some(budget), Some(used)) = (pb.budget_cents, pb.used_cents) {
+            let cur = pb.currency.as_deref().unwrap_or(currency);
+            detail.push(format!("{} von {}", format_money(used, Some(cur)), format_money(budget, Some(cur))));
+        }
+        let mut detail = detail.join(" · ");
+        if pb.monthly {
+            detail.push_str(&format!(" im {}", month_name(&pb.period)));
+        }
+        let slug = pb.slug.clone();
+        let mut head = row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(bead(hue, 7.0))
+            .child(
+                row()
+                    .role("button")
+                    .label(&pb.name)
+                    .focusable(true)
+                    .on_press_tx(move |s: &mut State, tx| s.show_project(&slug, tx))
+                    .child(label(&pb.name, BODY, text_1()).truncate()),
+            );
+        if let Some(client) = pb.client_name.as_ref().filter(|c| !pb.name.contains(c.as_str())) {
+            head = head.child(label(client, META, text_3()).truncate());
+        }
+        head = head
+            .child(el().grow(1.0))
+            .child(label(format!("{} %", (ratio * 100.0).round() as i64), STRONG, if over { glut() } else { text_1() }));
+        list = list.child(
+            tile(col().key(format!("billing-budget-{}", pb.slug)).w_full().px(16.0).py(12.0).gap(8.0).radius(14.0))
+                .border(1.0, if over { glut().alpha(0.5) } else { Color::WHITE.alpha(0.07) })
+                .child(head)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .center_y()
+                        .child(col().grow(1.0).child(capacity_bar((ratio.min(1.0) * 1000.0) as i64, 1000)))
+                        .child(label(detail, MONO, text_2())),
+                ),
+        );
+    }
+    Some(col().key("billing-budgets").w_full().gap(8.0).child(label("Budgets", TITLE, text_1()).px(4.0)).child(list))
+}
+
+fn month_name(period: &str) -> &'static str {
+    match period.get(5..7) {
+        Some("01") => "Januar",
+        Some("02") => "Februar",
+        Some("03") => "März",
+        Some("04") => "April",
+        Some("05") => "Mai",
+        Some("06") => "Juni",
+        Some("07") => "Juli",
+        Some("08") => "August",
+        Some("09") => "September",
+        Some("10") => "Oktober",
+        Some("11") => "November",
+        _ => "Dezember",
+    }
+}
+
+/// "Abgerechnete Zeiten": each invoice with its proof and the way to undo it.
+fn past_invoices(state: &State) -> El {
+    let b = &state.time.billing;
+    let zone = state.time_zone();
+    let currency = billing_currency(state);
+    let mut body = col().w_full();
+    match &b.invoices {
+        None => body = body.child(quiet("…")),
+        Some(Err(err)) => body = body.child(label(err.one_line(), META, glut()).wrap()),
+        Some(Ok(list)) if list.is_empty() => body = body.child(quiet("Noch keine Zeiten abgerechnet.")),
+        Some(Ok(list)) => {
+            for inv in list {
+                let open = b.invoice_menu.as_deref() == Some(inv.r#ref.as_str());
+                let (toggle, r_pdf, r_xlsx, r_undo) = (inv.r#ref.clone(), inv.r#ref.clone(), inv.r#ref.clone(), inv.r#ref.clone());
+                let mut item = col()
+                    .key(format!("invoice-{}", inv.r#ref))
+                    .w_full()
+                    .py(10.0)
+                    .gap(8.0)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], line())
+                    .child(
                         row()
-                            .key(format!("invoice-{}", inv.r#ref))
                             .w_full()
-                            .py(8.0)
-                            .flex_wrap()
                             .gap(8.0)
                             .center_y()
-                            .border_sides([0.0, 0.0, 1.0, 0.0], line())
                             .child(
                                 col()
                                     .grow(1.0)
-                                    .min_w(160.0)
+                                    .min_w(0.0)
                                     .child(label(&inv.r#ref, STRONG, text_1()))
                                     .child(label(
                                         format!(
@@ -2072,74 +2086,34 @@ pub fn billing_view(state: &State) -> El {
                                         text_3(),
                                     )),
                             )
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .child(ghost(
-                                        &format!("inv-pdf-{}", inv.r#ref),
-                                        "PDF",
-                                        Some(&icons::DOWNLOAD),
-                                        move |s: &mut State, tx| {
-                                            s.time_export_billing("pdf", Some(r_pdf.clone()), tx);
-                                        },
-                                    ))
-                                    .child(ghost(
-                                        &format!("inv-xlsx-{}", inv.r#ref),
-                                        "Excel",
-                                        Some(&icons::DOWNLOAD),
-                                        move |s: &mut State, tx| {
-                                            s.time_export_billing("xlsx", Some(r_xlsx.clone()), tx);
-                                        },
-                                    ))
-                                    .child(ghost(
-                                        &format!("inv-undo-{}", inv.r#ref),
-                                        "Abrechnung aufheben",
-                                        None,
-                                        move |s: &mut State, _| {
-                                            s.time.billing.uninvoice_ref = Some(r_undo.clone());
-                                        },
-                                    )),
-                            ),
+                            .child(ghost(&format!("inv-actions-{}", inv.r#ref), "Aktionen", None, move |s: &mut State, _| {
+                                let b = &mut s.time.billing;
+                                b.invoice_menu = if b.invoice_menu.as_deref() == Some(toggle.as_str()) { None } else { Some(toggle.clone()) };
+                            })),
+                    );
+                if open {
+                    item = item.child(
+                        row()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(6.0)
+                            .justify_end()
+                            .child(ghost(&format!("inv-pdf-{}", inv.r#ref), "Leistungsnachweis als PDF", None, move |s: &mut State, tx| {
+                                s.time_export_billing("pdf", Some(r_pdf.clone()), tx)
+                            }))
+                            .child(ghost(&format!("inv-xlsx-{}", inv.r#ref), "Leistungsnachweis als Excel", None, move |s: &mut State, tx| {
+                                s.time_export_billing("xlsx", Some(r_xlsx.clone()), tx)
+                            }))
+                            .child(ghost(&format!("inv-undo-{}", inv.r#ref), "Abrechnung aufheben", None, move |s: &mut State, _| {
+                                s.time.billing.uninvoice_ref = Some(r_undo.clone());
+                            })),
                     );
                 }
+                body = body.child(item);
             }
         }
-        time_section(
-            Some(&format!("Abgerechnet ({inv_count})")),
-            Some(inv_toggle),
-            past_body,
-        )
-    } else {
-        tile(
-            row()
-                .key("billing-invoices-folded")
-                .w_full()
-                .px(16.0)
-                .py(12.0)
-                .gap(10.0)
-                .center_y()
-                .radius(16.0),
-        )
-        .child(
-            label(
-                format!("Abgerechnet ({inv_count})"),
-                META,
-                text_2(),
-            )
-            .grow(1.0),
-        )
-        .child(inv_toggle)
-    };
-
-    let mut page = col().w_full().gap(14.0).child(hero);
-    if !valid {
-        page = page.child(label("Wähle ein Enddatum nach dem Startdatum.", META, glut()).wrap());
     }
-    page = page.child(time_section(Some("Nach Kunde"), None, clients_body));
-    if has_budgets {
-        page = page.child(time_section(Some("Budgets"), None, budgets_body));
-    }
-    page.child(past_section)
+    time_section(Some("Abgerechnete Zeiten"), None, body).key("billing-invoices")
 }
 
 pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -> El {

@@ -14,6 +14,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
     let mut groups = col().w_full().gap(10.0);
     for &(heading, items) in crate::shell::SHORTCUTS {
         if heading == "Wiki" && !state.area_on("wiki") { continue; }
+        if heading == "Zeit" && !state.time_on() { continue; }
         let mut group = col()
             .key(format!("keys-{heading}"))
             .w_full()
@@ -169,7 +170,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
     )
     .child(top)
     .child(projects)
-    .child(super::time::compact_timer(state))
+    .children(super::time::compact_timer(state))
     .child(round("settings-open", "Einstellungen", &icons::SETTINGS, State::open_settings))
     .children(
         state

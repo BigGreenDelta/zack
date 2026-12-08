@@ -82,7 +82,13 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             ("↓", "Zurückgeben oder verwerfen"),
         ],
     ),
-    ("Zeit", crate::time::SHORTCUTS),
+    (
+        "Zeit",
+        &[
+            ("Umschalt+T", "Timer starten oder stoppen"),
+            ("G Z", "Zeit"),
+        ],
+    ),
 ];
 
 #[derive(Default)]

@@ -24,6 +24,7 @@ impl Screen {
     pub fn area(self) -> Option<&'static str> {
         match self {
             Self::Wiki => Some("wiki"),
+            Self::Zeit => Some("time"),
             _ => None,
         }
     }
@@ -542,6 +543,7 @@ mod tests {
             week: None,
             week_actor: None,
             week_note: None,
+            time_entry_id: None,
         };
         let mut model = Model::default();
         let mut data = snapshot(vec![]);
