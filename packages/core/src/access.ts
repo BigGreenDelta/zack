@@ -1,0 +1,99 @@
+import type { OpKind } from "./contract.ts";
+
+/**
+ * What an agent connection may do is a list of namespaced scopes, decided in
+ * one place ({@link permits}). Today Zack knows three ordered levels:
+ *
+ * - `zack:read`  read everything this person may read
+ * - `zack:work`  also write (drafts, comments, status, wiki, time)
+ * - `zack:admin` also the destructive operations (archive, remove, revert)
+ *
+ * Sessions and classic `zk_` tokens carry no scope list and keep the actor's
+ * full rights. The actor's own rules (human-only, owner-only, drafts,
+ * suggestions) always apply on top. Later namespaces plug in here: a private
+ * area would add `zack:privat`, connected outside services `hub:<id>:read`
+ * and `hub:<id>:write`; an operation that needs one names it, and `permits`
+ * checks it like the levels.
+ */
+export const accessLevels = ["read", "work", "admin"] as const;
+export type Access = (typeof accessLevels)[number];
+
+export const levelScope: Record<Access, string> = {
+  read: "zack:read",
+  work: "zack:work",
+  admin: "zack:admin",
+};
+
+/** One line each, shown on the consent page and the Agents page. */
+export const accessLabels: Record<Access, { title: string; detail: string }> = {
+  read: {
+    title: "Nur lesen",
+    detail: "Sieht Aufgaben, Wiki und Zeiten. Ändert nichts.",
+  },
+  work: {
+    title: "Mitarbeiten",
+    detail:
+      "Schreibt Entwürfe, Kommentare, Status, Wiki und Zeiten. Löscht nichts.",
+  },
+  admin: {
+    title: "Alles, auch Löschen",
+    detail: "Zusätzlich archivieren, entfernen und Änderungen zurücknehmen.",
+  },
+};
+
+const needed: Record<OpKind, Access> = {
+  read: "read",
+  write: "work",
+  destructive: "admin",
+};
+export const requiredAccess = (kind: OpKind) => needed[kind];
+
+/** The scope list a level grants: the level and every level below it. */
+export function scopesFor(level: Access): string[] {
+  return accessLevels
+    .slice(0, accessLevels.indexOf(level) + 1)
+    .map((item) => levelScope[item]);
+}
+
+/** The highest Zack level in a scope list, or null if there is none. */
+export function levelOf(scopes: Iterable<string>): Access | null {
+  const granted = new Set(scopes);
+  for (const level of [...accessLevels].reverse())
+    if (granted.has(levelScope[level])) return level;
+  return null;
+}
+
+/** The single check: may a grant with these scopes run an operation of this kind? */
+export function permits(
+  scopes: readonly string[] | undefined,
+  op: { kind: OpKind },
+) {
+  if (!scopes) return true;
+  const level = levelOf(scopes);
+  return (
+    level !== null &&
+    accessLevels.indexOf(level) >= accessLevels.indexOf(needed[op.kind])
+  );
+}
+
+/**
+ * Operations only a signed-in person in the browser can use (the approval
+ * page). Agents' tool lists and catalogs leave them out.
+ */
+export const browserOnly: ReadonlySet<string> = new Set([
+  "connection.request",
+  "connection.decide",
+]);
+
+/**
+ * Suggestions for what an agent declares it can do from one machine. The
+ * list is free text; these only help people and agents phrase it alike.
+ */
+export const suggestedCapabilities = [
+  "Shell",
+  "Browser mit deinen Logins",
+  "Computer bedienen",
+  "E-Mails senden",
+  "Code schreiben und testen",
+] as const;
+export const capabilityLimit = { items: 12, length: 80 } as const;

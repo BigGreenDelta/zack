@@ -73,6 +73,7 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  agent_connection: s.agentConnection,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
