@@ -4,6 +4,7 @@ import { z } from "zod";
 import { visibleInboxItems } from "../db/inbox.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
+import { meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp } from "./define.ts";
@@ -260,8 +261,8 @@ const inboxList = defineOp({
         ideaId: s.inboxItem.ideaId,
         meetingId: s.inboxItem.meetingId,
         meetingState: s.meeting.state,
-        // Your drafts and the unassigned ones: what "Alle annehmen" takes.
-        meetingProposals: sql<number>`(select count(*)::int from "task" mt where mt."source_id" = ${s.meeting.sourceId} and mt."status" = 'draft' and (mt."assignee_id" = ${ctx.actor.id} or mt."assignee_id" is null))`,
+        // Your open proposals and the unassigned ones: what the card decides.
+        meetingProposals: sql<number>`(select count(*)::int from ${s.meetingProposal} mp where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open' and (mp."assignee_id" = ${ctx.actor.id} or mp."assignee_id" is null))`,
         calendarEventId: s.inboxItem.calendarEventId,
         idea: s.idea.num,
         ideaStage: s.idea.stage,
@@ -310,6 +311,8 @@ const inboxList = defineOp({
         and(
           eq(s.inboxItem.actorId, ctx.actor.id),
           visibleInboxItems(true),
+          // A card about a meeting this person may no longer see is gone.
+          meetingVisible(ctx.actor.ownerId ?? ctx.actor.id),
           cleared ? undefined : isNull(s.inboxItem.clearedAt),
         ),
       )

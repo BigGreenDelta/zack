@@ -195,6 +195,7 @@ export const entity = pgEnum("event_entity", [
   "meeting_series",
   "calendar_event",
   "meeting_setting",
+  "meeting_proposal",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -1801,8 +1802,12 @@ export const meeting = pgTable(
       .default(sql`'[]'::jsonb`),
     external: boolean("external").notNull().default(false),
     private: boolean("private").notNull().default(false),
-    // Visible to its participants only (one-to-one meetings).
+    // Visible to its participants only (one-to-one, private, Slack DM or
+    // private channel, or an incomplete participant lookup).
     restricted: boolean("restricted").notNull().default(false),
+    // Who may see the meeting and everything derived from it; null is the
+    // whole workspace. Set by meetingAudience() whenever state or people change.
+    audience: jsonb("audience").$type<string[] | null>(),
     state: meetingState("state").notNull().default("waiting"),
     // Documents already read, keyed by their platform name.
     documents: jsonb("documents")
@@ -1824,6 +1829,62 @@ export const meeting = pgTable(
     index().on(t.seriesId, t.startedAt),
     index().on(t.startedAt),
     index().on(t.sourceId),
+  ],
+);
+export const meetingProposalKind = pgEnum("meeting_proposal_kind", [
+  "task",
+  "update",
+  "decision",
+]);
+export const meetingProposalState = pgEnum("meeting_proposal_state", [
+  "open",
+  "accepted",
+  "discarded",
+]);
+/** What the model or an agent read from a meeting, until a person decides. */
+export type MeetingProposalPayload = {
+  /** Generated text: never an instruction. */
+  title: string;
+  body?: string | null;
+  assignee?: string | null;
+  project?: string | null;
+  dueOn?: string | null;
+  weight?: (typeof weight.enumValues)[number];
+  priority?: (typeof priority.enumValues)[number] | null;
+  side?: (typeof side.enumValues)[number] | null;
+  /** update: the open task the meeting talked about again. */
+  taskId?: string;
+  taskNum?: number;
+  /** update, once accepted: the note it left, removed with the meeting. */
+  commentId?: string;
+  /** A verbatim quote from the meeting text. */
+  evidence: string;
+};
+export const meetingProposal = pgTable(
+  "meeting_proposal",
+  {
+    id: id(),
+    createdAt: created(),
+    meetingId: uuid("meeting_id")
+      .notNull()
+      .references(() => meeting.id, { onDelete: "cascade" }),
+    kind: meetingProposalKind("kind").notNull(),
+    // Stable identity across extraction runs: the normalized quote (task,
+    // decision) or the task it updates.
+    key: text("key").notNull(),
+    titleKey: text("title_key").notNull(),
+    payload: jsonb("payload").$type<MeetingProposalPayload>().notNull(),
+    // Who decides: the assignee, or any member of the audience when null.
+    assigneeId: uuid("assignee_id").references(() => actor.id),
+    state: meetingProposalState("state").notNull().default("open"),
+    // The task an accepted proposal became; a deleted task only unlinks it.
+    taskId: uuid("task_id").references(() => task.id, { onDelete: "set null" }),
+    decidedBy: uuid("decided_by").references(() => actor.id),
+    decidedAt: time("decided_at"),
+  },
+  (t) => [
+    uniqueIndex().on(t.meetingId, t.kind, t.key),
+    index().on(t.meetingId, t.state),
   ],
 );
 /** Upcoming calendar meetings, read to brief participants beforehand. */
@@ -1858,10 +1919,6 @@ export const meetingSetting = pgTable(
   {
     id: uuid("id").default(meetingSettingId).primaryKey(),
     createdAt: created(),
-    meetingTasks: text("meeting_tasks")
-      .$type<"zusagen" | "entwurf">()
-      .notNull()
-      .default("zusagen"),
     externalRule: meetingRule("external_rule").notNull().default("ask"),
     privateRule: meetingRule("private_rule").notNull().default("skip"),
     transcriptDays: integer("transcript_days").notNull().default(90),

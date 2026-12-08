@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, ne, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import {
   extractBatches,
   hasEvidence,
@@ -15,7 +15,7 @@ import { catalog, startJobs, zackAi } from "../ops/sources.ts";
 import { createTask } from "../ops/tasks.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { meetingJobs, meetingModel } from "./model.ts";
-import { meetingSettings } from "./settings.ts";
+import { deciders } from "./visibility.ts";
 
 type Source = typeof s.source.$inferSelect;
 type Meeting = typeof s.meeting.$inferSelect;
@@ -29,30 +29,6 @@ export const shortDate = (at: string) =>
     month: "numeric",
     timeZone: tz(),
   }).format(new Date(at));
-
-/** Speaker of each transcript line ("Name: text"), for the self-commitment rule. */
-function speakerLines(text: string) {
-  return text.split("\n").flatMap((line) => {
-    const match = /^([^:\n]{1,60}):\s+(.+)$/u.exec(line.trim());
-    return match
-      ? [
-          {
-            speaker: normalizeEvidence(match[1]),
-            text: normalizeEvidence(match[2]),
-          },
-        ]
-      : [];
-  });
-}
-function speakerOf(lines: ReturnType<typeof speakerLines>, quote: string) {
-  const wanted = normalizeEvidence(quote);
-  return lines.find((line) => line.text.includes(wanted))?.speaker;
-}
-function sameName(speaker: string | undefined, name: string) {
-  if (!speaker) return false;
-  const full = normalizeEvidence(name);
-  return speaker === full || speaker === full.split(" ")[0];
-}
 
 /** The open tasks the previous meeting of the same series produced. */
 export async function previousMeeting(db: Db, meeting: Meeting) {
@@ -97,13 +73,12 @@ export async function meetingTasks(db: Db, meeting: Pick<Meeting, "sourceId">) {
     .orderBy(s.task.num);
 }
 
-async function loadMeeting(db: Db, source: Source) {
-  const id = source.meta?.meetingId;
-  if (typeof id !== "string") return undefined;
+/** The meeting that owns a source: only its stored sourceId links them. */
+export async function loadMeeting(db: Db, source: Pick<Source, "id">) {
   const [meeting] = await db
     .select()
     .from(s.meeting)
-    .where(eq(s.meeting.id, id));
+    .where(eq(s.meeting.sourceId, source.id));
   return meeting;
 }
 
@@ -204,6 +179,16 @@ export async function finishMeeting(
     }
     const meta = { ...source.meta };
     delete meta.processingStartedAt;
+    // A document arrived while this attempt ran (the meeting went back to
+    // waiting): keep what this attempt found, then read the newer text.
+    const newer = meeting.state === "waiting";
+    if (newer) {
+      if (result)
+        await applyResult(run, meeting, source, result, { waiting: true });
+      await audit.update("source", source, { status: "held", meta });
+      await audit.flush("Meeting wartet auf das neuere Dokument.");
+      return audit.events;
+    }
     if (!result) {
       await handToAgent(run, meeting, reason ?? "KI nicht verfügbar.");
       await audit.update("source", source, {
@@ -247,14 +232,31 @@ async function handToAgent(ctx: RunContext, meeting: Meeting, reason: string) {
   await ctx.audit.update("meeting", meeting, fields);
 }
 
+/** A real calendar day (2099-02-30 is not), or null. */
+export function realDate(value: string | null | undefined) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return null;
+  const date = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
+    ? value
+    : null;
+}
+
+/**
+ * Turns an extraction into proposals. Nothing here becomes real: a task, a
+ * comment on an existing task or a decision on the timeline exists only after
+ * a person accepts it (meeting.accept). Every proposal keeps a stable key (its
+ * quote, or the task it updates), so a re-run never brings back what was
+ * accepted or discarded, and a reworded title is the same proposal.
+ */
 export async function applyResult(
   ctx: RunContext,
   meeting: Meeting,
   source: Source,
   result: ExtractionResult,
+  options: { waiting?: boolean } = {},
 ) {
   const db = ctx.db;
-  const settings = await meetingSettings(db);
   const { projects } = await catalog(db, ctx.now);
   const bySlug = new Map(projects.map((project) => [project.slug, project]));
   const actorRows = await db
@@ -262,9 +264,7 @@ export async function applyResult(
     .from(s.actor)
     .where(isNull(s.actor.disabledAt));
   const byHandle = new Map(actorRows.map((actor) => [actor.handle, actor]));
-  const ai = await zackAi(db, ctx.audit);
   const normalizedSource = normalizeEvidence(source.text);
-  const lines = speakerLines(source.text);
   const validText = (check: () => void) => {
     try {
       check();
@@ -292,9 +292,18 @@ export async function applyResult(
     await ctx.audit.update("meeting_series", series, { projectId });
   const meetingProject = projects.find((project) => project.id === projectId);
 
-  // Existing tasks: this meeting's own (a late document re-runs) and all open ones.
-  const own = await meetingTasks(db, meeting);
-  const ownTitles = new Set(own.map((task) => normalizeEvidence(task.title)));
+  const known = await db
+    .select()
+    .from(s.meetingProposal)
+    .where(eq(s.meetingProposal.meetingId, meeting.id));
+  const keys = new Set(known.map((row) => `${row.kind}:${row.key}`));
+  const titles = new Set(known.map((row) => `${row.kind}:${row.titleKey}`));
+  const seen = (kind: string, key: string, titleKey: string) =>
+    keys.has(`${kind}:${key}`) || titles.has(`${kind}:${titleKey}`);
+  const remember = (kind: string, key: string, titleKey: string) => {
+    keys.add(`${kind}:${key}`);
+    titles.add(`${kind}:${titleKey}`);
+  };
   const open = await db
     .select()
     .from(s.task)
@@ -303,20 +312,10 @@ export async function applyResult(
     open.map((task) => [normalizeEvidence(task.title), task]),
   );
   const openByNum = new Map(open.map((task) => [task.num, task]));
-  const touched = new Set<string>(
-    Array.isArray(meeting.meta.touched)
-      ? (meeting.meta.touched as string[])
-      : [],
-  );
-  const created: number[] = [];
-  const createdFor = new Set<string | null>();
-  const participantActor = new Map(
-    meeting.participants.flatMap((person) =>
-      person.actorId ? [[person.actorId, person] as const] : [],
-    ),
-  );
+  const people = new Set(deciders(meeting));
   const meetingDay = today({ ...ctx, now: new Date(meeting.startedAt) });
-  const todayDate = today(ctx);
+  const fresh: (typeof s.meetingProposal.$inferSelect)[] = [];
+  let tasks = known.filter((row) => row.kind === "task").length;
 
   const drafts = [...result.tasks]
     .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
@@ -328,8 +327,8 @@ export async function applyResult(
       }),
     );
   for (const draft of drafts) {
-    const key = normalizeEvidence(draft.title);
-    if (ownTitles.has(key)) continue;
+    const titleKey = normalizeEvidence(draft.title);
+    const evidence = Array.from(draft.evidence).slice(0, 500).join("");
     const duplicateNum =
       typeof draft.duplicateOf === "number"
         ? draft.duplicateOf
@@ -338,26 +337,36 @@ export async function applyResult(
             10,
           );
     const existing =
-      openByTitle.get(key) ??
+      openByTitle.get(titleKey) ??
       (Number.isInteger(duplicateNum)
         ? openByNum.get(duplicateNum)
         : undefined);
     if (existing) {
-      // Already tracked: leave a note on the task instead of a second one.
-      if (!touched.has(existing.id) && existing.sourceId !== source.id) {
-        const quote = Array.from(draft.evidence).slice(0, 180).join("");
-        await ctx.audit.insert("comment", {
-          taskId: existing.id,
-          authorId: ai.id,
-          kind: "comment",
-          body: `Im Meeting „${Array.from(meeting.title).slice(0, 80).join("")}“ am ${shortDate(meeting.startedAt)} erneut besprochen: „${quote}“`,
-        });
-        touched.add(existing.id);
-      }
+      // Already tracked: propose a note on that task instead of a twin.
+      if (existing.sourceId === source.id) continue;
+      if (seen("update", existing.id, existing.id)) continue;
+      remember("update", existing.id, existing.id);
+      fresh.push(
+        await ctx.audit.insert("meeting_proposal", {
+          meetingId: meeting.id,
+          kind: "update",
+          key: existing.id,
+          titleKey: existing.id,
+          payload: {
+            title: existing.title,
+            taskId: existing.id,
+            taskNum: existing.num,
+            evidence,
+          },
+        }),
+      );
       continue;
     }
-    if (created.length >= maxTasks) break;
-    ownTitles.add(key);
+    const key = normalizeEvidence(draft.evidence);
+    if (seen("task", key, titleKey)) continue;
+    if (tasks >= maxTasks) continue;
+    tasks++;
+    remember("task", key, titleKey);
     const project =
       draft.project != null ? bySlug.get(draft.project) : meetingProject;
     const person = draft.assigneeAmbiguous
@@ -368,114 +377,62 @@ export async function applyResult(
       person && !(weight === "hard" && person.kind === "agent")
         ? person
         : undefined;
-    const dueOn =
-      draft.dueOn &&
-      draft.dueOn >= meetingDay &&
-      !Number.isNaN(Date.parse(draft.dueOn))
-        ? draft.dueOn
-        : null;
-    // Created at once only when the assignee said it themselves in the
-    // meeting; everything else waits for a tap.
-    const self =
-      settings.meetingTasks === "zusagen" &&
-      assignee?.kind === "human" &&
-      participantActor.has(assignee.id) &&
-      (draft.confidence ?? 0) >= 0.7 &&
-      sameName(
-        speakerOf(lines, draft.evidence),
-        participantActor.get(assignee.id)?.name ?? "",
-      );
-    const task = await createTask(
-      ctx,
-      {
-        title: draft.title,
-        body: draft.body,
-        project: project?.slug,
-        assignee: assignee?.handle ?? null,
-        side: project?.tier === "produkt" ? draft.side : null,
-        weight,
-        priority: draft.priority,
-        dueOn,
-        ...(self
-          ? {
-              confirmed: true,
-              status:
-                dueOn &&
-                dueOn >
-                  daysAfter(new Date(`${todayDate}T12:00:00Z`), 2)
-                    .toISOString()
-                    .slice(0, 10)
-                  ? ("backlog" as const)
-                  : ("todo" as const),
-            }
-          : {}),
-      },
-      { id: source.id, draft: !self, extractorId: ai.id, quiet: true },
+    const dueOn = realDate(draft.dueOn);
+    fresh.push(
+      await ctx.audit.insert("meeting_proposal", {
+        meetingId: meeting.id,
+        kind: "task",
+        key,
+        titleKey,
+        // The assignee decides when they took part; otherwise anyone who did.
+        assigneeId: assignee && people.has(assignee.id) ? assignee.id : null,
+        payload: {
+          title: draft.title,
+          body: draft.body ?? null,
+          assignee: assignee?.handle ?? null,
+          project: project?.slug ?? null,
+          dueOn: dueOn && dueOn >= meetingDay ? dueOn : null,
+          weight,
+          priority: draft.priority ?? null,
+          side: project?.tier === "produkt" ? (draft.side ?? null) : null,
+          evidence,
+        },
+      }),
     );
-    await ctx.audit.insert("comment", {
-      taskId: task.id,
-      authorId: ai.id,
-      kind: "comment",
-      body: draft.evidence,
-    });
-    created.push(task.num);
-    createdFor.add(assignee?.kind === "human" ? assignee.id : null);
+  }
+  for (const decision of result.meeting?.decisions ?? []) {
+    if (!hasEvidence(normalizedSource, decision.evidence)) continue;
+    const key = normalizeEvidence(decision.evidence);
+    const titleKey = normalizeEvidence(decision.text);
+    if (seen("decision", key, titleKey)) continue;
+    remember("decision", key, titleKey);
+    fresh.push(
+      await ctx.audit.insert("meeting_proposal", {
+        meetingId: meeting.id,
+        kind: "decision",
+        key,
+        titleKey,
+        payload: {
+          title: decision.text,
+          evidence: Array.from(decision.evidence).slice(0, 500).join(""),
+        },
+      }),
+    );
   }
 
   const summary: s.MeetingSummary = {
-    decisions: (result.meeting?.decisions ?? []).slice(0, 3),
-    open: (result.meeting?.open ?? []).slice(0, 2),
+    // Only accepted decisions; open questions are the model's reading.
+    decisions: meeting.summary?.decisions ?? [],
+    open: (result.meeting?.open ?? meeting.summary?.open ?? []).slice(0, 2),
   };
-  const tasksNow = await meetingTasks(db, meeting);
-  const concerned = new Set<string | null>(
-    meetingProject ? [meetingProject.id] : [],
-  );
-  for (const task of tasksNow)
-    if (task.project) concerned.add(bySlug.get(task.project)?.id ?? null);
-  if (!concerned.size) concerned.add(null);
-
-  // One dated entry per project the meeting concerned; restricted meetings stay off the timeline.
-  if (!meeting.restricted) {
-    const body = [...summary.decisions, ...summary.open]
-      .join(" · ")
-      .slice(0, 300);
-    const entries = await db
-      .select()
-      .from(s.timelineEntry)
-      .where(eq(s.timelineEntry.sourceId, source.id));
-    for (const project of concerned) {
-      const values = {
-        title: Array.from(meeting.title).slice(0, 100).join(""),
-        body: body || null,
-      };
-      const entry = entries.find((row) => row.projectId === project);
-      if (entry) await ctx.audit.update("timeline", entry, values);
-      else
-        await ctx.audit.insert("timeline", {
-          ...values,
-          kind: "meeting",
-          level: 2,
-          projectId: project,
-          sourceId: source.id,
-          at: meeting.startedAt,
-          actorId: ai.id,
-        });
-    }
-  }
-
-  // A re-run (late document, agent submit after a model run) only tells the
-  // people who got something new.
-  const fresh = !meeting.meta.processedAt;
+  const first = !meeting.meta.processedAt;
   const updated = await ctx.audit.update("meeting", meeting, {
-    state: "ready",
+    state: options.waiting ? "waiting" : "ready",
     summary,
     projectId,
     meta: {
       ...meeting.meta,
-      touched: [...touched],
-      ...(created.length || fresh
-        ? { processedAt: ctx.now.toISOString() }
-        : {}),
+      ...(fresh.length || first ? { processedAt: ctx.now.toISOString() } : {}),
     },
   });
   if (source.projectId !== projectId)
@@ -483,42 +440,43 @@ export async function applyResult(
       .update(s.source)
       .set({ projectId })
       .where(eq(s.source.id, source.id));
-  if (fresh || created.length)
-    await deliverCards(
-      ctx,
-      updated,
-      tasksNow.length,
-      fresh || createdFor.has(null) ? undefined : createdFor,
-    );
+  if (fresh.length) await deliverCards(ctx, updated, fresh, !first);
 }
 
-/** One card per participant who uses Zack: the digest instead of one card per task. */
+/** The people who decide on a meeting's proposals: its deciders, else the owners. */
+async function recipients(ctx: RunContext, meeting: Meeting) {
+  const ids = deciders(meeting);
+  const humans = ids.length
+    ? await ctx.db
+        .select({ id: s.actor.id })
+        .from(s.actor)
+        .where(
+          and(
+            inArray(s.actor.id, ids),
+            eq(s.actor.kind, "human"),
+            isNull(s.actor.disabledAt),
+          ),
+        )
+    : [];
+  if (humans.length || meeting.audience) return humans.map((row) => row.id);
+  const owners = await ctx.db
+    .select({ id: s.actor.id })
+    .from(s.actor)
+    .where(and(eq(s.actor.role, "owner"), isNull(s.actor.disabledAt)));
+  return owners.map((row) => row.id);
+}
+
+/**
+ * One card per person with something to decide: the meeting with its
+ * proposals inside, never one card per proposal. People with nothing to
+ * decide get no card.
+ */
 async function deliverCards(
   ctx: RunContext,
   meeting: Meeting,
-  taskCount: number,
-  /** Only these people (a re-run with new tasks for them); all when unset. */
-  only?: Set<string | null>,
+  fresh: (typeof s.meetingProposal.$inferSelect)[],
+  late: boolean,
 ) {
-  const fresh = !only;
-  const recipients = new Set(
-    meeting.participants.flatMap((person) =>
-      person.actorId && !person.external ? [person.actorId] : [],
-    ),
-  );
-  if (typeof meeting.meta.sharedBy === "string")
-    recipients.add(meeting.meta.sharedBy);
-  if (!recipients.size) return;
-  const humans = await ctx.db
-    .select({ id: s.actor.id })
-    .from(s.actor)
-    .where(
-      and(
-        inArray(s.actor.id, [...recipients]),
-        eq(s.actor.kind, "human"),
-        isNull(s.actor.disabledAt),
-      ),
-    );
   const unread = await ctx.db
     .select({ actorId: s.inboxItem.actorId })
     .from(s.inboxItem)
@@ -531,24 +489,223 @@ async function deliverCards(
     );
   const has = new Set(unread.map((row) => row.actorId));
   const push = ctx.push ?? configuredPush;
-  const decisions = meeting.summary?.decisions.length ?? 0;
-  for (const { id } of humans) {
-    if (has.has(id) || (only && !only.has(id))) continue;
+  for (const id of await recipients(ctx, meeting)) {
+    const mine = fresh.filter(
+      (row) => row.assigneeId === null || row.assigneeId === id,
+    ).length;
+    if (!mine || has.has(id)) continue;
     await ctx.audit.insert("inbox_item", {
       actorId: id,
       kind: "meeting",
       meetingId: meeting.id,
-      title: fresh ? meeting.title : `Nachtrag: ${meeting.title}`,
+      title: late ? `Nachtrag: ${meeting.title}` : meeting.title,
     });
     if (push)
       ctx.afterCommit.push((db) =>
         sendPush(db, push, id, {
           title: `Meeting: ${Array.from(meeting.title).slice(0, 60).join("")}`,
-          body: `${taskCount} Aufgaben · ${decisions} Entscheidungen`,
+          body: mine === 1 ? "1 Vorschlag" : `${mine} Vorschläge`,
           path: `/meetings/${meeting.id}`,
           tag: `zack-meeting-${meeting.id}`,
         }),
       );
+  }
+}
+
+/** Proposals this person may decide on: theirs, and the unassigned ones if they decide for the meeting. */
+export function proposalsFor(
+  meeting: Meeting,
+  actor: Pick<typeof s.actor.$inferSelect, "id" | "role" | "kind">,
+) {
+  const decider =
+    deciders(meeting).includes(actor.id) ||
+    (actor.role === "owner" && actor.kind === "human");
+  return decider
+    ? or(
+        eq(s.meetingProposal.assigneeId, actor.id),
+        isNull(s.meetingProposal.assigneeId),
+      )
+    : eq(s.meetingProposal.assigneeId, actor.id);
+}
+
+/**
+ * Accepts or discards proposals; accepted ones become real here and only here.
+ * A restricted meeting never quotes into a shared task.
+ */
+export async function decideProposals(
+  ctx: RunContext,
+  meeting: Meeting,
+  rows: (typeof s.meetingProposal.$inferSelect)[],
+  accept: boolean,
+) {
+  const ai = await zackAi(ctx.db, ctx.audit);
+  const day = shortDate(meeting.startedAt);
+  const name = Array.from(meeting.title).slice(0, 80).join("");
+  const done: { id: string; kind: string; task: number | null }[] = [];
+  const decisions: string[] = [];
+  const touched = new Set<string>(
+    Array.isArray(meeting.meta.touched)
+      ? (meeting.meta.touched as string[])
+      : [],
+  );
+  for (const row of rows) {
+    let taskId: string | null = null;
+    let num: number | null = null;
+    let payload = row.payload;
+    if (accept && row.kind === "task") {
+      const p = row.payload;
+      const dueOn = realDate(p.dueOn);
+      const task = await createTask(
+        ctx,
+        {
+          title: p.title,
+          body: p.body ?? undefined,
+          project: p.project ?? undefined,
+          assignee: p.assignee ?? null,
+          side: p.side ?? null,
+          weight: p.weight ?? "hard",
+          priority: p.priority ?? undefined,
+          dueOn,
+          confirmed: true,
+          status:
+            dueOn &&
+            dueOn >
+              daysAfter(new Date(`${today(ctx)}T12:00:00Z`), 2)
+                .toISOString()
+                .slice(0, 10)
+              ? "backlog"
+              : "todo",
+        },
+        meeting.sourceId
+          ? { id: meeting.sourceId, draft: false, extractorId: ai.id }
+          : undefined,
+      );
+      if (!meeting.restricted)
+        await ctx.audit.insert("comment", {
+          taskId: task.id,
+          authorId: ai.id,
+          kind: "comment",
+          body: `Aus dem Meeting „${name}“ am ${day}: „${row.payload.evidence}“`,
+        });
+      taskId = task.id;
+      num = task.num;
+    }
+    if (accept && row.kind === "update" && row.payload.taskId) {
+      const [task] = await ctx.db
+        .select()
+        .from(s.task)
+        .where(eq(s.task.id, row.payload.taskId));
+      if (task && task.status !== "trash") {
+        const quote = Array.from(row.payload.evidence).slice(0, 180).join("");
+        const note = await ctx.audit.insert("comment", {
+          taskId: task.id,
+          authorId: ai.id,
+          kind: "comment",
+          body: meeting.restricted
+            ? `In einem vertraulichen Meeting am ${day} erneut besprochen.`
+            : `Im Meeting „${name}“ am ${day} erneut besprochen: „${quote}“`,
+        });
+        touched.add(task.id);
+        payload = { ...payload, commentId: note.id };
+        taskId = task.id;
+        num = task.num;
+      }
+    }
+    if (accept && row.kind === "decision") decisions.push(row.payload.title);
+    await ctx.audit.update("meeting_proposal", row, {
+      state: accept ? "accepted" : "discarded",
+      payload,
+      taskId,
+      decidedBy: ctx.actor.id,
+      decidedAt: ctx.now.toISOString(),
+    });
+    done.push({ id: row.id, kind: row.kind, task: num });
+  }
+  let current = meeting;
+  if (decisions.length || touched.size)
+    current = await ctx.audit.update("meeting", meeting, {
+      summary: {
+        decisions: [...(meeting.summary?.decisions ?? []), ...decisions].slice(
+          -5,
+        ),
+        open: meeting.summary?.open ?? [],
+      },
+      meta: { ...meeting.meta, touched: [...touched] },
+    });
+  if (decisions.length) await publishDecisions(ctx, current, ai.id);
+  await settleCards(ctx, current, accept);
+  return done;
+}
+
+/** Accepted decisions go on the project timeline, once per meeting; restricted meetings stay off it. */
+async function publishDecisions(
+  ctx: RunContext,
+  meeting: Meeting,
+  authorId: string,
+) {
+  if (meeting.restricted || !meeting.sourceId) return;
+  const values = {
+    title: Array.from(meeting.title).slice(0, 100).join(""),
+    body: (meeting.summary?.decisions ?? []).join(" · ").slice(0, 300) || null,
+  };
+  const [entry] = await ctx.db
+    .select()
+    .from(s.timelineEntry)
+    .where(eq(s.timelineEntry.sourceId, meeting.sourceId));
+  if (entry) await ctx.audit.update("timeline", entry, values);
+  else
+    await ctx.audit.insert("timeline", {
+      ...values,
+      kind: "meeting",
+      level: 2,
+      projectId: meeting.projectId,
+      sourceId: meeting.sourceId,
+      at: meeting.startedAt,
+      actorId: authorId,
+    });
+}
+
+/** Clears the meeting card of everyone who has nothing left to decide. */
+export async function settleCards(
+  ctx: RunContext,
+  meeting: Meeting,
+  accepted: boolean,
+) {
+  if (meeting.state === "asking") return;
+  const items = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
+      and(
+        eq(s.inboxItem.meetingId, meeting.id),
+        eq(s.inboxItem.kind, "meeting"),
+        isNull(s.inboxItem.clearedAt),
+      ),
+    );
+  for (const item of items) {
+    const [left] = await ctx.db
+      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .from(s.meetingProposal)
+      .where(
+        and(
+          eq(s.meetingProposal.meetingId, meeting.id),
+          eq(s.meetingProposal.state, "open"),
+          or(
+            eq(s.meetingProposal.assigneeId, item.actorId),
+            isNull(s.meetingProposal.assigneeId),
+          ),
+        ),
+      );
+    if (left?.count) continue;
+    await ctx.audit.update("inbox_item", item, {
+      clearedAt: ctx.now.toISOString(),
+      action:
+        item.actorId === ctx.actor.id
+          ? accepted
+            ? "accepted"
+            : "discarded"
+          : "settled",
+    });
   }
 }
 

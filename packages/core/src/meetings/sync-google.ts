@@ -211,6 +211,7 @@ export async function syncGoogle(env: MeetingEnv) {
             documents,
             pending,
             meta: { organizer: user.email },
+            connection: String(connection.config.connectedAt ?? ""),
           };
           await receiveMeeting(env, arrival);
           meetings++;

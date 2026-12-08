@@ -12,6 +12,7 @@ import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
+import { eventAudience } from "./meetings/visibility.ts";
 
 export class EventBus {
   private listeners = new Set<(event: LiveEvent) => void>();
@@ -81,6 +82,7 @@ const tables = {
   meeting_series: s.meetingSeries,
   calendar_event: s.calendarEvent,
   meeting_setting: s.meetingSetting,
+  meeting_proposal: s.meetingProposal,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -267,7 +269,15 @@ export class Audit {
       );
       for (const item of wake) {
         const { taskId, runId } = item.after ?? item.before ?? {};
+        // Activity about a meeting reaches only the people who may see it.
+        const audience = await eventAudience(
+          this.db,
+          item.entity,
+          item.id,
+          item.after ?? item.before,
+        );
         this.events.push({
+          ...(audience ? { audience } : {}),
           entity: item === change ? record.entity : "request",
           id: item.id,
           op: record.op,

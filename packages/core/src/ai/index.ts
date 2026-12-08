@@ -148,9 +148,24 @@ export const extractionResultSchema = z.strictObject({
         .optional()
         .describe("Catalog slug of the project the meeting is mainly about."),
       decisions: z
-        .array(z.string().trim().min(1).max(160))
+        .array(
+          z.strictObject({
+            text: z
+              .string()
+              .trim()
+              .min(1)
+              .max(160)
+              .describe("The decision, one German line."),
+            evidence: z
+              .string()
+              .trim()
+              .min(1)
+              .max(500)
+              .describe("A verbatim quote from the meeting that takes it."),
+          }),
+        )
         .max(3)
-        .describe("Decisions taken, German, one line each."),
+        .describe("Decisions taken, each with its quote."),
       open: z
         .array(z.string().trim().min(1).max(160))
         .max(2)

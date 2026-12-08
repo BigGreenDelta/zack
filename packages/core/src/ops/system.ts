@@ -23,6 +23,7 @@ import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
+import { eventAudience, meetingEventVisible } from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
 import { protectTime } from "../time/deletion.ts";
@@ -152,6 +153,7 @@ const prime = defineOp({
             ne(s.event.op, primeCheckpoint),
             visibleBallotEvent,
             visibleRequestEvent(ctx),
+            meetingEventVisible(ctx.actor.ownerId ?? ctx.actor.id),
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -560,6 +562,7 @@ const historyList = defineOp({
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
           visibleRequestEvent(ctx),
+          meetingEventVisible(ctx.actor.ownerId ?? ctx.actor.id),
           ctx.actor.kind === "agent"
             ? or(
                 ne(s.event.entity, "request"),
@@ -732,6 +735,18 @@ const revert = defineOp({
       )
     )
       owner(ctx);
+    for (const change of event.changes)
+      if (
+        (
+          await eventAudience(
+            ctx.db,
+            change.entity,
+            change.id,
+            change.after ?? change.before,
+          )
+        )?.includes(ctx.actor.ownerId ?? ctx.actor.id) === false
+      )
+        found(undefined, "Event");
     for (const change of event.changes) {
       if (change.entity !== "request" || change.irreversible) continue;
       const snapshot = change.after ?? change.before;

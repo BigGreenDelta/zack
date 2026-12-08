@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import type { OpOutput } from "@zack/core";
 import { useState } from "react";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import {
@@ -10,7 +11,7 @@ import {
   Tile,
   when,
 } from "../../meetings/parts";
-import { shellQueries, useMe, useProjects } from "../../shell/data";
+import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
@@ -26,6 +27,64 @@ export const Route = createFileRoute("/_app/meetings/$id")({
   component: MeetingPage,
 });
 
+type MeetingProposal = OpOutput<"meeting.get">["proposals"][number];
+const kindLabel = {
+  task: "Aufgabe",
+  update: "Notiz zu einer Aufgabe",
+  decision: "Entscheidung",
+} as const;
+
+function ProposalRow({
+  proposal,
+  busy,
+  onDecide,
+}: {
+  proposal: MeetingProposal;
+  busy?: boolean;
+  onDecide?: (accept: boolean) => void;
+}) {
+  const { proposed } = proposal;
+  const details = [
+    proposal.kind === "update" && proposed.task ? `Z-${proposed.task}` : null,
+    proposed.assignee ? `@${proposed.assignee}` : null,
+    proposed.dueOn ? `bis ${proposed.dueOn}` : null,
+  ].filter(Boolean);
+  return (
+    <li className="flex flex-col gap-2 px-2 py-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-eyebrow font-semibold text-text-3">
+          {kindLabel[proposal.kind]}
+          {details.length ? ` · ${details.join(" · ")}` : ""}
+        </span>
+        <span className="text-body break-words text-text">
+          {proposed.title}
+        </span>
+        <q className="text-[14px] leading-5 break-words text-text-2">
+          {proposal.evidence.quote}
+        </q>
+      </div>
+      {onDecide && (
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() => onDecide(false)}
+          >
+            Verwerfen
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={() => onDecide(true)}
+          >
+            Annehmen
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
 const filedLabel = {
   person: "von Hand zugeordnet",
   series: "wie die Serie",
@@ -35,7 +94,6 @@ const filedLabel = {
 /** One meeting as a card: what was decided, what is proposed for whom, follow-ups. */
 function MeetingPage() {
   const { id } = Route.useParams();
-  const me = useMe();
   const client = useQueryClient();
   const projects = useProjects();
   const { data: meeting, error } = useQuery(meetingQuery(id));
@@ -66,11 +124,21 @@ function MeetingPage() {
       setBusy(false);
     }
   };
-  const mine = meeting.tasks.filter(
-    (task) =>
-      task.status === "draft" &&
-      (task.assignee === me.handle || !task.assignee),
+  const mine = meeting.proposals.filter(
+    (proposal) => proposal.yours && proposal.state === "open",
   );
+  const others = meeting.proposals.filter(
+    (proposal) => !proposal.yours && proposal.state === "open",
+  );
+  const decide = (accept: boolean, proposals?: string[]) =>
+    run(
+      () =>
+        op(accept ? "meeting.accept" : "meeting.discard", {
+          id,
+          ...(proposals ? { proposals } : {}),
+        }),
+      accept ? "Angenommen." : "Verworfen.",
+    );
   const people = meeting.people.map(
     (person) => person.name + (person.external ? " (extern)" : ""),
   );
@@ -141,31 +209,52 @@ function MeetingPage() {
         {mine.length > 0 && (
           <Section
             id="proposed"
-            title={`Für dich vorgeschlagen (${mine.length})`}
-            hint="Antippen öffnet die Aufgabe; dort änderst du Titel, Person oder Datum."
+            title={`Für dich zu entscheiden (${mine.length})`}
+            hint="Von Zack aus dem Gesagten gelesen. Erst wenn du annimmst, entsteht etwas."
           >
             <Tile className="flex flex-col gap-2 px-2 py-2">
-              <ul className="flex flex-col">
-                {mine.map((task) => (
-                  <TaskRow key={task.num} task={task} />
+              <ul className="flex flex-col divide-y divide-line">
+                {mine.map((proposal) => (
+                  <ProposalRow
+                    key={proposal.id}
+                    proposal={proposal}
+                    busy={busy}
+                    onDecide={(accept) => decide(accept, [proposal.id])}
+                  />
                 ))}
               </ul>
-              <div className="flex justify-end px-2 pb-1">
-                <Button
-                  variant="primary"
-                  disabled={busy}
-                  onClick={() =>
-                    run(
-                      () => op("meeting.accept", { id }),
-                      mine.length === 1
-                        ? "Aufgabe übernommen."
-                        : `${mine.length} Aufgaben übernommen.`,
-                    )
-                  }
-                >
-                  Alle annehmen
-                </Button>
-              </div>
+              {mine.length > 1 && (
+                <div className="flex justify-end gap-2 px-2 pb-1">
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => decide(false)}
+                  >
+                    Alle verwerfen
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => decide(true)}
+                  >
+                    Alle annehmen
+                  </Button>
+                </div>
+              )}
+            </Tile>
+          </Section>
+        )}
+        {others.length > 0 && (
+          <Section
+            id="proposed-others"
+            title={`Wartet auf andere (${others.length})`}
+          >
+            <Tile className="px-2 py-1.5">
+              <ul className="flex flex-col divide-y divide-line">
+                {others.map((proposal) => (
+                  <ProposalRow key={proposal.id} proposal={proposal} />
+                ))}
+              </ul>
             </Tile>
           </Section>
         )}
@@ -207,7 +296,7 @@ function MeetingPage() {
           <Section
             id="mentioned"
             title="Schon vorhanden"
-            hint="Hier hat Zack kommentiert statt doppelt anzulegen."
+            hint="Angenommene Notizen zu Aufgaben, die es schon gab."
           >
             <Tile className="px-2 py-1.5">
               <ul className="flex flex-col">

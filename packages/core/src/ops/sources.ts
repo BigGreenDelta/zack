@@ -25,7 +25,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { extractMeeting } from "../meetings/process.ts";
+import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
@@ -162,7 +162,7 @@ async function processSource(ctx: OpContext, source: Source) {
 
 async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
   // Meetings use the same worker with their own rules for what is created.
-  if (metaString(source, "meetingId"))
+  if (await loadMeeting(ctx.db, source))
     return extractMeeting(ctx, source, attempt);
   async function finish(result?: ExtractionResult, error?: string) {
     const afterCommit: ((db: Db) => Promise<void>)[] = [];
@@ -633,6 +633,8 @@ const ingest = defineOp({
     )
       delete metadata.agent;
     for (const key of [
+      // Reserved: only a meeting's own pipeline links a source to it.
+      "meetingId",
       "duplicates",
       "furtherMentions",
       "projectStatusSuggestions",

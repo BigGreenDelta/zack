@@ -40,7 +40,7 @@ export async function extractBatches(
   // Meeting summary: decisions from every part (later ones win the limit),
   // open questions from the last part that had any (earlier ones may have
   // been settled later), the project most parts named.
-  const decisions: string[] = [];
+  const decisions: { text: string; evidence: string }[] = [];
   let open: string[] = [];
   const projects = new Map<string, number>();
   let meeting = false;
@@ -87,9 +87,10 @@ export async function extractBatches(
     if (result.meeting) {
       meeting = true;
       for (const decision of result.meeting.decisions) {
-        const key = normalizeEvidence(decision);
+        if (!hasEvidence(normalized, decision.evidence)) continue;
+        const key = normalizeEvidence(decision.text);
         const index = decisions.findIndex(
-          (item) => normalizeEvidence(item) === key,
+          (item) => normalizeEvidence(item.text) === key,
         );
         if (index >= 0) decisions.splice(index, 1);
         decisions.push(decision);

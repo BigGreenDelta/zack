@@ -425,6 +425,13 @@ export async function actorHistory(
       columns: { id: true },
       where: eq(s.meetingSeries.filedBy, id),
     }),
+    ctx.db.query.meetingProposal.findMany({
+      columns: { id: true },
+      where: or(
+        eq(s.meetingProposal.assigneeId, id),
+        eq(s.meetingProposal.decidedBy, id),
+      ),
+    }),
   ]);
   const [tasks, ...rest] = rows;
   const refs = [
@@ -460,6 +467,7 @@ export async function actorHistory(
     "portfolio_suggestion",
     "meeting_connection",
     "meeting_series",
+    "meeting_proposal",
   ];
   return [
     {

@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { opQuery } from "../lib/api";
+import { meetingRecord } from "../meetings/blocker";
 import type { Actor, Project, Tier } from "../tasks/model";
 import { projectHues } from "../ui/hue";
 
@@ -71,5 +72,5 @@ export function useProjects() {
 
 export function useInboxCount() {
   const { data } = useQuery(shellQueries.inbox);
-  return data?.length ?? 0;
+  return data?.filter((item) => !meetingRecord(item)).length ?? 0;
 }

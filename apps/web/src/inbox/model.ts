@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { meetingRecord } from "../meetings/blocker";
 import { meetingCardLabels } from "../meetings/cards";
 
 export type InboxItem = OpOutput<"inbox.list">[number];
@@ -45,32 +46,29 @@ const rank: Record<InboxKind, number> = {
 export function buildCards(items: InboxItem[]): InboxCard[] {
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
-    if (item.kind === "request") continue;
+    if (item.kind === "request" || meetingRecord(item)) continue;
     if (
       item.task == null &&
       item.idea == null &&
       !item.portfolioSuggestionId &&
-      !item.meetingId &&
-      !item.calendarEventId
+      !item.meetingId
     )
       continue;
     const key = item.portfolioSuggestionId
       ? `portfolio:${item.portfolioSuggestionId}`
       : item.meetingId
         ? `meeting:${item.meetingId}`
-        : item.calendarEventId
-          ? `briefing:${item.calendarEventId}`
-          : item.kind === "suggestion" || item.kind === "mention"
-            ? `${item.kind}:${item.commentId}`
-            : item.kind === "experiment_due"
-              ? `experiment_due:${item.experimentId}`
-              : item.kind === "idea_revisit"
-                ? `idea_revisit:${item.ideaId}`
-                : item.kind === "idea_draft"
-                  ? `idea_draft:${item.ideaId}`
-                  : item.kind === "idea_suggestion"
-                    ? `idea_suggestion:${item.ideaCommentId}`
-                    : `task:${item.taskId}`;
+        : item.kind === "suggestion" || item.kind === "mention"
+          ? `${item.kind}:${item.commentId}`
+          : item.kind === "experiment_due"
+            ? `experiment_due:${item.experimentId}`
+            : item.kind === "idea_revisit"
+              ? `idea_revisit:${item.ideaId}`
+              : item.kind === "idea_draft"
+                ? `idea_draft:${item.ideaId}`
+                : item.kind === "idea_suggestion"
+                  ? `idea_suggestion:${item.ideaCommentId}`
+                  : `task:${item.taskId}`;
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
   const cards = [...groups].map(([key, group]): InboxCard => {
@@ -201,8 +199,7 @@ export const directionLabels: Record<
 export function cardLabels(
   card: Pick<InboxCard, "kind" | "options"> & { row?: InboxItem },
 ) {
-  if ((card.kind === "meeting" || card.kind === "briefing") && card.row)
-    return meetingCardLabels(card.row);
+  if (card.kind === "meeting" && card.row) return meetingCardLabels(card.row);
   const labels = directionLabels[card.kind];
   return card.options?.length ? { ...labels, accept: null } : labels;
 }

@@ -1,10 +1,11 @@
-import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs, zackAi } from "../ops/sources.ts";
 import { meetingSettings } from "./settings.ts";
+import { meetingAudience } from "./visibility.ts";
 
 export type MeetingDocument = {
   /** The platform's name for the document, so it is read once. */
@@ -22,6 +23,17 @@ export type MeetingArrival = {
   endedAt?: string | null;
   participants: (s.MeetingParticipant & { slackUserId?: string })[];
   private?: boolean;
+  /**
+   * Only the participants may see it whatever their number: a Slack DM or
+   * private channel, or a participant lookup that failed for someone.
+   */
+  restricted?: boolean;
+  /**
+   * The connection generation (its connectedAt) the importer read with. An
+   * arrival from a connection that was since disconnected or replaced is
+   * dropped; manual paths leave it unset.
+   */
+  connection?: string;
   documents: MeetingDocument[];
   /** Documents the platform is still generating. */
   pending: number;
@@ -33,6 +45,27 @@ export type MeetingEnv = Pick<
 > & { now: Date };
 
 type Meeting = typeof s.meeting.$inferSelect;
+
+/** Writes a meeting and keeps its audience in step with state and people. */
+export async function saveMeeting(
+  ctx: RunContext,
+  meeting: Meeting | undefined,
+  fields: Partial<typeof s.meeting.$inferInsert>,
+) {
+  const merged = { ...(meeting ?? { meta: {}, participants: [] }), ...fields };
+  const audience = await meetingAudience(ctx.db, {
+    state: merged.state ?? "waiting",
+    restricted: merged.restricted ?? false,
+    participants: merged.participants ?? [],
+    meta: merged.meta ?? {},
+  });
+  return meeting
+    ? ctx.audit.update("meeting", meeting, { ...fields, audience })
+    : ctx.audit.insert("meeting", {
+        ...(fields as typeof s.meeting.$inferInsert),
+        audience,
+      });
+}
 /**
  * How long a meeting waits for a document the platform still announces as
  * being generated: 30 minutes without change once a transcript is there,
@@ -183,6 +216,20 @@ function section(document: MeetingDocument) {
 export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
   const participants = await resolveParticipants(env.db, arrival.participants);
   return systemWrite(env, "meeting.receive", async (ctx) => {
+    if (arrival.connection !== undefined) {
+      // Holds off a disconnect until this arrival is written, and drops an
+      // arrival read before one.
+      const [connection] = await ctx.db
+        .select()
+        .from(s.meetingConnection)
+        .where(eq(s.meetingConnection.provider, arrival.provider))
+        .for("share");
+      if (
+        !connection?.enabled ||
+        String(connection.config.connectedAt ?? "") !== arrival.connection
+      )
+        return undefined;
+    }
     const settings = await meetingSettings(ctx.db);
     const [existing] = await ctx.db
       .select()
@@ -196,6 +243,29 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
       .for("update");
     // A deleted meeting stays deleted: its tombstone blocks a re-import.
     if (existing?.meta.deletedAt) return existing;
+    // The same document reached through another door (a channel huddle's
+    // canvas shared again in a DM) belongs to the meeting that read it.
+    const names = arrival.documents.map((document) => document.name);
+    const others = names.length
+      ? await ctx.db
+          .select()
+          .from(s.meeting)
+          .where(
+            and(
+              eq(s.meeting.provider, arrival.provider),
+              sql`${s.meeting.documents} ?| array[${sql.join(
+                names.map((name) => sql`${name}`),
+                sql`, `,
+              )}]::text[]`,
+              existing ? ne(s.meeting.id, existing.id) : undefined,
+            ),
+          )
+      : [];
+    const taken = new Set(
+      names.filter((name) => others.some((other) => other.documents[name])),
+    );
+    if (!existing && others[0] && names.every((name) => taken.has(name)))
+      return others[0];
 
     let seriesId = existing?.seriesId ?? null;
     if (arrival.series && !seriesId) {
@@ -229,7 +299,10 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
       participants: people,
       external,
       private: !!arrival.private,
-      restricted: people.length === 2 && internal.length === 2,
+      restricted:
+        !!arrival.restricted ||
+        !!arrival.private ||
+        (people.length === 2 && internal.length === 2),
       pending: arrival.pending,
       seriesId,
       meta: { ...existing?.meta, ...arrival.meta },
@@ -243,14 +316,17 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
     let meeting = existing
       ? unchanged
         ? existing
-        : await ctx.audit.update("meeting", existing, values)
-      : await ctx.audit.insert("meeting", {
+        : await saveMeeting(ctx, existing, values)
+      : await saveMeeting(ctx, undefined, {
           provider: arrival.provider,
           externalId: arrival.externalId,
           ...values,
         });
     const fresh = arrival.documents.filter(
-      (document) => document.text.trim() && !meeting.documents[document.name],
+      (document) =>
+        document.text.trim() &&
+        !meeting.documents[document.name] &&
+        !taken.has(document.name),
     );
     if (!fresh.length) {
       // Ended without any transcript or notes: nothing to read, ever.
@@ -263,9 +339,7 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
         meeting.state === "waiting" &&
         ended > 2 * settleMinutes * 60_000
       )
-        meeting = await ctx.audit.update("meeting", meeting, {
-          state: "empty",
-        });
+        meeting = await saveMeeting(ctx, meeting, { state: "empty" });
       return meeting;
     }
 
@@ -282,7 +356,7 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
       };
     if (rule === "skip" || meeting.state === "skipped") {
       // Nothing of a skipped meeting is kept but the fact that it happened.
-      return ctx.audit.update("meeting", meeting, {
+      return saveMeeting(ctx, meeting, {
         documents,
         state: "skipped",
         arrivedAt: meeting.arrivedAt ?? ctx.now.toISOString(),
@@ -316,7 +390,7 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
         createdBy: ctx.actor.id,
       });
     const asking = rule === "ask" && !meeting.meta.approvedBy;
-    meeting = await ctx.audit.update("meeting", meeting, {
+    meeting = await saveMeeting(ctx, meeting, {
       documents,
       sourceId: source.id,
       arrivedAt: ctx.now.toISOString(),
@@ -343,18 +417,8 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
 }
 
 async function askFirst(ctx: RunContext, meeting: Meeting) {
-  const recipients = meeting.participants.flatMap((person) =>
-    person.actorId && !person.external ? [person.actorId] : [],
-  );
-  if (!recipients.length) {
-    const [owner] = await ctx.db
-      .select({ id: s.actor.id })
-      .from(s.actor)
-      .where(and(eq(s.actor.role, "owner"), isNull(s.actor.disabledAt)))
-      .limit(1);
-    if (owner) recipients.push(owner.id);
-  }
-  for (const actorId of recipients)
+  // The same people who may see the meeting while it waits.
+  for (const actorId of meeting.audience ?? [])
     await ctx.audit.insert("inbox_item", {
       actorId,
       kind: "meeting",

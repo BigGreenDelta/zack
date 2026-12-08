@@ -364,23 +364,6 @@ function Rules({ status, owner }: { status: Status; owner: boolean }) {
       }
     >
       <Tile className="flex flex-col divide-y divide-line px-4 py-1">
-        <Row
-          label="Aufgaben aus Meetings"
-          hint="Was jemand selbst zugesagt hat, legt Zack direkt an; der Rest wartet auf ein Tippen."
-        >
-          <Select
-            label="Aufgaben aus Meetings"
-            disabled={!owner}
-            value={settings.meetingTasks}
-            options={[
-              { value: "zusagen", label: "Zusagen direkt" },
-              { value: "entwurf", label: "Alles als Vorschlag" },
-            ]}
-            onChange={(value) =>
-              save({ meetingTasks: value as "zusagen" | "entwurf" })
-            }
-          />
-        </Row>
         <Row label="Mit Externen" hint="Kunden oder Gäste waren dabei.">
           <Select
             label="Mit Externen"
