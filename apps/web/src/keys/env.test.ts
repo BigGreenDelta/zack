@@ -40,7 +40,7 @@ describe("parseEnvBlock", () => {
     expect(isEnvBlock("abc=def==")).toBe(false);
   });
   it("normalizes typed names and bundle names", () => {
-    expect(normalizeName(" openai api-key ")).toBe("OPENAI_API_KEY");
+    expect(normalizeName(" speech api-key ")).toBe("SPEECH_API_KEY");
     expect(bundleSlug("Staging Server Ü")).toBe("staging-server-ue");
   });
 });

@@ -53,7 +53,7 @@ export function isEnvBlock(text: string) {
     : /^(?:export\s+)?[A-Z][A-Z0-9_]*=/.test(text.trim());
 }
 
-/** What a person types as a name, the way it is stored: "openai api key" → OPENAI_API_KEY. */
+/** What a person types as a name, the way it is stored: "speech api key" → SPEECH_API_KEY. */
 export function normalizeName(text: string) {
   return text
     .trim()

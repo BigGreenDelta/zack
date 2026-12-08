@@ -265,7 +265,7 @@ export function formatResult(
       (name === "key.request" || name === "key.status") &&
       typeof data.summary === "string"
     )
-      return `${data.summary} Auftrag ${data.id}.`;
+      return `Request ${data.id}. ${data.summary}`;
     const key = keyText(name, data);
     if (key !== undefined) return key;
     if (name === "request.list") {

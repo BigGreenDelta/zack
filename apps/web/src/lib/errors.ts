@@ -41,7 +41,7 @@ const known: Known[] = [
   ],
   [
     /^Key name:/,
-    "Der Name braucht Großbuchstaben, Ziffern oder _, zum Beispiel OPENAI_API_KEY.",
+    "Der Name braucht Großbuchstaben, Ziffern oder _, zum Beispiel SPEECH_KEY.",
   ],
   [
     /^(Supply a value of 1 to 8192|Limit a value to 8192)/,

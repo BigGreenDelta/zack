@@ -281,7 +281,20 @@ export async function status(ctx: RunContext, batch: string) {
     ended,
     refused,
     notes,
-    summary: `Freigegeben: ${approved.join(", ") || "keine"} · ausstehend: ${pending.join(", ") || "keine"} · abgelehnt: ${refused.join(", ") || "keine"}.${ended.length ? ` Beendet: ${ended.join(", ")}.` : ""}${notes.length ? ` Nachricht: ${notes.join(" / ")}` : ""}`,
+    summary: [
+      `Approved: ${approved.join(", ") || "none"}.`,
+      `Pending: ${pending.join(", ") || "none"}.`,
+      `Refused: ${refused.join(", ") || "none"}.`,
+      ended.length ? `Ended: ${ended.join(", ")}.` : "",
+      notes.length ? `Note from the reviewer: ${notes.join(" / ")}.` : "",
+      approved.length
+        ? `Next: zack keys run ${approved.join(" ")} -- your-program.`
+        : pending.length
+          ? `Next: wait for the reviewer, then check key.status ${batch} again.`
+          : "Next: tell your person; ask again only with a changed request.",
+    ]
+      .filter(Boolean)
+      .join(" "),
   };
 }
 export const orderStatus = defineOp({

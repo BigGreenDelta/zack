@@ -43,7 +43,7 @@ function SheetBar({ title, mono }: { title: string; mono?: boolean }) {
     <div className="flex h-[60px] shrink-0 items-center justify-between gap-3 px-6 max-sm:h-14">
       <h2
         className={cx(
-          "min-w-0 truncate text-panel font-semibold",
+          "min-w-0 text-panel font-semibold [overflow-wrap:anywhere]",
           mono && "font-mono text-[19px]",
         )}
       >
@@ -716,7 +716,9 @@ export function BundleSheet({
                         onClick={() => onOpenKey(bundle.name, k.name)}
                         className="flex min-h-10 w-full items-center rounded-[10px] px-2 -mx-2 text-left font-mono text-[14px] text-text outline-none hover-fine:bg-fill-1 focus-visible:outline-solid"
                       >
-                        <span className="truncate">{k.name}</span>
+                        <span className="min-w-0 [overflow-wrap:anywhere]">
+                          {k.name}
+                        </span>
                       </button>
                     </li>
                   ))}

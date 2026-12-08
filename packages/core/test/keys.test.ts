@@ -229,7 +229,7 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
       "PAY_KEY",
     ]);
     expect((await m("key.status", { id: sensitive.id })).summary).toContain(
-      "abgelehnt: PAY_KEY",
+      "Refused: PAY_KEY.",
     );
     const mixed = await ask(names);
     const [all] = await cards(mixed.id);

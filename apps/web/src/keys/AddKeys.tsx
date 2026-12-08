@@ -167,7 +167,7 @@ function Form({
       const input = value.current;
       if (!keyName.test(key))
         throw new Error(
-          "Der Name braucht Großbuchstaben, Ziffern oder _, zum Beispiel OPENAI_API_KEY.",
+          "Der Name braucht Großbuchstaben, Ziffern oder _, zum Beispiel SPEECH_API_KEY.",
         );
       if (!input?.value) throw new Error("Füg den Wert ein.");
       if (holderOf)
@@ -214,7 +214,7 @@ function Form({
                   key={entry.name}
                   className="flex min-h-10 items-center gap-3 border-b border-line py-1 last:border-0 max-sm:flex-wrap"
                 >
-                  <span className="min-w-0 flex-1 truncate font-mono text-[13.5px] text-text">
+                  <span className="min-w-0 flex-1 font-mono [overflow-wrap:anywhere] text-[13.5px] text-text">
                     {entry.name}
                   </span>
                   {at ? (
@@ -275,7 +275,7 @@ function Form({
               spellCheck={false}
               autoComplete="off"
               autoCapitalize="characters"
-              placeholder="OPENAI_API_KEY"
+              placeholder="SPEECH_API_KEY"
               onPaste={(event) => onPaste(event, "name")}
               onChange={(event) => {
                 setName(event.target.value);

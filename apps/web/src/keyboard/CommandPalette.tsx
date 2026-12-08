@@ -677,6 +677,20 @@ function Palette({ close }: { close: () => void }) {
         onSelect: run(() => void navigate({ to: item.to })),
       });
     }
+    // A place whose area is off is still findable: selecting it opens the
+    // area switches in Einstellungen instead of a page that is not there.
+    for (const item of allNav.filter((item) => !visible(item.to)))
+      entries.push({
+        id: `area:${item.to}`,
+        groupId: "destinations",
+        groupLabel: "Gehe zu",
+        label: item.label,
+        keywords: ["bereich", "einschalten"],
+        category: "destination",
+        icon: <item.icon size={14} />,
+        hint: "Bereich ist aus · Einstellungen",
+        onSelect: run(openSettings),
+      });
     entries.push({
       id: "dest:papierkorb",
       groupId: "destinations",

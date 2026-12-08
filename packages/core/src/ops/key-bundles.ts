@@ -330,9 +330,6 @@ const revoke = defineOp({
   async handler(ctx, input) {
     const bundle = await bundleByName(ctx, input.bundle, true);
     const { field, value, people } = await subject(ctx, input);
-    const updated = await ctx.audit.update("key_bundle", bundle, {
-      [field]: bundle[field].filter((id) => id !== value),
-    });
     const leases = await ctx.db
       .select()
       .from(keyLease)
@@ -342,12 +339,28 @@ const revoke = defineOp({
           inArray(keyLease.personId, people),
         ),
       );
-    for (const lease of leases) {
-      if (lease.revokedAt) continue;
+    const open = leases.filter(
+      (lease) =>
+        !lease.revokedAt &&
+        lease.stage !== "refused" &&
+        !(lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now),
+    );
+    // A request the person has not vouched for yet is theirs alone, so its end
+    // is a separate record; the owner's record of the withdrawal stays readable.
+    const unvouched = open.filter((lease) => !lease.vouched);
+    for (const lease of unvouched)
       await ctx.audit.update("key_lease", lease, {
         revokedAt: ctx.now.toISOString(),
       });
-    }
+    if (unvouched.length)
+      await ctx.audit.flush("Pending key requests ended with the access.");
+    const updated = await ctx.audit.update("key_bundle", bundle, {
+      [field]: bundle[field].filter((id) => id !== value),
+    });
+    for (const lease of open.filter((lease) => lease.vouched))
+      await ctx.audit.update("key_lease", lease, {
+        revokedAt: ctx.now.toISOString(),
+      });
     const reveals = await ctx.db
       .select({ names: keyAccess.names })
       .from(keyAccess)

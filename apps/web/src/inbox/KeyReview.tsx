@@ -20,7 +20,7 @@ const minutesText = (minutes: number) =>
     ? `${minutes / 1440} ${minutes === 1440 ? "Tag" : "Tage"}`
     : minutes % 60 === 0
       ? `${minutes / 60} ${minutes === 60 ? "Stunde" : "Stunden"}`
-      : `${minutes} Minuten`;
+      : `${minutes} ${minutes === 1 ? "Minute" : "Minuten"}`;
 
 /** "Dein Agent @funke möchte SPEECH_KEY und SEARCH_KEY 10 Minuten lang nutzen." */
 export function keySentence(card: Card, stage: Review["stage"], me: string) {
@@ -34,7 +34,7 @@ export function keySentence(card: Card, stage: Review["stage"], me: string) {
 }
 
 /** The confirmation after a decision, from the request's current state. */
-async function outcome(batch: string, agent: string) {
+async function outcome(batch: string, agent: string, next?: string) {
   const status = await op("key.status", { id: batch }).catch(() => null);
   if (!status) return "Gespeichert.";
   const ready = status.items.filter(
@@ -52,7 +52,7 @@ async function outcome(batch: string, agent: string) {
   }
   if (waiting.length)
     parts.push(
-      `${listNames(waiting.flatMap((i) => i.selected))}: jetzt entscheidet noch die zuständige Person.`,
+      `Zugestimmt. Über ${listNames(waiting.flatMap((i) => i.selected))} entscheidet jetzt noch ${next ?? "die zuständige Person"}.`,
     );
   if (!ready.length && !waiting.length)
     parts.push(`Anfrage von ${agent} abgelehnt.`);
@@ -97,7 +97,7 @@ export function KeyReviewCard({
         ...(yes ? { approvedKeys: selected } : {}),
         ...(note.trim() ? { reply: note.trim() } : {}),
       });
-      toast(await outcome(review.batch, agent));
+      toast(await outcome(review.batch, agent, next?.name));
       await client.invalidateQueries({ queryKey: ["op"] });
     } catch (failure) {
       setError(errorText(failure));
@@ -135,11 +135,11 @@ export function KeyReviewCard({
   return (
     <article
       aria-label="Schlüssel-Anfrage"
-      className="glass-tile my-3 grid gap-4 rounded-[22px] p-5 max-sm:p-4"
+      className="glass-tile my-3 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 rounded-[22px] p-5 max-sm:p-4"
     >
-      <div className="grid gap-1.5">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
         <p className="text-meta text-text-3">Schlüssel-Anfrage</p>
-        <h2 className="text-panel leading-[1.25] font-semibold text-balance [overflow-wrap:normal]">
+        <h2 className="text-panel leading-[1.25] font-semibold text-balance [overflow-wrap:anywhere]">
           {keySentence(card, stage, me.id)
             .split(/(@[\w-]+)/)
             .map((part, i) =>
@@ -158,9 +158,10 @@ export function KeyReviewCard({
         </h2>
         <p className="text-body text-text-2">Wofür: {card.reason}</p>
       </div>
-      <ul className="grid gap-1 text-meta text-text-2">
+      <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-meta text-text-2 [overflow-wrap:anywhere]">
         <li>
-          Die {minutesText(card.minutes)} laufen ab{" "}
+          Die {minutesText(card.minutes)}{" "}
+          {minutesText(card.minutes).startsWith("1 ") ? "läuft" : "laufen"} ab{" "}
           {next
             ? `der Freigabe durch ${next.name}`
             : stage === "owner" || !card.items.some((i) => i.next)
@@ -207,7 +208,7 @@ export function KeyReviewCard({
         </p>
       ) : (
         <>
-          <fieldset className="grid gap-1">
+          <fieldset className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
             <legend className="sr-only">Welche Schlüssel</legend>
             {card.items.flatMap((item) =>
               item.keys.map((name) => (
@@ -232,7 +233,7 @@ export function KeyReviewCard({
                     }}
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-[14px] text-text">
+                    <span className="block font-mono [overflow-wrap:anywhere] text-[14px] text-text">
                       {name}
                     </span>
                     <span className="block truncate text-meta text-text-3">

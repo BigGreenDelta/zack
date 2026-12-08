@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useMe } from "../shell/data";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { Button } from "../ui/Button";
@@ -154,17 +154,22 @@ function BundleGroup({
         className="group flex w-full min-w-0 flex-col items-start rounded-[10px] px-3 pb-2 text-left outline-none focus-visible:outline-solid"
       >
         <span className="flex w-full items-baseline gap-2">
-          <span className="truncate text-eyebrow font-semibold text-text-2 group-hover:text-text">
+          <span className="min-w-0 [overflow-wrap:anywhere] text-eyebrow font-semibold text-text-2 group-hover:text-text">
             {bundleLabel(bundle)}
           </span>
           <span className="text-eyebrow text-text-3 tabular">
             {bundle.keys.length}
           </span>
         </span>
-        <span className="line-clamp-2 text-meta text-text-3">
+        {!bundle.personal && bundle.purpose && (
+          <span className="line-clamp-2 text-meta text-text-3">
+            {bundle.purpose}
+          </span>
+        )}
+        <span className="text-meta text-text-3">
           {bundle.personal
             ? "Nur du und deine Agents nach deiner Freigabe."
-            : `${bundle.purpose ? `${bundle.purpose} · ` : ""}Nutzen dürfen: ${who.join(", ")}${bundle.alwaysAsk ? " · immer fragen" : ""}`}
+            : `Nutzen dürfen: ${who.join(", ")}${bundle.alwaysAsk ? " · immer fragen" : ""}`}
         </span>
       </button>
       {bundle.keys.length ? (
@@ -209,8 +214,8 @@ function KeyLine({
         className="press flex min-h-12 w-full min-w-0 items-center gap-3 rounded-[14px] px-3 py-2 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid max-sm:flex-wrap max-sm:gap-y-0.5"
       >
         <IconKey size={14} className="shrink-0 text-text-3" />
-        <span className="min-w-0 flex-1 truncate font-mono text-[14px] text-text">
-          {entry.name}
+        <span className="min-w-0 flex-1 font-mono [overflow-wrap:anywhere] text-[14px] text-text">
+          <KeyName name={entry.name} />
         </span>
         <span
           className={cx(
@@ -236,5 +241,20 @@ function KeyLine({
         </span>
       </button>
     </li>
+  );
+}
+
+/** A key name that may wrap after its underscores, so a long name keeps its ending in view. */
+function KeyName({ name }: { name: string }) {
+  return name.split("_").map((part, i) =>
+    i ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: parts of one fixed name
+      <Fragment key={i}>
+        _<wbr />
+        {part}
+      </Fragment>
+    ) : (
+      part
+    ),
   );
 }
