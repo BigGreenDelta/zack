@@ -19,12 +19,14 @@ import {
   normalizeEvidence,
 } from "../ai/batches.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
+import { audioFormat } from "../audio.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found, OpError } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { defineOp, type OpContext } from "./define.ts";
+import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
+  body,
   checkText,
   datetime,
   daysAfter,
@@ -36,7 +38,12 @@ import {
   taskNo,
   title,
 } from "./fields.ts";
-import { createTask } from "./tasks.ts";
+import { createTask, taskAssignment, taskPlacement } from "./tasks.ts";
+import {
+  processVoice,
+  transcriberFor,
+  transcriptionUnavailable,
+} from "./voice.ts";
 
 type Source = typeof s.source.$inferSelect;
 const openStates = ["draft", "backlog", "todo", "doing", "review"] as const;
@@ -102,6 +109,24 @@ async function processSource(ctx: OpContext, source: Source) {
   if (activeJobs.has(key)) return;
   activeJobs.add(key);
 
+  try {
+    const [current] = await ctx.db
+      .select()
+      .from(s.source)
+      .where(eq(s.source.id, source.id));
+    if (
+      current?.status !== "processing" ||
+      metaString(current, "processingAttempt") !== attempt
+    )
+      return;
+    if (current.kind === "voice") await processVoice(ctx, current);
+    else await extractSource(ctx, current, attempt);
+  } finally {
+    activeJobs.delete(key);
+  }
+}
+
+async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
   async function finish(result?: ExtractionResult, error?: string) {
     const events = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
@@ -218,7 +243,7 @@ async function processSource(ctx: OpContext, source: Source) {
               weight,
               priority: draft.priority,
             },
-            source.id,
+            { id: source.id, draft: true },
           );
           if (project) linkedProjects.add(project.slug);
           if (aiActor)
@@ -244,9 +269,9 @@ async function processSource(ctx: OpContext, source: Source) {
         const kind =
           source.kind === "transcript"
             ? "meeting"
-            : source.kind === "manual"
-              ? "note"
-              : source.kind;
+            : source.kind === "mail" || source.kind === "slack"
+              ? source.kind
+              : "note";
         const recordedProjects = new Set<string>();
         let recorded = false;
         const timelineBase = {
@@ -350,9 +375,15 @@ async function processSource(ctx: OpContext, source: Source) {
         ? error.message
         : "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
     );
-  } finally {
-    activeJobs.delete(key);
   }
+}
+
+function enqueue(ctx: RunContext, source: Source, actor = ctx.actor) {
+  ctx.afterCommit.push((db) => processSource({ ...ctx, db, actor }, source));
+}
+
+function processingMeta(ctx: OpContext) {
+  return { processingAttempt: randomUUID(), processingStartedAt: stamp(ctx) };
 }
 
 const ingest = defineOp({
@@ -361,7 +392,9 @@ const ingest = defineOp({
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
-    kind: z.enum(s.sourceKind.enumValues).describe("Source type."),
+    kind: z
+      .enum(["transcript", "slack", "mail", "manual"])
+      .describe("Source type."),
     title,
     text: z
       .string()
@@ -415,14 +448,81 @@ const ingest = defineOp({
         slackJobId,
         meetingDate: occurredAt,
         instruction,
-        processingAttempt: randomUUID(),
-        processingStartedAt: stamp(ctx),
+        ...processingMeta(ctx),
       },
       occurredAt: occurredAt ?? stamp(ctx),
       createdBy: ctx.actor.id,
     });
-    ctx.afterCommit.push((db) => processSource({ ...ctx, db }, source));
+    enqueue(ctx, source);
     return { id: source.id, title: source.title, status: source.status };
+  },
+});
+const voice = defineOp({
+  name: "source.voice",
+  summary: "Create a task from an uploaded voice memo.",
+  kind: "write",
+  positional: ["fileId"],
+  input: z.strictObject({
+    ...taskPlacement,
+    ...taskAssignment,
+    fileId: recordId.describe("ID of your uploaded audio file."),
+    title: title.optional(),
+    body: body.optional(),
+  }),
+  async handler(ctx, { fileId, title, ...input }) {
+    const [file] = await ctx.db
+      .select({
+        mime: s.file.mime,
+        name: s.file.name,
+        size: s.file.size,
+        createdBy: s.file.createdBy,
+      })
+      .from(s.file)
+      .where(and(eq(s.file.id, fileId), isNull(s.file.deletedAt)));
+    const audio = found(file, "Datei");
+    if (audio.createdBy !== ctx.actor.id)
+      forbidden(
+        "Du kannst nur eine eigene Audiodatei als Sprachnotiz verwenden.",
+      );
+    if (!audio.size || !audioFormat(audio))
+      validation(
+        "Wähle eine Audiodatei im Format WebM, MP4, M4A, MP3, WAV, Ogg oder FLAC.",
+      );
+    const [existing] = await ctx.db
+      .select({ task: s.task })
+      .from(s.source)
+      .innerJoin(s.task, eq(s.task.sourceId, s.source.id))
+      .where(eq(s.source.voiceFileId, fileId));
+    if (existing) return existing.task;
+    const project = input.project ? await getProject(ctx, input.project) : null;
+    const date = new Intl.DateTimeFormat("de-DE", {
+      dateStyle: "medium",
+      timeZone: ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin",
+    }).format(ctx.now);
+    const memoTitle = `Sprachnotiz vom ${date}`;
+    const configured = !!transcriberFor(ctx);
+    const source = await ctx.audit.insert("source", {
+      kind: "voice",
+      title: memoTitle,
+      text: "",
+      voiceFileId: fileId,
+      projectId: project?.id,
+      status: configured ? "processing" : "untranscribed",
+      meta: {
+        generateTitle: title === undefined,
+        generateBody: input.body === undefined,
+        ...(configured ? processingMeta(ctx) : {}),
+      },
+      occurredAt: stamp(ctx),
+      createdBy: ctx.actor.id,
+    });
+    const task = await createTask(
+      ctx,
+      { ...input, title: title ?? memoTitle },
+      { id: source.id, draft: false },
+    );
+    if (configured) enqueue(ctx, source);
+    return task;
   },
 });
 const retry = defineOp({
@@ -441,10 +541,12 @@ const retry = defineOp({
       forbidden(
         "Nur der Uploader oder der Workspace-Inhaber kann die Auswertung erneut starten.",
       );
-    if (previous.status !== "failed")
+    if (previous.status !== "failed" && previous.status !== "untranscribed")
       conflict(
         "Nur fehlgeschlagene Auswertungen können erneut gestartet werden.",
       );
+    if (previous.kind === "voice" && !previous.text && !transcriberFor(ctx))
+      conflict(transcriptionUnavailable);
     const [uploader] = await ctx.db
       .select()
       .from(s.actor)
@@ -454,19 +556,16 @@ const retry = defineOp({
       error: null,
       meta: {
         ...previous.meta,
-        processingAttempt: randomUUID(),
-        processingStartedAt: stamp(ctx),
+        ...processingMeta(ctx),
       },
     });
-    ctx.afterCommit.push((db) =>
-      processSource({ ...ctx, db, actor: uploader }, source),
-    );
+    enqueue(ctx, source, uploader);
     return { id: source.id, title: source.title, status: source.status };
   },
 });
 
 export async function resumeSources(
-  ctx: Pick<OpContext, "db" | "bus" | "extractor">,
+  ctx: Pick<OpContext, "db" | "bus" | "extractor" | "transcriber">,
 ) {
   const cutoff = new Date(Date.now() - 60_000).toISOString();
   const sources = await ctx.db
@@ -558,7 +657,7 @@ const get = defineOp({
     return found(row, "Source");
   },
 });
-export const sourceOps = [ingest, list, get, retry] as const;
+export const sourceOps = [ingest, voice, list, get, retry] as const;
 
 export function startJobs(jobs: ((db: Db) => Promise<void>)[], ctx: OpContext) {
   for (const job of jobs) {

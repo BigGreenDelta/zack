@@ -18,6 +18,7 @@ import {
   IconFolder,
   IconMore,
   IconPause,
+  IconPin,
   IconPlay,
   IconTrash,
   IconUser,
@@ -48,6 +49,7 @@ import {
 } from "./pickers";
 import { useTask } from "./queries";
 import { TaskCheck } from "./TaskRow";
+import { VoiceMemo } from "./VoiceMemo";
 
 /** The task panel. Opens on any page when the URL has `?t=<num>`. */
 export function TaskPanel() {
@@ -270,6 +272,16 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 disabled: draft || task.status === "backlog",
                 onSelect: () => actions.toBacklog(task),
               },
+              ...(["todo", "backlog", "doing"].includes(task.status) &&
+              task.assignee === me.handle
+                ? [
+                    {
+                      label: "Zurück an die Pinnwand",
+                      icon: <IconPin size={14} />,
+                      onSelect: () => actions.release(task),
+                    },
+                  ]
+                : []),
               "separator",
               {
                 label: task.blocker ? "Blocker ändern" : "Blocker setzen",
@@ -344,6 +356,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
             </p>
           )}
         </div>
+        {task.voiceFileId && task.sourceId && (
+          <VoiceMemo
+            fileId={task.voiceFileId}
+            sourceId={task.sourceId}
+            num={task.num}
+          />
+        )}
 
         <div className="flex flex-wrap gap-1.5">
           {chip(

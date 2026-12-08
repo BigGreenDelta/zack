@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { Extractor } from "../ai/index.ts";
+import type { Transcriber } from "../ai/transcribe.ts";
 import type { OpKind } from "../contract.ts";
 import type { Db } from "../db/index.ts";
 import type { actor, via } from "../db/schema.ts";
@@ -16,6 +17,7 @@ export type OpContext = {
   tz?: string;
   bus?: EventBus;
   extractor?: Extractor;
+  transcriber?: Transcriber | null;
   background?: (job: Promise<void>) => void;
 };
 
