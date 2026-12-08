@@ -12,20 +12,32 @@ pub struct HistoryFilter {
     pub agents_only: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryQuery {
     pub filter: HistoryFilter,
     pub before: Option<String>,
+    pub pages: usize,
 }
 
 impl Http {
     pub(super) fn load_history(&self, query: &HistoryQuery) -> Result<Vec<HistoryEvent>> {
+        let mut events = Vec::new();
+        let mut before = query.before.clone();
         let mut body = json!(query.filter);
         body["limit"] = json!(PAGE_SIZE);
-        if let Some(cursor) = &query.before {
-            body["before"] = json!(cursor);
+        for _ in 0..query.pages {
+            if let Some(cursor) = &before {
+                body["before"] = json!(cursor);
+            }
+            let page: Vec<HistoryEvent> = self.call("history.list", &body)?;
+            let full = page.len() == PAGE_SIZE;
+            before = page.last().map(|event| event.id.clone());
+            events.extend(page);
+            if !full {
+                break;
+            }
         }
-        self.call("history.list", body)
+        Ok(events)
     }
 
     pub(super) fn load_history_index(&self) -> Result<Vec<Task>> {

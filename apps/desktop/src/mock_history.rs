@@ -32,7 +32,7 @@ impl Mock {
                         })
                 })
             })
-            .take(PAGE_SIZE)
+            .take(PAGE_SIZE * query.pages)
             .cloned()
             .collect()
     }
