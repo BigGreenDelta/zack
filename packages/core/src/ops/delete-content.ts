@@ -289,6 +289,7 @@ async function descendantDocs(ctx: RunContext, root: Doc) {
 
 const projectDelete = defineOp({
   name: "project.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete an empty project, move content to target, or delete content and subprojects. Preview with dryRun.",
   kind: "destructive",
@@ -673,6 +674,7 @@ const taskDelete = defineOp({
 
 const docDelete = defineOp({
   name: "doc.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete an archived wiki document and its versions. For collections pass children=true to delete the subtree. Preview with dryRun.",
   kind: "destructive",
@@ -724,6 +726,7 @@ const docDelete = defineOp({
 
 const clientDelete = defineOp({
   name: "client.delete",
+  mcp: "code-only",
   summary:
     "Owner only. Delete a client. Pass detachProjects=true to keep its projects without a client. Preview with dryRun.",
   kind: "destructive",
@@ -819,6 +822,7 @@ const commentDelete = defineOp({
 
 const sourceDelete = defineOp({
   name: "source.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete a source and its timeline entries. Pass detachTasks=true to retain linked tasks. Preview with dryRun.",
   kind: "destructive",
@@ -881,6 +885,7 @@ const sourceDelete = defineOp({
 
 const fileDelete = defineOp({
   name: "file.delete",
+  mcp: "code-only",
   summary:
     "Human only. Remove an unused attachment you uploaded, or any unused attachment as owner. Preview with dryRun.",
   kind: "destructive",
@@ -955,6 +960,7 @@ const fileDelete = defineOp({
 
 const tagDelete = defineOp({
   name: "tag.delete",
+  mcp: "code-only",
   summary:
     "Human only. Remove an exact tag from tasks, time entries, ideas and Asse entries. Protected time blocks the change. Preview with dryRun.",
   kind: "destructive",
@@ -1024,6 +1030,7 @@ const tagDelete = defineOp({
 
 const runDelete = defineOp({
   name: "run.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete a finished execution record. Cancel a running lease first. Preview with dryRun.",
   kind: "destructive",

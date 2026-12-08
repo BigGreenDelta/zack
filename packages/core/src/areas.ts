@@ -59,7 +59,10 @@ export function areaDisabled(area: Area) {
   return new OpError("area_disabled", disabledAreaMessage(area));
 }
 
-export function visibleManifest(manifest: ManifestEntry[], areas: AreaState) {
+export function visibleManifest(
+  manifest: readonly ManifestEntry[],
+  areas: AreaState,
+) {
   return manifest.filter(({ name }) => {
     const area = namespaceArea(name);
     return area === "core" || (area !== undefined && areas[area]);

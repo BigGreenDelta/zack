@@ -1,21 +1,46 @@
-import { McpServer, type Tool } from "@modelcontextprotocol/server";
+import {
+  ProtocolError,
+  ProtocolErrorCode,
+  Server,
+} from "@modelcontextprotocol/server";
 import { type AreaState, namespaceArea } from "./area-definitions.ts";
-import { requireEnabled, visibleManifest } from "./areas.ts";
+import { areaDisabled, visibleManifest } from "./areas.ts";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { formatResult } from "./output.ts";
 import {
   errorText,
+  groupedAddress,
   groupedTools,
   mcpFieldInstructions,
-  toolAddress,
 } from "./tools.ts";
 import { zackVersion } from "./version.ts";
 
 export { zackVersion };
 
+/** Standalone commands keep their own tools. Namespaces need two actions. */
+export function groupedMcpManifest(manifest: readonly ManifestEntry[]) {
+  const candidates = manifest.filter((op) => op.mcp !== "code-only");
+  const counts = new Map<string, number>();
+  for (const { name } of candidates) {
+    const [group] = groupedAddress(name);
+    counts.set(group, (counts.get(group) ?? 0) + 1);
+  }
+  return candidates.filter(({ name }) => {
+    const [group] = groupedAddress(name);
+    return group === name || (counts.get(group) ?? 0) > 1;
+  });
+}
+
+export function groupedMcpUnavailable(name: string) {
+  return new OpError(
+    "not_found",
+    `${name} is unavailable in grouped MCP. Use Code Mode (/mcp/code) or the CLI.`,
+  );
+}
+
 export function createZackMcp(
-  manifest: ManifestEntry[],
+  manifest: readonly ManifestEntry[],
   invoke: (name: string, input: unknown) => Promise<unknown>,
   readonly = false,
   version = zackVersion,
@@ -23,57 +48,92 @@ export function createZackMcp(
   catalog?: () => Promise<ManifestEntry[]>,
   subscribe?: (changed: () => void) => () => void,
 ) {
-  const server = new McpServer(
+  const server = new Server(
     { name: "zack", version },
     {
+      capabilities: { tools: subscribe ? { listChanged: true } : {} },
       instructions: `Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits. ${mcpFieldInstructions}`,
     },
   );
-
-  const include = (op: ManifestEntry) =>
-    !op.name.startsWith("area.") && (!readonly || op.kind === "read");
-  const activeTools = (areas?: AreaState, entries = manifest) =>
-    groupedTools(areas ? visibleManifest(entries, areas) : entries, include);
-  server.server.registerCapabilities({
-    tools: subscribe ? { listChanged: true } : {},
-  });
-  let unsubscribe: (() => void) | undefined;
-  server.server.onclose = () => unsubscribe?.();
-  server.server.setRequestHandler("tools/list", async () => {
-    unsubscribe ??= subscribe?.(() => {
-      void server.server.sendToolListChanged().catch(() => undefined);
-    });
-    const tools = activeTools(await areaState?.(), await catalog?.());
+  async function activeTools() {
+    const areas = await areaState?.();
+    const entries = (await catalog?.()) ?? manifest;
+    const available = areas ? visibleManifest(entries, areas) : entries;
+    const visible = groupedMcpManifest(available);
     return {
-      tools: tools.map(
-        ({ name, description, inputSchema, readOnly, destructive }) => ({
-          name,
-          description,
-          inputSchema: inputSchema as Tool["inputSchema"],
-          annotations: { readOnlyHint: readOnly, destructiveHint: destructive },
-        }),
-      ),
+      areas,
+      names: new Set(visible.map(({ name }) => name)),
+      tools: groupedTools(visible, (op) => !readonly || op.kind === "read"),
+    };
+  }
+  let unsubscribe: (() => void) | undefined;
+  server.onclose = () => unsubscribe?.();
+  server.setRequestHandler("tools/list", async () => {
+    unsubscribe ??= subscribe?.(() => {
+      void server.sendToolListChanged().catch(() => undefined);
+    });
+    const { tools } = await activeTools();
+    return {
+      tools: tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        annotations: {
+          readOnlyHint: tool.readOnly,
+          destructiveHint: tool.destructive,
+        },
+      })),
     };
   });
-  server.server.setRequestHandler("tools/call", async (request) => {
-    try {
-      const { name, arguments: args = {} } = request.params;
-      const areas = await areaState?.();
-      const tool = activeTools(areas, await catalog?.()).find(
-        (item) => item.name === name,
+
+  function failureResult(failure: OpError) {
+    return server.projectCallToolResult(
+      {
+        isError: true,
+        structuredContent: {
+          error: {
+            code: failure.code,
+            message: failure.message,
+            hint: failure.hint,
+            ...failure.details,
+          },
+        },
+        content: [{ type: "text", text: errorText(failure) }],
+      },
+      undefined,
+    );
+  }
+
+  // Check omissions before looking up the tool so stale calls to an entire
+  // removed group get the same recovery hint as hidden actions in a live group.
+  server.setRequestHandler("tools/call", async ({ params }) => {
+    const args = params.arguments ?? {};
+    const { areas, names, tools } = await activeTools();
+    const requested = manifest.find((op) => {
+      const [group, action] = groupedAddress(op.name);
+      return (
+        params.name === op.name ||
+        (params.name === `zack_${group}` &&
+          (args.action === action || args.action === op.name))
       );
-      if (areas) {
-        const requested = manifest.find((op) => {
-          const [group, action] = toolAddress(op.name);
-          return name === `zack_${group}` && args.action === action;
-        });
-        const area = requested ? namespaceArea(requested.name) : undefined;
-        if (area && area !== "core") requireEnabled(areas, area);
-      }
-      if (!tool) throw new OpError("not_found", "Tool not found.");
+    });
+    if (requested) {
+      const area = namespaceArea(requested.name);
+      if (areas && area && area !== "core" && !areas[area])
+        return failureResult(areaDisabled(area));
+      if (!names.has(requested.name))
+        return failureResult(groupedMcpUnavailable(requested.name));
+    }
+    const tool = tools.find(({ name }) => name === params.name);
+    if (!tool)
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        `Tool ${params.name} not found`,
+      );
+    try {
       const { op, input } = await tool.resolve(args);
       const data = await invoke(op.name, input);
-      return server.server.projectCallToolResult(
+      return server.projectCallToolResult(
         {
           structuredContent: JSON.parse(JSON.stringify({ data })),
           content: [
@@ -90,18 +150,7 @@ export function createZackMcp(
         error instanceof OpError
           ? error
           : new OpError("internal", "An internal error occurred.");
-      return {
-        isError: true,
-        structuredContent: {
-          error: {
-            code: failure.code,
-            message: failure.message,
-            hint: failure.hint,
-            ...failure.details,
-          },
-        },
-        content: [{ type: "text", text: errorText(failure) }],
-      };
+      return failureResult(failure);
     }
   });
   return server;

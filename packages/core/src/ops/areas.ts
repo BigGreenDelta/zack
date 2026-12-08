@@ -8,6 +8,7 @@ import { owner } from "./fields.ts";
 
 const list = defineOp({
   name: "area.list",
+  mcp: "code-only",
   kind: "read",
   summary: "Show the workspace's area settings.",
   input: z.strictObject({}),
@@ -23,6 +24,7 @@ const list = defineOp({
 
 const set = defineOp({
   name: "area.set",
+  mcp: "code-only",
   kind: "write",
   summary: "Turn a workspace area on or off. Only owners can change areas.",
   positional: ["area"],

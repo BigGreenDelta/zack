@@ -235,9 +235,7 @@ const inboxList = defineOp({
     includeAllKinds: z
       .boolean()
       .optional()
-      .describe(
-        "Include newer Inbox kinds, such as requests, time reviews and ideas.",
-      ),
+      .describe("Include newer kinds (requests, time reviews, ideas, etc.)."),
     limit,
   }),
   async handler(ctx, { cleared, includeAllKinds, limit }) {

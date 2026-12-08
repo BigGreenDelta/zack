@@ -312,6 +312,7 @@ export async function planSourceReferences(
 
 const assetDelete = defineOp({
   name: "asset.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete an archived Asse entry and its metrics and connections. Keep linked routines and wins. Preview with dryRun.",
   kind: "destructive",

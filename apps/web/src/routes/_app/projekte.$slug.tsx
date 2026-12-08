@@ -17,12 +17,12 @@ import { EmptyState } from "../../ui/EmptyState";
 import { PageTabs } from "../../ui/PageTabs";
 import { docsQuery } from "../../wiki/actions";
 
-const tabs = [
+export const projectTabs = [
   { id: "aufgaben", label: "Aufgaben" },
   { id: "timeline", label: "Timeline" },
   { id: "graph", label: "Graph" },
 ] as const;
-type Tab = (typeof tabs)[number]["id"];
+type Tab = (typeof projectTabs)[number]["id"];
 type ProjectSearch = { tab?: Exclude<Tab, "aufgaben"> };
 
 export const Route = createFileRoute("/_app/projekte/$slug")({
@@ -79,7 +79,7 @@ function ProjectPage() {
       resetScroll: false,
     });
   useShortcut("project.tab", (event) => {
-    const next = tabs[Number(event.key) - 1];
+    const next = projectTabs[Number(event.key) - 1];
     if (next) show(next.id);
   });
   useShortcut(
@@ -118,7 +118,12 @@ function ProjectPage() {
         }
         hue={hue(project.slug)}
         tabs={
-          <PageTabs label="Ansicht" tabs={tabs} value={tab} onChange={show} />
+          <PageTabs
+            label="Ansicht"
+            tabs={projectTabs}
+            value={tab}
+            onChange={show}
+          />
         }
       />
       <div className="mb-6">
@@ -149,7 +154,10 @@ function ProjectPage() {
         )}
         {asse && <ProjectAssets slug={slug} />}
       </div>
-      <div role="tabpanel" aria-label={tabs.find((t) => t.id === tab)?.label}>
+      <div
+        role="tabpanel"
+        aria-label={projectTabs.find((t) => t.id === tab)?.label}
+      >
         {tab === "aufgaben" && (
           <ProjectTasks project={project} subprojects={children} />
         )}
