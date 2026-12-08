@@ -239,7 +239,7 @@ const sharedFieldHelp = [
 ] as const;
 const sharedDescriptions = new Set<string>(sharedFieldHelp);
 
-export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule}`;
+export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule} Creating actions take an optional idempotencyKey: one random key per intended write; a retry with the same key within a day returns the first result.`;
 
 function advertisedFields(fields: Fields) {
   return Object.fromEntries(

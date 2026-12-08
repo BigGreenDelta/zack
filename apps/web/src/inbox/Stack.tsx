@@ -20,7 +20,7 @@ import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
 import { reconcile } from "./order";
-import { useAllCards } from "./registry";
+import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
 
@@ -452,7 +452,8 @@ export function Stack({
   const decided = Math.max(0, most.current - queue.length);
 
   const push = usePushDevices(true);
-  const count = queue.length;
+  // The badge counts the pile from the rows, as the rail, push and Slack do.
+  const count = usePileCount(items);
   useEffect(() => {
     if (
       !push.current ||

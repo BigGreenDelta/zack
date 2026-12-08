@@ -31,13 +31,14 @@ import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
 import { connectionOps } from "./connections.ts";
-import type { OpContext } from "./define.ts";
+import { idempotent, type OpContext } from "./define.ts";
 import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
 import { currentWriter, peopleOps } from "./people.ts";
 import { planOps } from "./plan.ts";
@@ -230,6 +231,12 @@ export async function invokeOpWithEvents(
       at,
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
+    const requested = idempotent(operation)
+      ? requestedKey(input, ctx.idempotencyKey)
+      : undefined;
+    const print = requested ? fingerprint(operation.input, input) : undefined;
+    // An invalid input fails validation below rather than replaying.
+    const key = print ? requested : undefined;
     if (operation.kind === "read") {
       await checkArea(ctx.db);
       const data = await operation.run(
@@ -262,6 +269,12 @@ export async function invokeOpWithEvents(
           remainingTime(ctx.deadline);
           ctx.deadline.onWriteStart?.();
         }
+        // A retry with the same key gets the first result; the shared write
+        // lock makes parallel retries wait for the first one's commit.
+        const first = key
+          ? await replay(db, current.id, name, key, print ?? "", now)
+          : undefined;
+        if (first) return { ...first, events: [], liveEvents: [] };
         const prepared = new Audit(db, identity(now.toISOString()));
         await operation.prepareWrite?.(
           { ...opContext, audit: prepared },
@@ -281,6 +294,8 @@ export async function invokeOpWithEvents(
             "ideaId" in data
               ? visibleRecordFields(await readAreas(tx), "task", data)
               : data;
+          if (key)
+            await remember(tx, current.id, name, key, print ?? "", result, now);
           return {
             data: result,
             events: audit.eventIds,

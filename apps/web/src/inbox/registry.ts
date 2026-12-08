@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
-import { useActors } from "../shell/data";
+
+import { waitingCards } from "@zack/core/inbox-cards";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
 import { isRecord } from "./classify";
@@ -30,7 +31,6 @@ export function cardKeyOf(item: InboxItem) {
 
 /** Every card of every type. The registry is constant, so the hooks never change order. */
 export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
-  const { byHandle } = useActors();
   const actions = useTaskActions();
   const openTask = useOpenTask();
   const cards: Card[] = [];
@@ -43,12 +43,11 @@ export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
     if (cardKeyOf(item)) continue;
     const task = item.task;
     cards.push({
-      key: `item:${item.id}`,
+      key: item.card,
       type: "unknown",
       at: item.createdAt,
       eyebrow: item.kind,
       title: item.title ?? item.kind,
-      group: "noted",
       from: item.from
         ? { handle: item.from, kind: item.fromKind ?? null }
         : null,
@@ -67,23 +66,24 @@ export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
       items: [item],
     });
   }
-  // A card of records only is "noted", not a blocker; a type may say so itself.
+  // Pile or Notiert is the server's role for the card (inbox-cards.ts); a
+  // card type does not choose. Only a card without rows (a request opened
+  // from a link) keeps its own.
   return cards.map((card) => ({
     ...card,
-    group:
-      card.group ??
-      (card.items.length && card.items.every((item) => isRecord(item, byHandle))
+    group: card.items.length
+      ? card.items.every(isRecord)
         ? "noted"
-        : "pile"),
+        : "pile"
+      : (card.group ?? "pile"),
   }));
 }
 
-const idle: CardEnv = { pickAssignee: async () => undefined };
-
-/** How many cards wait for a person: what the counter and the badge show. */
+/**
+ * How many cards wait for a person: what the header, the rail and the app
+ * badge show. Counted by the shared module from the rows, as push and Slack
+ * count them.
+ */
 export function usePileCount(items: InboxItem[]) {
-  const cards = useAllCards(items, idle);
-  return new Set(
-    cards.filter((card) => card.group !== "noted").map((card) => card.key),
-  ).size;
+  return waitingCards(items).length;
 }
