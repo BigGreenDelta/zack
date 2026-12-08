@@ -1,7 +1,7 @@
 import { and, asc, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import type { LiveEvent } from "../contract.ts";
-import { agentSignal, task } from "../db/schema.ts";
+import { agentSignal, request,task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { requestTaskVisibility } from "./request-access.ts";
@@ -73,9 +73,14 @@ export const agentWait = defineOp({
             message: agentSignal.message,
             task: task.num,
             requestId: agentSignal.requestId,
+            outcome:{
+              answer:request.answer, evidence:request.evidence, verdict:request.verdict, selections:request.selections,
+              decision:request.decision,fallbackAt:request.fallbackAt
+            },
           })
           .from(agentSignal)
           .leftJoin(task, eq(task.id, agentSignal.taskId))
+          .leftJoin(request,and(eq(request.id,agentSignal.requestId),eq(request.requesterId,ctx.actor.id),eq(agentSignal.kind,"outcome")))
           .where(
             and(
               eq(agentSignal.agentId, ctx.actor.id),
