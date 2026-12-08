@@ -1,6 +1,7 @@
 import {
   fromJsonSchema,
   type JsonSchemaType,
+  type Tool,
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError, operationHint } from "./errors.ts";
@@ -39,7 +40,7 @@ const groups = {
   routine: "Recurring tasks and run evidence",
 };
 
-function address(name: string) {
+export function groupedAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
   if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
@@ -236,7 +237,7 @@ const sharedFieldHelp = [
 ] as const;
 const sharedDescriptions = new Set<string>(sharedFieldHelp);
 
-export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule}`;
+export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule} Creating actions take an optional idempotencyKey: one random key per intended write; a retry with the same key within a day returns the first result.`;
 
 function advertisedFields(fields: Fields) {
   return Object.fromEntries(
@@ -257,7 +258,7 @@ export type GroupedTool = {
   name: string;
   description: string;
   /** Flat JSON Schema advertised to clients; validated per action on resolve. */
-  inputSchema: JsonSchemaType;
+  inputSchema: Tool["inputSchema"] & JsonSchemaType;
   readOnly: boolean;
   destructive: boolean;
   /** Maps tool arguments to one operation and its input, or throws a fix-it message. */
@@ -270,16 +271,19 @@ export function groupedTools(
   manifest: ManifestEntry[],
   include: (op: ManifestEntry) => boolean = () => true,
 ): GroupedTool[] {
+  const ordered = [...manifest].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
   const tools: GroupedTool[] = [];
   const descriptions = new Map<string, string>(Object.entries(groups));
-  for (const op of manifest) {
-    const [group] = address(op.name);
+  for (const op of ordered) {
+    const [group] = groupedAddress(op.name);
     if (!descriptions.has(group)) descriptions.set(group, group);
   }
   for (const [group, description] of descriptions) {
     const actions = new Map(
-      manifest.flatMap((op) => {
-        const [family, action] = address(op.name);
+      ordered.flatMap((op) => {
+        const [family, action] = groupedAddress(op.name);
         return family === group && include(op) ? [[action, op] as const] : [];
       }),
     );
@@ -316,7 +320,7 @@ export function groupedTools(
         type: "object",
         properties: advertisedFields(fields),
         required: ["action"],
-      } as JsonSchemaType,
+      } as GroupedTool["inputSchema"],
       readOnly: [...actions.values()].every((op) => op.kind === "read"),
       destructive: [...actions.values()].some(
         (op) => op.kind === "destructive",

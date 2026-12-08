@@ -64,6 +64,7 @@ export function acceptsWork(ctx: RunContext, worker: Worker) {
 
 const pulse = defineOp({
   name: "worker.pulse",
+  mcp: "code-only",
   kind: "write",
   summary: "Register or renew a machine for the calling agent.",
   positional: ["workerId", "machine", "platform", "version"],
@@ -173,6 +174,7 @@ const list = defineOp({
 
 const control = defineOp({
   name: "worker.control",
+  mcp: "code-only",
   kind: "write",
   summary: "Pause or disconnect a worker, or allow it to take work again.",
   positional: ["workerId", "state"],
@@ -332,6 +334,7 @@ async function workspaceDefault(ctx: RunContext) {
 
 const defaults = defineOp({
   name: "worker.defaults",
+  mcp: "code-only",
   kind: "read",
   summary: "Read your personal and workspace execution defaults.",
   input: z.strictObject({}),
@@ -345,6 +348,7 @@ const defaults = defineOp({
 
 const setDefault = defineOp({
   name: "worker.set-default",
+  mcp: "code-only",
   kind: "write",
   summary: "Set or clear a personal or workspace agent and harness default.",
   positional: ["scope"],
@@ -445,6 +449,7 @@ const assign = defineOp({
 
 const deliverySettings = defineOp({
   name: "worker.delivery-settings",
+  mcp: "code-only",
   kind: "read",
   summary: "List assignment delivery settings you can manage.",
   input: z.strictObject({}),
@@ -467,6 +472,7 @@ const deliverySettings = defineOp({
 
 const delivery = defineOp({
   name: "worker.delivery",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Choose runner, registered webhook or Slack mention delivery for an agent.",

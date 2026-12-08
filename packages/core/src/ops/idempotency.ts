@@ -1,8 +1,10 @@
 import { and, eq, lt } from "drizzle-orm";
+import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import { idempotencyKey as keys } from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
-import { idempotencyKey } from "./define.ts";
+
+const keyFormat = z.string().trim().min(1).max(200);
 
 const window = 86_400_000;
 
@@ -13,7 +15,7 @@ export function requestedKey(input: unknown, transport?: string) {
       ? input.idempotencyKey
       : transport;
   if (given === undefined) return undefined;
-  const parsed = idempotencyKey.safeParse(given);
+  const parsed = keyFormat.safeParse(given);
   if (!parsed.success)
     validation(
       "idempotencyKey: Send 1 to 200 characters.",

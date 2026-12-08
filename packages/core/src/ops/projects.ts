@@ -280,7 +280,7 @@ const create = defineOp({
     ...fields,
     tier: fields.tier
       .optional()
-      .describe("Project tier (default: the parent's, else produkt)."),
+      .describe("Tier (default: parent's, else produkt)."),
     color: fields.color.describe(
       "Display color. A top-level project gets a bead no other active one wears when omitted.",
     ),
@@ -514,9 +514,7 @@ const timelineAdd = defineOp({
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
     ...timelineFields,
-    kind: timelineFields.kind
-      .default("note")
-      .describe("Timeline entry kind (default note)."),
+    kind: timelineFields.kind.default("note").describe("Default note."),
   }),
   handler: addTimeline,
 });
