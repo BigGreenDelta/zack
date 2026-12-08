@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
 import { useId, useRef, useState } from "react";
 import { errorText, opQuery } from "../lib/api";
@@ -74,6 +74,7 @@ export function WeekGrid({
   const { config } = useTimeSettings();
   const query = opQuery("time.week", { week, actor });
   const result = useQuery(query);
+  const client = useQueryClient();
   const data = result.data;
   const [extras, setExtras] = useState<Row[]>([]);
   const [adding, setAdding] = useState(false);
@@ -212,6 +213,40 @@ export function WeekGrid({
                                       ?.focus();
                                 });
                             }}
+                            onSaved={(seconds) =>
+                              client.setQueryData(query.queryKey, (current) => {
+                                if (!current) return current;
+                                const existing = current.rows.find(
+                                  (item) =>
+                                    item.projectId === row.projectId &&
+                                    item.task?.num === row.task?.num,
+                                );
+                                const previous = existing?.seconds[col] ?? 0;
+                                const delta = seconds - previous;
+                                if (!delta) return current;
+                                const updated = {
+                                  ...(existing ?? row),
+                                  seconds: current.days.map((_, index) =>
+                                    index === col
+                                      ? seconds
+                                      : (existing?.seconds[index] ?? 0),
+                                  ),
+                                };
+                                return {
+                                  ...current,
+                                  rows: existing
+                                    ? current.rows.map((item) =>
+                                        item === existing ? updated : item,
+                                      )
+                                    : [...current.rows, updated],
+                                  dayTotals: current.dayTotals.map(
+                                    (total, index) =>
+                                      index === col ? total + delta : total,
+                                  ),
+                                  totalSeconds: current.totalSeconds + delta,
+                                };
+                              })
+                            }
                             cell={{
                               actor,
                               date: day,
@@ -395,11 +430,13 @@ function CellEditor({
   label,
   close,
   cell,
+  onSaved,
 }: {
   initial: number;
   label: string;
   close: (restoreFocus: boolean) => void;
   cell: Omit<OpInput<"time.set">, "duration">;
+  onSaved: (seconds: number) => void;
 }) {
   const [original] = useState(initial ? duration(initial) : "");
   const [value, setValue] = useState(original);
@@ -420,12 +457,15 @@ function CellEditor({
     pending.current = true;
     setMessage("");
     try {
-      await write(
+      const saved = await write(
         "time.set",
         { ...cell, duration: durationInput(value || "0") },
         "Stundenzettel geändert",
       );
-      close(!blur);
+      if (saved) {
+        onSaved(saved.seconds);
+        close(!blur);
+      }
     } catch (error) {
       setMessage(errorText(error));
       toast.error(errorText(error));
