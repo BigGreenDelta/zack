@@ -13,9 +13,12 @@ const stand = z.strictObject({
   next: requestLine(120, "The next concrete step."),
   where: requestLine(
     120,
-    "Where to pick up: path, link, commit or task history.",
+    "Where to pick up: branch, commit, path or task history.",
   ),
-  open: requestLine(120, "What is still open, or 'Nichts'."),
+  open: requestLine(
+    120,
+    "Open issues, if-then contingencies and what to leave untouched.",
+  ),
 });
 
 export const taskStand = defineOp({
@@ -46,7 +49,21 @@ export const taskStand = defineOp({
         ),
       )
       .limit(1);
+    const first =
+      task.assigneeId === ctx.actor.id &&
+      (task.stand
+        ? task.stand.by !== ctx.actor.id || !task.stand.current
+        : task.creatorId !== ctx.actor.id);
+    const takenFrom = first
+      ? (task.stand?.by ?? task.creatorId)
+      : task.stand?.takenFrom;
+    const takenOverAt = first
+      ? stamp(ctx)
+      : task.stand?.by === ctx.actor.id
+        ? task.stand.takenOverAt
+        : undefined;
     const value = {
+      ...(takenOverAt ? { takenOverAt, takenFrom } : {}),
       ...notes,
       by: ctx.actor.id,
       at: stamp(ctx),

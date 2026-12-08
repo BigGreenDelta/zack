@@ -14,6 +14,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { latestSignal, wakeTaskSession } from "../agent-signals.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -37,7 +38,11 @@ import {
   taskRef,
 } from "./fields.ts";
 import { effectiveActionMode } from "./request-policy.ts";
-import { authorizeActionDispatch } from "./requests.ts";
+import {
+  authorizeActionDispatch,
+  offerRecovery,
+  queueRequestOutcome,
+} from "./requests.ts";
 import { requireStand, taskStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
 import {
@@ -217,7 +222,10 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     task = await recordUncertainty(ctx, task, run);
     const timedOut = uncertain && Date.parse(run.deadline) <= ctx.now.getTime();
     const cancelled = !!run.cancelRequestedAt;
-    const message = timedOut
+    const branch = run.checkout
+      ? `zack/Z-${task.num}-${run.id.slice(0, 8)}`
+      : null;
+    const reason = timedOut
       ? "Zeitlimit erreicht. Prüfe das Ergebnis vor einem neuen Lauf."
       : t3
         ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
@@ -226,7 +234,13 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
             ? "Lauf verloren: Der Stopp wurde nicht bestätigt."
             : "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
           : "Lauf verloren: Der Runner hat sich nicht mehr gemeldet.";
-    await ctx.audit.update("agent_run", run, {
+    const detail =
+      uncertain && !timedOut && !cancelled
+        ? `${reason} Prüfe den letzten Stand.`
+        : reason;
+    const message = branch ? `${detail} Branch · ${branch}` : detail;
+    const ended = await ctx.audit.update("agent_run", run, {
+      branch,
       state:
         t3 || timedOut
           ? "blocked"
@@ -239,7 +253,24 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     });
     if (task.status === "doing" && task.assigneeId === run.agentId) {
       const queued = await transition(ctx, task, "todo");
-      if (t3 || cancelled || timedOut || uncertain)
+      if (!cancelled && (uncertain || !run.workerId)) {
+        const previousRun = {
+          id: run.id,
+          branch,
+          state: ended.state,
+          summary: message,
+          projectId: task.projectId,
+        };
+        const blocked = await ctx.audit.update("task", queued, {
+          previousRun,
+          blocker:
+            task.blocker && task.blocker !== uncertainty
+              ? task.blocker
+              : message,
+          uncertainRunId: run.id,
+        });
+        await offerRecovery(ctx, blocked, run);
+      } else if (t3 || cancelled || timedOut || uncertain)
         await ctx.audit.update("task", queued, {
           blocker:
             task.blocker ??
@@ -301,6 +332,9 @@ const checkout = {
 
 const runInput = z.strictObject({
   task: taskRef,
+  previousRunId: recordId
+    .optional()
+    .describe("Lost run whose branch tip supplies the base commit."),
   project: projectRef
     .optional()
     .describe("Expected project slug. Omit for a projectless task."),
@@ -333,8 +367,19 @@ async function prepareDispatch(
     conflict("A human must assign this task to the agent before it can run.");
   if (dispatch.rejected === "instructions")
     conflict("A human must write instructions before this task can run.");
-  const { instructions, scope } = dispatch;
+  const { scope } = dispatch;
+  const previous =
+    task.previousRun?.projectId === task.projectId ? task.previousRun : null;
+  if (previous?.branch && (!input.repo || input.previousRunId !== previous.id))
+    conflict("Resolve the previous run branch before continuing this task.");
+  const instructions = {
+    ...dispatch.instructions,
+    ...(previous ? { previousRun: previous } : {}),
+  };
   const instructionFields = [
+    ...(previous
+      ? [{ name: "context-previous-run", value: JSON.stringify(previous) }]
+      : []),
     { name: "instruction-title", value: instructions.title ?? "" },
     { name: "instruction-body", value: instructions.body ?? "" },
     { name: "instruction-answer", value: instructions.answer ?? "" },
@@ -469,6 +514,7 @@ const start = defineOp({
       harness: workerId ? executor : undefined,
       runner,
       deadline,
+      listenAfter: workerId ? await latestSignal(ctx.db, ctx.actor.id) : null,
       scopeEventId: dispatch.scope,
       checkout,
       turnLeaseId: workerId ? randomUUID() : null,
@@ -550,6 +596,9 @@ const finish = defineOp({
       .optional(),
     bullets: z.array(shortLine(120)).max(5).default([]),
     evidence: shortLine(450),
+    waitingRequestId: recordId
+      .optional()
+      .describe("Exact request this managed session is waiting on."),
     branch: shortLine(160).optional(),
     externalRef: shortLine(200).optional(),
     finalMessage: shortLine(600).optional(),
@@ -580,6 +629,7 @@ const finish = defineOp({
       deferred,
       outputTail,
       infrastructureFailure,
+      waitingRequestId,
     },
   ) {
     const run = await getRun(ctx, id);
@@ -622,10 +672,35 @@ const finish = defineOp({
         !current ||
         (run.workerId &&
           (await workerById(ctx, run.workerId)).state !== "ready"));
+    const requested = waitingRequestId
+      ? await ctx.db.query.request.findFirst({
+          where: and(
+            eq(s.request.id, waitingRequestId),
+            eq(s.request.runId, run.id),
+            eq(s.request.requesterId, run.agentId),
+            eq(s.request.taskId, run.taskId),
+            isNull(s.request.wokeAt),
+          ),
+        })
+      : null;
+    if (
+      waitingRequestId &&
+      (!requested || outcome !== "needs_input" || !run.workerId)
+    )
+      validation("Wait for a request from this run only.");
+    async function suspend(patch: Partial<Run>) {
+      const updated = await ctx.audit.update("agent_run", run, {
+        ...patch,
+        waitingRequestId: requested?.id ?? null,
+      });
+      if (requested) await queueRequestOutcome(ctx, requested);
+      await wakeTaskSession(ctx.db, updated);
+      return updated;
+    }
     if (managedT3(run) && outcome === "needs_input") {
       if (!providerRunId || !(externalRef ?? run.externalRef))
         validation("A suspended T3 session needs its thread and turn IDs.");
-      return ctx.audit.update("agent_run", run, {
+      return suspend({
         state: "needs_input",
         externalRef,
         providerRunId,
@@ -677,7 +752,7 @@ const finish = defineOp({
       run.workerId &&
       (externalRef ?? run.externalRef)
     ) {
-      return ctx.audit.update("agent_run", run, {
+      return suspend({
         state: "needs_input",
         leaseUntil: stamp(ctx),
         resumeAnswer: null,
@@ -782,6 +857,8 @@ const finish = defineOp({
     await addComment(ctx, task, { body });
     if (state === "succeeded") {
       const review = await transition(ctx, task, "review");
+      if (task.previousRun)
+        await ctx.audit.update("task", review, { previousRun: null });
       await notify(ctx, review, "approval", await reviewers(ctx, review));
     } else if (current) {
       const queued = await transition(ctx, task, "todo");
@@ -924,6 +1001,7 @@ const continueRun = defineOp({
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
     const resumed = await ctx.audit.update("agent_run", run, {
+      listenAfter: await latestSignal(ctx.db, ctx.actor.id),
       state: "running",
       turnLeaseId: randomUUID(),
       launchedAt: null,
@@ -948,7 +1026,11 @@ const acknowledge = defineOp({
       conflict("The run awaiting acknowledgement has changed.");
     return ctx.audit.update("task", task, {
       uncertainRunId: null,
-      blocker: task.blocker === uncertainty ? null : undefined,
+      blocker:
+        task.blocker === uncertainty ||
+        task.blocker === task.previousRun?.summary
+          ? null
+          : undefined,
     });
   },
 });

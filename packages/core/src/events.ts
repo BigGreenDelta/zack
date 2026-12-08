@@ -8,6 +8,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
+import { addressAgentChanges } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
@@ -231,6 +232,7 @@ export class Audit {
         revertsId,
       })
       .returning();
+    await addressAgentChanges(this.db, record);
     this.eventIds.push(record.id);
     if (record.entity !== "idea_round_vote") {
       const wake = [

@@ -609,3 +609,145 @@ it("binds a managed claim to the exact approved repository and commit", async ()
     });
   }
 });
+
+it("hands the lost checkout and Stand to another online agent after the owner's decision", async () => {
+  const worker = await machine();
+  const next = { ...worker, workerId: randomUUID() };
+  const item = await task("Recovery receipt");
+  const input = {
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+    repo: "/fixture",
+    baseCommit: "a".repeat(40),
+  };
+  const run = await callOp(ctx(agent, 1), "run.start", input);
+  await callOp(ctx(agent, 2), "run.heartbeat", {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+    launch: true,
+  });
+  await callOp(ctx(agent, 3), "task.stand", {
+    id: item.num,
+    goal: "Liefern",
+    done: "Entwurf",
+    next: "Prüfen",
+    where: "Branch",
+    open: "Test",
+  });
+  await callOp(ctx(other, 42), "worker.pulse", next);
+  await callOp(ctx(owner, 44), "sweep", {});
+  const [card] = (
+    await callOp(ctx(owner, 44), "request.list", { task: item.num })
+  ).requests;
+  expect(card.question.options).toContain(`@${other.handle}`);
+  await callOp(ctx(owner, 45), "request.answer", {
+    id: card.id,
+    reply: `@${other.handle}`,
+  });
+  const take = {
+    ...input,
+    workerId: next.workerId,
+    runner: next.workerId,
+    baseCommit: "b".repeat(40),
+  };
+  await expect(callOp(ctx(other, 46), "run.start", take)).rejects.toThrow(
+    "previous run branch",
+  );
+  const continued = await callOp(ctx(other, 46), "run.start", {
+    ...take,
+    previousRunId: run.id,
+  });
+  expect(continued.instructions).toMatchObject({
+    stand: { next: "Prüfen" },
+    previousRun: {
+      branch: `zack/Z-${item.num}-${run.id.slice(0, 8)}`,
+      state: "lost",
+    },
+  });
+  expect(continued.checkout?.baseCommit).toBe(take.baseCommit);
+});
+
+it.each([true, false])(
+  "wakes a waiting session once when a decision arrives before suspension = %s",
+  async (early) => {
+    const worker = await machine();
+    const item = await task("Pending decision");
+    const run = await callOp(ctx(agent, 1), "run.start", {
+      task: item.num,
+      executor: "fixture",
+      runner: worker.workerId,
+      ...workerId(worker),
+    });
+    const turn = {
+      id: run.id,
+      runner: run.runner,
+      turnLeaseId: run.turnLeaseId ?? undefined,
+    };
+    await callOp(ctx(agent, 2), "run.heartbeat", { ...turn, launch: true });
+    const ask = await callOp(ctx(agent, 3), "request.takeover", {
+      task: item.num,
+      instruction: "Bitte prüfen",
+      where: "Aufgabe",
+      deadline: at(300).toISOString(),
+    });
+    const answer = () =>
+      callOp(ctx(owner, 5), "request.answer", {
+        id: ask.id,
+        reply: "Erledigt",
+      });
+    if (early) await answer();
+    await callOp(ctx(agent, 6), "run.finish", {
+      ...turn,
+      outcome: "needs_input",
+      externalRef: "this-session",
+      waitingRequestId: ask.id,
+      evidence: "Freigabe fehlt",
+    });
+    if (!early) await answer();
+    const resume = await callOp(ctx(agent, 8), "run.continue", {
+      id: run.id,
+      runner: run.runner,
+    });
+    expect(resume.answer).toContain(ask.id);
+    expect(resume.externalRef).toBe("this-session");
+    await expect(
+      callOp(ctx(agent, 9), "run.continue", { id: run.id, runner: run.runner }),
+    ).rejects.toThrow();
+  },
+);
+
+it("resumes a suspended session on its assignee's human comment", async () => {
+  const worker = await machine();
+  const item = await task("Human reply");
+  const run = await callOp(ctx(agent, 1), "run.start", {
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+  });
+  const turn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+  };
+  await callOp(ctx(agent, 2), "run.heartbeat", { ...turn, launch: true });
+  await callOp(ctx(agent, 3), "run.finish", {
+    ...turn,
+    outcome: "needs_input",
+    externalRef: "comment-session",
+    evidence: "Welche Datei?",
+  });
+  await callOp(ctx(owner, 4), "comment.add", {
+    id: item.num,
+    text: "Nimm die vorhandene Vorlage.",
+  });
+  const resumed = await callOp(ctx(agent, 5), "run.continue", {
+    id: run.id,
+    runner: run.runner,
+  });
+  expect(resumed.answer).toContain("comment.add");
+  expect(resumed.externalRef).toBe("comment-session");
+});

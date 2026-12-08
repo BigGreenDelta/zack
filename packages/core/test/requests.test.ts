@@ -1128,3 +1128,356 @@ it("previews and permanently removes linked requests when a human deletes a task
       .requests,
   ).toEqual([]);
 });
+
+it("keeps cross-owner standing consent on the receiving profile, scoped to owner and text capability", async () => {
+  const hour = 42;
+  const [partner] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      handle: "review-partner",
+      name: "Partner",
+      ownerId: outsider.id,
+    })
+    .returning();
+  const [third] = await database.db
+    .insert(schema.actor)
+    .values({ kind: "human", handle: "third-owner", name: "Third" })
+    .returning();
+  const [otherRequester] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      handle: "third-agent",
+      name: "Third agent",
+      ownerId: third.id,
+    })
+    .returning();
+  await callOp(ctx(outsider, hour), "agent.autonomy", { preset: "safe" });
+  const profile = {
+    agent: partner.handle,
+    description: "Review",
+    tags: ["receipt", "second-tag"],
+  };
+  await callOp(ctx(outsider, hour), "agent.profile", profile);
+  await callOp(ctx(outsider, hour), "token.create", {
+    actor: partner.handle,
+    name: "Review",
+  });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, partner.id));
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Review receipt",
+  });
+  const input = {
+    ...handoff(hour, "text"),
+    task: item.num,
+    capability: "receipt",
+  };
+  const privateNeed = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    input,
+  );
+  expect(privateNeed.targetId).toBeNull();
+  await expect(
+    callOp(ctx(partner, hour), "request.claim", { id: privateNeed.id }),
+  ).rejects.toThrow();
+  const share = { ...input, shared: true };
+  const pending = await callOp(ctx(requester, hour), "request.handoff", share);
+  expect(pending).toMatchObject({ reviewerId: outsider.id, decision: null });
+  const payload = { result: "Review complete", evidence: "Receipt verified" };
+  await expect(
+    callOp(ctx(partner, hour), "request.deliver", {
+      id: pending.id,
+      ...payload,
+    }),
+  ).rejects.toThrow();
+  for (const principal of [owner, requester, partner]) {
+    await expect(
+      callOp(ctx(principal, hour), "agent.profile", {
+        ...profile,
+        shared: [{ ownerId: owner.id, tag: "receipt" }],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      callOp(ctx(principal, hour), "request.decide", {
+        id: pending.id,
+        decision: "always",
+      }),
+    ).rejects.toThrow();
+  }
+  await callOp(ctx(outsider, hour), "request.decide", {
+    id: pending.id,
+    decision: "always",
+  });
+  await callOp(ctx(partner, hour), "request.deliver", {
+    id: pending.id,
+    ...payload,
+  });
+  expect(
+    (await callOp(ctx(outsider, hour), "comment.list", { id: item.num })).some(
+      (c) => c.body.includes(payload.evidence),
+    ),
+  ).toBe(true);
+  const automatic = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    share,
+  );
+  expect(automatic.status).toBe("working");
+  expect(
+    (await callOp(ctx(otherRequester, hour), "request.handoff", share))
+      .decision,
+  ).toBeNull();
+  expect(
+    (
+      await callOp(ctx(requester, hour), "request.handoff", {
+        ...share,
+        capability: "second-tag",
+      })
+    ).decision,
+  ).toBeNull();
+  const credential = await callOp(ctx(requester, hour), "request.handoff", {
+    ...share,
+    form: "credential",
+  });
+  expect(credential.decision).toBeNull();
+  await expect(
+    callOp(ctx(outsider, hour), "request.decide", {
+      id: credential.id,
+      decision: "always",
+    }),
+  ).rejects.toThrow();
+  await expect(
+    callOp(ctx(partner, hour), "request.deliver", {
+      id: credential.id,
+      ...payload,
+      credential: "private-receipt",
+    }),
+  ).rejects.toThrow();
+  await callOp(ctx(outsider, hour), "agent.profile", {
+    ...profile,
+    shared: [],
+  });
+  await expect(
+    callOp(ctx(partner, hour), "request.deliver", {
+      id: automatic.id,
+      ...payload,
+    }),
+  ).rejects.toThrow();
+});
+
+it("escalates an unmatched need once, returns a claimed handoff with its reason and keeps the outcome on the task", async () => {
+  const hour = 44;
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Portable handover",
+    assignee: requester.handle,
+  });
+  const open = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    capability: "missing",
+    task: item.num,
+  });
+  for (const offset of [0.2, 0.3])
+    await callOp(ctx(owner, hour + offset), "sweep", {});
+  expect(
+    (await callOp(ctx(owner, hour + 0.3), "inbox.list", {})).filter(
+      (c) => c.requestId === open.id,
+    ),
+  ).toHaveLength(1);
+  await callOp(ctx(owner, hour + 0.3), "request.answer", {
+    id: open.id,
+    reply: "Wieder verfügbar",
+  });
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Review",
+    tags: ["browser"],
+  });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  const routed = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    task: item.num,
+  });
+  expect(
+    (
+      await callOp(ctx(receiver, hour), "request.return", {
+        id: routed.id,
+        reason: "Zugang fehlt",
+      })
+    ).status,
+  ).toBe("rejected");
+  await expect(
+    callOp(ctx(receiver, hour), "request.claim", { id: routed.id }),
+  ).rejects.toThrow();
+  await callOp(ctx(owner, hour), "actor.update", {
+    handle: requester.handle,
+    disabled: true,
+  });
+  const comments = await callOp(ctx(outsider, hour), "comment.list", {
+    id: item.num,
+  });
+  expect(comments.map((c) => c.body).join(" ")).toMatch(/Wieder verfügbar/);
+  expect(comments.map((c) => c.body).join(" ")).toMatch(/Zugang fehlt/);
+  await callOp(ctx(owner, hour), "actor.update", {
+    handle: requester.handle,
+    disabled: false,
+  });
+});
+
+it("replays addressed decisions, assignments, human comments and task answers by cursor", async () => {
+  const hour = 48;
+  const ask = await callOp(ctx(requester, hour), "request.ask", {
+    ...question(hour),
+    multiple: true,
+  });
+  await expect(
+    callOp(ctx(owner, hour), "request.answer", {
+      id: ask.id,
+      selections: ["Unknown"],
+    }),
+  ).rejects.toThrow();
+  await callOp(ctx(owner, hour), "request.answer", {
+    id: ask.id,
+    selections: question(hour).options,
+  });
+  expect(
+    (
+      await callOp(ctx(requester, hour), "request.wait", {
+        id: ask.id,
+        seconds: 0,
+      })
+    ).selections,
+  ).toEqual(question(hour).options);
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Mehrere Ergebnisse",
+    assignee: requester.handle,
+    multiple: true,
+    options: ["PDF", "Text", "Bild"],
+  });
+  await callOp(ctx(owner, hour), "comment.add", {
+    id: item.num,
+    text: "Bitte beide Formate prüfen.",
+  });
+  await callOp(ctx(requester, hour), "task.answer", {
+    id: item.num,
+    selections: ["Text", "PDF"],
+  });
+  expect(
+    (await callOp(ctx(owner, hour), "task.get", { id: item.num })).selections,
+  ).toEqual(["PDF", "Text"]);
+  await callOp(ctx(owner, hour), "task.assign", {
+    id: item.num,
+    assignee: outsider.handle,
+  });
+  const notes = {
+    id: item.num,
+    goal: "Formate liefern",
+    done: "Formate gewählt",
+    next: "Dateien ablegen",
+    where: "Aufgabe",
+    open: "Nichts",
+  };
+  await callOp(ctx(outsider, hour), "task.stand", notes);
+  await callOp(ctx(outsider, hour), "task.assign", {
+    id: item.num,
+    assignee: owner.handle,
+  });
+  const assigned = (await callOp(ctx(owner, hour), "inbox.list", {})).find(
+    (i) => i.kind === "assigned" && i.task === item.num,
+  );
+  expect(assigned?.stand?.next).toBe(notes.next);
+  expect(
+    (await callOp(ctx(owner, hour), "task.stand", notes)).takenOverAt,
+  ).toBeTruthy();
+  expect(
+    (await callOp(ctx(outsider, hour), "prime", {})).takeovers,
+  ).toContainEqual(expect.objectContaining({ task: item.num }));
+  let since = 0;
+  const events = [];
+  for (;;) {
+    const page = await callOp(ctx(requester, hour), "agent.wait", {
+      since,
+      seconds: 0,
+    });
+    if (!page.events.length) break;
+    since = page.cursor;
+    events.push(...page.events);
+  }
+  expect(events).toContainEqual(
+    expect.objectContaining({ kind: "outcome", requestId: ask.id }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({ kind: "assignment", task: item.num }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      message: "comment.add · read comment.list",
+      task: item.num,
+    }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      message: expect.stringContaining("task.assign"),
+      task: item.num,
+    }),
+  );
+  expect(
+    (
+      await callOp(ctx(receiver, hour), "agent.wait", { seconds: 0 })
+    ).events.some((e) => e.requestId === ask.id),
+  ).toBe(false);
+});
+
+it("wakes a live wait on a new human blocker and replays after disconnect", async () => {
+  const hour = 52;
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Blocked review",
+    assignee: requester.handle,
+  });
+  let cursor = 0;
+  for (;;) {
+    const page = await callOp(ctx(requester, hour), "agent.wait", {
+      since: cursor,
+      seconds: 0,
+    });
+    if (!page.events.length) break;
+    cursor = page.cursor;
+  }
+  const pending = callOp(ctx(requester, hour), "agent.wait", {
+    since: cursor,
+    seconds: 5,
+  });
+  await callOp(ctx(owner, hour), "task.block", {
+    id: item.num,
+    text: "Bitte den Kommentar prüfen.",
+  });
+  const page = await pending;
+  expect(page.events).toContainEqual(
+    expect.objectContaining({
+      task: item.num,
+      message: expect.stringContaining("task.block"),
+    }),
+  );
+  expect(
+    await callOp(ctx(requester, hour), "agent.wait", {
+      since: cursor,
+      seconds: 0,
+    }),
+  ).toEqual(page);
+  expect(
+    (
+      await callOp(ctx(requester, hour), "agent.wait", {
+        since: page.cursor,
+        seconds: 0,
+      })
+    ).events,
+  ).toEqual([]);
+});

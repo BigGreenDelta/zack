@@ -266,6 +266,7 @@ const queue = defineOp({
         num: s.task.num,
         project: s.project.slug,
         preference: s.task.runPreference,
+        previousRun: s.task.previousRun,
       })
       .from(s.task)
       .leftJoin(s.project, eq(s.task.projectId, s.project.id))

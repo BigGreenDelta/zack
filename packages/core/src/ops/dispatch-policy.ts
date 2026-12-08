@@ -79,11 +79,12 @@ function humanText(taskId: string | SQLWrapper, field: "title" | "body") {
 // Options change as one list, so the selected one is traced to whoever added it.
 function humanAnswer(taskId: string | SQLWrapper) {
   const listed = (side: "before" | "after") =>
-    sql`coalesce(c.change->${sql.raw(`'${side}'`)}->'options' @> to_jsonb(${s.task.answer}), false)`;
+    sql`coalesce(c.change->${sql.raw(`'${side}'`)}->'options' @> to_jsonb(chosen.value), false)`;
   return sql<boolean>`exists (
     select 1 from ${s.actor} a where a.kind = 'human' and a.id = ${s.task.answerBy}
-  ) and exists (
-    select 1 from ${s.actor} a
+  ) and ${s.task.answer} is not null and not exists (
+    select 1 from unnest(coalesce(${s.task.selections},array[${s.task.answer}])) as chosen(value)
+    where not exists (select 1 from ${s.actor} a
     where a.kind = 'human' and a.id = (
       select case when ${ownWords} then e.actor_id end
       from ${s.event} e
@@ -93,7 +94,7 @@ function humanAnswer(taskId: string | SQLWrapper) {
         and ${listed("after")} and not ${listed("before")}
       order by e.created_at desc, e.at desc, e.id desc, c.position desc
       limit 1
-    )
+    ))
   )`;
 }
 

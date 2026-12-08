@@ -6,6 +6,7 @@ import { readJson, saveJson } from "./client.ts";
 export type ExecutorName = "t3" | "claude" | "codex";
 export type RunResult = {
   outcome: "done" | "blocked" | "needs_input" | "cancelled";
+  waitingRequestId?: string;
   infrastructureFailure?: "launch" | "waiter-lost" | "invalid-report";
   bullets: string[];
   evidence: string;
@@ -16,12 +17,20 @@ export type RunResult = {
 export const resultSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["outcome", "bullets", "evidence", "branch", "pr"],
+  required: [
+    "outcome",
+    "bullets",
+    "evidence",
+    "branch",
+    "pr",
+    "waitingRequestId",
+  ],
   properties: {
     outcome: { type: "string", enum: ["done", "blocked", "needs_input"] },
     bullets: { type: "array", items: { type: "string" }, maxItems: 5 },
     evidence: { type: "string" },
     branch: { type: "string" },
+    waitingRequestId: { type: ["string", "null"] },
     pr: { type: ["string", "null"] },
   },
 };
@@ -141,6 +150,10 @@ export function readResult(raw: unknown, branch?: string): RunResult {
   const url = typeof segments.pr === "string" ? URL.parse(segments.pr) : null;
   return {
     outcome: segments.outcome,
+    ...(segments.outcome === "needs_input" &&
+    typeof segments.waitingRequestId === "string"
+      ? { waitingRequestId: segments.waitingRequestId }
+      : {}),
     bullets: segments.bullets
       .filter((item: unknown) => typeof item === "string")
       .map((item: string) => line(item, 120))
@@ -180,12 +193,12 @@ export async function repoRoot(repo: string) {
   ]);
 }
 
-export async function resolveCheckout(path: string) {
+export async function resolveCheckout(path: string, branch?: string | null) {
   const repo = await repoRoot(path);
   const baseCommit = await git(repo, AbortSignal.timeout(10_000), [
     "rev-parse",
     "--verify",
-    "HEAD^{commit}",
+    branch ? `refs/heads/${branch}^{commit}` : "HEAD^{commit}",
   ]);
   return { repo, baseCommit };
 }

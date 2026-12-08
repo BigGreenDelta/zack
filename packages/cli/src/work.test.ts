@@ -239,3 +239,32 @@ it("reconciles a launch failure through the real run operation without a worker 
     await database.close();
   }
 }, 30_000);
+
+it("resolves the recovered branch tip even when the mapped HEAD moved", async () => {
+  const repo = await mkdtemp(join(tmpdir(), "zack-recovery-"));
+  onTestFinished(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-C",
+        repo,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        ...args,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "Base");
+  const base = git("rev-parse", "HEAD");
+  const previous = "zack/Z-1-12345678";
+  git("switch", "-qc", previous);
+  git("commit", "--allow-empty", "-qm", "Saved work");
+  const tip = git("rev-parse", "HEAD");
+  git("checkout", "-q", "--detach", base);
+  expect((await resolveCheckout(repo, previous)).baseCommit).toBe(tip);
+  await expect(resolveCheckout(repo, "missing")).rejects.toThrow();
+});

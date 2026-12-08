@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
+  bigserial,
   boolean,
   check,
   customType,
@@ -335,6 +336,7 @@ export const actor = pgTable(
       description: string;
       tags: string[];
       allowed: string[];
+      shared?: { ownerId: string; tag: string }[];
     }>(),
     hourlyRateCents: integer("hourly_rate_cents"),
     costRateCents: integer("cost_rate_cents"),
@@ -448,6 +450,8 @@ export type Stand = {
   by: string;
   at: string;
   current: boolean;
+  takenOverAt?: string;
+  takenFrom?: string;
   runId: string | null;
 };
 
@@ -476,11 +480,20 @@ export const task = pgTable(
     creatorId: uuid("creator_id")
       .notNull()
       .references(() => actor.id),
+    previousRun: jsonb("previous_run").$type<{
+      id: string;
+      branch: string | null;
+      state: string;
+      summary: string;
+      projectId: string | null;
+    }>(),
     uncertainRunId: uuid("uncertain_run_id"),
     runPreference: jsonb("run_preference").$type<RunPreference>(),
     plannedOn: date("planned_on"),
     dueOn: date("due_on"),
     expiresAt: time("expires_at"),
+    multiple: boolean("multiple").notNull().default(false),
+    selections: text("selections").array(),
     options: text("options").array(),
     askedBy: uuid("asked_by").references(() => actor.id),
     answer: text("answer"),
@@ -585,6 +598,8 @@ export const agentRun = pgTable(
     executor: runExecutor("executor").notNull(),
     workerId: uuid("worker_id").references(() => worker.id),
     harness: text("harness"),
+    listenAfter: bigint("listen_after", { mode: "number" }),
+    waitingRequestId: uuid("waiting_request_id"),
     resumeAnswer: text("resume_answer"),
     turnLeaseId: uuid("turn_lease_id"),
     launchedAt: time("launched_at"),
@@ -745,6 +760,7 @@ export const timeEntry = pgTable(
 );
 
 export type Question = {
+  multiple?: boolean;
   activity: string;
   blocker: string;
   question: string;
@@ -793,6 +809,8 @@ export const request = pgTable(
       >(),
     selections: text("selections").array(),
     verdict: text("verdict").$type<"yes" | "change" | "no">(),
+    wokeAt: time("woke_at"),
+    recoveryRunId: uuid("recovery_run_id").references(() => agentRun.id),
     consumedAt: time("consumed_at"),
     closedAt: time("closed_at"),
     riskyFallback: boolean("risky_fallback").notNull().default(false),
@@ -800,6 +818,10 @@ export const request = pgTable(
     handoff: jsonb("handoff").$type<{
       capability: string | null;
       evidenceNeeded: string;
+      shared?: boolean;
+      returnedBy?: string[];
+      returnedAt?: string;
+      ownerNotifiedAt?: string;
       form: "text" | "credential";
       target?: string;
       slot?: string;
@@ -912,6 +934,23 @@ export type Change = {
   before: Snapshot | null;
   after: Snapshot | null;
 };
+export const agentSignal = pgTable(
+  "agent_signal",
+  {
+    cursor: bigserial("cursor", { mode: "number" }).primaryKey(),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    taskId: uuid("task_id").references(() => task.id, { onDelete: "cascade" }),
+    requestId: uuid("request_id").references(() => request.id, {
+      onDelete: "cascade",
+    }),
+    kind: text("kind").notNull(),
+    message: text("message").notNull(),
+  },
+  (t) => [index().on(t.agentId, t.cursor)],
+);
+
 export const event = pgTable(
   "event",
   {

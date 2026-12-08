@@ -249,6 +249,21 @@ const prime = defineOp({
           });
         }
       }
+      const takeovers = await db
+        .select({
+          task: s.task.num,
+          by: sql<string>`${s.task.stand}->>'by'`,
+          at: sql<string>`${s.task.stand}->>'takenOverAt'`,
+        })
+        .from(s.task)
+        .where(
+          and(
+            ne(s.task.status, "trash"),
+            sql`${s.task.stand}->>'current' = 'true' and ${s.task.stand}->>'takenFrom' = ${ctx.actor.id}`,
+          ),
+        )
+        .orderBy(desc(sql`${s.task.stand}->>'takenOverAt'`))
+        .limit(10);
       const [requests, handoffs, availableNeeds, actionPolicy] =
         ctx.actor.kind === "agent"
           ? await Promise.all([
@@ -259,6 +274,7 @@ const prime = defineOp({
             ])
           : [[], [], []];
       return {
+        ...(takeovers.length ? { takeovers } : {}),
         ...(actionPolicy ? { actionPolicy } : {}),
         ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
         ...(requests.length > 20 ? { moreRequests: true } : {}),

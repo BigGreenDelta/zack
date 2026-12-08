@@ -224,6 +224,7 @@ const inboxList = defineOp({
         title: sql<
           string | null
         >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
+        stand: s.task.stand,
         timeWeekId: s.inboxItem.timeWeekId,
         week: s.timeWeek.week,
         weekNote: s.timeWeek.note,
@@ -243,6 +244,8 @@ const inboxList = defineOp({
         dueOn: s.task.dueOn,
         expiresAt: s.task.expiresAt,
         options: s.task.options,
+        multiple: s.task.multiple,
+        selections: s.task.selections,
         answer: s.task.answer,
         assignee: assignee.handle,
         sourceId: sql<
