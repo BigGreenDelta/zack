@@ -5,6 +5,7 @@ import { useMe, useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage } from "../ui/Input";
+import { IconClose } from "../ui/icons";
 import { usePhone } from "../ui/media";
 import { toast } from "../ui/Toast";
 import { useTimeSettings, useTimeWrite } from "./actions";
@@ -24,7 +25,6 @@ import {
   dayLabel,
   entryLabel,
   freezeReason,
-  localInput,
   monday,
   plusDays,
   weekNumber,
@@ -37,6 +37,7 @@ const toPixels = (milliseconds: number) =>
   (milliseconds / 60000) * pixelPerMinute;
 const toMs = (pixels: number) => (pixels / pixelPerMinute) * 60000;
 type Mode = "create" | "move" | "start" | "end";
+const hintKey = "zeit.kalender.tipp";
 type Drag = {
   mode: Mode;
   day: CalendarDay;
@@ -52,10 +53,13 @@ export function CalendarView({
   week,
   setWeek,
   today,
+  nav = true,
 }: {
   week: string;
   setWeek: (week: string) => void;
   today: string;
+  /** Off where the page already shows the week and its arrows. */
+  nav?: boolean;
 }) {
   const phone = usePhone();
   const me = useMe();
@@ -80,6 +84,18 @@ export function CalendarView({
   const scroll = useRef<HTMLDivElement>(null);
   const columns = useRef<HTMLDivElement>(null);
   const ghost = useRef<HTMLDivElement>(null);
+  const [hint, setHint] = useState(false);
+  useEffect(() => {
+    try {
+      setHint(!localStorage.getItem(hintKey));
+    } catch {}
+  }, []);
+  const closeHint = () => {
+    setHint(false);
+    try {
+      localStorage.setItem(hintKey, "1");
+    } catch {}
+  };
   const drag = useRef<Drag | null>(null);
   const suppressClick = useRef(0);
   const dates = phone
@@ -99,14 +115,10 @@ export function CalendarView({
     if (scroll.current) scroll.current.scrollTop = 7 * 60 * pixelPerMinute - 8;
   }, []);
 
+  // A drawn block becomes words in the line: say what it was, press Enter.
   function seed(day: CalendarDay, start: number, end: number) {
-    timer?.log({
-      date: day.date,
-      start: localInput(new Date(start).toISOString(), zone),
-      end: localInput(new Date(end).toISOString(), zone),
-      startInstant: new Date(start).toISOString(),
-      endInstant: new Date(end).toISOString(),
-    });
+    const at = (time: number) => clockTime(new Date(time).toISOString(), zone);
+    timer?.openLine(`${at(start)} bis ${at(end)} `, day.date);
   }
   function blankClick(date: CalendarDay) {
     const start = Date.parse(dateTime(`${date.date}T09:00`, zone));
@@ -282,9 +294,29 @@ export function CalendarView({
     onPointerUp: finish,
     onPointerCancel: cancel,
   };
+  const empty = result.data && !result.data.entries.length;
+  const ghostDay = dates.includes(today) ? today : dates[0];
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {hint && !phone && (
+        <p className="flex items-start justify-between gap-3 rounded-card bg-fill-1 px-3.5 py-2.5 text-meta text-text-2">
+          <span>
+            Die Blöcke sind deine Einträge. Auf freier Fläche ziehen trägt Zeit
+            ein, an der Kante eines Blocks ziehen ändert sie.
+          </span>
+          <button
+            type="button"
+            aria-label="Hinweis schließen"
+            className="press -my-1 -mr-1.5 flex size-7 shrink-0 items-center justify-center rounded-full text-text-3 hover-fine:bg-fill-2 hover-fine:text-text"
+            onClick={closeHint}
+          >
+            <IconClose size={13} />
+          </button>
+        </p>
+      )}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 ${nav ? "" : "hidden"}`}
+      >
         <PeriodNav
           label={
             phone
@@ -312,13 +344,8 @@ export function CalendarView({
             setWeek(monday(today));
           }}
         />
-        <Button
-          variant="primary"
-          onClick={() =>
-            blankClick(days[phone ? 0 : Math.max(0, dates.indexOf(today))])
-          }
-        >
-          Zeit eintragen
+        <Button variant="primary" onClick={() => timer?.openLine()}>
+          Zeit erfassen
         </Button>
       </div>
       {result.isError && <FieldMessage>{errorText(result.error)}</FieldMessage>}
@@ -384,6 +411,21 @@ export function CalendarView({
                       "linear-gradient(to bottom, var(--color-line) 1px, transparent 1px)",
                   }}
                 >
+                  {empty && date.date === ghostDay && (
+                    <div
+                      aria-hidden
+                      className="pointer-events-none absolute inset-x-1 z-10 rounded-control border border-dashed border-line-strong px-1.5 py-1 text-[12px] leading-tight text-text-3"
+                      style={{
+                        top: toPixels(
+                          Date.parse(dateTime(`${date.date}T10:00`, zone)) -
+                            date.start,
+                        ),
+                        height: toPixels(90 * 60000),
+                      }}
+                    >
+                      Hier ziehen, um Zeit einzutragen
+                    </div>
+                  )}
                   {days.length > 1 &&
                     date.end - date.start !== 86400000 &&
                     calendarTicks(date, zone)

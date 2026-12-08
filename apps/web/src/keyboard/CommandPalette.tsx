@@ -769,19 +769,18 @@ function Palette({ close }: { close: () => void }) {
         groupId: "actions",
         groupLabel: "Aktionen",
         label: "Zeit nachtragen",
-        keywords: ["stunden", "buchen", "zeit"],
+        keywords: [
+          "stunden",
+          "buchen",
+          "zeit",
+          "erfassen",
+          "eintragen",
+          "gestern",
+        ],
         category: "action",
         icon: <IconClock size={14} />,
         onSelect: run(() =>
-          timer.log(
-            task
-              ? {
-                  task: task.num,
-                  project: task.project ?? undefined,
-                  taskTitle: task.title,
-                }
-              : undefined,
-          ),
+          timer.openLine(task ? `Z-${task.num} ` : undefined),
         ),
       });
     }

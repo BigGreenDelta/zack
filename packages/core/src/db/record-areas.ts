@@ -78,7 +78,12 @@ export function visibleInboxRecord(
     suggestion.base,
   );
   return and(
-    areas.time ? undefined : isNull(field("timeWeekId")),
+    areas.time
+      ? undefined
+      : and(
+          isNull(field("timeWeekId")),
+          sql`${field("kind")}::text not like 'time\_%'`,
+        ),
     areas.ideas
       ? undefined
       : and(
@@ -112,7 +117,9 @@ async function inboxAreas(db: Db, row: s.Snapshot) {
         })
       : undefined;
   return [
-    row.timeWeekId ? ("time" as const) : undefined,
+    row.timeWeekId || String(row.kind).startsWith("time_")
+      ? ("time" as const)
+      : undefined,
     row.ideaId || row.experimentId || row.ideaCommentId
       ? ("ideas" as const)
       : undefined,

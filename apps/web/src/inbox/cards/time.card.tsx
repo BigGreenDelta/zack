@@ -2,15 +2,23 @@ import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { opQuery } from "../../lib/api";
 import { useTaskActions } from "../../tasks/actions";
-import { duration, weekNumber } from "../../time/model";
-import type { Card, CardType } from "../contract";
+import { useTimeSettings } from "../../time/actions";
+import {
+  clockTime,
+  decimal,
+  duration,
+  money,
+  weekNumber,
+} from "../../time/model";
+import type { Card, CardOption, CardType } from "../contract";
 import type { InboxItem } from "../model";
 
 /**
- * Timesheet weeks. A colleague submitted a week and waits for the owner: a
- * decision (approve, or reject with a reason). A rejected week is not a
- * decision but a job; its card has one option that opens the week. All
- * German text of these cards is in this file.
+ * How time reaches the Inbox. Only a submitted week waiting for the owner's
+ * approval is a blocker: a card in the pile (→ approve, or reject with a
+ * reason). A returned week, a timer that ran too long, a start reminder and a
+ * budget warning are records: Notiert rows that are never counted. All German
+ * text of these cards is in this file.
  */
 
 const text = {
@@ -19,39 +27,60 @@ const text = {
     ask: "Stunden stimmen?",
     approve: "Freigeben",
     undo: "Woche freigegeben",
+    loading: "Die Woche wird noch geladen.",
     reject: {
       label: "Ablehnen",
       placeholder: "Warum? Das sieht die Person.",
       undo: "Woche abgelehnt",
     },
   },
-  rejected: {
-    eyebrow: "Woche abgelehnt",
-    ask: "Bitte überarbeiten und neu einreichen.",
-    open: "Woche öffnen",
-    undo: "Gelesen",
-  },
   why: {
     submitted: (who: string) =>
       `${who} hat die Woche eingereicht und wartet auf dich.`,
-    rejected: "Du hast diese Woche abgelehnt. Sie braucht eine Überarbeitung.",
   },
+  rejected: {
+    eyebrow: "Woche zurückgegeben",
+    fallback: "Bitte prüfen und neu einreichen.",
+  },
+  runaway: {
+    eyebrow: "Timer läuft zu lange",
+    keep: "Läuft noch",
+    cut: (end?: string) => (end ? `Um ${end} beenden` : "Beenden"),
+    undoKeep: "Timer läuft weiter",
+    undoCut: (end?: string) =>
+      end ? `Timer um ${end} beendet` : "Timer beendet",
+    fallbackTitle: "Timer",
+  },
+  reminder: { eyebrow: "Timer-Erinnerung", fallbackTitle: "Timer starten?" },
+  budget: {
+    eyebrow: "Projektbudget",
+    fallbackTitle: "Projekt",
+  },
+  read: "Gelesen",
   fallbackTitle: "Stundenzettel",
   week: (n: number) => `KW ${n}`,
   hours: (value: string) => `${value} Std. gebucht`,
 };
 
+const RECORDS = [
+  "time_rejected",
+  "time_runaway",
+  "time_budget",
+  "time_reminder",
+];
+
 const isWeek = (item: InboxItem) =>
-  (item.kind === "time_submitted" || item.kind === "time_rejected") &&
-  !!item.week;
+  item.kind === "time_submitted" && !!item.week;
+const isRecord = (item: InboxItem) => RECORDS.includes(item.kind);
 
 function groupKey(item: InboxItem) {
-  return isWeek(item) ? `time:${item.id}` : null;
+  return isWeek(item) || isRecord(item) ? `time:${item.id}` : null;
 }
 
 function useCards(items: InboxItem[]): Card[] {
   const actions = useTaskActions();
   const navigate = useNavigate();
+  const { zone } = useTimeSettings();
   const weeks = items.filter(isWeek);
   const sheets = useQueries({
     queries: weeks.map((item) => ({
@@ -59,73 +88,72 @@ function useCards(items: InboxItem[]): Card[] {
         actor: item.weekActor ?? undefined,
         week: item.week ?? "",
       }),
-      enabled: item.kind === "time_submitted",
     })),
   });
 
-  return weeks.map((item, index): Card => {
+  const markRead = (item: InboxItem): CardOption => ({
+    label: text.read,
+    swipe: "right",
+    run: () =>
+      actions.run({
+        name: "inbox.clear",
+        input: { id: item.id, action: "read" },
+        undoLabel: text.read,
+      }),
+  });
+  const record = (
+    item: InboxItem,
+    eyebrow: string,
+    title: string,
+    options: CardOption[],
+    open?: () => void,
+  ): Card => ({
+    key: `time:${item.id}`,
+    type: "time",
+    at: item.createdAt,
+    eyebrow,
+    title,
+    group: "noted",
+    open,
+    options,
+    items: [item],
+  });
+
+  const cards: Card[] = weeks.map((item, index): Card => {
     const week = item.week ?? "";
     const actor = item.weekActor ?? "";
-    const submitted = item.kind === "time_submitted";
-    const total = sheets[index]?.data?.totalSeconds;
+    const sheet = sheets[index]?.data;
     const open = () =>
       void navigate({
         to: "/zeit",
-        search: {
-          tab: submitted ? "team" : "woche",
-          week,
-          person: actor || undefined,
-        },
+        search: { tab: "team", week, person: actor || undefined },
       });
-    const base = {
+    return {
       key: `time:${item.id}`,
       type: "time",
       at: item.createdAt,
+      eyebrow: text.submitted.eyebrow,
       title: item.title ?? text.fallbackTitle,
       from: actor ? { handle: actor, kind: "human" as const } : null,
-      why: submitted ? text.why.submitted(actor) : text.why.rejected,
+      why: text.why.submitted(actor),
+      body: sheet ? text.hours(duration(sheet.totalSeconds)) : undefined,
+      ask: text.submitted.ask,
       meta: [text.week(weekNumber(week))],
       open,
-      items: [item],
-    };
-    if (!submitted)
-      return {
-        ...base,
-        eyebrow: text.rejected.eyebrow,
-        body: item.weekNote ?? undefined,
-        ask: text.rejected.ask,
-        options: [
-          {
-            label: text.rejected.open,
-            tone: "primary",
-            swipe: "right",
-            run: async () => {
-              open();
-              await actions.run({
-                name: "inbox.clear",
-                input: { id: item.id, action: "opened" },
-                undoLabel: text.rejected.undo,
-              });
-            },
-          },
-        ],
-      };
-    return {
-      ...base,
-      eyebrow: text.submitted.eyebrow,
-      body: total === undefined ? undefined : text.hours(duration(total)),
-      ask: text.submitted.ask,
       options: [
         {
           label: text.submitted.approve,
           tone: "primary",
           swipe: "right",
-          run: () =>
-            actions.run({
+          run: () => {
+            // Approves exactly the version that was shown.
+            if (!sheet) throw new Error(text.submitted.loading);
+            return actions.run({
               name: "time.approve",
-              input: { actor, week },
+              input: { actor, week, revision: sheet.revision },
               undoLabel: text.submitted.undo,
-            }),
+            });
+          },
         },
       ],
       replies: [
@@ -141,8 +169,126 @@ function useCards(items: InboxItem[]): Card[] {
             }),
         },
       ],
+      items: [item],
     };
   });
+
+  for (const item of items.filter(isRecord)) {
+    const meta = (item.meta ?? {}) as {
+      suggestedEndAt?: string;
+      startedAt?: string;
+      elapsedMinutes?: number;
+      taskTitle?: string | null;
+      projectName?: string | null;
+      projectSlug?: string;
+      description?: string;
+      threshold?: number;
+      unit?: "hours" | "money";
+      usedValue?: number;
+      limitValue?: number;
+      currency?: string;
+    };
+    const week = item.week ?? undefined;
+    if (item.kind === "time_rejected")
+      cards.push(
+        record(
+          item,
+          text.rejected.eyebrow,
+          `${text.week(weekNumber(item.week ?? ""))} · ${item.weekNote ?? text.rejected.fallback}`,
+          [markRead(item)],
+          () => void navigate({ to: "/zeit", search: { week } }),
+        ),
+      );
+    else if (item.kind === "time_runaway") {
+      const end = meta.suggestedEndAt
+        ? clockTime(meta.suggestedEndAt, zone)
+        : undefined;
+      const resolve = (decision: "cut" | "keep", undoLabel: string) =>
+        actions.run({
+          name: "time.resolve_runaway",
+          input: {
+            id: item.timeEntryId ?? undefined,
+            decision,
+            ...(decision === "cut" && meta.suggestedEndAt
+              ? { end: meta.suggestedEndAt }
+              : {}),
+          },
+          undoLabel,
+        });
+      const title =
+        meta.taskTitle ||
+        meta.description ||
+        meta.projectName ||
+        item.title ||
+        text.runaway.fallbackTitle;
+      const since = [
+        meta.startedAt && `seit ${clockTime(meta.startedAt, zone)}`,
+        meta.elapsedMinutes && `${duration(meta.elapsedMinutes * 60)} Std.`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      cards.push(
+        record(
+          item,
+          text.runaway.eyebrow,
+          since ? `${title} · ${since}` : title,
+          [
+            {
+              label: text.runaway.keep,
+              swipe: "right",
+              undo: "none",
+              run: () => resolve("keep", text.runaway.undoKeep),
+            },
+            ...(item.timeEntryId
+              ? [
+                  {
+                    label: text.runaway.cut(end),
+                    swipe: "left" as const,
+                    undo: "none" as const,
+                    run: () => resolve("cut", text.runaway.undoCut(end)),
+                  },
+                ]
+              : []),
+          ],
+          () => void navigate({ to: "/zeit" }),
+        ),
+      );
+    } else if (item.kind === "time_budget") {
+      const used =
+        meta.usedValue != null && meta.limitValue != null
+          ? meta.unit === "money"
+            ? `${money(meta.usedValue, meta.currency)} von ${money(meta.limitValue, meta.currency)}`
+            : `${decimal(meta.usedValue)} von ${decimal(meta.limitValue)} Std.`
+          : undefined;
+      const slug = meta.projectSlug;
+      cards.push(
+        record(
+          item,
+          text.budget.eyebrow,
+          [
+            `${meta.projectName ?? item.title ?? text.budget.fallbackTitle} · ${meta.threshold ?? 0} %`,
+            used,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          [markRead(item)],
+          slug
+            ? () => void navigate({ to: "/projekte/$slug", params: { slug } })
+            : undefined,
+        ),
+      );
+    } else
+      cards.push(
+        record(
+          item,
+          text.reminder.eyebrow,
+          item.title ?? text.reminder.fallbackTitle,
+          [markRead(item)],
+          () => void navigate({ to: "/zeit" }),
+        ),
+      );
+  }
+  return cards;
 }
 
 export const cardType: CardType = { id: "time", groupKey, useCards };
