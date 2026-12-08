@@ -22,7 +22,8 @@ import {
   launchWorker,
   type RunResult,
   repoRoot,
-  resumeT3,
+  t3Blocked,
+  waitForT3,
 } from "./executor.ts";
 import { streamEvents } from "./local.ts";
 
@@ -119,14 +120,15 @@ type LocalExecution = {
   launch: typeof launchWorker;
   read: typeof readJson;
   save: typeof saveJson;
-  resume?: typeof resumeT3;
 };
 const local = {
   launch: launchWorker,
   read: readJson,
   save: saveJson,
-  resume: resumeT3,
 };
+
+const runBranch = (run: Pick<Active, "task" | "id">) =>
+  `zack/Z-${run.task}-${run.id.slice(0, 8)}`;
 
 function ended(error: unknown) {
   return (
@@ -177,24 +179,43 @@ export async function dispatch(
     );
 
   async function monitor(
-    run: Pick<Active, "id" | "leaseUntil" | "executor">,
+    run: Pick<
+      Active,
+      "id" | "leaseUntil" | "executor" | "externalRef" | "task"
+    >,
     folder: string,
+    waiter?: { running: boolean; result?: RunResult },
   ) {
-    let nextHeartbeat = 0;
-    let nextT3Observation = 0;
+    let nextHeartbeat = waiter ? Date.now() + 30_000 : 0;
     let cancelled = false;
     let leaseUntil = run.leaseUntil;
+    const external = join(folder, "external.json");
     while (
       !signal.aborted &&
       (run.executor === "t3" || Date.now() < Date.parse(leaseUntil))
     ) {
       try {
-        if (Date.now() >= nextHeartbeat) {
-          const ref = await execution.read(join(folder, "external.json"));
+        const ref =
+          (await execution.read(external))?.id ?? run.externalRef ?? undefined;
+        const result: RunResult | null =
+          run.executor === "t3"
+            ? waiter
+              ? (waiter.result ?? null)
+              : t3Blocked(
+                  "hat nach dem Runner-Neustart keinen lokalen Warteprozess",
+                  ref,
+                  runBranch(run),
+                )
+            : await execution.read(join(folder, "result.json"));
+        if (
+          !result &&
+          (!waiter || waiter.running) &&
+          Date.now() >= nextHeartbeat
+        ) {
           const lease = await api("run.heartbeat", {
             id: run.id,
             runner: state.runner,
-            externalRef: ref?.id,
+            externalRef: ref,
           });
           cancelled = !!lease.cancelRequestedAt;
           leaseUntil = lease.leaseUntil;
@@ -204,31 +225,20 @@ export async function dispatch(
           });
           nextHeartbeat = Date.now() + 30_000;
         }
-        const resultPath = join(folder, "result.json");
-        let result: RunResult | null = await execution.read(resultPath);
-        if (
-          !result &&
-          run.executor === "t3" &&
-          Date.now() >= nextT3Observation
-        ) {
-          nextT3Observation = Date.now() + 4000;
-          const observed = await execution.resume?.(folder, signal);
-          result = (await execution.read(resultPath)) ?? observed ?? null;
-          if (observed && result === observed && !signal.aborted)
-            await execution.save(resultPath, observed);
-        }
-        if (signal.aborted) return;
         if (result) {
           const input = {
             id: run.id,
             runner: state.runner,
-            externalRef: (await execution.read(join(folder, "external.json")))
-              ?.id,
+            externalRef: ref,
           };
           const record = await api("run.finish", {
             ...input,
             ...result,
-            outcome: cancelled ? "cancelled" : result.outcome,
+            outcome:
+              cancelled &&
+              !(run.executor === "t3" && result.outcome === "blocked")
+                ? "cancelled"
+                : result.outcome,
           }).catch((error) => {
             if (!(error instanceof RemoteError) || error.code !== "validation")
               throw error;
@@ -278,7 +288,10 @@ export async function dispatch(
       if (running.size >= capacity) return;
       if (run.runner !== state.runner || running.has(run.task)) continue;
       const folder = join(state.root, run.id);
-      if (await execution.read(join(folder, "job.json")))
+      if (
+        run.executor === "t3" ||
+        (await execution.read(join(folder, "job.json")))
+      )
         track(run.task, monitor(run, folder));
     }
     const claimed = new Set(active.map((run) => run.task));
@@ -307,10 +320,23 @@ export async function dispatch(
         executor: options.executor,
         prompt: promptFor(task, run.instructions, state.url),
         allowBroaderPermissions: options.allowBroaderPermissions,
-        branch: `zack/Z-${task.num}-${run.id.slice(0, 8)}`,
+        branch: runBranch({ task: task.num, id: run.id }),
         leaseUntil: run.leaseUntil,
         deadline: run.deadline,
       };
+      const activeRun = { ...run, task: task.num };
+      if (job.executor === "t3") {
+        const waiter: { running: boolean; result?: RunResult } = {
+          running: false,
+        };
+        void waitForT3(job, folder, signal, (running) => {
+          waiter.running = running;
+        }).then((result) => {
+          waiter.result = result;
+        });
+        track(task.num, monitor(activeRun, folder, waiter));
+        continue;
+      }
       try {
         await execution.launch(job, folder);
       } catch {
@@ -319,7 +345,7 @@ export async function dispatch(
           blocked("The local run worker could not start."),
         );
       }
-      track(task.num, monitor(run, folder));
+      track(task.num, monitor(activeRun, folder));
     }
   }
 

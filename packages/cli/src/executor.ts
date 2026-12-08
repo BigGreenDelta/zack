@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readJson, saveJson } from "./client.ts";
 
@@ -50,6 +50,7 @@ function command(
   signal: AbortSignal,
   input = "",
   env: NodeJS.ProcessEnv = process.env,
+  onRunning?: (running: boolean) => void,
 ) {
   signal.throwIfAborted();
   return new Promise<{ code: number | null; stdout: string; stderr: string }>(
@@ -74,6 +75,7 @@ function command(
         }
       };
       const stop = () => {
+        onRunning?.(false);
         terminate("SIGTERM");
         killTimer = setTimeout(() => terminate("SIGKILL"), 3000);
       };
@@ -86,7 +88,9 @@ function command(
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
         stderr = (stderr + chunk).slice(-8192);
       });
+      child.once("spawn", () => onRunning?.(true));
       child.once("error", reject);
+      child.once("exit", () => onRunning?.(false));
       child.once("close", async (code) => {
         signal.removeEventListener("abort", stop);
         if (signal.aborted) {
@@ -161,207 +165,94 @@ export async function repoRoot(repo: string) {
   ]);
 }
 
-const terminalT3 = new Set([
-  "completed",
-  "failed",
-  "error",
-  "interrupted",
-  "cancelled",
-  "rolled_back",
-]);
-
-type T3Ref = { id: string; runId?: string };
-
-const waiterFile = (folder: string) => join(folder, "t3-waiter.json");
-const touchWaiter = (folder: string) =>
-  saveJson(waiterFile(folder), { at: Date.now() });
-
-export async function resumeT3(
-  folder: string,
-  signal: AbortSignal,
-): Promise<RunResult | null> {
-  const job: Job | null = await readJson(join(folder, "job.json"));
-  if (!job) return null;
-  const env = childEnvironment();
-  const external = join(folder, "external.json");
-  let ref: T3Ref | null = await readJson(external);
-  const call = (args: string[], input?: string) =>
-    command(
-      "t3",
-      args,
-      job.repo,
-      AbortSignal.any([signal, AbortSignal.timeout(6000)]),
-      input,
-      env,
-    );
-
-  if (!ref?.runId) {
-    const threads = await call([
-      "thread",
-      "list",
-      "--project",
-      job.repo,
-      "--json",
-    ])
-      .then(({ code, stdout }) => (code === 0 ? JSON.parse(stdout) : null))
-      .catch(() => null);
-    if (Array.isArray(threads)) {
-      const match = threads.find(
-        (thread: { title: string; threadId: string }) =>
-          ref ? thread.threadId === ref.id : thread.title === t3Title(job),
-      );
-      if (match) {
-        ref = { id: match.threadId, runId: match.latestRunId ?? undefined };
-        await saveJson(external, ref);
-      }
-    }
-  }
-
-  // Let the original CLI waiter publish its result while it is still alive.
-  if (
-    !ref ||
-    Date.now() - ((await readJson(waiterFile(folder)))?.at ?? 0) < 10_000
-  )
-    return null;
-
-  const show = await call([
-    "thread",
-    "show",
-    "--messages",
-    "0",
-    "--json",
-    ref.id,
-  ]);
-  if (show.code !== 0) return null;
-  const { thread } = JSON.parse(show.stdout);
-  if (!ref.runId && thread.latestRunId) {
-    ref = { ...ref, runId: thread.latestRunId };
-    await saveJson(external, ref);
-  }
-
-  if (ref.runId && env.T3_ACP_MCP_ENDPOINT && env.T3_ACP_MCP_AUTHORIZATION) {
-    const result = await call(
-      ["acp-mcp-call", "t3_thread_wait", "-"],
-      JSON.stringify({
-        threadId: ref.id,
-        runId: ref.runId,
-        untilOutput: true,
-        timeoutMs: 2000,
-      }),
-    )
-      .then(({ code, stdout }) =>
-        code === 0 ? JSON.parse(stdout)?.structuredContent : null,
-      )
-      .catch(() => null);
-    if (
-      result?.status === "completed" &&
-      result.output &&
-      typeof result.output === "object"
-    ) {
-      const { base } = (await readJson(join(folder, "t3-base.json"))) ?? {};
-      if (typeof base === "string")
-        return verifyCommit(
-          readResult(result.output, job.branch),
-          job,
-          base,
-          signal,
-        );
-      return blocked(
-        `T3-Thread ${ref.id} ist beendet. Der Ausgangscommit des Laufs fehlt.`,
-      );
-    }
-  }
-
-  if (
-    !thread.pendingRequestCount &&
-    (terminalT3.has(thread.status) || thread.status === "idle")
-  )
-    return blocked(
-      `T3-Thread ${ref.id} ist beendet. Das strukturierte Ergebnis konnte nicht abgerufen werden.`,
-    );
-  return null;
+export function t3Blocked(reason: string, thread?: string, branch?: string) {
+  const subject = thread
+    ? `T3-Thread ${thread}`
+    : branch
+      ? `T3-Aufgabe ${branch}`
+      : "Der T3-Lauf";
+  return blocked(`${subject} ${reason}.`);
 }
 
-const t3Title = (job: Job) => `${job.branch} · Zack dispatch`;
-
-async function runT3(
+export async function waitForT3(
   job: Job,
   folder: string,
-  schema: string,
-  base: string,
   signal: AbortSignal,
-): Promise<RunResult | null> {
-  await saveJson(join(folder, "t3-base.json"), { base });
-  const env = childEnvironment();
-  const launch = await command(
-    "t3",
-    [
-      "thread",
-      "start",
-      "--worktree",
-      base,
-      "--branch",
-      job.branch,
-      "--title",
-      t3Title(job),
-      "--output-schema",
-      schema,
-      "--wait",
-      "--json",
-      job.repo,
-      "-",
-    ],
-    job.repo,
-    signal,
-    job.prompt,
-    env,
+  onRunning?: (running: boolean) => void,
+): Promise<RunResult> {
+  const timeout = AbortSignal.timeout(
+    Math.max(1, Date.parse(job.deadline) - Date.now() - 10_000),
   );
-  const output = launch.stdout.trim();
-  let response:
-    | { threadId?: string; runId?: string; status?: string; output?: unknown }
-    | undefined;
+  const deadline = AbortSignal.any([signal, timeout]);
+  let thread: string | undefined;
   try {
-    response = JSON.parse(output);
-  } catch {
-    /* The waiter may have lost its connection. */
-  }
-  const threadId = response?.threadId;
-  if (threadId)
-    await saveJson(join(folder, "external.json"), {
-      id: threadId,
-      runId:
-        response?.runId ??
-        (await readJson(join(folder, "external.json")))?.runId,
-    });
-  if (response?.status === "completed")
-    return readResult(response.output, job.branch);
-  if (response?.status && terminalT3.has(response.status))
-    return blocked(`The T3 run ended with status ${response.status}.`);
-  if (
-    launch.code !== 0 &&
-    !threadId &&
-    /ServerOwnsDatabaseError|No running T3 Code server|No T3 Code project matches/i.test(
-      launch.stderr + output,
-    )
-  ) {
-    return blocked(
-      "T3 could not start a thread. Check the registered project and that the CLI matches the running server.",
+    const schema = join(folder, "schema.json");
+    await saveJson(schema, resultSchema);
+    const base = await git(job.repo, deadline, ["rev-parse", "HEAD"]);
+    const waiter = await command(
+      "t3",
+      [
+        "thread",
+        "start",
+        "--worktree",
+        base,
+        "--branch",
+        job.branch,
+        "--title",
+        `${job.branch} · Zack dispatch`,
+        "--output-schema",
+        schema,
+        "--wait",
+        "--json",
+        job.repo,
+        "-",
+      ],
+      job.repo,
+      deadline,
+      job.prompt,
+      childEnvironment(),
+      onRunning,
     );
+    const response = waiter.stdout.trim() ? JSON.parse(waiter.stdout) : null;
+    thread =
+      typeof response?.threadId === "string"
+        ? line(response.threadId, 200)
+        : undefined;
+    if (thread) await saveJson(join(folder, "external.json"), { id: thread });
+    if (response?.status === "waiting" || waiter.code === 2)
+      return t3Blocked("wartet auf eine Eingabe", thread, job.branch);
+    if (
+      waiter.code === 0 &&
+      response?.status === "completed" &&
+      thread &&
+      typeof response.runId === "string" &&
+      response.output &&
+      typeof response.output === "object"
+    ) {
+      const result = readResult(response.output, job.branch);
+      if (result.branch) {
+        const verified = await verifyCommit(result, job, base, deadline);
+        return verified.outcome === result.outcome
+          ? verified
+          : t3Blocked("hat keinen Commit auf dem Arbeitsbranch", thread);
+      }
+    }
+  } catch {
+    // The local waiter cannot establish the outcome of a disconnected turn.
   }
-
-  // The waiter can exit while the turn is paused or connectivity is lost.
-  // The runner will keep observing the same run without issuing a new turn.
-  return null;
+  return t3Blocked(
+    timeout.aborted
+      ? "hat beim Warten das Zeitlimit erreicht"
+      : "hat kein bestätigtes Ergebnis vom ursprünglichen Warteprozess",
+    thread,
+    job.branch,
+  );
 }
 
 async function execute(job: Job, folder: string, signal: AbortSignal) {
   const schema = join(folder, "schema.json");
   await saveJson(schema, resultSchema);
   const base = await git(job.repo, signal, ["rev-parse", "HEAD"]);
-  if (job.executor === "t3") {
-    const result = await runT3(job, folder, schema, base, signal);
-    return result && verifyCommit(result, job, base, signal);
-  }
 
   const cwd = join(folder, "checkout");
   await git(job.repo, signal, ["worktree", "add", "-b", job.branch, cwd, base]);
@@ -491,35 +382,29 @@ async function verifyCommit(
 
 export async function worker(folder: string) {
   const job: Job = await readJson(join(folder, "job.json"));
-  if (!job) throw new Error("Run state is missing.");
+  if (!job || job.executor === "t3")
+    throw new Error("Local worker state is missing or invalid.");
   const controller = new AbortController();
   const check = async () => {
     const control = await readJson(join(folder, "control.json"));
     if (control?.cancelled) controller.abort(new Error("Run cancelled."));
     else if (
-      job.executor !== "t3" &&
       Date.now() >=
-        Math.min(
-          Date.parse(control?.leaseUntil ?? job.leaseUntil),
-          Date.parse(job.deadline) - 12_000,
-        )
+      Math.min(
+        Date.parse(control?.leaseUntil ?? job.leaseUntil),
+        Date.parse(job.deadline) - 12_000,
+      )
     )
       controller.abort(new Error("The run lease or time limit ended."));
   };
-  if (job.executor === "t3") await touchWaiter(folder);
-  const timer =
-    job.executor === "t3"
-      ? setInterval(() => {
-          void touchWaiter(folder).catch(() => undefined);
-        }, 2000)
-      : setInterval(() => {
-          void check().catch(() =>
-            controller.abort(new Error("Cannot read the run lease.")),
-          );
-        }, 1000);
+  const timer = setInterval(() => {
+    void check().catch(() =>
+      controller.abort(new Error("Cannot read the run lease.")),
+    );
+  }, 1000);
   try {
     await check();
-    let result: RunResult | null;
+    let result: RunResult;
     try {
       result = await execute(job, folder, controller.signal);
     } catch (error) {
@@ -532,16 +417,14 @@ export async function worker(folder: string) {
             : "The executor failed or returned invalid JSON. Inspect the worktree and agent session.",
       );
     }
-    if (result) await saveJson(join(folder, "result.json"), result);
+    await saveJson(join(folder, "result.json"), result);
   } finally {
     clearInterval(timer);
-    if (job.executor === "t3") await rm(waiterFile(folder), { force: true });
   }
 }
 
 export async function launchWorker(job: Job, folder: string) {
   await saveJson(join(folder, "job.json"), job);
-  if (job.executor === "t3") await touchWaiter(folder);
   const child = spawn(
     process.execPath,
     [process.argv[1], "__run-worker", folder],

@@ -3,7 +3,7 @@ import * as s from "../db/schema.ts";
 import type { RunContext } from "./define.ts";
 import type { Task } from "./fields.ts";
 
-type Field = "assigneeId" | "projectId" | "title" | "body";
+type Field = "assigneeId" | "projectId" | "title" | "body" | "options";
 
 // The audit trail also covers existing tasks, draft suggestions and compound writes.
 function latestChange(
@@ -52,7 +52,7 @@ export async function assignmentScope(ctx: RunContext, task: Task) {
   return record;
 }
 
-function humanText(task: Task, field: "title" | "body") {
+function humanText(task: Task, field: "title" | "body" | "options") {
   return sql<boolean>`exists (
     select 1 from ${s.actor} a
     where a.kind = 'human' and a.id = ${latestChange(
@@ -71,7 +71,7 @@ export async function runInstructions(ctx: RunContext, task: Task) {
     .select({
       title: humanText(task, "title"),
       body: humanText(task, "body"),
-      answer: sql<boolean>`exists (
+      answer: sql<boolean>`${humanText(task, "options")} and exists (
         select 1 from ${s.actor} a where a.kind = 'human' and a.id = ${s.task.answerBy}
       )`,
     })

@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
@@ -21,20 +21,14 @@ import { createTask, transition } from "./tasks.ts";
 
 type Run = typeof s.agentRun.$inferSelect;
 const leaseMs = 120_000;
-const lease = (ctx: RunContext, deadline: string, executor: Run["executor"]) =>
+const lease = (ctx: RunContext, deadline: string) =>
   new Date(
-    Math.min(
-      ctx.now.getTime() + leaseMs,
-      executor === "t3" ? Infinity : Date.parse(deadline),
-    ),
+    Math.min(ctx.now.getTime() + leaseMs, Date.parse(deadline)),
   ).toISOString();
 const leaseExpired = (ctx: RunContext, run: Run) =>
   Date.parse(run.leaseUntil) <= ctx.now.getTime();
 const live = (ctx: RunContext, run: Run) =>
-  run.state === "running" && (run.executor === "t3" || !leaseExpired(ctx, run));
-const t3NeedsStop = (ctx: RunContext, run: Run) =>
-  run.executor === "t3" &&
-  (leaseExpired(ctx, run) || Date.parse(run.deadline) <= ctx.now.getTime());
+  run.state === "running" && !leaseExpired(ctx, run);
 const activeRun = (ctx: RunContext) =>
   and(
     eq(s.agentRun.state, "running"),
@@ -105,46 +99,32 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     .where(
       and(
         eq(s.agentRun.state, "running"),
-        or(
-          lte(s.agentRun.leaseUntil, stamp(ctx)),
-          and(
-            eq(s.agentRun.executor, "t3"),
-            isNull(s.agentRun.cancelRequestedAt),
-            lte(s.agentRun.deadline, stamp(ctx)),
-          ),
-        ),
+        lte(s.agentRun.leaseUntil, stamp(ctx)),
         taskId ? eq(s.agentRun.taskId, taskId) : undefined,
       ),
     );
   for (const run of expired) {
-    if (run.executor === "t3") {
-      // Losing the local waiter or reaching a deadline does not stop a T3 turn.
-      if (!run.cancelRequestedAt) {
-        await ctx.audit.update("agent_run", run, {
-          cancelRequestedAt: stamp(ctx),
-        });
-        await ctx.audit.flush("T3 run needs to be stopped in T3 Code.");
-      }
-      continue;
-    }
     const task = await taskForRun(ctx, run);
     if (await scopeChanged(ctx, task, run)) {
       await loseChangedRun(ctx, task, run);
       await ctx.audit.flush("Agent run lost because its task changed.");
       continue;
     }
+    const t3 = run.executor === "t3";
     const cancelled = !!run.cancelRequestedAt;
-    const message = cancelled
-      ? "Agent run cancelled after its lease expired."
-      : "Agent run lost its lease.";
+    const message = t3
+      ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
+      : cancelled
+        ? "Agent run cancelled after its lease expired."
+        : "Agent run lost its lease.";
     await ctx.audit.update("agent_run", run, {
-      state: cancelled ? "cancelled" : "lost",
+      state: t3 ? "blocked" : cancelled ? "cancelled" : "lost",
       endedAt: stamp(ctx),
       summary: message,
     });
     if (task.status === "doing" && task.assigneeId === run.agentId) {
       const queued = await transition(ctx, task, "todo");
-      if (cancelled)
+      if (t3 || cancelled)
         await ctx.audit.update("task", queued, {
           blocker: task.blocker ?? message,
         });
@@ -217,7 +197,7 @@ const start = defineOp({
       runner,
       deadline,
       scopeEventId: assignment.scope,
-      leaseUntil: lease(ctx, deadline, executor),
+      leaseUntil: lease(ctx, deadline),
     });
     await transition(ctx, task, "doing");
     return { ...run, instructions };
@@ -237,13 +217,11 @@ const heartbeat = defineOp({
     const task = await taskForRun(ctx, run);
     const cancelRequestedAt =
       run.cancelRequestedAt ??
-      (t3NeedsStop(ctx, run) ||
-      !stillAssigned(task, run) ||
-      (await scopeChanged(ctx, task, run))
+      (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run))
         ? stamp(ctx)
         : null);
     return ctx.audit.update("agent_run", run, {
-      leaseUntil: lease(ctx, run.deadline, run.executor),
+      leaseUntil: lease(ctx, run.deadline),
       cancelRequestedAt,
       externalRef,
     });
@@ -273,13 +251,20 @@ const finish = defineOp({
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     if (run.state !== "running") return run;
-    if (!live(ctx, run)) conflict("The run lease has ended.");
+    const t3 = run.executor === "t3";
+    if (leaseExpired(ctx, run)) {
+      if (!t3) conflict("The run lease has ended.");
+      if (outcome !== "blocked") {
+        await expireRuns(ctx, run.taskId);
+        return getRun(ctx, id);
+      }
+    }
     const task = await taskForRun(ctx, run);
     if (await scopeChanged(ctx, task, run))
       return loseChangedRun(ctx, task, run);
     const current = stillAssigned(task, run);
     const cancelled =
-      !!run.cancelRequestedAt || t3NeedsStop(ctx, run) || !current;
+      !(t3 && outcome === "blocked") && (!!run.cancelRequestedAt || !current);
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
     const state = cancelled
@@ -312,12 +297,15 @@ const finish = defineOp({
           side: task.side,
         });
     }
-    const report = [
-      ...bullets.map((line) => `- ${line}`),
-      `- Evidence: ${evidence}`,
-      ...(branch ? [`- Branch: ${branch}`] : []),
-      ...(url ? [`- PR: ${url}`] : []),
-    ];
+    const report =
+      t3 && state === "blocked" && !bullets.length && !branch && !url
+        ? [evidence]
+        : [
+            ...bullets.map((line) => `- ${line}`),
+            `- Evidence: ${evidence}`,
+            ...(branch ? [`- Branch: ${branch}`] : []),
+            ...(url ? [`- PR: ${url}`] : []),
+          ];
     // Use several short comments when the report exceeds one comment's limit.
     let body = "";
     for (const line of report) {

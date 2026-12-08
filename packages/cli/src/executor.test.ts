@@ -10,10 +10,9 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { saveJson } from "./client.ts";
-import { type Job, worker } from "./executor.ts";
+import { type Job, waitForT3, worker } from "./executor.ts";
 import { dispatch } from "./work.ts";
 
 let folder: string;
@@ -41,60 +40,38 @@ afterEach(async () => {
   await rm(folder, { recursive: true, force: true });
 });
 
-const start = async (executor: Job["executor"], state = folder) => {
-  await saveJson(join(state, "job.json"), {
-    id: randomUUID(),
-    task: 1,
-    repo,
-    executor,
-    prompt: "Edit the repo",
-    branch: "zack/proof",
-    leaseUntil: new Date(Date.now() + 120_000).toISOString(),
-    deadline: new Date(Date.now() + 180_000).toISOString(),
-  } satisfies Job);
-};
+const fixture = (executor: Job["executor"]): Job => ({
+  id: randomUUID(),
+  task: 1,
+  repo,
+  executor,
+  prompt: "Edit the repo",
+  branch: "zack/proof",
+  leaseUntil: new Date(Date.now() + 120_000).toISOString(),
+  deadline: new Date(Date.now() + 180_000).toISOString(),
+});
+const start = (executor: Job["executor"], state = folder) =>
+  saveJson(join(state, "job.json"), fixture(executor));
 
 it.skipIf(process.platform === "win32")(
-  "waits for the T3 turn after cancellation and reads structured output separately from its reply",
+  "accepts structured output only from the original T3 waiter",
   async () => {
-    await start("t3");
     await writeFile(
       join(bin, "t3"),
       `#!/usr/bin/env node
-const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const args = process.argv.slice(2);
-if (!args.includes("--wait") || !args.includes("--json")) {
-  console.error("No running T3 Code server");
-  process.exit(1);
-}
-fs.writeFileSync("../started", "");
-const timer = setInterval(() => {
-  if (!fs.existsSync("../finish")) return;
-  clearInterval(timer);
-  execFileSync("git", ["commit", "--allow-empty", "-qm", "Agent commit"]);
-  execFileSync("git", ["branch", args[args.indexOf("--branch") + 1]]);
-  console.log(JSON.stringify({threadId: "test-thread", runId: "test-run", status: "completed",
-    reply: "A plain-text reply",
-    output: {outcome: "done", bullets: ["Structured result"], evidence: "Agent commit", branch: "zack/proof", pr: null}}));
-}, 30);
+if (!args.includes("--wait") || !args.includes("--json")) process.exit(1);
+execFileSync("git", ["commit", "--allow-empty", "-qm", "Agent commit"]);
+execFileSync("git", ["branch", args[args.indexOf("--branch") + 1]]);
+console.log(JSON.stringify({threadId: "test-thread", runId: "test-run", status: "completed",
+  reply: "A plain-text reply",
+  output: {outcome: "done", bullets: ["Structured result"], evidence: "Agent commit", branch: "zack/proof", pr: null}}));
 `,
       { mode: 0o755 },
     );
-    const running = worker(folder);
-    try {
-      await vi.waitFor(() => access(join(folder, "started")));
-      await saveJson(join(folder, "control.json"), { cancelled: true });
-      await sleep(1100);
-      await expect(access(join(folder, "result.json"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-    } finally {
-      await writeFile(join(folder, "finish"), "");
-      await running;
-    }
     expect(
-      JSON.parse(await readFile(join(folder, "result.json"), "utf8")),
+      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000)),
     ).toMatchObject({
       outcome: "done",
       bullets: ["Structured result"],
@@ -134,125 +111,124 @@ console.log(JSON.stringify({structured_output: {outcome: "blocked", bullets: [],
   },
 );
 
-async function reconcileExistingRun() {
-  const finish = vi.fn((result: object) => result);
-  const api = (async (name: string, input: object) => {
-    switch (name) {
-      case "me":
-        return { kind: "agent" };
-      case "run.list":
-        return [
-          {
-            id: "run-state",
-            runner: "laptop",
-            task: 1,
-            executor: "t3",
-            leaseUntil: new Date(Date.now() + 120_000).toISOString(),
-          },
-        ];
-      case "run.heartbeat":
-        return { leaseUntil: new Date(Date.now() + 120_000).toISOString() };
-      case "run.finish":
-        return finish(input);
-      default:
-        throw new Error(name);
-    }
-  }) as Parameters<typeof dispatch>[0];
-  await dispatch(
-    api,
-    {
-      executor: "t3",
-      concurrency: 1,
-      minutes: 45,
-      once: true,
-      dryRun: false,
-    },
-    {},
-    { root: folder, runner: "laptop", url: "http://localhost" },
-    AbortSignal.timeout(2500),
-    async () => {},
-  );
-  return finish;
-}
-
-it.skipIf(process.platform === "win32")(
-  "reconciles an exited T3 waiter after restart without launching another turn",
-  async () => {
-    vi.stubEnv("T3_ACP_MCP_ENDPOINT", undefined);
-    vi.stubEnv("T3_ACP_MCP_AUTHORIZATION", undefined);
+it.skipIf(process.platform === "win32").each([false, true])(
+  "blocks an old T3 job without renewing its lease (stale output: %s)",
+  async (staleOutput) => {
     const state = join(folder, "run-state");
     await start("t3", state);
+    if (staleOutput) {
+      await saveJson(join(state, "result.json"), {
+        outcome: "done",
+        bullets: [],
+        evidence: "Recovered by an older runner",
+      });
+      await saveJson(join(state, "external.json"), { id: "t3-thread" });
+    }
+    const heartbeat = vi.fn();
+    const finish = vi.fn((result: object) => result);
     await writeFile(
       join(bin, "t3"),
-      `#!/usr/bin/env node
-const [group, action] = process.argv.slice(2);
-const thread = process.argv.at(-1);
-if (group === "thread" && action === "list") {
-  console.log(JSON.stringify([{title: "zack/proof · Zack dispatch", threadId: "t3-thread", latestRunId: "t3-run"}]));
-} else if (group === "thread" && action === "show" && thread === "t3-thread") {
-  console.log(JSON.stringify({thread: {status: "completed", pendingRequestCount: 0}}));
-} else {
-  require("node:fs").writeFileSync("../unexpected-launch", "");
-  process.exitCode = 1;
-}
+      `#!/bin/sh
+touch ../unexpected-t3
+echo '[]'
 `,
       { mode: 0o755 },
     );
-    const finish = await reconcileExistingRun();
+    const api = (async (name: string, input: object) => {
+      switch (name) {
+        case "me":
+          return { kind: "agent" };
+        case "run.list":
+          return [
+            {
+              id: "run-state",
+              runner: "laptop",
+              task: 1,
+              executor: "t3",
+              leaseUntil: new Date(Date.now() + 120_000).toISOString(),
+            },
+          ];
+        case "run.heartbeat":
+          heartbeat();
+          return {};
+        case "run.finish":
+          return finish(input);
+        default:
+          throw new Error(name);
+      }
+    }) as Parameters<typeof dispatch>[0];
+    await dispatch(
+      api,
+      {
+        executor: "t3",
+        concurrency: 1,
+        minutes: 45,
+        once: true,
+        dryRun: false,
+      },
+      {},
+      { root: folder, runner: "laptop", url: "http://localhost" },
+      AbortSignal.timeout(1800),
+      async () => {},
+    );
     expect(finish).toHaveBeenCalledWith(
       expect.objectContaining({
         outcome: "blocked",
-        externalRef: "t3-thread",
-        evidence: expect.stringMatching(/T3-Thread t3-thread ist beendet/),
+        evidence: expect.stringMatching(/Runner-Neustart/),
+        externalRef: staleOutput ? "t3-thread" : undefined,
       }),
     );
-    expect(
-      JSON.parse(await readFile(join(state, "external.json"), "utf8")),
-    ).toMatchObject({ id: "t3-thread", runId: "t3-run" });
-    await expect(
-      access(join(folder, "unexpected-launch")),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(heartbeat).not.toHaveBeenCalled();
+    await expect(access(join(folder, "unexpected-t3"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   },
 );
 
 it.skipIf(process.platform === "win32")(
-  "recovers structured T3 output for the original run after an input pause",
+  "blocks a T3 input pause and names its original thread",
   async () => {
-    vi.stubEnv("T3_ACP_MCP_ENDPOINT", "http://localhost:1/mcp");
-    vi.stubEnv("T3_ACP_MCP_AUTHORIZATION", "fixture-authorization");
-    const state = join(folder, "run-state");
-    await start("t3", state);
+    await start("t3");
     await writeFile(
       join(bin, "t3"),
-      `#!/usr/bin/env node
-const {execFileSync} = require("node:child_process");
-const [group, action] = process.argv.slice(2);
-if (group === "thread" && action === "start") {
-  execFileSync("git", ["commit", "--allow-empty", "-qm", "Agent commit"]);
-  execFileSync("git", ["branch", "zack/proof"]);
-  console.log(JSON.stringify({threadId: "t3-thread", runId: "t3-run", status: "waiting"}));
-  process.exitCode = 2;
-} else if (group === "thread" && action === "show") {
-  console.log(JSON.stringify({thread: {status: "completed", pendingRequestCount: 0}}));
-} else if (group === "thread" && action === "list") {
-  console.log("[]");
-} else if (group === "acp-mcp-call" && action === "t3_thread_wait") {
-  const input = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-  if (input.threadId !== "t3-thread" || input.runId !== "t3-run" || !input.untilOutput) process.exit(1);
-  console.log(JSON.stringify({structuredContent: {status: "completed", timedOut: false,
-    output: {outcome: "done", evidence: "Use the selected answer", bullets: [], branch: "zack/proof", pr: null}}}));
-} else process.exitCode = 1;
+      `#!/bin/sh
+echo '{"threadId":"t3-thread","runId":"t3-run","status":"waiting"}'
+exit 2
 `,
       { mode: 0o755 },
     );
-    await worker(state);
-    const finish = await reconcileExistingRun();
-    expect(finish).toHaveBeenCalledWith(
-      expect.objectContaining({
-        outcome: "done",
-        evidence: "Use the selected answer",
-        externalRef: "t3-thread",
-      }),
+    expect(
+      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000)),
+    ).toMatchObject({
+      outcome: "blocked",
+      evidence: expect.stringMatching(
+        /T3-Thread t3-thread wartet auf eine Eingabe/,
+      ),
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "blocks a timed-out original T3 waiter",
+  async () => {
+    await writeFile(
+      join(bin, "t3"),
+      `#!/bin/sh
+sleep 30
+`,
+      { mode: 0o755 },
     );
+    const result = await waitForT3(
+      {
+        ...fixture("t3"),
+        deadline: new Date(Date.now() + 10_200).toISOString(),
+      },
+      folder,
+      AbortSignal.timeout(2000),
+    );
+    expect(result).toMatchObject({
+      outcome: "blocked",
+      evidence: expect.stringContaining("Zeitlimit erreicht"),
+    });
   },
 );
