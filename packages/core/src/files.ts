@@ -2,7 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
-import { forbidden, found, validation } from "./errors.ts";
+import { found, validation } from "./errors.ts";
 import { Audit } from "./events.ts";
 import type { OpContext, RunContext } from "./ops/define.ts";
 import { stamp } from "./ops/fields.ts";
