@@ -26,7 +26,6 @@ import {
   operationNamespaces,
 } from "../area-definitions.ts";
 import { assertAreaCanChange, readAreas, requireEnabled } from "../areas.ts";
-import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
   coreRequest,
@@ -40,6 +39,7 @@ import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
+import { waitingCards } from "../inbox-cards.ts";
 import { writingRules } from "../rules.ts";
 import {
   checkTimeChange,
@@ -54,6 +54,7 @@ import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { searchPortfolio } from "./assets.ts";
+import { listInbox } from "./collaboration.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import {
@@ -78,7 +79,7 @@ import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
-import { inboxRoleSql, recordDays, recordSql } from "./records.ts";
+import { recordDays, recordSql } from "./records.ts";
 import { visibleRequestEvent } from "./request-access.ts";
 import { effectiveActionPolicy } from "./request-policy.ts";
 import { expireCredentials } from "./request-secrets.ts";
@@ -251,31 +252,8 @@ const prime = defineOp({
         runningExps,
       ] = await Promise.all([
         listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
-        db
-          .select({ kind: s.inboxItem.kind, count: count() })
-          .from(s.inboxItem)
-          .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
-          .leftJoin(recordCreator, eq(recordCreator.id, s.task.creatorId))
-          .leftJoin(recordAssignee, eq(recordAssignee.id, s.task.assigneeId))
-          .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
-          .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
-          .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
-          .leftJoin(
-            s.ideaComment,
-            eq(s.ideaComment.id, s.inboxItem.ideaCommentId),
-          )
-          .where(
-            and(
-              eq(s.inboxItem.actorId, ctx.actor.id),
-              isNull(s.inboxItem.clearedAt),
-              visibleInboxItems(true),
-              // Records wait for nobody and never count as waiting.
-              sql`${inboxRoleSql(s.inboxItem.kind, s.task, recordCreator, recordAssignee)} = 'blocker'`,
-
-              visibleInboxAreas(areas),
-            ),
-          )
-          .groupBy(s.inboxItem.kind),
+        // The same cards the person's pile shows; records never count.
+        listInbox({ ...ctx, db }, { includeAllKinds: true }).then(waitingCards),
         db
           .select({
             slug: s.project.slug,
@@ -422,9 +400,11 @@ const prime = defineOp({
             }),
           ),
         ...(tasks.length > 20 ? { moreTasks: true } : {}),
-        inbox: Object.fromEntries(
-          inbox.map(({ kind, count }) => [kind, count]),
-        ),
+        inbox: inbox.reduce<Record<string, number>>((counts, card) => {
+          const { kind } = card.rows[0];
+          counts[kind] = (counts[kind] ?? 0) + 1;
+          return counts;
+        }, {}),
         projects,
         ...(areas.ideas
           ? {

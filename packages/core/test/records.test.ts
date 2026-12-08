@@ -306,6 +306,25 @@ describe("one decision for blocker or record", () => {
     expect(forBoard.status).toBe("draft");
   });
 
+  it("classifies a confirmed task asked for as a draft by the draft it becomes", async () => {
+    const input = {
+      title: "Sketch the archive layout for later",
+      confirmed: true,
+      status: "draft" as const,
+    };
+    const note = await callOp(context(helper), "task.create", input);
+    expect(note.status).toBe("draft");
+    // A draft for its own work is a record and expires like one.
+    expect(Date.parse(note.expiresAt ?? "")).toBe(+days(7));
+    expect((await inbox()).find((item) => item.task === note.num)?.role).toBe(
+      "record",
+    );
+    // The duplicate lookup looks on the same side of the line.
+    await expect(
+      callOp(context(helper), "task.create", input),
+    ).resolves.toMatchObject({ num: note.num, duplicate: true });
+  });
+
   it("never answers a task for a person with the agent's own record", async () => {
     const note = await callOp(context(helper), "task.create", {
       title: "Check the invoice export",
