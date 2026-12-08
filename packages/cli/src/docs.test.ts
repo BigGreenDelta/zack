@@ -29,12 +29,29 @@ it("requires a bundled guide for each registry area", () => {
       `Add a bundled guide with <!-- operations: ${area} --> for the ${area} area.`,
     ).toContain(area);
   }
-  for (const [, file] of docs
-    .get("skill")
-    ?.markdown.matchAll(/\]\(references\/([a-z-]+)\.md\)/g) ?? [])
+  const references = new Set(
+    [
+      ...(docs
+        .get("skill")
+        ?.markdown.matchAll(/\]\(references\/([a-z-]+)\.md\)/g) ?? []),
+    ].map(([, file]) => file),
+  );
+  for (const file of references)
     expect(docs.has(`skill/${file}`), `Missing skill reference ${file}.`).toBe(
       true,
     );
+  for (const { name, markdown } of docs.values()) {
+    if (
+      name === "setup" ||
+      name === "extraction" ||
+      !markdown.includes("<!-- operations:")
+    )
+      continue;
+    expect(
+      references.has(name),
+      `Link references/${name}.md from SKILL.md for the ${name} guide.`,
+    ).toBe(true);
+  }
 });
 
 describe.each([...docs.values()])(
