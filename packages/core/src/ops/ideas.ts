@@ -2145,6 +2145,24 @@ async function activateExperiment(
   return { experiment: started, tasks: createdTasks };
 }
 
+async function assertIdeaAssumptions(
+  db: Db,
+  ideaId: string,
+  assumptionIds: readonly string[],
+): Promise<string[]> {
+  const unique = [...new Set(assumptionIds)];
+  if (unique.length === 0) return unique;
+  const valid = await db
+    .select({ id: s.assumption.id })
+    .from(s.assumption)
+    .where(
+      and(eq(s.assumption.ideaId, ideaId), inArray(s.assumption.id, unique)),
+    );
+  if (valid.length !== unique.length)
+    validation("All assumptions must belong to this idea.");
+  return unique;
+}
+
 const experimentCreate = defineOp({
   name: "experiment.create",
   summary:
@@ -2198,20 +2216,11 @@ const experimentCreate = defineOp({
         ? await resolveOwnerId(ctx, input.owner)
         : (ideaRow.ownerId ??
           (ctx.actor.kind === "human" ? ctx.actor.id : ctx.actor.ownerId));
-    const assumptionIds = input.assumptions ?? [];
-    if (assumptionIds.length > 0) {
-      const valid = await ctx.db
-        .select({ id: s.assumption.id })
-        .from(s.assumption)
-        .where(
-          and(
-            eq(s.assumption.ideaId, ideaRow.id),
-            inArray(s.assumption.id, assumptionIds),
-          ),
-        );
-      if (valid.length !== assumptionIds.length)
-        validation("All assumptions must belong to this idea.");
-    }
+    const assumptionIds = await assertIdeaAssumptions(
+      ctx.db,
+      ideaRow.id,
+      input.assumptions ?? [],
+    );
     const created = await ctx.audit.insert("experiment", {
       ideaId: ideaRow.id,
       playbookId: pb?.id ?? null,
@@ -2277,7 +2286,13 @@ const experimentUpdate = defineOp({
       ...fields,
       updatedAt: stamp(ctx),
     };
-    if (assumptions !== undefined) updates.assumptionIds = assumptions;
+    if (assumptions !== undefined) {
+      updates.assumptionIds = await assertIdeaAssumptions(
+        ctx.db,
+        existing.ideaId,
+        assumptions,
+      );
+    }
     if (owner !== undefined) updates.ownerId = await resolveOwnerId(ctx, owner);
     if (
       fields.threshold !== undefined &&
@@ -2372,7 +2387,11 @@ const experimentStart = defineOp({
         ? await resolveOwnerId(ctx, input.owner)
         : (ideaRow.ownerId ??
           (ctx.actor.kind === "human" ? ctx.actor.id : ctx.actor.ownerId));
-    let assumptionIds = input.assumptions ?? [];
+    let assumptionIds = await assertIdeaAssumptions(
+      ctx.db,
+      ideaRow.id,
+      input.assumptions ?? [],
+    );
     if (assumptionIds.length === 0) {
       const openAssumptions = await ctx.db
         .select()
@@ -2436,6 +2455,8 @@ const experimentConclude = defineOp({
     const existing = found(row, "Experiment");
     if (existing.state === "beendet")
       conflict("This experiment is already concluded.");
+    if (existing.state !== "laeuft")
+      conflict("Only a running experiment can be concluded. Start it first.");
     const concluded = await ctx.audit.update("experiment", existing, {
       state: "beendet",
       concludedAt: stamp(ctx),
@@ -2448,7 +2469,12 @@ const experimentConclude = defineOp({
       const linked = await ctx.db
         .select()
         .from(s.assumption)
-        .where(inArray(s.assumption.id, existing.assumptionIds));
+        .where(
+          and(
+            eq(s.assumption.ideaId, existing.ideaId),
+            inArray(s.assumption.id, existing.assumptionIds),
+          ),
+        );
       const nextState: Assumption["state"] =
         outcome === "bestanden"
           ? "bestaetigt"
