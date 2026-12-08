@@ -1,5 +1,6 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import type { OpInput } from "@zack/core";
 import {
   createContext,
   type FormEvent,
@@ -7,11 +8,12 @@ import {
   use,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useState,
 } from "react";
 import { useShortcut } from "../keyboard/registry";
-import { errorText, opQuery } from "../lib/api";
+import { errorText, op, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import type { TaskCard } from "../tasks/model";
@@ -20,13 +22,25 @@ import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconClock, IconPause, IconPlay } from "../ui/icons";
 import { toast } from "../ui/Toast";
-import { useTimeSettings, useTimeWrite } from "./actions";
+import { timerKey, useTimeSettings, useTimeWrite } from "./actions";
 import { EntryForm, type EntrySeed } from "./EntryForm";
-import { clockTime, duration, type Entry, localDate, monday } from "./model";
+import {
+  clockTime,
+  dateTime,
+  duration,
+  type Entry,
+  entryLabel,
+  freezeReason,
+  localDate,
+  monday,
+  plusDays,
+} from "./model";
 import { type Choice, TaskChoice } from "./TaskChoice";
 
 type Timer = {
   entry: Entry | null;
+  clock: Clock | undefined;
+  today: string;
   busy: boolean;
   openStart: () => void;
   stop: () => void;
@@ -41,57 +55,175 @@ type Timer = {
 const TimeContext = createContext<Timer | undefined>(undefined);
 export const useTimer = () => use(TimeContext);
 
+type Clock = { server: number; received: number };
+const nowFrom = (clock: Clock) =>
+  clock.server + performance.now() - clock.received;
+type TimerAction = {
+  entry: Entry | null;
+  start?: OpInput<"time.start">;
+  label: string;
+};
+
+function useTimerStatus(zone: string) {
+  const { data, refetch } = useQuery({
+    queryKey: timerKey,
+    queryFn: async () => {
+      const status = await op("time.status", {});
+      return {
+        entry: status.entry,
+        clock: {
+          server: Date.parse(status.serverNow),
+          received: performance.now(),
+        },
+      };
+    },
+  });
+  const [day, setDay] = useState<string>();
+  const clock = data?.clock;
+  useEffect(() => {
+    let alarm: ReturnType<typeof setTimeout>;
+    function schedule() {
+      if (!clock) return;
+      const now = nowFrom(clock);
+      const today = localDate(now, zone);
+      setDay(today);
+      const midnight = Date.parse(
+        dateTime(`${plusDays(today, 1)}T00:00`, zone),
+      );
+      alarm = setTimeout(
+        () => {
+          schedule();
+          void refetch();
+        },
+        Math.max(50, midnight - now + 50),
+      );
+    }
+    function resume() {
+      if (document.visibilityState === "visible") {
+        clearTimeout(alarm);
+        schedule();
+        void refetch();
+      }
+    }
+    schedule();
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      clearTimeout(alarm);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("focus", resume);
+    };
+  }, [clock, refetch, zone]);
+  return {
+    entry: data?.entry ?? null,
+    clock,
+    today: day ?? localDate(new Date(), zone),
+  };
+}
+
 export function TimeProvider({ children }: { children: ReactNode }) {
   const [quick, setQuick] = useState(false);
   const [draft, setDraft] = useState<EntrySeed>();
-  const query = opQuery("time.status", {});
-  const entry = useQuery(query).data?.entry ?? null;
-  const client = useQueryClient();
+  const [confirm, setConfirm] = useState<TimerAction>();
+  const { config, zone } = useTimeSettings();
+  const { entry, clock, today } = useTimerStatus(zone);
   const { write, busy } = useTimeWrite();
+  const perform = useCallback(
+    async (action: TimerAction, text?: string) => {
+      if (action.start) {
+        await write(
+          "time.start",
+          {
+            ...action.start,
+            previousId: action.entry?.id ?? null,
+            stopDescription: text,
+          },
+          action.label,
+        );
+      } else if (action.entry) {
+        await write(
+          "time.stop",
+          { id: action.entry.id, description: text },
+          action.label,
+        );
+      }
+    },
+    [write],
+  );
+  const request = useCallback(
+    async (action: TimerAction) => {
+      if (action.entry) {
+        const lock = freezeReason(action.entry, config, zone);
+        if (lock.frozen) {
+          toast.error(lock.label ?? "Dieser Timer ist gesperrt.");
+          return;
+        }
+      }
+      if (
+        action.entry &&
+        config?.requireDescription &&
+        !action.entry.description.trim()
+      )
+        setConfirm(action);
+      else await perform(action);
+    },
+    [config, perform, zone],
+  );
   const start = useCallback(
-    async (choice: Choice, billable?: boolean, description?: string) => {
-      const result = await write(
-        "time.start",
-        {
+    (choice: Choice, billable?: boolean, description?: string) =>
+      request({
+        entry,
+        start: {
           task: choice.task,
           project: choice.task ? undefined : choice.project,
           billable,
           description,
         },
-        entry ? "Timer gewechselt" : "Timer gestartet",
-      );
-      if (result) client.setQueryData(query.queryKey, { entry: result.entry });
-    },
-    [write, entry, client, query.queryKey],
+        label: entry ? "Timer gewechselt" : "Timer gestartet",
+      }),
+    [entry, request],
   );
   const stop = useCallback(() => {
-    void write("time.stop", {}, "Timer gestoppt", () => {
-      const prior = client.getQueryData(query.queryKey);
-      client.setQueryData(query.queryKey, { entry: null });
-      return () => {
-        client.setQueryData(query.queryKey, prior);
-      };
-    }).catch((error) => toast.error(errorText(error)));
-  }, [client, query.queryKey, write]);
+    if (entry)
+      void request({ entry, label: "Timer gestoppt" }).catch((error) =>
+        toast.error(errorText(error)),
+      );
+  }, [entry, request]);
   const continueEntry = useCallback(
     (id: string) => {
-      void write("time.start", { from: id }, "Timer fortgesetzt").catch(
-        (error) => toast.error(errorText(error)),
-      );
+      void request({
+        entry,
+        start: { from: id },
+        label: "Timer fortgesetzt",
+      }).catch((error) => toast.error(errorText(error)));
     },
-    [write],
+    [entry, request],
   );
   const openStart = useCallback(() => setQuick(true), []);
   const log = useCallback((seed?: EntrySeed) => setDraft(seed ?? {}), []);
   const state = useMemo(
-    () => ({ entry, busy, start, stop, openStart, log, continueEntry }),
-    [entry, busy, start, stop, openStart, log, continueEntry],
+    () => ({
+      entry,
+      clock,
+      today,
+      busy,
+      start,
+      stop,
+      openStart,
+      log,
+      continueEntry,
+    }),
+    [entry, clock, today, busy, start, stop, openStart, log, continueEntry],
   );
   return (
     <TimeContext.Provider value={state}>
       {children}
       <TimerShortcut />
-      {entry && <RunningTitle startedAt={entry.startedAt} />}
+      {entry && clock && (
+        <RunningTitle startedAt={entry.startedAt} clock={clock} />
+      )}
       <Dialog
         open={quick}
         onOpenChange={setQuick}
@@ -100,6 +232,25 @@ export function TimeProvider({ children }: { children: ReactNode }) {
         className="overflow-visible"
       >
         {quick && <QuickStart onDone={() => setQuick(false)} />}
+      </Dialog>
+      <Dialog
+        open={Boolean(confirm)}
+        onOpenChange={(open) => {
+          if (!open && !busy) setConfirm(undefined);
+        }}
+        title={confirm?.start ? "Timer wechseln" : "Timer stoppen"}
+      >
+        {confirm?.entry && (
+          <StopDescription
+            entry={confirm.entry}
+            switching={Boolean(confirm.start)}
+            busy={busy}
+            confirm={async (text) => {
+              await perform(confirm, text);
+              setConfirm(undefined);
+            }}
+          />
+        )}
       </Dialog>
       <Dialog
         open={Boolean(draft)}
@@ -120,6 +271,51 @@ export function TimeProvider({ children }: { children: ReactNode }) {
         )}
       </Dialog>
     </TimeContext.Provider>
+  );
+}
+
+function StopDescription({
+  entry,
+  switching,
+  busy,
+  confirm,
+}: {
+  entry: Entry;
+  switching: boolean;
+  busy: boolean;
+  confirm: (text: string) => Promise<void>;
+}) {
+  const id = useId();
+  const [description, setDescription] = useState("");
+  const [message, setMessage] = useState("");
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!description.trim()) return setMessage("Gib eine Beschreibung ein.");
+    setMessage("");
+    try {
+      await confirm(description.trim());
+    } catch (error) {
+      setMessage(errorText(error));
+    }
+  }
+  return (
+    <form className="space-y-3 p-5" onSubmit={(event) => void submit(event)}>
+      <label className="time-field" htmlFor={id}>
+        Beschreibung für {entryLabel(entry)}
+        <Input
+          id={id}
+          autoFocus
+          required
+          maxLength={600}
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+      </label>
+      <FieldMessage>{message}</FieldMessage>
+      <Button type="submit" variant="primary" disabled={busy}>
+        {switching ? "Timer wechseln" : "Timer stoppen"}
+      </Button>
+    </form>
   );
 }
 
@@ -208,14 +404,14 @@ function QuickStart({ onDone }: { onDone: () => void }) {
   );
 }
 
-function LiveDigits({ startedAt }: { startedAt: string }) {
+function LiveDigits({ startedAt, clock }: { startedAt: string; clock: Clock }) {
   const [now, setNow] = useState<number>();
   useEffect(() => {
-    const tick = () => setNow(Date.now());
+    const tick = () => setNow(nowFrom(clock));
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [clock]);
   return (
     <span className="font-mono tabular-nums">
       <span className="sr-only">Laufende Zeit </span>
@@ -224,11 +420,17 @@ function LiveDigits({ startedAt }: { startedAt: string }) {
   );
 }
 
-function RunningTitle({ startedAt }: { startedAt: string }) {
+function RunningTitle({
+  startedAt,
+  clock,
+}: {
+  startedAt: string;
+  clock: Clock;
+}) {
   useEffect(() => {
     const original = () => document.title.replace(/^\d+:\d\d:\d\d · /, "");
     const tick = () => {
-      document.title = `${duration((Date.now() - Date.parse(startedAt)) / 1000, true)} · ${original()}`;
+      document.title = `${duration((nowFrom(clock) - Date.parse(startedAt)) / 1000, true)} · ${original()}`;
     };
     tick();
     const id = setInterval(tick, 1000);
@@ -236,7 +438,7 @@ function RunningTitle({ startedAt }: { startedAt: string }) {
       clearInterval(id);
       document.title = original();
     };
-  }, [startedAt]);
+  }, [startedAt, clock]);
   return null;
 }
 
@@ -294,7 +496,13 @@ export function ShellTimer({
     >
       <span className="size-1.5 shrink-0 rounded-full bg-strom" />
       <span className="shrink-0 text-[12px] font-semibold text-strom">
-        <LiveDigits key={entry.startedAt} startedAt={entry.startedAt} />
+        {timer.clock && (
+          <LiveDigits
+            key={entry.startedAt}
+            startedAt={entry.startedAt}
+            clock={timer.clock}
+          />
+        )}
       </span>
       {entry.task ? (
         <button
@@ -405,7 +613,7 @@ export function PersonTimer({ handle }: { handle: string }) {
 export function TodayTime() {
   const me = useMe();
   const { zone } = useTimeSettings();
-  const day = localDate(new Date(), zone);
+  const day = useTimer()?.today ?? localDate(new Date(), zone);
   const data = useQuery(
     opQuery("time.week", { actor: me.handle, week: monday(day) }),
   ).data;

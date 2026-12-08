@@ -185,6 +185,7 @@ const status = defineOp({
       onlyRunning: true,
     });
     return {
+      serverNow: stamp(ctx),
       entry: entry
         ? entryView(ctx, await settings(ctx), entry, await isTimeOwner(ctx))
         : null,

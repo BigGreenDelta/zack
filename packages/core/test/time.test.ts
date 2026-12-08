@@ -209,6 +209,7 @@ it("S20 rejects a stale stop, then targets the displayed timer and its undo", as
   ).rejects.toThrow("timer changed");
   expect(await callOp(ctx(), "time.status", {})).toMatchObject({
     entry: { id: next.entry.id },
+    serverNow: ctx().now.toISOString(),
   });
   const saved = await invokeOpWithEvents(ctx(), "time.stop", {
     id: next.entry.id,

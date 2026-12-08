@@ -46,7 +46,7 @@ function Zeit() {
   const { zone } = useTimeSettings();
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const today = localDate(new Date(), zone);
+  const today = timer?.today ?? localDate(new Date(), zone);
   const week = search.week ?? monday(today);
   const owner = me.role === "owner";
   const visible = tabs.filter((item) => !("owner" in item) || owner);
