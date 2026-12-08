@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { connect, createServer, type Server } from "node:net";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -399,12 +399,16 @@ async function runnerIdentity(root: string) {
 }
 
 // A second runner with the same identity would close the first one's live runs.
-// A listening socket is released by the system when its process dies.
-export async function claimRunner(root: string, name: string) {
+// The runner identity lives in `root`, so the claim is keyed by it. A listening
+// socket is released by the system when its process dies; on Linux it has no file.
+export async function claimRunner(root: string) {
+  const name = `zack-runner-${createHash("sha256").update(root).digest("hex").slice(0, 24)}`;
   const path =
     process.platform === "win32"
-      ? `\\\\.\\pipe\\zack-runner-${name}`
-      : join(root, `runner-${name}.sock`);
+      ? `\\\\.\\pipe\\${name}`
+      : process.platform === "linux"
+        ? `\0${name}`
+        : join(tmpdir(), `${name}.sock`);
   const listen = () =>
     new Promise<Server>((done, fail) => {
       const server = createServer().unref();
@@ -422,9 +426,9 @@ export async function claimRunner(root: string, name: string) {
   });
   if (live)
     throw new Usage(
-      "A Zack runner for this profile is already running on this computer.",
+      "A Zack runner for this server is already running on this computer.",
     );
-  await rm(path, { force: true });
+  if (process.platform !== "linux") await rm(path, { force: true });
   return listen();
 }
 
@@ -492,15 +496,7 @@ export async function work(
     key,
   );
   const runner = options.dryRun ? "dry-run" : await runnerIdentity(root);
-  const claim = options.dryRun
-    ? undefined
-    : await claimRunner(
-        root,
-        createHash("sha256")
-          .update(`${credentials.url}\n${profile()}`)
-          .digest("hex")
-          .slice(0, 24),
-      );
+  const claim = options.dryRun ? undefined : await claimRunner(root);
   if (!options.once && !options.dryRun)
     console.error(`Zack runner listening (${executor}).`);
   const api: WorkApi = (name, input) =>
