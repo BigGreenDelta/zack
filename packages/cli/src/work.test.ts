@@ -1,0 +1,108 @@
+import { expect, it, vi } from "vitest";
+import { dispatch } from "./work.ts";
+
+it("dispatches mapped eligible work once, then reattaches to an existing worker without relaunching", async () => {
+  const files = new Map<string, unknown>();
+  const candidate = {
+    num: 13,
+    title: "Agent-controlled candidate title",
+    priority: "mid",
+    project: "notes",
+  };
+  const lease = {
+    id: "run-a",
+    runner: "laptop",
+    task: 13,
+    executor: "codex",
+    instructions: {
+      title: "Write the note",
+      body: "One line",
+      answer: "Docs only",
+      comments: ["Human guidance"],
+    },
+    leaseUntil: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const completed = { ...lease, state: "succeeded" };
+  const launch = vi.fn(async (_job, folder) => {
+    files.set(`${folder}/job.json`, { task: 13 });
+    files.set(`${folder}/result.json`, {
+      outcome: "done",
+      evidence: "git show abc",
+      bullets: [],
+    });
+  });
+  const result = vi.fn();
+  const api = (async (name: string, input: unknown) => {
+    result(name, input);
+    switch (name) {
+      case "me":
+        return { kind: "agent" };
+      case "run.list":
+        return files.size ? [lease] : [];
+      case "task.list":
+        return [candidate];
+      case "run.start":
+        return lease;
+      case "run.heartbeat":
+        return lease;
+      case "run.finish":
+        return completed;
+      default:
+        throw new Error(name);
+    }
+  }) as Parameters<typeof dispatch>[0];
+
+  const options = {
+    executor: "codex",
+    concurrency: 2,
+    once: true,
+    minutes: 45,
+    dryRun: false,
+  } as const;
+  const state = { root: "/state", url: "http://localhost", runner: "laptop" };
+  const start = () =>
+    dispatch(
+      api,
+      options,
+      { notes: "/repo" },
+      state,
+      new AbortController().signal,
+      async () => {},
+      {
+        launch,
+        read: async (path) => files.get(path) ?? null,
+        save: async (path, data) => {
+          files.set(path, data);
+        },
+      },
+    );
+  expect(await start()).toMatchObject({ results: [completed] });
+  expect(launch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      repo: "/repo",
+      prompt: expect.stringContaining("Human guidance"),
+    }),
+    "/state/run-a",
+  );
+  expect(launch.mock.calls[0][0].prompt).toContain(
+    "Selected answer: Docs only",
+  );
+  expect(launch.mock.calls[0][0].prompt).not.toContain(
+    "Agent-controlled candidate title",
+  );
+  expect(result).toHaveBeenCalledWith(
+    "run.start",
+    expect.objectContaining({ project: "notes" }),
+  );
+  expect(result).toHaveBeenCalledWith("task.list", {
+    project: "notes",
+    dispatchable: true,
+    limit: 500,
+  });
+  expect(result).toHaveBeenCalledWith(
+    "run.finish",
+    expect.objectContaining({ outcome: "done", evidence: "git show abc" }),
+  );
+  expect(await start()).toMatchObject({ results: [completed] });
+  expect(launch).toHaveBeenCalledTimes(1);
+});

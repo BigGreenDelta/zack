@@ -2,8 +2,9 @@ import { memo, type ReactNode } from "react";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
-import { IconCheck, WeightGlyph } from "../ui/icons";
+import { IconCheck, IconMic, WeightGlyph } from "../ui/icons";
 import { MetalFill } from "../ui/Metal";
+import { TaskRunStatus } from "./AgentRuns";
 import {
   type Actor,
   daysLeft,
@@ -160,6 +161,15 @@ export const TaskRow = memo(function TaskRow({
               leaving ? "text-text-2" : "text-text",
             )}
           >
+            {task.voiceFileId && (
+              <span
+                className="mr-1.5 inline-flex align-middle text-text-3"
+                title="Sprachnotiz"
+              >
+                <IconMic size={13} />
+                <span className="sr-only">Sprachnotiz: </span>
+              </span>
+            )}
             {task.title}
           </button>
           {task.blocker ? (
@@ -180,6 +190,7 @@ export const TaskRow = memo(function TaskRow({
               )}
             </p>
           ) : null}
+          {task.status === "doing" && <TaskRunStatus task={task.num} />}
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
           {draft && <Chip tone="draft">Entwurf</Chip>}

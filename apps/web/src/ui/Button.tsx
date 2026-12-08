@@ -90,3 +90,17 @@ export function Button({
     </button>
   );
 }
+
+export function ButtonLink({
+  variant = "secondary",
+  size = "md",
+  className,
+  ...props
+}: ComponentProps<"a"> & { variant?: Variant; size?: Size }) {
+  return (
+    <a
+      className={cx(base, variants[variant], sizes[size], className)}
+      {...props}
+    />
+  );
+}

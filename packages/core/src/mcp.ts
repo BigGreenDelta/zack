@@ -8,8 +8,9 @@ export function createZackMcp(
   manifest: ManifestEntry[],
   invoke: (name: string, input: unknown) => Promise<unknown>,
   readonly = false,
+  version = zackVersion,
 ) {
-  const server = new McpServer({ name: "zack", version: zackVersion });
+  const server = new McpServer({ name: "zack", version });
   for (const tool of groupedTools(
     manifest,
     (op) => !readonly || op.kind === "read",

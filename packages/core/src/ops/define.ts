@@ -1,9 +1,12 @@
 import type { z } from "zod";
 import type { Extractor } from "../ai/index.ts";
+import type { Transcriber } from "../ai/transcribe.ts";
 import type { OpKind } from "../contract.ts";
 import type { Db } from "../db/index.ts";
 import type { actor, via } from "../db/schema.ts";
 import type { Audit, EventBus } from "../events.ts";
+
+import type { PushService } from "../push.ts";
 
 export type Actor = typeof actor.$inferSelect;
 export type OpContext = {
@@ -16,6 +19,8 @@ export type OpContext = {
   tz?: string;
   bus?: EventBus;
   extractor?: Extractor;
+  push?: PushService;
+  transcriber?: Transcriber | null;
   background?: (job: Promise<void>) => void;
   /**
    * Set when the operation runs inside a caller's transaction: live events and

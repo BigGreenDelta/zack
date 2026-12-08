@@ -89,7 +89,10 @@ const Entry = memo(function Entry({
   const agent = event.actorKind === "agent";
   const automatic = event.op === "sweep";
   const { target } = description;
-  const canRevert = !reverted && event.op !== "actor.provision";
+  const canRevert =
+    !reverted &&
+    event.op !== "actor.provision" &&
+    event.entity !== "push_subscription";
   const via = viaLabel[event.via];
   const line = (
     <>

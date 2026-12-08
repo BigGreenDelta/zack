@@ -152,6 +152,8 @@ export const entity = pgEnum("event_entity", [
   "inbox_item",
   "api_token",
   "file",
+  "push_subscription",
+  "agent_run",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -169,11 +171,13 @@ export const sourceKind = pgEnum("source_kind", [
   "slack",
   "mail",
   "manual",
+  "voice",
 ]);
 export const sourceStatus = pgEnum("source_status", [
   "processing",
   "ready",
   "failed",
+  "untranscribed",
 ]);
 
 export const actor = pgTable(
@@ -249,6 +253,9 @@ export const source = pgTable(
       .references(() => actor.id),
     status: sourceStatus("status").notNull().default("processing"),
     error: text("error"),
+    voiceFileId: uuid("voice_file_id")
+      .unique()
+      .references(() => file.id),
   },
   (t) => [index().on(t.projectId)],
 );
@@ -273,6 +280,7 @@ export const task = pgTable(
     dueOn: date("due_on"),
     expiresAt: time("expires_at"),
     options: text("options").array(),
+    askedBy: uuid("asked_by").references(() => actor.id),
     answer: text("answer"),
     answerBy: uuid("answer_by").references(() => actor.id),
     blocker: text("blocker"),
@@ -295,6 +303,49 @@ export const task = pgTable(
       "task_text_length",
       sql`length(${t.title}) <= 120 and length(${t.body}) <= 800`,
     ),
+  ],
+);
+// Leased execution owned by an agent actor and performed by a local runner.
+export const runExecutor = pgEnum("run_executor", ["t3", "claude", "codex"]);
+export const runState = pgEnum("run_state", [
+  "running",
+  "succeeded",
+  "blocked",
+  "needs_input",
+  "cancelled",
+  "lost",
+]);
+export const agentRun = pgTable(
+  "agent_run",
+  {
+    id: id(),
+    createdAt: created(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => task.id),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id),
+    scopeEventId: uuid("scope_event_id"),
+    runner: text("runner").notNull(),
+    executor: runExecutor("executor").notNull(),
+    state: runState("state").notNull().default("running"),
+    externalRef: text("external_ref"),
+    leaseUntil: time("lease_until").notNull(),
+    deadline: time("deadline").notNull(),
+    cancelRequestedAt: time("cancel_requested_at"),
+    endedAt: time("ended_at"),
+    summary: text("summary"),
+    evidence: text("evidence"),
+    branch: text("branch"),
+    url: text("url"),
+  },
+  (t) => [
+    index().on(t.taskId, t.createdAt),
+    index().on(t.state, t.leaseUntil),
+    uniqueIndex("agent_run_one_running_per_task")
+      .on(t.taskId)
+      .where(sql`${t.state} = 'running'`),
   ],
 );
 export const taskLink = pgTable(
@@ -363,6 +414,22 @@ export const inboxItem = pgTable(
     index().on(t.actorId, t.clearedAt),
     index().on(t.taskId, t.kind, t.clearedAt),
   ],
+);
+// Web Push browser registrations belong to one human actor.
+export const pushSubscription = pgTable(
+  "push_subscription",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    device: text("device").notNull(),
+  },
+  (t) => [index().on(t.actorId)],
 );
 export type Snapshot = Record<string, unknown>;
 export type ChangeEntity = (typeof entity.enumValues)[number] | "doc_version";

@@ -1,6 +1,7 @@
-import { and, desc, eq, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { visibleInboxItems } from "../db/inbox.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found } from "../errors.ts";
 import { defineOp } from "./define.ts";
@@ -128,14 +129,6 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
 const creator = alias(s.actor, "creator");
 const author = alias(s.actor, "author");
 const assignee = alias(s.actor, "assignee");
-// A revert can reopen the inbox row without changing its task or suggestion.
-export function visibleInboxItems() {
-  return and(
-    or(isNull(s.task.id), notInArray(s.task.status, ["trash", "done"])),
-    or(ne(s.inboxItem.kind, "suggestion"), isNull(s.comment.resolvedAt)),
-  );
-}
-
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",

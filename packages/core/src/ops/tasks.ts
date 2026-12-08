@@ -4,6 +4,7 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { humanAssignment } from "./dispatch-policy.ts";
 import {
   actorRef,
   addComment,
@@ -29,11 +30,15 @@ import {
   today,
 } from "./fields.ts";
 
+const claimableStatuses: readonly Task["status"][] = [
+  "todo",
+  "backlog",
+  "doing",
+];
+
 const id = taskRef;
 const byId = z.strictObject({ id });
-const details = {
-  title,
-  body: body.nullable().optional(),
+export const taskPlacement = {
   project: projectRef.nullable().optional(),
   side: z
     .enum(s.side.enumValues)
@@ -56,15 +61,20 @@ const details = {
     .optional()
     .describe("Free tags."),
 };
+const details = { title, body: body.nullable().optional(), ...taskPlacement };
 const status = z.enum(s.status.enumValues).describe("Task status.");
-const assign = {
+export const taskAssignment = {
   assignee: actorRef
     .nullable()
     .optional()
     .describe("Assignee handle; null leaves it unassigned."),
 };
 const listInput = z.strictObject({
-  ...assign,
+  ...taskAssignment,
+  dispatchable: z
+    .boolean()
+    .optional()
+    .describe("Only my ready easy tasks in active projects."),
   mine: z.boolean().optional().describe("Only tasks assigned to me."),
   project: projectRef.optional(),
   subprojects: z.boolean().optional().describe("Include active subprojects."),
@@ -104,14 +114,14 @@ function checkAssignee(
 export async function createTask(
   ctx: RunContext,
   input: Details &
-    z.output<z.ZodObject<typeof assign>> & {
+    z.output<z.ZodObject<typeof taskAssignment>> & {
       status?: "draft" | "todo" | "backlog";
       confirmed?: boolean;
     },
-  sourceId?: string,
+  source?: { id: string; draft: boolean; extractorId?: string },
 ) {
-  checkText(ctx, "title", input.title, !!sourceId);
-  checkText(ctx, "body", input.body, !!sourceId);
+  checkText(ctx, "title", input.title, !!source?.draft);
+  checkText(ctx, "body", input.body, !!source?.draft);
   const project = input.project ? await getProject(ctx, input.project) : null;
   const assignee =
     input.assignee === undefined
@@ -122,7 +132,7 @@ export async function createTask(
   const weight = input.weight ?? "easy";
   checkAssignee(weight, assignee);
   const initial =
-    sourceId || (ctx.actor.kind === "agent" && !input.confirmed)
+    source?.draft || (ctx.actor.kind === "agent" && !input.confirmed)
       ? "draft"
       : (input.status ?? "todo");
   const task = await ctx.audit.insert("task", {
@@ -134,13 +144,14 @@ export async function createTask(
     priority: input.priority,
     dueOn: input.dueOn,
     options: input.options,
+    askedBy: input.options ? ctx.actor.id : null,
     tags: input.tags,
-    sourceId,
+    sourceId: source?.id,
     status: initial,
     assigneeId: assignee?.id,
     creatorId: ctx.actor.id,
     updatedAt: stamp(ctx),
-    plannedOn: initial === "todo" ? today(ctx) : null,
+    plannedOn: initial === "todo" && assignee ? today(ctx) : null,
     expiresAt: initial === "backlog" ? expiry(ctx, input.dueOn) : null,
   });
   if (initial === "draft") {
@@ -148,12 +159,14 @@ export async function createTask(
       ctx,
       task,
       "draft",
-      sourceId
+      source?.draft
         ? // An agent's extraction is reviewed by the person it works for.
           ctx.actor.kind === "agent" && ctx.actor.ownerId
           ? ctx.actor.ownerId
           : ctx.actor.id
         : await reviewers(ctx, task),
+      undefined,
+      source?.extractorId,
     );
   } else {
     await notifyAssignment(ctx, task);
@@ -191,22 +204,25 @@ const taskCardFields = {
   trashedAt: s.task.trashedAt,
   blocker: s.task.blocker,
   updatedAt: s.task.updatedAt,
+  voiceFileId: s.source.voiceFileId,
 };
 export async function listTasks(
   ctx: OpContext,
   input: z.output<typeof listInput>,
   next = false,
 ) {
-  const statuses =
-    input.statuses ??
-    (input.status
-      ? [input.status]
-      : (["draft", "backlog", "todo", "doing", "review"] as const));
-  const who = input.mine
-    ? ctx.actor
-    : input.assignee
-      ? await getActor(ctx, input.assignee, false)
-      : undefined;
+  const statuses = input.dispatchable
+    ? (["todo", "doing"] as const)
+    : (input.statuses ??
+      (input.status
+        ? [input.status]
+        : (["draft", "backlog", "todo", "doing", "review"] as const)));
+  const who =
+    input.mine || input.dispatchable
+      ? ctx.actor
+      : input.assignee
+        ? await getActor(ctx, input.assignee, false)
+        : undefined;
   const project = input.project
     ? await getProject(ctx, input.project)
     : undefined;
@@ -216,6 +232,7 @@ export async function listTasks(
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
     .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+    .leftJoin(s.source, eq(s.source.id, s.task.sourceId))
     .where(
       and(
         inArray(s.task.status, [...statuses]),
@@ -239,7 +256,16 @@ export async function listTasks(
         input.weight ? eq(s.task.weight, input.weight) : undefined,
         input.priority ? eq(s.task.priority, input.priority) : undefined,
         input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
-        next ? isNull(s.task.blocker) : undefined,
+        next || input.dispatchable ? isNull(s.task.blocker) : undefined,
+        input.dispatchable
+          ? and(
+              eq(s.task.weight, "easy"),
+              humanAssignment(s.task.id),
+              sql`${s.project.id} is not null`,
+              isNull(s.project.archivedAt),
+              sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,
+            )
+          : undefined,
       ),
     )
     .orderBy(
@@ -259,10 +285,14 @@ export async function transition(
     assigneeId,
   }: {
     action?: "approve" | "restore" | "sweep" | "reject";
-    assigneeId?: string;
+    assigneeId?: string | null;
   } = {},
 ) {
-  if (task.status === next) return task;
+  if (
+    task.status === next &&
+    (assigneeId === undefined || assigneeId === task.assigneeId)
+  )
+    return task;
   if (task.status === "trash" && action !== "restore")
     conflict("Use task.restore with a reason to restore a trashed task.");
   if (task.status === "draft" && !action)
@@ -270,15 +300,32 @@ export async function transition(
   if (next === "draft") validation("Draft status is set when creating a task.");
   if (task.status === "review" && next === "done" && action !== "approve")
     conflict("Use task.approve to finish work in review.");
+  if (next === "done" && ctx.actor.kind === "agent") {
+    const [managed] = await ctx.db
+      .select({ id: s.agentRun.id })
+      .from(s.agentRun)
+      .where(eq(s.agentRun.taskId, task.id))
+      .limit(1);
+    if (managed) conflict("Dispatched tasks require human approval.");
+  }
   if (next === "done" && task.weight === "big" && action !== "approve")
     next = "review";
-  if (task.status === next) return task;
+  if (
+    task.status === next &&
+    (assigneeId === undefined || assigneeId === task.assigneeId)
+  )
+    return task;
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
     status: next,
     updatedAt: stamp(ctx),
     plannedOn:
-      next === "todo" ? today(ctx) : next === "doing" ? task.plannedOn : null,
+      next === "todo" &&
+      (assigneeId === undefined ? task.assigneeId : assigneeId)
+        ? today(ctx)
+        : next === "doing"
+          ? task.plannedOn
+          : null,
     expiresAt: next === "backlog" ? expiry(ctx, task.dueOn) : null,
     doneAt: next === "done" ? stamp(ctx) : null,
     trashedAt: next === "trash" ? stamp(ctx) : null,
@@ -349,7 +396,7 @@ const create = defineOp({
   positional: ["title"],
   input: z.strictObject({
     ...details,
-    ...assign,
+    ...taskAssignment,
     confirmed: z
       .boolean()
       .optional()
@@ -375,6 +422,7 @@ const get = defineOp({
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .innerJoin(creator, eq(creator.id, s.task.creatorId))
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+      .leftJoin(s.source, eq(s.source.id, s.task.sourceId))
       .where(eq(s.task.id, task.id));
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
@@ -423,6 +471,8 @@ const update = defineOp({
       fields.weight !== "big"
     )
       requireBigTaskDowngradeOwner(ctx);
+    // Only a human may decide that hard work is easy enough for an agent.
+    if (task.weight === "hard" && fields.weight === "easy") human(ctx);
     if (
       task.status === "done" &&
       fields.weight === "big" &&
@@ -496,6 +546,7 @@ const update = defineOp({
     }
     if (options !== undefined) {
       change.options = options;
+      change.askedBy = options ? ctx.actor.id : null;
       change.answer = null;
       change.answerBy = null;
     }
@@ -566,22 +617,44 @@ const claim = defineOp({
       conflict(
         "Another actor holds this task. Run zack next to find other work.",
       );
-    if (!["todo", "backlog", "doing"].includes(task.status))
+    if (!claimableStatuses.includes(task.status))
       conflict("Claim a task in todo, backlog or doing.");
+    if (
+      !task.assigneeId &&
+      ctx.actor.kind === "agent" &&
+      task.weight !== "easy"
+    )
+      validation("Nur Menschen können schwere oder große Aufgaben nehmen.");
     checkAssignee(task.weight, ctx.actor);
     if (task.status === "doing" && task.assigneeId === ctx.actor.id)
       return task;
     // The operation registry serializes writes before reading the assignee.
-    const assigned =
-      task.assigneeId === ctx.actor.id
-        ? task
-        : await ctx.audit.update("task", task, {
-            assigneeId: ctx.actor.id,
-            updatedAt: stamp(ctx),
-          });
+    const assigned = await transition(ctx, task, "doing", {
+      assigneeId: ctx.actor.id,
+    });
     if (assigned.options?.length && !assigned.answer && !task.assigneeId)
       await notify(ctx, assigned, "answer", ctx.actor.id);
-    return transition(ctx, assigned, "doing");
+    return assigned;
+  },
+});
+const release = defineOp({
+  name: "task.release",
+  summary: "Return a task you hold to the bulletin board.",
+  kind: "write",
+  positional: ["id"],
+  input: byId,
+  async handler(ctx, { id }) {
+    const task = await getTask(ctx, id);
+    if (task.assigneeId !== ctx.actor.id)
+      forbidden(
+        "Du kannst nur deine eigenen Aufgaben an die Pinnwand zurückgeben.",
+      );
+    if (!claimableStatuses.includes(task.status))
+      conflict("Diese Aufgabe kann gerade nicht an die Pinnwand zurück.");
+    const released = await transition(ctx, task, "todo", { assigneeId: null });
+    for (const kind of ["assigned", "answer"] as const)
+      await clearTaskInbox(ctx, task, kind, "released");
+    return released;
   },
 });
 const assignTask = defineOp({
@@ -594,10 +667,25 @@ const assignTask = defineOp({
     const task = await getTask(ctx, id);
     const person = assignee ? await getActor(ctx, assignee) : null;
     checkAssignee(task.weight, person);
+    if (
+      !task.assigneeId &&
+      task.weight === "big" &&
+      person?.kind === "agent" &&
+      claimableStatuses.includes(task.status)
+    )
+      validation("Nur Menschen können große Aufgaben von der Pinnwand nehmen.");
     const assigneeId = person?.id ?? null;
     if (task.assigneeId === assigneeId) return task;
     const changed = await ctx.audit.update("task", task, {
       assigneeId,
+      plannedOn:
+        task.status !== "todo"
+          ? undefined
+          : assigneeId
+            ? task.assigneeId
+              ? task.plannedOn
+              : today(ctx)
+            : null,
       updatedAt: stamp(ctx),
     });
     for (const kind of ["assigned", "answer", "draft"] as const)
@@ -670,7 +758,7 @@ const decline = defineOp({
         actorId: ctx.actor.id,
       });
     await transferExpiryCards(ctx, changed);
-    await notify(ctx, changed, "assigned", assigneeId);
+    await notify(ctx, changed, "declined", assigneeId);
     await addComment(ctx, changed, { body: comment });
     return changed;
   },
@@ -703,9 +791,13 @@ const unblock = defineOp({
   input: byId,
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
-    return task.blocker
-      ? ctx.audit.update("task", task, { blocker: null, updatedAt: stamp(ctx) })
-      : task;
+    if (!task.blocker) return task;
+    const changed = await ctx.audit.update("task", task, {
+      blocker: null,
+      updatedAt: stamp(ctx),
+    });
+    await notify(ctx, changed, "unblocked", task.assigneeId ?? task.creatorId);
+    return changed;
   },
 });
 const answer = defineOp({
@@ -730,6 +822,8 @@ const answer = defineOp({
     });
     await addComment(ctx, changed, { kind: "answer", body: answer });
     await clearTaskInbox(ctx, changed, "answer", "answered");
+    if (task.answer !== answer)
+      await notify(ctx, changed, "answered", task.askedBy ?? task.creatorId);
     return changed;
   },
 });
@@ -969,6 +1063,7 @@ export const taskOps = [
   update,
   setStatus,
   claim,
+  release,
   assignTask,
   decline,
   block,

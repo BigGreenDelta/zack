@@ -18,6 +18,8 @@ const groups = {
   source: "Source material",
   history: "Audit history",
   people: "People and API tokens",
+  push: "Web Push devices",
+  run: "Agent execution leases and results",
 };
 
 function address(name: string) {
