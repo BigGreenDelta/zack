@@ -72,7 +72,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
             onChange={(value) =>
               setDraft((current) => ({
                 ...current,
-                [key]: value.slice(0, 120),
+                [key]: value.slice(0, 300),
               }))
             }
             onCancel={() => setOpen(false)}
@@ -81,7 +81,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
       ))}
       <FieldMessage>
         {save.isError
-          ? "Füll alle fünf Zeilen aus, zusammen höchstens 450 Zeichen."
+          ? "Füll alle fünf Zeilen aus, jede höchstens 300 Zeichen."
           : null}
       </FieldMessage>
       <div className="flex gap-2">
@@ -129,7 +129,9 @@ export function TaskStand({ task }: { task: TaskDetail }) {
   return (
     <section className="glass-tile grid gap-2 rounded-[18px] p-3.5 wrap-anywhere">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="font-semibold">Stand</h3>
+        <h3 className="font-semibold">
+          Stand{stand?.current && stand.takenOverAt && " · übernommen"}
+        </h3>
         {!open && (
           <Button
             size="sm"
@@ -192,7 +194,7 @@ function StandLine({
         id={id}
         value={value}
         placeholder={hint}
-        maxLength={120}
+        maxLength={300}
         required
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {

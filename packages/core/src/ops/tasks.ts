@@ -42,6 +42,8 @@ import {
   projectRef,
   recordId,
   reviewers,
+  selectedOptions,
+  selectionList,
   stamp,
   type Task,
   taskRef,
@@ -78,6 +80,10 @@ export const taskPlacement = {
     .describe("Priority: low, mid or high."),
   dueOn: date.nullable().optional(),
   options: options.nullable().optional(),
+  multiple: z
+    .boolean()
+    .optional()
+    .describe("Allow several listed task answers."),
   tags: z
     .array(z.string().trim().min(1).max(60))
     .max(30)
@@ -234,6 +240,8 @@ export async function createTask(
     source?.draft || (ctx.actor.kind === "agent" && !input.confirmed)
       ? "draft"
       : (input.status ?? "todo");
+  if (input.multiple && !input.options?.length)
+    validation("Multiple choice requires options.");
   const task = await ctx.audit.insert("task", {
     title: input.title,
     body: input.body,
@@ -242,6 +250,7 @@ export async function createTask(
     weight,
     priority: input.priority,
     dueOn: input.dueOn,
+    multiple: input.multiple,
     options: input.options,
     askedBy: input.options ? ctx.actor.id : null,
     tags: input.tags,
@@ -305,6 +314,7 @@ const taskCardFields = {
   trashedAt: s.task.trashedAt,
   blocker: s.task.blocker,
   stand: s.task.stand,
+  previousRun: s.task.previousRun,
   clarifications: s.task.clarifications,
   updatedAt: s.task.updatedAt,
   voiceFileId: s.source.voiceFileId,
@@ -381,7 +391,7 @@ export async function listTasks(
         input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
           ? and(
-              dispatchableTask(ctx.actor.id),
+              dispatchableTask(ctx.actor.id, ctx.now),
               sql`${s.project.id} is not null`,
               isNull(s.task.runPreference),
             )
@@ -770,6 +780,7 @@ const update = defineOp({
             ? await getProject(ctx, project)
             : null;
       change.projectId = current?.id ?? null;
+      if (change.projectId !== task.projectId) change.previousRun = null;
       change.side = taskSide(
         current,
         side === undefined
@@ -796,7 +807,13 @@ const update = defineOp({
         .where(eq(s.actor.id, task.assigneeId));
       checkAssignee("hard", person);
     }
+    if (fields.multiple !== undefined && options === undefined)
+      validation("Send the options together with their selection mode.");
     if (options !== undefined) {
+      if (!options && fields.multiple)
+        validation("Multiple choice requires options.");
+      change.multiple = options ? (fields.multiple ?? task.multiple) : false;
+      change.selections = null;
       change.options = options;
       change.askedBy = options ? ctx.actor.id : null;
       change.answer = null;
@@ -1024,8 +1041,8 @@ const decline = defineOp({
         actorId: ctx.actor.id,
       });
     await transferExpiryCards(ctx, changed);
-    await notify(ctx, changed, "declined", assigneeId);
-    await addComment(ctx, changed, { body: comment });
+    const receipt = await addComment(ctx, changed, { body: comment });
+    await notify(ctx, changed, "declined", assigneeId, receipt.id);
     return changed;
   },
 });
@@ -1075,9 +1092,14 @@ const answer = defineOp({
   positional: ["id", "answer"],
   input: z.strictObject({
     id,
-    answer: z.string().min(1).describe("Exact text of the chosen answer."),
+    answer: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Exact text of the single chosen answer."),
+    selections: selectionList.optional(),
   }),
-  async handler(ctx, { id, answer }) {
+  async handler(ctx, { id, answer, selections }) {
     const task = await getTask(ctx, id);
     // Whoever answered may still change the answer after it went back.
     if (
@@ -1086,7 +1108,12 @@ const answer = defineOp({
       task.answerBy !== ctx.actor.id
     )
       forbidden("Only the assignee may answer this task.");
-    if (!task.options?.includes(answer))
+    if (task.multiple) {
+      if (answer !== undefined)
+        validation("Use selections for multiple choice.");
+      selections = selectedOptions(task.options, selections);
+      answer = selections.join(" · ");
+    } else if (!answer || selections || !task.options?.includes(answer))
       validation("Choose one of the task's answer options.");
     // An agent's question answered by a person goes back to the agent, so it
     // leaves the person's lists and the agent can carry on with the answer.
@@ -1100,6 +1127,7 @@ const answer = defineOp({
       (!task.assigneeId || task.assigneeId === ctx.actor.id);
     const changed = await ctx.audit.update("task", task, {
       answer,
+      selections,
       answerBy: ctx.actor.id,
       ...(handBack ? { assigneeId: asker.id } : {}),
       updatedAt: stamp(ctx),

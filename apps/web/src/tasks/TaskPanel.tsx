@@ -46,6 +46,7 @@ import {
 import { Kbd } from "../ui/Kbd";
 import { Menu, type MenuEntry, Popover } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
+import { MultipleChoice } from "../ui/MultipleChoice";
 import { ringState, StateRing } from "../ui/StateRing";
 import { toast } from "../ui/Toast";
 import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
@@ -649,14 +650,18 @@ function PanelContent({ task }: { task: TaskDetail }) {
         {editingOptions ? (
           <OptionsForm
             initial={task.options ?? []}
+            initialMultiple={task.multiple}
             onCancel={() => setEditingOptions(false)}
-            onSave={async (options) => {
+            onSave={async (options, multiple) => {
               // Unchanged choices are not a new question; an answer given
               // meanwhile stays.
-              if (JSON.stringify(options) !== JSON.stringify(task.options))
+              if (
+                JSON.stringify(options) !== JSON.stringify(task.options) ||
+                multiple !== task.multiple
+              )
                 await actions.update(
                   task,
-                  { options },
+                  { options, multiple },
                   { undoLabel: "Antwortoptionen geändert", inline: true },
                 );
               setEditingOptions(false);
@@ -1295,13 +1300,16 @@ function BlockerForm({
 
 function OptionsForm({
   initial,
+  initialMultiple,
   onSave,
   onCancel,
 }: {
   initial: string[];
-  onSave: (options: string[] | null) => Promise<void>;
+  initialMultiple: boolean;
+  onSave: (options: string[] | null, multiple: boolean) => Promise<void>;
   onCancel: () => void;
 }) {
+  const [multiple, setMultiple] = useState(initialMultiple);
   const [options, setOptions] = useState(() =>
     [...initial, "", "", "", ""].slice(
       0,
@@ -1316,13 +1324,24 @@ function OptionsForm({
       onSubmit={async (event) => {
         event.preventDefault();
         try {
-          await onSave(filled.length ? filled : null);
+          await onSave(
+            filled.length ? filled : null,
+            !!filled.length && multiple,
+          );
         } catch (failure) {
           setError(errorText(failure));
         }
       }}
     >
       <h3 className="text-meta font-semibold text-text-2">Antwortoptionen</h3>
+      <label>
+        <input
+          type="checkbox"
+          checked={multiple}
+          onChange={(event) => setMultiple(event.target.checked)}
+        />{" "}
+        Mehrfachauswahl
+      </label>
       {options.map((option, index) => (
         <Input
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed slots
@@ -1416,7 +1435,7 @@ function Choice({
     "task.answer",
     (event) => {
       const option = task.options?.[Number(event.key) - 1];
-      if (option && !sent) choose(option);
+      if (option && !task.multiple && !sent) choose(option);
     },
     { scope: "panel" },
   );
@@ -1426,6 +1445,14 @@ function Choice({
     const first = !task.answer;
     void actions.answer(task, option).then(() => {
       if (first) setSent(option);
+    });
+  };
+  // Several answers: tick them, confirm once; then the same as one click.
+  const chooseMany = (values: string[]) => {
+    if (!canAnswer) return;
+    const first = !task.answer;
+    void actions.answer(task, values).then(() => {
+      if (first) setSent(values.join(" · "));
     });
   };
 
@@ -1441,29 +1468,40 @@ function Choice({
             : "Offene Frage"}
       </h3>
       <div className="grid gap-2">
-        {task.options?.map((option, index) => {
-          const chosen = answered === option;
-          return (
-            <button
-              key={option}
-              type="button"
-              disabled={!canAnswer || !!sent}
-              aria-pressed={chosen}
-              onClick={() => choose(option)}
-              className={cx(
-                "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow,opacity] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
-                chosen
-                  ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
-                  : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
-                sent && !chosen && "opacity-40",
-              )}
-            >
-              <Kbd keys={[String(index + 1)]} />
-              <span className="flex-1">{option}</span>
-              {chosen && <IconCheck size={16} className="text-strom" />}
-            </button>
-          );
-        })}
+        {task.multiple && task.options ? (
+          <MultipleChoice
+            key={JSON.stringify([task.id, task.options, task.selections])}
+            options={task.options}
+            initial={task.selections}
+            disabled={!canAnswer || !!sent}
+            onSave={chooseMany}
+          />
+        ) : null}
+        {task.multiple
+          ? null
+          : task.options?.map((option, index) => {
+              const chosen = answered === option;
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  disabled={!canAnswer || !!sent}
+                  aria-pressed={chosen}
+                  onClick={() => choose(option)}
+                  className={cx(
+                    "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow,opacity] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
+                    chosen
+                      ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
+                      : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
+                    sent && !chosen && "opacity-40",
+                  )}
+                >
+                  <Kbd keys={[String(index + 1)]} />
+                  <span className="flex-1">{option}</span>
+                  {chosen && <IconCheck size={16} className="text-strom" />}
+                </button>
+              );
+            })}
         {canAnswer && !sent && (
           <button
             type="button"
