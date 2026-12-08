@@ -103,13 +103,11 @@ export const TaskRow = memo(function TaskRow({
   const done = leaving || task.status === "done";
   const ring = ringState(task);
   const working = ring === "agent" && assignee;
-  const sales = task.side === "sales";
   const second =
     showProject ||
     agentMade ||
     task.blocker ||
     working ||
-    task.side ||
     task.trackedSeconds > 0 ||
     task.timing.length > 0;
   const expiring =
@@ -198,14 +196,10 @@ export const TaskRow = memo(function TaskRow({
                   <Avatar actor={actor} size="xs" />
                 </span>
               ))}
-              {task.side && (
-                <span
-                  className={
-                    sales
-                      ? "shrink-0 text-[11.5px] font-semibold text-text-2"
-                      : "sr-only"
-                  }
-                >
+              {/* The side qualifies the project: shown with it, for both
+                  sides; inside a side's own column it would only repeat. */}
+              {showProject && task.side && (
+                <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
                   {sideLabel[task.side]}
                 </span>
               )}
