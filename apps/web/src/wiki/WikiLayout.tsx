@@ -49,7 +49,7 @@ export function WikiLayout({
       aria-label="Dokumente"
       icon={<IconWiki />}
       onClick={() => setDrawer(true)}
-      className="-ml-2 min-[1600px]:hidden"
+      className="min-[1600px]:hidden"
     />
   );
 
