@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { expiryPhrase, humanDuration, nextPlanDay } from "./model";
+import {
+  expiryPhrase,
+  humanDuration,
+  nextPlanDay,
+  plannedLater,
+} from "./model";
 
 describe("task model helpers", () => {
   it("formats durations with explicit units instead of clock colons", () => {
@@ -9,6 +14,13 @@ describe("task model helpers", () => {
     expect(humanDuration(2 * 3600)).toBe("2h");
     expect(humanDuration(8 * 3600 + 15 * 60)).toBe("8h 15m");
     expect(humanDuration(8 * 3600 + 15 * 60)).not.toContain(":");
+  });
+
+  it("keeps tasks planned for a later day out of today", () => {
+    expect(plannedLater({ plannedOn: "2026-12-09" }, "2026-12-08")).toBe(true);
+    expect(plannedLater({ plannedOn: "2026-12-08" }, "2026-12-08")).toBe(false);
+    expect(plannedLater({ plannedOn: "2026-12-07" }, "2026-12-08")).toBe(false);
+    expect(plannedLater({ plannedOn: null }, "2026-12-08")).toBe(false);
   });
 
   it("explains backlog expiry in plain German", () => {

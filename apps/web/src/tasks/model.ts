@@ -97,6 +97,11 @@ export function daysLeft(at: string, now = new Date()) {
   );
 }
 
+/** Planned for a later day: not part of today's list until that day. */
+export function plannedLater(task: Pick<TaskCard, "plannedOn">, today: string) {
+  return !!task.plannedOn && task.plannedOn > today;
+}
+
 /** Explicit German consequence for a backlog task's expiry countdown. */
 export function expiryPhrase(days: number) {
   if (days <= 0) return "Heute in den Papierkorb";
