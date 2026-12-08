@@ -34,7 +34,7 @@ import {
   timezone,
 } from "./calendar.ts";
 import { protectTime } from "./deletion.ts";
-import { getEntry, invoiceFigures, queryEntries } from "./entries.ts";
+import { getEntry, invoiceFigures, queryEntries, revision } from "./entries.ts";
 import { assertMonday, findWeek, weekDate } from "./grid.ts";
 import { clientRef } from "./master.ts";
 import { projectById } from "./mutations.ts";
@@ -128,6 +128,7 @@ async function decide(
   week: string,
   state: "approved" | "rejected" | "open",
   note?: string,
+  seen?: string,
 ) {
   await timeOwner(ctx);
   assertMonday(week);
@@ -137,11 +138,15 @@ async function decide(
   if (state !== "open" && old.state !== "submitted")
     conflict("Choose a submitted week.");
   if (old.state === state) return old;
-  if (
-    state === "approved" &&
-    (await weekRows(ctx, person.id, week)).some(({ entry }) => !entry.endedAt)
-  )
-    conflict("Stop the week's running timer before approving.");
+  if (state === "approved") {
+    const rows = await weekRows(ctx, person.id, week);
+    if (rows.some(({ entry }) => !entry.endedAt))
+      conflict("Stop the week's running timer before approving.");
+    if (seen && seen !== revision(rows))
+      conflict(
+        "The week changed after you looked at it. Look at it again before approving.",
+      );
+  }
   const saved = await ctx.audit.update("time_week", old, {
     state,
     note: note ?? null,
@@ -164,8 +169,18 @@ const approve = defineOp({
   kind: "write",
   summary: "Approve and freeze a submitted week.",
   positional: ["actor", "week"],
-  input: z.strictObject(personWeek),
-  handler: (ctx, { actor, week }) => decide(ctx, actor, week, "approved"),
+  input: z.strictObject({
+    ...personWeek,
+    revision: z
+      .string()
+      .max(64)
+      .optional()
+      .describe(
+        "The week's revision from time.week or time.audit; approval fails if the week changed since.",
+      ),
+  }),
+  handler: (ctx, { actor, week, revision: seen }) =>
+    decide(ctx, actor, week, "approved", undefined, seen),
 });
 const reject = defineOp({
   name: "time.reject",

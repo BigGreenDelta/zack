@@ -29,7 +29,7 @@ import {
   timezone,
   weekday,
 } from "./calendar.ts";
-import { queryEntries } from "./entries.ts";
+import { queryEntries, revision } from "./entries.ts";
 import { createEntry, placement, requirement } from "./mutations.ts";
 import { description } from "./tracking.ts";
 
@@ -166,6 +166,8 @@ async function grid(
           (a.task?.num ?? 0) - (b.task?.num ?? 0),
       ),
     dayTotals: total,
+    /** Pass to time.approve: it fails if the week changed since. */
+    revision: revision(entries),
     capacitySeconds,
     target,
     totalSeconds: total.reduce((sum, value) => sum + value, 0),

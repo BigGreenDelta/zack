@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   and,
   desc,
@@ -319,6 +320,29 @@ export function invoiceFigures(
       amountCents: list.reduce((sum, line) => sum + line.amountCents, 0),
     },
   };
+}
+/**
+ * A short fingerprint of what these entries record. An approval names the
+ * version the owner looked at, so a week changed since cannot slip through.
+ */
+export function revision(rows: EntryRow[]) {
+  const hash = createHash("sha256");
+  for (const { entry } of [...rows].sort((a, b) =>
+    a.entry.id.localeCompare(b.entry.id),
+  ))
+    hash.update(
+      JSON.stringify([
+        entry.id,
+        entry.startedAt,
+        entry.endedAt,
+        entry.projectId,
+        entry.taskId,
+        entry.description,
+        entry.billable,
+        entry.tags,
+      ]),
+    );
+  return hash.digest("hex").slice(0, 16);
 }
 /** A project as people without money rights see it: the hours budget, not the money one. */
 function withoutMoney(project: EntryRow["project"]) {

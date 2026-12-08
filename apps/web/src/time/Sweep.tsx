@@ -54,7 +54,13 @@ export function Sweep({
       audits[i].data?.findings.filter((finding) => serious(finding.severity)),
     ]),
   );
-  const clean = weeks.filter((item) => findings.get(item.id)?.length === 0);
+  // Each approval names the version its findings were read from.
+  const revisions = new Map(
+    weeks.map((item, i) => [item.id, audits[i].data?.revision]),
+  );
+  const clean = weeks.filter(
+    (item) => findings.get(item.id)?.length === 0 && revisions.get(item.id),
+  );
   const { writeAll, busy } = useTimeWrite();
   const current = order[0];
   if (!weeks.length)
@@ -80,7 +86,11 @@ export function Sweep({
               void writeAll(
                 clean.map((item) => ({
                   name: "time.approve",
-                  input: { actor: item.person, week: item.week },
+                  input: {
+                    actor: item.person,
+                    week: item.week,
+                    revision: revisions.get(item.id),
+                  },
                 })),
                 `${clean.length} Wochen freigegeben`,
               )
@@ -148,10 +158,12 @@ function WeekCard({
   const targets = sheet?.target ?? null;
   const target = targets?.reduce((sum, value) => sum + value, 0) ?? null;
   const max = Math.max(1, ...(targets ?? [1]), ...(sheet?.dayTotals ?? [1]));
+  // Approve what the card shows: the server refuses a week changed since.
   const approve = () =>
+    sheet &&
     void write(
       "time.approve",
-      { actor: item.person, week: item.week },
+      { actor: item.person, week: item.week, revision: sheet.revision },
       `KW ${weekNumber(item.week)} von ${name} freigegeben`,
     ).catch((error) => toast.error(errorText(error)));
   const giveBack = () => {

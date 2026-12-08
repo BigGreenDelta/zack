@@ -301,7 +301,11 @@ function WeekReview({
   const decide = (approved: boolean) => {
     void (
       approved
-        ? write("time.approve", review, "Woche freigegeben")
+        ? write(
+            "time.approve",
+            { ...review, revision: sheet?.revision },
+            "Woche freigegeben",
+          )
         : write("time.reject", { ...review, note }, "Woche zurückgegeben")
     )
       .then(close)
@@ -355,7 +359,7 @@ function WeekReview({
             </Button>
             <Button
               variant="primary"
-              disabled={busy}
+              disabled={busy || !sheet}
               onClick={() => decide(true)}
             >
               Woche freigeben
