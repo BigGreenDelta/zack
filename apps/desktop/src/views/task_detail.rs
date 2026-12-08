@@ -1,0 +1,686 @@
+use super::*;
+use crate::{
+    Panel, Pick, Picker, Submitted,
+    api::{Edit, Page, Status, Task},
+    task_detail::{Run, TextField, Write},
+};
+
+pub fn editor(panel: &Panel, field: TextField) -> El {
+    let (caption, value, style) = match field {
+        TextField::Title => ("Titel", panel.task.title.as_str(), PANEL),
+        TextField::Body => (
+            "Beschreibung",
+            panel.task.body.as_deref().unwrap_or_default(),
+            BODY,
+        ),
+    };
+    if let Some(editor) = panel
+        .extra
+        .inline
+        .as_ref()
+        .filter(|editor| editor.field == field)
+    {
+        let field_view = if field == TextField::Title {
+            input(&editor.value, field.key(), caption, caption).max_len(120)
+        } else {
+            super::compose_fields::multiline(
+                &editor.value,
+                field.key(),
+                "Beschreibung hinzufügen …",
+                120.0,
+                800,
+            )
+        };
+        return col()
+            .w_full()
+            .gap(4.0)
+            .child(
+                field_view
+                    .on_edit(|state: &mut State| {
+                        &mut state
+                            .panel
+                            .as_mut()
+                            .unwrap()
+                            .extra
+                            .inline
+                            .as_mut()
+                            .unwrap()
+                            .value
+                    })
+                    .on_submit(State::save_inline)
+                    .on_focus_change(|state: &mut State, focused, tx| {
+                        if !focused {
+                            state.save_inline(tx);
+                        }
+                    }),
+            )
+            .children(
+                editor
+                    .error
+                    .as_ref()
+                    .map(|message| label(message, META, glut()).wrap().role("status")),
+            );
+    }
+    let editing_key = if field == TextField::Title {
+        "edit-task-title"
+    } else {
+        "edit-task-body"
+    };
+    let shown = if value.is_empty() {
+        "Beschreibung hinzufügen …"
+    } else {
+        value
+    };
+    col()
+        .key(editing_key)
+        .role("button")
+        .label(caption)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .padding(4.0)
+        .radius(8.0)
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 2.0, strom())
+        .on_press_tx(move |state: &mut State, tx| state.edit_inline(field, tx))
+        .child(
+            label(
+                shown,
+                style,
+                if field == TextField::Title {
+                    text_1()
+                } else {
+                    text_2()
+                },
+            )
+            .w_full()
+            .wrap(),
+        )
+}
+
+pub fn more_button() -> El {
+    ghost("task-more", "Weitere Aktionen", None, |state, _| {
+        if let Some(panel) = &mut state.panel {
+            panel.extra.menu = !panel.extra.menu;
+        }
+    })
+}
+
+pub fn more(state: &State, panel: &Panel) -> Option<El> {
+    let task = &panel.task;
+    if !panel.extra.menu {
+        return None;
+    }
+    let mut menu = tile(col().w_full().gap(4.0).radius(14.0).padding(10.0));
+    let entry = |key: &str, caption: &str, next: Status| {
+        let task = task.clone();
+        ghost(key, caption, None, move |state, tx| {
+            if let Some(panel) = &mut state.panel {
+                panel.extra.menu = false;
+            }
+            state.task_status(task.clone(), next, tx);
+        })
+    };
+    let open = matches!(
+        task.status,
+        Status::Todo | Status::Doing | Status::Backlog | Status::Review
+    );
+    if open {
+        menu = menu.child(if task.status == Status::Doing {
+            entry("task-pause", "Pausieren", Status::Todo)
+        } else {
+            entry("task-start", "Starten", Status::Doing)
+        });
+    }
+    if !matches!(task.status, Status::Draft | Status::Backlog | Status::Trash) {
+        menu = menu.child(entry("task-backlog", "In den Backlog", Status::Backlog));
+    }
+    if matches!(task.status, Status::Todo | Status::Backlog | Status::Doing)
+        && state
+            .model
+            .data
+            .as_ref()
+            .is_some_and(|data| data.mine(task))
+    {
+        let task = task.clone();
+        menu = menu.child(ghost(
+            "task-pinnwand",
+            "Zurück an die Pinnwand",
+            None,
+            move |state, tx| {
+                if let Some(panel) = &mut state.panel {
+                    panel.extra.menu = false;
+                }
+                state.submit(Edit::Release(task.clone()), Submitted::None, tx);
+            },
+        ));
+    }
+    if task.status == Status::Done {
+        menu = menu.child(entry("task-reopen", "Wieder öffnen", Status::Todo));
+    }
+    let blocker = if task.blocker.is_some() {
+        "Blocker ändern"
+    } else {
+        "Blocker setzen"
+    };
+    let answers = if task
+        .options
+        .as_ref()
+        .is_some_and(|answers| !answers.is_empty())
+    {
+        "Antwortoptionen ändern"
+    } else {
+        "Antwortoptionen"
+    };
+    menu = menu
+        .child(ghost(
+            "task-blocker",
+            blocker,
+            Some(&icons::BLOCK),
+            |state, tx| {
+                if let Some(panel) = &mut state.panel {
+                    panel.extra.menu = false;
+                    let mut field = TextEdit::default();
+                    field.replace_text(panel.task.blocker.as_deref().unwrap_or_default());
+                    panel.blocking = Some(field);
+                    tx.focus("block-text", true);
+                }
+            },
+        ))
+        .child(ghost("task-options", answers, None, |state, tx| {
+            if let Some(panel) = &mut state.panel {
+                panel.extra.menu = false;
+                let mut fields: Vec<_> = panel
+                    .task
+                    .options
+                    .iter()
+                    .flatten()
+                    .map(|choice| {
+                        let mut field = TextEdit::default();
+                        field.replace_text(choice);
+                        field
+                    })
+                    .collect();
+                fields.resize_with(2.max(fields.len()), TextEdit::default);
+                panel.extra.answers = Some(fields);
+                tx.focus("panel-option-0", true);
+            }
+        }));
+    if !matches!(task.status, Status::Trash | Status::Draft) {
+        menu = menu.child(entry("task-trash", "In den Papierkorb", Status::Trash));
+    }
+    Some(menu)
+}
+
+pub fn forms(state: &State, panel: &Panel) -> Option<El> {
+    if let Some(date) = &panel.extra.due {
+        return Some(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    input(date, "panel-due-input", "Fällig am", "JJJJ-MM-TT")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .max_len(10)
+                        .on_edit(|state: &mut State| {
+                            state.panel.as_mut().unwrap().extra.due.as_mut().unwrap()
+                        })
+                        .on_submit(State::panel_date),
+                )
+                .child(ghost(
+                    "panel-date-submit",
+                    "Übernehmen",
+                    None,
+                    State::panel_date,
+                )),
+        );
+    }
+    let fields = panel.extra.answers.as_ref()?;
+    let mut form = tile(col().w_full().padding(12.0).gap(8.0).radius(14.0)).child(label(
+        "Antwortoptionen",
+        META_STRONG,
+        text_1(),
+    ));
+    for (index, field) in fields.iter().enumerate() {
+        let caption = format!("Option {}", index + 1);
+        form = form.child(
+            input(field, &format!("panel-option-{index}"), &caption, &caption)
+                .max_len(120)
+                .on_edit(move |state: &mut State| {
+                    &mut state
+                        .panel
+                        .as_mut()
+                        .unwrap()
+                        .extra
+                        .answers
+                        .as_mut()
+                        .unwrap()[index]
+                })
+                .on_submit(State::panel_answers),
+        );
+    }
+    Some(
+        form.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .flex_wrap()
+                .children((fields.len() < 4).then(|| {
+                    ghost(
+                        "panel-option-add",
+                        "Option hinzufügen",
+                        None,
+                        |state, tx| {
+                            if let Some(fields) = state
+                                .panel
+                                .as_mut()
+                                .and_then(|panel| panel.extra.answers.as_mut())
+                            {
+                                let index = fields.len();
+                                if index < 4 {
+                                    fields.push(TextEdit::default());
+                                    tx.focus(format!("panel-option-{index}"), true);
+                                }
+                            }
+                        },
+                    )
+                }))
+                .child(ghost(
+                    "panel-options-cancel",
+                    "Abbrechen",
+                    None,
+                    |state, tx| {
+                        if let Some(panel) = &mut state.panel {
+                            panel.extra.answers = None;
+                        }
+                        tx.focus("task-more", true);
+                    },
+                ))
+                .child(primary(
+                    state,
+                    "panel-options-submit",
+                    "Speichern",
+                    116.0,
+                    State::panel_answers,
+                )),
+        ),
+    )
+}
+
+pub fn creator(state: &State, task: &Task) -> Option<El> {
+    let actor = state
+        .model
+        .data
+        .as_ref()?
+        .actor(task.creator_id.as_deref(), task.creator.as_deref())?;
+    Some(
+        row()
+            .center_y()
+            .gap(8.0)
+            .child(avatar(Some(actor), 20.0))
+            .child(label(format!("Angelegt von {}", actor.display()), META, text_2()).wrap()),
+    )
+}
+
+pub fn side(state: &State, task: &Task) -> Option<El> {
+    if !crate::composer::is_product(state, task.project.as_deref()) {
+        return None;
+    }
+    let caption = if task.side.as_deref() == Some("sales") {
+        "Seite · Sales"
+    } else {
+        "Seite · Produkt"
+    };
+    let task = task.clone();
+    Some(ghost("field-side", caption, None, move |state, tx| {
+        state.picker = Some(Picker {
+            pick: Pick::PanelSide(task.clone()),
+            selected: 0,
+        });
+        tx.blur();
+    }))
+}
+
+pub fn links(state: &State, panel: &Panel) -> El {
+    let task = &panel.task;
+    let links = task.links.as_deref().unwrap_or_default();
+    let mut group = col().w_full().gap(6.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .child(label("Verknüpft", META_STRONG, text_2()).grow(1.0))
+            .children(panel.extra.link.is_none().then(|| {
+                ghost(
+                    "task-link-add",
+                    "Verknüpfen",
+                    Some(&icons::LINK),
+                    |state, tx| {
+                        if let Some(panel) = &mut state.panel {
+                            panel.extra.link = Some(Default::default());
+                        }
+                        tx.focus("link-query", true);
+                    },
+                )
+            })),
+    );
+    if links.is_empty() && panel.extra.link.is_none() {
+        group = group.child(label("Keine Verknüpfungen.", META, text_3()));
+    }
+    for link in links {
+        let outgoing = link.from == task.num;
+        let other = if outgoing { link.to } else { link.from };
+        let verb = match (link.kind.as_str(), outgoing) {
+            ("blocks", true) => "blockiert",
+            ("blocks", false) => "wird blockiert von",
+            ("duplicates", _) => "doppelt mit",
+            _ => "verbunden mit",
+        };
+        let title = state
+            .model
+            .data
+            .as_ref()
+            .and_then(|data| {
+                data.tasks
+                    .iter()
+                    .chain(&data.done)
+                    .find(|task| task.num == other)
+            })
+            .map_or("", |task| task.title.as_str());
+        let kind = link.kind.clone();
+        let from = link.from;
+        let to = link.to;
+        group = group.child(
+            row()
+                .w_full()
+                .gap(5.0)
+                .center_y()
+                .child(label(verb, META, text_2()))
+                .child(
+                    ghost(
+                        &format!("link-{other}"),
+                        &format!("Z-{other} {title}"),
+                        None,
+                        move |state, tx| {
+                            state.open_task(other, tx);
+                        },
+                    )
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .shrink(),
+                )
+                .child(round(
+                    &format!("unlink-{other}"),
+                    "Verknüpfung entfernen",
+                    &icons::CLOSE,
+                    move |state, tx| {
+                        state.submit(
+                            Edit::Panel(Write::Link {
+                                task: from,
+                                other: to,
+                                kind: kind.clone(),
+                                remove: true,
+                            }),
+                            Submitted::None,
+                            tx,
+                        )
+                    },
+                )),
+        );
+    }
+    if let Some(search) = &panel.extra.link {
+        let mut picker = tile(col().w_full().padding(10.0).gap(6.0).radius(14.0))
+            .child(
+                input(
+                    &search.input,
+                    "link-query",
+                    "Aufgabe suchen oder Z-Nummer",
+                    "Aufgabe suchen oder Z-Nummer",
+                )
+                .on_edit(|state: &mut State| {
+                    &mut state
+                        .panel
+                        .as_mut()
+                        .unwrap()
+                        .extra
+                        .link
+                        .as_mut()
+                        .unwrap()
+                        .input
+                }),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(ghost(
+                        "link-kind",
+                        if search.blocks {
+                            "Blockiert"
+                        } else {
+                            "Verbunden"
+                        },
+                        None,
+                        |state, _| {
+                            if let Some(search) =
+                                state.panel.as_mut().and_then(|p| p.extra.link.as_mut())
+                            {
+                                search.blocks = !search.blocks;
+                            }
+                        },
+                    ))
+                    .child(ghost("link-cancel", "Abbrechen", None, |state, tx| {
+                        if let Some(panel) = &mut state.panel {
+                            panel.extra.link = None;
+                        }
+                        tx.focus("task-link-add", true);
+                    })),
+            );
+        for hit in &search.results {
+            let other = hit.num;
+            if other == task.num
+                || links
+                    .iter()
+                    .any(|link| link.from == other || link.to == other)
+            {
+                continue;
+            }
+            picker = picker.child(ghost(
+                &format!("link-hit-{other}"),
+                &format!("Z-{other} · {}", hit.title),
+                None,
+                move |state, tx| {
+                    state.link_task(other, tx);
+                },
+            ));
+        }
+        picker = picker.children(
+            search
+                .error
+                .as_ref()
+                .map(|message| label(message, META, glut()).wrap()),
+        );
+        group = group.child(picker);
+    }
+    group
+}
+
+pub fn history(state: &State, panel: &Panel) -> El {
+    let open = panel.extra.history.is_some();
+    let mut group = col().w_full().gap(8.0).child(ghost(
+        "task-history",
+        "Verlauf",
+        Some(&icons::HISTORY),
+        move |state, _| {
+            if let Some(panel) = &mut state.panel {
+                if panel.extra.history.take().is_none() {
+                    let num = panel.task.num;
+                    panel.extra.history = Some(Ok(Vec::new()));
+                    state.load(Page::TaskHistory(num));
+                }
+            }
+        },
+    ));
+    match &panel.extra.history {
+        Some(Ok(events)) => {
+            if events.is_empty() {
+                group = group.child(label("Noch kein Verlauf.", META, text_3()));
+            }
+            for event in events {
+                let caption = event.summary.as_deref().unwrap_or(&event.op);
+                let actor = event.actor.as_deref().unwrap_or("System");
+                let when = ago(Some(&event.at)).unwrap_or_default();
+                let id = event.id.clone();
+                let cannot_revert = event.reverts_id.is_some()
+                    || events
+                        .iter()
+                        .any(|other| other.reverts_id.as_deref() == Some(&id))
+                    || (state
+                        .model
+                        .data
+                        .as_ref()
+                        .is_some_and(|data| data.me.agent())
+                        && event.actor_kind.as_deref() != Some("agent"));
+                group = group.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(label(caption, META_STRONG, text_1()).wrap())
+                                .child(label(format!("{actor} · {when}"), META, text_2()).wrap()),
+                        )
+                        .children((!cannot_revert).then(|| {
+                            ghost(
+                                &format!("revert-{id}"),
+                                "Rückgängig machen",
+                                None,
+                                move |state, tx| {
+                                    state.submit(
+                                        Edit::Panel(Write::Revert(id.clone())),
+                                        Submitted::PanelRevert,
+                                        tx,
+                                    );
+                                },
+                            )
+                        })),
+                );
+            }
+        }
+        Some(Err(error)) => group = group.child(label(error.one_line(), META, glut()).wrap()),
+        None => debug_assert!(!open),
+    }
+    group
+}
+
+pub fn run_section(
+    state: &State,
+    result: Option<&crate::api::Result<Vec<Run>>>,
+    team: bool,
+) -> Option<El> {
+    let runs = match result? {
+        Ok(runs) if team || !runs.is_empty() => runs,
+        Ok(_) => return None,
+        Err(error) => return Some(label(error.one_line(), META, glut()).wrap()),
+    };
+    let mut group = col().w_full().gap(8.0).child(section(
+        if team {
+            "Aktive Agent-Läufe"
+        } else {
+            "Agent-Läufe"
+        },
+        None,
+    ));
+    if runs.is_empty() {
+        group = group.child(label("Gerade läuft kein Agent.", META, text_3()));
+    }
+    for run in runs {
+        let (caption, tone) = if run.active && run.cancel_requested_at.is_some() {
+            (
+                if run.executor == "t3" {
+                    "Abbruch angefordert – in T3 stoppen"
+                } else {
+                    "Abbruch angefragt"
+                },
+                bernstein(),
+            )
+        } else if run.active {
+            ("Läuft", hex(SCHIMMER[0]))
+        } else {
+            match run.state.as_str() {
+                "succeeded" => ("Zur Freigabe", glut()),
+                "blocked" => ("Blockiert", bernstein()),
+                "needs_input" => ("Wartet auf Antwort", glut()),
+                "cancelled" => ("Abgebrochen", text_3()),
+                "lost" => ("Verbindung verloren", text_3()),
+                _ => ("Lease abgelaufen", text_3()),
+            }
+        };
+        let can_cancel = run.active
+            && run.cancel_requested_at.is_none()
+            && state
+                .model
+                .data
+                .as_ref()
+                .is_some_and(|data| !data.me.agent() || data.me.handle == run.handle);
+        let id = run.id.clone();
+        let mut item = tile(col().w_full().padding(10.0).gap(5.0).radius(12.0));
+        if team {
+            let num = run.task;
+            item = item.child(ghost(
+                &format!("open-run-{}", run.id),
+                &format!("Z-{num} · {}", run.title),
+                None,
+                move |state, tx| state.open_task(num, tx),
+            ));
+        }
+        item = item.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .flex_wrap()
+                .center_y()
+                .child(bead(tone, 7.0))
+                .child(label(caption, META, tone))
+                .child(label(&run.handle, MONO, text_2()))
+                .children(ago(Some(&run.started_at)).map(|when| label(when, META, text_3())))
+                .child(el().grow(1.0))
+                .children(can_cancel.then(|| {
+                    ghost(
+                        &format!("cancel-run-{id}"),
+                        "Abbrechen",
+                        None,
+                        move |state, tx| {
+                            state.submit(
+                                Edit::Panel(Write::CancelRun(id.clone())),
+                                Submitted::PanelRun,
+                                tx,
+                            )
+                        },
+                    )
+                })),
+        );
+        if let Some(evidence) = &run.evidence {
+            item = item.child(label(evidence, META, text_2()).wrap().selectable(true));
+        }
+        if let Some(url) = run
+            .url
+            .as_ref()
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .cloned()
+        {
+            item = item.child(ghost(
+                &format!("run-pr-{}", run.id),
+                "Pull Request",
+                Some(&icons::EXTERNAL),
+                move |state, tx| state.open_url(&url, tx),
+            ));
+        }
+        group = group.child(item);
+    }
+    Some(group)
+}
