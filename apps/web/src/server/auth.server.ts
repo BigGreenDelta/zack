@@ -1,4 +1,9 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import { setResponseHeaders } from "@tanstack/react-start/server";
 import {
   actorForUser,
@@ -16,7 +21,7 @@ import { createAuthMiddleware } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, like, lt, sql } from "drizzle-orm";
 import { MailError, sendSignIn } from "./mail.server";
 import { getRuntime } from "./runtime.server";
 
@@ -47,14 +52,17 @@ const linkSeconds = 300;
 const secureCookies = () =>
   (process.env.BETTER_AUTH_URL ?? "").startsWith("https:");
 /**
- * The browser that asked for a sign-in link keeps a cookie bound to it. Only
- * that browser signs in on opening the link, so a mail scanner that fetches
- * it, or anyone the mail is forwarded to, signs in nobody and uses nothing.
+ * The browser that asks for a sign-in link gets a random secret in a cookie;
+ * the server keeps only its hash, next to the link's token. Nothing in the
+ * mail reveals the secret, so a forwarded link or a mail scanner signs in
+ * nobody, and only that browser's click on the landing page uses the link.
  */
 export const linkCookie = () =>
   secureCookies() ? "__Host-zack-link" : "zack-link";
-const binding = (token: string) =>
-  createHash("sha256").update(`zack-link:${token}`).digest("base64url");
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("base64url");
+/** Where the hash of the browser secret lives, beside Better Auth's own rows. */
+const linkKey = (token: string) => `zack-link:${digest(token)}`;
 /** Only same-site paths: an open redirect would hand the session elsewhere. */
 export const safeNext = (next: string | null | undefined) =>
   next?.startsWith("/") && !next.startsWith("//") && !next.includes("\\")
@@ -186,7 +194,22 @@ function createAuth(
           const code = await auth.api.createVerificationOTP({
             body: { email, type: "sign-in" },
           });
-          ctx?.setCookie(linkCookie(), binding(token), {
+          const browser = randomBytes(32).toString("base64url");
+          await db
+            .delete(schema.verification)
+            .where(
+              and(
+                like(schema.verification.identifier, "zack-link:%"),
+                lt(schema.verification.expiresAt, new Date()),
+              ),
+            );
+          await db.insert(schema.verification).values({
+            id: randomUUID(),
+            identifier: linkKey(token),
+            value: digest(browser),
+            expiresAt: new Date(Date.now() + linkSeconds * 1000),
+          });
+          ctx?.setCookie(linkCookie(), browser, {
             httpOnly: true,
             secure: secureCookies(),
             sameSite: "lax",
@@ -291,34 +314,84 @@ function readCookie(request: Request, name: string) {
 const sameValue = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
+/** Form posts count only from Zack's own pages. */
+function sameOrigin(request: Request) {
+  const site = new URL(process.env.BETTER_AUTH_URL ?? request.url).origin;
+  return request.headers.get("origin") === site;
+}
+
+/** Whether this browser asked for this link, within the last five minutes. */
+async function linkBound(request: Request, token: string) {
+  const secret = readCookie(request, linkCookie());
+  if (!token || !secret) return false;
+  const { db } = await getRuntime();
+  const row = await db.query.verification.findFirst({
+    where: and(
+      eq(schema.verification.identifier, linkKey(token)),
+      gt(schema.verification.expiresAt, new Date()),
+    ),
+  });
+  return !!row && sameValue(row.value, digest(secret));
+}
+
 /**
- * GET /login/link: signs in when this is the browser that asked for the link
- * and returns the redirect with the session. Anywhere else (a mail scanner,
- * a phone, a forwarded mail) it returns null and the token stays unused.
+ * GET /login/link only shows a page: a button for the browser that asked,
+ * a pointer to the code anywhere else. Reading it uses nothing.
+ */
+export async function linkState(request: Request, token: string) {
+  privatePage();
+  return { bound: await linkBound(request, token) };
+}
+
+/**
+ * POST /login/link from the landing page's button: signs in once, and only
+ * the browser that asked. A fetch of the mailed address (a scanner, a
+ * preview, even in that browser) is a GET and returns null here.
  */
 export async function linkSignIn(request: Request) {
-  const url = new URL(request.url);
-  const token = url.searchParams.get("token") ?? "";
-  const bound = readCookie(request, linkCookie());
-  if (!token || !bound || !sameValue(bound, binding(token))) return null;
-  const next = safeNext(url.searchParams.get("next"));
+  if (request.method !== "POST") return null;
+  if (!sameOrigin(request)) return new Response("Forbidden", { status: 403 });
+  const form = await request.formData().catch(() => null);
+  const token = String(form?.get("token") ?? "");
+  const next = safeNext(String(form?.get("next") ?? "/"));
+  const expired = `/login?link=abgelaufen${next === "/" ? "" : `&next=${encodeURIComponent(next)}`}`;
+  const clear = `${linkCookie()}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secureCookies() ? "; Secure" : ""}`;
+  const headers = new Headers(noReferrer);
+  headers.append("set-cookie", clear);
+  // Claiming the binding and checking it is one statement, so two clicks
+  // racing each other cannot both get through.
+  const secret = readCookie(request, linkCookie());
+  const { db } = await getRuntime();
+  const claimed =
+    token && secret
+      ? await db
+          .delete(schema.verification)
+          .where(
+            and(
+              eq(schema.verification.identifier, linkKey(token)),
+              eq(schema.verification.value, digest(secret)),
+              gt(schema.verification.expiresAt, new Date()),
+            ),
+          )
+          .returning({ id: schema.verification.id })
+      : [];
+  if (!claimed.length) {
+    headers.set("location", expired);
+    return new Response(null, { status: 303, headers });
+  }
   const response = await (await getAuth()).api.magicLinkVerify({
-    query: {
-      token,
-      callbackURL: next,
-      errorCallbackURL: `/login?link=abgelaufen${next === "/" ? "" : `&next=${encodeURIComponent(next)}`}`,
-    },
+    query: { token, callbackURL: next, errorCallbackURL: expired },
     headers: request.headers,
     asResponse: true,
   });
-  const headers = new Headers(response.headers);
-  headers.append(
-    "set-cookie",
-    `${linkCookie()}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secureCookies() ? "; Secure" : ""}`,
-  );
+  for (const [key, value] of response.headers)
+    if (key === "set-cookie") continue;
+    else headers.set(key, value);
+  for (const cookie of response.headers.getSetCookie())
+    headers.append("set-cookie", cookie);
   for (const [key, value] of Object.entries(noReferrer))
     headers.set(key, value);
-  return new Response(null, { status: response.status, headers });
+  return new Response(null, { status: 303, headers });
 }
 
 /**

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { callOp, EventBus, type InvitationMail, schema as s } from "@zack/core";
 import { createTestDb } from "@zack/core/testing";
 import { eq, sql } from "drizzle-orm";
@@ -68,7 +69,8 @@ const cookies = (response: Response) =>
     .map((line) => line.split(";")[0])
     .filter((pair) => !pair.endsWith("="))
     .join("; ");
-const session = (response: Response) =>
+const session = (response: Response | null | undefined) =>
+  !!response &&
   response.headers
     .getSetCookie()
     .some((line) => /session_token=[^;]+/.test(line));
@@ -84,10 +86,34 @@ async function askForLink(
   if (!mail?.url) throw new Error("No link was mailed.");
   return { browser: cookies(response), mail, url: mail.url };
 }
-const open = (url: string, cookie = "") =>
+const tokenOf = (url: string) => new URL(url).searchParams.get("token") ?? "";
+/** What a mail scanner or a link preview does: fetch the mailed address. */
+const fetchLink = (url: string, cookie = "") =>
   auth.linkSignIn(new Request(url, { headers: cookie ? { cookie } : {} }));
+/** The landing page's button: a POST of the token back to the page. */
+const click = (url: string, cookie = "", from: string | null = origin) =>
+  auth.linkSignIn(
+    new Request(`${origin}/login/link`, {
+      method: "POST",
+      headers: {
+        ...(from ? { origin: from } : {}),
+        ...(cookie ? { cookie } : {}),
+      },
+      body: new URLSearchParams({
+        token: tokenOf(url),
+        next: new URL(url).searchParams.get("next") ?? "/",
+      }),
+    }),
+  );
+const bound = async (url: string, cookie = "") =>
+  (
+    await auth.linkState(
+      new Request(url, { headers: cookie ? { cookie } : {} }),
+      tokenOf(url),
+    )
+  ).bound;
 
-it("mails one link and the code, and the link signs in once, in the asking browser", async () => {
+it("mails one link and the code, and the page's button signs in once, in the asking browser", async () => {
   const { browser, mail, url } = await askForLink();
   expect(mail).toMatchObject({ to: "allowed@example.test" });
   expect(mail.code).toMatch(/^\d{6}$/);
@@ -95,49 +121,76 @@ it("mails one link and the code, and the link signs in once, in the asking brows
     /^http:\/\/localhost:4310\/login\/link\?token=[^&]+&next=%2Fteam$/,
   );
   expect(browser).toMatch(/zack-link=/);
+  expect(await bound(url, browser)).toBe(true);
 
-  const signedIn = await open(url, browser);
-  expect(signedIn?.status).toBe(302);
+  const signedIn = await click(url, browser);
+  expect(signedIn?.status).toBe(303);
   expect(signedIn?.headers.get("location")).toBe(`${origin}/team`);
   expect(signedIn?.headers.get("referrer-policy")).toBe("no-referrer");
-  expect(signedIn && session(signedIn)).toBe(true);
+  expect(session(signedIn)).toBe(true);
 
-  const again = await open(url, browser);
+  const again = await click(url, browser);
   expect(again?.headers.get("location")).toMatch(/\/login\?link=abgelaufen/);
-  expect(again && session(again)).toBe(false);
+  expect(session(again)).toBe(false);
 });
 
-it("lets a mail scanner fetch the link without using it or signing anyone in", async () => {
+it("uses nothing when the link is only fetched, even in the asking browser", async () => {
   const { browser, url } = await askForLink();
-  // The scanner has no cookie, or the wrong one.
-  expect(await open(url)).toBeNull();
-  expect(await open(url, "zack-link=forged")).toBeNull();
+  // A preview in the same browser sends its cookies, but it does not click.
+  expect(await fetchLink(url, browser)).toBeNull();
+  expect(await fetchLink(url)).toBeNull();
+  const signedIn = await click(url, browser);
+  expect(session(signedIn)).toBe(true);
+});
+
+it("leaves a forwarded link useless in any other browser", async () => {
+  const { browser, url } = await askForLink();
+  const token = tokenOf(url);
+  // Whatever can be computed from the mail alone does not count.
+  const derived = `zack-link=${createHash("sha256").update(`zack-link:${token}`).digest("base64url")}`;
+  for (const cookie of ["", "zack-link=forged", derived]) {
+    expect(await bound(url, cookie)).toBe(false);
+    const attempt =
+      (await fetchLink(url, cookie)) ?? (await click(url, cookie));
+    expect(session(attempt)).toBe(false);
+  }
   // Better Auth's own verify endpoint is closed to HTTP.
-  const token = new URL(url).searchParams.get("token") ?? "";
   const direct = await api(
     `/magic-link/verify?token=${encodeURIComponent(token)}&callbackURL=/`,
   );
   expect(direct.status).toBe(404);
   expect(session(direct)).toBe(false);
   // The person's own click still works afterwards.
-  const signedIn = await open(url, browser);
-  expect(signedIn && session(signedIn)).toBe(true);
+  const signedIn = await click(url, browser);
+  expect(session(signedIn)).toBe(true);
+});
+
+it("takes the click only from the page's own origin", async () => {
+  const { browser, url } = await askForLink();
+  for (const from of ["https://elsewhere.example", null]) {
+    const refused = await click(url, browser, from);
+    expect(refused?.status).toBe(403);
+  }
+  const signedIn = await click(url, browser);
+  expect(session(signedIn)).toBe(true);
 });
 
 it("binds the browser to the newest link only", async () => {
   const first = await askForLink();
   const second = await askForLink();
-  expect(await open(first.url, second.browser)).toBeNull();
-  const signedIn = await open(second.url, second.browser);
-  expect(signedIn && session(signedIn)).toBe(true);
+  const old = await click(first.url, second.browser);
+  expect(session(old)).toBe(false);
+  const signedIn = await click(second.url, second.browser);
+  expect(session(signedIn)).toBe(true);
 });
 
 it("expires the link after five minutes", async () => {
   const { browser, url } = await askForLink();
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 6 * 60_000 });
-  const late = await open(url, browser);
+  expect(await bound(url, browser)).toBe(false);
+  const late = await click(url, browser);
   expect(late?.headers.get("location")).toMatch(/\/login\?link=abgelaufen/);
-  expect(late && session(late)).toBe(false);
+  expect(session(late)).toBe(false);
 });
 
 it("keeps only same-site destinations", async () => {

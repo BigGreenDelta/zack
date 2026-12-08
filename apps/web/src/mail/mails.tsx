@@ -14,7 +14,7 @@ type Base = { lang: Language; origin: string };
 const host = (origin: string) => new URL(origin).host;
 
 /**
- * Sign-in: one button that signs in with one click and, below it, the code
+ * Sign-in: one button to the sign-in page and, below it, the code
  * for the desktop app and other devices. Without a link (the desktop app
  * asked) it is the code alone.
  */

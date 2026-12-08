@@ -12,13 +12,13 @@ type Phrase<P = undefined> = Record<
 const signIn = {
   subject: { en: "Sign in to Zack", de: "Bei Zack anmelden" },
   preview: {
-    en: ({ code }) => `One click and you’re in. Or use the code ${code}.`,
-    de: ({ code }) => `Ein Klick und du bist drin. Oder nimm den Code ${code}.`,
+    en: ({ code }) => `Your link to sign in, or the code ${code}.`,
+    de: ({ code }) => `Dein Link zum Anmelden, oder der Code ${code}.`,
   },
   heading: { en: "Sign in to Zack", de: "Bei Zack anmelden" },
   lede: {
-    en: "One click and you’re in. The link works for five minutes, in the browser where you asked for it.",
-    de: "Ein Klick und du bist drin. Der Link gilt fünf Minuten, in dem Browser, in dem du ihn angefordert hast.",
+    en: "The link works for five minutes, in the browser where you asked for it.",
+    de: "Der Link gilt fünf Minuten, in dem Browser, in dem du ihn angefordert hast.",
   },
   action: { en: "Sign in", de: "Anmelden" },
   codeLabel: { en: "Or enter this code", de: "Oder gib diesen Code ein" },

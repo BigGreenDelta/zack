@@ -20,6 +20,11 @@ export const access = {
     title: "Hier klappt der Link nicht",
     body: "Er gilt fünf Minuten und nur in dem Browser, in dem du ihn angefordert hast. Gib dort den Code aus der Mail ein oder fordere hier einen neuen Link an.",
     action: "Hier anmelden",
+    /** The asking browser: one more click, so no preview can use the link. */
+    confirmTitle: "Bei Zack anmelden",
+    confirmBody:
+      "Noch ein Klick. So kann kein Vorschau-Programm den Link für dich verbrauchen.",
+    confirmAction: "Anmelden",
   },
   /**
    * The page the invitation's button opens. It speaks the invitation's
