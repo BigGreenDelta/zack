@@ -155,6 +155,7 @@ export async function runNotify(
         .where(eq(schema.request.id, item.requestId));
       if (
         !row ||
+        row.stoppedAt ||
         row.answeredAt ||
         ((row.prompt || row.targetId) && Date.parse(row.deadline) <= Date.now())
       )

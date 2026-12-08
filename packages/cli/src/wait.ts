@@ -247,6 +247,10 @@ export async function waitForAnswer(
           )
             return {
               id,
+              ...(row.question.withdrawal && {
+                state: "withdrawn",
+                withdrawn: row.question.withdrawal,
+              }),
               status: row.status,
               answer:
                 row.selections ??
