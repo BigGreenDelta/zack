@@ -415,16 +415,21 @@ const list = defineOp({
   },
 });
 
-async function clearInbox(ctx: RunContext, id: string) {
+async function clearInbox(ctx: RunContext, id: string, irreversible = false) {
   const [item] = await ctx.db
     .select()
     .from(inboxItem)
     .where(eq(inboxItem.requestId, id));
   if (item && !item.clearedAt)
-    await ctx.audit.update("inbox_item", item, {
-      clearedAt: ctx.now.toISOString(),
-      action: "answered",
-    });
+    await ctx.audit.update(
+      "inbox_item",
+      item,
+      {
+        clearedAt: ctx.now.toISOString(),
+        action: "answered",
+      },
+      irreversible,
+    );
 }
 
 export async function closeTaskRequests(ctx: RunContext, taskId: string) {
@@ -443,14 +448,19 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
     );
   const now = ctx.now.toISOString();
   for (const row of active) {
-    await ctx.audit.update("request", row, {
-      closedAt: now,
-      answeredAt: row.answeredAt ?? now,
-      answer: row.answeredAt
-        ? row.answer
-        : "Die Aufgabe wurde in den Papierkorb gelegt.",
-    });
-    await clearInbox(ctx, row.id);
+    await ctx.audit.update(
+      "request",
+      row,
+      {
+        closedAt: now,
+        answeredAt: row.answeredAt ?? now,
+        answer: row.answeredAt
+          ? row.answer
+          : "Die Aufgabe wurde in den Papierkorb gelegt.",
+      },
+      true,
+    );
+    await clearInbox(ctx, row.id, true);
   }
 }
 

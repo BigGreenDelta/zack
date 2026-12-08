@@ -632,7 +632,7 @@ it("closes actionable requests when their task is trashed and retains their hist
     id: reviewed.id,
     verdict: "yes",
   });
-  await callOp(ctx(owner, hour), "task.status", {
+  const trashed = await invokeOpWithEvents(ctx(owner, hour), "task.status", {
     id: task.num,
     status: "trash",
   });
@@ -655,10 +655,14 @@ it("closes actionable requests when their task is trashed and retains their hist
       closedAt: expect.any(String),
     }),
   );
-  await callOp(ctx(owner, hour), "task.restore", {
-    id: task.num,
-    reason: "Restore for editing",
+  await callOp(ctx(owner, hour), "history.revert", {
+    id: trashed.events?.[0] ?? "",
   });
+  const restored = await callOp(ctx(owner, hour), "task.get", { id: task.num });
+  expect(restored.status).not.toBe("trash");
+  expect(
+    (await callOp(ctx(receiver, hour), "prime", {})).handoffs ?? [],
+  ).not.toContainEqual(expect.objectContaining({ id: hand.id }));
   await expect(
     callOp(ctx(requester, hour), "request.consume", {
       id: reviewed.id,
