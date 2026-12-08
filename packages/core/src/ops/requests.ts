@@ -1173,6 +1173,16 @@ export async function rerouteUnavailableHandoffs(
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
         requestTaskAvailable(request.taskId),
+        // An active run or its recovery card owns this work. Clearing the route here
+        // would discard the original request before the owner can choose a successor.
+        sql`not exists (
+          select 1 from ${task} work
+          where work.id::text = ${request.handoff}->>'workTaskId' and
+            (work.uncertain_run_id is not null or exists (
+              select 1 from ${agentRun} active where active.task_id=work.id
+                and active.ended_at is null and active.state in ('running','needs_input')
+            ))
+        )`,
         sql`not exists (
         select 1 from ${actor} target where target.id = ${request.targetId} and target.disabled_at is null
           and ${recentlyConnected(ctx, sql`target.id`)}

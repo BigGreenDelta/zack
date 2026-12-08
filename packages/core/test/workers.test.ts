@@ -896,7 +896,11 @@ it("dispatches only the released same-owner handoff with its frozen instructions
 });
 
 it("dispatches a released cross-owner handoff, recovers it to an authorized replacement and rejects yesterday's grant", async () => {
+  // Run a day after the shared worker fixtures: only this heartbeat may keep the route alive.
+  const tick = (actor: OpContext["actor"], seconds = 0) =>
+    ctx(actor, 86400 + seconds);
   const pulse = await machine();
+  await callOp(tick(agent), "worker.pulse", pulse);
   const next = { ...pulse, workerId: randomUUID() };
   const [outside] = await database.db
     .insert(schema.actor)
@@ -919,20 +923,20 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     why: "Die Prüfung fehlt.",
     done: "Prüfung protokolliert.",
     form: "text" as const,
-    deadline: at(90000).toISOString(),
+    deadline: at(86400 + 90000).toISOString(),
   };
   const profile = { description: "Prüfung", tags: ["checks"] };
-  await callOp(ctx(owner), "agent.profile", {
+  await callOp(tick(owner), "agent.profile", {
     agent: agent.handle,
     ...profile,
   });
-  await callOp(ctx(owner), "agent.profile", {
+  await callOp(tick(owner), "agent.profile", {
     agent: other.handle,
     ...profile,
   });
-  const held = await callOp(ctx(sender, 1), "request.handoff", input);
+  const held = await callOp(tick(sender, 1), "request.handoff", input);
   expect(held.handoff?.workTaskNumber).toBeUndefined();
-  const once = await callOp(ctx(owner, 2), "request.decide", {
+  const once = await callOp(tick(owner, 2), "request.decide", {
     id: held.id,
     decision: "once",
   });
@@ -946,15 +950,15 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     repo: "/fixture",
     baseCommit: "a".repeat(40),
   };
-  const run = await callOp(ctx(agent, 3), "run.start", start);
+  const run = await callOp(tick(agent, 3), "run.start", start);
   expect(run.instructions.handoff?.fromAgentId).toBe(sender.id);
-  await callOp(ctx(agent, 4), "run.heartbeat", {
+  await callOp(tick(agent, 4), "run.heartbeat", {
     id: run.id,
     runner: run.runner,
     turnLeaseId: run.turnLeaseId ?? undefined,
     launch: true,
   });
-  await callOp(ctx(agent, 5), "task.stand", {
+  await callOp(tick(agent, 5), "task.stand", {
     id: child,
     goal: "Prüfen",
     done: "Begonnen",
@@ -962,32 +966,32 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     where: "Branch",
     open: "Test",
   });
-  await callOp(ctx(other, 44), "worker.pulse", next);
-  await callOp(ctx(owner, 46), "sweep", {});
+  await callOp(tick(other, 44), "worker.pulse", next);
+  await callOp(tick(owner, 46), "sweep", {});
   const card = (
-    await callOp(ctx(owner, 46), "request.list", { task: child })
+    await callOp(tick(owner, 46), "request.list", { task: child })
   ).requests.find((r) => r.recoveryRunId === run.id);
   if (!card) throw Error("missing recovery card");
-  await callOp(ctx(owner, 46), "agent.profile", {
+  await callOp(tick(owner, 46), "agent.profile", {
     agent: other.handle,
     ...profile,
     tags: [],
   });
   await expect(
-    callOp(ctx(owner, 47), "request.answer", {
+    callOp(tick(owner, 47), "request.answer", {
       id: card.id,
       reply: `@${other.handle}`,
     }),
   ).rejects.toThrow("capability");
-  await callOp(ctx(owner, 47), "agent.profile", {
+  await callOp(tick(owner, 47), "agent.profile", {
     agent: other.handle,
     ...profile,
   });
-  await callOp(ctx(owner, 48), "request.answer", {
+  await callOp(tick(owner, 48), "request.answer", {
     id: card.id,
     reply: `@${other.handle}`,
   });
-  const resumed = await callOp(ctx(other, 49), "run.start", {
+  const resumed = await callOp(tick(other, 49), "run.start", {
     ...start,
     workerId: next.workerId,
     runner: next.workerId,
@@ -1003,39 +1007,39 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     runner: resumed.runner,
     turnLeaseId: resumed.turnLeaseId ?? undefined,
   };
-  await callOp(ctx(other, 50), "run.heartbeat", { ...turn, launch: true });
-  await callOp(ctx(other, 51), "run.finish", {
+  await callOp(tick(other, 50), "run.heartbeat", { ...turn, launch: true });
+  await callOp(tick(other, 51), "run.finish", {
     ...turn,
     outcome: "done",
     bullets: ["Geprüft."],
     evidence: "Beleg abgelegt.",
   });
   expect(
-    await callOp(ctx(sender, 52), "request.wait", { id: held.id, seconds: 0 }),
+    await callOp(tick(sender, 52), "request.wait", { id: held.id, seconds: 0 }),
   ).toMatchObject({ answer: "Geprüft." });
 
-  await callOp(ctx(agent, 53), "worker.pulse", pulse);
-  await callOp(ctx(owner, 53), "agent.profile", {
+  await callOp(tick(agent, 53), "worker.pulse", pulse);
+  await callOp(tick(owner, 53), "agent.profile", {
     ...profile,
     agent: agent.handle,
     shared: [{ ownerId: outside.id, tag: "checks" }],
   });
-  const standing = await callOp(ctx(sender, 54), "request.handoff", input);
+  const standing = await callOp(tick(sender, 54), "request.handoff", input);
   expect(standing.decision).toBe("standing");
   const queued = standing.handoff?.workTaskNumber;
   if (!queued) throw Error("missing standing worker task");
   expect(
-    (await callOp(ctx(agent, 55), "worker.queue", workerId(pulse))).tasks.map(
+    (await callOp(tick(agent, 55), "worker.queue", workerId(pulse))).tasks.map(
       (t) => t.num,
     ),
   ).toContain(queued);
-  await callOp(ctx(agent, 50400), "worker.pulse", pulse);
+  await callOp(tick(agent, 50400), "worker.pulse", pulse);
   expect(
     (
-      await callOp(ctx(agent, 50400), "worker.queue", workerId(pulse))
+      await callOp(tick(agent, 50400), "worker.queue", workerId(pulse))
     ).tasks.map((t) => t.num),
   ).not.toContain(queued);
   await expect(
-    callOp(ctx(agent, 50400), "run.start", { ...start, task: queued }),
+    callOp(tick(agent, 50400), "run.start", { ...start, task: queued }),
   ).rejects.toThrow();
-});
+}, 30000);
