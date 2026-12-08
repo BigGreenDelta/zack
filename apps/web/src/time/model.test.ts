@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calendarLayout, moveCalendar } from "./calendar";
+import { calendarLayout, calendarTicks, moveCalendar } from "./calendar";
 import {
   dateTime,
   durationInput,
@@ -54,10 +54,17 @@ describe("Zeit browser helpers", () => {
       ["c", 0, 1],
     ]);
     const { start, end } = spring.blocks[0];
-    expect(moveCalendar(start, end, spring, next, 900000)).toEqual({
-      start: next.start + start - spring.start + 900000,
-      end: next.start + end - spring.start + 900000,
+    expect(
+      moveCalendar(start, end, spring, next, 900000, "Europe/Berlin", true),
+    ).toEqual({
+      start: Date.parse("2026-03-30T10:15:00+02:00"),
+      end: Date.parse("2026-03-30T11:15:00+02:00"),
     });
+    expect(
+      calendarTicks(spring, "Europe/Berlin")
+        .slice(1, 4)
+        .map(({ label }) => label),
+    ).toEqual(["01:00", "03:00", "04:00"]);
     expect(() => dateTime("2026-03-29T02:15", "Europe/Berlin")).toThrow(
       "Zeitumstellung",
     );
