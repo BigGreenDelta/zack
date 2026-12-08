@@ -198,12 +198,13 @@ export async function notify(
     | "answered",
   actorId: string | null,
   commentId?: string,
+  initiatorId = ctx.actor.id,
 ) {
   if (!actorId) return;
   const push = ctx.push ?? configuredPush;
   if (
     push &&
-    actorId !== ctx.actor.id &&
+    actorId !== initiatorId &&
     kind !== "expiry" &&
     kind !== "answer"
   ) {

@@ -108,8 +108,9 @@ export async function createTask(
       status?: "draft" | "todo" | "backlog";
       confirmed?: boolean;
     },
-  sourceId?: string,
+  source?: { id: string; extractorId?: string },
 ) {
+  const sourceId = source?.id;
   checkText(ctx, "title", input.title, !!sourceId);
   checkText(ctx, "body", input.body, !!sourceId);
   const project = input.project ? await getProject(ctx, input.project) : null;
@@ -149,6 +150,8 @@ export async function createTask(
       task,
       "draft",
       sourceId ? ctx.actor.id : await reviewers(ctx, task),
+      undefined,
+      source?.extractorId,
     );
   } else {
     await notifyAssignment(ctx, task);
@@ -729,8 +732,31 @@ const answer = defineOp({
     });
     await addComment(ctx, changed, { kind: "answer", body: answer });
     await clearTaskInbox(ctx, changed, "answer", "answered");
-    if (task.answer !== answer)
-      await notify(ctx, changed, "answered", task.creatorId);
+    if (task.answer !== answer) {
+      // An update can also create a suggestion, making the comment its primary audit entity.
+      const [question] = await ctx.db
+        .select({ actorId: s.event.actorId })
+        .from(s.event)
+        .where(
+          and(
+            eq(s.event.op, "task.update"),
+            sql`exists (
+            select 1 from jsonb_array_elements(${s.event.changes}) as change
+            where change->>'entity' = 'task' and change->>'id' = ${task.id}
+              and change->'after'->'options' = ${JSON.stringify(task.options)}::jsonb
+              and change->'before'->'options' is distinct from change->'after'->'options'
+          )`,
+          ),
+        )
+        .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
+        .limit(1);
+      await notify(
+        ctx,
+        changed,
+        "answered",
+        question?.actorId ?? task.creatorId,
+      );
+    }
     return changed;
   },
 });

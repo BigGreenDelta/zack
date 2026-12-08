@@ -87,10 +87,7 @@ self.addEventListener("notificationclick", (event) => {
           (client) => new URL(client.url).origin === self.location.origin,
         );
       if (window) {
-        const updated =
-          window.url === url
-            ? window
-            : await window.navigate(url).catch(() => null);
+        const updated = await window.navigate(url).catch(() => null);
         if (updated) {
           await updated.focus().catch(() => undefined);
           return;

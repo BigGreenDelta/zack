@@ -103,6 +103,7 @@ async function processSource(ctx: OpContext, source: Source) {
   activeJobs.add(key);
 
   async function finish(result?: ExtractionResult, error?: string) {
+    const afterCommit: ((db: Db) => Promise<void>)[] = [];
     const events = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
         .select()
@@ -120,7 +121,7 @@ async function processSource(ctx: OpContext, source: Source) {
         op: "source.ingest",
         at: now.toISOString(),
       });
-      const run = { ...ctx, now, db, audit, afterCommit: [] };
+      const run = { ...ctx, now, db, audit, afterCommit };
       const meta = { ...current.meta };
       delete meta.processingStartedAt;
       if (result) {
@@ -218,7 +219,7 @@ async function processSource(ctx: OpContext, source: Source) {
               weight,
               priority: draft.priority,
             },
-            source.id,
+            { id: source.id, extractorId: aiActor?.id },
           );
           if (project) linkedProjects.add(project.slug);
           if (aiActor)
@@ -326,6 +327,7 @@ async function processSource(ctx: OpContext, source: Source) {
       return audit.events;
     });
     ctx.bus?.publish(events);
+    startJobs(afterCommit, ctx);
   }
 
   try {
