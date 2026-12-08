@@ -3,6 +3,8 @@ import {
   getTableColumns,
   type InferInsertModel,
   type InferSelectModel,
+  is,
+  SQL,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import type { LiveEvent } from "./contract.ts";
@@ -174,10 +176,13 @@ export class Audit {
   }
 
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
-    const { entity, id, before, after } = change;
+    const { entity, id } = change;
     if (entity === "push_subscription")
       conflict("Manage push devices through the push operations.");
     const table: Identifiable = tables[entity];
+    const columns = getTableColumns(table);
+    const before = keepCurrentColumns(change.before, columns);
+    const after = keepCurrentColumns(change.after, columns);
     const [current] = await this.db
       .select()
       .from(table)
@@ -202,7 +207,11 @@ export class Audit {
       if (perField) {
         for (const key of fields)
           if (!sameSnapshot(actual[key], after[key])) changed();
-        values = Object.fromEntries(fields.map((key) => [key, before[key]]));
+        values = Object.fromEntries(
+          fields
+            .filter((key) => Object.hasOwn(before, key))
+            .map((key) => [key, before[key]]),
+        );
         values.updatedAt = this.identity.at;
         if (entity === "doc") {
           values.updatedAt = new Date(
@@ -213,7 +222,7 @@ export class Audit {
           ).toISOString();
           values.updatedBy = this.identity.actorId ?? actual.updatedBy;
         }
-      } else if (!sameSnapshot(actual, after)) changed();
+      } else if (!matchesRecordedRow(actual, after, columns)) changed();
       const [row] = await this.db
         .update(table)
         .set(values)
@@ -223,7 +232,7 @@ export class Audit {
       return;
     }
 
-    if (!sameSnapshot(actual, after)) changed();
+    if (!matchesRecordedRow(actual, after, columns)) changed();
     if (!before) {
       if (entity === "file") {
         // Keep the bytes available to undo an upload revert without copying them into history.
@@ -239,12 +248,35 @@ export class Audit {
       }
       return;
     }
-    const [row] = await this.db
-      .insert(table)
-      .values(before)
-      .returning(getTableColumns(table));
+    const [row] = await this.db.insert(table).values(before).returning(columns);
     this.remember(entity, null, row);
   }
+}
+
+function keepCurrentColumns(
+  recorded: s.Snapshot | null,
+  columns: Record<string, AnyPgColumn>,
+) {
+  if (!recorded) return null;
+  return Object.fromEntries(
+    Object.entries(recorded).filter(([key]) => Object.hasOwn(columns, key)),
+  );
+}
+
+function matchesRecordedRow(
+  actual: s.Snapshot | null,
+  recorded: s.Snapshot | null,
+  columns: Record<string, AnyPgColumn>,
+) {
+  if (!actual || !recorded) return actual === recorded;
+  const expected = { ...recorded };
+  // Use the audited row's keys so deliberately excluded columns stay excluded.
+  for (const key of Object.keys(actual)) {
+    if (Object.hasOwn(expected, key)) continue;
+    const value = columns[key].default;
+    expected[key] = is(value, SQL) ? null : (value ?? null);
+  }
+  return sameSnapshot(actual, expected);
 }
 
 function sameSnapshot(left: unknown, right: unknown): boolean {
