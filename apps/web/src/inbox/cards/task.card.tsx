@@ -313,15 +313,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         }),
       ];
     } else if (question?.length) {
-      // A task's answers carry no recommendation. The one case with an answer
-      // to designate is a single option: Enter and Right send it, as on a
-      // request question. With several, Enter opens the details and the
-      // person picks with 1 to 4.
-      const only = question.length === 1;
+      // A task's answers carry no recommendation (the API takes two or more
+      // plain options), so there is no answer to designate: Enter opens the
+      // details and the person picks with 1 to 4, as the keys document says.
       options = question.map((answer) => ({
         label: answer,
-        tone: only ? ("primary" as const) : undefined,
-        swipe: only ? ("right" as const) : undefined,
         run: () =>
           actions.run({
             task,
