@@ -19,6 +19,7 @@ import {
 } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { docQuery, takeDocFocus, useWikiActions } from "./actions";
+import { DocMemoryBottom, DocMemoryTop } from "./DocMemory";
 import { useSections } from "./DocTree";
 import { serializeMarkdown } from "./editor/extensions";
 import { StaticDoc, useWikiEditor } from "./editor/useWikiEditor";
@@ -167,13 +168,20 @@ function DocView({
           latestTitle.current = saved.title;
           setTitle(saved.title);
         }
-        base.current = saved;
+        const merged: DocDetail = {
+          ...base.current,
+          ...saved,
+        };
+        base.current = merged;
         savedMarkdown.current = markdown;
         savedTitle.current = saved.title;
         blocked.current = false;
-        client.setQueryData(docQuery(slug).queryKey, saved);
+        client.setQueryData<DocDetail>(docQuery(slug).queryKey, (prev) =>
+          prev ? { ...prev, ...saved } : merged,
+        );
         if (renamed)
           void client.invalidateQueries({ queryKey: opKey("doc.list") });
+        void client.invalidateQueries({ queryKey: docQuery(slug).queryKey });
         void client.invalidateQueries({
           queryKey: opKey("doc.history", { slug, limit: 50 }),
         });
@@ -574,8 +582,9 @@ function DocView({
           <StaticDoc markdown={preview.bodyMd} />
         </section>
       )}
+      {!preview && <DocMemoryTop doc={doc} />}
       <div
-        className={cx("min-h-[50vh]", preview && "hidden")}
+        className={cx("min-h-[30vh]", preview && "hidden")}
         data-file-drop="editor"
       >
         {editor ? (
@@ -584,6 +593,7 @@ function DocView({
           <StaticDoc markdown={initial.bodyMd} />
         )}
       </div>
+      {!preview && <DocMemoryBottom doc={doc} />}
 
       <History
         open={historyOpen}

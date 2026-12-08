@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { CardStack } from "../../inbox/CardStack";
+import { InboxDigest } from "../../inbox/InboxDigest";
 import { buildCards } from "../../inbox/model";
 import { PushHint } from "../../inbox/PushHint";
 import { shellQueries } from "../../shell/data";
@@ -33,6 +34,7 @@ function Inbox() {
       <PageHeader title="Inbox" className="pb-1 max-md:pb-1" />
       <PushHint unread={items.length} />
       <InboxTime items={items} />
+      <InboxDigest items={items} />
       <CardStack items={items} />
     </div>
   );

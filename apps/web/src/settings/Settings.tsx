@@ -9,6 +9,7 @@ import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconLogout } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { MemorySettings } from "./MemorySettings";
 import { PushSettings } from "./PushSettings";
 import { type Prefs, setPref, usePrefs } from "./prefs";
 import { completeTick, copyTick } from "./sound";
@@ -169,6 +170,8 @@ function SettingsForm({ close }: { close: () => void }) {
       </section>
 
       <PushSettings />
+
+      <MemorySettings />
 
       <div className="flex items-center justify-between border-t border-line pt-4">
         <span className="min-w-0 truncate text-meta text-text-3">

@@ -107,7 +107,9 @@ export function useWikiActions() {
             project: parent ? undefined : (project ?? null),
             sort,
           });
-          client.setQueryData(docQuery(doc.slug).queryKey, doc);
+          void client.invalidateQueries({
+            queryKey: docQuery(doc.slug).queryKey,
+          });
           await refresh();
           pendingFocus = { slug: doc.slug, target: focus };
           await navigate({ to: "/wiki/$slug", params: { slug: doc.slug } });
@@ -240,7 +242,10 @@ export function useWikiActions() {
     const setProject = async (slug: string, project: string | null) => {
       try {
         const doc = await op("doc.move", { slug, project, parent: null });
-        client.setQueryData(docQuery(slug).queryKey, doc);
+        client.setQueryData(docQuery(slug).queryKey, (prev) =>
+          prev ? { ...prev, ...doc } : prev,
+        );
+        void client.invalidateQueries({ queryKey: docQuery(slug).queryKey });
       } catch (error) {
         toast.error(germanError(error));
       } finally {
