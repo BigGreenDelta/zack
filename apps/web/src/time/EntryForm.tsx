@@ -133,7 +133,10 @@ export function EntryForm({
           patch.task = fields.task;
         if (description !== initial.description)
           patch.description = description;
-        if (billable !== initial.billable && billable !== undefined)
+        if (
+          billable !== undefined &&
+          (billable !== initial.billable || project !== initial.project)
+        )
           patch.billable = billable;
         if (start !== initial.start) patch.start = timing.start;
         if (end !== initial.end && timing.end) patch.end = timing.end;
