@@ -3140,6 +3140,7 @@ const playbookGet = defineOp({
 
 const playbookCreate = defineOp({
   name: "playbook.create",
+  mcp: "code-only",
   summary: "Create a custom playbook (human only).",
   kind: "write",
   positional: ["slug", "name"],
@@ -3222,6 +3223,7 @@ const playbookCreate = defineOp({
 
 const playbookUpdate = defineOp({
   name: "playbook.update",
+  mcp: "code-only",
   summary: "Edit a playbook (human only).",
   kind: "write",
   positional: ["slug"],
@@ -3249,6 +3251,7 @@ const playbookUpdate = defineOp({
 
 const playbookCopy = defineOp({
   name: "playbook.copy",
+  mcp: "code-only",
   summary: "Copy to a new slug (human only).",
   kind: "write",
   positional: ["slug", "newSlug"],
@@ -3281,6 +3284,7 @@ const playbookCopy = defineOp({
 
 const playbookArchive = defineOp({
   name: "playbook.archive",
+  mcp: "code-only",
   summary: "Archive a playbook (human only).",
   kind: "destructive",
   positional: ["slug"],
