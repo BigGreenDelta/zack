@@ -708,13 +708,15 @@ const choiceTitle =
 
 /**
  * The text reads like a choice between ways and little else: at least two
- * option lines (or a title like "Weg 1/2/3") and at most one sentence
+ * option lines (or a question like "Weg 1/2/3?") and at most one sentence
  * around them. A guess from wording, so it only adds a hint to the result.
  */
 export function onlyAChoice(title: string, body?: string | null) {
   const lines = (body ?? "").split(/\r?\n/).filter((line) => line.trim());
   const choices = lines.filter((line) => choiceLine.test(line)).length;
-  if (choices < 2 && !choiceTitle.test(title)) return false;
+  // A title alone counts only when it asks: "Option A or B under load" is work.
+  if (choices < 2 && !(choiceTitle.test(title) && title.includes("?")))
+    return false;
   const rest = lines
     .filter((line) => !choiceLine.test(line))
     .join(" ")
