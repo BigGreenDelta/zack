@@ -506,7 +506,7 @@ export const workerDelivery = pgTable("worker_delivery", {
   createdAt: created(),
   taskId: uuid("task_id")
     .notNull()
-    .references(() => task.id),
+    .references(() => task.id, { onDelete: "cascade" }),
   attempt: integer("attempt").notNull().default(0),
   nextAt: time("next_at").notNull(),
   deliveredAt: time("delivered_at"),
