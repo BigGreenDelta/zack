@@ -202,7 +202,7 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
                     })
                     .collect();
                 fields.resize_with(2.max(fields.len()), TextEdit::default);
-                panel.extra.answers = Some(fields);
+                panel.extra.answers = Some(crate::task_detail::Editor::new(fields));
                 tx.focus("panel-option-0", true);
             }
         }));
@@ -220,12 +220,20 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                 .gap(6.0)
                 .center_y()
                 .child(
-                    input(date, "panel-due-input", "Fällig am", "JJJJ-MM-TT")
+                    input(&date.value, "panel-due-input", "Fällig am", "JJJJ-MM-TT")
                         .grow(1.0)
                         .min_w(0.0)
                         .max_len(10)
                         .on_edit(|state: &mut State| {
-                            state.panel.as_mut().unwrap().extra.due.as_mut().unwrap()
+                            &mut state
+                                .panel
+                                .as_mut()
+                                .unwrap()
+                                .extra
+                                .due
+                                .as_mut()
+                                .unwrap()
+                                .value
                         })
                         .on_submit(State::panel_date),
                 )
@@ -237,7 +245,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                 )),
         );
     }
-    let fields = panel.extra.answers.as_ref()?;
+    let fields = &panel.extra.answers.as_ref()?.value;
     let mut form = tile(col().w_full().padding(12.0).gap(8.0).radius(14.0)).child(label(
         "Antwortoptionen",
         META_STRONG,
@@ -256,7 +264,8 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                         .extra
                         .answers
                         .as_mut()
-                        .unwrap()[index]
+                        .unwrap()
+                        .value[index]
                 })
                 .on_submit(State::panel_answers),
         );
@@ -278,9 +287,9 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                                 .as_mut()
                                 .and_then(|panel| panel.extra.answers.as_mut())
                             {
-                                let index = fields.len();
+                                let index = fields.value.len();
                                 if index < 4 {
-                                    fields.push(TextEdit::default());
+                                    fields.value.push(TextEdit::default());
                                     tx.focus(format!("panel-option-{index}"), true);
                                 }
                             }

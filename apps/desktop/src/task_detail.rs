@@ -1,5 +1,5 @@
 use crate::{
-    State, Submitted,
+    DraftId, State, Submitted,
     api::{self, Edit, HistoryEvent, Page, Task, TaskHit},
 };
 use rune::{TextEdit, Tx, WakeKey};
@@ -24,6 +24,7 @@ impl TextField {
 }
 
 pub struct Inline {
+    pub(crate) id: DraftId,
     pub field: TextField,
     pub value: TextEdit,
     pub error: Option<String>,
@@ -33,8 +34,8 @@ pub struct Inline {
 pub struct Extra {
     pub inline: Option<Inline>,
     pub menu: bool,
-    pub answers: Option<Vec<TextEdit>>,
-    pub due: Option<TextEdit>,
+    pub answers: Option<Editor<Vec<TextEdit>>>,
+    pub due: Option<Editor<TextEdit>>,
     pub link: Option<LinkSearch>,
     pub author: Option<String>,
     pub history: Option<api::Result<Vec<HistoryEvent>>>,
@@ -42,8 +43,57 @@ pub struct Extra {
     pub detail_error: Option<String>,
 }
 
+pub struct Editor<T> {
+    id: DraftId,
+    pub value: T,
+}
+
+impl<T> Editor<T> {
+    pub fn new(value: T) -> Self {
+        Self {
+            id: DraftId::default(),
+            value,
+        }
+    }
+}
+
+pub(crate) enum Revision {
+    Inline(DraftId, String),
+    Answers(DraftId, Vec<String>),
+    Due(DraftId, String),
+    Link(DraftId, String, bool),
+}
+
+impl Revision {
+    fn clear(self, extra: &mut Extra) {
+        match self {
+            Self::Inline(id, text) => {
+                extra
+                    .inline
+                    .take_if(|draft| draft.id == id && draft.value.text == text);
+            }
+            Self::Answers(id, text) => {
+                extra.answers.take_if(|draft| {
+                    draft.id == id && draft.value.iter().map(|field| &field.text).eq(&text)
+                });
+            }
+            Self::Due(id, text) => {
+                extra
+                    .due
+                    .take_if(|draft| draft.id == id && draft.value.text == text);
+            }
+            Self::Link(id, query, blocks) => {
+                extra.link.take_if(|draft| {
+                    draft.id == id && draft.input.text == query && draft.blocks == blocks
+                });
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct LinkSearch {
+    id: DraftId,
     pub input: TextEdit,
     pub query: String,
     pub results: Vec<TaskHit>,
@@ -115,6 +165,7 @@ impl State {
         let mut value = TextEdit::default();
         value.replace_text(current);
         panel.extra.inline = Some(Inline {
+            id: DraftId::default(),
             field,
             value,
             error: None,
@@ -142,9 +193,10 @@ impl State {
         let num = panel.task.num;
         if let Some(patch) = patch {
             inline.error = None;
+            let revision = Revision::Inline(inline.id, inline.value.text.clone());
             self.submit(
                 Edit::Panel(Write::Update(num, patch)),
-                Submitted::PanelInline(num),
+                Submitted::PanelEdit(num, revision),
                 tx,
             );
         } else {
@@ -157,7 +209,7 @@ impl State {
         let Some(field) = &panel.extra.due else {
             return;
         };
-        let date = field.text.trim();
+        let date = field.value.text.trim();
         let value = if date.is_empty() {
             None
         } else if let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
@@ -169,7 +221,7 @@ impl State {
         let num = panel.task.num;
         self.submit(
             Edit::Panel(Write::Update(num, json!({ "dueOn": value }))),
-            Submitted::PanelForm(num),
+            Submitted::PanelEdit(num, Revision::Due(field.id, field.value.text.clone())),
             tx,
         );
     }
@@ -180,6 +232,7 @@ impl State {
             return;
         };
         let choices: Vec<_> = fields
+            .value
             .iter()
             .map(|field| field.text.trim())
             .filter(|choice| !choice.is_empty())
@@ -192,7 +245,17 @@ impl State {
         let options = (!choices.is_empty()).then_some(choices);
         self.submit(
             Edit::Panel(Write::Update(num, json!({ "options": options }))),
-            Submitted::PanelForm(num),
+            Submitted::PanelEdit(
+                num,
+                Revision::Answers(
+                    fields.id,
+                    fields
+                        .value
+                        .iter()
+                        .map(|field| field.text.clone())
+                        .collect(),
+                ),
+            ),
             tx,
         );
     }
@@ -211,7 +274,10 @@ impl State {
                 kind: kind.into(),
                 remove: false,
             }),
-            Submitted::PanelForm(num),
+            Submitted::PanelEdit(
+                num,
+                Revision::Link(search.id, search.input.text.clone(), search.blocks),
+            ),
             tx,
         );
     }
@@ -265,23 +331,15 @@ impl State {
         }
     }
 
-    pub fn finish_panel_write(&mut self, submitted: Submitted, suggested: bool, tx: &mut Tx) {
+    pub fn finish_panel_write(&mut self, submitted: Submitted, suggested: bool) {
         match submitted {
-            Submitted::PanelInline(num) => {
+            Submitted::PanelEdit(num, revision) => {
                 if let Some(panel) = self.panel.as_mut().filter(|panel| panel.task.num == num) {
-                    panel.extra.inline = None;
+                    revision.clear(&mut panel.extra);
                 }
                 if suggested {
                     self.notice("Änderung vorgeschlagen.", false);
                 }
-            }
-            Submitted::PanelForm(num) => {
-                if let Some(panel) = self.panel.as_mut().filter(|panel| panel.task.num == num) {
-                    panel.extra.answers = None;
-                    panel.extra.due = None;
-                    panel.extra.link = None;
-                }
-                tx.blur();
             }
             Submitted::PanelRun => {
                 self.run_target = None;
@@ -300,7 +358,7 @@ impl State {
             if let Some(panel) = &mut self.panel {
                 let mut field = TextEdit::default();
                 field.replace_text(task.due_on.as_deref().unwrap_or_default());
-                panel.extra.due = Some(field);
+                panel.extra.due = Some(Editor::new(field));
                 tx.focus("panel-due-input", true);
             }
             return;
