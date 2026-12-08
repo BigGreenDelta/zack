@@ -9,7 +9,7 @@ export const shellQueries = {
   me: opQuery("me", {}),
   actors: opQuery("actor.list", {}),
   projects: opQuery("project.list", {}),
-  inbox: opQuery("inbox.list", {}),
+  inbox: opQuery("inbox.list", { includeAllKinds: true }),
 };
 
 export function useMe() {

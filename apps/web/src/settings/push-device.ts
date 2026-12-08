@@ -106,12 +106,13 @@ export async function enablePush(publicKey: string) {
   try {
     const { p256dh, auth } = subscription.toJSON().keys ?? {};
     if (!p256dh || !auth) throw new Error("Missing browser subscription keys.");
-    await op("push.subscribe", {
+    const device = await op("push.subscribe", {
       endpoint: subscription.endpoint,
       p256dh,
       auth,
       device: browserLabel(),
     });
+    rememberDevice(device.id);
   } catch (error) {
     await subscription.unsubscribe().catch(() => undefined);
     throw error;
@@ -120,6 +121,11 @@ export async function enablePush(publicKey: string) {
 }
 
 export async function clearPushDevice(subscription: PushSubscription) {
+  try {
+    localStorage.removeItem(rememberedDevice);
+  } catch {
+    /* Storage is optional. */
+  }
   await subscription.unsubscribe();
   const registration = await navigator.serviceWorker.getRegistration();
   const notifications = await registration?.getNotifications();
@@ -139,4 +145,44 @@ export async function removeLocalPushOnSignOut() {
       if (device) await op("push.unsubscribe", { id: device.id });
     })(),
   ]);
+}
+
+// Remember consent for this browser only while the matching server device remains active.
+const rememberedDevice = "zack-push-device";
+
+function rememberDevice(id: string) {
+  try {
+    localStorage.setItem(rememberedDevice, id);
+  } catch {
+    // Browser storage can be unavailable in private mode.
+  }
+}
+
+export async function renewPushOnLaunch() {
+  if (
+    !matchMedia("(display-mode: standalone)").matches ||
+    pushSupport() !== "supported" ||
+    Notification.permission !== "granted"
+  )
+    return;
+  const { devices, publicKey } = await op("push.list", {});
+  if (!publicKey) return;
+  const subscription = await localPushSubscription();
+  if (subscription) {
+    const fingerprint = await subscriptionFingerprint(subscription);
+    const device = devices.find((row) => row.fingerprint === fingerprint);
+    if (device) {
+      rememberDevice(device.id);
+      if (
+        subscription.expirationTime === null ||
+        subscription.expirationTime > Date.now()
+      )
+        return;
+    } else return;
+  }
+  const id = localStorage.getItem(rememberedDevice);
+  if (!id || !devices.some((row) => row.id === id)) return;
+  await enablePush(publicKey);
+  const replacement = localStorage.getItem(rememberedDevice);
+  if (replacement && replacement !== id) await op("push.unsubscribe", { id });
 }
