@@ -459,8 +459,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
     actions = actions
         .child(el().grow(1.0))
         .child(ghost("asse-win-cancel", "Abbrechen", None, |s, tx| {
-            s.asse.win_capture = None;
-            tx.blur();
+            s.close_win_capture(tx);
         }))
         .child(
             primary(state, "asse-win-save", "Speichern", 112.0, State::save_win_form)
@@ -477,10 +476,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                 .padding(20.0)
                 .gap(14.0)
                 .radius(24.0)
-                .modal_tx(true, |s: &mut State, tx| {
-                    s.asse.win_capture = None;
-                    tx.blur();
-                }),
+                .modal_tx(true, State::close_win_capture),
             look.blur,
         )
         .child(
@@ -488,10 +484,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                 .w_full()
                 .center_y()
                 .child(label(title, PANEL, text_1()).grow(1.0))
-                .child(round("asse-win-close", "Schließen", &icons::CLOSE, |s, tx| {
-                    s.asse.win_capture = None;
-                    tx.blur();
-                })),
+                .child(round("asse-win-close", "Schließen", &icons::CLOSE, State::close_win_capture)),
         )
         .child(body)
         .child(actions),

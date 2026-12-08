@@ -12,6 +12,7 @@ use crate::{
 };
 use rune::{Key, KeyEvent, ScrollSpec};
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -392,12 +393,13 @@ pub struct Asse {
     pub(super) map_selected: Option<String>,
     pub(super) map_connect_from: Option<String>,
     pub(super) map_drag_origin: Option<[f32; 2]>,
-    pub(super) map_viewport_w: f32,
+    pub(super) map_viewport_w: Cell<f32>,
 
     // Wins filters & capture modal
     pub(super) win_kind_filter: Option<String>,
     pub(super) win_of_filter: Option<String>,
     pub(super) win_focus: Option<String>,
+    pub(super) pending_win_scroll: Option<String>,
     pub(super) expanded_evidence: BTreeSet<String>,
     pub(super) win_capture: Option<WinForm>,
 
@@ -446,10 +448,11 @@ impl Default for Asse {
             map_selected: None,
             map_connect_from: None,
             map_drag_origin: None,
-            map_viewport_w: 800.0,
+            map_viewport_w: Cell::new(800.0),
             win_kind_filter: None,
             win_of_filter: None,
             win_focus: None,
+            pending_win_scroll: None,
             expanded_evidence: BTreeSet::new(),
             win_capture: None,
             routine_form: None,
@@ -594,6 +597,7 @@ impl State {
             self.asse.inline_error = None;
             self.asse.routine_form = None;
             self.asse.win_focus = None;
+            self.asse.pending_win_scroll = None;
             if tab == Tab::Karte {
                 self.asse.map_fitted = false;
             }
@@ -617,9 +621,35 @@ impl State {
             self.open_asset_detail(id, tx);
         }
         if let Some(win) = win_id {
+            self.asse.win_kind_filter = None;
+            self.asse.win_of_filter = None;
             self.show_asse_tab(Tab::Erfolge, tx);
-            self.asse.win_focus = Some(win);
+            self.asse.win_focus = Some(win.clone());
+            self.asse.pending_win_scroll = Some(win);
+            self.flush_pending_win_scroll(tx);
         }
+    }
+
+    pub(super) fn flush_pending_win_scroll(&mut self, tx: &mut Tx) -> bool {
+        if self.model.screen != Screen::Asse || self.asse.tab != Tab::Erfolge {
+            return false;
+        }
+        if self.asse.pending_win_scroll.is_none() {
+            return false;
+        }
+        let expected = WinsKey { kind: None, of: None };
+        let Some((key, Ok(wins))) = &self.asse.wins else {
+            return false;
+        };
+        if *key != expected {
+            return false;
+        }
+        let target = self.asse.pending_win_scroll.take().unwrap();
+        if wins.iter().any(|w| w.id == target) {
+            tx.scroll_into_view(format!("asse-win-{target}"));
+            return true;
+        }
+        false
     }
 
     pub fn open_asset_detail(&mut self, id: String, tx: &mut Tx) {
@@ -686,6 +716,29 @@ impl State {
         tx.focus("asse-win-sentence", true);
     }
 
+    pub fn close_win_capture(&mut self, tx: &mut Tx) {
+        self.asse.win_capture = None;
+        if matches!(
+            self.asse.pick,
+            Some(AssePick::WinKind | AssePick::WinOf | AssePick::WinContact)
+        ) {
+            self.asse.pick = None;
+        }
+        if self.palette.is_some() {
+            tx.focus("palette-input", false);
+        } else if self.composer {
+            tx.focus("composer-input", false);
+        } else if self.capture.visible {
+            tx.focus("close-transcript", false);
+        } else if self.panel.is_some() {
+            tx.focus("close-panel", false);
+        } else if self.asse.detail_id.is_some() {
+            tx.focus("asse-detail-close", false);
+        } else {
+            tx.blur();
+        }
+    }
+
     pub fn open_connect_dialog(&mut self, from: String, to: String, fixed_from: bool, tx: &mut Tx) {
         let form_id = self.asse.next_form_id();
         self.asse.connect = Some(ConnectForm {
@@ -718,12 +771,19 @@ impl State {
         self.asse.map_connect_from = None;
     }
 
-    pub fn back_asse(&mut self, tx: &mut Tx) -> bool {
+    pub fn back_asse_modal(&mut self, tx: &mut Tx) -> bool {
         if self.asse.pick.take().is_some() {
             return true;
         }
-        if self.asse.win_capture.take().is_some() {
-            tx.blur();
+        if self.asse.win_capture.is_some() {
+            self.close_win_capture(tx);
+            return true;
+        }
+        false
+    }
+
+    pub fn back_asse(&mut self, tx: &mut Tx) -> bool {
+        if self.back_asse_modal(tx) {
             return true;
         }
         if self.asse.connect.take().is_some() {
@@ -757,15 +817,16 @@ impl State {
         false
     }
 
-    pub fn poll_asse(&mut self) -> bool {
+    pub fn poll_asse(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = self.flush_pending_win_scroll(tx);
         if self.model.screen == Screen::Asse && self.asse.tab.kind().is_some() {
             let current = self.asse.search.text.trim().to_string();
             if current != self.asse.last_search {
                 self.load_asse_list();
-                return true;
+                changed = true;
             }
         }
-        false
+        changed
     }
 
     pub fn asse_loaded(&mut self, page: AssePage, result: Result<Loaded>) {
@@ -918,12 +979,12 @@ impl State {
             }
             Action::WinAdded(form) | Action::WinUpdated(Some(form)) => {
                 if self.asse.win_capture.as_ref().is_some_and(|f| f.rev() == form) {
-                    self.asse.win_capture = None;
+                    self.close_win_capture(tx);
                 }
             }
             Action::WinRemoved { form } => {
                 if self.asse.win_capture.as_ref().is_some_and(|f| f.form_id == form.id) {
-                    self.asse.win_capture = None;
+                    self.close_win_capture(tx);
                 }
             }
             Action::WinUpdated(None) => {}
@@ -1040,19 +1101,19 @@ impl State {
             let step = 48.0;
             match event.key {
                 Key::Left => {
-                    self.asse.map_pan[0] += step;
+                    self.asse_map_pan(step, 0.0);
                     return true;
                 }
                 Key::Right => {
-                    self.asse.map_pan[0] -= step;
+                    self.asse_map_pan(-step, 0.0);
                     return true;
                 }
                 Key::Up => {
-                    self.asse.map_pan[1] += step;
+                    self.asse_map_pan(0.0, step);
                     return true;
                 }
                 Key::Down => {
-                    self.asse.map_pan[1] -= step;
+                    self.asse_map_pan(0.0, -step);
                     return true;
                 }
                 _ => {}
@@ -1099,10 +1160,12 @@ impl State {
             }
             AssePick::WinFilterKind => {
                 self.asse.win_kind_filter = value;
+                self.asse.pending_win_scroll = None;
                 self.load_asse_wins();
             }
             AssePick::WinFilterOf => {
                 self.asse.win_of_filter = value;
+                self.asse.pending_win_scroll = None;
                 self.load_asse_wins();
             }
             AssePick::AssetStatus => {
@@ -2397,6 +2460,11 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
     if state.asse.connect.is_some() {
         out.push(super::asse_map::connect_dialog(state, look));
     }
+    out
+}
+
+pub fn modal_overlays(state: &State, look: Look) -> Vec<El> {
+    let mut out = Vec::new();
     if state.asse.win_capture.is_some() {
         out.push(super::asse_wins::capture_dialog(state, look));
     }
@@ -2952,5 +3020,97 @@ mod tests {
             !state.asse.routine_runs["r-1"].as_ref().unwrap().is_empty(),
             "expanded routine history should refresh on snapshot"
         );
+    }
+
+    #[test]
+    fn win_capture_layers_above_panel_and_composer_and_restores_focus() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        let snap = mock.snapshot().unwrap();
+        let task = snap.tasks[0].clone();
+        state.model.data = Some(snap);
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+
+        // Open task panel, then open WinCapture from palette.
+        state.open_panel(task, &mut tx);
+        state.open_win_capture(None, None, &mut tx);
+        let look = Look { vibrancy: false, blur: false, reduced: false };
+        assert!(!modal_overlays(&state, look).is_empty());
+        assert!(state.panel.is_some());
+
+        // Escape closes WinCapture first without closing the panel underneath.
+        assert!(state.back(&mut tx));
+        assert!(state.asse.win_capture.is_none());
+        assert!(state.panel.is_some());
+
+        // Same when composer is open.
+        state.open_composer(&mut tx);
+        state.open_win_capture(None, None, &mut tx);
+        assert!(state.back(&mut tx));
+        assert!(state.asse.win_capture.is_none());
+        assert!(state.composer);
+    }
+
+    #[test]
+    fn opening_targeted_win_clears_filters_and_scrolls_to_card() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+
+        state.show(Screen::Asse, &mut tx);
+        state.show_asse_tab(Tab::Erfolge, &mut tx);
+        state.asse.win_kind_filter = Some("lob".into());
+        state.asse.win_of_filter = Some("asset:11111111-1111-4111-8111-000000000001".into());
+        state.load_asse_wins();
+
+        // Target a win of a different kind ("launch").
+        let target = "w-2".to_string();
+        state.open_asse_deep(Some(Tab::Erfolge), None, Some(target.clone()), &mut tx);
+
+        assert_eq!(state.asse.win_kind_filter, None);
+        assert_eq!(state.asse.win_of_filter, None);
+        assert_eq!(state.asse.win_focus.as_deref(), Some(target.as_str()));
+        assert_eq!(state.asse.pending_win_scroll, None);
+        let wins = state.asse.wins.as_ref().unwrap().1.as_ref().unwrap();
+        assert!(wins.iter().any(|w| w.id == target));
+    }
+
+    #[test]
+    fn map_keyboard_pan_and_zoom_initialize_from_rendered_camera() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+
+        state.show(Screen::Asse, &mut tx);
+        state.show_asse_tab(Tab::Karte, &mut tx);
+        assert!(!state.asse.map_fitted);
+
+        // Simulate map_view recording a non-default rendered viewport width.
+        let vw = 920.0;
+        state.asse.map_viewport_w.set(vw);
+        let map = state.asse.map.as_ref().unwrap().as_ref().unwrap().clone();
+        let (fit_z, fit_pan) = super::asse_map::fitted_camera(&map, vw);
+
+        // First keyboard pan must initialize from fit camera and move by 48px.
+        let left = KeyEvent { key: Key::Left, mods: Default::default() };
+        assert!(state.asse_key(&left, &mut tx));
+        assert!(state.asse.map_fitted);
+        assert!((state.asse.map_zoom - fit_z).abs() < 1e-4);
+        assert!((state.asse.map_pan[0] - (fit_pan[0] + 48.0)).abs() < 1e-3);
+
+        // Reset to freshly-opened state; first keyboard zoom must step from fit_z, not 1.0.
+        state.asse.map_fitted = false;
+        state.asse.map_zoom = 1.0;
+        state.asse.map_pan = [0.0, 0.0];
+        let plus = KeyEvent { key: Key::Text("+".into()), mods: Default::default() };
+        assert!(state.asse_key(&plus, &mut tx));
+        assert!(state.asse.map_fitted);
+        assert!((state.asse.map_zoom - (fit_z * 1.18).clamp(0.28, 1.75)).abs() < 1e-4);
+        assert!(state.asse.map_pan[0].abs() > 0.1 || fit_pan[0].abs() <= 0.1);
     }
 }
