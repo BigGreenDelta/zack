@@ -12,7 +12,7 @@ import {
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
 import { inspectRunner } from "./runner-service.ts";
-import { inspectSkills } from "./skills.ts";
+import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
 
 export async function doctor() {
@@ -103,24 +103,23 @@ export async function doctor() {
   }
   if (reachable && url) {
     try {
-      const states = await inspectSkills(url);
+      const states = await inspectSkillSet(url);
+      const advisory = states.find((row) => row.advisory)?.advisory;
       const issues = states.filter(
-        ({ state }) =>
-          state === "outdated" ||
-          state === "unmanaged" ||
-          state === "other host",
+        ({ state }) => state === "outdated" || state === "unmanaged",
       );
-      const current = states.some(({ state }) => state === "current");
+      const current = states.some(
+        ({ state }) => state === "current" || state === "modified",
+      );
       checks.push({
         name: "skills",
         advisory: true,
         ok: current && !issues.length,
-        detail: states
-          .map(({ client, state }) => `${client}: ${state}`)
-          .join(", "),
-        fix: issues.some(
-          ({ state }) => state === "unmanaged" || state === "other host",
-        )
+        detail: [
+          states.map(({ client, state }) => `${client}: ${state}`).join(", "),
+          ...(advisory ? [advisory] : []),
+        ].join(" · "),
+        fix: issues.some(({ state }) => state === "unmanaged")
           ? "Move conflicting skills or select a client with zack skills install --client <client>."
           : issues.length
             ? "Run zack skills update."

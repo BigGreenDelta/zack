@@ -23,6 +23,7 @@ export function snippetsFrom(setup: string): Snippet[] {
   const cli = /(curl -fsSL \S+\/install\.sh \| sh)/.exec(setup)?.[1];
   const powershell = /`(irm [^`]+\/install\.ps1 \| iex)`/.exec(setup)?.[1];
   const connect = /(zack connect --url https?:\/\/[^\s`]+)/.exec(setup)?.[1];
+  const skills = /`(ZACK_URL=[^`]+ zack skills install)`/.exec(setup)?.[1];
   return [
     mcp && { label: "MCP (Streamable HTTP)", value: mcp },
     readonly && { label: "MCP nur lesen", value: readonly },
@@ -30,6 +31,11 @@ export function snippetsFrom(setup: string): Snippet[] {
     connect && {
       label: "Danach verbinden (Skill und MCP inklusive)",
       value: connect,
+    },
+    skills && {
+      label:
+        "Nur den Zack-Skill installieren (Claude Code, Codex, Cursor, Gemini)",
+      value: skills,
     },
     powershell && { label: "CLI installieren (Windows)", value: powershell },
   ].filter((s): s is Snippet => Boolean(s));
@@ -45,6 +51,7 @@ const setupQuery = {
     const pages = await Promise.all([
       fetch("/setup.md").then(text),
       fetch("/setup/mcp.md").then(text),
+      fetch("/setup/more.md").then(text),
     ]);
     return snippetsFrom(pages.join("\n"));
   },

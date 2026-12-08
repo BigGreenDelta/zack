@@ -24,7 +24,7 @@ import { Usage } from "./commands.ts";
 import { embeddedVersion } from "./embedded.ts";
 import { update } from "./local.ts";
 import { manageRunner } from "./runner-service.ts";
-import { refreshSkills, type SkillClient } from "./skills.ts";
+import { changeSkillSet, type SkillSetClient } from "./skill-set.ts";
 
 /**
  * Browser-approved sign-in for agents (OAuth device authorization grant,
@@ -38,7 +38,8 @@ export type Level = keyof typeof levels;
 export const isLevel = (value: string): value is Level =>
   Object.hasOwn(levels, value);
 
-export type Harness = SkillClient;
+/** Harnesses `zack connect` registers MCP with; Gemini gets the skill only. */
+export type Harness = Exclude<SkillSetClient, "gemini">;
 const harnessNames: Record<Harness, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
@@ -809,7 +810,10 @@ export async function finishConnect(
           : String(error);
   }
   const harnesses = await detectHarnesses();
-  const skills = harnesses.length ? await refreshSkills(url, harnesses) : [];
+  // Skill files come from this CLI's own bundle, never from the server.
+  const skills = harnesses.length
+    ? await changeSkillSet("install", url, harnesses)
+    : [];
   const mcp = await registerMcp(harnesses);
   const checked = await checkBridge();
   const saved = await readProfile();

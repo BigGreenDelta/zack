@@ -31,7 +31,7 @@ import { executeHarness, resolveExecutable } from "./harness.ts";
 import { streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
-import { changeSkills, inspectSkills, skillClients } from "./skills.ts";
+import { changeSkillSet, inspectSkillSet } from "./skill-set.ts";
 import { runT3Turn, stopT3Turn, t3Client } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
 import { claimRunner } from "./work.ts";
@@ -938,18 +938,16 @@ export async function runManaged(
             problems.push("insecure");
           } else {
             try {
-              const skills = await inspectSkills(credentials.url);
-              const outdated = skillClients.filter((client) =>
-                skills.some(
-                  (skill) =>
-                    skill.client === client && skill.state === "outdated",
-                ),
-              );
+              // Skills come only from this CLI's own bundle (never from the
+              // server); a newer set arrives with the CLI update below.
+              const outdated = (await inspectSkillSet(credentials.url))
+                .filter((skill) => skill.state === "outdated")
+                .map((skill) => skill.client);
               if (
                 outdated.length &&
-                (await changeSkills("update", credentials.url, outdated)).some(
-                  (item) => item.state === "failed",
-                )
+                (
+                  await changeSkillSet("update", credentials.url, outdated)
+                ).some((item) => item.state === "failed")
               )
                 problems.push("skill");
             } catch {

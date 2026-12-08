@@ -59,7 +59,7 @@ export default defineConfig({
             ...[
               ...guides,
               "integrations",
-              "agents/skill",
+              "agents",
               "setup",
               "slack-manifest.yaml",
             ].map((file) =>

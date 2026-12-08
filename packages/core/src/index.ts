@@ -32,11 +32,19 @@ export {
   writeTransaction,
 } from "./db/index.ts";
 export * as schema from "./db/schema.ts";
+export type {
+  PromptBundleEntry,
+  SkillBundleEntry,
+  SkillSetBundle,
+} from "./docs.ts";
 export {
+  parseFrontmatter,
   readBundledDoc,
   readSetupPage,
   readSlackManifest,
   skillBundle,
+  skillSetBundle,
+  skillSetDigest,
 } from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";

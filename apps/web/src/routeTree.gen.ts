@@ -42,6 +42,7 @@ import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
 import { Route as McpCodeRouteImport } from './routes/mcp.code'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
 import { Route as SetupPageRouteImport } from './routes/setup/$page'
+import { Route as SkillsSplatRouteImport } from './routes/skills.$'
 import { Route as DotwellKnownOauthAuthorizationServerSplatRouteImport } from './routes/[.]well-known.oauth-authorization-server.$'
 import { Route as DotwellKnownOauthProtectedResourceSplatRouteImport } from './routes/[.]well-known.oauth-protected-resource.$'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
@@ -232,6 +233,11 @@ const SetupPageRoute = SetupPageRouteImport.update({
   path: '/setup/$page',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SkillsSplatRoute = SkillsSplatRouteImport.update({
+  id: '/skills/$',
+  path: '/skills/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DotwellKnownOauthAuthorizationServerSplatRoute =
   DotwellKnownOauthAuthorizationServerSplatRouteImport.update({
     id: '/$',
@@ -384,6 +390,7 @@ export interface FileRoutesByFullPath {
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/setup/$page': typeof SetupPageRoute
+  '/skills/$': typeof SkillsSplatRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
@@ -440,6 +447,7 @@ export interface FileRoutesByTo {
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/setup/$page': typeof SetupPageRoute
+  '/skills/$': typeof SkillsSplatRoute
   '/': typeof AppIndexRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
@@ -499,6 +507,7 @@ export interface FileRoutesById {
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/setup/$page': typeof SetupPageRoute
+  '/skills/$': typeof SkillsSplatRoute
   '/_app/': typeof AppIndexRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
@@ -559,6 +568,7 @@ export interface FileRouteTypes {
     | '/mcp/code'
     | '/mcp/readonly'
     | '/setup/$page'
+    | '/skills/$'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
     | '/ideen/$ref'
@@ -615,6 +625,7 @@ export interface FileRouteTypes {
     | '/mcp/code'
     | '/mcp/readonly'
     | '/setup/$page'
+    | '/skills/$'
     | '/'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
@@ -673,6 +684,7 @@ export interface FileRouteTypes {
     | '/mcp/code'
     | '/mcp/readonly'
     | '/setup/$page'
+    | '/skills/$'
     | '/_app/'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
@@ -718,6 +730,7 @@ export interface RootRouteChildren {
   ApiHealthRoute: typeof ApiHealthRoute
   CliArtifactRoute: typeof CliArtifactRoute
   SetupPageRoute: typeof SetupPageRoute
+  SkillsSplatRoute: typeof SkillsSplatRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
@@ -965,6 +978,13 @@ declare module '@tanstack/react-router' {
       path: '/setup/$page'
       fullPath: '/setup/$page'
       preLoaderRoute: typeof SetupPageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/skills/$': {
+      id: '/skills/$'
+      path: '/skills/$'
+      fullPath: '/skills/$'
+      preLoaderRoute: typeof SkillsSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/.well-known/oauth-authorization-server/$': {
@@ -1260,6 +1280,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHealthRoute: ApiHealthRoute,
   CliArtifactRoute: CliArtifactRoute,
   SetupPageRoute: SetupPageRoute,
+  SkillsSplatRoute: SkillsSplatRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiSlackCommandsRoute: ApiSlackCommandsRoute,
   ApiSlackEventsRoute: ApiSlackEventsRoute,

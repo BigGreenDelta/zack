@@ -37,7 +37,7 @@ const groups = {
   asset: "Portfolio products, contacts and levers",
   link: "Portfolio connections",
   win: "Portfolio proof points",
-  request: "Questions and replies. See docs.get requests",
+  request: "Questions to people, hand-overs between agents, and their answers.",
   routine: "Recurring tasks and run evidence",
 };
 

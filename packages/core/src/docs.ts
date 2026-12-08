@@ -16,6 +16,7 @@ function markdownFiles(directory: URL, pattern: RegExp) {
     .sort();
 }
 const guideName = /^[a-z][a-z0-9-]*\.md$/;
+const skillNamePattern = /^[a-z][a-z0-9-]*$/;
 const stableTitles: Record<string, string> = {
   setup: "Connect a CLI or MCP client",
   time: "Time tracking, reports and Clockify import",
@@ -24,6 +25,28 @@ const stableTitles: Record<string, string> = {
   extraction: "Transcript and voice extraction",
 };
 
+export function parseFrontmatter(markdown: string): {
+  meta: Record<string, string>;
+  body: string;
+} {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(markdown);
+  if (!match) return { meta: {}, body: markdown };
+  const meta: Record<string, string> = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const field = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(line);
+    if (!field) continue;
+    let value = field[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1).replace(/\\"/g, '"');
+    }
+    meta[field[1]] = value;
+  }
+  return { meta, body: match[2].trimStart() };
+}
+
 function skillPaths(root: URL) {
   return [
     "SKILL.md",
@@ -31,6 +54,34 @@ function skillPaths(root: URL) {
       (file) => `references/${file}`,
     ),
   ];
+}
+
+function workflowSkillNames(root: URL) {
+  const directory = new URL("agents/skills/", root);
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        skillNamePattern.test(entry.name) &&
+        existsSync(new URL(`${entry.name}/SKILL.md`, directory)),
+    )
+    .map((entry) => entry.name)
+    .sort();
+}
+
+function workflowSkillPaths(root: URL, name: string) {
+  const refsDir = new URL(`agents/skills/${name}/references/`, root);
+  const refs = existsSync(refsDir)
+    ? markdownFiles(refsDir, guideName).map((file) => `references/${file}`)
+    : [];
+  return ["SKILL.md", ...refs];
+}
+
+function promptFiles(root: URL) {
+  const directory = new URL("agents/prompts/", root);
+  if (!existsSync(directory)) return [];
+  return markdownFiles(directory, guideName);
 }
 
 function docPaths(root: URL) {
@@ -50,12 +101,33 @@ function docPaths(root: URL) {
           `agents/skill/${file}`,
         ] as const,
     ),
+    ...workflowSkillNames(root).flatMap((name) =>
+      workflowSkillPaths(root, name).map(
+        (file) =>
+          [
+            file === "SKILL.md"
+              ? `skills/${name}`
+              : `skills/${name}/${file.slice("references/".length, -3)}`,
+            `agents/skills/${name}/${file}`,
+          ] as const,
+      ),
+    ),
+    ...promptFiles(root).map(
+      (file) =>
+        [`prompt/${file.slice(0, -3)}`, `agents/prompts/${file}`] as const,
+    ),
   ]);
 }
 
 function readDoc(root: URL, name: string, file: string) {
   const markdown = readFileSync(new URL(file, root), "utf8");
-  const title = stableTitles[name] ?? /^# (.+)$/m.exec(markdown)?.[1] ?? name;
+  const { meta } = parseFrontmatter(markdown);
+  const title =
+    stableTitles[name] ??
+    /^# (.+)$/m.exec(markdown)?.[1] ??
+    meta.title ??
+    meta.name ??
+    name;
   return { name, title, markdown };
 }
 
@@ -105,4 +177,92 @@ export function readSetupPage(name: string) {
 /** The Slack app manifest the Slack guide points at. */
 export function readSlackManifest() {
   return readFileSync(new URL("slack-manifest.yaml", docsRoot()), "utf8");
+}
+
+export type SkillBundleEntry = {
+  name: string;
+  description: string;
+  files: Record<string, string>;
+};
+
+export type PromptBundleEntry = {
+  name: string;
+  title: string;
+  whenToUse: string;
+  markdown: string;
+};
+
+export type SkillSetBundle = {
+  version: string;
+  skills: Record<string, SkillBundleEntry>;
+  prompts: Record<string, PromptBundleEntry>;
+};
+
+export function skillSetDigest(
+  skills: Record<string, { files: Record<string, string> }>,
+  prompts: Record<string, { markdown: string }> = {},
+) {
+  const flat: Record<string, string> = {};
+  for (const name of Object.keys(skills).sort()) {
+    const files = skills[name].files;
+    for (const file of Object.keys(files).sort()) {
+      flat[`skills/${name}/${file}`] = files[file];
+    }
+  }
+  for (const name of Object.keys(prompts).sort()) {
+    flat[`prompts/${name}.md`] = prompts[name].markdown;
+  }
+  return createHash("sha256").update(JSON.stringify(flat)).digest("hex");
+}
+
+export function skillSetBundle(serverVersion: string): SkillSetBundle {
+  const root = docsRoot();
+  const skills: Record<string, SkillBundleEntry> = {};
+
+  const baseFiles = Object.fromEntries(
+    skillPaths(root).map((file) => [
+      file,
+      readFileSync(new URL(`agents/skill/${file}`, root), "utf8"),
+    ]),
+  );
+  const baseMeta = parseFrontmatter(baseFiles["SKILL.md"]).meta;
+  skills.zack = {
+    name: baseMeta.name || "zack",
+    description: baseMeta.description || "",
+    files: baseFiles,
+  };
+
+  for (const name of workflowSkillNames(root)) {
+    const files = Object.fromEntries(
+      workflowSkillPaths(root, name).map((file) => [
+        file,
+        readFileSync(new URL(`agents/skills/${name}/${file}`, root), "utf8"),
+      ]),
+    );
+    const meta = parseFrontmatter(files["SKILL.md"]).meta;
+    skills[name] = {
+      name: meta.name || name,
+      description: meta.description || "",
+      files,
+    };
+  }
+
+  const prompts: Record<string, PromptBundleEntry> = {};
+  for (const file of promptFiles(root)) {
+    const name = file.slice(0, -3);
+    const markdown = readFileSync(
+      new URL(`agents/prompts/${file}`, root),
+      "utf8",
+    );
+    const { meta } = parseFrontmatter(markdown);
+    prompts[name] = {
+      name,
+      title: meta.title || name,
+      whenToUse: meta.when_to_use || "",
+      markdown,
+    };
+  }
+
+  const digest = skillSetDigest(skills, prompts);
+  return { version: `${serverVersion}.${digest}`, skills, prompts };
 }
