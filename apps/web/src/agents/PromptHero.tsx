@@ -90,10 +90,11 @@ export function PromptHero() {
   const waiting = !!paired && Date.parse(paired.expiresAt) > now;
   const { data } = useQuery({
     ...opQuery("connection.list", {}),
-    enabled: !!paired,
     // The live stream refetches at once; this only covers a lost stream.
     refetchInterval: waiting ? 4_000 : false,
   });
+  // Once something is connected, connecting another is one line.
+  const compact = !paired && ((data ?? []) as Row[]).length > 0;
   const made = paired
     ? ((data ?? []) as Row[]).find((row) => row.pairing === paired.id)
     : undefined;
@@ -142,6 +143,42 @@ export function PromptHero() {
     }
   };
 
+  const button = (
+    <Button
+      variant="primary"
+      size={compact ? "md" : "lg"}
+      animateMetal
+      disabled={busy}
+      icon={copied ? <IconCheck /> : <IconCopy />}
+      onClick={copy}
+      className={compact ? "relative shrink-0" : "relative min-w-[200px]"}
+    >
+      {copied
+        ? "Kopiert"
+        : paired
+          ? "Neuen Prompt kopieren"
+          : "Prompt kopieren"}
+    </Button>
+  );
+  if (compact)
+    return (
+      <section
+        aria-labelledby="connect"
+        className="glass-tile flex flex-wrap items-center gap-x-4 gap-y-3 rounded-[18px] px-4 py-3"
+      >
+        <h2
+          id="connect"
+          className="min-w-0 flex-1 basis-[240px] text-body text-text"
+        >
+          Noch einen Agent verbinden{" "}
+          <span className="text-text-2">
+            · Prompt kopieren, ihm geben, fertig.
+          </span>
+        </h2>
+        {button}
+      </section>
+    );
+
   return (
     <section
       aria-labelledby="connect"
@@ -159,21 +196,7 @@ export function PromptHero() {
           Freigabe: Er richtet sich selbst ein und fragt dich nichts.
         </p>
       </div>
-      <Button
-        variant="primary"
-        size="lg"
-        animateMetal
-        disabled={busy}
-        icon={copied ? <IconCheck /> : <IconCopy />}
-        onClick={copy}
-        className="relative min-w-[200px]"
-      >
-        {copied
-          ? "Kopiert"
-          : paired
-            ? "Neuen Prompt kopieren"
-            : "Prompt kopieren"}
-      </Button>
+      {button}
       <div
         aria-live="polite"
         className="relative flex min-h-6 flex-col items-center gap-2"

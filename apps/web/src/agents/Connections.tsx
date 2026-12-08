@@ -65,7 +65,7 @@ export function Connections() {
   if (!rows.length)
     return (
       <p className="px-1 text-meta text-text-2">
-        Noch nichts verbunden. Kopiere oben den Link für deinen Agent.
+        Noch nichts verbunden. Kopier oben den Prompt für deinen Agent.
       </p>
     );
   return (

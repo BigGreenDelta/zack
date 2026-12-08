@@ -54,44 +54,47 @@ function Agents() {
     <PageColumn>
       <PageHeader
         title="Agents"
-        meta="Ein Link, und jeder Agent arbeitet mit Zack."
+        meta="Ein Prompt, und jeder Agent arbeitet mit Zack."
       />
       <div className="flex flex-col gap-10">
         <PromptHero />
         <Section
-          id="connected"
-          title="Verbunden"
-          hint="Was du bestätigt hast. Trennen wirkt sofort."
+          id="my-agents"
+          title="Deine Agents"
+          hint="Was du verbunden hast und was sie dürfen. Trennen wirkt sofort."
         >
           <Connections />
-        </Section>
-        <Section
-          id="my-agents"
-          title="Agents"
-          hint="Jeder Agent hat ein eigenes Kürzel. So siehst du im Verlauf, wer was getan hat. Tokens brauchst du nur noch für Skripte."
-        >
           <Autonomy />
           <AgentList requested={neu === true} />
         </Section>
-        <Section id="agent-handoffs" title="Übergaben">
-          <HandoffLog />
-        </Section>
-        <Section
-          id="my-tokens"
-          title="Deine Tokens"
-          hint="Für Skripte, die als du arbeiten. Agents verbindest du besser mit dem Prompt oben."
-        >
-          <div className="glass-tile rounded-[18px] px-4 py-2">
-            <Tokens />
-          </div>
-        </Section>
-        <Section id="runner" title="Rechner für Agent-Aufgaben">
-          <WorkerList />
-        </Section>
-        <ConnectionSnippets />
         <Section id="agent-work" title="Zuletzt von Agents">
           <RecentAgentWork />
+          <HandoffLog />
         </Section>
+        <details className="group flex flex-col gap-3">
+          <summary className="cursor-pointer rounded-control px-1 py-2 text-title font-semibold text-text outline-none focus-visible:outline-2 focus-visible:outline-strom">
+            Erweitert
+            <span className="ml-2 text-meta font-normal text-text-2">
+              Tokens für Skripte, Rechner für Agent-Aufgaben, Anschlüsse von
+              Hand
+            </span>
+          </summary>
+          <div className="mt-3 flex flex-col gap-10">
+            <Section
+              id="my-tokens"
+              title="Deine Tokens"
+              hint="Für Skripte, die als du arbeiten. Agents verbindest du mit dem Prompt oben."
+            >
+              <div className="glass-tile rounded-[18px] px-4 py-2">
+                <Tokens />
+              </div>
+            </Section>
+            <Section id="runner" title="Rechner für Agent-Aufgaben">
+              <WorkerList />
+            </Section>
+            <ConnectionSnippets />
+          </div>
+        </details>
       </div>
     </PageColumn>
   );
