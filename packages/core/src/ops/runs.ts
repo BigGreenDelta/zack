@@ -349,6 +349,14 @@ async function prepareDispatch(
     ...(instructions.stand
       ? [{ name: "context-stand", value: JSON.stringify(instructions.stand) }]
       : []),
+    ...(instructions.edited
+      ? [
+          {
+            name: "context-edited",
+            value: JSON.stringify(instructions.edited),
+          },
+        ]
+      : []),
     ...(instructions.clarifications
       ? [
           {

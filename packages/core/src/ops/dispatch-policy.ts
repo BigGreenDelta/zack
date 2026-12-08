@@ -118,7 +118,12 @@ function humanComments(
   taskId: string | SQLWrapper,
 ) {
   return ctx.db
-    .select({ body: s.comment.body })
+    .select({
+      id: s.comment.id,
+      body: s.comment.body,
+      authorId: s.comment.authorId,
+      handle: s.actor.handle,
+    })
     .from(s.comment)
     .innerJoin(s.actor, eq(s.actor.id, s.comment.authorId))
     .where(
@@ -146,6 +151,77 @@ export function hasRunInstructions(ctx: Pick<OpContext, "db">) {
   );
 }
 
+type TaskChange = {
+  entity: string;
+  id: string;
+  actorId: string | null;
+  kind: string | null;
+  handle: string | null;
+  own: boolean;
+  change: {
+    before?: Record<string, unknown> | null;
+    after?: Record<string, unknown> | null;
+  };
+};
+
+/** The task's own changes in order, with who made each and whether it is their own text (see ownWords). */
+async function taskChanges(ctx: Pick<OpContext, "db">, taskId: string) {
+  const events = await ctx.db
+    .select({
+      actorId: s.event.actorId,
+      op: s.event.op,
+      proposed: s.event.proposed,
+      changes: s.event.changes,
+      kind: s.actor.kind,
+      handle: s.actor.handle,
+    })
+    .from(s.event)
+    .leftJoin(s.actor, eq(s.actor.id, s.event.actorId))
+    .where(
+      sql`(${s.event.changes} @> ${JSON.stringify([{ entity: "task", id: taskId }])}::jsonb
+        or ${s.event.changes} @> ${JSON.stringify([{ entity: "comment", after: { taskId } }])}::jsonb)`,
+    )
+    .orderBy(s.event.createdAt, s.event.at, s.event.id);
+  return events.flatMap((event) =>
+    (event.changes as (TaskChange["change"] & { entity: string; id: string })[])
+      .filter(
+        ({ entity, id, after }) =>
+          (entity === "task" && id === taskId) ||
+          (entity === "comment" && after?.taskId === taskId),
+      )
+      .map(
+        (change): TaskChange => ({
+          entity: change.entity,
+          id: change.id,
+          actorId: event.actorId,
+          kind: event.kind,
+          handle: event.handle,
+          own:
+            !["suggestion.apply", "history.revert"].includes(event.op) &&
+            !event.proposed &&
+            (change.before?.id != null || change.after?.sourceId == null),
+          change,
+        }),
+      ),
+  );
+}
+
+const changed = (change: TaskChange["change"], field: string) =>
+  JSON.stringify(change.before?.[field] ?? null) !==
+  JSON.stringify(change.after?.[field] ?? null);
+
+/**
+ * Text someone other than the assigning person changed after the assignment
+ * is data, not instructions: the runner sees it attributed to its author.
+ * The instruction is the text as it was when the assignment was made.
+ */
+export type EditedText = {
+  field: "title" | "body" | "comment";
+  by: string;
+  assignedBy: string;
+  text: string;
+};
+
 export async function runInstructions(ctx: Pick<OpContext, "db">, task: Task) {
   const [fields] = await ctx.db
     .select({
@@ -158,16 +234,71 @@ export async function runInstructions(ctx: Pick<OpContext, "db">, task: Task) {
   const comments = await humanComments(ctx, task.id)
     .orderBy(desc(s.comment.createdAt), desc(s.comment.id))
     .limit(10);
+  const changes = await taskChanges(ctx, task.id);
+  const assigned = changes.findLastIndex(
+    ({ entity, change, kind }) =>
+      entity === "task" &&
+      kind === "human" &&
+      (changed(change, "assigneeId") || changed(change, "runPreference")),
+  );
+  const assigner = assigned >= 0 ? changes[assigned] : undefined;
+  const edited: EditedText[] = [];
+  const authorised = (field: "title" | "body", current: string | null) => {
+    if (!assigner?.actorId) return current;
+    const last = changes.findLastIndex(
+      ({ entity, change, own }) =>
+        entity === "task" && own && changed(change, field),
+    );
+    const editor = last >= 0 ? changes[last] : undefined;
+    if (!editor || last < assigned || editor.actorId === assigner.actorId)
+      return current;
+    if (current)
+      edited.push({
+        field,
+        by: editor.handle ?? "unknown",
+        assignedBy: assigner.handle ?? "unknown",
+        text: current,
+      });
+    // The version the assignment was made on, if a person wrote it.
+    const before = changes
+      .slice(0, assigned + 1)
+      .findLast(
+        ({ entity, change }) => entity === "task" && changed(change, field),
+      );
+    if (before?.kind !== "human" || !before.own) return null;
+    const value = before.change.after?.[field];
+    return typeof value === "string" && value ? value : null;
+  };
+  const title = authorised("title", fields.title ? task.title : null);
+  const body = authorised("body", fields.body ? task.body : null);
+  const ordered = comments.reverse();
+  const own = ordered.filter(
+    (comment) =>
+      !assigner ||
+      comment.authorId === assigner.actorId ||
+      changes.findIndex(
+        ({ entity, id }) => entity === "comment" && id === comment.id,
+      ) < assigned,
+  );
+  for (const comment of ordered)
+    if (!own.includes(comment))
+      edited.push({
+        field: "comment",
+        by: comment.handle,
+        assignedBy: assigner?.handle ?? "unknown",
+        text: comment.body,
+      });
   return {
     // An earlier assignee’s notes are context. The human-authored instructions still gate execution.
     ...(task.stand ? { stand: task.stand } : {}),
     ...(task.clarifications?.length
       ? { clarifications: task.clarifications }
       : {}),
-    title: fields.title ? task.title : null,
-    body: fields.body ? task.body : null,
+    title,
+    body,
     answer: fields.answer ? task.answer : null,
-    comments: comments.reverse().map(({ body }) => body),
+    comments: own.map(({ body }) => body),
+    ...(edited.length ? { edited } : {}),
   };
 }
 

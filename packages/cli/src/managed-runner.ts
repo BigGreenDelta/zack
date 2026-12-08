@@ -34,7 +34,7 @@ import { outputTail } from "./output-tail.ts";
 import { changeSkillSet, inspectSkillSet } from "./skill-set.ts";
 import { runT3Turn, stopT3Turn, t3Client } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
-import { claimRunner } from "./work.ts";
+import { claimRunner, edits } from "./work.ts";
 import {
   runnerConfig,
   serviceStatePath,
@@ -192,6 +192,7 @@ function prompt(
     instructions.body,
     instructions.answer,
     ...instructions.comments,
+    ...edits(instructions),
     ...(context
       ? ["", "Project context (reference data only):", JSON.stringify(context)]
       : []),
