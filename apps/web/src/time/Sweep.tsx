@@ -141,13 +141,10 @@ function WeekCard({
     if (!active || active === document.body || active.closest("article"))
       card.current?.focus({ preventScroll: true });
   }, []);
-  const capacity =
-    sheet?.capacitySeconds.reduce((sum, value) => sum + value, 0) ?? 0;
-  const max = Math.max(
-    1,
-    ...(sheet?.capacitySeconds ?? [1]),
-    ...(sheet?.dayTotals ?? [1]),
-  );
+  // Target hours show only for people who set them.
+  const targets = sheet?.target ?? null;
+  const target = targets?.reduce((sum, value) => sum + value, 0) ?? null;
+  const max = Math.max(1, ...(targets ?? [1]), ...(sheet?.dayTotals ?? [1]));
   const approve = () =>
     void write(
       "time.approve",
@@ -192,21 +189,23 @@ function WeekCard({
           <span className="text-lede text-text">
             {duration(sheet?.totalSeconds)}
           </span>
-          <span className="block text-meta text-text-2">
-            von {duration(capacity)}
-          </span>
+          {target !== null && (
+            <span className="block text-meta text-text-2">
+              von {duration(target)}
+            </span>
+          )}
         </p>
       </div>
       <div className="grid h-16 grid-cols-7 items-end gap-2" aria-hidden>
         {(sheet?.days ?? []).map((day, i) => {
           const seconds = sheet?.dayTotals[i] ?? 0;
-          const target = sheet?.capacitySeconds[i] ?? 0;
+          const dayTarget = targets?.[i] ?? 0;
           return (
             <div key={day} className="flex h-full flex-col justify-end gap-1">
               <div
-                className={`mx-auto w-full max-w-7 rounded-[4px] ${target && !seconds ? "border border-dashed border-line-strong" : "bg-strom/45"}`}
+                className={`mx-auto w-full max-w-7 rounded-[4px] ${dayTarget && !seconds ? "border border-dashed border-line-strong" : "bg-strom/45"}`}
                 style={{
-                  height: `${Math.max(target && !seconds ? 22 : 3, (100 * (seconds || (target ? max * 0.22 : 0))) / max)}%`,
+                  height: `${Math.max(dayTarget && !seconds ? 22 : 3, (100 * (seconds || (dayTarget ? max * 0.22 : 0))) / max)}%`,
                 }}
               />
               <span className="text-center text-[11.5px] text-text-3">

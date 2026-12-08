@@ -24,7 +24,7 @@ import {
 } from "./model";
 import { RangePicker, useRange } from "./Report";
 import { Sweep } from "./Sweep";
-import { CapacityBar, Quiet, TimeSection } from "./ui";
+import { Quiet, TimeSection } from "./ui";
 import { WeekGrid } from "./Week";
 
 type Review = { actor: string; week: string };
@@ -112,14 +112,9 @@ export function TeamTime({
                       )}
                     </div>
                     <span className="shrink-0 font-mono text-meta text-text-2">
-                      {duration(person.seconds)} /{" "}
-                      {duration(person.capacitySeconds)}
+                      {duration(person.seconds)} Std.
                     </span>
                   </div>
-                  <CapacityBar
-                    seconds={person.seconds}
-                    capacity={person.capacitySeconds}
-                  />
                   {timer && (
                     <button
                       type="button"

@@ -87,35 +87,31 @@ export function Money({
   );
 }
 
+const monthName = (period: string) =>
+  new Intl.DateTimeFormat("de-DE", { month: "long", timeZone: "UTC" }).format(
+    new Date(`${period}-01`),
+  );
+
+/** Every budget, fullest first: hours and money, total or this month. */
 function Budgets({ today }: { today: string }) {
   const projects = useProjects();
-  const budgeted = projects.list.filter((project) => project.budgetMinutes);
-  const used = useQuery({
-    ...opQuery("time.report", {
-      from: always,
-      to: today,
-      finishedOnly: true,
-      groupBy: ["project"],
-    }),
-    enabled: budgeted.length > 0,
-  }).data;
-  if (!budgeted.length) return null;
-  const spent = (slug: string, id: string) =>
-    used?.rows.find((row) => row.key === slug || row.key === id)?.seconds ?? 0;
-  const rows = budgeted
-    .map((project) => {
-      const seconds = spent(project.slug, project.id);
-      const budget = (project.budgetMinutes ?? 0) * 60;
-      return { project, seconds, budget, ratio: budget ? seconds / budget : 0 };
-    })
+  const items =
+    useQuery(opQuery("time.budgets", { month: today.slice(0, 7) })).data
+      ?.projects ?? [];
+  if (!items.length) return null;
+  const rows = items
+    .map((item) => ({
+      item,
+      ratio: Math.max(item.hoursPercent ?? 0, item.moneyPercent ?? 0) / 100,
+    }))
     .sort((a, b) => b.ratio - a.ratio);
   return (
     <section aria-label="Budgets" className="space-y-2">
       <h2 className="px-1 text-title font-semibold">Budgets</h2>
       <div className="space-y-1">
-        {rows.map(({ project, seconds, budget, ratio }) => (
+        {rows.map(({ item, ratio }) => (
           <div
-            key={project.id}
+            key={item.id}
             className={cx(
               "glass-tile rounded-card px-4 py-3",
               ratio >= 1 && "edge-glut",
@@ -123,10 +119,15 @@ function Budgets({ today }: { today: string }) {
           >
             <div className="flex items-baseline gap-3">
               <span className="flex min-w-0 flex-1 items-center gap-2">
-                <Bead hue={projects.hue(project.slug)} />
+                <Bead hue={projects.hue(item.slug)} />
                 <span className="truncate text-body font-medium">
-                  {project.name}
+                  {item.name}
                 </span>
+                {item.clientName && !item.name.includes(item.clientName) && (
+                  <span className="truncate text-meta text-text-3">
+                    {item.clientName}
+                  </span>
+                )}
               </span>
               <span
                 className={cx(
@@ -148,7 +149,15 @@ function Budgets({ today }: { today: string }) {
                 />
               </span>
               <span className="shrink-0 font-mono text-meta tabular-nums text-text-2">
-                {decimal(seconds)} von {decimal(budget)} Std.
+                {item.budgetMinutes != null &&
+                  `${decimal(item.usedSeconds)} von ${decimal(item.budgetMinutes * 60)} Std.`}
+                {item.budgetMinutes != null &&
+                  item.budgetCents != null &&
+                  " · "}
+                {item.budgetCents != null &&
+                  item.usedCents != null &&
+                  `${money(item.usedCents, item.currency)} von ${money(item.budgetCents, item.currency)}`}
+                {item.monthly && ` im ${monthName(item.period)}`}
               </span>
             </div>
           </div>

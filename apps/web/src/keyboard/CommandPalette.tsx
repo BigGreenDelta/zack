@@ -447,17 +447,10 @@ function Palette({ close }: { close: () => void }) {
           {timer && (
             <Item
               value="Zeit nachtragen"
+              keywords={["erfassen", "eintragen", "gestern"]}
               icon={<IconClock size={14} />}
               onSelect={run(() =>
-                timer.log(
-                  task
-                    ? {
-                        task: task.num,
-                        project: task.project ?? undefined,
-                        taskTitle: task.title,
-                      }
-                    : undefined,
-                ),
+                timer.openLine(task ? `Z-${task.num} ` : undefined),
               )}
             >
               Zeit nachtragen

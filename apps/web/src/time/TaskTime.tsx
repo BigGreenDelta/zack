@@ -65,13 +65,7 @@ export function TaskTime({ task }: { task: TaskDetail }) {
         <Button
           size="sm"
           variant="secondary"
-          onClick={() =>
-            timer?.log({
-              task: task.num,
-              project: task.project ?? undefined,
-              taskTitle: task.title,
-            })
-          }
+          onClick={() => timer?.openLine(`Z-${task.num} `)}
         >
           Zeit nachtragen
         </Button>
