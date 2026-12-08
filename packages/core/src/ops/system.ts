@@ -513,6 +513,20 @@ const search = defineOp({
 });
 
 const cursor = alias(s.event, "cursor");
+/** The snapshot fields the history feed prints, so search finds what it shows. */
+const historyTextKeys = [
+  "title",
+  "name",
+  "statusText",
+  "label",
+  "sentence",
+  "body",
+  "text",
+  "statement",
+  "hypothesis",
+  "result",
+  "handle",
+] as const;
 
 const historyList = defineOp({
   name: "history.list",
@@ -570,6 +584,12 @@ const historyList = defineOp({
         after: s.event.after,
         revertsId: s.event.revertsId,
         summary: s.event.summary,
+        // Whether a later event reversed this one, whatever the filters hide:
+        // a change from last week that was undone today is not undoable again.
+        reverted: sql<boolean>`exists (
+          select 1 from ${s.event} as undoing
+          where undoing.reverts_id = ${s.event.id}
+        )`,
       })
       .from(s.event)
       .leftJoin(s.actor, eq(s.actor.id, s.event.actorId))
@@ -587,10 +607,11 @@ const historyList = defineOp({
                   s.event.op,
                   s.actor.name,
                   s.actor.handle,
-                  ...[s.event.before, s.event.after].flatMap((snapshot) => [
-                    sql`${snapshot}->>'title'`,
-                    sql`${snapshot}->>'name'`,
-                  ]),
+                  // What the feed shows besides the summary: the names, titles
+                  // and texts inside both snapshots.
+                  ...[s.event.before, s.event.after].flatMap((snapshot) =>
+                    historyTextKeys.map((key) => sql`${snapshot}->>${key}`),
+                  ),
                 ].map((field) => searchLike(field, query)),
               )
             : undefined,

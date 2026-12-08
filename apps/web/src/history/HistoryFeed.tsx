@@ -296,10 +296,6 @@ export function HistoryFeed(filters: HistoryFilters) {
       event: (id) => byId.get(id),
     };
   }, [events, tasks, projects, actors]);
-  const revertedIds = useMemo(
-    () => new Set(events.map((e) => e.revertsId).filter(Boolean)),
-    [events],
-  );
   const days = useMemo(() => {
     const groups = new Map<string, HistoryEvent[]>();
     for (const event of events) {
@@ -365,7 +361,7 @@ export function HistoryFeed(filters: HistoryFilters) {
                   key={event.id}
                   event={event}
                   description={describe(event, lookup)}
-                  reverted={revertedIds.has(event.id)}
+                  reverted={event.reverted}
                   onOpen={onOpen}
                   onRevert={setReverting}
                 />
