@@ -151,7 +151,11 @@ function promptLines(row: Request) {
 function settledLines(row: Request) {
   return [
     row.closedAt ? text.settled.closed : "",
-    row.stoppedAt ? text.settled.stopped : "",
+    row.question.withdrawal
+      ? `Zurückgezogen von @${row.question.withdrawal.by} · ${row.question.withdrawal.reason}`
+      : row.stoppedAt
+        ? text.settled.stopped
+        : "",
     row.verdict ? text.verdicts[row.verdict] : "",
     row.question.multiple
       ? row.selections?.join(" · ")
@@ -293,6 +297,21 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     if (!item.requestId) continue;
     const row = byId.get(item.requestId);
     const key = `request:${item.requestId}`;
+    if (item.action === "withdrawn" || row?.question.withdrawal) {
+      cards.push({
+        key,
+        type: "request",
+        group: "noted",
+        at: item.createdAt,
+        eyebrow: "Zurückgezogen",
+        title: row?.question.withdrawal
+          ? `Zurückgezogen · ${row.question.question} · @${row.question.withdrawal.by}: ${row.question.withdrawal.reason}`
+          : (item.title ?? "Zurückgezogen"),
+        options: [dismiss(item)],
+        items: [item],
+      });
+      continue;
+    }
     if (!row) {
       // Not loaded yet: the card is there, waiting for its text. Only a
       // request the server confirms is gone becomes a plain "Gesehen".
@@ -723,7 +742,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: settled.createdAt,
       eyebrow: text.eyebrow.settled,
       from: { handle: settled.from, kind: "agent" },
-      title: settled.question.question,
+      group: settled.question.withdrawal ? "noted" : undefined,
+      title: settled.question.withdrawal
+        ? `Zurückgezogen · ${settled.question.question} · @${settled.question.withdrawal.by}: ${settled.question.withdrawal.reason}`
+        : settled.question.question,
       body: settledLines(settled).join("\n") || undefined,
       options: [
         {

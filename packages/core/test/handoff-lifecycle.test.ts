@@ -410,3 +410,60 @@ it.each(["answer", "deliver"])(
     expect(await wait()).toMatchObject({ answer: "Geprüft" });
   },
 );
+
+it("allows a sender to withdraw queued work before launch and leaves the reason on its source", async () => {
+  const { row, owner, agent, sender, origin, child, start } = await fixture();
+  for (const actor of [owner, agent])
+    await expect(
+      callOp(ctx(actor, -6), "request.stop", {
+        id: row.id,
+        reason: "Schon erledigt.",
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  expect(
+    await callOp(ctx(sender, -6), "request.stop", {
+      id: row.id,
+      reason: "Schon erledigt.",
+    }),
+  ).toMatchObject({ state: "withdrawn", answeredAt: null });
+  expect(
+    await database.db.query.task.findFirst({
+      where: eq(schema.task.num, child),
+    }),
+  ).toMatchObject({ status: "trash" });
+  await expect(start()).rejects.toThrow();
+  expect(
+    (await callOp(ctx(agent, -5), "request.wait", { since: 0, seconds: 0 }))
+      .events,
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "withdrawn", requestId: row.id }),
+    ]),
+  );
+  expect(
+    await callOp(ctx(sender, -5), "comment.list", { id: origin.num }),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        body: expect.stringContaining("Schon erledigt."),
+      }),
+    ]),
+  );
+});
+
+it("preserves a launched handoff through delivery and explains the delivered outcome", async () => {
+  const { row, sender, agent, launch } = await fixture();
+  await launch();
+  const withdraw = () =>
+    callOp(ctx(sender, -3), "request.stop", {
+      id: row.id,
+      reason: "Nicht mehr nötig.",
+    });
+  await expect(withdraw()).rejects.toThrow("already in progress");
+  await callOp(ctx(agent, -3), "request.deliver", {
+    id: row.id,
+    result: "Bericht fertig.",
+    evidence: "Im Entwurf.",
+  });
+  await expect(withdraw()).rejects.toThrow("delivered. Read its outcome");
+});

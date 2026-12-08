@@ -826,6 +826,7 @@ export type KeyReviewCard = {
 };
 
 export type Question = {
+  withdrawal?: { actorId: string; by: string; reason: string };
   multiple?: boolean;
   activity: string;
   blocker: string;
