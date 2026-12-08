@@ -5,6 +5,7 @@ export type ManifestEntry = {
   name: string;
   summary: string;
   kind: OpKind;
+  mcp?: "default" | "code-only";
   input: z.core.JSONSchema.JSONSchema;
   cli: { positional?: string[] };
 };

@@ -2,11 +2,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { AgentList, allAgentsQuery } from "../../agents/AgentList";
 import { Autonomy } from "../../agents/Autonomy";
+import { BackgroundAi } from "../../agents/BackgroundAi";
 import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
 import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
 import { WorkerList } from "../../agents/Workers";
 import { HandoffLog } from "../../inbox/RequestCards";
+import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/agents")({
@@ -49,6 +51,7 @@ function Section({
 /** `/agents`: the onboarding handshake, agents and their tokens, recent agent work. */
 function Agents() {
   const { neu } = Route.useSearch();
+  const me = useMe();
   return (
     <PageColumn>
       <PageHeader
@@ -80,6 +83,15 @@ function Agents() {
         <Section id="runner" title="Rechner für Agent-Aufgaben">
           <WorkerList />
         </Section>
+        {me.role === "owner" && (
+          <Section
+            id="background-ai"
+            title="KI im Hintergrund"
+            hint="Was Zacks eigene Auswertungen diesen Monat kosten. Ist das Budget aufgebraucht, übernimmt ein Agent."
+          >
+            <BackgroundAi />
+          </Section>
+        )}
         <ConnectionSnippets />
         <Section id="agent-work" title="Zuletzt von Agents">
           <RecentAgentWork />

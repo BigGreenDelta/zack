@@ -9,7 +9,6 @@ import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconLogout } from "../ui/icons";
 import { toast } from "../ui/Toast";
-import { AiSettings } from "./AiSettings";
 import { PushSettings } from "./PushSettings";
 import { type Prefs, setPref, usePrefs } from "./prefs";
 import { completeTick, copyTick } from "./sound";
@@ -40,7 +39,7 @@ function useOpen() {
   );
 }
 
-/** Settings: name and handle (stored on the actor), sounds (this device), push, background AI, sign out. */
+/** Settings: name and handle (stored on the actor), sounds (this device), push, sign out. */
 export function SettingsDialog() {
   const isOpen = useOpen();
   return (
@@ -174,8 +173,6 @@ function SettingsForm({ close }: { close: () => void }) {
       </section>
 
       <PushSettings />
-
-      <AiSettings />
 
       <div className="flex items-center justify-between border-t border-line pt-4">
         <span className="min-w-0 truncate text-meta text-text-3">

@@ -76,18 +76,6 @@ async function usage(ctx: RunContext) {
   };
 }
 
-const aiUsage = defineOp({
-  name: "ai.usage",
-  summary:
-    "Owner only. Show background model use: this month's budget and spend per job, the model each tier uses, when models were last resolved, and any provider problem.",
-  kind: "read",
-  input: z.strictObject({}),
-  handler: (ctx) => {
-    owner(ctx);
-    return usage(ctx);
-  },
-});
-
 // A function, not a shared schema: a reused schema becomes a $defs
 // reference in the advertised JSON schema, which MCP clients cannot resolve.
 const modelId = () =>
@@ -100,10 +88,15 @@ const modelId = () =>
     )
     .nullable();
 
-const aiConfigure = defineOp({
-  name: "ai.configure",
+/**
+ * One operation for the owner's background AI settings: without fields it
+ * only shows them, with fields it changes them first.
+ */
+const aiSettings = defineOp({
+  name: "ai.settings",
+  mcp: "code-only",
   summary:
-    "Owner only. Set the monthly budget for background model use, pin a model per tier (null follows the newest again), or resolve the tiers now.",
+    "Owner only. Show background model use (this month's budget and spend per job, the model per tier, any provider problem); optionally set the monthly budget, pin a model per tier (null follows the newest again), or ask the Models API again.",
   kind: "write",
   input: z.strictObject({
     budgetUsd: z
@@ -162,4 +155,4 @@ const aiConfigure = defineOp({
   },
 });
 
-export const aiOps = [aiUsage, aiConfigure] as const;
+export const aiOps = [aiSettings] as const;

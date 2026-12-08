@@ -11,7 +11,7 @@ export type Effort = "low" | "medium" | "high";
  */
 export type AiJobSpec = {
   tier: AiTier;
-  /** German, for the settings and `ai.usage`. */
+  /** German, for the Agents page and `ai.settings`. */
   label: string;
   effort: Effort;
   /** Output cap per call. */

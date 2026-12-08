@@ -46,7 +46,7 @@ export async function spentThisMonth(db: Db, now: Date) {
 
 /** For the owners' notice only; shared surfaces get a sentence without amounts. */
 export function budgetExhausted(spent: number, budgetCents: number) {
-  return `Das KI-Budget für diesen Monat ist aufgebraucht (${dollars(spent)} von ${dollars(budgetCents * 10_000)}). Der Inhaber kann es in den Einstellungen erhöhen.`;
+  return `Das KI-Budget für diesen Monat ist aufgebraucht (${dollars(spent)} von ${dollars(budgetCents * 10_000)}). Der Inhaber kann es auf der Agents-Seite erhöhen.`;
 }
 
 /** A reserved call. `at` fixes its month for settlement and notices. */
