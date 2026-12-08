@@ -10,6 +10,8 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
+import { Route as DesktopAppRouteImport } from './routes/desktop-app'
+import { Route as InstallAppDotshRouteImport } from './routes/install-app[.]sh'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
@@ -41,6 +43,16 @@ import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesktopAppRoute = DesktopAppRouteImport.update({
+  id: '/desktop-app',
+  path: '/desktop-app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InstallAppDotshRoute = InstallAppDotshRouteImport.update({
+  id: '/install-app.sh',
+  path: '/install-app.sh',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LlmsDottxtRoute = LlmsDottxtRouteImport.update({
@@ -187,6 +199,8 @@ const ApiV1OpNameRoute = ApiV1OpNameRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/desktop-app': typeof DesktopAppRoute
+  '/install-app.sh': typeof InstallAppDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
@@ -216,6 +230,8 @@ export interface FileRoutesByFullPath {
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
 export interface FileRoutesByTo {
+  '/desktop-app': typeof DesktopAppRoute
+  '/install-app.sh': typeof InstallAppDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
@@ -248,6 +264,8 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/desktop-app': typeof DesktopAppRoute
+  '/install-app.sh': typeof InstallAppDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
@@ -281,6 +299,8 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/desktop-app'
+    | '/install-app.sh'
     | '/llms.txt'
     | '/login'
     | '/mcp'
@@ -310,6 +330,8 @@ export interface FileRouteTypes {
     | '/api/v1/op/$name'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/desktop-app'
+    | '/install-app.sh'
     | '/llms.txt'
     | '/login'
     | '/mcp'
@@ -341,6 +363,8 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_app'
+    | '/desktop-app'
+    | '/install-app.sh'
     | '/llms.txt'
     | '/login'
     | '/mcp'
@@ -373,6 +397,8 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
+  DesktopAppRoute: typeof DesktopAppRoute
+  InstallAppDotshRoute: typeof InstallAppDotshRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRouteWithChildren
@@ -395,6 +421,20 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/desktop-app': {
+      id: '/desktop-app'
+      path: '/desktop-app'
+      fullPath: '/desktop-app'
+      preLoaderRoute: typeof DesktopAppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/install-app.sh': {
+      id: '/install-app.sh'
+      path: '/install-app.sh'
+      fullPath: '/install-app.sh'
+      preLoaderRoute: typeof InstallAppDotshRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/llms.txt': {
@@ -654,6 +694,8 @@ const ApiV1FilesRouteWithChildren = ApiV1FilesRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
+  DesktopAppRoute: DesktopAppRoute,
+  InstallAppDotshRoute: InstallAppDotshRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,
   LoginRoute: LoginRoute,
   McpRoute: McpRouteWithChildren,

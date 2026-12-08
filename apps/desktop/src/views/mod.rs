@@ -170,38 +170,15 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     }
     let body = if state.model.data.is_none() {
         let offline = state.sync_error.is_some();
-        let mut connection = col()
-            .grow(1.0)
-            .gap(12.0)
-            .justify_center()
-            .items_center()
-            .child(label(
-                if offline {
-                    "Verbindung fehlgeschlagen."
-                } else {
-                    "Zack wird verbunden …"
-                },
-                BODY,
-                muted(),
-            ));
-        if offline {
-            connection = connection.child(
-                el().key("change-connection")
-                    .role("button")
-                    .label("Verbindung ändern")
-                    .focusable(true)
-                    .press_on_return()
-                    .h(32.0)
-                    .px(12.0)
-                    .radius(8.0)
-                    .center()
-                    .fill(raised())
-                    .hover_fill(surface())
-                    .on_press_tx(State::change_connection)
-                    .child(label("Verbindung ändern", META, ink())),
-            );
-        }
-        connection
+        col().grow(1.0).justify_center().items_center().child(label(
+            if offline {
+                "Verbindung fehlgeschlagen."
+            } else {
+                "Zack wird verbunden …"
+            },
+            BODY,
+            muted(),
+        ))
     } else {
         match state.model.screen {
             Screen::Inbox => inbox::view(state, cx.is_reduced_motion()),
@@ -248,7 +225,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
                     .child(label(error, META, danger()).w_full().truncate())
             })),
     );
-    let mut root = el().key("zack").w_full().h_full().fill(bg()).child(
+    let mut root = window_background(el().key("zack").w_full().h_full()).child(
         row()
             .w_full()
             .h_full()
@@ -262,6 +239,30 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         root = root.child(overlays::composer(state, cx.is_reduced_motion()));
     }
     root
+}
+
+fn window_background(root: El) -> El {
+    let root = root.fill(bg());
+    if crate::glass() {
+        root.system_material(rune::SystemMaterial::Glass)
+    } else {
+        root
+    }
+}
+
+fn quiet_button(title: &str, key: &str, press: fn(&mut State, &mut Tx)) -> El {
+    el().key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .press_on_return()
+        .h(32.0)
+        .px(10.0)
+        .radius(8.0)
+        .center()
+        .hover_fill(raised())
+        .on_press_tx(press)
+        .child(label(title, META, muted()))
 }
 
 fn rail(state: &State, reduced: bool) -> El {
@@ -376,6 +377,13 @@ fn rail(state: &State, reduced: bool) -> El {
                         .child(label(format!("@{}", user.handle), META, quiet()).truncate()),
                 ),
         );
+    }
+    if state.config.is_some() {
+        rail = if state.auth_busy() {
+            rail.child(label("Abmelden …", META, muted()).role("status"))
+        } else {
+            rail.child(quiet_button("Abmelden", "sign-out", State::sign_out))
+        };
     }
     rail
 }
