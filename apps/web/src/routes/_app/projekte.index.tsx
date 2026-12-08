@@ -6,14 +6,13 @@ import { CreateProject } from "../../projects/CreateProject";
 import { archivedProjectsQuery, useProjectActions } from "../../projects/data";
 import { ProjectRow } from "../../projects/ProjectRow";
 import { ProjectSettings } from "../../projects/ProjectSettings";
-import { freshness } from "../../projects/time";
 import { rootProjects, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { tierHint } from "../../shell/terms";
 import { type Project, type Tier, tierLabel, tiers } from "../../tasks/model";
 import { Button } from "../../ui/Button";
+import { EmptyState } from "../../ui/EmptyState";
 import { IconPlus } from "../../ui/icons";
-import { Menu } from "../../ui/Menu";
 
 export const Route = createFileRoute("/_app/projekte/")({
   validateSearch: (search: Record<string, unknown>): { neu?: true } =>
@@ -39,11 +38,6 @@ function buildTree(list: Project[]) {
   return byTier;
 }
 
-/** No status yet, or one too old to trust. */
-function needsStand(project: Project) {
-  return !project.statusAt || freshness(project.statusAt) === "stale";
-}
-
 function Projects() {
   const { list } = useProjects();
   const actions = useProjectActions();
@@ -62,16 +56,22 @@ function Projects() {
     [tree],
   );
   const current = order.find((p) => p.slug === selected);
-  const createTier = current?.tier ?? "firma";
+  const [createTier, setCreateTier] = useState<Tier>("firma");
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("project-create-tier");
+      setCreateTier(tiers.find((t) => t === saved) ?? "firma");
+    } catch {}
+  }, []);
   useEffect(() => {
     if (!neu) return;
-    setCreating(createTier);
+    setCreating("root");
     void navigate({
       search: (previous) => ({ ...previous, neu: undefined }),
       replace: true,
       resetScroll: false,
     });
-  }, [neu, createTier, navigate]);
+  }, [neu, navigate]);
   const onSelect = useCallback(
     (project: Project) => setSelected(project.slug),
     [],
@@ -113,9 +113,8 @@ function Projects() {
     if (current)
       void navigate({ to: "/projekte/$slug", params: { slug: current.slug } });
   });
-  useShortcut("project.new", () => setCreating(createTier));
+  useShortcut("project.new", () => setCreating("root"));
 
-  const missing = list.filter(needsStand).length;
   const archived = useArchivedProjects().length;
   const [archiveOpen, setArchiveOpen] = useState(false);
   return (
@@ -127,12 +126,6 @@ function Projects() {
             <span className="tabular">
               {list.length} {list.length === 1 ? "Projekt" : "Projekte"}
             </span>
-            {missing > 0 && (
-              <>
-                <span className="px-1.5 text-text-3">·</span>
-                <span className="tabular">{missing} ohne aktuellen Stand</span>
-              </>
-            )}
             {archived > 0 && (
               <>
                 <span className="px-1.5 text-text-3">·</span>
@@ -155,44 +148,72 @@ function Projects() {
           </>
         }
         actions={
-          // Which area first: each one says what belongs there.
-          <Menu
-            label="Neues Projekt in …"
-            trigger={
-              <Button
-                icon={<IconPlus size={14} />}
-                shortcut="project.new"
-                className="max-sm:[&_kbd]:hidden"
-              >
-                Neues Projekt
-              </Button>
-            }
-            items={tiers.map((tier) => ({
-              label: `In ${tierLabel[tier]}`,
-              onSelect: () => setCreating(tier),
-            }))}
-          />
+          <Button
+            id="project-create"
+            variant="primary"
+            icon={<IconPlus size={14} />}
+            shortcut="project.new"
+            onClick={() => setCreating("root")}
+          >
+            Neues Projekt
+          </Button>
         }
       />
+      {creating === "root" && (
+        <div className="mb-8">
+          <CreateProject
+            open
+            tier={createTier}
+            onTierChange={setCreateTier}
+            onOpenChange={() => {
+              setCreating(null);
+              requestAnimationFrame(() =>
+                document.getElementById("project-create")?.focus(),
+              );
+            }}
+            onCreated={(slug) => {
+              setSelected(slug);
+              try {
+                localStorage.setItem("project-create-tier", createTier);
+              } catch {}
+            }}
+          />
+        </div>
+      )}
+      {list.length === 0 && creating !== "root" && (
+        <EmptyState
+          hint="Ein Projekt sammelt Aufgaben, Zeit und einen Stand, den jeder und jeder Agent lesen kann."
+          action={
+            <Button
+              variant="primary"
+              icon={<IconPlus size={14} />}
+              onClick={() => setCreating("root")}
+            >
+              Erstes Projekt anlegen
+            </Button>
+          }
+        >
+          Noch kein Projekt.
+        </EmptyState>
+      )}
       <div className="flex flex-col gap-8">
         {tiers.map((tier) => {
           const roots = tree.get(tier) ?? [];
           const all = roots.reduce((n, p) => n + 1 + p.children.length, 0);
+          // A category without projects is not shown; it is one choice in the
+          // chip when a project is created.
+          if (!all) return null;
           return (
             <section key={tier} aria-labelledby={`tier-${tier}`}>
               <div className="px-4 pb-1.5">
                 <h2
                   id={`tier-${tier}`}
+                  title={tierHint[tier]}
                   className="flex items-baseline gap-2 text-eyebrow font-semibold text-text-2"
                 >
                   {tierLabel[tier]}
-                  {all > 0 && (
-                    <span className="tabular font-normal text-text-3">
-                      {all}
-                    </span>
-                  )}
+                  <span className="tabular font-normal text-text-3">{all}</span>
                 </h2>
-                <p className="text-meta text-text-3">{tierHint[tier]}</p>
               </div>
               <div className="flex flex-col gap-0.5">
                 {roots.map((project) => (
@@ -235,12 +256,6 @@ function Projects() {
                     )}
                   </Fragment>
                 ))}
-                <CreateProject
-                  tier={tier}
-                  open={creating === tier}
-                  onOpenChange={(open) => setCreating(open ? tier : null)}
-                  onCreated={setSelected}
-                />
               </div>
             </section>
           );

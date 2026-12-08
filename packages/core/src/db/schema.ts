@@ -19,6 +19,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { Language } from "../language.ts";
 
 const time = (name: string) =>
   timestamp(name, { withTimezone: true, mode: "string" });
@@ -141,6 +142,7 @@ export const inboxKind = pgEnum("inbox_kind", [
   "idea_revisit",
   "idea_draft",
   "idea_suggestion",
+  "notice",
 ]);
 export const via = pgEnum("event_via", [
   "ui",
@@ -190,6 +192,10 @@ export const entity = pgEnum("event_entity", [
   "routine_run",
   "removed_login",
   "workspace_area",
+  "workspace_setting",
+  "ai_tier",
+  "doc_pin",
+  "invitation",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -436,6 +442,9 @@ export const source = pgTable(
       .references(() => actor.id),
     status: sourceStatus("status").notNull().default("processing"),
     error: text("error"),
+    // Set once when the source was handed to an agent because no model could
+    // run; never a second hand-off, whatever happened to that task.
+    handedOffAt: time("handed_off_at"),
     voiceFileId: uuid("voice_file_id")
       .unique()
       .references(() => file.id),
@@ -1032,6 +1041,21 @@ export const docVersion = pgTable(
     at: time("at").notNull(),
   },
   (t) => [index().on(t.docId, t.at)],
+);
+// Wiki: pages a person keeps at hand ("Angeheftet"), one row per person and page.
+export const docPin = pgTable(
+  "doc_pin",
+  {
+    id: id(),
+    createdAt: created(),
+    docId: uuid("doc_id")
+      .notNull()
+      .references(() => doc.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [uniqueIndex().on(t.docId, t.actorId), index().on(t.actorId)],
 );
 export const timelineEntry = pgTable(
   "timeline_entry",
@@ -1774,4 +1798,116 @@ export const routineRun = pgTable(
       sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
     ),
   ],
+);
+
+// Background model use: one monthly budget, the resolved model per tier and a
+// ledger of every call. Owned by packages/core/src/ai.
+export const aiTierName = ["fast", "balanced", "deep"] as const;
+export type AiTierName = (typeof aiTierName)[number];
+export const workspaceSettingId = "00000000-0000-4000-8000-000000000002";
+export const workspaceSetting = pgTable(
+  "workspace_setting",
+  {
+    id: uuid("id").default(workspaceSettingId).primaryKey(),
+    createdAt: created(),
+    // US cents per calendar month (Europe/Berlin), the currency Anthropic bills in.
+    aiBudgetCents: integer("ai_budget_cents").notNull().default(3000),
+    // Owner override per tier: a model id used instead of the newest one.
+    aiTierModels: jsonb("ai_tier_models")
+      .$type<Partial<Record<AiTierName, string>>>()
+      .notNull()
+      .default({}),
+    // Month (YYYY-MM) in which the owner was last told about the soft or hard limit.
+    aiNotices: jsonb("ai_notices")
+      .$type<{ soft?: string; hard?: string }>()
+      .notNull()
+      .default({}),
+    // The last provider problem as one German sentence; cleared by the next good call.
+    aiProblem: text("ai_problem"),
+    aiProblemAt: time("ai_problem_at"),
+  },
+  (t) => [
+    check(
+      "workspace_setting_singleton",
+      sql`${t.id} = '${sql.raw(workspaceSettingId)}'::uuid`,
+    ),
+    check(
+      "workspace_setting_ai_budget",
+      sql`${t.aiBudgetCents} between 0 and 10000000`,
+    ),
+  ],
+);
+export const aiTier = pgTable("ai_tier", {
+  id: id(),
+  createdAt: created(),
+  tier: text("tier").$type<AiTierName>().notNull().unique(),
+  model: text("model").notNull(),
+  // api: newest of the family from the Models API; pinned: known-good fallback; override: set by the owner.
+  // none: the Models API answered but offered nothing suitable.
+  origin: text("origin")
+    .$type<"api" | "pinned" | "override" | "none">()
+    .notNull(),
+  resolvedAt: time("resolved_at").notNull(),
+  checkedAt: time("checked_at").notNull(),
+});
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    id: id(),
+    at: time("at").notNull().defaultNow(),
+    job: text("job").notNull(),
+    tier: text("tier").$type<AiTierName>().notNull(),
+    model: text("model").notNull(),
+    // reserved: admitted, not sent yet. sent: on its way; both count with
+    // their upper bound. done: the real cost.
+    // released: never sent, or Anthropic said it did not run it; nothing billed.
+    // estimated: the outcome is unknown (no answer, crash), the upper bound stays booked.
+    status: text("status")
+      .$type<"reserved" | "sent" | "done" | "released" | "estimated">()
+      .notNull()
+      .default("reserved"),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    // Millionths of a US dollar.
+    costMicros: bigint("cost_micros", { mode: "number" }).notNull(),
+    sourceId: uuid("source_id").references(() => source.id, {
+      onDelete: "set null",
+    }),
+  },
+  (t) => [index().on(t.at), index().on(t.job, t.at), index().on(t.status)],
+);
+
+// ── Invitations ─────────────────────────────────────────────────────────
+// An owner invited this address: it may sign in from now on (beside
+// ZACK_ALLOWED_EMAILS / ZACK_ALLOWED_DOMAINS), and the mailed link signs the
+// person in once before it expires. Withdrawing deletes the row.
+export const invitation = pgTable(
+  "invitation",
+  {
+    id: id(),
+    createdAt: created(),
+    /** Lower case. */
+    email: text("email").notNull().unique(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    invitedBy: uuid("invited_by")
+      .notNull()
+      .references(() => actor.id),
+    /** Whether this invitation created the person, so withdrawing removes it. */
+    createdActor: boolean("created_actor").notNull().default(false),
+    language: text("language").$type<Language>().notNull(),
+    /** When the current link was made; its mail goes out after the commit. */
+    issuedAt: time("issued_at").notNull(),
+    /** When the provider took the current link's mail. */
+    sentAt: time("sent_at"),
+    /** When the current link's mail could not be sent. */
+    failedAt: time("failed_at"),
+    /** SHA-256 of the mailed token; null once used. */
+    tokenHash: text("token_hash").unique(),
+    expiresAt: time("expires_at").notNull(),
+  },
+  (t) => [index().on(t.actorId)],
 );

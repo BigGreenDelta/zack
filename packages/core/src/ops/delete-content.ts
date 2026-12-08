@@ -259,6 +259,12 @@ function childFirst<T extends { id: string; parentId: string | null }>(
 
 async function docsPlan(ctx: RunContext, plan: Deletion, documents: Doc[]) {
   plan.remove(
+    "doc_pin",
+    await ctx.db.query.docPin.findMany({
+      where: inArray(s.docPin.docId, ids(documents)),
+    }),
+  );
+  plan.remove(
     "doc_version",
     await ctx.db.query.docVersion.findMany({
       where: inArray(s.docVersion.docId, ids(documents)),

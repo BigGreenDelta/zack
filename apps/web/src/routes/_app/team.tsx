@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo } from "react";
+import { Invitations } from "../../access/Invitations";
 import { opQuery } from "../../lib/api";
 import { useAreaOn } from "../../shell/areas";
 import { useActors, useMe, useProjects } from "../../shell/data";
@@ -12,6 +13,7 @@ import { PersonTimer } from "../../time/Timer";
 import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
 import { cx } from "../../ui/cx";
+import { Fold } from "../../ui/Fold";
 
 const open: TaskFilter = {
   statuses: ["backlog", "todo", "doing", "review"],
@@ -121,6 +123,7 @@ function Team() {
           />
         ))}
       </div>
+      <Invitations />
     </PageColumn>
   );
 }
@@ -155,7 +158,11 @@ function PersonBlock({
   agents: { agent: Actor; work: Work }[];
 }) {
   const agent = person.kind === "agent";
-  const more = work.next.length - NEXT;
+  const lead =
+    work.doing.length + work.blocked.length === 0
+      ? work.next.slice(0, NEXT)
+      : [];
+  const rest = work.next.slice(lead.length);
   return (
     <section
       aria-label={agent ? person.handle : person.name}
@@ -190,15 +197,28 @@ function PersonBlock({
       <div className="flex flex-col gap-4">
         <EnabledPersonTimer handle={person.handle} />
         <Group label="Jetzt" tasks={work.doing} />
-        <Group
-          label="Als Nächstes"
-          tasks={work.next.slice(0, NEXT)}
-          more={more > 0 ? { count: more, handle: person.handle } : undefined}
-        />
         <Group label="Blockiert" tasks={work.blocked} tone="warn" />
-        <Group label="Wartet auf Freigabe" tasks={work.review} tone="gold" />
-        {!work.open && (
-          <p className="text-meta text-text-2">Keine offenen Aufgaben.</p>
+        {/* Nothing running and nothing stuck: what comes next is the answer. */}
+        <Group label="Als Nächstes" tasks={lead} />
+        {rest.length + work.review.length > 0 && (
+          <Fold summary={`${rest.length + work.review.length} weitere offen`}>
+            <div className="flex flex-col gap-4 pt-2">
+              <Group
+                label="Wartet auf Freigabe"
+                tasks={work.review}
+                tone="gold"
+              />
+              <Group
+                label="Als Nächstes"
+                tasks={rest.slice(0, NEXT)}
+                more={
+                  rest.length > NEXT
+                    ? { count: rest.length - NEXT, handle: person.handle }
+                    : undefined
+                }
+              />
+            </div>
+          </Fold>
         )}
       </div>
 
