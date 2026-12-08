@@ -267,7 +267,11 @@ export async function waitForT3(
   );
 }
 
-async function execute(job: Job, folder: string, signal: AbortSignal) {
+async function execute(
+  job: Job,
+  folder: string,
+  signal: AbortSignal,
+): Promise<RunResult> {
   const schema = join(folder, "schema.json");
   await saveJson(schema, resultSchema);
   const cwd = join(folder, "checkout");
