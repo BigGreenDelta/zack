@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -28,6 +28,22 @@ async function actorForUser(db: Db, userId: string) {
   return actor;
 }
 
+export async function availableHandle(
+  value: string,
+  exists: (handle: string) => Promise<boolean>,
+) {
+  const base =
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 68) || "user";
+  let handle = base;
+  let suffix = 2;
+  while (await exists(handle)) handle = `${base}-${suffix++}`;
+  return handle;
+}
+
 export async function provisionActor(
   db: Db,
   user: { id: string; email: string; name: string },
@@ -38,42 +54,46 @@ export async function provisionActor(
   const result = await writeTransaction(db, async (tx) => {
     const concurrent = await actorForUser(tx, user.id);
     if (concurrent) return { actor: concurrent, events: [] };
+    const [invite] = await tx
+      .select()
+      .from(s.actor)
+      .where(
+        and(
+          eq(s.actor.kind, "human"),
+          isNull(s.actor.userId),
+          sql`lower(${s.actor.inviteEmail}) = lower(${user.email})`,
+        ),
+      );
     const [first] = await tx
       .select()
       .from(s.actor)
       .where(eq(s.actor.kind, "human"))
       .limit(1);
-    const base =
-      user.email
-        .split("@")[0]
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")
-        .slice(0, 68) || "user";
-    let handle = base;
-    let suffix = 2;
-    while (
-      (
-        await tx
-          .select({ id: s.actor.id })
-          .from(s.actor)
-          .where(eq(s.actor.handle, handle))
-      ).length
-    ) {
-      handle = `${base}-${suffix++}`;
-    }
+    const handle = await availableHandle(
+      user.email.split("@")[0],
+      async (handle) =>
+        !!(await tx.query.actor.findFirst({
+          where: eq(s.actor.handle, handle),
+        })),
+    );
     const now = new Date().toISOString();
-    const [actor] = await tx
-      .insert(s.actor)
-      .values({
-        kind: "human",
-        userId: user.id,
-        name: user.name || handle,
-        handle,
-        role: first ? "member" : "owner",
-        createdAt: now,
-      })
-      .returning();
+    const [actor] = invite
+      ? await tx
+          .update(s.actor)
+          .set({ userId: user.id, inviteEmail: null })
+          .where(eq(s.actor.id, invite.id))
+          .returning()
+      : await tx
+          .insert(s.actor)
+          .values({
+            kind: "human",
+            userId: user.id,
+            name: user.name || handle,
+            handle,
+            role: first ? "member" : "owner",
+            createdAt: now,
+          })
+          .returning();
     await tx.insert(s.event).values({
       at: now,
       actorId: actor.id,
@@ -81,9 +101,11 @@ export async function provisionActor(
       op: "actor.provision",
       entity: "actor",
       entityId: actor.id,
-      before: null,
+      before: invite ?? null,
       after: actor,
-      changes: [{ entity: "actor", id: actor.id, before: null, after: actor }],
+      changes: [
+        { entity: "actor", id: actor.id, before: invite ?? null, after: actor },
+      ],
       summary: "Provisioned a signed-in human.",
     });
     return {

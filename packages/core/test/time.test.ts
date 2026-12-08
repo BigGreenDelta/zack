@@ -6,6 +6,7 @@ import {
   callOp,
   getFile,
   invokeOpWithEvents,
+  provisionActor,
   schema,
 } from "../src/index.ts";
 
@@ -380,4 +381,107 @@ it("exports Clockify columns and protects files containing rates", async () => {
       })
     ).text,
   ).toContain("Gesamtsumme");
+});
+
+it("previews, imports, updates and atomically reverses Clockify batches", async () => {
+  const people = [
+    { id: "c-user", name: "Future User", email: "future@example.test" },
+  ];
+  const projects = [
+    { id: "c-project", name: "Imported project", billable: true },
+  ];
+  const entries = [
+    {
+      id: "c-entry",
+      actorId: "c-user",
+      projectId: "c-project",
+      description: "Testing",
+      start: "2026-04-04T10:00:00Z",
+      end: "2026-04-04T11:00:00Z",
+      billable: true,
+      rate: { amount: 15000, currency: "EUR" },
+      tags: ["External milestone"],
+    },
+    {
+      id: "c-stale",
+      actorId: "c-user",
+      projectId: "c-project",
+      description: "",
+      start: "2026-04-04T10:00:00Z",
+      end: null,
+      billable: true,
+      tags: [],
+    },
+  ];
+  const batch = {
+    projects,
+    people,
+    entries,
+    map: { projects: { "c-project": "time-test" } },
+  };
+  await expect(callOp(ctx(memberAgent), "time.import", batch)).rejects.toThrow(
+    "workspace owner",
+  );
+  const plan = await callOp(ctx(ownerAgent), "time.import", {
+    ...batch,
+    dryRun: true,
+  });
+  expect(plan).toMatchObject({
+    counts: { created: 1, staleRunning: 1 },
+    eventId: null,
+    plan: {
+      people: [{ target: "future", action: "create" }],
+      projects: [{ target: "time-test", action: "match" }],
+    },
+  });
+  expect(
+    (await callOp(ctx(), "actor.list", {})).some(
+      (actor) => actor.handle === "future",
+    ),
+  ).toBe(false);
+  const added = await callOp(ctx(), "time.import", batch);
+  expect(added.counts.created).toBe(1);
+  expect(await callOp(ctx(), "time.import", batch)).toMatchObject({
+    eventId: null,
+    counts: { unchanged: 1 },
+  });
+  const changed = await callOp(ctx(), "time.import", {
+    ...batch,
+    entries: [{ ...entries[0], description: "Testing again" }],
+  });
+  expect(changed.counts.updated).toBe(1);
+  expect(
+    (await callOp(ctx(), "time.list", { actor: "future" })).entries[0],
+  ).toMatchObject({
+    description: "Testing again",
+    source: "import",
+    rateCents: 15000,
+    tags: ["External milestone"],
+  });
+  await callOp(ctx(), "time.import_revert", {
+    events: [added.eventId as string, changed.eventId as string],
+  });
+  expect(
+    (await callOp(ctx(), "actor.list", {})).some(
+      (actor) => actor.handle === "future",
+    ),
+  ).toBe(false);
+
+  await callOp(ctx(), "time.import", batch);
+  const [signup] = await database.db
+    .insert(schema.user)
+    .values({
+      id: "future-signup",
+      name: "Future User",
+      email: "Future@Example.test",
+    })
+    .returning();
+  const invited = (await callOp(ctx(), "actor.list", {})).find(
+    (actor) => actor.handle === "future",
+  );
+  expect(invited).toMatchObject({ signedIn: false });
+  expect(await provisionActor(database.db, signup)).toMatchObject({
+    id: invited?.id,
+    userId: signup.id,
+  });
 });

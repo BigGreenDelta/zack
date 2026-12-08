@@ -8,6 +8,7 @@ import { Audit } from "../events.ts";
 import { audit, overview } from "../time/audit.ts";
 import { timeExport } from "../time/export.ts";
 import { gridOps } from "../time/grid.ts";
+import { importOps } from "../time/import.ts";
 import { masterOps } from "../time/master.ts";
 import { report } from "../time/report.ts";
 import { trackingOps } from "../time/tracking.ts";
@@ -40,6 +41,7 @@ export const operations = [
   audit,
   overview,
   timeExport,
+  ...importOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
