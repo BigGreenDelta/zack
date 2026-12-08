@@ -35,14 +35,15 @@ ${end}
 export function findStandingBlock(text: string) {
   const pattern =
     /^<!-- zack:begin v(\d+)(?: · [^\r\n]*)? -->\r?\n[\s\S]*?^<!-- zack:end -->\r?\n?/m;
-  const match = pattern.exec(text);
+  const bom = Number(text.startsWith("\uFEFF"));
+  const match = pattern.exec(text.slice(bom));
   const markerCount = [...text.matchAll(/<!--\s*zack:(?:begin|end)\b/g)].length;
   if (!markerCount) return { state: "missing" } as const;
   if (!match || markerCount !== 2) return { state: "damaged" } as const;
   return {
     state: "present",
     version: Number(match[1]),
-    offset: match.index,
+    offset: match.index + bom,
     text: match[0],
   } as const;
 }

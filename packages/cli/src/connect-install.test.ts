@@ -68,7 +68,7 @@ async function harnessFiles() {
 it("installs all five formats and restores every pre-existing file byte for byte", async () => {
   await fixture(
     ".claude/CLAUDE.md",
-    "Personal instructions\r\nLast line has no newline",
+    `\uFEFF${"Personal instructions\r\n".repeat(150)}Last line has no newline`,
   );
   await fixture(
     ".claude/settings.json",
@@ -96,6 +96,9 @@ it("installs all five formats and restores every pre-existing file byte for byte
   expect(report.skills.every(({ state }) => state === "installed")).toBe(true);
   expect(report.mcp.every(({ state }) => state === "added")).toBe(true);
   const installed = await harnessFiles();
+  expect(installed.get(".claude/CLAUDE.md")?.slice(0, 1536)).toContain(
+    "Before finishing, record",
+  );
   expect(installed.get(".claude/settings.json")).toContain("subagent-start");
   expect(installed.get(".codex/hooks.json")).toContain("PermissionRequest");
   expect(installed.get(".codex/AGENTS.md")).toBe("Global fallback");

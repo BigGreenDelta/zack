@@ -91,7 +91,7 @@ export async function installMcp(
           current.command === wanted.command
           ? "current"
           : "kept"
-        : await files.append(
+        : await files.insertText(
             id,
             path,
             `\n\n# zack connect: MCP\n[mcp_servers.zack]\ncommand = ${JSON.stringify(wanted.command)}\nargs = ${JSON.stringify(wanted.args)}\n`,
@@ -230,7 +230,7 @@ export async function installHooks(files: ConnectFiles, harness: Harness) {
       hooks?: { state?: Record<string, unknown> };
     };
     if (toml.hooks?.state?.[hook.key]) continue;
-    await files.append(
+    await files.insertText(
       `hook codex trust ${id}`,
       config,
       `\n\n# zack connect: trust\n[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = ${JSON.stringify(hook.currentHash)}\n`,

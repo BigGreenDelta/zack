@@ -73,12 +73,12 @@ async function applyBlock(files: ConnectFiles, harness: Harness) {
   }
   if (harness === "cursor" && raw?.trim())
     return `${path}: existing rule kept. Move it before running zack connect again.`;
-  const separator = raw ? (raw.endsWith("\n") ? "\n" : "\n\n") : "";
   const header = harness === "cursor" ? cursorHeader : "";
-  const state = await files.append(
+  const state = await files.insertText(
     "standing block",
     path,
-    separator + header + standingBlock(files.ledger.identity),
+    `${header}${standingBlock(files.ledger.identity)}${raw ? "\n" : ""}`,
+    true,
   );
   return `${path}: standing block ${state}`;
 }

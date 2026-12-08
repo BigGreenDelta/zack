@@ -202,19 +202,19 @@ export class ConnectFiles {
     return false;
   }
 
-  async append(
+  async insertText(
     id: string,
     path: string,
     content: string,
+    atStart = false,
   ): Promise<InstallState> {
     path = await connectFilePath(path);
     const raw = await readLocal(path);
     if (this.previous(id, path, raw)) return "kept";
-    return this.place(id, path, raw, {
-      offset: raw?.length ?? 0,
-      length: 0,
-      content,
-    });
+    const offset = atStart
+      ? Number(raw?.startsWith("\uFEFF") ?? false)
+      : (raw?.length ?? 0);
+    return this.place(id, path, raw, { offset, length: 0, content });
   }
 
   async json(
