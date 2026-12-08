@@ -134,7 +134,9 @@ export function Stack({
   const all = everything.filter(
     (card) => card.group !== "noted" && !pending.has(card.key),
   );
-  const noted = everything.filter((card) => card.group === "noted");
+  const noted = everything.filter(
+    (card) => card.group === "noted" && !pending.has(card.key),
+  );
   // The order a person is working in: new cards join the end.
   const [order, setOrder] = useState<string[]>(() =>
     focus ? [`request:${focus}`] : [],
@@ -258,7 +260,7 @@ export function Stack({
     };
     history.current.push(step);
     void write
-      .catch((error) => {
+      .catch(async (error) => {
         history.current = history.current.filter((entry) => entry !== step);
         // Already decided elsewhere (a second window, an agent): it is gone, not back.
         if (error instanceof ApiError && error.code === "conflict") {
@@ -267,10 +269,19 @@ export function Stack({
           });
           return;
         }
+        // A write that got through before a later step failed is taken back
+        // first: the card returns as it was, not half decided.
+        await actions.undoTag(tag);
         cache(card.items, "show");
         setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
       })
-      .finally(() => setPendingKey(card.key, false));
+      // The card stays out until the server's own list has been read again.
+      .finally(() =>
+        client
+          .invalidateQueries({ queryKey: shellQueries.inbox.queryKey })
+          .catch(() => undefined)
+          .finally(() => setPendingKey(card.key, false)),
+      );
   };
 
   /** Chooses an option for a card; false when the card stays. */
@@ -466,7 +477,7 @@ export function Stack({
 
   if (!head && !selectedCard && !leaving.length)
     return (
-      <>
+      <div data-inbox>
         <EmptyState
           className="min-h-[50vh]"
           hint={text.emptyHint}
@@ -490,7 +501,7 @@ export function Stack({
           </span>
         </EmptyState>
         {notedList}
-      </>
+      </div>
     );
 
   const labelOf = (card: Card, dir: Swipe) => {
