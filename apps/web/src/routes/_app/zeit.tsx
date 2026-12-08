@@ -65,6 +65,7 @@ function Zeit() {
           <>
             <Button
               variant="secondary"
+              className={timer?.entry ? "max-md:hidden" : undefined}
               icon={<IconClock size={17} />}
               onClick={timer?.entry ? timer.stop : timer?.openStart}
             >
@@ -84,7 +85,7 @@ function Zeit() {
             to="/zeit"
             search={{ tab: id, week: search.week }}
             aria-current={tab === id ? "page" : undefined}
-            className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-[15px] font-medium max-sm:px-1 max-sm:text-[13px] ${tab === id ? "border-strom text-text" : "border-transparent text-text-2"}`}
+            className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-[15px] font-medium max-sm:px-[3px] max-sm:text-[12.5px] ${tab === id ? "border-strom text-text" : "border-transparent text-text-2"}`}
           >
             {label}
           </Link>

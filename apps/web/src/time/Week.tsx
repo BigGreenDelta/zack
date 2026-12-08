@@ -96,7 +96,10 @@ export function WeekGrid({
   ];
   const capacity = data.capacitySeconds.reduce((sum, item) => sum + item, 0);
   const owner = me.role === "owner";
-  const mayEdit = !review && (!actor || actor === me.handle || owner);
+  const mayEdit =
+    !review &&
+    (!actor || actor === me.handle || owner) &&
+    (owner || data.state !== "approved");
   const run = (withTime: boolean) => {
     void write(
       "time.copy_week",
