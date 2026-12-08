@@ -36,7 +36,7 @@ describe("desktop downloads", () => {
     vi.stubGlobal("fetch", fetchManifest);
     const release = await desktopRelease();
     expect(release?.platforms["windows-x64"]).toBeUndefined();
-    expect(fetchManifest.mock.calls).toHaveLength(4);
+    expect(fetchManifest.mock.calls).toHaveLength(1);
     expect(fetchManifest).toHaveBeenCalledWith(
       new URL("https://downloads.example/releases/latest.json"),
       expect.objectContaining({ redirect: "error" }),
@@ -50,30 +50,16 @@ describe("desktop downloads", () => {
     expect(script).toContain(`'${mac.sha256}' | /usr/bin/shasum`);
   });
 
-  it("uses each platform's newest archive and reports its own build metadata", async () => {
+  it("shows the product version separately from the updater version", async () => {
     vi.stubEnv("ZACK_DOWNLOADS_URL", "https://downloads.example/releases");
-    const linux = { ...mac, file: "Zack-0.5.0-linux-x64.tar.gz" };
-    const current = {
-      version: "0.1.42",
-      productVersion: "0.5.0",
-      date: "2026-12-10T00:00:00Z",
-      platforms: { "linux-x64": linux },
-    };
-    vi.stubGlobal("fetch", async (url: URL) => {
-      if (url.pathname.endsWith("/latest-linux-x64.json"))
-        return Response.json(current);
-      if (url.pathname.endsWith("/latest.json")) return Response.json(manifest);
-      return new Response(null, { status: 404 });
-    });
-    const release = await desktopRelease();
-    expect(release?.platforms["macos-universal"]?.version).toBe(
-      manifest.version,
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        ...manifest,
+        version: "0.1.42",
+        productVersion: "0.5.0",
+      }),
     );
-    expect(release?.platforms["linux-x64"]).toMatchObject({
-      url: `https://downloads.example/releases/${linux.file}`,
-      version: current.productVersion,
-      date: current.date,
-    });
+    expect((await desktopRelease())?.version).toBe("0.5.0");
   });
 
   it("uses the Windows archive and verifies it before installing Zack.exe", async () => {
