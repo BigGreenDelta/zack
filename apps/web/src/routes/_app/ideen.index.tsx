@@ -3,7 +3,12 @@ import { useRef } from "react";
 import { ArchiveView } from "../../ideas/ArchiveView";
 import { ExperimentsView } from "../../ideas/ExperimentsView";
 import { MatrixView } from "../../ideas/MatrixView";
-import { type IdeaView, ideaViewLabel, ideaViews } from "../../ideas/model";
+import {
+  type IdeaView,
+  ideasForView,
+  ideaViewLabel,
+  ideaViews,
+} from "../../ideas/model";
 import { PipelineView } from "../../ideas/PipelineView";
 import { PlaybooksView } from "../../ideas/PlaybooksView";
 import { openQuickIdea } from "../../ideas/QuickIdeaDialog";
@@ -29,6 +34,7 @@ export const Route = createFileRoute("/_app/ideen/")({
   loader: async ({ context: { queryClient } }) => {
     await Promise.all([
       queryClient.query(ideasListQuery({ limit: 200 })),
+      queryClient.query(ideasListQuery({ archived: true, limit: 200 })),
       queryClient.query(experimentsListQuery({ limit: 100 })),
       queryClient.query(playbooksListQuery({})),
       queryClient.query(roundStatusQuery),
@@ -124,7 +130,10 @@ function IdeenPage() {
         />
       )}
       {ansicht === "archiv" && (
-        <ArchiveView ideas={ideas} onNewIdea={openQuickIdea} />
+        <ArchiveView
+          ideas={ideasForView("archiv", ideas, allIdeas)}
+          onNewIdea={openQuickIdea}
+        />
       )}
       {ansicht === "vorlagen" && <PlaybooksView playbooks={playbooks} />}
     </PageColumn>

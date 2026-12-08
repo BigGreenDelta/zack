@@ -110,6 +110,14 @@ export const playbookAssigneeLabel: Record<
   nobody: "Offen",
 };
 
+export function ideasForView(
+  view: IdeaView,
+  activeIdeas: IdeaListItem[],
+  allIdeas: IdeaListItem[],
+): IdeaListItem[] {
+  return view === "archiv" ? allIdeas : activeIdeas;
+}
+
 export const ideaId = (num: number) => `I-${num}`;
 
 export function formatShortDate(iso: string | null | undefined) {
