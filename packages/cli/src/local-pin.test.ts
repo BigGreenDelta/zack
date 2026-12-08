@@ -34,14 +34,26 @@ it("takes no code from a server other than the one it was installed from", async
 
 it("does not replace itself when it does not know where it was installed from", async () => {
   await rm(pinPath(), { force: true });
-  const fetch = vi.fn();
+  const version = "9.9.9+git.abcdef0";
+  const fetch = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify({
+          version,
+          sha256: "a".repeat(64),
+          bundle: `/cli/zack-${version}.mjs`,
+          tarball: `/cli/zack-${version}.tgz`,
+        }),
+      ),
+  );
   vi.stubGlobal("fetch", fetch);
   try {
     const result = await update("https://prompt.example.test");
     expect(result.updated).toBe(false);
     expect(result.note).toContain("does not know which server");
     expect(result.note).toContain("to switch on purpose");
-    expect(fetch).not.toHaveBeenCalled();
+    // It read the release list, and fetched no code.
+    expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
     vi.unstubAllGlobals();
   }
