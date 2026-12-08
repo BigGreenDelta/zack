@@ -1554,6 +1554,22 @@ const ideaList = defineOp({
     const refNum =
       query && /^(?:I-)?\d{1,10}$/i.test(query) ? ideaNo(query) : 0;
 
+    const sort = input.sort ?? "newest";
+    const voteCountSql = sql<number>`(select count(*)::int from ${s.ideaVote} where ${s.ideaVote.ideaId} = ${s.idea.id})`;
+    const avgWertSql = sql<number>`coalesce((select avg(${s.ideaRating.wert})::float from ${s.ideaRating} where ${s.ideaRating.ideaId} = ${s.idea.id}), 0)`;
+    const avgSicherheitSql = sql<number>`coalesce((select avg(${s.ideaRating.sicherheit})::float from ${s.ideaRating} where ${s.ideaRating.ideaId} = ${s.idea.id}), 0)`;
+    const einsatzCountSql = sql<number>`(select count(*)::int from ${s.evidence} where ${s.evidence.ideaId} = ${s.idea.id} and ${s.evidence.strength} = 'einsatz')`;
+    const orderClauses =
+      sort === "votes"
+        ? [desc(voteCountSql), desc(s.idea.num)]
+        : sort === "wert"
+          ? [desc(avgWertSql), desc(voteCountSql), desc(s.idea.num)]
+          : sort === "sicherheit"
+            ? [desc(avgSicherheitSql), desc(einsatzCountSql), desc(s.idea.num)]
+            : sort === "updated"
+              ? [desc(s.idea.updatedAt), desc(s.idea.num)]
+              : [desc(s.idea.createdAt), desc(s.idea.num)];
+
     const rows = await ctx.db
       .select({
         id: s.idea.id,
@@ -1603,7 +1619,7 @@ const ideaList = defineOp({
             : undefined,
         ),
       )
-      .orderBy(desc(s.idea.createdAt))
+      .orderBy(...orderClauses)
       .limit(input.limit ?? 200);
 
     if (!rows.length) return [];
@@ -1651,12 +1667,27 @@ const ideaList = defineOp({
           .where(inArray(s.assumption.ideaId, ids)),
       ]);
 
-    const enriched = rows.map((row) => {
-      const v = votes.filter((x) => x.ideaId === row.id);
-      const r = ratings.filter((x) => x.ideaId === row.id);
-      const e = evidenceRows.filter((x) => x.ideaId === row.id);
-      const exp = experiments.filter((x) => x.ideaId === row.id);
-      const a = assumptions.filter((x) => x.ideaId === row.id);
+    const groupByIdea = <T extends { ideaId: string }>(items: T[]) => {
+      const map = new Map<string, T[]>();
+      for (const item of items) {
+        const list = map.get(item.ideaId);
+        if (list) list.push(item);
+        else map.set(item.ideaId, [item]);
+      }
+      return map;
+    };
+    const votesByIdea = groupByIdea(votes);
+    const ratingsByIdea = groupByIdea(ratings);
+    const evidenceByIdea = groupByIdea(evidenceRows);
+    const experimentsByIdea = groupByIdea(experiments);
+    const assumptionsByIdea = groupByIdea(assumptions);
+
+    return rows.map((row) => {
+      const v = votesByIdea.get(row.id) ?? [];
+      const r = ratingsByIdea.get(row.id) ?? [];
+      const e = evidenceByIdea.get(row.id) ?? [];
+      const exp = experimentsByIdea.get(row.id) ?? [];
+      const a = assumptionsByIdea.get(row.id) ?? [];
       const { riskiestId } = rankAssumptions(a);
       const riskiest = a.find((item) => item.id === riskiestId);
       const myRatingRow = r.find((x) => x.actorId === ctx.actor.id);
@@ -1702,21 +1733,6 @@ const ideaList = defineOp({
           : null,
       };
     });
-
-    const sort = input.sort ?? "newest";
-    enriched.sort((a, b) => {
-      if (sort === "votes") return b.votes - a.votes || b.num - a.num;
-      if (sort === "wert")
-        return (b.avgWert ?? 0) - (a.avgWert ?? 0) || b.votes - a.votes;
-      if (sort === "sicherheit")
-        return (
-          (b.avgSicherheit ?? 0) - (a.avgSicherheit ?? 0) ||
-          b.evidence.einsatz - a.evidence.einsatz
-        );
-      if (sort === "updated") return b.updatedAt.localeCompare(a.updatedAt);
-      return b.createdAt.localeCompare(a.createdAt);
-    });
-    return enriched;
   },
 });
 
