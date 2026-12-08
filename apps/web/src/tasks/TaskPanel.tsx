@@ -1,5 +1,6 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -46,6 +47,7 @@ import { CommentComposer, Comments, Suggestions } from "./panel/Comments";
 import { InlineText } from "./panel/Editors";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
+import { TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
 import {
   type FieldKind,
@@ -407,6 +409,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             className="text-body text-text-2 focus:text-text"
           />
         </div>
+        <TaskStand task={task} />
         {task.voiceFileId && task.sourceId && (
           <VoiceMemo
             fileId={task.voiceFileId}
@@ -675,6 +678,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <Suggestions task={task} />
         <Links task={task} />
         <TaskRunHistory task={task.num} />
+        <RequestLog task={task.num} />
         <Comments task={task} />
         <History num={task.num} />
       </div>
