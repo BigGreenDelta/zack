@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
@@ -372,4 +372,66 @@ it("requires fresh consent after scope changes and keeps high-risk bundles out o
   } finally {
     vi.stubEnv("ZACK_KEY_STORE", "fake");
   }
+});
+
+it("binds a managed run to its registered worker and rejects a different release target", async () => {
+  const a = client(owner),
+    b = client(agent);
+  const workerId = randomUUID();
+  await b("worker.pulse", {
+    workerId,
+    machine: "bench.example.test",
+    platform: "linux",
+    version: "demo",
+    harnesses: ["fixture"],
+    dailyCap: 20,
+    concurrency: 1,
+    allowedDirectories: 0,
+  });
+  const task = await a("task.create", {
+    title: "Check staging on the worker",
+    assignee: agent.handle,
+  });
+  const future = new Date(+now + 3600000).toISOString();
+  const [run] = await database.db
+    .insert(schema.agentRun)
+    .values({
+      agentId: agent.id,
+      taskId: task.id,
+      workerId,
+      runner: "bench",
+      executor: "codex",
+      leaseUntil: future,
+      deadline: future,
+    })
+    .returning();
+  const device = (await deviceKey(dir)).x;
+  if (!device) throw new Error("Missing test device.");
+  const access = {
+    bundle: "staging",
+    device,
+    minutes: 1,
+    reason: "Check staging",
+    task: task.num,
+  };
+  await expect(
+    b("key.request", { ...access, machine: "different" }),
+  ).rejects.toThrow("registered worker");
+  const req = await b("key.request", {
+    ...access,
+    machine: "bench.example.test",
+  });
+  const frozen = await database.db.query.request.findFirst({
+    where: eq(schema.request.id, req.id),
+  });
+  expect(frozen?.approval?.payload?.values).toContainEqual({
+    name: "worker",
+    value: workerId,
+  });
+  await a("request.answer", { id: req.id, verdict: "yes" });
+  await database.db
+    .update(schema.agentRun)
+    .set({ workerId: null })
+    .where(eq(schema.agentRun.id, run.id));
+  await expect(a("key.reserve", { id: req.id })).rejects.toThrow("run ended");
 });

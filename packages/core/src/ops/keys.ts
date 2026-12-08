@@ -1,6 +1,13 @@
-import { and, desc, eq, gt, isNull, lte, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { actor, agentRun, keyBundle, keyLease, request } from "../db/schema.ts";
+import {
+  actor,
+  agentRun,
+  keyBundle,
+  keyLease,
+  request,
+  worker,
+} from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { getTask, recordId, slug, taskRef } from "./fields.ts";
@@ -28,7 +35,10 @@ const personOf = (a: typeof actor.$inferSelect) =>
   a.kind === "human" ? a.id : a.ownerId;
 function exact(
   bundle: Bundle,
-  lease: Pick<Lease, "device" | "machine" | "minutes" | "personId" | "store">,
+  lease: Pick<
+    Lease,
+    "device" | "machine" | "minutes" | "personId" | "store" | "scope"
+  >,
   requester: typeof actor.$inferSelect,
   reason: string,
   task: string | null,
@@ -43,6 +53,7 @@ function exact(
     actor: requester.id,
     person: lease.personId,
     machine: lease.machine,
+    worker: lease.scope.workerId ?? "",
     device: lease.device,
     minutes: lease.minutes,
     reason,
@@ -62,7 +73,7 @@ const ask = defineOp({
     reason: requestLine(160),
     minutes,
     device,
-    machine: slug,
+    machine: requestLine(120),
     task: taskRef.optional(),
   }),
   async handler(ctx, input) {
@@ -82,6 +93,18 @@ const ask = defineOp({
           ),
         })
       : null;
+    if (run?.workerId) {
+      const target = await ctx.db.query.worker.findFirst({
+        where: and(
+          eq(worker.id, run.workerId),
+          eq(worker.agentId, ctx.actor.id),
+        ),
+      });
+      if (target?.machine !== input.machine)
+        forbidden(
+          "Request this run’s bundle from its registered worker machine.",
+        );
+    }
     const reason = requestText(input.reason);
     const automatic =
       mode === "self" &&
@@ -93,6 +116,7 @@ const ask = defineOp({
         vault: bundle.vault,
         variables: bundle.variables,
         rotationUrl: bundle.rotationUrl,
+        workerId: run?.workerId ?? null,
       },
       revision: bundle.revision,
       device: input.device,
@@ -179,6 +203,9 @@ async function releaseContext(ctx: RunContext, id: string) {
     !(await ctx.db.query.agentRun.findFirst({
       where: and(
         eq(agentRun.id, row.runId),
+        lease.scope.workerId
+          ? eq(agentRun.workerId, lease.scope.workerId)
+          : isNull(agentRun.workerId),
         isNull(agentRun.cancelRequestedAt),
         gt(agentRun.leaseUntil, ctx.now.toISOString()),
         gt(agentRun.deadline, ctx.now.toISOString()),
@@ -291,7 +318,10 @@ const leases = defineOp({
         revision: keyBundle.revision,
         archivedAt: keyBundle.archivedAt,
         requesterId: request.requesterId,
-        reason: request.question,
+        reason: sql<string | null>`${request.question}->>'activity'`,
+        approvalDeadline: request.deadline,
+        taskId: request.taskId,
+        runId: request.runId,
         verdict: request.verdict,
         ref: request.secretRef,
       })

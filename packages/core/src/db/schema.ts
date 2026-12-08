@@ -1748,7 +1748,12 @@ export const keyLease = pgTable("key_lease", {
   // The provider account and its cleanup deadline survive permanent task/request deletion.
   id: uuid("id").primaryKey(),
   scope: jsonb("scope")
-    .$type<{ vault: string; variables: string[]; rotationUrl: string }>()
+    .$type<{
+      vault: string;
+      variables: string[];
+      rotationUrl: string;
+      workerId: string | null;
+    }>()
     .notNull(),
   createdAt: created(),
   bundleId: uuid("bundle_id")

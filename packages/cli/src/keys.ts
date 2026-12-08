@@ -42,10 +42,7 @@ export async function deviceKey(dir = directory) {
 export async function deviceInfo() {
   return {
     device: (await deviceKey()).x,
-    machine: hostname()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "-")
-      .slice(0, 80),
+    machine: hostname().slice(0, 120),
   };
 }
 export type Call = <N extends OpName>(

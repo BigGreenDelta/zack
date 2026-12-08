@@ -52,7 +52,7 @@ export async function activeDeviceGrant(
         sql`exists(select 1 from ${actor} where ${actor.id}=${keyBundle.ownerId} and ${actor.disabledAt} is null)`,
         or(
           isNull(request.runId),
-          sql`exists(select 1 from ${agentRun} where ${agentRun.id}=${request.runId} and ${agentRun.agentId}=${ctx.actor.id} and ${agentRun.state}='running' and ${agentRun.cancelRequestedAt} is null and ${agentRun.leaseUntil}>${now} and ${agentRun.deadline}>${now})`,
+          sql`exists(select 1 from ${agentRun} where ${agentRun.id}=${request.runId} and ${agentRun.agentId}=${ctx.actor.id} and ${agentRun.workerId} is not distinct from (${keyLease.scope}->>'workerId')::uuid and ${agentRun.state}='running' and ${agentRun.cancelRequestedAt} is null and ${agentRun.leaseUntil}>${now} and ${agentRun.deadline}>${now})`,
         ),
         mode === "approval" ? eq(keyLease.automatic, false) : undefined,
       ),
