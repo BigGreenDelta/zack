@@ -10,6 +10,9 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
+import { Route as DesktopAppRouteImport } from './routes/desktop-app'
+import { Route as InstallAppDotps1RouteImport } from './routes/install-app[.]ps1'
+import { Route as InstallAppDotshRouteImport } from './routes/install-app[.]sh'
 import { Route as InstallDotps1RouteImport } from './routes/install[.]ps1'
 import { Route as InstallDotshRouteImport } from './routes/install[.]sh'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
@@ -45,6 +48,21 @@ import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesktopAppRoute = DesktopAppRouteImport.update({
+  id: '/desktop-app',
+  path: '/desktop-app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InstallAppDotps1Route = InstallAppDotps1RouteImport.update({
+  id: '/install-app.ps1',
+  path: '/install-app.ps1',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InstallAppDotshRoute = InstallAppDotshRouteImport.update({
+  id: '/install-app.sh',
+  path: '/install-app.sh',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InstallDotps1Route = InstallDotps1RouteImport.update({
@@ -211,6 +229,9 @@ const ApiV1OpNameRoute = ApiV1OpNameRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/desktop-app': typeof DesktopAppRoute
+  '/install-app.ps1': typeof InstallAppDotps1Route
+  '/install-app.sh': typeof InstallAppDotshRoute
   '/install.ps1': typeof InstallDotps1Route
   '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -244,6 +265,9 @@ export interface FileRoutesByFullPath {
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
 export interface FileRoutesByTo {
+  '/desktop-app': typeof DesktopAppRoute
+  '/install-app.ps1': typeof InstallAppDotps1Route
+  '/install-app.sh': typeof InstallAppDotshRoute
   '/install.ps1': typeof InstallDotps1Route
   '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -280,6 +304,9 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/desktop-app': typeof DesktopAppRoute
+  '/install-app.ps1': typeof InstallAppDotps1Route
+  '/install-app.sh': typeof InstallAppDotshRoute
   '/install.ps1': typeof InstallDotps1Route
   '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -317,6 +344,9 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/desktop-app'
+    | '/install-app.ps1'
+    | '/install-app.sh'
     | '/install.ps1'
     | '/install.sh'
     | '/llms.txt'
@@ -350,6 +380,9 @@ export interface FileRouteTypes {
     | '/api/v1/op/$name'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/desktop-app'
+    | '/install-app.ps1'
+    | '/install-app.sh'
     | '/install.ps1'
     | '/install.sh'
     | '/llms.txt'
@@ -385,6 +418,9 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_app'
+    | '/desktop-app'
+    | '/install-app.ps1'
+    | '/install-app.sh'
     | '/install.ps1'
     | '/install.sh'
     | '/llms.txt'
@@ -421,6 +457,9 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
+  DesktopAppRoute: typeof DesktopAppRoute
+  InstallAppDotps1Route: typeof InstallAppDotps1Route
+  InstallAppDotshRoute: typeof InstallAppDotshRoute
   InstallDotps1Route: typeof InstallDotps1Route
   InstallDotshRoute: typeof InstallDotshRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
@@ -446,6 +485,27 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/desktop-app': {
+      id: '/desktop-app'
+      path: '/desktop-app'
+      fullPath: '/desktop-app'
+      preLoaderRoute: typeof DesktopAppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/install-app.ps1': {
+      id: '/install-app.ps1'
+      path: '/install-app.ps1'
+      fullPath: '/install-app.ps1'
+      preLoaderRoute: typeof InstallAppDotps1RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/install-app.sh': {
+      id: '/install-app.sh'
+      path: '/install-app.sh'
+      fullPath: '/install-app.sh'
+      preLoaderRoute: typeof InstallAppDotshRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/install.ps1': {
@@ -735,6 +795,9 @@ const ApiV1FilesRouteWithChildren = ApiV1FilesRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
+  DesktopAppRoute: DesktopAppRoute,
+  InstallAppDotps1Route: InstallAppDotps1Route,
+  InstallAppDotshRoute: InstallAppDotshRoute,
   InstallDotps1Route: InstallDotps1Route,
   InstallDotshRoute: InstallDotshRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,

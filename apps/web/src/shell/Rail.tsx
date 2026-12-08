@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
 import { type Project, tierLabel, tiers } from "../tasks/model";
@@ -141,6 +141,7 @@ function ProjectTree() {
 function CurrentUser() {
   const me = useMe();
   const signOut = useSignOut();
+  const navigate = useNavigate();
   const { setHelpOpen } = useShell();
   return (
     <Menu
@@ -173,6 +174,10 @@ function CurrentUser() {
           icon: <IconKeyboard />,
           shortcut: "help",
           onSelect: () => setHelpOpen(true),
+        },
+        {
+          label: "Desktop-App",
+          onSelect: () => void navigate({ to: "/desktop-app" }),
         },
         "separator",
         {
