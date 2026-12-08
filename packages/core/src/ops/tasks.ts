@@ -49,6 +49,7 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 
+import { closeTaskRequests } from "./requests.ts";
 import { inheritedStand, requireStand, taskStand } from "./task-stand.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
@@ -459,6 +460,8 @@ export async function transition(
     approvedAt: action === "approve" ? stamp(ctx) : null,
     approvedBy: action === "approve" ? ctx.actor.id : null,
   });
+  if (next === "trash" || task.status === "trash")
+    await closeTaskRequests(ctx, task.id);
   if (task.status === "draft")
     await clearTaskInbox(ctx, task, "draft", action ?? "closed");
   if (task.status === "backlog")

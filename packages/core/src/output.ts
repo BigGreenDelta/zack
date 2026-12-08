@@ -64,6 +64,7 @@ function requestRow(row: RecordValue) {
     row.task ? `Z-${row.task}` : "",
     row.createdAt ? `since ${row.createdAt}` : "",
     row.decision,
+    row.closedAt ? "closed with trashed task" : "",
     row.verdict,
     row.answer,
     row.evidence,

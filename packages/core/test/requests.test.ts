@@ -578,3 +578,76 @@ it("allows only the agent owner to reverse profile or action policy changes", as
     ).resolves.toMatchObject({ revertsId: id });
   }
 });
+
+it("closes actionable requests when their task is trashed and retains their history", async () => {
+  const hour = 19;
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Browser",
+    tags: ["browser"],
+  });
+  const task = await callOp(ctx(owner, hour), "task.create", {
+    title: "Discard this task",
+    assignee: requester.handle,
+  });
+  const hand = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    task: task.num,
+  });
+  await callOp(ctx(owner, hour), "request.decide", {
+    id: hand.id,
+    decision: "once",
+  });
+  const payload = {
+    kind: "delete",
+    target: "Temporary draft",
+    values: [{ name: "draft-id", value: "temporary-01" }],
+  } as const;
+  const input = {
+    payload: { ...payload, values: [...payload.values] },
+    task: task.num,
+    deadline: at(hour + 0.1).toISOString(),
+  };
+  const reviewed = await callOp(
+    ctx(requester, hour),
+    "request.approval",
+    input,
+  );
+  await callOp(ctx(owner, hour), "request.answer", {
+    id: reviewed.id,
+    verdict: "yes",
+  });
+  await callOp(ctx(owner, hour), "task.status", {
+    id: task.num,
+    status: "trash",
+  });
+  expect(
+    (await callOp(ctx(receiver, hour), "prime", {})).handoffs ?? [],
+  ).not.toContainEqual(expect.objectContaining({ id: hand.id }));
+  await expect(
+    callOp(ctx(requester, hour), "request.consume", {
+      id: reviewed.id,
+      payload: input.payload,
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(
+    (await callOp(ctx(owner, hour), "request.list", { task: task.num }))
+      .requests,
+  ).toContainEqual(
+    expect.objectContaining({
+      id: reviewed.id,
+      verdict: "yes",
+      closedAt: expect.any(String),
+    }),
+  );
+  await callOp(ctx(owner, hour), "task.restore", {
+    id: task.num,
+    reason: "Restore for editing",
+  });
+  await expect(
+    callOp(ctx(requester, hour), "request.consume", {
+      id: reviewed.id,
+      payload: input.payload,
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+});

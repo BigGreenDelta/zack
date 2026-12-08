@@ -326,6 +326,7 @@ function RequestResponse({ row }: { row: Request }) {
   if (row.state === "answered")
     return (
       <div>
+        {row.closedAt && <p>Geschlossen · Aufgabe im Papierkorb</p>}
         {row.verdict && <p>{verdictLabels[row.verdict]}</p>}
         {row.answer && <p>Antwort · {row.answer}</p>}
         {row.clarify?.map((item, index) => (

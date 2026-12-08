@@ -38,8 +38,10 @@ import {
 } from "./fields.ts";
 
 import {
+  assertRequestTaskAvailable,
   assertRequestTaskVisible,
   canSeeRequestTask,
+  requestTaskAvailable,
   requestTaskVisibility,
 } from "./request-access.ts";
 import { actionMode, setActionPolicy } from "./request-policy.ts";
@@ -70,18 +72,25 @@ const presentation = (row: Request, now: Date) => ({
   state: state(row, now),
 });
 
-async function requestById(ctx: OpContext, id: string) {
+async function requestById(ctx: OpContext, id: string, actionable = false) {
   const [row] = await ctx.db
     .select()
     .from(request)
     .where(and(eq(request.id, id), requestTaskVisibility(ctx, request.taskId)));
-  return found(row, "Request");
+  const result = found(row, "Request");
+  if (actionable) {
+    if (result.closedAt)
+      conflict("This request was closed when its task was trashed.");
+    await assertRequestTaskAvailable(ctx, result.taskId);
+  }
+  return result;
 }
 
 async function insertRequest(
   ctx: RunContext,
   input: typeof request.$inferInsert,
 ) {
+  await assertRequestTaskAvailable(ctx, input.taskId ?? null);
   const [run] = input.taskId
     ? await ctx.db
         .select({ id: agentRun.id })
@@ -324,6 +333,7 @@ const list = defineOp({
           input.open
             ? and(
                 isNull(request.answeredAt),
+                requestTaskAvailable(request.taskId),
                 or(
                   gt(request.deadline, ctx.now.toISOString()),
                   and(
@@ -371,6 +381,33 @@ async function clearInbox(ctx: RunContext, id: string) {
     });
 }
 
+export async function closeTaskRequests(ctx: RunContext, taskId: string) {
+  const active = await ctx.db
+    .select()
+    .from(request)
+    .where(
+      and(
+        eq(request.taskId, taskId),
+        isNull(request.closedAt),
+        or(
+          isNull(request.answeredAt),
+          and(eq(request.verdict, "yes"), isNull(request.consumedAt)),
+        ),
+      ),
+    );
+  const now = ctx.now.toISOString();
+  for (const row of active) {
+    await ctx.audit.update("request", row, {
+      closedAt: now,
+      answeredAt: row.answeredAt ?? now,
+      answer: row.answeredAt
+        ? row.answer
+        : "Die Aufgabe wurde in den Papierkorb gelegt.",
+    });
+    await clearInbox(ctx, row.id);
+  }
+}
+
 const answer = defineOp({
   name: "request.answer",
   kind: "write",
@@ -388,7 +425,7 @@ const answer = defineOp({
       .optional(),
   }),
   async handler(ctx, { id, reply, credential, verdict, selections }) {
-    const row = await requestById(ctx, id);
+    const row = await requestById(ctx, id, true);
     if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
       forbidden("Only the addressed person can answer this question.");
     if (row.handoff && row.targetId)
@@ -811,7 +848,7 @@ const decide = defineOp({
     decision: z.enum(["once", "always", "deny"]),
   }),
   async handler(ctx, { id, decision }) {
-    const row = await requestById(ctx, id);
+    const row = await requestById(ctx, id, true);
     if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
       forbidden("Only the owner can decide a handoff.");
     if (
@@ -873,7 +910,7 @@ const deliver = defineOp({
     credential: credentialValue.optional(),
   }),
   async handler(ctx, { id, result, evidence, credential }) {
-    const row = await requestById(ctx, id);
+    const row = await requestById(ctx, id, true);
     if (
       row.targetId !== ctx.actor.id ||
       !row.decision ||
@@ -995,6 +1032,7 @@ export async function assignedHandoffs(ctx: OpContext) {
       and(
         eq(request.targetId, ctx.actor.id),
         requestTaskVisibility(ctx, request.taskId),
+        requestTaskAvailable(request.taskId),
         inArray(request.decision, ["standing", "once"]),
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
@@ -1180,7 +1218,7 @@ export async function consumeRequestApproval(
   id: string,
   payload: z.output<typeof approvalPayload>,
 ) {
-  const row = await requestById(ctx, id);
+  const row = await requestById(ctx, id, true);
   const { fingerprint } = freezeApproval(payload);
   if (
     row.requesterId !== ctx.actor.id ||
@@ -1223,6 +1261,7 @@ export async function authorizeActionDispatch(
         sql`${request.approval}->>'fingerprint' = ${fingerprint}`,
         eq(request.verdict, "yes"),
         isNull(request.consumedAt),
+        isNull(request.closedAt),
         gt(request.deadline, ctx.now.toISOString()),
       ),
     )

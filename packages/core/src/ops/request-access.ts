@@ -1,6 +1,6 @@
-import { or, type SQLWrapper, sql } from "drizzle-orm";
+import { eq, or, type SQLWrapper, sql } from "drizzle-orm";
 import { event, request, task } from "../db/schema.ts";
-import { forbidden } from "../errors.ts";
+import { conflict, forbidden } from "../errors.ts";
 import type { OpContext } from "./define.ts";
 
 /** Central seam for private-task scope. Every request audience also needs task access. */
@@ -31,6 +31,23 @@ export async function assertRequestTaskVisible(
 ) {
   if (!(await canSeeRequestTask(ctx, taskId)))
     forbidden("This request’s task is not available.");
+}
+
+export function requestTaskAvailable(taskId: SQLWrapper) {
+  return sql`not exists (select 1 from ${task} where ${task.id} = ${taskId} and ${task.status} = 'trash')`;
+}
+
+export async function assertRequestTaskAvailable(
+  ctx: OpContext,
+  taskId: string | null,
+) {
+  if (!taskId) return;
+  const [linked] = await ctx.db
+    .select({ status: task.status })
+    .from(task)
+    .where(eq(task.id, taskId));
+  if (linked?.status === "trash")
+    conflict("This request’s task is in the trash.");
 }
 
 export function visibleRequestEvent(ctx: OpContext) {

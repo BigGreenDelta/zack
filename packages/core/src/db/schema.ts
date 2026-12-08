@@ -719,6 +719,7 @@ export const request = pgTable(
     selections: text("selections").array(),
     verdict: text("verdict").$type<"yes" | "change" | "no">(),
     consumedAt: time("consumed_at"),
+    closedAt: time("closed_at"),
     riskyFallback: boolean("risky_fallback").notNull().default(false),
     remindedAt: time("reminded_at"),
     handoff: jsonb("handoff").$type<{
