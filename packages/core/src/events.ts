@@ -5,6 +5,7 @@ import {
   type InferSelectModel,
   is,
   SQL,
+  sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import type { LiveEvent } from "./contract.ts";
@@ -54,6 +55,16 @@ const tables = {
   time_settings: s.timeSettings,
   time_entry: s.timeEntry,
   time_week: s.timeWeek,
+  idea: s.idea,
+  assumption: s.assumption,
+  experiment: s.experiment,
+  evidence: s.evidence,
+  playbook: s.playbook,
+  idea_vote: s.ideaVote,
+  idea_rating: s.ideaRating,
+  idea_round: s.ideaRound,
+  idea_round_vote: s.ideaRoundVote,
+  idea_comment: s.ideaComment,
 };
 type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -63,6 +74,17 @@ type Identifiable = AnyPgTable & { id: AnyPgColumn };
 const revertibleFields = {
   task: new Set(["title", "body", "priority", "tags"]),
   doc: new Set(["title", "bodyMd"]),
+  idea: new Set([
+    "title",
+    "summary",
+    "briefForWhom",
+    "briefProblem",
+    "briefToday",
+    "briefSolution",
+    "briefWhyNow",
+    "notesMd",
+    "tags",
+  ]),
 };
 const bookkeepingFields = new Set(["updatedAt", "updatedBy"]);
 
@@ -168,13 +190,15 @@ export class Audit {
       .returning();
     this.eventIds.push(record.id);
     const taskId = (change.after ?? change.before)?.taskId;
-    this.events.push({
-      entity: record.entity,
-      id: record.entityId,
-      op: record.op,
-      actorId: record.actorId,
-      ...(typeof taskId === "string" ? { taskId } : {}),
-    });
+    if (record.entity !== "idea_round_vote") {
+      this.events.push({
+        entity: record.entity,
+        id: record.entityId,
+        op: record.op,
+        actorId: record.actorId,
+        ...(typeof taskId === "string" ? { taskId } : {}),
+      });
+    }
     this.changes = [];
     return record;
   }
@@ -198,7 +222,8 @@ export class Audit {
       );
     if (before && after && actual) {
       const allowed =
-        actorKind === "human" && (entity === "task" || entity === "doc")
+        actorKind === "human" &&
+        (entity === "task" || entity === "doc" || entity === "idea")
           ? revertibleFields[entity]
           : undefined;
       const fields = Object.keys({ ...before, ...after }).filter(
@@ -247,6 +272,7 @@ export class Audit {
           .returning();
         this.remember(entity, actual, row);
       } else {
+        await assertNoDependents(this.db, entity, id);
         await this.db.delete(table).where(eq(table.id, id));
         this.remember(entity, actual, null);
       }
@@ -281,6 +307,67 @@ function matchesRecordedRow(
     expected[key] = is(value, SQL) ? null : (value ?? null);
   }
   return sameSnapshot(actual, expected);
+}
+
+async function hasRow(
+  db: Db,
+  table: Identifiable,
+  column: unknown,
+  id: string,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: table.id })
+    .from(table)
+    .where(eq(column as typeof table.id, id))
+    .limit(1);
+  return Boolean(row);
+}
+
+async function assertNoDependents(db: Db, entity: Entity, id: string) {
+  const checks: Array<[string, Identifiable, unknown]> =
+    entity === "idea"
+      ? [
+          ["assumptions", s.assumption, s.assumption.ideaId],
+          ["experiments", s.experiment, s.experiment.ideaId],
+          ["evidence", s.evidence, s.evidence.ideaId],
+          ["votes", s.ideaVote, s.ideaVote.ideaId],
+          ["ratings", s.ideaRating, s.ideaRating.ideaId],
+          ["round ballots", s.ideaRoundVote, s.ideaRoundVote.ideaId],
+          ["comments", s.ideaComment, s.ideaComment.ideaId],
+          ["tasks", s.task, s.task.ideaId],
+          ["inbox items", s.inboxItem, s.inboxItem.ideaId],
+        ]
+      : entity === "idea_round"
+        ? [["round ballots", s.ideaRoundVote, s.ideaRoundVote.roundId]]
+        : entity === "experiment"
+          ? [
+              ["evidence", s.evidence, s.evidence.experimentId],
+              ["tasks", s.task, s.task.experimentId],
+              ["inbox items", s.inboxItem, s.inboxItem.experimentId],
+            ]
+          : entity === "assumption"
+            ? [["evidence", s.evidence, s.evidence.assumptionId]]
+            : entity === "playbook"
+              ? [["experiments", s.experiment, s.experiment.playbookId]]
+              : [];
+  if (checks.length === 0) return;
+  const found: string[] = [];
+  for (const [label, table, column] of checks) {
+    if (await hasRow(db, table, column, id)) found.push(label);
+  }
+  if (entity === "assumption") {
+    const [linkedExp] = await db
+      .select({ id: s.experiment.id })
+      .from(s.experiment)
+      .where(sql`${id} = any(${s.experiment.assumptionIds})`)
+      .limit(1);
+    if (linkedExp) found.push("experiments");
+  }
+  if (found.length > 0) {
+    conflict(
+      `Cannot undo ${entity} creation while dependent ${found.join(", ")} exist. Remove or revert them first.`,
+    );
+  }
 }
 
 function sameSnapshot(left: unknown, right: unknown): boolean {

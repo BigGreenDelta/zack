@@ -1,10 +1,30 @@
-import { and, isNull, ne, notInArray, or } from "drizzle-orm";
+import { and, eq, isNull, ne, notInArray, or } from "drizzle-orm";
 import * as s from "./schema.ts";
 
 // A revert can reopen the inbox row without changing its task or suggestion.
-export function visibleInboxItems() {
+export function visibleInboxItems(includeIdeas = false) {
   return and(
     or(isNull(s.task.id), notInArray(s.task.status, ["trash", "done"])),
     or(ne(s.inboxItem.kind, "suggestion"), isNull(s.comment.resolvedAt)),
+    ...(includeIdeas
+      ? [
+          or(
+            ne(s.inboxItem.kind, "experiment_due"),
+            and(eq(s.experiment.state, "laeuft"), isNull(s.idea.archivedAt)),
+          ),
+          or(
+            ne(s.inboxItem.kind, "idea_revisit"),
+            and(eq(s.idea.stage, "geparkt"), isNull(s.idea.archivedAt)),
+          ),
+          or(
+            ne(s.inboxItem.kind, "idea_draft"),
+            and(eq(s.idea.draft, true), isNull(s.idea.archivedAt)),
+          ),
+          or(
+            ne(s.inboxItem.kind, "idea_suggestion"),
+            isNull(s.ideaComment.resolvedAt),
+          ),
+        ]
+      : []),
   );
 }

@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Command, defaultFilter } from "cmdk";
 import { type ReactNode, useDeferredValue, useState } from "react";
+import { ideaId, stageLabel } from "../ideas/model";
+import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
@@ -21,6 +23,7 @@ import {
   IconAll,
   IconBacklog,
   IconBlock,
+  IconBulb,
   IconCheck,
   IconClock,
   IconFlag,
@@ -144,7 +147,7 @@ function Palette({ close }: { close: () => void }) {
       loop
       // The server already matched and ranked search results: keep its order.
       filter={(value, search, keywords) =>
-        /^(task|project|doc)-/.test(value)
+        /^(task|project|doc|idea)-/.test(value)
           ? 1
           : defaultFilter(value, search, keywords)
       }
@@ -335,6 +338,31 @@ function Palette({ close }: { close: () => void }) {
                 ))}
               </Command.Group>
             )}
+            {results.ideas && results.ideas.length > 0 && (
+              <Command.Group heading="Ideen" className={group}>
+                {results.ideas.map((idea) => (
+                  <Item
+                    key={idea.num}
+                    value={`idea-${idea.num} ${idea.title}`}
+                    keywords={[deferred]}
+                    icon={<IconBulb size={14} />}
+                    hint={stageLabel[idea.stage]}
+                    onSelect={run(
+                      () =>
+                        void navigate({
+                          to: "/ideen/$ref",
+                          params: { ref: ideaId(idea.num) },
+                        }),
+                    )}
+                  >
+                    <span className="truncate">{idea.title}</span>
+                    <span className="ml-2 shrink-0 font-mono text-[12px] font-normal whitespace-nowrap text-text-3">
+                      {ideaId(idea.num)}
+                    </span>
+                  </Item>
+                ))}
+              </Command.Group>
+            )}
             {results.docs.length > 0 && (
               <Command.Group heading="Wiki" className={group}>
                 {results.docs.map((doc) => (
@@ -406,6 +434,15 @@ function Palette({ close }: { close: () => void }) {
             onSelect={run(() => shell.openComposer())}
           >
             Neue Aufgabe
+          </Item>
+          <Item
+            value="Idee festhalten"
+            keywords={["ideen", "ideenboerse", "brainstorm", "funke"]}
+            icon={<IconBulb size={14} />}
+            shortcut="idea.new"
+            onSelect={run(openQuickIdea)}
+          >
+            Idee festhalten
           </Item>
           <Item
             value={shortcuts["project.new"].label}

@@ -42,6 +42,7 @@ import {
   taskRef,
   today,
 } from "./fields.ts";
+import { sweepIdeas } from "./ideas.ts";
 import { publicActor } from "./people.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
 import { expireRuns } from "./runs.ts";
@@ -52,6 +53,14 @@ import {
 } from "./tasks.ts";
 
 const primeCheckpoint = "prime.checkpoint";
+const visibleBallotEvent = sql`(
+  ${s.event.entity} <> 'idea_round_vote'
+  or exists (
+    select 1 from ${s.ideaRound}
+    where ${s.ideaRound.closedAt} is not null
+      and ${s.ideaRound.id}::text = coalesce(${s.event.after}->>'roundId', ${s.event.before}->>'roundId')
+  )
+)`;
 const prime = defineOp({
   name: "prime",
   summary: "Load my work, project context and writing rules.",
@@ -98,6 +107,7 @@ const prime = defineOp({
           op: s.event.op,
           entity: s.event.entity,
           ref: sql<string>`coalesce(
+          case when ${s.event.entity} = 'idea' then 'I-' || coalesce(${s.event.after}->>'num', ${s.event.before}->>'num') else null end,
           'Z-' || coalesce(${s.event.after}->>'num', ${s.event.before}->>'num'),
           ${s.event.after}->>'slug', ${s.event.before}->>'slug', ${s.event.entityId}::text
         )`,
@@ -108,22 +118,38 @@ const prime = defineOp({
             recent || undefined,
             lte(s.event.at, at),
             ne(s.event.op, primeCheckpoint),
+            visibleBallotEvent,
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
         .limit(21);
-      const [tasks, inbox, projects, changes, atBoundary] = await Promise.all([
+      const todayDate = today(ctx);
+      const [
+        tasks,
+        inbox,
+        projects,
+        changes,
+        atBoundary,
+        openIdeas,
+        runningExps,
+      ] = await Promise.all([
         listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
         db
           .select({ kind: s.inboxItem.kind, count: count() })
           .from(s.inboxItem)
           .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
           .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
+          .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
+          .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
+          .leftJoin(
+            s.ideaComment,
+            eq(s.ideaComment.id, s.inboxItem.ideaCommentId),
+          )
           .where(
             and(
               eq(s.inboxItem.actorId, ctx.actor.id),
               isNull(s.inboxItem.clearedAt),
-              visibleInboxItems(),
+              visibleInboxItems(true),
             ),
           )
           .groupBy(s.inboxItem.kind),
@@ -143,7 +169,27 @@ const prime = defineOp({
         db
           .select({ id: s.event.id })
           .from(s.event)
-          .where(and(eq(s.event.at, at), ne(s.event.op, primeCheckpoint))),
+          .where(
+            and(
+              eq(s.event.at, at),
+              ne(s.event.op, primeCheckpoint),
+              visibleBallotEvent,
+            ),
+          ),
+        db
+          .select({ stage: s.idea.stage })
+          .from(s.idea)
+          .where(
+            and(
+              isNull(s.idea.archivedAt),
+              eq(s.idea.draft, false),
+              inArray(s.idea.stage, ["funke", "auswahl", "validierung"]),
+            ),
+          ),
+        db
+          .select({ dueOn: s.experiment.dueOn })
+          .from(s.experiment)
+          .where(eq(s.experiment.state, "laeuft")),
       ]);
       // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
       const after = { seen: atBoundary.map(({ id }) => id) };
@@ -182,6 +228,15 @@ const prime = defineOp({
           inbox.map(({ kind, count }) => [kind, count]),
         ),
         projects,
+        ideen: {
+          active: openIdeas.length,
+          validating: openIdeas.filter((i) => i.stage === "validierung").length,
+          runningExperiments: runningExps.length,
+          overdueExperiments: runningExps.filter(
+            (e) => e.dueOn !== null && e.dueOn < todayDate,
+          ).length,
+          note: "Ideenbörse: zack idea list, zack experiment list, zack playbook list (Vorlagen für Validierung).",
+        },
         ...(since
           ? {
               changes: changes.slice(0, 20).map((change) => ({
@@ -200,7 +255,7 @@ const prime = defineOp({
 
 const search = defineOp({
   name: "search",
-  summary: "Search tasks, projects and wiki documents.",
+  summary: "Search tasks, projects, ideas and wiki documents.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
@@ -212,9 +267,17 @@ const search = defineOp({
     const ref = /^(?:z-)?\d{1,10}$/i.test(query)
       ? Number(query.replace(/^z-/i, ""))
       : 0;
+    const ideaNum = /^(?:i-)?\d{1,10}$/i.test(query)
+      ? Number(query.replace(/^i-/i, ""))
+      : 0;
     const taskId =
       ref > 0 && ref <= 2147483647 ? eq(s.task.num, ref) : sql`false`;
+    const ideaIdCond =
+      ideaNum > 0 && ideaNum <= 2147483647
+        ? eq(s.idea.num, ideaNum)
+        : sql`false`;
     const taskTitle = searchLike(s.task.title, query);
+    const ideaTitle = searchLike(s.idea.title, query);
     const projectSlug = eq(s.project.slug, query.toLowerCase());
     const projectTitle = searchLike(s.project.name, query);
     const docSlug = eq(s.doc.slug, query.toLowerCase());
@@ -227,7 +290,7 @@ const search = defineOp({
       )
       .orderBy(desc(s.event.at))
       .limit(1);
-    const [tasks, projects, docs] = await Promise.all([
+    const [tasks, projects, docs, ideas] = await Promise.all([
       ctx.db
         .select({
           num: s.task.num,
@@ -317,8 +380,37 @@ const search = defineOp({
           s.doc.slug,
         )
         .limit(max),
+      ctx.db
+        .select({
+          num: s.idea.num,
+          title: s.idea.title,
+          stage: s.idea.stage,
+        })
+        .from(s.idea)
+        .where(
+          and(
+            isNull(s.idea.archivedAt),
+            eq(s.idea.draft, false),
+            or(
+              ideaIdCond,
+              ideaTitle,
+              searchLike(s.idea.summary, query),
+              searchLike(s.idea.briefProblem, query),
+              searchLike(s.idea.briefSolution, query),
+              searchLike(s.idea.notesMd, query),
+            ),
+          ),
+        )
+        .orderBy(
+          sql`case when ${ideaIdCond} then 0
+                   when ${searchLike(s.idea.title, query, true)} then 1
+                   when ${ideaTitle} then 2 else 3 end`,
+          desc(s.idea.updatedAt),
+          s.idea.num,
+        )
+        .limit(max),
     ]);
-    return { tasks, projects, docs };
+    return { tasks, projects, docs, ideas };
   },
 });
 
@@ -366,6 +458,7 @@ const historyList = defineOp({
       .where(
         and(
           ne(s.event.op, primeCheckpoint),
+          visibleBallotEvent,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -532,6 +625,77 @@ const revert = defineOp({
         change.before.weight !== "big"
       )
         requireBigTaskDowngradeOwner(ctx);
+      if (change.entity === "idea_round") {
+        if (!change.before && change.after) {
+          const [round] = await ctx.db
+            .select({ closedAt: s.ideaRound.closedAt })
+            .from(s.ideaRound)
+            .where(eq(s.ideaRound.id, change.id));
+          if (round && !round.closedAt) {
+            conflict(
+              "An open voting round cannot be undone through history. Close the round instead.",
+            );
+          }
+        }
+        if (
+          change.before &&
+          change.after &&
+          !change.before.closedAt &&
+          change.after.closedAt
+        ) {
+          conflict(
+            "A revealed voting round cannot be reopened through history.",
+          );
+        }
+        if (change.before && !change.after && !change.before.closedAt) {
+          const [openRound] = await ctx.db
+            .select({ id: s.ideaRound.id })
+            .from(s.ideaRound)
+            .where(isNull(s.ideaRound.closedAt))
+            .limit(1);
+          if (openRound) {
+            conflict(
+              "Another voting round is already open. Close it before restoring an open round.",
+            );
+          }
+        }
+      }
+      if (change.entity === "idea_round_vote") {
+        const snap = change.before ?? change.after;
+        const roundId = snap?.roundId ? String(snap.roundId) : null;
+        if (roundId) {
+          const [round] = await ctx.db
+            .select()
+            .from(s.ideaRound)
+            .where(eq(s.ideaRound.id, roundId));
+          if (round?.closedAt) {
+            conflict(
+              "Ballots of a revealed voting round cannot be changed through history.",
+            );
+          }
+          if (round && Date.parse(round.endsAt) <= ctx.now.getTime()) {
+            conflict(
+              "Ballots of an expired voting round cannot be changed through history.",
+            );
+          }
+          if (change.before && !change.after && round) {
+            const [{ total }] = await ctx.db
+              .select({ total: count() })
+              .from(s.ideaRoundVote)
+              .where(
+                and(
+                  eq(s.ideaRoundVote.roundId, roundId),
+                  eq(s.ideaRoundVote.actorId, String(change.before.actorId)),
+                ),
+              );
+            if (total >= round.votesEach) {
+              conflict(
+                `Cannot restore retracted ballot: voter already used all ${round.votesEach} votes in this round.`,
+              );
+            }
+          }
+        }
+      }
       if (change.entity !== "actor" && change.entity !== "api_token") continue;
       const snapshot = change.before ?? change.after;
       const actorId =
@@ -682,6 +846,9 @@ const sweep = defineOp({
       await ctx.audit.flush(`Trashed stale draft Z-${task.num}.`);
       result.trashed++;
     }
+    const ideaSweep = await sweepIdeas(ctx);
+    result.notified +=
+      ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     return result;
   },
 });

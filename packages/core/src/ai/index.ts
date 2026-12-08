@@ -87,6 +87,27 @@ export const extractionResultSchema = z.strictObject({
       }),
     )
     .optional(),
+  ideas: z
+    .array(
+      z.strictObject({
+        title: title.max(120),
+        summary: z
+          .string()
+          .trim()
+          .max(400)
+          .nullable()
+          .optional()
+          .describe("Optional 1–2 sentences on who has which problem."),
+        evidence: z
+          .string()
+          .trim()
+          .min(1)
+          .max(500)
+          .describe("A verbatim quote from the source."),
+        confidence: z.number().min(0).max(1).optional(),
+      }),
+    )
+    .optional(),
 });
 export type ExtractionResult = z.output<typeof extractionResultSchema>;
 export type ExtractionInput = {

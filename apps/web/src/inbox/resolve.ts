@@ -1,6 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
 import { useCallback } from "react";
+import { ideaId } from "../ideas/model";
 import { shellQueries } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
@@ -35,6 +37,7 @@ export function useInboxCache() {
 export function useResolveCard() {
   const actions = useTaskActions();
   const openTask = useOpenTask();
+  const navigate = useNavigate();
   const cache = useInboxCache();
 
   return useCallback(
@@ -159,6 +162,54 @@ export function useResolveCard() {
             clears(["mention"], dir === "accept" ? "opened" : "read"),
             "Gelesen",
           );
+        } else if (card.kind === "experiment_due") {
+          if (dir === "accept") {
+            void navigate({
+              to: "/ideen/$ref",
+              params: { ref: ideaId(card.num) },
+            });
+          }
+          await clearOnly(
+            clears(["experiment_due"], dir === "accept" ? "opened" : "cleared"),
+            dir === "accept" ? "Experiment geöffnet" : "Erledigt",
+          );
+        } else if (card.kind === "idea_revisit") {
+          if (dir === "accept") {
+            await actions.run({
+              task,
+              name: "idea.reopen",
+              input: { id: card.num },
+              undoLabel: "Idee wieder geöffnet",
+            });
+          } else {
+            await clearOnly(
+              clears(["idea_revisit"], "kept_parked"),
+              "Weiter geparkt",
+            );
+          }
+        } else if (card.kind === "idea_draft") {
+          await actions.run({
+            task,
+            name: dir === "accept" ? "idea.approve" : "idea.reject",
+            input: { id: card.num },
+            undoLabel:
+              dir === "accept"
+                ? "Idee übernommen (Funke)"
+                : "Ideen-Vorschlag verworfen",
+          });
+        } else if (card.kind === "idea_suggestion" && card.row.ideaCommentId) {
+          await actions.run({
+            task,
+            name:
+              dir === "accept"
+                ? "idea.suggestion.apply"
+                : "idea.suggestion.dismiss",
+            input: { id: card.row.ideaCommentId },
+            undoLabel:
+              dir === "accept"
+                ? "Ideen-Vorschlag übernommen"
+                : "Ideen-Vorschlag verworfen",
+          });
         }
         return true;
       } catch {
@@ -166,6 +217,6 @@ export function useResolveCard() {
         return false;
       }
     },
-    [actions, cache, openTask],
+    [actions, cache, navigate, openTask],
   );
 }

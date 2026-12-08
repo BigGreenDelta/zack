@@ -308,6 +308,8 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
     if (target.to === "task") openTask(target.num);
     else if (target.to === "doc")
       void navigate({ to: "/wiki/$slug", params: { slug: target.slug } });
+    else if (target.to === "idea")
+      void navigate({ to: "/ideen/$ref", params: { ref: `I-${target.num}` } });
     else
       void navigate({
         to: "/projekte/$slug",

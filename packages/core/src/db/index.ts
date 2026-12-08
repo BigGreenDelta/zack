@@ -4,6 +4,7 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import { installBuiltInPlaybooks } from "../ops/playbooks-builtin.ts";
 import * as schema from "./schema.ts";
 
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
@@ -23,6 +24,7 @@ export function createDb(url: string) {
       try {
         await lockDb.execute(sql`select pg_advisory_lock(60217001)`);
         await migrate(db, { migrationsFolder: folder });
+        await installBuiltInPlaybooks(db);
       } finally {
         await connection.end();
       }

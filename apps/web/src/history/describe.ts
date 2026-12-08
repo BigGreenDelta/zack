@@ -16,7 +16,8 @@ type Snapshot = Record<string, unknown>;
 export type Target =
   | { to: "task"; num: number }
   | { to: "doc"; slug: string }
-  | { to: "project"; slug: string; timeline?: boolean };
+  | { to: "project"; slug: string; timeline?: boolean }
+  | { to: "idea"; num: number };
 
 export type Description = {
   /** What happened, after the actor's name: "hat Z-12 erledigt". */
@@ -60,6 +61,16 @@ const entityLabel: Record<string, string> = {
   api_token: "einen Token",
   agent_run: "einen Agent-Lauf",
   file: "eine Datei",
+  idea: "eine Idee",
+  assumption: "eine Annahme",
+  experiment: "ein Experiment",
+  evidence: "einen Beleg",
+  playbook: "eine Vorlage",
+  idea_vote: "eine Stimme",
+  idea_rating: "eine Bewertung",
+  idea_round: "eine Abstimmung",
+  idea_round_vote: "eine verdeckte Stimme",
+  idea_comment: "einen Ideen-Kommentar",
 };
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
@@ -323,6 +334,58 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       return { text: `hat ${quote(row.title)} als Quelle erfasst` };
     case "source.retry":
       return { text: `hat ${quote(row.title)} noch einmal auswerten lassen` };
+    case "idea.create":
+    case "idea.update":
+    case "idea.stage":
+    case "idea.decide":
+    case "idea.reopen":
+    case "idea.archive":
+    case "idea.approve":
+    case "idea.reject":
+    case "idea.promote": {
+      const num = typeof row.num === "number" ? row.num : undefined;
+      const iRef = num ? `I-${num}` : "eine Idee";
+      const target: Target | undefined = num ? { to: "idea", num } : undefined;
+      const verbs: Record<string, string> = {
+        "idea.create": `hat Idee ${iRef} festgehalten`,
+        "idea.update": `hat Idee ${iRef} bearbeitet`,
+        "idea.stage": `hat Idee ${iRef} verschoben`,
+        "idea.decide": `hat Idee ${iRef} entschieden`,
+        "idea.reopen": `hat Idee ${iRef} wieder geöffnet`,
+        "idea.archive": `hat Idee ${iRef} archiviert`,
+        "idea.approve": `hat Idee ${iRef} freigegeben`,
+        "idea.reject": `hat Ideen-Vorschlag ${iRef} verworfen`,
+        "idea.promote": `hat Idee ${iRef} übernommen`,
+      };
+      return {
+        text: verbs[event.op] ?? `hat ${iRef} geändert`,
+        detail: str(row.title) || undefined,
+        target,
+      };
+    }
+    case "experiment.create":
+    case "experiment.start":
+    case "experiment.update":
+    case "experiment.conclude":
+      return {
+        text:
+          event.op === "experiment.start"
+            ? `hat Experiment ${quote(row.title)} gestartet`
+            : event.op === "experiment.conclude"
+              ? `hat Experiment ${quote(row.title)} ausgewertet`
+              : `hat Experiment ${quote(row.title)} bearbeitet`,
+        detail: str(row.result) || str(row.hypothesis) || undefined,
+      };
+    case "evidence.add":
+      return {
+        text: `hat einen Beleg (${row.strength === "einsatz" ? "Einsatz" : "Meinung"}) festgehalten`,
+        detail: str(row.text) || undefined,
+      };
+    case "assumption.add":
+      return {
+        text: "hat eine Annahme hinzugefügt",
+        detail: str(row.statement) || undefined,
+      };
     case "actor.provision":
       return { text: "ist dazugekommen" };
     case "actor.update":

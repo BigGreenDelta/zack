@@ -1,5 +1,6 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
+import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
 import { useShortcut } from "../keyboard/registry";
@@ -269,6 +270,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <MoreSheet open={more} onOpenChange={setMore} />
         <TaskPanel />
         <Composer />
+        <QuickIdeaDialog />
         <CommandPalette />
         <HelpOverlay />
         <QuickPicker />

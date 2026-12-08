@@ -33,6 +33,8 @@ import { Route as AppZeitRouteImport } from './routes/_app/zeit'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
+import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
+import { Route as AppIdeenRefRouteImport } from './routes/_app/ideen.$ref'
 import { Route as AppProjekteIndexRouteImport } from './routes/_app/projekte.index'
 import { Route as AppProjekteSlugRouteImport } from './routes/_app/projekte.$slug'
 import { Route as AppWikiIndexRouteImport } from './routes/_app/wiki.index'
@@ -167,6 +169,16 @@ const McpReadonlyRoute = McpReadonlyRouteImport.update({
   path: '/readonly',
   getParentRoute: () => McpRoute,
 } as any)
+const AppIdeenIndexRoute = AppIdeenIndexRouteImport.update({
+  id: '/ideen/',
+  path: '/ideen/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppIdeenRefRoute = AppIdeenRefRouteImport.update({
+  id: '/ideen/$ref',
+  path: '/ideen/$ref',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppProjekteIndexRoute = AppProjekteIndexRouteImport.update({
   id: '/projekte/',
   path: '/projekte/',
@@ -263,6 +275,7 @@ export interface FileRoutesByFullPath {
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/ideen/$ref': typeof AppIdeenRefRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -273,6 +286,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/ideen/': typeof AppIdeenIndexRoute
   '/projekte/': typeof AppProjekteIndexRoute
   '/wiki/': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -302,6 +316,7 @@ export interface FileRoutesByTo {
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/': typeof AppIndexRoute
+  '/ideen/$ref': typeof AppIdeenRefRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -312,6 +327,7 @@ export interface FileRoutesByTo {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/ideen': typeof AppIdeenIndexRoute
   '/projekte': typeof AppProjekteIndexRoute
   '/wiki': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -343,6 +359,7 @@ export interface FileRoutesById {
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/_app/': typeof AppIndexRoute
+  '/_app/ideen/$ref': typeof AppIdeenRefRoute
   '/_app/projekte/$slug': typeof AppProjekteSlugRoute
   '/_app/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -353,6 +370,7 @@ export interface FileRoutesById {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/_app/ideen/': typeof AppIdeenIndexRoute
   '/_app/projekte/': typeof AppProjekteIndexRoute
   '/_app/wiki/': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -384,6 +402,7 @@ export interface FileRouteTypes {
     | '/api/health'
     | '/cli/$artifact'
     | '/mcp/readonly'
+    | '/ideen/$ref'
     | '/projekte/$slug'
     | '/wiki/$slug'
     | '/api/auth/$'
@@ -394,6 +413,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/ideen/'
     | '/projekte/'
     | '/wiki/'
     | '/api/v1/files/$id'
@@ -423,6 +443,7 @@ export interface FileRouteTypes {
     | '/cli/$artifact'
     | '/mcp/readonly'
     | '/'
+    | '/ideen/$ref'
     | '/projekte/$slug'
     | '/wiki/$slug'
     | '/api/auth/$'
@@ -433,6 +454,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/ideen'
     | '/projekte'
     | '/wiki'
     | '/api/v1/files/$id'
@@ -463,6 +485,7 @@ export interface FileRouteTypes {
     | '/cli/$artifact'
     | '/mcp/readonly'
     | '/_app/'
+    | '/_app/ideen/$ref'
     | '/_app/projekte/$slug'
     | '/_app/wiki/$slug'
     | '/api/auth/$'
@@ -473,6 +496,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/_app/ideen/'
     | '/_app/projekte/'
     | '/_app/wiki/'
     | '/api/v1/files/$id'
@@ -673,6 +697,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof McpReadonlyRouteImport
       parentRoute: typeof McpRoute
     }
+    '/_app/ideen/': {
+      id: '/_app/ideen/'
+      path: '/ideen'
+      fullPath: '/ideen/'
+      preLoaderRoute: typeof AppIdeenIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/ideen/$ref': {
+      id: '/_app/ideen/$ref'
+      path: '/ideen/$ref'
+      fullPath: '/ideen/$ref'
+      preLoaderRoute: typeof AppIdeenRefRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/projekte/': {
       id: '/_app/projekte/'
       path: '/projekte'
@@ -786,8 +824,10 @@ interface AppRouteChildren {
   AppVerlaufRoute: typeof AppVerlaufRoute
   AppZeitRoute: typeof AppZeitRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppIdeenRefRoute: typeof AppIdeenRefRoute
   AppProjekteSlugRoute: typeof AppProjekteSlugRoute
   AppWikiSlugRoute: typeof AppWikiSlugRoute
+  AppIdeenIndexRoute: typeof AppIdeenIndexRoute
   AppProjekteIndexRoute: typeof AppProjekteIndexRoute
   AppWikiIndexRoute: typeof AppWikiIndexRoute
 }
@@ -804,8 +844,10 @@ const AppRouteChildren: AppRouteChildren = {
   AppVerlaufRoute: AppVerlaufRoute,
   AppZeitRoute: AppZeitRoute,
   AppIndexRoute: AppIndexRoute,
+  AppIdeenRefRoute: AppIdeenRefRoute,
   AppProjekteSlugRoute: AppProjekteSlugRoute,
   AppWikiSlugRoute: AppWikiSlugRoute,
+  AppIdeenIndexRoute: AppIdeenIndexRoute,
   AppProjekteIndexRoute: AppProjekteIndexRoute,
   AppWikiIndexRoute: AppWikiIndexRoute,
 }

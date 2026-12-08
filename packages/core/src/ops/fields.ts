@@ -11,6 +11,12 @@ export const taskRef = z
     z.string().regex(/^(?:Z-)?\d{1,10}$/i),
   ])
   .describe("Task number, e.g. Z-12.");
+export const ideaRef = z
+  .union([
+    z.number().int().positive().max(2147483647),
+    z.string().regex(/^(?:I-)?\d{1,10}$/i),
+  ])
+  .describe("Idea number, e.g. I-12.");
 export const slug = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,79}$/)
@@ -54,6 +60,9 @@ const textLimits = {
   status: [600, 600],
   doc: [Infinity, 8000],
   docTitle: [Infinity, Infinity],
+  ideaTitle: [140, 120],
+  ideaShort: [600, 400],
+  ideaNotes: [Infinity, 8000],
 };
 export function checkText(
   ctx: OpContext,
@@ -132,12 +141,21 @@ export function today(ctx: OpContext, previous = false) {
 
 export const taskNo = (id: string | number) =>
   Number(String(id).replace(/^Z-/i, ""));
+export const ideaNo = (id: string | number) =>
+  Number(String(id).replace(/^I-/i, ""));
 export async function getTask(ctx: OpContext, id: string | number) {
   const num = taskNo(id);
   if (num < 1 || num > 2147483647)
     validation("Use a valid task number, e.g. Z-12.");
   const [row] = await ctx.db.select().from(s.task).where(eq(s.task.num, num));
   return found(row, "Task");
+}
+export async function getIdea(ctx: OpContext, id: string | number) {
+  const num = ideaNo(id);
+  if (num < 1 || num > 2147483647)
+    validation("Use a valid idea number, e.g. I-12.");
+  const [row] = await ctx.db.select().from(s.idea).where(eq(s.idea.num, num));
+  return found(row, "Idea");
 }
 export async function getProject(ctx: OpContext, slug: string) {
   const [row] = await ctx.db
@@ -186,6 +204,10 @@ const pushTitles = {
   declined: "Aufgabe zurückgegeben",
   unblocked: "Blockade gelöst",
   answered: "Deine Frage wurde beantwortet",
+  experiment_due: "Experiment auswerten",
+  idea_revisit: "Geparkte Idee wieder ansehen",
+  idea_draft: "Ideen-Vorschlag aus Transkript",
+  idea_suggestion: "Änderungsvorschlag zu einer Idee",
 } as const;
 
 export async function notify(
