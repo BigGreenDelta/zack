@@ -1,0 +1,248 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestDb } from "../src/db/testing.ts";
+import { type Actor, callOp, schema } from "../src/index.ts";
+
+/**
+ * One invoice bills one fixed set of entries: the draft shows it, the
+ * attachment exports it, the hand-off holds it and the marking freezes it.
+ */
+let database: Awaited<ReturnType<typeof createTestDb>>;
+let owner: Actor;
+let mia: Actor;
+const now = "2026-12-08T15:00:00+01:00";
+const ctx = (actor = owner, at = now) => ({
+  db: database.db,
+  actor,
+  via: "api" as const,
+  now: new Date(at),
+  tz: "Europe/Berlin",
+});
+const add = (project: string, start: string, end: string) =>
+  callOp(ctx(mia), "time.add", { project, start, end, description: project });
+
+async function client(name: string, slug: string, rate: number | null) {
+  const row = await callOp(ctx(), "client.create", {
+    name,
+    address: "Hauptstraße 1\n10115 Berlin",
+  });
+  await callOp(ctx(), "project.create", {
+    slug,
+    name,
+    tier: "beratung",
+    client: row.id,
+    billable: true,
+    ...(rate === null ? {} : { hourlyRateCents: rate }),
+  });
+  return row;
+}
+
+beforeAll(async () => {
+  database = await createTestDb();
+  [owner, mia] = await database.db
+    .insert(schema.actor)
+    .values([
+      { kind: "human", role: "owner", handle: "chef", name: "Chef" },
+      { kind: "human", role: "member", handle: "mia", name: "Mia" },
+    ])
+    .returning();
+  await database.db.insert(schema.actor).values([
+    { kind: "agent", ownerId: owner.id, handle: "chef-bot", name: "Chef Bot" },
+    { kind: "agent", ownerId: mia.id, handle: "mia-bot", name: "Mia Bot" },
+  ]);
+}, 30_000);
+
+afterAll(async () => {
+  await database?.close();
+});
+
+describe("the hand-off", () => {
+  it("gives an owner's agent a task without figures and holds the entries once", async () => {
+    await client("Kanzlei", "kanzlei", 10000);
+    await add(
+      "kanzlei",
+      "2026-12-01T09:00:00+01:00",
+      "2026-12-01T11:00:00+01:00",
+    );
+    const second = await add(
+      "kanzlei",
+      "2026-12-02T09:00:00+01:00",
+      "2026-12-02T10:00:00+01:00",
+    );
+    await expect(
+      callOp(ctx(), "time.invoice_handoff", {
+        client: "Kanzlei",
+        agent: "mia-bot",
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    const first = await callOp(ctx(), "time.invoice_handoff", {
+      client: "Kanzlei",
+      agent: "chef-bot",
+    });
+    expect(first).toMatchObject({ reused: false, entries: 2 });
+    const again = await callOp(ctx(), "time.invoice_handoff", {
+      client: "Kanzlei",
+      agent: "chef-bot",
+    });
+    expect(again).toMatchObject({ reused: true, claim: first.claim });
+
+    // A member reads the task: what to do, not what it is worth.
+    const task = await callOp(ctx(mia), "task.get", {
+      id: `Z-${first.claim?.num}`,
+    });
+    expect(JSON.stringify(task)).not.toMatch(/€|\d+,\d\d|300/);
+    expect(task.body).toContain("time.invoice_draft");
+
+    // Held: no edits, no new rate, no other invoice.
+    await expect(
+      callOp(ctx(), "time.update", { id: second.id, description: "anders" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await callOp(ctx(), "project.update", {
+      slug: "kanzlei",
+      hourlyRateCents: 12000,
+    });
+    await callOp(ctx(), "time.rerate", {
+      from: "2026-12-01",
+      to: "2026-12-08",
+      project: "kanzlei",
+    });
+    await expect(
+      callOp(ctx(), "time.invoice", { ref: "RE-0", ids: [second.id] }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await callOp(ctx(), "time.settings_update", { roundingMinutes: 15 });
+    const held = await callOp(ctx(), "time.invoice_draft", {
+      client: "Kanzlei",
+    });
+    expect(held.totals.amountCents).toBe(30000);
+    expect(held.afterwards.input).toEqual({
+      ref: "<Rechnungsnummer>",
+      claim: `Z-${first.claim?.num}`,
+    });
+
+    // The agent finishes it at the held figures.
+    const done = await callOp(ctx(), "time.invoice", {
+      ref: "RE-1",
+      claim: `Z-${first.claim?.num}`,
+    });
+    expect(done.count).toBe(2);
+    const [invoice] = await callOp(ctx(), "time.invoices", {});
+    expect(invoice).toMatchObject({ ref: "RE-1", amountCents: 30000 });
+    const after = await callOp(ctx(), "time.invoice_draft", {
+      client: "Kanzlei",
+    });
+    expect(after.entryIds).toEqual([]);
+    await callOp(ctx(), "time.settings_update", { roundingMinutes: 0 });
+  });
+});
+
+describe("one set for draft, attachment and marking", () => {
+  it("leaves out an entry the range cuts through and names it", async () => {
+    await client("Atelier", "atelier", 10000);
+    const across = await add(
+      "atelier",
+      "2026-11-30T23:30:00+01:00",
+      "2026-12-01T00:30:00+01:00",
+    );
+    await add(
+      "atelier",
+      "2026-12-02T10:00:00+01:00",
+      "2026-12-02T11:00:00+01:00",
+    );
+    const draft = await callOp(ctx(), "time.invoice_draft", {
+      client: "Atelier",
+      from: "2026-12-01",
+      to: "2026-12-31",
+    });
+    expect(draft.boundary).toEqual([across.id]);
+    expect(draft.entryIds).not.toContain(across.id);
+    expect(draft.totals.amountCents).toBe(10000);
+    expect(draft.export.input.ids).toEqual(draft.entryIds);
+  });
+
+  it("bills at most 500 entries and says how many wait for the next invoice", async () => {
+    const viel = await client("Viel", "viel", 6000);
+    const [project] = await database.db
+      .select()
+      .from(schema.project)
+      .where((await import("drizzle-orm")).eq(schema.project.slug, "viel"));
+    expect(project.clientId).toBe(viel.id);
+    const start = Date.parse("2026-10-01T08:00:00+02:00");
+    await database.db.insert(schema.timeEntry).values(
+      Array.from({ length: 501 }, (_, i) => ({
+        actorId: mia.id,
+        createdBy: mia.id,
+        projectId: project.id,
+        description: `Posten ${i}`,
+        startedAt: new Date(start + i * 3_600_000).toISOString(),
+        endedAt: new Date(start + i * 3_600_000 + 600_000).toISOString(),
+        billable: true,
+        rateCents: 6000,
+        source: "manual" as const,
+      })),
+    );
+    const draft = await callOp(ctx(), "time.invoice_draft", { client: "Viel" });
+    expect(draft.entryIds).toHaveLength(500);
+    expect(draft.remaining).toBe(1);
+    expect(draft.export.input.ids).toEqual(draft.entryIds);
+    // 500 × 10 minutes: 83,33 hours × 60 € on the invoice.
+    expect(draft.totals).toMatchObject({ hours: 83.33, amountCents: 499980 });
+    const done = await callOp(ctx(), "time.invoice", {
+      ...draft.afterwards.input,
+      ref: "RE-2",
+    });
+    expect(done.count).toBe(500);
+    const next = await callOp(ctx(), "time.invoice_draft", { client: "Viel" });
+    expect(next.entryIds).toHaveLength(1);
+    expect(next.remaining).toBe(0);
+  });
+
+  it("computes each line as an invoice does and freezes shares that add up", async () => {
+    await client("Cent", "cent", 1005);
+    await add("cent", "2026-12-03T09:00:00+01:00", "2026-12-03T09:06:00+01:00");
+    await add("cent", "2026-12-03T10:00:00+01:00", "2026-12-03T10:06:00+01:00");
+    const draft = await callOp(ctx(), "time.invoice_draft", { client: "Cent" });
+    expect(draft.positions[0]).toMatchObject({ hours: 0.2, amountCents: 201 });
+    expect(draft.totals.amountCents).toBe(201);
+    const proof = await callOp(ctx(), "time.export", {
+      ...draft.export.input,
+      format: "csv",
+    });
+    expect(proof.text).toContain('Gesamtsumme;;"0,20";;"2,01"');
+    await callOp(ctx(), "time.invoice", {
+      ...draft.afterwards.input,
+      ref: "RE-3",
+    });
+    const invoices = await callOp(ctx(), "time.invoices", {});
+    expect(invoices.find((item) => item.ref === "RE-3")?.amountCents).toBe(201);
+  });
+
+  it("asks for a rate before invoicing and fills it into an approved week", async () => {
+    await client("Ohne Satz", "ohne", null);
+    await add("ohne", "2026-11-24T09:00:00+01:00", "2026-11-24T10:00:00+01:00");
+    await callOp(ctx(mia), "time.submit", { week: "2026-11-23" });
+    await callOp(ctx(), "time.approve", { actor: "mia", week: "2026-11-23" });
+    const draft = await callOp(ctx(), "time.invoice_draft", {
+      client: "Ohne Satz",
+    });
+    expect(draft.missing).toEqual(["rate:ohne"]);
+    await expect(
+      callOp(ctx(), "time.invoice", { ...draft.afterwards.input, ref: "RE-4" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await callOp(ctx(), "project.update", {
+      slug: "ohne",
+      hourlyRateCents: 8000,
+    });
+    await callOp(ctx(), "time.rerate", {
+      from: draft.from,
+      to: draft.to,
+      project: "ohne",
+    });
+    const rated = await callOp(ctx(), "time.invoice_draft", {
+      client: "Ohne Satz",
+    });
+    expect(rated.missing).toEqual([]);
+    expect(rated.totals.amountCents).toBe(8000);
+    const week = await callOp(ctx(mia), "time.week", { week: "2026-11-23" });
+    expect(week.state).toBe("approved");
+    expect(week.totalSeconds).toBe(3600);
+  });
+});

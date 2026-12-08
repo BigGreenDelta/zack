@@ -61,6 +61,11 @@ const tables = {
   time_settings: s.timeSettings,
   time_entry: s.timeEntry,
   time_week: s.timeWeek,
+  time_preference: s.timePreference,
+  time_runaway_alert: s.timeRunawayAlert,
+  time_favourite: s.timeFavourite,
+  time_absence: s.timeAbsence,
+  time_suggestion_dismissal: s.timeSuggestionDismissal,
   idea: s.idea,
   assumption: s.assumption,
   experiment: s.experiment,
@@ -528,6 +533,7 @@ export function publicSnapshot(
   if (money) return data;
   const {
     hourlyRateCents: _hourly,
+    budgetCents: _budgetCents,
     rateCents: _rate,
     costRateCents: _cost,
     defaultRateCents: _default,

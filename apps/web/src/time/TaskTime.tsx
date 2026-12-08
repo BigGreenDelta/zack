@@ -8,6 +8,7 @@ import { cx } from "../ui/cx";
 import { IconClock } from "../ui/icons";
 import { Popover } from "../ui/Menu";
 import { useTimeSettings } from "./actions";
+import { PinTaskButton } from "./Favourites";
 import { dayLabel, entryLabel, localDate } from "./model";
 import { TaskTimerButton, useTimer } from "./Timer";
 
@@ -123,21 +124,20 @@ export function TaskTime({ task }: { task: TaskDetail }) {
             ))}
           </ul>
         )}
-        <Button
-          size="sm"
-          variant="secondary"
-          className="max-sm:h-11 pointer-coarse:h-11"
-          onClick={() => {
-            setOpen(false);
-            timer?.log({
-              task: task.num,
-              project: task.project ?? undefined,
-              taskTitle: task.title,
-            });
-          }}
-        >
-          Zeit nachtragen
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            className="max-sm:h-11 pointer-coarse:h-11"
+            onClick={() => {
+              setOpen(false);
+              timer?.openLine(`Z-${task.num} `);
+            }}
+          >
+            Zeit nachtragen
+          </Button>
+          <PinTaskButton task={task} />
+        </div>
       </div>
     </Popover>
   );

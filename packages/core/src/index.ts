@@ -97,6 +97,12 @@ export {
 } from "./ops/requests.ts";
 export { sendWorkNotices, type WorkNotice } from "./ops/runner-delivery.ts";
 export { resumeSources } from "./ops/sources.ts";
+export {
+  GERMAN_STATE_NAMES,
+  GERMAN_STATES,
+  type GermanState,
+  holidaysForYear,
+} from "./time/holidays.ts";
 export type {
   DateLocale,
   ParseDateResult,
@@ -109,3 +115,10 @@ export {
   dateVocabulary,
   parseNaturalDate,
 } from "./time/parse-date.ts";
+export {
+  type DaySignal,
+  type DaySignalContext,
+  type DaySignalProvider,
+  listSignalProviders,
+  registerSignalProvider,
+} from "./time/signals.ts";
