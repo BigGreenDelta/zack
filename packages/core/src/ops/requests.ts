@@ -12,6 +12,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { writeTransaction } from "../db/index.ts";
 import {
   actor,
   agentRun,
@@ -21,6 +22,7 @@ import {
   task,
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { Audit } from "../events.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -501,6 +503,42 @@ const answer = defineOp({
   },
 });
 
+async function persistFallback(ctx: RunContext, row: Request) {
+  const settled = await ctx.audit.update("request", row, {
+    fallbackAt: row.deadline,
+  });
+  if (row.prompt || row.approval || row.targetId) await clearInbox(ctx, row.id);
+  await ctx.audit.flush("Applied request deadline fallback.");
+  return settled;
+}
+
+async function settleWaitDeadline(ctx: RunContext, id: string) {
+  if (ctx.readonly)
+    forbidden("Use a writable connection to settle this request deadline.");
+  const { result, events } = await writeTransaction(ctx.db, async (db) => {
+    const now = ctx.clock?.() ?? ctx.now;
+    const row = await requestById({ ...ctx, db }, id);
+    if (row.requesterId !== ctx.actor.id)
+      forbidden("Only the requester can wait for this answer.");
+    const audit = new Audit(db, {
+      actorId: ctx.actor.id,
+      via: ctx.via,
+      op: "request.wait",
+      at: now.toISOString(),
+      proposed: false,
+    });
+    const updated =
+      !row.fallbackAt && state(row, now) === "fallback"
+        ? await persistFallback({ ...ctx, db, now, audit }, row)
+        : row;
+    return { result: presentation(updated, now), events: audit.events };
+  });
+  const publish = () => ctx.bus?.publish(events);
+  if (ctx.deferred) ctx.deferred.push(publish);
+  else publish();
+  return result;
+}
+
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
@@ -537,6 +575,11 @@ const wait = defineOp({
           ctx.signal?.aborted
         ) {
           await ctx.revalidate?.();
+          if (result.state === "fallback" && !row.fallbackAt) {
+            const settled = await settleWaitDeadline(ctx, id);
+            await ctx.revalidate?.();
+            return settled;
+          }
           return result;
         }
         // Postgres is authoritative. Re-read periodically if another instance did the write.
@@ -671,12 +714,7 @@ export async function sweepRequests(ctx: RunContext) {
       ),
     )
     .limit(100);
-  for (const row of due) {
-    await ctx.audit.update("request", row, { fallbackAt: row.deadline });
-    if (row.prompt || row.approval || row.targetId)
-      await clearInbox(ctx, row.id);
-    await ctx.audit.flush("Applied request deadline fallback.");
-  }
+  for (const row of due) await persistFallback(ctx, row);
 }
 
 const handoff = defineOp({

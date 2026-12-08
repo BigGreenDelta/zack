@@ -104,7 +104,15 @@ it("validates the question and keeps fallback and override across sessions", asy
       id: row.id,
       seconds: 0,
     }),
-  ).toMatchObject({ state: "fallback" });
+  ).toMatchObject({ state: "fallback", fallbackAt: expect.any(String) });
+  expect(
+    (
+      await database.db
+        .select()
+        .from(schema.request)
+        .where(eq(schema.request.id, row.id))
+    )[0].fallbackAt,
+  ).not.toBeNull();
   await callOp(ctx(requester, 1.2), "request.ack", {
     id: row.id,
     outcome: "fallback",
