@@ -535,16 +535,13 @@ const historyList = defineOp({
   kind: "read",
   input: z.strictObject({
     query: z.string().trim().max(160).optional(),
-    lastWeek: z
-      .boolean()
-      .optional()
-      .describe("Previous calendar week in the workspace timezone."),
+    lastWeek: z.boolean().optional(),
     actor: actorRef.optional(),
-    agentsOnly: z.boolean().optional().describe("Only agent events."),
+    agentsOnly: z.boolean().optional(),
     project: projectRef.optional(),
     before: recordId.optional().describe("Event ID cursor."),
     task: taskRef.optional(),
-    entity: z.enum(s.entity.enumValues).optional().describe("Entity type."),
+    entity: z.enum(s.entity.enumValues).optional(),
     entityId: recordId.optional().describe("Entity UUID."),
     limit,
   }),
