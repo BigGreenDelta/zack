@@ -407,7 +407,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
                 .center_y()
                 .child(label(verb, META, text_2()))
                 .child(
-                    ghost(
+                    super::context::task_number(ghost(
                         &format!("link-{other}"),
                         &format!("Z-{other} {title}"),
                         None,
@@ -417,7 +417,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
                     )
                     .grow(1.0)
                     .min_w(0.0)
-                    .shrink(),
+                    .shrink(), other),
                 )
                 .child(round(
                     &format!("unlink-{other}"),
@@ -640,12 +640,12 @@ pub fn run_section(
         let mut item = tile(col().w_full().padding(10.0).gap(5.0).radius(12.0));
         if team {
             let num = run.task;
-            item = item.child(ghost(
+            item = item.child(super::context::task_number(ghost(
                 &format!("open-run-{}", run.id),
                 &format!("Z-{num} · {}", run.title),
                 None,
                 move |state, tx| state.open_task(num, tx),
-            ));
+            ), num));
         }
         item = item.child(
             row()

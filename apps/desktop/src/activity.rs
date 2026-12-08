@@ -36,6 +36,7 @@ impl Edit {
                     Status::Todo if task.status == Status::Done => "Wieder geöffnet",
                     Status::Todo => "In Heute geholt",
                     Status::Draft => "Entwurf",
+                    Status::Unknown => "Status geändert",
                 }
                 .into(),
             ),
