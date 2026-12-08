@@ -49,18 +49,22 @@ export function WikiLayout({
       aria-label="Dokumente"
       icon={<IconWiki />}
       onClick={() => setDrawer(true)}
-      className="-ml-2 lg:hidden"
+      className="-ml-2 min-[1600px]:hidden"
     />
   );
 
+  // The page column keeps the left edge every destination has; the tree
+  // sits in the free space at the right when there is room, else in a drawer.
   return (
-    <div className="flex min-h-full">
+    <div className="relative min-h-full">
+      <div className="min-w-0">{children(treeButton)}</div>
       {wide && (
-        <aside className="sticky top-0 hidden h-dvh w-[264px] shrink-0 flex-col border-r border-line bg-[rgb(8_10_24/0.26)] pt-5 lg:flex">
-          <DocTree current={current} searchRef={searchRef} />
+        <aside className="absolute inset-y-0 right-0 w-[264px] border-l border-line bg-[rgb(8_10_24/0.26)] max-[1599px]:hidden">
+          <div className="sticky top-0 flex h-dvh flex-col pt-5">
+            <DocTree current={current} searchRef={searchRef} />
+          </div>
         </aside>
       )}
-      <div className="min-w-0 flex-1">{children(treeButton)}</div>
       <Drawer.Root open={drawer} onOpenChange={setDrawer} swipeDirection="left">
         <Drawer.Portal>
           <Drawer.Backdrop className="fixed inset-0 z-40 bg-[rgb(2_3_9/0.6)] opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0" />

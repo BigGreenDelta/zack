@@ -269,7 +269,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </aside>
           <main
             id="main"
-            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
+            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
           >
             {children}
           </main>

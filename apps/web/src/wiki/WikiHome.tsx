@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo } from "react";
 import { useProjects } from "../shell/data";
-import { PageHeader } from "../shell/PageHeader";
+import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { timeAgo } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
@@ -34,7 +34,7 @@ export function WikiHome({ requested }: { requested: boolean }) {
     [docs],
   );
   return (
-    <div className="mx-auto w-full max-w-[824px] px-[22px] pb-32 sm:px-8">
+    <PageColumn>
       <PageHeader
         title="Wiki"
         meta={docs.length === 1 ? "1 Dokument" : `${docs.length} Dokumente`}
@@ -107,6 +107,6 @@ export function WikiHome({ requested }: { requested: boolean }) {
           </ul>
         </section>
       )}
-    </div>
+    </PageColumn>
   );
 }

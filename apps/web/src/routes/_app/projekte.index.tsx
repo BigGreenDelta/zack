@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectArchive, useArchivedProjects } from "../../projects/Archive";
 import { CreateProject } from "../../projects/CreateProject";
-import { useProjectActions } from "../../projects/data";
+import { allProjectsQuery, useProjectActions } from "../../projects/data";
 import { ProjectRow } from "../../projects/ProjectRow";
 import { ProjectSettings } from "../../projects/ProjectSettings";
 import { freshness } from "../../projects/time";
@@ -17,6 +17,9 @@ import { IconPlus } from "../../ui/icons";
 export const Route = createFileRoute("/_app/projekte/")({
   validateSearch: (search: Record<string, unknown>): { neu?: true } =>
     search.neu === true ? { neu: true } : {},
+  // The archive count is in the header; load it with the page so the
+  // header does not grow after first paint.
+  loader: ({ context }) => context.queryClient.query(allProjectsQuery),
   head: () => ({ meta: [{ title: "Projekte · Zack" }] }),
   component: Projects,
 });

@@ -113,7 +113,9 @@ function Backlog() {
                 </>
               )}
             </>
-          ) : undefined
+          ) : (
+            "Deine Aufgaben für später"
+          )
         }
       />
       <TaskList

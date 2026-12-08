@@ -46,19 +46,29 @@ export function PageHeader({
   );
 }
 
-/** The centred content column used by list pages. */
+/**
+ * The page column. Every destination starts at the same left edge: the one
+ * of the centred 824 px column. A `wide` page (boards, tables, the team)
+ * keeps that edge and grows to the right, up to 1264 px, so its title does
+ * not jump when you switch pages.
+ */
 export function PageColumn({
   children,
   wide = false,
+  className,
 }: {
   children: ReactNode;
   wide?: boolean;
+  className?: string;
 }) {
   return (
     <div
       className={cx(
-        "mx-auto w-full px-[22px] pb-32 sm:px-8",
-        wide ? "max-w-[1264px]" : "max-w-[824px]",
+        "px-[22px] pb-32 sm:px-8",
+        wide
+          ? "ml-[max(0px,calc((100%-824px)/2))] max-w-[1264px]"
+          : "mx-auto w-full max-w-[824px]",
+        className,
       )}
     >
       {children}

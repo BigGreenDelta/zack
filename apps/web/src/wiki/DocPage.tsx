@@ -340,7 +340,7 @@ function DocView({
   const previewAuthor = preview ? byHandle.get(preview.actor) : undefined;
 
   return (
-    <article className="mx-auto w-full max-w-[780px] px-[22px] pb-36 sm:px-10">
+    <article className="mx-auto w-full max-w-[824px] px-[22px] pb-36 sm:px-8">
       <div className="flex h-14 items-center gap-2 pt-2 max-sm:h-12">
         {treeButton}
         <nav
