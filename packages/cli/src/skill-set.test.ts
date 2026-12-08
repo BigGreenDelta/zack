@@ -110,7 +110,8 @@ describe("bundled skill set guards", () => {
     // S11: base skill documents real `skill` key for itself and `skills/<name>` for optional skills.
     const base = bundle.skills.zack.files["SKILL.md"];
     expect(base).toContain("read this base skill as `skill`");
-    expect(base).toContain("optional workflow skills as `skills/<name>`");
+    expect(base).toContain("workflow skills as `skills/<name>`");
+    expect(base).toContain("zack skills doctor");
 
     // S12: CREDITS.md includes MIT copyright holders and verbatim MIT permission notice.
     const credits = await readFile(

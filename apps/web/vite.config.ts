@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { cp, mkdir, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
@@ -8,7 +8,23 @@ import react from "@vitejs/plugin-react";
 import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
 
+// The commit this build was made from, shown next to the version. The image
+// build passes it in; a local build asks git.
+function buildCommit() {
+  const given = process.env.ZACK_GIT_SHA || process.env.RAILWAY_GIT_COMMIT_SHA;
+  if (given) return given;
+  try {
+    return execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: import.meta.dirname,
+      encoding: "utf8",
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
 export default defineConfig({
+  define: { __ZACK_COMMIT__: JSON.stringify(buildCommit()) },
   plugins: [
     {
       name: "zack-code-worker",
