@@ -68,19 +68,37 @@ impl<T> Editor<T> {
 }
 
 pub(crate) enum Revision {
-    Inline(DraftId, String),
+    Inline {
+        id: DraftId,
+        text: String,
+        saved: String,
+    },
     Answers(DraftId, Vec<String>),
     Due(DraftId, String),
     Link(DraftId, String, bool),
 }
 
 impl Revision {
-    fn clear(self, extra: &mut Extra) {
+    fn finish(self, panel: &mut crate::Panel, suggested: bool) {
+        let extra = &mut panel.extra;
         match self {
-            Self::Inline(id, text) => {
-                extra
-                    .inline
-                    .take_if(|draft| draft.id == id && draft.value.text == text);
+            Self::Inline { id, text, saved } => {
+                if let Some(draft) = extra.inline.as_mut().filter(|draft| draft.id == id) {
+                    if draft.value.text == text {
+                        extra.inline = None;
+                    } else if !suggested {
+                        // The detail refresh can arrive after this acknowledgment.
+                        if draft.field.read(&panel.task) == draft.original {
+                            match draft.field {
+                                TextField::Title => panel.task.title.clone_from(&saved),
+                                TextField::Body => {
+                                    panel.task.body = (!saved.is_empty()).then(|| saved.clone());
+                                }
+                            }
+                        }
+                        draft.original = saved;
+                    }
+                }
             }
             Self::Answers(id, text) => {
                 extra.answers.take_if(|draft| {
@@ -193,33 +211,37 @@ impl State {
             panel.extra.inline = None;
             return;
         }
-        let value = inline.value.text.trim();
+        let saved = match inline.field {
+            TextField::Title => inline.value.text.split_whitespace().collect::<Vec<_>>().join(" "),
+            TextField::Body => inline.value.text.trim().to_owned(),
+        };
+        let current = inline.field.read(&panel.task);
+        if saved == current || (inline.field == TextField::Title && saved.is_empty()) {
+            panel.extra.inline = None;
+            return;
+        }
+        if current != inline.original {
+            inline.error = Some(
+                "Der Text wurde inzwischen geändert. Dein Entwurf bleibt hier erhalten.".into(),
+            );
+            return;
+        }
         let patch = match inline.field {
-            TextField::Title => {
-                let title = value.split_whitespace().collect::<Vec<_>>().join(" ");
-                (!title.is_empty() && title != panel.task.title).then(|| json!({ "title": title }))
-            }
-            TextField::Body if value == panel.task.body.as_deref().unwrap_or_default() => None,
-            TextField::Body => Some(json!({ "body": (!value.is_empty()).then_some(value) })),
+            TextField::Title => json!({ "title": saved }),
+            TextField::Body => json!({ "body": (!saved.is_empty()).then_some(&saved) }),
         };
         let num = panel.task.num;
-        if let Some(patch) = patch {
-            if inline.field.read(&panel.task) != inline.original {
-                inline.error = Some(
-                    "Der Text wurde inzwischen geändert. Dein Entwurf bleibt hier erhalten.".into(),
-                );
-                return;
-            }
-            inline.error = None;
-            let revision = Revision::Inline(inline.id, inline.value.text.clone());
-            self.submit(
-                Edit::Panel(Write::Update(num, patch)),
-                Submitted::PanelEdit(num, revision),
-                tx,
-            );
-        } else {
-            panel.extra.inline = None;
-        }
+        inline.error = None;
+        let revision = Revision::Inline {
+            id: inline.id,
+            text: inline.value.text.clone(),
+            saved,
+        };
+        self.submit(
+            Edit::Panel(Write::Update(num, patch)),
+            Submitted::PanelEdit(num, revision),
+            tx,
+        );
     }
 
     pub fn panel_date(&mut self, tx: &mut Tx) {
@@ -353,7 +375,7 @@ impl State {
         match submitted {
             Submitted::PanelEdit(num, revision) => {
                 if let Some(panel) = self.panel.as_mut().filter(|panel| panel.task.num == num) {
-                    revision.clear(&mut panel.extra);
+                    revision.finish(panel, suggested);
                 }
                 if suggested {
                     self.notice("Änderung vorgeschlagen.", false);
