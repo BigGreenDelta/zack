@@ -20,6 +20,14 @@ export function requestText(value: string) {
   return value;
 }
 
+/** The same guard for agent-written task, comment and timeline text. */
+export function rejectCredential(value: string, field: string) {
+  if (credential.test(value))
+    validation(
+      `Possible credential in ${field}. Remove it; store it with the private credential field or secret.get and refer to it by name.`,
+    );
+}
+
 export function requestLine(max: number, description?: string) {
   const shape = z
     .string()

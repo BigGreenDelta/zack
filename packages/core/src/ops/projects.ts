@@ -24,7 +24,7 @@ import {
 } from "../project-identity.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
-import { defineOp, type RunContext } from "./define.ts";
+import { defineOp, idempotencyKey, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
   body,
@@ -565,7 +565,10 @@ const timelineAdd = defineOp({
   summary: "Add an entry to a project timeline.",
   kind: "write",
   positional: ["project", "title"],
-  input: z.strictObject(timelineFields),
+  input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
+    ...timelineFields,
+  }),
   handler: addTimeline,
 });
 const timelineList = defineOp({
@@ -832,7 +835,11 @@ const docCreate = defineOp({
   summary: "Create a wiki document.",
   kind: "write",
   positional: ["slug", "title"],
-  input: z.strictObject({ slug, ...docFields }),
+  input: z.strictObject({
+    slug,
+    ...docFields,
+    idempotencyKey: idempotencyKey.optional(),
+  }),
   async handler(ctx, { project, parent, ...input }) {
     checkText(ctx, "doc", input.bodyMd);
     checkText(ctx, "docTitle", input.title);
