@@ -165,21 +165,24 @@ function NewToken({
   };
   return (
     <form onSubmit={submit} className="flex flex-col gap-1 pt-1">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Input
           autoFocus
           value={name}
           maxLength={120}
           placeholder="Wofür? z. B. Laptop, CI"
           aria-label="Name des Tokens"
-          onChange={(event) => setName(event.target.value)}
+          onChange={(event) => {
+            setName(event.target.value);
+            setError(null);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.stopPropagation();
               onCancel();
             }
           }}
-          className="h-9 flex-1 text-meta pointer-coarse:text-base"
+          className="h-9 min-w-0 flex-1 text-meta pointer-coarse:text-base max-sm:basis-full"
         />
         <Button type="submit" disabled={!name.trim() || busy}>
           Anlegen

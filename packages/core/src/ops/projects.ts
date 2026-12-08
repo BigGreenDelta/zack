@@ -5,7 +5,9 @@ import {
   eq,
   getTableColumns,
   inArray,
+  isNotNull,
   isNull,
+  like,
   lte,
   sql,
 } from "drizzle-orm";
@@ -13,6 +15,12 @@ import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
+import {
+  freeSlug,
+  pickProjectColor,
+  projectNameKey,
+  slugify,
+} from "../project-identity.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -90,10 +98,14 @@ const list = defineOp({
   kind: "read",
   input: z.strictObject({
     archived: z.boolean().optional().describe("Include archived projects."),
+    archivedOnly: z
+      .boolean()
+      .optional()
+      .describe("Only archived projects, newest archived first."),
     tier: fields.tier.optional(),
     limit,
   }),
-  async handler(ctx, { archived, tier, limit }) {
+  async handler(ctx, { archived, archivedOnly, tier, limit }) {
     const rows = await ctx.db
       .select({
         ...getTableColumns(s.project),
@@ -121,12 +133,20 @@ const list = defineOp({
       )
       .where(
         and(
-          archived ? undefined : isNull(s.project.archivedAt),
+          archivedOnly
+            ? isNotNull(s.project.archivedAt)
+            : archived
+              ? undefined
+              : isNull(s.project.archivedAt),
           tier ? eq(s.project.tier, tier) : undefined,
         ),
       )
       .groupBy(s.project.id, s.client.id)
-      .orderBy(s.project.sort, s.project.name)
+      .orderBy(
+        ...(archivedOnly ? [desc(s.project.archivedAt)] : []),
+        s.project.sort,
+        s.project.name,
+      )
       .limit(limit ?? 100);
     const money = await isTimeOwner(ctx);
     return rows.map((row) => publicProject(row, money));
@@ -150,7 +170,19 @@ async function validParent(
 ) {
   const project = await getProject(ctx, parent);
   await validateProjectParent(ctx.db, project, child?.id);
-  return project.id;
+  return project;
+}
+
+/** A subproject lives in its parent's area. */
+function sameAreaAsParent(
+  tier: string,
+  parent: { tier: string; name: string },
+) {
+  if (tier !== parent.tier)
+    validation(
+      `A subproject stays in its parent's area: "${parent.name}" is in ${parent.tier}.`,
+      `Use tier ${parent.tier}, or move the parent project instead.`,
+    );
 }
 
 export async function validateProjectParent(
@@ -170,21 +202,113 @@ export async function validateProjectParent(
       validation("Move the subprojects before nesting this project.");
   }
 }
+/** Why `slug` cannot be used, phrased so an agent knows the next call. */
+function slugTaken(holder: typeof s.project.$inferSelect): never {
+  return holder.archivedAt
+    ? conflict(
+        `Project slug "${holder.slug}" belongs to the archived project "${holder.name}".`,
+        `Restore it with project.restore ${holder.slug}, or choose another slug.`,
+      )
+    : conflict(
+        `Project slug "${holder.slug}" is already used by "${holder.name}".`,
+        `Use project.get ${holder.slug}, or choose another slug.`,
+      );
+}
+
+/**
+ * A project that already carries `name` (case and spacing aside) in the same
+ * place: top level, or under the same parent. An active one wins over an
+ * archived one. Independent of slugs, so "Müller!" is found after it got
+ * `mueller-2`, after a rename, or when it was created with its own slug.
+ */
+async function sameNamedProject(
+  ctx: RunContext,
+  name: string,
+  parentId: string | null,
+) {
+  const key = projectNameKey(name);
+  const rows = await ctx.db
+    .select()
+    .from(s.project)
+    .where(
+      and(
+        sql`btrim(lower(regexp_replace(${s.project.name}, '\\s+', ' ', 'g'))) = ${key}`,
+        parentId
+          ? eq(s.project.parentId, parentId)
+          : isNull(s.project.parentId),
+      ),
+    );
+  return rows.find((row) => !row.archivedAt) ?? rows[0];
+}
+
+/**
+ * The slug for a new project. The same name in the same place (archived or
+ * not) is a conflict that points at the existing project. Given explicitly,
+ * the slug must be free; derived from the name, a taken slug becomes the
+ * next free one ("mueller-2").
+ */
+async function newProjectSlug(
+  ctx: RunContext,
+  name: string,
+  parentId: string | null,
+  given?: string,
+) {
+  const twin = await sameNamedProject(ctx, name, parentId);
+  if (twin) slugTaken(twin);
+  const base = given ?? slugify(name);
+  const rows = await ctx.db
+    .select()
+    .from(s.project)
+    .where(like(s.project.slug, `${base}%`));
+  const holder = rows.find((row) => row.slug === base);
+  if (!holder) return base;
+  if (given) slugTaken(holder);
+  return freeSlug(base, new Set(rows.map((row) => row.slug)));
+}
+
 const create = defineOp({
   name: "project.create",
   summary: "Create a project.",
   kind: "write",
   positional: ["slug", "name"],
-  input: z.strictObject({ slug, ...fields }),
-  async handler(ctx, { parent, client, ...values }) {
+  input: z.strictObject({
+    slug: slug
+      .optional()
+      .describe(
+        "Lowercase slug with hyphens. Derived from the name when omitted.",
+      ),
+    ...fields,
+    color: fields.color.describe(
+      "Display color. A top-level project gets a bead no other active one wears when omitted.",
+    ),
+  }),
+  async handler(ctx, { parent, client, slug: given, color, ...values }) {
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
-    const parentId = parent ? await validParent(ctx, parent) : null;
+    const parentProject = parent ? await validParent(ctx, parent) : null;
+    if (parentProject) sameAreaAsParent(values.tier, parentProject);
+    const parentId = parentProject?.id ?? null;
     const clientId = client ? (await getClient(ctx, client)).id : null;
+    const slug = await newProjectSlug(ctx, values.name, parentId, given);
+    const used =
+      color === undefined && !parentId
+        ? await ctx.db
+            .select({ color: s.project.color })
+            .from(s.project)
+            .where(
+              and(isNull(s.project.archivedAt), isNull(s.project.parentId)),
+            )
+        : null;
     return projectView(
       ctx,
-      await ctx.audit.insert("project", { ...values, parentId, clientId }),
+      await ctx.audit.insert("project", {
+        ...values,
+        slug,
+        color: used ? pickProjectColor(used.map((row) => row.color)) : color,
+        parentId,
+        clientId,
+      }),
     );
   },
 });
@@ -203,7 +327,32 @@ const update = defineOp({
   async handler(ctx, { slug, newSlug, parent, client, ...values }) {
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     const project = await getProject(ctx, slug);
-    const tier = values.tier ?? project.tier;
+    if (newSlug && newSlug !== project.slug) {
+      const [holder] = await ctx.db
+        .select()
+        .from(s.project)
+        .where(eq(s.project.slug, newSlug));
+      if (holder) slugTaken(holder);
+    }
+    // Where the project hangs after this write decides which area it may
+    // be in: under a parent, the parent's area (reparenting adopts it, and
+    // a child stuck in another area can be moved back); detached, any.
+    const destination =
+      parent === undefined
+        ? project.parentId
+          ? await ctx.db.query.project.findFirst({
+              where: eq(s.project.id, project.parentId),
+            })
+          : null
+        : parent
+          ? await validParent(ctx, parent, project)
+          : null;
+    const tier =
+      values.tier ?? (parent && destination ? destination.tier : project.tier);
+    // Only a write that moves the project is held to the rule, so a child
+    // that sits in another area from before the rule can still be renamed.
+    if (destination && (parent !== undefined || tier !== project.tier))
+      sameAreaAsParent(tier, destination);
     const focus = values.focus === undefined ? project.focus : values.focus;
     if (focus && tier !== "produkt")
       validation(
@@ -211,22 +360,30 @@ const update = defineOp({
         "Clear the focus when changing the tier.",
       );
     if (tier !== project.tier) {
+      // A subproject lives in its parent's area: the whole family moves, and
+      // every task's side follows the new area, in this one write.
+      const children = await ctx.db
+        .select()
+        .from(s.project)
+        .where(eq(s.project.parentId, project.id));
+      for (const child of children)
+        await ctx.audit.update("project", child, {
+          tier,
+          ...(tier !== "produkt" && child.focus ? { focus: null } : {}),
+        });
+      const family = [project.id, ...children.map((child) => child.id)];
       const tasks = await ctx.db
         .select()
         .from(s.task)
-        .where(eq(s.task.projectId, project.id));
+        .where(inArray(s.task.projectId, family));
       for (const task of tasks)
         await ctx.audit.update("task", task, {
-          side: tier === "produkt" ? "produkt" : null,
+          side: tier === "produkt" ? (task.side ?? "produkt") : null,
           updatedAt: stamp(ctx),
         });
     }
     const parentId =
-      parent === undefined
-        ? undefined
-        : parent
-          ? await validParent(ctx, parent, project)
-          : null;
+      parent === undefined ? undefined : (destination?.id ?? null);
     const clientId =
       client === undefined
         ? undefined
@@ -235,6 +392,7 @@ const update = defineOp({
           : null;
     const updated = await ctx.audit.update("project", project, {
       ...values,
+      tier,
       clientId,
       slug: newSlug,
       parentId,
@@ -285,6 +443,22 @@ const archive = defineOp({
         : await ctx.audit.update("project", project, {
             archivedAt: stamp(ctx),
           }),
+    );
+  },
+});
+const restore = defineOp({
+  name: "project.restore",
+  summary: "Restore an archived project.",
+  kind: "write",
+  positional: ["slug"],
+  input: z.strictObject({ slug: projectRef }),
+  async handler(ctx, { slug }) {
+    const project = await getProject(ctx, slug);
+    return projectView(
+      ctx,
+      project.archivedAt
+        ? await ctx.audit.update("project", project, { archivedAt: null })
+        : project,
     );
   },
 });
@@ -723,6 +897,7 @@ export const projectOps = [
   update,
   status,
   archive,
+  restore,
   timelineAdd,
   timelineList,
   timelineRemove,

@@ -13,6 +13,8 @@ import { useShell } from "../../shell/shell-state";
 import { ProjectTime } from "../../time/TimeSettings";
 import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
+import { PageTabs } from "../../ui/PageTabs";
+import { docsQuery } from "../../wiki/actions";
 
 const tabs = [
   { id: "aufgaben", label: "Aufgaben" },
@@ -32,6 +34,8 @@ export const Route = createFileRoute("/_app/projekte/$slug")({
     const [projects] = await Promise.all([
       queryClient.query(shellQueries.projects),
       queryClient.query(projectTasksQuery(params.slug)).catch(() => null),
+      // The header links the project's documents; no line growing later.
+      queryClient.query(docsQuery).catch(() => null),
     ]);
     const project = projects.find((p) => p.slug === params.slug);
     return { name: project?.name };
@@ -93,7 +97,6 @@ function ProjectPage() {
       </PageColumn>
     );
 
-  const index = tabs.findIndex((t) => t.id === tab);
   return (
     <PageColumn wide={project.tier === "produkt"}>
       <ProjectHeader
@@ -104,66 +107,39 @@ function ProjectPage() {
           children.reduce((n, child) => n + child.open.total, 0)
         }
         hue={hue(project.slug)}
+        tabs={
+          <PageTabs label="Ansicht" tabs={tabs} value={tab} onChange={show} />
+        }
       />
-      <StandCard project={project} hue={hue(project.slug)} />
-      <ProjectTime project={project} />
-      {linkedIdeas.length > 0 && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
-          <span className="text-text-3">Herkunft aus Ideenbörse:</span>
-          {linkedIdeas.map((idea) => (
-            <Link
-              key={idea.id}
-              to="/ideen/$ref"
-              params={{ ref: ideaId(idea.num) }}
-              className="glass-tile inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] text-text transition-colors hover-fine:brightness-120"
-            >
-              <span className="font-mono text-[12px] text-text-3">
-                {ideaId(idea.num)}
-              </span>
-              <span className="max-w-[260px] truncate font-medium">
-                {idea.title}
-              </span>
-              <span className="text-[12px] text-minze">
-                {idea.evidence.einsatz} Einsatz · {idea.evidence.total} Belege
-              </span>
-            </Link>
-          ))}
-        </div>
-      )}
-      <ProjectAssets slug={slug} />
-      <div
-        role="tablist"
-        aria-label="Ansicht"
-        className="segmented mt-7 mb-5"
-        onKeyDown={(event) => {
-          const step =
-            event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-          if (!step) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const next = tabs[(index + step + tabs.length) % tabs.length];
-          show(next.id);
-          document.getElementById(`tab-${next.id}`)?.focus();
-        }}
-      >
-        {tabs.map((t, i) => (
-          <button
-            key={t.id}
-            id={`tab-${t.id}`}
-            type="button"
-            role="tab"
-            aria-selected={t.id === tab}
-            aria-controls="project-tabpanel"
-            tabIndex={t.id === tab ? 0 : -1}
-            title={`${t.label} (${i + 1})`}
-            onClick={() => show(t.id)}
-            className="segment outline-none focus-visible:outline-solid"
-          >
-            {t.label}
-          </button>
-        ))}
+      <div className="mb-6">
+        <StandCard project={project} hue={hue(project.slug)} />
+        <ProjectTime project={project} />
+        {linkedIdeas.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
+            <span className="text-text-3">Herkunft aus Ideenbörse:</span>
+            {linkedIdeas.map((idea) => (
+              <Link
+                key={idea.id}
+                to="/ideen/$ref"
+                params={{ ref: ideaId(idea.num) }}
+                className="glass-tile inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] text-text transition-colors hover-fine:brightness-120"
+              >
+                <span className="font-mono text-[12px] text-text-3">
+                  {ideaId(idea.num)}
+                </span>
+                <span className="max-w-[260px] truncate font-medium">
+                  {idea.title}
+                </span>
+                <span className="text-[12px] text-minze">
+                  {idea.evidence.einsatz} Einsatz · {idea.evidence.total} Belege
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+        <ProjectAssets slug={slug} />
       </div>
-      <div id="project-tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+      <div role="tabpanel" aria-label={tabs.find((t) => t.id === tab)?.label}>
         {tab === "aufgaben" && (
           <ProjectTasks project={project} subprojects={children} />
         )}

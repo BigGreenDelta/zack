@@ -77,7 +77,10 @@ export function AddEntry({
         aria-invalid={error ? true : undefined}
         placeholder="Was ist passiert?"
         maxLength={120}
-        onChange={(event) => setTitle(event.target.value)}
+        onChange={(event) => {
+          setTitle(event.target.value);
+          setError(null);
+        }}
         className="h-10 w-full bg-transparent px-1.5 text-title font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
       />
       <FieldMessage>{error}</FieldMessage>

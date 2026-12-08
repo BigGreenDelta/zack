@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { opQuery } from "../../lib/api";
+import { FirstSteps } from "../../shell/FirstSteps";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { TranscriptButton } from "../../sources/TranscriptDrop";
 import { DayBar } from "../../tasks/DayBar";
@@ -74,7 +75,13 @@ function Heute() {
           </div>
         }
       />
-      <TaskList sections={sections} hideAssignee />
+      <FirstSteps />
+      <TaskList
+        sections={sections}
+        hideAssignee
+        empty="Nichts offen für heute."
+        emptyHint="Neue Aufgaben für dich landen hier. Was liegen bleibt, wandert nach einem Tag in den Backlog."
+      />
     </PageColumn>
   );
 }

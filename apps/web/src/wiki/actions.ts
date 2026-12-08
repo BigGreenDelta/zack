@@ -52,16 +52,6 @@ function offerUndo(message: string, undo: () => Promise<void>) {
   }, 6000);
 }
 
-function germanError(error: unknown) {
-  if (error instanceof ApiError) {
-    if (error.message.startsWith("Move child documents"))
-      return "Erst die Unterdokumente verschieben, dann das Projekt wechseln.";
-    if (error.message.startsWith("A document cannot be moved under itself"))
-      return "Ein Dokument kann nicht unter sich selbst liegen.";
-  }
-  return errorText(error);
-}
-
 /** Every write on the wiki tree, with optimistic list updates and undo. */
 export function useWikiActions() {
   const client = useQueryClient();
@@ -117,7 +107,7 @@ export function useWikiActions() {
             taken.add(slug);
             continue;
           }
-          toast.error(germanError(error));
+          toast.error(errorText(error));
           return;
         }
       }
@@ -197,12 +187,12 @@ export function useWikiActions() {
               parent: oldParent?.slug ?? null,
               project: before.project,
               sort: before.sort,
-            }).catch((error) => toast.error(germanError(error)));
+            }).catch((error) => toast.error(errorText(error)));
             await refresh();
           });
       } catch (error) {
         restore();
-        toast.error(germanError(error));
+        toast.error(errorText(error));
       } finally {
         void refresh();
       }
@@ -231,7 +221,7 @@ export function useWikiActions() {
         );
       } catch (error) {
         restore();
-        toast.error(germanError(error));
+        toast.error(errorText(error));
       } finally {
         void refresh();
       }
@@ -242,7 +232,7 @@ export function useWikiActions() {
         const doc = await op("doc.move", { slug, project, parent: null });
         client.setQueryData(docQuery(slug).queryKey, doc);
       } catch (error) {
-        toast.error(germanError(error));
+        toast.error(errorText(error));
       } finally {
         void refresh();
       }

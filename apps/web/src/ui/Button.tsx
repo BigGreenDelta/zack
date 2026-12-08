@@ -27,7 +27,8 @@ const variants: Record<Variant, string> = {
 };
 
 const sizes: Record<Size, string> = {
-  sm: "h-[30px] px-3 text-meta",
+  // 30 px to the eye; on touch the invisible hit area grows to 44 px.
+  sm: "h-[30px] px-3 text-meta pointer-coarse:before:absolute pointer-coarse:before:-inset-[7px] pointer-coarse:before:content-['']",
   md: "h-9 px-4 text-[14.5px]",
   lg: "h-12 px-6 text-title",
 };

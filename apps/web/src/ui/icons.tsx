@@ -295,3 +295,15 @@ export const IconBulb = (p: IconProps) => (
     <path d="M6 13.6h4M6.6 11.4h2.8" />
   </Icon>
 );
+export const IconArchive = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="2" y="2.8" width="12" height="3.2" rx="0.9" />
+    <path d="M3.2 6v6a1.2 1.2 0 0 0 1.2 1.2h7.2a1.2 1.2 0 0 0 1.2-1.2V6M6.4 8.6h3.2" />
+  </Icon>
+);
+export const IconPencil = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M10.6 2.8a1.5 1.5 0 0 1 2.1 2.1L5.4 12.2l-2.8.7.7-2.8z" />
+    <path d="m9.6 3.8 2.1 2.1" />
+  </Icon>
+);

@@ -1,18 +1,30 @@
 import { useQuery } from "@tanstack/react-query";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { onboardingPrompt } from "../server/http.server";
 import { copyTick } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
 import { useCopy } from "./copy";
 
-/** `GET /api/v1/onboarding.prompt`: the three lines an agent needs. */
-export const promptQuery = {
-  queryKey: ["onboarding.prompt"] as const,
-  queryFn: async () => {
+/**
+ * `GET /api/v1/onboarding.prompt`: the three lines an agent needs. Rendered
+ * with the page, so the hero has its final height at first paint.
+ */
+const loadPrompt = createIsomorphicFn()
+  .server(async () => {
+    const response = onboardingPrompt(new Request("http://localhost/"));
+    const result = await response.json();
+    return result.data.prompt as string;
+  })
+  .client(async () => {
     const response = await fetch("/api/v1/onboarding.prompt");
     const result = await response.json();
     if (!response.ok || !result?.ok) throw new Error("prompt");
     return result.data.prompt as string;
-  },
+  });
+export const promptQuery = {
+  queryKey: ["onboarding.prompt"] as const,
+  queryFn: () => loadPrompt(),
   staleTime: Number.POSITIVE_INFINITY,
 };
 

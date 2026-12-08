@@ -1,0 +1,233 @@
+import type { ErrorCode } from "@zack/core";
+
+/**
+ * The web client's half of error handling. The server answers in English for
+ * agents (API, MCP, CLI); people read German. Known messages get a sentence
+ * that says what to do next, everything else falls back by error code, so no
+ * English or technical text reaches a person.
+ */
+type Known = [RegExp, string | ((match: RegExpExecArray) => string)];
+
+const known: Known[] = [
+  [
+    /^Too many prose (paragraphs|sentences): (\d+) \(limit (\d+)\)/,
+    (m) =>
+      `Zu viel Fließtext: ${m[2]}/${m[3]} ${m[1] === "paragraphs" ? "Absätze" : "Sätze"}. Als Stichpunkte schreiben.`,
+  ],
+  [
+    /^Project slug "[^"]+" belongs to the archived project "(.+)"\./,
+    (m) =>
+      `„${m[1]}“ liegt im Archiv. Unter Projekte → Archiv holst du es zurück.`,
+  ],
+  [
+    /^Project slug "[^"]+" is already used by "(.+)"\./,
+    (m) => `„${m[1]}“ gibt es schon. Wähl einen anderen Namen.`,
+  ],
+  [
+    /^A record already uses that identifier/,
+    "Das gibt es schon. Nimm einen anderen Namen oder ein anderes Kürzel.",
+  ],
+  [
+    /^Other records depend on this change/,
+    "Daran hängt noch etwas anderes. Räum das zuerst auf.",
+  ],
+  [/^Only a product can have a focus/, "Einen Fokus haben nur Produkte."],
+  [
+    /^Only product projects have a side/,
+    "Sales und Produkt gibt es nur bei Produkten.",
+  ],
+  [
+    /^Projects can nest one level/,
+    "Projekte lassen sich nur eine Ebene tief einordnen.",
+  ],
+  [
+    /^Move the subprojects before nesting/,
+    "Dieses Projekt hat Unterprojekte. Verschieb die zuerst, dann kannst du es einordnen.",
+  ],
+  [
+    /^The document changed since it was read/,
+    "Die Seite wurde inzwischen geändert. Lade sie neu und trag deine Änderung noch mal ein.",
+  ],
+  [
+    /^Move child documents/,
+    "Erst die Unterseiten verschieben, dann das Projekt wechseln.",
+  ],
+  [
+    /^A document cannot be (moved|placed)/,
+    "Eine Seite kann nicht unter sich selbst liegen.",
+  ],
+  [
+    /^Hard tasks require a human assignee/,
+    "Schwere Aufgaben macht ein Mensch. Weise sie einer Person zu.",
+  ],
+  [
+    /^Only trashed tasks can be restored/,
+    "Die Aufgabe liegt nicht mehr im Papierkorb.",
+  ],
+  [
+    /^Use task\.restore with a reason/,
+    "Zum Zurückholen aus dem Papierkorb brauchst du einen Grund.",
+  ],
+  [
+    /^Only humans can restore/,
+    "Nur Menschen holen Aufgaben aus dem Papierkorb.",
+  ],
+  [
+    /^Only a draft or task in review can be approved/,
+    "Die Aufgabe wartet nicht mehr auf Freigabe.",
+  ],
+  [
+    /^Only drafts and tasks in review can be rejected/,
+    "Die Aufgabe wartet nicht mehr auf Freigabe.",
+  ],
+  [
+    /^Use task\.approve/,
+    "Die Aufgabe wartet auf Freigabe. Gib sie frei oder lehne sie ab.",
+  ],
+  [
+    /^Reopen the task before changing its weight/,
+    "Öffne die Aufgabe wieder, bevor du sie auf groß setzt.",
+  ],
+  [
+    /^Only the workspace owner can lower the weight/,
+    "Nur der Inhaber kann eine große Aufgabe kleiner machen.",
+  ],
+  [/^Only the assignee may answer/, "Antworten kann nur, wer die Aufgabe hat."],
+  [
+    /^Only the current assignee may decline/,
+    "Zurückgeben kann nur, wer die Aufgabe hat.",
+  ],
+  [/^Choose one of the task's answer options/, "Wähl eine der Antworten."],
+  [
+    /^Another actor holds this task/,
+    "Die Aufgabe hat schon jemand anderes genommen.",
+  ],
+  [
+    /^Claim a task in todo, backlog or doing/,
+    "Diese Aufgabe kann man gerade nicht nehmen.",
+  ],
+  [
+    /^Only backlog tasks without a due date can be extended/,
+    "Verlängern geht nur im Backlog und ohne Termin.",
+  ],
+  [
+    /^Restore the task before applying/,
+    "Hol die Aufgabe erst aus dem Papierkorb.",
+  ],
+  [
+    /^This suggestion has already been resolved/,
+    "Der Vorschlag ist schon erledigt.",
+  ],
+  [
+    /^The suggested fields changed/,
+    "Die Aufgabe wurde inzwischen geändert. Der Vorschlag passt nicht mehr.",
+  ],
+  [
+    /^This event has already been reverted/,
+    "Das ist schon rückgängig gemacht.",
+  ],
+  [
+    /^This record changed after the event/,
+    "Das wurde danach noch einmal geändert. Mach zuerst die neueren Änderungen rückgängig.",
+  ],
+  [
+    /^Agents may only revert/,
+    "Agents dürfen nur Änderungen von Agents rückgängig machen.",
+  ],
+  [
+    /^Source processing cannot be reverted/,
+    "Eine Auswertung lässt sich nicht rückgängig machen. Lehne die Entwürfe einzeln ab.",
+  ],
+  [
+    /^Link two different tasks/,
+    "Eine Aufgabe kann nicht mit sich selbst verknüpft werden.",
+  ],
+  [
+    /^The task belongs to another project/,
+    "Die Aufgabe gehört zu einem anderen Projekt.",
+  ],
+  [
+    /^A timeline entry needs a project/,
+    "Ein Eintrag im Verlauf braucht ein Projekt.",
+  ],
+  [/^Remove emoji from the title/, "Bitte keine Emoji im Titel."],
+  [/^Too many bullets/, "Zu viele Stichpunkte. Behalte die fünf wichtigsten."],
+  [
+    /^Too much prose/,
+    "Zu viel Fließtext. Als höchstens 4 Stichpunkte schreiben.",
+  ],
+  [
+    /^Files must be 10 MB or smaller/,
+    "Dateien dürfen höchstens 10 MB groß sein.",
+  ],
+  [/^Only the workspace owner can/, "Das kann nur der Inhaber des Workspaces."],
+  [
+    /^The workspace owner cannot be disabled/,
+    "Der Inhaber kann nicht deaktiviert werden.",
+  ],
+  [/^A human must perform this operation/, "Das kann nur ein Mensch."],
+  [
+    /^Web Push is disabled/,
+    "Benachrichtigungen sind auf diesem Server nicht eingerichtet.",
+  ],
+  [/^This actor is disabled/, "Dein Zugang ist deaktiviert. Frag den Inhaber."],
+  [
+    /^(Task|Project|Document|Actor|Comment|Agent|Token|Source|File|Event)[\w ]* not found/,
+    "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
+  ],
+];
+
+const byCode: Record<ErrorCode, string> = {
+  unauthorized: "Bitte neu anmelden.",
+  forbidden: "Das darfst du hier nicht.",
+  not_found:
+    "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
+  conflict: "Das hat sich gerade geändert. Lade neu und versuch es noch mal.",
+  validation: "Das passt so nicht. Prüf deine Eingabe.",
+  internal: "Etwas ist schiefgelaufen. Versuch es gleich noch mal.",
+};
+
+/*
+ * Messages the server or the client already writes in German pass through.
+ * Decided by words, not letters: an English sentence that quotes a German
+ * name ("Project slug „mueller“ is used by „Müller“") is still English.
+ */
+const germanWords =
+  /(^|[\s„(])(der|die|das|dem|den|des|ist|sind|nicht|kein|keine|nur|bitte|du|dich|dir|dein|deine|wähle|diese|dieser|dieses|schon|gibt|noch|mit|und|oder|zu|im|ein|eine|einen|kann|darf|wurde|für|über|höchstens)(?=$|[\s.,:;!?)“])/i;
+const englishWords =
+  /\b(the|is|are|was|were|not|cannot|can't|must|only|already|use|uses|with|this|that|these|to|of|for|be|has|have|please|choose|failed|invalid|required|too)\b/i;
+const german = {
+  test: (message: string) =>
+    germanWords.test(message) && !englishWords.test(message),
+};
+
+/** German text for any error, by message where it is known, else by code. */
+export function translateError(
+  code: ErrorCode,
+  message: string,
+  hint?: string,
+) {
+  const long = /^Too long: (\d+)\/(\d+)\./.exec(message);
+  if (long)
+    return hint?.startsWith("Rewrite")
+      ? `Zu lang: ${long[1]}/${long[2]} Zeichen. Als höchstens 4 Stichpunkte schreiben.`
+      : `Zu lang: ${long[1]}/${long[2]} Zeichen. Bitte kürzen.`;
+  for (const [pattern, text] of known) {
+    const match = pattern.exec(message);
+    if (match) return typeof text === "string" ? text : text(match);
+  }
+  if (german.test(message)) return message;
+  return byCode[code] ?? byCode.internal;
+}
+
+/** German text for a Better Auth failure on the login page. */
+export function loginErrorText(
+  error: { status?: number; message?: string },
+  fallback: string,
+) {
+  if (error.status === 429)
+    return "Zu viele Versuche. Warte eine Minute und versuch es dann noch mal.";
+  if (error.message && german.test(error.message)) return error.message;
+  if (error.status === 400) return "Prüf die E-Mail-Adresse.";
+  return fallback;
+}

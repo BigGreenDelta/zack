@@ -60,7 +60,7 @@ const ariaSort = (sort: Sort, key: Key) =>
   sort?.key === key ? (sort.dir === 1 ? "ascending" : "descending") : undefined;
 
 /** Dense and sortable; renders only the rows on screen. */
-export function TableView({ filter, empty }: ViewProps) {
+export function TableView({ filter, empty, emptyHint }: ViewProps) {
   const { tasks } = useTasks(filter);
   const actors = useActors();
   const projects = useProjects();
@@ -157,7 +157,7 @@ export function TableView({ filter, empty }: ViewProps) {
           : null,
     );
 
-  if (!rows.length) return <EmptyState>{empty}</EmptyState>;
+  if (!rows.length) return <EmptyState hint={emptyHint}>{empty}</EmptyState>;
 
   const items = virtualizer.getVirtualItems();
   const before = items.length ? items[0].start - margin : 0;

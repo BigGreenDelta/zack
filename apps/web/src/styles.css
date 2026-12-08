@@ -106,6 +106,13 @@
   }
 }
 
+/* A short window (laptop with the dock, small browser): tighter rail. */
+@custom-variant short {
+  @media (max-height: 780px) {
+    @slot;
+  }
+}
+
 /* The installed app (home screen), where there is no browser chrome. */
 @custom-variant standalone {
   @media (display-mode: standalone) {
@@ -1219,4 +1226,27 @@
   thead th:not(:first-child) {
     @apply text-right;
   }
+}
+
+/* Toasts centre on the work surface, not on the window with the rail. */
+@media (min-width: 768px) {
+  :root [data-sonner-toaster][data-x-position="center"] {
+    left: calc(
+      var(--rail) +
+      (100vw - var(--rail) - var(--toast-room, 0px)) /
+      2
+    );
+  }
+}
+
+/* A folded area of the rail's project tree (see shell/rail-tiers.ts). */
+:root[data-tiers-closed~="firma"] [data-tier-list="firma"],
+:root[data-tiers-closed~="produkt"] [data-tier-list="produkt"],
+:root[data-tiers-closed~="beratung"] [data-tier-list="beratung"] {
+  display: none;
+}
+:root[data-tiers-closed~="firma"] [data-tier-toggle="firma"] svg,
+:root[data-tiers-closed~="produkt"] [data-tier-toggle="produkt"] svg,
+:root[data-tiers-closed~="beratung"] [data-tier-toggle="beratung"] svg {
+  rotate: 0deg;
 }

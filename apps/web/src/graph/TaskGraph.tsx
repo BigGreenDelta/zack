@@ -46,7 +46,7 @@ export function TaskGraph({ project }: { project?: string }) {
   if (!links) return <div className="min-h-48" />;
   if (!links.length)
     return (
-      <EmptyState>
+      <EmptyState hint="Verknüpfe Aufgaben im Aufgabenpanel unter Verknüpft, dann siehst du hier, was zusammenhängt.">
         {project
           ? "Keine Verknüpfungen in diesem Projekt."
           : "Noch keine Verknüpfungen."}

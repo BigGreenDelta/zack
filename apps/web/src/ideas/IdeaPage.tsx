@@ -296,8 +296,27 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
 
   return (
     <PageColumn wide>
-      {/* Top breadcrumb + meta bar */}
-      <div className="flex flex-wrap items-center gap-2 pt-6 pb-3 max-md:pt-4">
+      {/* The title where every page has it (see shell/PageHeader). */}
+      <div className="pt-[30px] max-md:pt-5">
+        <Textarea
+          bare
+          data-own-size
+          value={title}
+          maxLength={140}
+          onChange={(e) => setTitle(e.target.value)}
+          onBlur={saveTitleSummary}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            }
+          }}
+          aria-label="Ideentitel"
+          className="-mb-[3px] w-full pb-[3px] text-page font-semibold text-text [field-sizing:content] max-md:text-[42px] max-md:leading-[46px]"
+        />
+      </div>
+      {/* The meta line: where it sits, its stage, owner and votes */}
+      <div className="mt-1 flex flex-wrap items-center gap-2 pb-5 max-md:pb-4">
         <Link
           to="/ideen"
           className="text-meta font-medium text-text-2 transition-colors hover-fine:text-text"
@@ -380,22 +399,6 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
 
       {/* Title and 1-2 sentence summary */}
       <div className="mb-5 flex flex-col gap-2">
-        <Textarea
-          bare
-          data-own-size
-          value={title}
-          maxLength={140}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={saveTitleSummary}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.currentTarget.blur();
-            }
-          }}
-          aria-label="Ideentitel"
-          className="text-[28px] leading-[34px] font-semibold tracking-[-0.025em] text-text sm:text-[36px] sm:leading-[42px]"
-        />
         <Textarea
           bare
           data-own-size
@@ -601,7 +604,10 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     }
                   >
                     {idea.suggestedNextStep.playbook
-                      ? `${idea.suggestedNextStep.label} starten`
+                      ? idea.suggestedNextStep.label.replace(
+                          /( starten)?$/,
+                          " starten",
+                        )
                       : "Experiment starten"}
                   </Button>
                 );
