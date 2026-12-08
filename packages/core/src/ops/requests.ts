@@ -446,7 +446,7 @@ const ask = defineOp({
   name: "request.ask",
   kind: "write",
   summary:
-    "Ask your person one question with options and your recommendation; it appears in their Inbox. Up to 6 requests per hour.",
+    "Ask your person one Inbox question with options and a recommendation.",
   input: z.strictObject({
     ...questionFields,
     to: actorRef.optional(),
@@ -1080,8 +1080,7 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
-  summary:
-    "Wait up to 12 seconds (seconds) for an answer or addressed events; call again to keep waiting.",
+  summary: "Poll up to 12s for answers or addressed events.",
   positional: ["id"],
   input: z.strictObject({
     id: recordId.optional(),
@@ -1431,7 +1430,7 @@ async function handoffRoute(
 const handoff = defineOp({
   name: "request.handoff",
   kind: "write",
-  summary: "File a need; an exact capability can match an agent later.",
+  summary: "File a need; match agents by exact capability.",
   input: z.strictObject({
     idempotencyKey: z
       .string()
@@ -2378,15 +2377,13 @@ const approval = defineOp({
 const takeover = defineOp({
   name: "request.takeover",
   kind: "write",
-  summary: "Request one human action.",
+  summary: "Send one action to your human owner's Inbox.",
   input: z.strictObject({
-    instruction: line(160),
+    instruction: line(160, "Action and result location (160 chars max)."),
     previousRunId: recordId
       .optional()
-      .describe(
-        "Deduplicate a runner request to make a lost branch available.",
-      ),
-    where: line(160),
+      .describe("Retry key for lost-branch recovery."),
+    where: line(160, "URL or location (160 chars max)."),
     task: taskRef.optional(),
     deadline: datetime,
   }),

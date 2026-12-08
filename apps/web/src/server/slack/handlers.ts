@@ -1,19 +1,28 @@
-import { isAreaOn, schema } from "@zack/core";
+import { randomUUID } from "node:crypto";
+import { isAreaOn, type SlackReceipt, schema } from "@zack/core";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
-import { fingerprint, openActionView, openTaskModal } from "./actions";
+import {
+  fingerprint,
+  openActionView,
+  openTaskModal,
+  slackActionKind,
+} from "./actions";
 import { slackClient } from "./client";
 import { type SlackConfig, slackConfig } from "./config";
 import { hasSession, sessionKey, stopSession } from "./conversation";
+import {
+  object,
+  slackFailureReason,
+  slackProblem,
+  slackReceipt,
+} from "./health";
 import { createUserLookup, unmappedHint } from "./identity";
-import { verifySlackSignature } from "./signature";
+import { slackBodyVerifier } from "./signature";
 import { runSlackJobs } from "./worker";
 
 const ack = () => new Response(null, { status: 200 });
-function invalid(reason: string) {
-  console.warn("Slack request rejected", reason);
-  return new Response(null, { status: 400 });
-}
+const skip = (reason: string, problem = true) => ({ reason, problem });
 const slackId = (id: unknown): id is string =>
   typeof id === "string" && /^[A-Z0-9]{2,40}$/u.test(id);
 const slackEventId = (id: unknown): id is string =>
@@ -22,35 +31,10 @@ const timestamp = (value: unknown): value is string =>
   typeof value === "string" && /^\d{1,12}\.\d{1,9}$/u.test(value);
 const stopWords = /^\s*(?:stopp?|halt|abbrechen)[.!]?\s*$/iu;
 
-type SlackEvent = {
-  type?: unknown;
-  bot_id?: unknown;
-  subtype?: unknown;
-  user?: unknown;
-  channel?: unknown;
-  channel_type?: unknown;
-  ts?: unknown;
-  thread_ts?: unknown;
-  text?: unknown;
-  tab?: unknown;
-  files?: unknown;
-  links?: unknown;
-  message_ts?: unknown;
-  event_ts?: unknown;
-  source?: unknown;
-};
-type SlackEnvelope = {
-  type?: unknown;
-  challenge?: unknown;
-  team_id?: unknown;
-  context_team_id?: unknown;
-  event_id?: unknown;
-  api_app_id?: unknown;
-  authorizations?: unknown;
-  event?: SlackEvent;
-};
-
-async function readBytes(request: Request) {
+async function readBytes(
+  request: Request,
+  verifier: NonNullable<ReturnType<typeof slackBodyVerifier>>,
+) {
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = request.body?.getReader();
@@ -59,47 +43,68 @@ async function readBytes(request: Request) {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        verifier.update(value);
         size += value.length;
-        if (size > 256_000) {
-          void reader.cancel().catch(() => undefined);
-          return;
-        }
-        chunks.push(value);
+        if (size <= 256_000) chunks.push(value);
+        else chunks.length = 0;
       }
     } finally {
       reader.releaseLock();
     }
   }
-  return Buffer.concat(chunks, size);
+  return size <= 256_000 ? Buffer.concat(chunks, size) : undefined;
 }
 
 type Job = { id: string; payload: Record<string, unknown> };
-type Plan =
-  | Job
-  | Job[]
-  | Response
-  | (() => Promise<Response | Job | undefined>);
+type Outcome = Job | Response | ReturnType<typeof skip>;
+type Plan = Outcome | (() => Promise<Outcome>);
 
-/** Runs the plan within Slack's 3-second budget; jobs are stored before the ack. */
-async function settle(config: SlackConfig, plan: Plan) {
+/** Persists the receipt before the ack, within Slack's three-second deadline. */
+async function settle(config: SlackConfig, receipt: SlackReceipt, plan: Plan) {
   const work = async () => {
     const runtime = await getRuntime();
-    if (!(await isAreaOn(runtime.db, "slack"))) return ack();
-    let result: Response | Job | Job[] | undefined =
-      typeof plan === "function" ? await plan() : plan;
-    if (result instanceof Response) return result;
-    const jobs = result ? (Array.isArray(result) ? result : [result]) : [];
-    result = undefined;
-    if (jobs.length) {
-      await runtime.db.transaction(async (db) => {
-        await db.execute(sql`set local statement_timeout = '1400ms'`);
-        await db.insert(schema.slackJob).values(jobs).onConflictDoNothing();
-      });
+    const enabled = await isAreaOn(runtime.db, "slack");
+    let result: Outcome;
+    try {
+      result =
+        typeof plan === "function"
+          ? enabled
+            ? await plan()
+            : skip("area_disabled")
+          : !enabled && "payload" in plan
+            ? skip("area_disabled")
+            : plan;
+    } catch (error) {
+      result = skip(slackFailureReason(error));
+    }
+    const job = "payload" in result ? result : undefined;
+    const skipped = "reason" in result ? result : undefined;
+    const state = {
+      slackReceipt: receipt,
+      ...(skipped ? { slackSkipReason: skipped.reason } : {}),
+      ...(skipped?.problem
+        ? { slackProblem: slackProblem(skipped.reason) }
+        : {}),
+      ...(receipt.request === "commands" && result instanceof Response
+        ? { slackReplyAt: new Date().toISOString() }
+        : {}),
+    };
+    await runtime.db.transaction(async (db) => {
+      await db.execute(sql`set local statement_timeout = '1400ms'`);
+      await db
+        .insert(schema.slackJob)
+        .values({
+          id: job?.id ?? `receipt:${randomUUID()}`,
+          payload: job?.payload,
+          state,
+        })
+        .onConflictDoNothing();
+    });
+    if (job)
       void runSlackJobs(runtime, config).catch(() =>
         console.error("Zack konnte Slack-Aufträge nicht verarbeiten."),
       );
-    }
-    return ack();
+    return result instanceof Response ? result : ack();
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -133,6 +138,7 @@ function fileSummary(files: unknown) {
             size: file.size,
             url_private_download: file.url_private_download,
             vtt: file.vtt,
+            huddle_transcript_file_id: file.huddle_transcript_file_id,
             transcription: file.transcription,
           },
         ]
@@ -144,21 +150,23 @@ function fileSummary(files: unknown) {
 async function identify(config: SlackConfig, team: string, user: string) {
   const { db } = await getRuntime();
   const lookup = createUserLookup(db, slackClient(config), config, team);
-  return (await lookup(user).catch(() => ({ actor: undefined }))).actor;
+  return (await lookup(user)).actor;
 }
 
 function eventPlan(
   config: SlackConfig,
-  envelope: SlackEnvelope,
+  envelope: Record<string, unknown>,
+  event: Record<string, unknown> | undefined,
   team: string,
-): Plan | undefined {
-  const event = envelope.event;
-  if (!event || typeof event !== "object" || Array.isArray(event))
-    return invalid("event_payload");
-  if (!slackEventId(envelope.event_id)) return invalid("event_id");
+): Plan {
+  if (!event) return skip("event_payload");
+  if (!slackEventId(envelope.event_id)) return skip("event_id");
   const botUser = Array.isArray(envelope.authorizations)
-    ? envelope.authorizations.find((authorization) => authorization?.is_bot)
-        ?.user_id
+    ? object(
+        envelope.authorizations.find(
+          (authorization) => object(authorization)?.is_bot,
+        ),
+      )?.user_id
     : undefined;
   const bot = slackId(botUser) ? botUser : undefined;
   const eventKey = `${team}:event:${envelope.event_id}`;
@@ -170,7 +178,7 @@ function eventPlan(
         !timestamp(event.thread_ts) ||
         !slackId(event.user)
       )
-        return ack();
+        return skip("stop_fields");
       const key = sessionKey(team, event.channel, event.thread_ts);
       const user = event.user;
       const before = timestamp(event.event_ts)
@@ -179,18 +187,19 @@ function eventPlan(
       return async () => {
         const actor = await identify(config, team, user);
         // Only the person whose turn is running can stop it.
-        if (actor)
-          await stopSession((await getRuntime()).db, key, {
-            actorId: actor.id,
-            before,
-          });
-        return ack();
+        if (!actor) return skip("unmapped_user");
+        const stopped = await stopSession((await getRuntime()).db, key, {
+          actorId: actor.id,
+          before,
+        });
+        return stopped ? ack() : skip("no_active_turn", false);
       };
     }
     case "app_home_opened":
-      return event.tab === "home" && slackId(event.user)
+      if (event.tab !== "home") return skip("other_home_tab", false);
+      return slackId(event.user)
         ? { id: eventKey, payload: { kind: "home", team, user: event.user } }
-        : ack();
+        : skip("home_user_id");
     case "link_shared": {
       const channel = event.channel;
       const messageTs = event.message_ts;
@@ -202,11 +211,12 @@ function eventPlan(
             /^[A-Za-z0-9-]{1,255}$/u.test(messageTs)
           : slackId(channel) && timestamp(messageTs);
       if (!validAddress || !slackId(event.user) || !Array.isArray(event.links))
-        return ack();
+        return skip("link_fields");
       const links = event.links
-        .map((link) => link?.url)
+        .map((link) => object(link)?.url)
         .filter((url): url is string => typeof url === "string")
         .slice(0, 5);
+      if (!links.length) return skip("link_fields");
       return {
         id: eventKey,
         payload: {
@@ -223,7 +233,7 @@ function eventPlan(
     case "message":
       break;
     default:
-      return ack();
+      return skip("unsupported_event", typeof event.type !== "string");
   }
 
   if (
@@ -231,7 +241,7 @@ function eventPlan(
     (bot && event.user === bot) ||
     (event.subtype && event.subtype !== "file_share")
   )
-    return ack();
+    return skip("bot_or_message_subtype", false);
   if (
     !slackId(event.user) ||
     !slackId(event.channel) ||
@@ -239,7 +249,7 @@ function eventPlan(
     (event.thread_ts != null && !timestamp(event.thread_ts)) ||
     typeof (event.text ?? "") !== "string"
   )
-    return invalid("message_fields");
+    return skip("message_fields");
   const channel = event.channel;
   const text = String(event.text ?? "");
   const channelType =
@@ -273,12 +283,12 @@ function eventPlan(
     const known = await hasSession(db, key);
     if (stopWords.test(text.replace(/<@[A-Z0-9]+>/g, "")) && known) {
       const actor = await identify(config, team, String(event.user));
-      if (actor)
-        await stopSession(db, key, {
-          actorId: actor.id,
-          before: Number(event.ts),
-        });
-      return ack();
+      if (!actor) return skip("unmapped_user");
+      const stopped = await stopSession(db, key, {
+        actorId: actor.id,
+        before: Number(event.ts),
+      });
+      return stopped ? ack() : skip("no_active_turn", false);
     }
     if (event.type === "app_mention" || channelType === "im") return turn;
     // In channels, a reply continues a thread Zack is already part of.
@@ -289,78 +299,73 @@ function eventPlan(
       !(addressedElsewhere && addressedElsewhere[1] !== bot)
     )
       return turn;
-    return undefined;
+    return skip("not_addressed", false);
   };
 }
+
+const interactiveActions = new Set([
+  "zack:view",
+  "zack:submit-choices",
+  "zack:yes",
+  "zack:no",
+  "zack:retry",
+  "zack:source",
+  "zack:digest",
+  "zack:home",
+]);
 
 function interactionPlan(
   config: SlackConfig,
   body: Record<string, unknown>,
+  team: string,
 ): Plan {
-  const slackUser = body.user as
-    | { id?: unknown; team_id?: unknown }
-    | undefined;
-  const installedTeam =
-    body.type === "view_submission"
-      ? (body.view as { app_installed_team_id?: unknown } | undefined)
-          ?.app_installed_team_id
-      : undefined;
-  const team =
-    installedTeam ??
-    body.context_team_id ??
-    (body.team === null
-      ? slackUser?.team_id
-      : (body.team as { id?: unknown } | undefined)?.id);
-  const user = slackUser?.id;
-  if (!slackId(team)) return invalid("interaction_team_id");
-  if (!slackId(user)) return invalid("interaction_user_id");
-  if (config.teamId && config.teamId !== team)
-    return new Response(null, { status: 403 });
-  if (config.appId && body.api_app_id && config.appId !== body.api_app_id)
-    return new Response(null, { status: 403 });
+  const user = object(body.user)?.id;
+  if (!slackId(user)) return skip("interaction_user_id");
 
   if (body.type === "block_actions") {
-    const action = (body.actions as Record<string, unknown>[] | undefined)?.[0];
+    const action = Array.isArray(body.actions)
+      ? object(body.actions[0])
+      : undefined;
+    if (!action) return skip("interaction_action");
     const actionId = action?.action_id;
-    if (
-      typeof actionId !== "string" ||
-      !actionId.startsWith("zack:") ||
-      actionId === "zack:choices" ||
-      actionId === "zack:open" ||
-      actionId === "zack:link"
-    )
-      return ack();
+    if (typeof actionId !== "string") return skip("interaction_action");
+    if (!interactiveActions.has(slackActionKind(actionId)))
+      return skip("unsupported_action", false);
     const container = (body.container ?? {}) as Record<string, unknown>;
     const message = body.message as
       | { blocks?: unknown[]; thread_ts?: string }
       | undefined;
-    const stamp = String(action?.action_ts ?? body.trigger_id ?? "");
+    const stamp = action.action_ts ?? body.trigger_id;
     const channel =
       (container.channel_id as string | undefined) ??
       (body.channel as { id?: string } | undefined)?.id;
     if (actionId === "zack:view") {
       const trigger = body.trigger_id;
-      const value = String(action?.value ?? "");
-      if (typeof trigger !== "string") return invalid("interaction_trigger_id");
+      const value = action.value;
+      if (typeof trigger !== "string" || !trigger)
+        return skip("interaction_trigger_id");
+      if (typeof value !== "string") return skip("interaction_action");
       return async () => {
         // A modal must open within the request; identity comes first.
         const actor = await identify(config, team, user);
-        if (actor)
-          await openActionView(await getRuntime(), config, {
-            triggerId: trigger,
-            actor,
-            action: value,
-            channel: slackId(channel) ? channel : undefined,
-            messageTs: timestamp(container.message_ts)
-              ? container.message_ts
-              : undefined,
-            threadTs: timestamp(message?.thread_ts)
-              ? message.thread_ts
-              : undefined,
-          });
+        if (!actor) return skip("unmapped_user");
+        await openActionView(await getRuntime(), config, {
+          triggerId: trigger,
+          actor,
+          action: value,
+          channel: slackId(channel) ? channel : undefined,
+          messageTs: timestamp(container.message_ts)
+            ? container.message_ts
+            : undefined,
+          threadTs: timestamp(message?.thread_ts)
+            ? message.thread_ts
+            : undefined,
+        });
         return ack();
       };
     }
+    if (typeof stamp !== "string" || !stamp || typeof action.value !== "string")
+      return skip("interaction_action");
     let selections: string[] | undefined;
     if (actionId === "zack:submit-choices") {
       const state = body.state as
@@ -371,13 +376,15 @@ function interactionPlan(
             >;
           }
         | undefined;
+      const block = action.block_id;
       const chosen =
-        state?.values?.[String(action?.block_id)]?.["zack:choices"]
-          ?.selected_options;
+        typeof block === "string"
+          ? state?.values?.[block]?.["zack:choices"]?.selected_options
+          : undefined;
       selections = Array.isArray(chosen)
         ? chosen
             .flatMap((item) =>
-              typeof item.value === "string" && item.value.length <= 120
+              typeof item?.value === "string" && item.value.length <= 120
                 ? [item.value]
                 : [],
             )
@@ -393,7 +400,7 @@ function interactionPlan(
         user,
         actionId,
         selections,
-        value: String(action?.value ?? ""),
+        value: action.value,
         channel,
         messageTs: container.message_ts,
         ephemeral: !!container.is_ephemeral,
@@ -412,7 +419,10 @@ function interactionPlan(
     };
     const channel = (body.channel as { id?: string } | undefined)?.id;
     const trigger = body.trigger_id;
-    if (typeof trigger !== "string") return invalid("interaction_trigger_id");
+    if (typeof trigger !== "string" || !trigger)
+      return skip("interaction_trigger_id");
+    if (message.text != null && typeof message.text !== "string")
+      return skip("interaction_message");
     return async () => {
       const runtime = await getRuntime();
       // Team and project choices are only for mapped people.
@@ -421,7 +431,7 @@ function interactionPlan(
           await slackClient(config)
             .ephemeral({ channel, user, text: unmappedHint })
             .catch(() => undefined);
-        return ack();
+        return skip("unmapped_user");
       }
       await openTaskModal(runtime, config, {
         triggerId: trigger,
@@ -461,11 +471,11 @@ function interactionPlan(
         thread?: string;
       } = {};
       try {
-        meta = JSON.parse(view.private_metadata ?? "{}");
+        meta = object(JSON.parse(view.private_metadata ?? "{}")) ?? {};
       } catch {
-        return ack();
+        return skip("interaction_metadata");
       }
-      if (typeof meta.action !== "string") return ack();
+      if (typeof meta.action !== "string") return skip("interaction_metadata");
       return {
         id: `${team}:action:${user}:view:${view.id}`,
         payload: {
@@ -481,10 +491,13 @@ function interactionPlan(
       };
     }
     if (view.callback_id !== "zack_task_modal" || typeof view.id !== "string")
-      return ack();
+      return skip("unsupported_view", view.callback_id === "zack_task_modal");
     const values = view.state?.values ?? {};
-    const field = (block: string) =>
-      values[block]?.v?.value ?? values[block]?.v?.selected_option?.value;
+    const field = (block: string) => {
+      const value =
+        values[block]?.v?.value ?? values[block]?.v?.selected_option?.value;
+      return typeof value === "string" ? value : undefined;
+    };
     const title = field("title")?.trim();
     if (!title)
       return Response.json({
@@ -493,7 +506,7 @@ function interactionPlan(
       });
     let meta: { channel?: string; ts?: string; pre?: string[] } = {};
     try {
-      meta = JSON.parse(view.private_metadata ?? "{}");
+      meta = object(JSON.parse(view.private_metadata ?? "{}")) ?? {};
     } catch {
       meta = {};
     }
@@ -519,7 +532,7 @@ function interactionPlan(
       },
     };
   }
-  return ack();
+  return skip("unsupported_interaction", typeof body.type !== "string");
 }
 
 export async function receiveSlack(
@@ -528,83 +541,118 @@ export async function receiveSlack(
 ) {
   const config = slackConfig();
   if (!config) return new Response(null, { status: 404 });
-  const raw = await readBytes(request);
-  if (!raw) return new Response(null, { status: 413 });
-  if (!verifySlackSignature(request.headers, raw, config.signingSecret))
-    return new Response(null, { status: 401 });
+  const verifier = slackBodyVerifier(request.headers, config.signingSecret);
+  if (!verifier) return new Response(null, { status: 401 });
+  const raw = await readBytes(request, verifier);
+  if (!verifier.matches()) return new Response(null, { status: 401 });
+  if (!raw) return settle(config, slackReceipt(mode), skip("body_too_large"));
+  const text = raw.toString("utf8");
 
-  if (mode === "events") {
-    let envelope: SlackEnvelope;
+  const forbidden = (team: unknown, app: unknown) =>
+    (slackId(team) && config.teamId && team !== config.teamId) ||
+    (slackId(app) && config.appId && app !== config.appId);
+
+  let body: Record<string, unknown> | undefined;
+  let form: URLSearchParams | undefined;
+  if (mode === "commands") {
+    form = new URLSearchParams(text);
+    body = Object.fromEntries(form);
+  } else {
+    form = mode === "interactions" ? new URLSearchParams(text) : undefined;
     try {
-      envelope = JSON.parse(raw.toString("utf8"));
+      body = object(JSON.parse(form ? (form.get("payload") ?? "") : text));
     } catch {
-      return invalid("event_json");
+      return settle(
+        config,
+        slackReceipt(mode, form && Object.fromEntries(form)),
+        skip(mode === "events" ? "event_json" : "interaction_json"),
+      );
     }
-    if (!envelope || typeof envelope !== "object" || Array.isArray(envelope))
-      return invalid("event_envelope");
-    if (envelope.type === "url_verification")
-      return typeof envelope.challenge === "string"
-        ? Response.json({ challenge: envelope.challenge })
-        : invalid("challenge");
-    if (envelope.type !== "event_callback") return ack();
-    // Slack supplies the receiving workspace for shared-channel deliveries.
-    const team = envelope.context_team_id ?? envelope.team_id;
-    if (!slackId(team)) return invalid("event_team_id");
-    if (
-      (config.teamId && config.teamId !== team) ||
-      (config.appId && config.appId !== envelope.api_app_id)
-    )
-      return new Response(null, { status: 403 });
-    const plan = eventPlan(config, envelope, team);
-    return plan ? settle(config, plan) : ack();
   }
+  if (!body)
+    return settle(
+      config,
+      slackReceipt(mode),
+      skip(mode === "events" ? "event_envelope" : "interaction_payload"),
+    );
 
-  const form = new URLSearchParams(raw.toString("utf8"));
-  if (mode === "interactions") {
-    let body: Record<string, unknown>;
-    try {
-      body = JSON.parse(form.get("payload") ?? "");
-    } catch {
-      return invalid("interaction_json");
-    }
-    if (!body || typeof body !== "object" || Array.isArray(body))
-      return invalid("interaction_payload");
-    return settle(config, interactionPlan(config, body));
-  }
+  const event = mode === "events" ? object(body.event) : undefined;
+  const receipt = slackReceipt(mode, body, event);
+  const settlePlan = (plan: Plan) => settle(config, receipt, plan);
+  const app = body.api_app_id;
+  const team =
+    mode === "interactions"
+      ? ((body.type === "view_submission"
+          ? object(body.view)?.app_installed_team_id
+          : undefined) ??
+        body.context_team_id ??
+        (body.team === null
+          ? object(body.user)?.team_id
+          : object(body.team)?.id))
+      : mode === "events"
+        ? (body.context_team_id ?? body.team_id)
+        : body.team_id;
 
-  const team = form.get("team_id");
-  const user = form.get("user_id");
-  const channel = form.get("channel_id");
-  const trigger = form.get("trigger_id");
+  if (forbidden(team, app)) return new Response(null, { status: 403 });
+  if (mode === "events" && body.type === "url_verification")
+    return typeof body.challenge === "string"
+      ? Response.json({ challenge: body.challenge })
+      : settlePlan(skip("challenge"));
+
+  if (slackId(team)) receipt.workspace = team;
+  if (mode === "events" && body.type === "app_rate_limited")
+    return settlePlan(skip("events_rate_limited"));
+  if (mode === "events" && body.type !== "event_callback")
+    return settlePlan(skip("unsupported_envelope"));
+  if (!slackId(team))
+    return settlePlan(
+      skip(
+        mode === "events"
+          ? "event_team_id"
+          : mode === "interactions"
+            ? "interaction_team_id"
+            : "command_fields",
+      ),
+    );
   if (
-    form.get("command") !== "/zack" ||
-    !slackId(team) ||
+    (app != null || (config.appId && mode !== "interactions")) &&
+    !slackId(app)
+  )
+    return settlePlan(skip("app_id"));
+
+  if (mode === "events")
+    return settlePlan(eventPlan(config, body, event, team));
+  if (mode === "interactions")
+    return settlePlan(interactionPlan(config, body, team));
+
+  const user = body.user_id;
+  const channel = body.channel_id;
+  const trigger = body.trigger_id;
+  if (
+    body.command !== "/zack" ||
     !slackId(user) ||
     !slackId(channel) ||
-    !trigger ||
+    typeof trigger !== "string" ||
     !/^[\w.]{1,255}$/u.test(trigger)
   )
-    return invalid("command_fields");
-  if (
-    (config.teamId && config.teamId !== team) ||
-    (config.appId && config.appId !== form.get("api_app_id"))
-  )
-    return new Response(null, { status: 403 });
-  const text = form.get("text")?.trim();
-  if (!text)
-    return Response.json({
-      response_type: "ephemeral",
-      text: "So geht’s: /zack Angebot prüfen · /zack hilfe",
-    });
-  return settle(config, {
+    return settlePlan(skip("command_fields"));
+  const command = form?.get("text")?.trim();
+  if (!command)
+    return settlePlan(
+      Response.json({
+        response_type: "ephemeral",
+        text: "So geht’s: /zack Angebot prüfen · /zack hilfe",
+      }),
+    );
+  return settlePlan({
     id: `${team}:command:${trigger}`,
     payload: {
       kind: "command",
       team,
       user,
       channel,
-      text,
-      responseUrl: form.get("response_url") ?? undefined,
+      text: command,
+      responseUrl: form?.get("response_url") ?? undefined,
     },
   });
 }

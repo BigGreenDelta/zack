@@ -1,9 +1,14 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import type { OpOutput } from "@zack/core";
 import type { Area } from "@zack/core/area-definitions";
 import { useId, useState } from "react";
 import { errorText, opWithEvents } from "../lib/api";
-import { areasQuery, placeArea, useAreas } from "../shell/areas";
+import { areasQuery, placeArea } from "../shell/areas";
 import { useMe } from "../shell/data";
 import { allNav } from "../shell/nav";
 import { Button } from "../ui/Button";
@@ -23,7 +28,10 @@ export function Areas({
   /** Called before following the link to a switched-on area's page. */
   onNavigate?: () => void;
 }) {
-  const list = useAreas();
+  const { data: list } = useSuspenseQuery({
+    ...areasQuery,
+    refetchOnMount: done ? true : "always",
+  });
   const me = useMe();
   const owner = me.kind === "human" && me.role === "owner";
   const title = useId();
@@ -68,33 +76,37 @@ export function Areas({
         {list.map((area) => {
           const place = fresh.includes(area.id) ? placeOf(area.id) : undefined;
           return (
-            <Toggle
-              key={area.id}
-              label={area.name}
-              hint={area.description}
-              detail={done ? undefined : area.hides}
-              checked={area.enabled}
-              disabled={!owner}
-              busy={update.isPending}
-              onChange={(enabled) => {
-                if (!update.isPending)
-                  update.mutate({ area: area.id, enabled });
-              }}
-              after={
-                area.enabled && place ? (
-                  <p className="-mt-1 mb-2 text-meta text-text-2">
-                    Steht jetzt in der Seitenleiste.{" "}
-                    <Link
-                      to={place.to}
-                      onClick={onNavigate}
-                      className="rounded-[6px] font-medium text-strom underline-offset-4 outline-none hover-fine:underline focus-visible:outline-solid"
-                    >
-                      {area.name} öffnen
-                    </Link>
-                  </p>
-                ) : undefined
-              }
-            />
+            <div key={area.id}>
+              <Toggle
+                label={area.name}
+                hint={area.description}
+                detail={done ? undefined : area.hides}
+                checked={area.enabled}
+                disabled={!owner}
+                busy={update.isPending}
+                onChange={(enabled) => {
+                  if (!update.isPending)
+                    update.mutate({ area: area.id, enabled });
+                }}
+                after={
+                  area.enabled && place ? (
+                    <p className="-mt-1 mb-2 text-meta text-text-2">
+                      Steht jetzt in der Seitenleiste.{" "}
+                      <Link
+                        to={place.to}
+                        onClick={onNavigate}
+                        className="rounded-[6px] font-medium text-strom underline-offset-4 outline-none hover-fine:underline focus-visible:outline-solid"
+                      >
+                        {area.name} öffnen
+                      </Link>
+                    </p>
+                  ) : undefined
+                }
+              />
+              {owner && !done && area.slack && (
+                <SlackStatus health={area.slack} />
+              )}
+            </div>
           );
         })}
       </div>
@@ -109,5 +121,53 @@ export function Areas({
         </div>
       )}
     </section>
+  );
+}
+
+const slackDateTime = new Intl.DateTimeFormat("de-DE", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
+
+function SlackTime({ value }: { value: string | null }) {
+  return value ? (
+    <time dateTime={value}>{slackDateTime.format(new Date(value))}</time>
+  ) : (
+    "Noch nie"
+  );
+}
+
+function SlackStatus({
+  health,
+}: {
+  health: NonNullable<OpOutput<"area.list">[number]["slack"]>;
+}) {
+  const { configured, workspace, lastEventAt, lastReplyAt, lastProblem } =
+    health;
+  return (
+    <dl className="mb-3 grid gap-x-3 gap-y-1 text-meta text-text-2 grid-cols-[auto_1fr]">
+      <dt>Workspace</dt>
+      <dd>
+        {!configured ? "Nicht verbunden" : (workspace ?? "Noch nicht erkannt")}
+      </dd>
+      <dt>Letztes Ereignis</dt>
+      <dd>
+        <SlackTime value={lastEventAt} />
+      </dd>
+      <dt>Letzte Antwort</dt>
+      <dd>
+        <SlackTime value={lastReplyAt} />
+      </dd>
+      <dt>Letztes Problem</dt>
+      <dd>
+        {lastProblem ? (
+          <>
+            <SlackTime value={lastProblem.at} /> · {lastProblem.message}
+          </>
+        ) : (
+          "Keines erfasst"
+        )}
+      </dd>
+    </dl>
   );
 }
