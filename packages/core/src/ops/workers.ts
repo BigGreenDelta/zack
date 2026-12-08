@@ -29,10 +29,12 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
+import { workerTtl } from "./handoff-work.ts";
+import { routeWorkerNeeds } from "./requests.ts";
 import { activeManagedRun, activeRun, requestRunCancellation } from "./runs.ts";
 import { assignTask, transition } from "./tasks.ts";
 
-export const workerTtl = 40_000;
+export { workerTtl };
 export const harnessName = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 export const shortLine = (cap: number) =>
   z
@@ -100,13 +102,15 @@ const pulse = defineOp({
       .from(s.worker)
       .where(eq(s.worker.id, workerId));
     if (!existing) {
-      return ctx.audit.insert("worker", {
+      const registered = await ctx.audit.insert("worker", {
         ...metadata,
         id: workerId,
         agentId: ctx.actor.id,
         onlineSince: stamp(ctx),
         lastSeen: stamp(ctx),
       });
+      if (registered.harnesses.length) await routeWorkerNeeds(ctx);
+      return registered;
     }
     if (existing.agentId !== ctx.actor.id)
       forbidden("This worker belongs to another agent.");
@@ -120,13 +124,19 @@ const pulse = defineOp({
         JSON.stringify(existing[field as keyof typeof metadata]),
     );
     const values = { ...metadata, onlineSince, lastSeen: stamp(ctx) };
-    if (changed || onlineSince !== existing.onlineSince)
-      return ctx.audit.update("worker", existing, values);
+    if (changed || onlineSince !== existing.onlineSince) {
+      const updated = await ctx.audit.update("worker", existing, values);
+      if (updated.state === "ready" && updated.harnesses.length)
+        await routeWorkerNeeds(ctx);
+      return updated;
+    }
     const [row] = await ctx.db
       .update(s.worker)
       .set({ lastSeen: values.lastSeen })
       .where(eq(s.worker.id, workerId))
       .returning();
+    if (row.state === "ready" && row.harnesses.length)
+      await routeWorkerNeeds(ctx);
     return row;
   },
 });
@@ -269,12 +279,13 @@ const queue = defineOp({
         num: s.task.num,
         project: s.project.slug,
         preference: s.task.runPreference,
+        previousRun: s.task.previousRun,
       })
       .from(s.task)
       .leftJoin(s.project, eq(s.task.projectId, s.project.id))
       .where(
         and(
-          dispatchableTask(ctx.actor.id),
+          dispatchableTask(ctx.actor.id, ctx.now),
           hasRunInstructions(ctx),
           sql`(${s.task.runPreference}->>'workerId' is null or ${s.task.runPreference}->>'workerId' = ${workerId})`,
           or(isNull(targetHarness), inArray(targetHarness, worker.harnesses)),

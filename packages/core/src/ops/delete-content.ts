@@ -1053,11 +1053,28 @@ const runDelete = defineOp({
     checkRuns([run]);
     const plan = new Deletion(ctx, run.id, input.dryRun);
     const requests = await ctx.db.query.request.findMany({
-      where: eq(s.request.runId, run.id),
+      where: or(
+        eq(s.request.runId, run.id),
+        eq(s.request.recoveryRunId, run.id),
+      ),
     });
     plan.add("moved", "requests detached from run", ids(requests), async () => {
       for (const row of requests)
-        await ctx.audit.update("request", row, { runId: null }, true);
+        await ctx.audit.update(
+          "request",
+          row,
+          {
+            runId: null,
+            ...(row.recoveryRunId === run.id
+              ? {
+                  recoveryRunId: null,
+                  closedAt: ctx.now.toISOString(),
+                  answeredAt: ctx.now.toISOString(),
+                }
+              : {}),
+          },
+          true,
+        );
     });
     plan.remove("agent_run", [run]);
     return plan.finish("Deleted completed run.");

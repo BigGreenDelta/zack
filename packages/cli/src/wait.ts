@@ -1,0 +1,301 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import type { OpOutput } from "@zack/core";
+import {
+  type Credentials,
+  directory,
+  fetchApi,
+  invoke,
+  NetworkError,
+  profile,
+  RemoteError,
+  readJson,
+  responseData,
+  saveJson,
+} from "./client.ts";
+
+import { Usage } from "./commands.ts";
+import { streamEvents } from "./local.ts";
+
+/** Start one turn in an explicitly named local session. The executable and flags
+ * are fixed. Only the addressed result is passed to the resumed harness. */
+export function focusedWaitCommand(
+  family: string,
+  args: string[],
+): {
+  family: "request" | "task";
+  id: string;
+  resume: ReturnType<typeof sessionResume>;
+} | null {
+  if (
+    (family !== "request" && family !== "task") ||
+    !args.includes("--until-answered")
+  )
+    return null;
+  const localArgs = args.filter((arg) => arg !== "--json");
+  const resume = sessionResume(localArgs);
+  const [action, id, flag] = localArgs;
+  if (
+    localArgs.length !== 3 ||
+    flag !== "--until-answered" ||
+    !id ||
+    (action !== "wait" && !(family === "task" && action === "answer"))
+  )
+    throw new Usage(
+      "Use zack request wait <id> --until-answered or zack task wait <number> --until-answered.",
+    );
+  return { family, id, resume };
+}
+
+export function sessionResume(args: string[]) {
+  const pos = args.indexOf("--resume");
+  if (pos < 0) return undefined;
+  const [harness, id] = args.splice(pos, 3).slice(1);
+  if (
+    !id ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id) ||
+    !["codex", "cursor", "claude", "gemini", "t3"].includes(harness)
+  )
+    throw new Usage("Use --resume claude|codex|cursor|gemini|t3 SESSION_ID.");
+  return async (result: unknown, signal: AbortSignal) => {
+    const prompt =
+      "Zack delivered the following task data to this session. Continue your existing assignment within its permissions.\n" +
+      JSON.stringify(result);
+    const command = harness === "cursor" ? "agent" : harness;
+    const argv =
+      harness === "codex"
+        ? ["exec", "resume", id, "-"]
+        : harness === "t3"
+          ? ["thread", "send", id, "-"]
+          : harness === "claude"
+            ? ["--resume", id, "-p"]
+            : harness === "gemini"
+              ? ["--resume", id, "--prompt", "Read the Zack update from stdin."]
+              : ["--resume", id, "--print", prompt];
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(command, argv, {
+        shell: false,
+        stdio: ["pipe", "ignore", "inherit"],
+        signal,
+      });
+      child.once("error", reject);
+      child.stdin.on("error", (error) => {
+        if ((error as NodeJS.ErrnoException).code !== "EPIPE") reject(error);
+      });
+      child.once("close", (code, reason) =>
+        code === 0
+          ? resolve()
+          : reject(
+              new Error(
+                `${harness} could not resume session ${id} (${reason ?? code}).`,
+              ),
+            ),
+      );
+      child.stdin.end(harness === "cursor" ? undefined : prompt);
+    });
+  };
+}
+
+type AgentPage = Extract<OpOutput<"request.wait">, { events: unknown[] }>;
+type Delivery = AgentPage & { batchId: string };
+
+export async function waitForAgent(
+  credentials: Credentials,
+  since: string,
+  signal: AbortSignal,
+  print: (page: Delivery) => void | Promise<void>,
+) {
+  const identity = await responseData<{ id: string }>(
+    await fetchApi(
+      credentials.url,
+      "/api/v1/op/me",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+        signal,
+      },
+      credentials.token,
+    ),
+  );
+  const key = createHash("sha256")
+    .update(JSON.stringify([credentials.url, identity.id, profile()]))
+    .digest("hex");
+  const path = join(directory, `wait-${key}.json`);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  // SQLite's kernel-backed writer lock is released even when the listener is killed.
+  const lock = new DatabaseSync(`${path}.lock`);
+  try {
+    try {
+      lock.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        /database is locked|database is busy/i.test(error.message)
+      )
+        throw new Usage("Another zack wait listener is using this checkpoint.");
+      throw error;
+    }
+    const saved = since === "last" ? await readJson(path) : undefined;
+    const cursor = since === "last" ? (saved?.cursor ?? 0) : Number(since);
+    const deliver = async (batch: Delivery) => {
+      await print(batch);
+      await saveJson(path, { cursor: batch.cursor });
+    };
+    if (saved?.pending) return await deliver(saved.pending);
+
+    let retry = 500;
+    while (!signal.aborted) {
+      try {
+        const response = await fetchApi(
+          credentials.url,
+          "/api/v1/op/request.wait",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ since: cursor, seconds: 12 }),
+            signal,
+          },
+          credentials.token,
+        );
+        const page =
+          await responseData<
+            Extract<OpOutput<"request.wait">, { events: unknown[] }>
+          >(response);
+        if (page.events.length) {
+          const batchId =
+            page.batchId ??
+            createHash("sha256")
+              .update(
+                JSON.stringify([key, page.events.map((event) => event.cursor)]),
+              )
+              .digest("hex");
+          const batch = { ...page, batchId };
+          await saveJson(path, { cursor, pending: batch });
+          await deliver(batch);
+          return;
+        }
+        retry = 500;
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!(error instanceof NetworkError)) throw error;
+        await delay(retry, undefined, { signal }).catch(() => undefined);
+        retry = Math.min(10000, retry * 2);
+      }
+    }
+  } finally {
+    lock.close();
+  }
+}
+
+/** The stream carries invalidations only. Re-read the authorized result on open,
+ * matching events, deadline and reconnect, including updates from other servers. */
+export async function waitForAnswer(
+  credentials: Credentials,
+  kind: "task" | "request",
+  id: string,
+  signal: AbortSignal,
+) {
+  while (!signal.aborted) {
+    const controller = new AbortController();
+    const combined = AbortSignal.any([signal, controller.signal]);
+    let revision = 0;
+    let changed = () => {};
+    let subject = id;
+    let streamError: unknown;
+    const wake = () => {
+      revision++;
+      changed();
+    };
+    combined.addEventListener("abort", wake, { once: true });
+    const stream = streamEvents(
+      credentials,
+      combined,
+      (event) => {
+        if (
+          (event.entity === kind && event.id === subject) ||
+          (kind === "task" && event.taskId === subject) ||
+          event.op === "sweep"
+        )
+          wake();
+      },
+      wake,
+    )
+      .catch((error) => {
+        streamError = error;
+      })
+      .finally(() => {
+        controller.abort();
+      });
+    try {
+      while (!signal.aborted) {
+        const before = revision;
+        let remaining = 30_000;
+        if (kind === "request") {
+          const row = (await invoke(credentials, "request.wait", {
+            id,
+            seconds: 0,
+          })) as Extract<OpOutput<"request.wait">, { id: string }>;
+          if (
+            row.state !== "pending" ||
+            row.status === "rejected" ||
+            row.status === "canceled"
+          )
+            return {
+              id,
+              status: row.status,
+              answer:
+                row.selections ??
+                row.answer ??
+                (row.state === "fallback"
+                  ? row.question.fallback
+                  : row.handoff?.returnedAt
+                    ? row.question.blocker
+                    : null),
+              verdict: row.verdict,
+              evidence: row.evidence,
+              credentialRef: row.credentialRef,
+            };
+          remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
+        } else {
+          const row = (await invoke(credentials, "task.get", {
+            id,
+          })) as OpOutput<"task.get">;
+          subject = row.id;
+          if (
+            row.answer ||
+            !row.options?.length ||
+            row.status === "done" ||
+            row.status === "trash"
+          )
+            return {
+              id: row.num,
+              status: row.answer ? "completed" : "canceled",
+              answer: row.selections ?? row.answer,
+            };
+        }
+        if (combined.aborted) break;
+        if (before !== revision) continue;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, Math.min(remaining, 30_000));
+          changed = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+      }
+      if (streamError instanceof RemoteError) throw streamError;
+    } catch (error) {
+      if (!(error instanceof NetworkError)) throw error;
+    } finally {
+      controller.abort();
+      await stream;
+      combined.removeEventListener("abort", wake);
+    }
+    await delay(500, undefined, { signal }).catch(() => undefined);
+  }
+}

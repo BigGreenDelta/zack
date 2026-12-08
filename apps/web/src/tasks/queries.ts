@@ -67,10 +67,16 @@ export type TaskPatch = Partial<
     | "project"
     | "side"
     | "dueOn"
+    | "plannedOn"
+    | "expiresAt"
     | "blocker"
     | "title"
   >
-> & { body?: string | null; answer?: string | null };
+> & {
+  body?: string | null;
+  answer?: string | null;
+  selections?: string[] | null;
+};
 
 /**
  * Applies a patch to every cached copy of a task: lists drop it when it no

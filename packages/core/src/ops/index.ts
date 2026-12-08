@@ -38,6 +38,7 @@ import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
 import { invitationOps } from "./invitations.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
+import { planOps } from "./plan.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
@@ -92,6 +93,7 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...planOps,
   ...aiOps,
   ...requestOps,
   getSecret,
@@ -145,6 +147,22 @@ export function normalizeOpError(error: unknown, name?: string): OpError {
   return new OpError("internal", "An internal error occurred.");
 }
 
+type WaitResult = OpOutput<"request.wait">;
+export function callOp(
+  ctx: OpContext,
+  name: "request.wait",
+  input: { id: string; seconds?: number },
+): Promise<Extract<WaitResult, { id: string }>>;
+export function callOp(
+  ctx: OpContext,
+  name: "request.wait",
+  input: { since?: number; seconds?: number },
+): Promise<Extract<WaitResult, { events: unknown[] }>>;
+export function callOp<N extends OpName>(
+  ctx: OpContext,
+  name: N,
+  input: OpInput<N>,
+): Promise<OpOutput<N>>;
 export function callOp<N extends OpName>(
   ctx: OpContext,
   name: N,
