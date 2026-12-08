@@ -41,7 +41,7 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
     .truncate();
     let mut sub = row().gap(6.0).center_y().min_w(0.0);
     if let Some(relation) = sender.relation() {
-        sub = sub.child(label(relation, META_STRONG, hex(theme::SCHIMMER[0]).alpha(0.9)));
+        sub = sub.child(label(relation, META_STRONG, hex(theme::SCHIMMER[0]).alpha(0.9)).truncate());
     }
     let project = item
         .task
@@ -58,10 +58,11 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
         }
         sub = sub
             .child(bead(project_hue(data, project), 7.0))
-            .child(label(&project.name, META, text_2()).truncate());
+            .child(label(&project.name, META, text_2()).min_w(48.0).truncate());
     }
+    let mut side = col().gap(3.0).items_end().child(super::lists::capsule(eyebrow, eyebrow_color));
     if let Some(age) = ago(item.created_at.as_deref()) {
-        sub = sub.child(label("·", META, text_3())).child(label(age, META, text_3()));
+        side = side.child(label(age, META, text_3()));
     }
     row()
         .key("card-sender")
@@ -70,7 +71,7 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
         .center_y()
         .child(face)
         .child(col().grow(1.0).min_w(0.0).gap(1.0).child(name).child(sub))
-        .child(super::lists::capsule(eyebrow, eyebrow_color))
+        .child(side)
 }
 
 fn who(item: &InboxItem, data: Option<&Snapshot>) -> String {
@@ -138,9 +139,9 @@ fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::
     let mut row = row()
         .key(format!("answer-{}", index + 1))
         .w_full()
-        .min_h(46.0)
+        .min_h(40.0)
         .px(14.0)
-        .py(8.0)
+        .py(6.0)
         .gap(12.0)
         .center_y()
         .radius(12.0)
@@ -183,7 +184,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
         let mut quiet = row()
             .key(format!("{}-open", field.key()))
             .w_full()
-            .h(40.0)
+            .h(36.0)
             .px(14.0)
             .gap(10.0)
             .center_y()
@@ -231,7 +232,15 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
 
 /// What a request card shows between its headline and its footer.
 pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El {
-    let (choices, fields) = state.request_choices(item);
+    let open = interactive && state.inbox_ui.open.as_deref() == Some(item.id.as_str());
+    let (choices, mut fields) = state.request_choices(item);
+    // A question with options rarely wants a secret: its credential field waits in the
+    // opened card (or stays when it is the one being typed into).
+    let has_options = item.request.as_ref().is_some_and(|r| !r.question.options.is_empty());
+    let typing = state.inbox_ui.field.as_ref().filter(|(id, _)| *id == item.id).map(|(_, f)| *f);
+    if has_options && !open {
+        fields.retain(|f| *f != Field::Credential || typing == Some(Field::Credential));
+    }
     let mut content = col().w_full().gap(10.0);
     if let Some(request) = &item.request {
         match request.form() {
@@ -240,14 +249,14 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
                 if facts.is_empty() {
                     content = content.child(label("Bitte lass die Freigabe erneut anfragen.", LEDE, text_2()).wrap());
                 } else {
-                    let mut list = col().key("approval-facts").w_full().gap(8.0).px(14.0).py(12.0).radius(14.0)
+                    let mut list = col().key("approval-facts").w_full().gap(6.0).px(14.0).py(10.0).radius(14.0)
                         .fill(shade(0.25)).border(1.0, line())
                         .child(label("Genau das wird freigegeben", META_STRONG, text_2()));
                     for (name, value) in facts {
                         list = list.child(
-                            col().w_full().gap(1.0)
-                                .child(label(name, META, text_2()))
-                                .child(label(value, TextStyle::new(13.5, 450.0).lh(19.0).mono(), text_1()).w_full().wrap()),
+                            row().w_full().gap(12.0).items_start()
+                                .child(label(name, META, text_2()).w(124.0).shrink().truncate())
+                                .child(label(value, TextStyle::new(13.0, 450.0).lh(18.0).mono(), text_1()).grow(1.0).min_w(0.0).wrap()),
                         );
                     }
                     content = content.child(list);
@@ -273,12 +282,8 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
                 }
             }
             Form::Ask | Form::Prompt | Form::Handoff => {
-                let q = &request.question;
-                for line in [&q.blocker, &q.reason] {
-                    if !line.trim().is_empty() {
-                        content = content.child(label(line, BODY, text_2()).w_full().wrap());
-                    }
-                }
+                // What blocks and why it was asked are in the opened card; the face keeps
+                // the answers in view.
                 if let Some(handoff) = &request.handoff {
                     content = content.child(label(format!("Fertig, wenn · {}", handoff.evidence_needed), BODY, text_2()).wrap());
                 }
@@ -319,7 +324,6 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
     if let Some(request) = &item.request {
         let q = &request.question;
         for (name, value) in [
-            ("Die Frage", &q.question),
             ("Warum gefragt", &q.reason),
             ("Was blockiert ist", &q.blocker),
             ("Was der Agent währenddessen tut", &q.activity),
@@ -427,7 +431,7 @@ pub fn switch(state: &State) -> El {
 pub fn receipt(state: &State) -> Option<El> {
     let receipt = state.inbox_ui.receipt.as_ref()?;
     let (glyph, color, line) = if receipt.sending {
-        (&icons::CLOCK, text_2(), "Wird gesendet …".to_string())
+        (&icons::CLOCK, text_2(), format!("Wird gesendet · {}", receipt.title))
     } else {
         (&icons::CHECK, strom(), receipt.text.clone())
     };
@@ -436,16 +440,12 @@ pub fn receipt(state: &State) -> Option<El> {
             .key("inbox-receipt")
             .role("status")
             .w_full()
-            .px(16.0)
-            .pt(14.0)
-            .gap(10.0)
+            .px(18.0)
+            .pb(12.0)
+            .gap(8.0)
             .center_y()
-            .child(icon(glyph, 15.0, color))
-            .child(
-                col().grow(1.0).min_w(0.0)
-                    .child(label(line, META_STRONG, text_1()).truncate())
-                    .child(label(&receipt.title, META, text_3()).truncate()),
-            ),
+            .child(icon(glyph, 14.0, color))
+            .child(label(line, META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate()),
     )
 }
 
@@ -554,4 +554,48 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     .child(el().size(16.0, 16.0).radius(8.0).border(1.4, Color::WHITE.alpha(0.4)).border_dash(2.5, 2.5))
     .child(text)
     .child(actions)
+}
+
+/// Debug scenes on the made-up team of `mock::inbox::fragen`.
+pub mod scenes {
+    use crate::{State, api::Api, state::Screen};
+    use rune::Tx;
+
+    fn team(state: &mut State) {
+        if let Some(mock) = &mut state.mock {
+            crate::mock::inbox::fragen(mock);
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        state.model.show(Screen::Inbox);
+    }
+
+    /// The agent's question on top: Mara's card, a person's, comes first and is put back.
+    pub fn question(state: &mut State) {
+        team(state);
+        if let Some(id) = state.card().filter(|c| c.from.as_deref() == Some("mara")).map(|c| c.id.clone()) {
+            state.model.skip(&id);
+        }
+    }
+
+    pub fn opened(state: &mut State) {
+        question(state);
+        state.toggle_card(&mut Tx::default());
+    }
+
+    pub fn answered(state: &mut State) {
+        question(state);
+        state.request_choose(1, true, &mut Tx::default());
+    }
+
+    pub fn notiert(state: &mut State) {
+        team(state);
+        state.inbox_ui.notiert = true;
+    }
+
+    pub fn senders(state: &mut State) {
+        team(state);
+        state.inbox_ui.gallery = true;
+    }
 }

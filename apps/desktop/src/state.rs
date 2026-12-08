@@ -339,8 +339,18 @@ impl Model {
         self.skipped
             .retain(|id| snapshot.inbox.iter().any(|item| &item.id == id));
         self.restore(Some(snapshot));
-        // Nothing moves under the hands: cards keep their place, new ones join the end.
-        self.pile_order = self.inbox().iter().map(|item| item.id.clone()).collect();
+        // Nothing moves under the hands: cards keep their place, new ones join the end. A card
+        // that left keeps its place too, so one brought back by undo is on top again.
+        let fresh: Vec<String> = self
+            .inbox()
+            .iter()
+            .map(|item| item.id.clone())
+            .filter(|id| !self.pile_order.contains(id))
+            .collect();
+        self.pile_order.extend(fresh);
+        if self.pile_order.len() > 2000 {
+            self.pile_order.drain(..self.pile_order.len() - 2000);
+        }
     }
 
     /// Swaps the data (a rollback, say) and keeps the selected task selected by id.

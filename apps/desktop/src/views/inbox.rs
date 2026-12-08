@@ -50,6 +50,10 @@ pub fn view(state: &State, look: Look) -> El {
         .min_h(0.0)
         .child(head)
         .child(cards::switch(state));
+    // Where the last answer went, right above the next card.
+    if let Some(receipt) = cards::receipt(state).filter(|_| !state.inbox_ui.notiert) {
+        column = column.child(receipt);
+    }
     if state.inbox_ui.notiert {
         return wrap(column.child(cards::records(state, look)));
     }
@@ -74,9 +78,6 @@ pub fn view(state: &State, look: Look) -> El {
         }
         if state.undo.is_some() {
             empty = empty.child(row().w_full().justify_center().child(undo()));
-        }
-        if let Some(receipt) = cards::receipt(state) {
-            empty = empty.child(receipt);
         }
         return wrap(column.child(empty));
     };
@@ -147,9 +148,6 @@ pub fn view(state: &State, look: Look) -> El {
         hints = hints.child(undo());
     }
     column = column.child(stack).child(actions).child(hints);
-    if let Some(receipt) = cards::receipt(state) {
-        column = column.child(receipt);
-    }
     wrap(column)
 }
 
@@ -282,18 +280,19 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
         .gap(12.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(24.0);
+    // One line on the face; the opened card has it in full.
     if let Some(why) = cards::why_line(item, data).filter(|_| !open) {
-        content = content.child(label(why, META, text_2()).w_full().wrap());
+        content = content.child(label(why, META, text_2()).w_full().truncate());
     }
     let Some(task) = item.task.as_ref().filter(|_| item.kind != InboxKind::Request) else {
         // A request, or a card without a task.
         if item.kind == InboxKind::Request {
             content = content.child(label(cards::title(item), CARD, text_1()).w_full().wrap());
-            content = if open {
-                content.child(cards::opened(state, item)).child(cards::request_content(state, item, interactive))
-            } else {
-                content.child(cards::request_content(state, item, interactive))
-            };
+            // Opened, the answers stay first: answering is still one click.
+            content = content.child(cards::request_content(state, item, interactive));
+            if open {
+                content = content.child(cards::opened(state, item));
+            }
         } else {
             content = content.child(label(item.comment.as_deref().unwrap_or("Eintrag"), CARD, text_1()).wrap());
         }
@@ -388,7 +387,7 @@ fn gallery(state: &State, look: Look, head: El) -> El {
     }
     let mut cards = row().key("inbox-gallery").w_full().gap(18.0).px(16.0).items_start();
     for item in picked {
-        cards = cards.child(col().w(372.0).shrink().child(card_face(state, item, false, look).w_full()));
+        cards = cards.child(col().w(400.0).shrink().child(card_face(state, item, false, look).w_full()));
     }
     col()
         .w_full()
@@ -421,6 +420,8 @@ fn action(state: &State, item: &InboxItem, action: InboxAction, arrow: &str, loo
         let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
         Some(if armed {
             format!("Nochmal {arrow}")
+        } else if choices[index].recommended {
+            "Empfohlen".to_string()
         } else {
             choices[index].label.clone()
         })

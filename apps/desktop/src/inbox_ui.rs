@@ -372,3 +372,27 @@ mod tests {
         assert_ne!(state.card().map(|c| c.id.clone()), Some(id));
     }
 }
+
+#[cfg(test)]
+mod pile_tests {
+    use crate::{State, api::{Api, InboxAction}, mock::Mock};
+    use rune::Tx;
+
+    #[test]
+    fn an_undone_card_is_on_top_again() {
+        // As the app starts: the first snapshot is the pile's order.
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        state.model = crate::state::Model::default();
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        state.model.show(crate::state::Screen::Inbox);
+        let mut tx = Tx::default();
+        let top = state.card().unwrap().id.clone();
+        assert!(state.inbox_action(InboxAction::Accept, &mut tx));
+        assert_ne!(state.card().map(|c| c.id.clone()), Some(top.clone()));
+        state.undo_last(&mut tx);
+        let order: Vec<_> = state.model.inbox().iter().map(|c| c.id.clone()).collect();
+        assert_eq!(state.card().map(|c| c.id.clone()), Some(top), "{order:?} / {:?}", state.model.pile_order);
+    }
+}
