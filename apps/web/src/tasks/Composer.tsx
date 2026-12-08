@@ -182,6 +182,18 @@ function ComposerForm({
   const [body, setBody] = useState("");
   const [audio, setAudio] = useState<File | null>(seed.audio ?? null);
   const [recording, setRecording] = useState(false);
+  const [incomingAudio, setIncomingAudio] = useState({
+    file: seed.audio,
+    revision: 0,
+  });
+  if (seed.audio && seed.audio !== incomingAudio.file) {
+    setIncomingAudio({
+      file: seed.audio,
+      revision: incomingAudio.revision + 1,
+    });
+    setAudio(seed.audio);
+    setRecording(false);
+  }
   const upload = useRef<{ audio: File; id: string } | null>(null);
   const [fields, setFields] = useState<Fields>({
     assignee: seed.pinnwand ? null : undefined,
@@ -674,6 +686,7 @@ function ComposerForm({
 
       <div className="px-5 pt-3">
         <VoiceRecorder
+          key={incomingAudio.revision}
           file={audio}
           onFile={setAudio}
           onActive={setRecording}

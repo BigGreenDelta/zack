@@ -108,6 +108,14 @@ export async function processVoice(ctx: OpContext, source: Source) {
     if (!(await save({ text }, "Sprachnotiz transkribiert."))) return;
   }
 
+  if (
+    source.meta?.generateTitle === false &&
+    source.meta?.generateBody === false
+  ) {
+    await save({ status: "ready", error: null }, "Sprachnotiz ausgewertet.");
+    return;
+  }
+
   let generated: { title: string; body: string | null };
   try {
     const result = await extractBatches(

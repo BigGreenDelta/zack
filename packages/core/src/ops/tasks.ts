@@ -439,6 +439,8 @@ const update = defineOp({
       fields.weight !== "big"
     )
       requireBigTaskDowngradeOwner(ctx);
+    if (!task.assigneeId && task.weight === "hard" && fields.weight === "easy")
+      human(ctx);
     if (
       task.status === "done" &&
       fields.weight === "big" &&
@@ -584,8 +586,13 @@ const claim = defineOp({
       );
     if (!claimableStatuses.includes(task.status))
       conflict("Claim a task in todo, backlog or doing.");
-    if (ctx.actor.kind === "agent" && task.weight !== "easy")
+    if (
+      !task.assigneeId &&
+      ctx.actor.kind === "agent" &&
+      task.weight !== "easy"
+    )
       validation("Nur Menschen können schwere oder große Aufgaben nehmen.");
+    checkAssignee(task.weight, ctx.actor);
     if (task.status === "doing" && task.assigneeId === ctx.actor.id)
       return task;
     // The operation registry serializes writes before reading the assignee.

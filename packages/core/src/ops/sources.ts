@@ -468,10 +468,6 @@ const voice = defineOp({
     fileId: recordId.describe("ID of your uploaded audio file."),
     title: title.optional(),
     body: body.optional(),
-    confirmed: z
-      .boolean()
-      .optional()
-      .describe("The human dictated this exact task."),
   }),
   async handler(ctx, { fileId, title, ...input }) {
     const [file] = await ctx.db

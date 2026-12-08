@@ -12,15 +12,18 @@ it("sends a base64 audio object to the Workers AI model", async () => {
     async () =>
       Response.json({
         success: true,
-        result: { text: "Prüfe das Update." },
+        result: {
+          text: "Prüfe das Update.",
+          segments: [{ text: "Prüfe das Update." }],
+        },
       }),
   );
   const provider = createTranscriber(
     {
       ZACK_TRANSCRIBE_PROVIDER: "cloudflare",
       CLOUDFLARE_ACCOUNT_ID: "test",
-      CLOUDFLARE_API_TOKEN: "dummy",
-      OPENAI_API_KEY: "dummy",
+      CLOUDFLARE_API_TOKEN: "workers-fixture-token",
+      OPENAI_API_KEY: "openai-fixture-key",
     },
     fetcher,
   );
@@ -29,10 +32,30 @@ it("sends a base64 audio object to the Workers AI model", async () => {
   expect(url).toBe(
     "https://api.cloudflare.com/client/v4/accounts/test/ai/run/@cf/openai/whisper-large-v3-turbo",
   );
-  expect(JSON.parse(String(options?.body))).toMatchObject({
+  expect(new Headers(options?.headers).get("Authorization")).toBe(
+    "Bearer workers-fixture-token",
+  );
+  expect(JSON.parse(String(options?.body))).toEqual({
     audio: "AQID",
     language: "de",
+    vad_filter: true,
   });
+});
+
+it("ignores Workers AI text when VAD reports no speech segments", async () => {
+  const provider = createTranscriber(
+    {
+      ZACK_TRANSCRIBE_PROVIDER: "cloudflare",
+      CLOUDFLARE_ACCOUNT_ID: "test",
+      CLOUDFLARE_API_TOKEN: "dummy",
+    },
+    async () =>
+      Response.json({
+        success: true,
+        result: { text: "Vielen Dank.", segments: [] },
+      }),
+  );
+  await expect(provider?.transcribe(clip)).resolves.toBe("");
 });
 
 it.each([

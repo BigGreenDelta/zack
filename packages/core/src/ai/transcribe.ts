@@ -15,7 +15,10 @@ export interface Transcriber {
 const textResult = z.object({ text: z.string().trim().min(1) });
 const workersResult = z.object({
   success: z.literal(true),
-  result: textResult,
+  result: z.object({
+    text: z.string().trim(),
+    segments: z.array(z.unknown()).optional(),
+  }),
 });
 
 const runFile = promisify(execFile);
@@ -120,9 +123,10 @@ export function createTranscriber(
             language: "de",
             vad_filter: true,
           });
-          return workersResult.parse(
+          const { result } = workersResult.parse(
             await request(url, CLOUDFLARE_API_TOKEN, body),
-          ).result.text;
+          );
+          return result.segments?.length === 0 ? "" : result.text;
         },
       };
     case "openai": {
