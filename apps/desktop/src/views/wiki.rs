@@ -757,20 +757,20 @@ fn top_bar(state: &State, page: &Page, wide: bool) -> El {
     );
     for parent in model::ancestors(state.wiki.list(), page.doc.parent_id.as_deref()) {
         let slug = parent.slug.clone();
-        trail = trail.child(label("/", META, text_3())).child(
-            label(&parent.title, META_STRONG, text_2())
-                .key(format!("wiki-crumb-{}", parent.slug))
-                .role("link")
-                .label(&parent.title)
-                .focusable(true)
-                .press_on_return()
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-                .radius(4.0)
-                .px(4.0).hover_fill(fill_2())
-                .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx)),
-        );
+        let crumb = label(&parent.title, META_STRONG, text_2())
+            .key(format!("wiki-crumb-{}", parent.slug))
+            .role("link")
+            .label(&parent.title)
+            .focusable(true)
+            .press_on_return()
+            .truncate()
+            .shrink()
+            .min_w(0.0)
+            .radius(4.0)
+            .px(4.0).hover_fill(fill_2())
+            .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx));
+        trail = trail.child(label("/", META, text_3()))
+            .child(document_menu(crumb, &parent.id, &parent.slug, None));
     }
     let edit_button = if page.preview.is_some() || state.wiki.locked {
         el()
@@ -779,7 +779,15 @@ fn top_bar(state: &State, page: &Page, wide: bool) -> El {
     } else {
         ghost("wiki-edit", "Bearbeiten", Some(&PEN), |s: &mut State, tx| s.wiki_edit(true, tx))
     };
-    let bar = row()
+    let page_actions = row().gap(8.0).center_y()
+        .child(status(page))
+        .child(edit_button)
+        .child(round("wiki-versions-open", "Versionen", &icons::HISTORY, |s: &mut State, tx| s.wiki_history(tx)))
+        .child(round("wiki-more", "Mehr", &MORE, |s: &mut State, _| {
+            s.wiki.page_menu = !s.wiki.page_menu;
+            s.wiki.project_menu = false;
+        }));
+    row()
         .key("wiki-bar")
         .w_full()
         .h(56.0)
@@ -788,14 +796,7 @@ fn top_bar(state: &State, page: &Page, wide: bool) -> El {
         .center_y()
         .children((!wide).then(drawer_button))
         .child(trail)
-        .child(status(page))
-        .child(edit_button)
-        .child(round("wiki-versions-open", "Versionen", &icons::HISTORY, |s: &mut State, tx| s.wiki_history(tx)))
-        .child(round("wiki-more", "Mehr", &MORE, |s: &mut State, _| {
-            s.wiki.page_menu = !s.wiki.page_menu;
-            s.wiki.project_menu = false;
-        }));
-    document_menu(bar, &page.doc.id, page.slug(), None)
+        .child(document_menu(page_actions, &page.doc.id, page.slug(), None))
 }
 
 fn banner(key: &str, text: El, actions: El, warn: bool) -> El {
