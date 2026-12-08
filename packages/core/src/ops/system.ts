@@ -213,6 +213,7 @@ const prime = defineOp({
               ne(s.event.op, primeCheckpoint),
               visibleBallotEvent,
               visiblePinEvent(ctx.actor.id),
+              visibleRequestEvent(ctx),
             ),
           ),
         db
@@ -595,12 +596,6 @@ const historyList = defineOp({
           visibleBallotEvent,
           visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
-          ctx.actor.kind === "agent"
-            ? or(
-                ne(s.event.entity, "request"),
-                sql`coalesce(${s.event.after}->>'requesterId', ${s.event.before}->>'requesterId') = ${ctx.actor.id}`,
-              )
-            : undefined,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -613,7 +608,12 @@ const historyList = defineOp({
                     id: cursor.id,
                   })
                   .from(cursor)
-                  .where(eq(cursor.id, before))})`
+                  .where(
+                    and(
+                      eq(cursor.id, before),
+                      visibleRequestEvent(ctx, cursor.changes),
+                    ),
+                  )})`
             : undefined,
           entity ? eq(s.event.entity, entity) : undefined,
           entityId ? eq(s.event.entityId, entityId) : undefined,
@@ -721,6 +721,7 @@ const revert = defineOp({
           eq(s.event.id, id),
           ne(s.event.op, primeCheckpoint),
           visiblePinEvent(ctx.actor.id),
+          visibleRequestEvent(ctx),
         ),
       );
     const { event, author } = found(row, "Event");
@@ -1123,6 +1124,7 @@ const revert = defineOp({
 
 const sweep = defineOp({
   name: "sweep",
+  mcp: "code-only",
   summary: "Move stale tasks and issue expiry notices.",
   kind: "write",
   input: z.strictObject({}),
