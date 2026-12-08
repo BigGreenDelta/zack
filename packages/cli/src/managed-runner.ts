@@ -13,6 +13,12 @@ import {
   saveJson,
 } from "./client.ts";
 import { Usage } from "./commands.ts";
+import {
+  desktopChecks,
+  desktopIdle,
+  desktopPaused,
+  notifyDesktop,
+} from "./desktop-runner.ts";
 import { embeddedVersion } from "./embedded.ts";
 import {
   blocked,
@@ -323,6 +329,9 @@ export async function runManaged(
     let started = false;
     let stopConfirmed: boolean | undefined;
     let unknownT3 = false;
+    let desktopLock: Awaited<ReturnType<typeof claimRunner>> | undefined;
+    let localStop: ReturnType<typeof setInterval> | undefined;
+    let localCancellation: Promise<void> | undefined;
     try {
       const harness = config.harnesses[name];
       const executable = harness && (await resolveExecutable(harness.command));
@@ -332,7 +341,7 @@ export async function runManaged(
       await mkdir(folder, { recursive: true, mode: 0o700 });
       const prepared = await prepare(runSignal);
       const gitCommonDir =
-        name === "codex" && prepared.session.workspace.repo
+        harness.format === "codex" && prepared.session.workspace.repo
           ? await realpath(
               await git(prepared.session.workspace.cwd, runSignal, [
                 "rev-parse",
@@ -348,6 +357,30 @@ export async function runManaged(
         throw new Usage(
           "The Git common directory is outside allowedDirectories.",
         );
+      if (harness.desktop) {
+        if (!config.desktop || !(await desktopIdle(config.desktop, root)))
+          throw new Usage("Der Mac ist gerade nicht frei.");
+        desktopLock = await claimRunner(join(homedir(), ".zack-desktop"));
+        if (
+          (await desktopChecks(config.desktop, root)).some((check) => !check.ok)
+        )
+          throw new Usage("Die Mac-Steuerung ist noch nicht bereit.");
+        await notifyDesktop(task, root, runSignal);
+        if (await desktopPaused(root))
+          throw new Usage("Die Mac-Steuerung ist pausiert.");
+        localStop = setInterval(() => {
+          void desktopPaused(root).then((paused) => {
+            if (paused && !localCancellation) {
+              localCancellation = api("run.cancel", { id })
+                .then(() => {
+                  cancelled = true;
+                })
+                .catch(() => undefined);
+              active.abort();
+            }
+          });
+        }, 500);
+      }
       await heartbeat(true);
       if (performance.now() >= leaseEnd) active.abort();
       runSignal.throwIfAborted();
@@ -394,7 +427,7 @@ export async function runManaged(
               },
               runSignal,
               env,
-              tail.append,
+              harness.desktop ? undefined : tail.append,
             ));
       if (!reply) throw new Error("Harness unavailable");
       if ("stopConfirmed" in reply)
@@ -419,6 +452,9 @@ export async function runManaged(
           "Der Harness-Lauf ist fehlgeschlagen. Prüfe die lokale Sitzung.",
         );
     } finally {
+      clearInterval(localStop);
+      desktopLock?.close();
+      await localCancellation;
       clearTimeout(watchdog);
       monitor.abort();
       await watching;
@@ -490,6 +526,13 @@ export async function runManaged(
         join(root, "runs", waiting.id, "session.json"),
       );
       if (!saved) continue;
+      if (
+        config.harnesses[waiting.harness]?.desktop &&
+        (!installed.includes(waiting.harness) ||
+          !config.desktop ||
+          !(await desktopIdle(config.desktop, root)))
+      )
+        continue;
       const requestStarted = performance.now();
       const run = await api("run.continue", {
         id: waiting.id,
@@ -525,6 +568,11 @@ export async function runManaged(
       if (stopping.aborted || running.size >= capacity) return;
       const executor = task.preference?.harness ?? config.harness;
       if (!installed.includes(executor)) continue;
+      if (
+        config.harnesses[executor]?.desktop &&
+        (!config.desktop || !(await desktopIdle(config.desktop, root)))
+      )
+        continue;
       const requestStarted = performance.now();
       const run = await api("run.start", {
         workerId,
@@ -562,7 +610,8 @@ export async function runManaged(
     }
   }
 
-  const installed: string[] = [];
+  let installed: string[] = [];
+  const discovered: string[] = [];
   let retry = 1000;
   let pulseTask: Promise<void> | undefined;
   let pulseFatal: unknown;
@@ -619,12 +668,24 @@ export async function runManaged(
         throw new Usage("Sign in as an agent before starting the runner.");
       status.agent = actor.handle;
     }
+    const desktopOK =
+      config.desktop &&
+      (await desktopChecks(config.desktop, root)).every((check) => check.ok);
+    installed = discovered.filter(
+      (name) => !config.harnesses[name].desktop || desktopOK,
+    );
     const worker = await api("worker.pulse", {
       workerId,
       machine,
       platform: process.platform,
       version: embeddedVersion,
       harnesses: installed,
+      capabilities: Object.fromEntries(
+        installed.map((name) => [
+          name,
+          config.harnesses[name].capabilities ?? ["shell"],
+        ]),
+      ),
       updateProblems: status.updateProblems,
       concurrency: config.concurrency,
       dailyCap: config.dailyCap,
@@ -664,7 +725,7 @@ export async function runManaged(
     await mark("connecting");
     for (const [name, harness] of Object.entries(config.harnesses))
       if (name === "t3" ? config.t3 : await resolveExecutable(harness.command))
-        installed.push(name);
+        discovered.push(name);
     if (once) await pulse();
     else {
       pulseTask = pulseLoop();
@@ -723,7 +784,8 @@ export async function runManaged(
           performance.now() >= nextScan
         ) {
           scan = false;
-          nextScan = performance.now() + (connected ? 60_000 : 5000);
+          nextScan =
+            performance.now() + (connected && !config.desktop ? 60_000 : 5000);
           if (status.state === "ready") await fill();
         }
         retry = 1000;

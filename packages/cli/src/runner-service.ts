@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { invoke, profile, readJson, saveJson } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { desktopChecks, desktopPausedPath } from "./desktop-runner.ts";
 import { type RunnerStatus, workerCredentials } from "./managed-runner.ts";
 import { runnerConfig, serviceStatePath, workerHome } from "./worker-config.ts";
 
@@ -116,7 +117,7 @@ export async function inspectRunner() {
 
 async function install() {
   const env = environment();
-  await runnerConfig();
+  const config = await runnerConfig();
   const program = [
     process.execPath,
     resolve(process.argv[1]),
@@ -252,7 +253,13 @@ async function install() {
       );
   }
   await saveJson(receiptPath(), { installed: true, boot });
-  return { installed: true, boot };
+  const desktop =
+    config.desktop && (await desktopChecks(config.desktop, workerHome()));
+  return {
+    installed: true,
+    boot,
+    desktop: desktop?.map((check) => check.detail).join("\n"),
+  };
 }
 
 async function remove() {
@@ -292,6 +299,16 @@ async function remove() {
 }
 
 export async function manageRunner(action: string) {
+  if (action === "desktop-stop" || action === "desktop-resume") {
+    const path = desktopPausedPath(workerHome());
+    if (action === "desktop-stop") {
+      await mkdir(workerHome(), { recursive: true, mode: 0o700 });
+      await writeFile(path, "", { mode: 0o600 });
+      return { desktop: "Mac-Steuerung pausiert." };
+    }
+    await rm(path, { force: true });
+    return { desktop: "Mac-Steuerung zur nächsten Leerlaufphase freigegeben." };
+  }
   if (action === "status") return inspectRunner();
   if (action === "remove") {
     await remove();

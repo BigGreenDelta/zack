@@ -12,6 +12,8 @@ export type Harness = {
   format?: Format;
   modelFlag?: string;
   effortFlag?: string;
+  desktop?: boolean;
+  capabilities?: string[];
 };
 const claudeSafe = [
   "--permission-mode",
@@ -161,9 +163,15 @@ export function parseHarnesses(value: unknown): Record<string, Harness> {
     if (
       Object.keys(raw).some(
         (key) =>
-          !["command", "start", "resume", "modelFlag", "effortFlag"].includes(
-            key,
-          ),
+          ![
+            "command",
+            "start",
+            "resume",
+            "modelFlag",
+            "effortFlag",
+            "desktop",
+            "capabilities",
+          ].includes(key),
       ) ||
       typeof raw.command !== "string" ||
       !raw.command.trim() ||
@@ -179,6 +187,19 @@ export function parseHarnesses(value: unknown): Record<string, Harness> {
           flag !== undefined &&
           (typeof flag !== "string" || !/^--[a-z][a-z0-9-]*$/.test(flag)),
       )
+    )
+      throw fail();
+    if (
+      (raw.desktop !== undefined && typeof raw.desktop !== "boolean") ||
+      (raw.capabilities !== undefined &&
+        (!strings(raw.capabilities) ||
+          raw.capabilities.length > 16 ||
+          raw.capabilities.some(
+            (label) =>
+              !/^[a-z][a-z0-9:-]{0,39}$/.test(label) ||
+              (!raw.desktop &&
+                ["computer-use", "signed-in-browser"].includes(label)),
+          )))
     )
       throw fail();
     for (const arg of [...raw.start, ...(raw.resume ?? [])]) {

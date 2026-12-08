@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { directory, profile, readJson } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { type DesktopConfig, desktopHarnesses } from "./desktop-runner.ts";
 import { parseHarnesses } from "./harness.ts";
 import type { T3Control } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
@@ -57,12 +58,46 @@ export async function runnerConfig() {
     /^[a-z0-9][a-z0-9-]{0,79}$/,
   );
   const tasks = mappings(config.tasks ?? {}, "tasks", /^Z-[1-9][0-9]*$/);
-  const harnesses = parseHarnesses(config.harnesses);
+  const desktop = config.desktop as Partial<DesktopConfig> | undefined;
+  if (
+    desktop !== undefined &&
+    (!desktop ||
+      typeof desktop.peekaboo !== "string" ||
+      !isAbsolute(desktop.peekaboo) ||
+      typeof desktop.bridgeSocket !== "string" ||
+      !isAbsolute(desktop.bridgeSocket))
+  )
+    throw new Usage(
+      "desktop requires absolute peekaboo and bridgeSocket paths.",
+    );
+  const desktopConfig =
+    desktop &&
+    ({
+      ...desktop,
+      idleSeconds: Math.max(
+        60,
+        limit(desktop.idleSeconds, 60, 3600, "desktop.idleSeconds"),
+      ),
+    } as DesktopConfig | undefined);
+  const harnesses = {
+    ...parseHarnesses(config.harnesses),
+    ...(desktopConfig && desktopHarnesses(desktopConfig)),
+  };
+  if (Object.keys(harnesses).length > 25)
+    throw new Usage(
+      "Configure at most 25 harnesses including desktop adapters.",
+    );
   const harness = config.harness ?? legacy?.executor ?? "claude";
   if (typeof harness !== "string" || !Object.hasOwn(harnesses, harness))
     throw new Usage(
       "Choose a harness from the built-ins or harnesses in runner config.",
     );
+  if (harnesses[harness].desktop)
+    throw new Usage(
+      "Desktop runs require an explicit harness selection in Zack.",
+    );
+  if (!desktopConfig && Object.values(harnesses).some((item) => item.desktop))
+    throw new Usage("Desktop harnesses require a desktop configuration.");
   const control = config.t3;
   if (
     control !== undefined &&
@@ -78,6 +113,7 @@ export async function runnerConfig() {
       "t3 requires a trusted MCP endpoint, an absolute tokenFile and projectId.",
     );
   return {
+    desktop: desktopConfig,
     t3: control as T3Control | undefined,
     harnesses,
     harness,

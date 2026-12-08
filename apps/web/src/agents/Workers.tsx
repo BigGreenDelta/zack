@@ -87,6 +87,13 @@ export function WorkerList() {
             {worker.concurrency} gleichzeitig · {worker.dailyCap} pro Tag ·{" "}
             {worker.allowedDirectories} freigegebene Ordner
           </p>
+          {Object.values(worker.capabilities).flat().length > 0 && (
+            <p className="text-meta text-text-2">
+              {[...new Set(Object.values(worker.capabilities).flat())].join(
+                ", ",
+              )}
+            </p>
+          )}
           {worker.updateProblems.map((problem) => (
             <p key={problem} className="text-meta text-bernstein">
               {problem === "insecure"

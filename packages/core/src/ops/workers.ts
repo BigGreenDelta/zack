@@ -70,6 +70,13 @@ const pulse = defineOp({
     machine: shortLine(120),
     platform: shortLine(40),
     harnesses: z.array(harnessName).max(25),
+    capabilities: z
+      .record(
+        harnessName,
+        z.array(z.string().regex(/^[a-z][a-z0-9:-]{0,39}$/)).max(16),
+      )
+      .refine((value) => Object.keys(value).length <= 25)
+      .default({}),
     version: shortLine(80),
     updateProblems: z
       .array(z.enum(["insecure", "skill", "cli"]))
@@ -80,6 +87,11 @@ const pulse = defineOp({
     allowedDirectories: z.number().int().min(0).max(100),
   }),
   async handler(ctx, { workerId, ...metadata }) {
+    metadata.capabilities = Object.fromEntries(
+      metadata.harnesses
+        .filter((name) => metadata.capabilities[name]?.length)
+        .map((name) => [name, metadata.capabilities[name]]),
+    );
     if (ctx.actor.kind !== "agent") forbidden("An agent token is required.");
     const [existing] = await ctx.db
       .select()
@@ -224,6 +236,7 @@ const queue = defineOp({
       .select({
         id: s.agentRun.id,
         task: s.task.num,
+        harness: sql<string>`coalesce(${s.agentRun.harness}, ${s.agentRun.executor}::text)`,
         cancelRequestedAt: s.agentRun.cancelRequestedAt,
         ready: sql<boolean>`${s.agentRun.resumeAnswer} is not null`,
       })

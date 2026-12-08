@@ -61,7 +61,8 @@ export const builtins = {
     example: "zack update",
   },
   runner: {
-    usage: "runner install | status | remove | start [--once]",
+    usage:
+      "runner install | status | remove | start [--once] | desktop-stop | desktop-resume",
     summary: "Run an agent worker as a per-user background service.",
     example: "zack runner install",
   },

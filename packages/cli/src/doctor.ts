@@ -7,10 +7,11 @@ import {
   RemoteError,
   refreshManifest,
 } from "./client.ts";
+import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
-
 import { inspectRunner } from "./runner-service.ts";
 import { inspectSkills } from "./skills.ts";
+import { runnerConfig, workerHome } from "./worker-config.ts";
 
 export async function doctor() {
   const checks: {
@@ -64,6 +65,10 @@ export async function doctor() {
       detail: "No background runner installed for this profile.",
     });
   }
+  const setup = await runnerConfig().catch(() => undefined);
+  if (setup?.desktop)
+    for (const check of await desktopChecks(setup.desktop, workerHome()))
+      checks.push({ ...check, name: "macOS desktop", advisory: true });
   const config = await getConfig();
   let url: string | undefined;
   try {

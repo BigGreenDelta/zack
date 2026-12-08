@@ -479,6 +479,10 @@ export const worker = pgTable(
     machine: text("machine").notNull(),
     platform: text("platform").notNull(),
     harnesses: text("harnesses").array().notNull(),
+    capabilities: jsonb("capabilities")
+      .$type<Record<string, string[]>>()
+      .notNull()
+      .default({}),
     updateProblems: text("update_problems")
       .array()
       .notNull()
