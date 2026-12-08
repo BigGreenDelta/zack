@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -430,11 +430,26 @@ export async function runManaged(
         throw error;
       });
       if (!run?.answer || !run.externalRef) continue;
-      track(run, waiting.task, async () => ({
-        session: saved,
-        resume: run.externalRef ?? undefined,
-        prompt: `Human answer to the pending question: ${run.answer}\nContinue the assigned task and return the same JSON result format.`,
-      }));
+      track(run, waiting.task, async () => {
+        const { workspace } = saved;
+        const cwd = await realpath(workspace.cwd);
+        const roots = [await realpath(root), ...config.allowedDirectories];
+        if (
+          !roots.some((path) => within(path, cwd)) ||
+          (workspace.repo &&
+            !config.allowedDirectories.some((path) =>
+              within(path, workspace.repo ?? ""),
+            ))
+        )
+          throw new Error(
+            "The session directory is outside the current allowlist.",
+          );
+        return {
+          session: { ...saved, workspace: { ...workspace, cwd } },
+          resume: run.externalRef ?? undefined,
+          prompt: `Human answer to the pending question: ${run.answer}\nContinue the assigned task and return the same JSON result format.`,
+        };
+      });
     }
     for (const task of queue.tasks) {
       if (stopping.aborted || running.size >= capacity) return;
