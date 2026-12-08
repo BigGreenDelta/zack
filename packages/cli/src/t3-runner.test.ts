@@ -109,3 +109,30 @@ it("does not confirm a stop before sending an answer to a legacy session", async
   );
   expect(reply).toMatchObject({ unknown: true });
 });
+
+it("rejects the previous turn's terminal receipt after an answer starts a new turn", async () => {
+  const interrupted: unknown[] = [];
+  const reply = await runT3Turn(
+    async (name, args) => {
+      if (name === "t3_thread_send") return { runId: "resumed-turn" };
+      if (name === "t3_thread_interrupt") interrupted.push(args.runId);
+      return {
+        status: "interrupted",
+        threadId: "thread-1",
+        runId: "previous-turn",
+      };
+    },
+    {
+      projectId: "project",
+      task: 1,
+      prompt: "Answer",
+      lease: "new-lease",
+      previous: "thread-1",
+      previousRunId: "previous-turn",
+    },
+    async () => {},
+    AbortSignal.timeout(1000),
+  );
+  expect(reply).toMatchObject({ unknown: true });
+  expect(interrupted).toEqual(["resumed-turn"]);
+});

@@ -214,6 +214,8 @@ export async function runT3Turn(
         signal,
       );
       if (reply.threadId && reply.threadId !== threadId) break;
+      const ended = terminal.includes(reply.status ?? "");
+      if (ended && reply.runId !== runId) break;
       // A restarted thread can report a replacement for the originally sent turn.
       runId = reply.runId || runId;
       if (reply.status === "waiting" && !reply.runId)
@@ -237,12 +239,11 @@ export async function runT3Turn(
           externalRef: threadId,
           providerRunId: runId,
         };
-      if (terminal.includes(reply.status ?? ""))
+      if (ended)
         return {
           result: blocked("T3 hat den Lauf ohne Ergebnis beendet."),
           externalRef: threadId,
-          stopConfirmed:
-            reply.runId === runId && interrupted.includes(reply.status ?? ""),
+          stopConfirmed: interrupted.includes(reply.status ?? ""),
         };
     }
   } catch {
