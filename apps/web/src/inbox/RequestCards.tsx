@@ -2,8 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { AutonomyLabel } from "../agents/Autonomy";
-import { op, opQuery } from "../lib/api";
-import { useMe } from "../shell/data";
+import { errorText, op, opQuery } from "../lib/api";
+import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 
 const date = new Intl.DateTimeFormat("de-DE", {
@@ -46,6 +46,12 @@ export function RequestLog({ task }: { task?: number }) {
                   ? " · Wartet"
                   : ""}
             </p>
+            {row.question.withdrawal && (
+              <p>
+                Zurückgezogen von @{row.question.withdrawal.by} ·{" "}
+                {row.question.withdrawal.reason}
+              </p>
+            )}
             {row.answer && <p>{row.answer}</p>}
             {row.evidence && (
               <p className="text-meta text-text-2">Beleg · {row.evidence}</p>
@@ -59,25 +65,67 @@ export function RequestLog({ task }: { task?: number }) {
 
 export function HandoffLog() {
   const me = useMe();
+  const actors = useActors();
   const client = useQueryClient();
+  const [outgoing, setOutgoing] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
   const [cursors, setCursors] = useState<string[]>([]);
   const before = cursors.at(-1);
-  const { data, isPending, isError } = useQuery(
-    opQuery("request.list", { handoffs: true, limit: 15, before }),
+  const {
+    data,
+    isPending,
+    isError,
+    error: dataError,
+  } = useQuery(
+    opQuery("request.list", {
+      ...(outgoing ? { outgoing: true } : { handoffs: true }),
+      limit: 15,
+      before,
+    }),
   );
   const stop = useMutation({
-    mutationFn: (id: string) => op("request.stop", { id }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["op"] }),
+    mutationFn: (input: { id: string; reason?: string }) =>
+      op("request.stop", input),
+    onSuccess: async () => {
+      setEditing(null);
+      setReason("");
+      await client.invalidateQueries({ queryKey: ["op"] });
+    },
   });
-  if (isPending)
-    return <p className="text-text-2">Übergaben werden geladen.</p>;
-  if (isError)
-    return <p role="alert">Übergaben konnten nicht geladen werden.</p>;
   return (
     <>
-      {!data.requests.length && <p className="text-text-2">Keine Übergaben.</p>}
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["Übergaben", false],
+            ["Offene eigene Anfragen", true],
+          ] as const
+        ).map(([label, mode]) => (
+          <Button
+            key={label}
+            aria-pressed={outgoing === mode}
+            onClick={() => {
+              setOutgoing(mode);
+              setCursors([]);
+              setEditing(null);
+              setReason("");
+              stop.reset();
+            }}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+      {isError && <p role="alert">{errorText(dataError)}</p>}
+      {isPending && <p>Anfragen werden geladen …</p>}
+      {data && !data.requests.length && (
+        <p className="text-text-2">
+          {outgoing ? "Keine offenen eigenen Anfragen." : "Keine Übergaben."}
+        </p>
+      )}
       <ul className="grid gap-2">
-        {data.requests.map((row) => {
+        {data?.requests.map((row) => {
           const canStop =
             [row.ownerId, row.reviewerId].includes(me.id) &&
             !row.stoppedAt &&
@@ -100,16 +148,25 @@ export function HandoffLog() {
               key={row.id}
               className="glass-tile grid gap-1 rounded-[14px] p-3 wrap-anywhere"
             >
-              <Link
-                to="/inbox"
-                search={{ r: row.id }}
-                className="font-semibold"
-              >
-                {row.question.question}
-              </Link>
+              {outgoing ? (
+                <span className="font-semibold">{row.question.question}</span>
+              ) : (
+                <Link
+                  to="/inbox"
+                  search={{ r: row.id }}
+                  className="font-semibold"
+                >
+                  {row.question.question}
+                </Link>
+              )}
               <p className="text-meta text-text-2">
                 @{row.from}
-                {row.to ? ` → @${row.to}` : ""} · {status} ·{" "}
+                {row.to
+                  ? ` → @${row.to}`
+                  : !row.handoff && actors.byId.get(row.ownerId)
+                    ? ` → @${actors.byId.get(row.ownerId)?.handle}`
+                    : ""}{" "}
+                · {row.question.withdrawal ? "Zurückgezogen" : status} ·{" "}
                 {fullDate(row.createdAt)}
               </p>
               {row.autonomy && (
@@ -127,37 +184,86 @@ export function HandoffLog() {
                   Ziel · privater Abruf durch @{row.from}
                 </p>
               )}
+              {row.question.withdrawal && (
+                <p>
+                  Zurückgezogen von @{row.question.withdrawal.by} ·{" "}
+                  {row.question.withdrawal.reason}
+                </p>
+              )}
               {row.answer && <p>{row.answer}</p>}
               {row.evidence && (
                 <p className="text-meta text-text-2">{row.evidence}</p>
               )}
-              {canStop && (
+              {outgoing &&
+                (editing === row.id ? (
+                  <form
+                    className="grid gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (reason.trim())
+                        stop.mutate({ id: row.id, reason: reason.trim() });
+                    }}
+                  >
+                    <label className="grid gap-1">
+                      Grund für den Rückzug
+                      <input
+                        required
+                        maxLength={240}
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        className="rounded-control bg-fill-1 px-3 py-2"
+                      />
+                    </label>
+                    <div className="flex gap-2">
+                      <Button
+                        type="submit"
+                        disabled={!reason.trim() || stop.isPending}
+                      >
+                        Rückzug bestätigen
+                      </Button>
+                      <Button type="button" onClick={() => setEditing(null)}>
+                        Abbrechen
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <Button
+                    onClick={() => {
+                      setEditing(row.id);
+                      setReason("");
+                      stop.reset();
+                    }}
+                  >
+                    Zurückziehen
+                  </Button>
+                ))}
+              {!outgoing && canStop && (
                 <Button
                   className="min-h-10 justify-self-start"
                   disabled={stop.isPending}
-                  onClick={() => stop.mutate(row.id)}
+                  onClick={() => stop.mutate({ id: row.id })}
                 >
                   {row.state === "pending" ? "Stoppen" : "Lieferung sperren"}
                 </Button>
               )}
-              {stop.isError && stop.variables === row.id && (
-                <p role="alert">Übergabe konnte nicht gestoppt werden.</p>
+              {stop.isError && stop.variables?.id === row.id && (
+                <p role="alert">{errorText(stop.error)}</p>
               )}
             </li>
           );
         })}
       </ul>
-      {(before || data.before) && (
+      {(before || data?.before) && (
         <div className="flex gap-2">
           {before && (
             <Button onClick={() => setCursors(cursors.slice(0, -1))}>
               Neuere
             </Button>
           )}
-          {data.before && (
+          {data?.before && (
             <Button
               onClick={() => {
-                if (data.before) setCursors([...cursors, data.before]);
+                if (data?.before) setCursors([...cursors, data.before]);
               }}
             >
               Ältere
