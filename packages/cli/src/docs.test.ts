@@ -1,7 +1,7 @@
 import { fromJsonSchema } from "@modelcontextprotocol/server";
 import { manifest, operations } from "@zack/core";
 import { describe, expect, it } from "vitest";
-import { bundledDocs } from "../../core/src/docs.ts";
+import { bundledDocs, readSetupPage } from "../../core/src/docs.ts";
 import { groupedTools } from "../../core/src/tools.ts";
 import { builtins, isBuiltin } from "./builtins.ts";
 import { commandTree, parseInput } from "./commands.ts";
@@ -59,7 +59,8 @@ function checkRest(opName: string, input: unknown, context: string) {
 }
 
 it("validates the fenced setup requests", async () => {
-  const setup = docs.get("setup")?.markdown ?? "";
+  // The curl paths live on their own page, served at /setup/http.md.
+  const setup = readSetupPage("http") ?? "";
   const restBlock = setup.split("## REST path")[1] ?? "";
   const requests = [
     ...restBlock.matchAll(

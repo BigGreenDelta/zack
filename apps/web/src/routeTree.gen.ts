@@ -20,6 +20,7 @@ import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as SetupDotmdRouteImport } from './routes/setup[.]md'
+import { Route as SlackManifestDotyamlRouteImport } from './routes/slack-manifest[.]yaml'
 import { Route as VerbindenRouteImport } from './routes/verbinden'
 import { Route as DotwellKnownOauthAuthorizationServerRouteImport } from './routes/[.]well-known.oauth-authorization-server'
 import { Route as DotwellKnownOauthProtectedResourceRouteImport } from './routes/[.]well-known.oauth-protected-resource'
@@ -40,6 +41,7 @@ import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
 import { Route as McpCodeRouteImport } from './routes/mcp.code'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
+import { Route as SetupPageRouteImport } from './routes/setup/$page'
 import { Route as DotwellKnownOauthAuthorizationServerSplatRouteImport } from './routes/[.]well-known.oauth-authorization-server.$'
 import { Route as DotwellKnownOauthProtectedResourceSplatRouteImport } from './routes/[.]well-known.oauth-protected-resource.$'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
@@ -116,6 +118,11 @@ const McpRoute = McpRouteImport.update({
 const SetupDotmdRoute = SetupDotmdRouteImport.update({
   id: '/setup.md',
   path: '/setup.md',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SlackManifestDotyamlRoute = SlackManifestDotyamlRouteImport.update({
+  id: '/slack-manifest.yaml',
+  path: '/slack-manifest.yaml',
   getParentRoute: () => rootRouteImport,
 } as any)
 const VerbindenRoute = VerbindenRouteImport.update({
@@ -219,6 +226,11 @@ const McpReadonlyRoute = McpReadonlyRouteImport.update({
   id: '/readonly',
   path: '/readonly',
   getParentRoute: () => McpRoute,
+} as any)
+const SetupPageRoute = SetupPageRouteImport.update({
+  id: '/setup/$page',
+  path: '/setup/$page',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const DotwellKnownOauthAuthorizationServerSplatRoute =
   DotwellKnownOauthAuthorizationServerSplatRouteImport.update({
@@ -351,6 +363,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/slack-manifest.yaml': typeof SlackManifestDotyamlRoute
   '/verbinden': typeof VerbindenRoute
   '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
   '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
@@ -370,6 +383,7 @@ export interface FileRoutesByFullPath {
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/setup/$page': typeof SetupPageRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
@@ -405,6 +419,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/slack-manifest.yaml': typeof SlackManifestDotyamlRoute
   '/verbinden': typeof VerbindenRoute
   '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
   '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
@@ -424,6 +439,7 @@ export interface FileRoutesByTo {
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/setup/$page': typeof SetupPageRoute
   '/': typeof AppIndexRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
@@ -462,6 +478,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/slack-manifest.yaml': typeof SlackManifestDotyamlRoute
   '/verbinden': typeof VerbindenRoute
   '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
   '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
@@ -481,6 +498,7 @@ export interface FileRoutesById {
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/setup/$page': typeof SetupPageRoute
   '/_app/': typeof AppIndexRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
@@ -520,6 +538,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/slack-manifest.yaml'
     | '/verbinden'
     | '/.well-known/oauth-authorization-server'
     | '/.well-known/oauth-protected-resource'
@@ -539,6 +558,7 @@ export interface FileRouteTypes {
     | '/cli/$artifact'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/setup/$page'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
     | '/ideen/$ref'
@@ -574,6 +594,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/slack-manifest.yaml'
     | '/verbinden'
     | '/.well-known/oauth-authorization-server'
     | '/.well-known/oauth-protected-resource'
@@ -593,6 +614,7 @@ export interface FileRouteTypes {
     | '/cli/$artifact'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/setup/$page'
     | '/'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
@@ -630,6 +652,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/slack-manifest.yaml'
     | '/verbinden'
     | '/.well-known/oauth-authorization-server'
     | '/.well-known/oauth-protected-resource'
@@ -649,6 +672,7 @@ export interface FileRouteTypes {
     | '/cli/$artifact'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/setup/$page'
     | '/_app/'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
@@ -687,11 +711,13 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRouteWithChildren
   SetupDotmdRoute: typeof SetupDotmdRoute
+  SlackManifestDotyamlRoute: typeof SlackManifestDotyamlRoute
   VerbindenRoute: typeof VerbindenRoute
   DotwellKnownOauthAuthorizationServerRoute: typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
   DotwellKnownOauthProtectedResourceRoute: typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   ApiHealthRoute: typeof ApiHealthRoute
   CliArtifactRoute: typeof CliArtifactRoute
+  SetupPageRoute: typeof SetupPageRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
@@ -785,6 +811,13 @@ declare module '@tanstack/react-router' {
       path: '/setup.md'
       fullPath: '/setup.md'
       preLoaderRoute: typeof SetupDotmdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/slack-manifest.yaml': {
+      id: '/slack-manifest.yaml'
+      path: '/slack-manifest.yaml'
+      fullPath: '/slack-manifest.yaml'
+      preLoaderRoute: typeof SlackManifestDotyamlRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/verbinden': {
@@ -926,6 +959,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/mcp/readonly'
       preLoaderRoute: typeof McpReadonlyRouteImport
       parentRoute: typeof McpRoute
+    }
+    '/setup/$page': {
+      id: '/setup/$page'
+      path: '/setup/$page'
+      fullPath: '/setup/$page'
+      preLoaderRoute: typeof SetupPageRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/.well-known/oauth-authorization-server/$': {
       id: '/.well-known/oauth-authorization-server/$'
@@ -1211,6 +1251,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   McpRoute: McpRouteWithChildren,
   SetupDotmdRoute: SetupDotmdRoute,
+  SlackManifestDotyamlRoute: SlackManifestDotyamlRoute,
   VerbindenRoute: VerbindenRoute,
   DotwellKnownOauthAuthorizationServerRoute:
     DotwellKnownOauthAuthorizationServerRouteWithChildren,
@@ -1218,6 +1259,7 @@ const rootRouteChildren: RootRouteChildren = {
     DotwellKnownOauthProtectedResourceRouteWithChildren,
   ApiHealthRoute: ApiHealthRoute,
   CliArtifactRoute: CliArtifactRoute,
+  SetupPageRoute: SetupPageRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiSlackCommandsRoute: ApiSlackCommandsRoute,
   ApiSlackEventsRoute: ApiSlackEventsRoute,

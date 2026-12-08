@@ -94,3 +94,15 @@ export function skillBundle(serverVersion: string) {
     .digest("hex");
   return { version: `${serverVersion}.${digest}`, files };
 }
+
+/** The setup paths besides the shell one, served at `/setup/<name>.md`. */
+export const setupPages = ["mcp", "chat", "http", "more"] as const;
+export function readSetupPage(name: string) {
+  if (!(setupPages as readonly string[]).includes(name)) return undefined;
+  return readFileSync(new URL(`setup/${name}.md`, docsRoot()), "utf8");
+}
+
+/** The Slack app manifest the Slack guide points at. */
+export function readSlackManifest() {
+  return readFileSync(new URL("slack-manifest.yaml", docsRoot()), "utf8");
+}

@@ -18,7 +18,7 @@ type Snippet = { label: string; value: string };
  * page and the agents' playbook never disagree.
  */
 export function snippetsFrom(setup: string): Snippet[] {
-  const mcp = /(https?:\/\/[^\s)`]+\/mcp)(?![\w/])/.exec(setup)?.[1];
+  const mcp = /(https?:\/\/[^\s)`]+\/mcp)(?![\w/]|\.md)/.exec(setup)?.[1];
   const readonly = /(https?:\/\/[^\s)`]+\/mcp\/readonly)/.exec(setup)?.[1];
   const cli = /(curl -fsSL \S+\/install\.sh \| sh)/.exec(setup)?.[1];
   const powershell = /`(irm [^`]+\/install\.ps1 \| iex)`/.exec(setup)?.[1];
@@ -38,9 +38,14 @@ export function snippetsFrom(setup: string): Snippet[] {
 const setupQuery = {
   queryKey: ["setup.md"] as const,
   queryFn: async () => {
-    const response = await fetch("/setup.md");
-    if (!response.ok) throw new Error("setup");
-    return snippetsFrom(await response.text());
+    const pages = await Promise.all(
+      ["/setup.md", "/setup/mcp.md"].map(async (path) => {
+        const response = await fetch(path);
+        if (!response.ok) throw new Error("setup");
+        return response.text();
+      }),
+    );
+    return snippetsFrom(pages.join("\n"));
   },
   staleTime: Number.POSITIVE_INFINITY,
 };

@@ -32,7 +32,12 @@ export {
   writeTransaction,
 } from "./db/index.ts";
 export * as schema from "./db/schema.ts";
-export { readBundledDoc, skillBundle } from "./docs.ts";
+export {
+  readBundledDoc,
+  readSetupPage,
+  readSlackManifest,
+  skillBundle,
+} from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
