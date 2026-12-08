@@ -158,7 +158,7 @@ silent_exit() {
 
 command -v curl >/dev/null 2>&1 || silent_exit
 
-CFG_ROOT="\${XDG_CONFIG_HOME:-\$HOME/.config}/zack"
+CFG_ROOT="\${XDG_CONFIG_HOME:-$HOME/.config}/zack"
 PROFILE="\${ZACK_PROFILE:-default}"
 if [ "$PROFILE" = "default" ]; then
   CFG_FILE="$CFG_ROOT/config.json"
@@ -174,7 +174,7 @@ if [ -r "$CFG_FILE" ] && [ ! -L "$CFG_FILE" ]; then
 fi
 
 ENV_URL="\${ZACK_URL:-}"
-URL="\${ENV_URL:-\$SAVED_URL}"
+URL="\${ENV_URL:-$SAVED_URL}"
 URL="\${URL%/}"
 TOKEN="\${ZACK_TOKEN:-}"
 if [ -z "$TOKEN" ]; then
@@ -542,7 +542,11 @@ async function writeHookLedger(ledger: HookLedger | null) {
     await rm(path, { force: true });
     return;
   }
-  await writeJsonAtomic(path, ledger as unknown as Record<string, unknown>, 0o600);
+  await writeJsonAtomic(
+    path,
+    ledger as unknown as Record<string, unknown>,
+    0o600,
+  );
 }
 
 async function resolveConfigFile(configured: string): Promise<{
@@ -671,6 +675,20 @@ function removeExactEntry(
   return { next, removed: true };
 }
 
+/** Refuses before any write when a script Zack never wrote sits at its path. */
+async function assertScriptOwned(
+  scriptPath: string,
+  ledger: HookLedger | null,
+) {
+  const info = await lstat(scriptPath).catch((err: NodeJS.ErrnoException) =>
+    err.code === "ENOENT" ? null : Promise.reject(err),
+  );
+  if (!info || ledger?.scriptPath === scriptPath) return;
+  throw new Error(
+    `${scriptPath} exists and was not written by Zack. Move it away before running zack skills install --hooks.`,
+  );
+}
+
 export async function planSessionHooks(
   clients: readonly SkillSetClient[] = skillSetClients,
   options: HookOptions = {},
@@ -678,6 +696,7 @@ export async function planSessionHooks(
   assertHookPlatformSupported(options.platform);
   const scriptPath = hookScriptPath();
   const ledger = await readHookLedger().catch(() => null);
+  await assertScriptOwned(scriptPath, ledger);
   const entries = await Promise.all(
     clients.map(async (client): Promise<HookPlanEntry> => {
       const configPath = hookConfigPath(client);
@@ -789,10 +808,15 @@ export async function installSessionHooks(
           await rm(tempScript, { force: true });
         }
       }
-    } else {
-      // Pre-existing or locally modified script: preserve it untouched.
+    } else if (existingLedger && existingLedger.scriptPath === scriptPath) {
+      // Zack wrote this script and the person edited it since: keep their edit.
       scriptModified = true;
-      trackedScriptHash = existingLedger?.scriptHash ?? "";
+      trackedScriptHash = existingLedger.scriptHash;
+    } else {
+      // A script Zack never wrote: never adopt it and never point a harness at it.
+      throw new Error(
+        `${scriptPath} exists and was not written by Zack. Move it away before running zack skills install --hooks.`,
+      );
     }
   } else {
     throw new Error(
@@ -809,7 +833,8 @@ export async function installSessionHooks(
     const configPath = hookConfigPath(client);
     try {
       const { event, entry } = entryForClient(client, scriptPath);
-      const { data, existed, target, mode } = await readConfigObject(configPath);
+      const { data, existed, target, mode } =
+        await readConfigObject(configPath);
       const recorded = existingLedger?.clients[client];
 
       if (recorded) {
@@ -851,6 +876,11 @@ export async function installSessionHooks(
       }
 
       // First-time install for this client: never adopt or modify existing hooks.
+      if (hasExactEntry(data, event, entry)) {
+        // An identical entry Zack did not record: leave it, do not duplicate or own it.
+        results.push({ client, configPath, state: "current", entry });
+        continue;
+      }
       const next: Record<string, unknown> = { ...data };
       if (client === "cursor" && next.version === undefined) {
         next.version = 1;
@@ -897,7 +927,6 @@ export async function uninstallSessionHooks(
   results: HookApplyResult[];
 }> {
   assertHookPlatformSupported(options.platform);
-  const scriptPath = hookScriptPath();
   const ledger = await readHookLedger();
   const results: HookApplyResult[] = [];
 
@@ -924,7 +953,8 @@ export async function uninstallSessionHooks(
       continue;
     }
     try {
-      const { data, existed, target, mode } = await readConfigObject(configPath);
+      const { data, existed, target, mode } =
+        await readConfigObject(configPath);
       if (!existed) {
         delete nextClients[client];
         results.push({ client, configPath, state: "missing" });
