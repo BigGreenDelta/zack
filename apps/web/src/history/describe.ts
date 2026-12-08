@@ -71,13 +71,6 @@ function changedKeys(before: Snapshot | null, after: Snapshot | null) {
   );
 }
 
-/** A run start or finish changes the run and its task; the feed shows the run only. */
-export const inFeed = (event: HistoryEvent) =>
-  !(
-    event.entity === "task" &&
-    (event.op === "run.start" || event.op === "run.finish")
-  );
-
 /**
  * A one-line German summary of an audit event. The server's summaries are
  * English and describe the operation, not the change; this reads the event
