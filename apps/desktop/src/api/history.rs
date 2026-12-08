@@ -38,10 +38,11 @@ impl Http {
         )
     }
 
-    pub(super) fn revert_history(&self, id: &str) -> Result<Outcome> {
+    pub(super) fn revert_event(&mut self, id: &str) -> Result<()> {
         self.write("history.revert", json!({ "id": id }))
             .map_err(revert_error)?;
-        Ok(Outcome::default())
+        self.me = None;
+        Ok(())
     }
 }
 
