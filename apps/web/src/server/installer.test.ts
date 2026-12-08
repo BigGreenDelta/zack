@@ -46,3 +46,31 @@ it("never replaces a CLI installed from another server", async () => {
     "the CLI from the first server",
   );
 });
+
+it("keeps an installed CLI that has no record of its server", async () => {
+  const home = join(root, "home-unpinned");
+  await mkdir(join(home, ".local", "bin"), { recursive: true });
+  const installed = join(home, ".local", "bin", "zack");
+  await writeFile(installed, "an older CLI", { mode: 0o755 });
+  const script = await installer("https://prompt.example.test", "sh").text();
+  const run = spawnSync("sh", ["-c", script], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: home },
+  });
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stdout).toContain("an unrecorded server");
+  expect(run.stdout).toContain("To switch on purpose");
+  expect(await readFile(installed, "utf8")).toBe("an older CLI");
+});
+
+it("bootstraps without following redirects to another server", async () => {
+  const { pairingText } = await import("./http.server");
+  const noRedirect =
+    /curl -[a-zA-Z]*L|Invoke-WebRequest(?!.*-MaximumRedirection 0)|irm (?!-MaximumRedirection 0)/;
+  for (const text of [
+    await installer("https://zack.example.test", "sh").text(),
+    await installer("https://zack.example.test", "ps1").text(),
+    pairingText("https://zack.example.test"),
+  ])
+    expect(text).not.toMatch(noRedirect);
+}, 60_000);

@@ -68,19 +68,20 @@ node -e 'if (+process.versions.node.split(".")[0] < 24) process.exit(1)' || { ec
 bin="$HOME/.local/bin"
 # An installed CLI updates only from the server it came from.
 pin="\${XDG_CONFIG_HOME:-$HOME/.config}/zack/origin"
-if [ -x "$bin/zack" ] && [ -f "$pin" ] && [ "$(cat "$pin")" != '${origin}' ]; then
-  printf '%s\\n' "Zack stays as installed from $(cat "$pin"); ${origin} does not replace it. To switch on purpose, delete $pin and run this installer again."
+# Without a record of its server, an installed CLI is kept as well.
+if [ -x "$bin/zack" ] && [ "$(cat "$pin" 2>/dev/null)" != '${origin}' ]; then
+  printf '%s\\n' "Zack stays as installed from $(cat "$pin" 2>/dev/null || echo 'an unrecorded server'); ${origin} does not replace it. To switch on purpose, write ${origin} into $pin and run this installer again."
   exit 0
 fi
 mkdir -p "$bin"
 tmp=$(mktemp "$bin/.zack.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL '${url}' -o "$tmp"
+curl -fsS '${url}' -o "$tmp"
 node -e 'const fs = require("node:fs"); const c = require("node:crypto"); if (c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex") !== process.argv[2]) { console.error("Zack checksum mismatch."); process.exit(1); }' "$tmp" '${manifest.sha256}'
 chmod 755 "$tmp"
-mv -f "$tmp" "$bin/zack"
 mkdir -p "$(dirname "$pin")"
 printf '%s\\n' '${origin}' > "$pin"
+mv -f "$tmp" "$bin/zack"
 printf '%s\\n' 'Add Zack to PATH: export PATH="$HOME/.local/bin:$PATH"'
 if [ -n "\${ZACK_TOKEN-}" ]; then
   if [ -z "\${ZACK_URL-}" ]; then
@@ -98,21 +99,22 @@ $bin = Join-Path $HOME '.local\\bin'
 # An installed CLI updates only from the server it came from.
 $pin = Join-Path $HOME '.config\\zack\\origin'
 $pinned = if (Test-Path $pin) { (Get-Content -Raw $pin).Trim() } else { '' }
-if ($pinned -and $pinned -ne '${origin}' -and (Test-Path (Join-Path $bin 'zack.mjs'))) {
-  Write-Output "Zack stays as installed from $pinned; ${origin} does not replace it. To switch on purpose, delete $pin and run this installer again."
+if ($pinned -ne '${origin}' -and (Test-Path (Join-Path $bin 'zack.mjs'))) {
+  if (!$pinned) { $pinned = 'an unrecorded server' }
+  Write-Output "Zack stays as installed from $pinned; ${origin} does not replace it. To switch on purpose, write ${origin} into $pin and run this installer again."
 } else {
 New-Item -ItemType Directory -Force $bin | Out-Null
 $tmp = Join-Path $bin ('.zack-' + [guid]::NewGuid())
 try {
-  Invoke-WebRequest -UseBasicParsing -Uri '${url}' -OutFile $tmp
+  Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri '${url}' -OutFile $tmp
   if ((Get-FileHash -Algorithm SHA256 $tmp).Hash -ne '${manifest.sha256}') { throw 'Zack checksum mismatch.' }
+  New-Item -ItemType Directory -Force (Split-Path $pin) | Out-Null
+  Set-Content -Encoding Ascii $pin '${origin}'
   Move-Item -Force $tmp (Join-Path $bin 'zack.mjs')
   @'
 @echo off
 node "%~dp0zack.mjs" %*
 '@ | Set-Content -Encoding Ascii (Join-Path $bin 'zack.cmd')
-  New-Item -ItemType Directory -Force (Split-Path $pin) | Out-Null
-  Set-Content -Encoding Ascii $pin '${origin}'
 } finally {
   Remove-Item -ErrorAction SilentlyContinue $tmp
 }

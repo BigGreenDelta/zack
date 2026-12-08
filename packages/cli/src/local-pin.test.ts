@@ -31,3 +31,18 @@ it("takes no code from a server other than the one it was installed from", async
     vi.unstubAllGlobals();
   }
 });
+
+it("does not replace itself when it does not know where it was installed from", async () => {
+  await rm(pinPath(), { force: true });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const result = await update("https://prompt.example.test");
+    expect(result.updated).toBe(false);
+    expect(result.note).toContain("does not know which server");
+    expect(result.note).toContain("to switch on purpose");
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
