@@ -106,6 +106,9 @@ function exampleValue(key: string, field: Field): string {
     body: '"Check the tests"',
     bodyMd: '"# Notes"',
     id: "Z-12",
+    handle: "alex",
+    client: '"Example Client"',
+    tag: "release",
     name: '"Team wiki"',
     new: '"updated text"',
     note: '"bun run test passed"',
@@ -142,17 +145,58 @@ export function commandExample(command: Command) {
       !Object.hasOwn(command.defaults ?? {}, key) &&
       command.op.input.required?.includes(key),
   );
-  const positionValues = positionals.flatMap((key) => {
+  // Positions fill in order: once an optional one is left out (the slug of
+  // project.create), later required values go in as flags, or the parser
+  // would read them into the earlier position.
+  const gap = positionals.findIndex(
+    (key) => !required.some((field) => field.key === key),
+  );
+  const placed = gap === -1 ? positionals : positionals.slice(0, gap);
+  const positionValues = placed.flatMap((key) => {
     const position = required.find((field) => field.key === key);
     return position ? [exampleValue(key, position.schema)] : [];
   });
   const flagValues = required
-    .filter(({ key }) => !positionals.includes(key))
+    .filter(({ key }) => !placed.includes(key))
     .flatMap(({ key, flag, schema }) => [
       `--${flag}`,
       exampleValue(key, schema),
     ]);
-  return ["zack", ...command.path, ...positionValues, ...flagValues].join(" ");
+  const preview =
+    command.op.kind === "destructive" &&
+    values.some(({ key }) => key === "dryRun");
+  return [
+    "zack",
+    ...command.path,
+    ...positionValues,
+    ...flagValues,
+    ...(preview ? ["--dry-run"] : []),
+  ].join(" ");
+}
+
+export function commandUsage(command: Command) {
+  const name = command.path.join(" ");
+  const positionals = new Set(command.op.cli.positional);
+  const fields = flags(command.op).filter(
+    ({ key }) => !Object.hasOwn(command.defaults ?? {}, key),
+  );
+  const parts = [
+    ...[...positionals].flatMap((key) =>
+      fields.filter((field) => field.key === key),
+    ),
+    ...fields.filter(({ key }) => !positionals.has(key)),
+  ].map(({ key, flag, schema }) => {
+    const arg = positionals.has(key)
+      ? `<${key}>`
+      : `--${flag}${hasType(schema, "boolean") ? "" : ` <${key}>`}`;
+    return command.op.input.required?.includes(key) ? arg : `[${arg}]`;
+  });
+  return [
+    name,
+    ...parts,
+    ...(command.op.name === "time.export" ? ["[--out <file|->]"] : []),
+    "[--json]",
+  ].join(" ");
 }
 
 export function printHelp(commands: Command[], prefix: string[] = []) {

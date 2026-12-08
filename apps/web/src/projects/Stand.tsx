@@ -36,7 +36,7 @@ export function StandSnippet({
   return (
     <p
       className={cx(
-        "flex min-w-0 items-center gap-1.5 text-meta max-sm:line-clamp-2 max-sm:block",
+        "flex min-w-0 items-center gap-1.5 text-meta max-sm:line-clamp-2",
         fade[state],
         className,
       )}

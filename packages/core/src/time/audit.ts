@@ -27,6 +27,7 @@ import {
   calculations,
   type EntryRow,
   entryView,
+  filterFields,
   queryEntries,
 } from "./entries.ts";
 import { period, periodFields } from "./workflow.ts";
@@ -143,6 +144,7 @@ async function peopleInScope(ctx: RunContext, actorId?: string) {
       name: s.actor.name,
       dailyCapacityMinutes: s.actor.dailyCapacityMinutes,
       disabledAt: s.actor.disabledAt,
+      removedAt: s.actor.removedAt,
     })
     .from(s.actor)
     .where(
@@ -455,8 +457,13 @@ export const audit = defineOp({
   name: "time.audit",
   kind: "read",
   summary: "Find recording anomalies, policy exceptions and gaps.",
-  input: z.strictObject({ ...periodFields, actor: actorRef.optional() }),
-  async handler(ctx, { from, to, actor }) {
+  input: z.strictObject({
+    ...periodFields,
+    actor: actorRef.optional(),
+    tasks: filterFields.tasks,
+    projects: filterFields.projects,
+  }),
+  async handler(ctx, { from, to, actor, tasks, projects }) {
     const me = await humanActor(ctx);
     const selected = actor
       ? await subject(ctx, actor)
@@ -471,17 +478,35 @@ export const audit = defineOp({
       ...bounds,
       actorIds: people.map(({ id }) => id),
     });
+    const findings = await inspect(
+      ctx,
+      await settings(ctx),
+      bounds,
+      people,
+      entries,
+    );
+    const matching =
+      tasks || projects
+        ? new Set(
+            (
+              await queryEntries(ctx, {
+                ...bounds,
+                actorIds: people.map(({ id }) => id),
+                tasks,
+                projects,
+              })
+            ).map(({ entry }) => entry.id),
+          )
+        : undefined;
     return {
       from,
       to,
       timezone: timezone(ctx),
-      findings: await inspect(
-        ctx,
-        await settings(ctx),
-        bounds,
-        people,
-        entries,
-      ),
+      findings: matching
+        ? findings.filter(({ entries }) =>
+            entries.some((id) => matching.has(id)),
+          )
+        : findings,
     };
   },
 });
@@ -508,6 +533,9 @@ export const overview = defineOp({
           .where(eq(s.timeWeek.state, "submitted")),
       ]);
     const findings = await inspect(ctx, config, bounds, people, entries);
+    const activePending = pending.filter((week) =>
+      people.some(({ id, removedAt }) => id === week.actorId && !removedAt),
+    );
     const days = dates(ctx, bounds);
     const totals = (select: EntryRow[]) =>
       select.reduce(
@@ -532,36 +560,38 @@ export const overview = defineOp({
       from,
       to,
       currency: config.currency,
-      people: people.map((person) => {
-        const values = totals(
-          entries.filter((row) => row.person.id === person.id),
-        );
-        const active = running.find((row) => row.person.id === person.id);
-        const last = firstAndLast.get(person.id)?.last;
-        return {
-          ...person,
-          ...values,
-          billableShare: values.seconds
-            ? values.billableSeconds / values.seconds
-            : 0,
-          capacitySeconds:
-            days.filter(
-              (day) =>
-                config.workdays.includes(weekday(day)) &&
-                (!person.disabledAt ||
-                  day < dayAt(person.disabledAt, timezone(ctx))),
-            ).length * capacity(config, person),
-          daysWithoutTime: findings
-            .filter(
-              (finding) =>
-                finding.kind === "missing_day" &&
-                finding.people.includes(person.handle),
-            )
-            .map((finding) => finding.date),
-          currentTimer: active ? entryView(ctx, config, active, true) : null,
-          lastActivity: last ? iso(last) : null,
-        };
-      }),
+      people: people
+        .filter(({ removedAt }) => !removedAt)
+        .map(({ removedAt: _, ...person }) => {
+          const values = totals(
+            entries.filter((row) => row.person.id === person.id),
+          );
+          const active = running.find((row) => row.person.id === person.id);
+          const last = firstAndLast.get(person.id)?.last;
+          return {
+            ...person,
+            ...values,
+            billableShare: values.seconds
+              ? values.billableSeconds / values.seconds
+              : 0,
+            capacitySeconds:
+              days.filter(
+                (day) =>
+                  config.workdays.includes(weekday(day)) &&
+                  (!person.disabledAt ||
+                    day < dayAt(person.disabledAt, timezone(ctx))),
+              ).length * capacity(config, person),
+            daysWithoutTime: findings
+              .filter(
+                (finding) =>
+                  finding.kind === "missing_day" &&
+                  finding.people.includes(person.handle),
+              )
+              .map((finding) => finding.date),
+            currentTimer: active ? entryView(ctx, config, active, true) : null,
+            lastActivity: last ? iso(last) : null,
+          };
+        }),
       projects: [
         ...new Map(
           [...projects, ...entries.flatMap((row) => row.project ?? [])].map(
@@ -595,8 +625,8 @@ export const overview = defineOp({
         ),
       })),
       openFindings: findings.length,
-      weeksAwaitingApproval: pending.length,
-      pendingWeeks: pending
+      weeksAwaitingApproval: activePending.length,
+      pendingWeeks: activePending
         .map((week) => ({
           id: week.id,
           week: week.week,

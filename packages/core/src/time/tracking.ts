@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { conflict, validation } from "../errors.ts";
+import { conflict, forbidden, validation } from "../errors.ts";
 import { defineOp } from "../ops/define.ts";
+import { Deletion, dryRun } from "../ops/deletion.ts";
 import {
   actorRef,
   date,
@@ -14,12 +15,14 @@ import {
 import { transition } from "../ops/tasks.ts";
 import {
   checkEditable,
+  humanActor,
   isTimeOwner,
   linkedWeek,
   settings,
   subject,
 } from "./access.ts";
 import {
+  dayAt,
   duration,
   iso,
   midnight,
@@ -28,6 +31,7 @@ import {
   timeBound,
   timezone,
 } from "./calendar.ts";
+import { protectTime } from "./deletion.ts";
 import {
   entryView,
   getEntry,
@@ -55,7 +59,10 @@ const tags = z
   .optional()
   .describe("Time entry tags.");
 const placementFields = {
-  task: taskRef.nullable().optional(),
+  task: taskRef
+    .nullable()
+    .optional()
+    .describe("Task number. Its project is used when project is omitted."),
   project: projectRef.nullable().optional(),
   description: description.optional(),
   billable: z.boolean().optional().describe("Whether the time is billable."),
@@ -72,7 +79,8 @@ const at = datetime
 const startTimer = defineOp({
   name: "time.start",
   kind: "write",
-  summary: "Start a timer and stop the previous timer for that person.",
+  summary:
+    "Start a timer for your human owner by default, stopping their previous timer.",
   positional: ["task"],
   input: z.strictObject({
     ...placementFields,
@@ -208,14 +216,26 @@ const active = defineOp({
 const add = defineOp({
   name: "time.add",
   kind: "write",
-  summary: "Add a completed manual time entry.",
+  summary: "Log completed work for your human owner by default.",
   input: z.strictObject({
     ...placementFields,
     actor: actorField,
-    date: date.optional().describe("Local day, starting at midnight."),
-    start: datetime.optional(),
-    end: datetime.optional(),
-    duration: duration.optional(),
+    date: date
+      .optional()
+      .describe(
+        "Pass either date or start. With duration, today ends now and past dates start at local midnight.",
+      ),
+    start: datetime
+      .optional()
+      .describe("Explicit start timestamp. Pass either start or date."),
+    end: datetime
+      .optional()
+      .describe("Explicit end timestamp. Pass either end or duration."),
+    duration: duration
+      .optional()
+      .describe(
+        "Duration in minutes or as 1h 30m. Pass either duration or end.",
+      ),
   }),
   async handler(
     ctx,
@@ -233,21 +253,35 @@ const add = defineOp({
     },
   ) {
     if (Boolean(date) === Boolean(start))
-      validation("Pass either date or start.");
+      validation(
+        "Pass either date or start.",
+        "A duration alone needs a local date or an explicit start timestamp.",
+      );
     if (Boolean(end) === (duration !== undefined))
       validation("Pass either end or duration.");
     const person = await subject(ctx, actor, true);
     const config = await settings(ctx);
     const target = await placement(ctx, project, task);
-    const startedAt = start
-      ? iso(start)
-      : iso(midnight(date as string, timezone(ctx)));
+    const zone = timezone(ctx);
+    const seconds =
+      duration === undefined ? undefined : parseDuration(duration);
+    const dateStart = date === undefined ? undefined : midnight(date, zone);
+    const endsNow = date === dayAt(ctx.now, zone) && seconds !== undefined;
+    const startAt = start ? Date.parse(start) : (dateStart as number);
+    const actualStart = endsNow
+      ? ctx.now.getTime() - (seconds as number) * 1000
+      : startAt;
+    if (dateStart !== undefined && actualStart < dateStart)
+      validation(
+        "The duration does not fit between local midnight and now.",
+        "Use an explicit start timestamp to log work from an earlier day.",
+      );
+    const startedAt = iso(actualStart);
     const endedAt = end
       ? iso(end)
-      : iso(
-          Date.parse(startedAt) +
-            1000 * parseDuration(duration as string | number),
-        );
+      : endsNow
+        ? stamp(ctx)
+        : iso(actualStart + (seconds as number) * 1000);
     const entry = await createEntry(ctx, config, person, target.project, {
       taskId: target.task?.id ?? null,
       description: description ?? "",
@@ -258,7 +292,40 @@ const add = defineOp({
       recordedManually: true,
       source: ctx.actor.kind === "agent" ? "agent" : "manual",
     });
-    return (await viewEntries(ctx, [entry], config, await isTimeOwner(ctx)))[0];
+    const overlaps = (
+      await queryEntries(ctx, {
+        actorIds: [person.id],
+        start: Date.parse(startedAt),
+        end: Date.parse(endedAt),
+      })
+    ).filter(({ entry: other }) => other.id !== entry.id);
+    const [saved] = await viewEntries(
+      ctx,
+      [entry],
+      config,
+      await isTimeOwner(ctx),
+    );
+    return {
+      ...saved,
+      ...(overlaps.length
+        ? {
+            warnings: [
+              {
+                kind: "overlap" as const,
+                message:
+                  "Recorded as requested. This entry overlaps the following entries.",
+                entries: overlaps.map(({ entry: other, task }) => ({
+                  id: other.id,
+                  startedAt: other.startedAt,
+                  endedAt: other.endedAt,
+                  task: task ? `Z-${task.num}` : null,
+                  description: other.description,
+                })),
+              },
+            ],
+          }
+        : {}),
+    };
   },
 });
 const update = defineOp({
@@ -331,12 +398,18 @@ const remove = defineOp({
   kind: "destructive",
   summary: "Delete a time entry.",
   positional: ["id"],
-  input: z.strictObject({ id }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id, dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const entry = await getEntry(ctx, id);
-    await checkEditable(ctx, entry, await settings(ctx));
-    await ctx.audit.remove("time_entry", entry);
-    return { id };
+    const person = await humanActor(ctx);
+    if (entry.actorId !== person.id && person.role !== "owner")
+      forbidden("Ask the workspace owner to remove another person's time.");
+    await protectTime(ctx, [entry]);
+    if (ctx.actor.kind === "agent" && entry.createdBy !== ctx.actor.id)
+      forbidden("Agents may remove only the entries they recorded.");
+    const plan = new Deletion(ctx, id, dryRun);
+    plan.remove("time_entry", [entry]);
+    return plan.finish("Deleted time entry.");
   },
 });
 const split = defineOp({
@@ -389,7 +462,12 @@ const list = defineOp({
   kind: "read",
   summary: "List time entries, newest first.",
   input: z.strictObject({
-    actor: actorField,
+    actor: z
+      .union([actorRef, z.literal("*")])
+      .optional()
+      .describe(
+        "Person handle; defaults to your human identity. * requests everyone and requires team-list access.",
+      ),
     from: timeBound.optional(),
     to: timeBound.optional(),
     project: projectRef.optional(),
@@ -430,19 +508,24 @@ const list = defineOp({
       ...filters
     },
   ) {
+    const money = await isTimeOwner(ctx);
+    if (actor === "*" && ctx.actor.kind !== "human" && !money)
+      forbidden(
+        "Ask a human with team access to list everyone, or omit actor to list your own entries.",
+      );
+    const person = actor === "*" ? undefined : await subject(ctx, actor);
     const rows = await queryEntries(ctx, {
       ...filters,
       entryIds: ids,
       onlyFinished: finishedOnly,
       ...range(timezone(ctx), from, to),
       limit: limit + 1,
-      actors: actor ? [actor] : undefined,
+      actorIds: person ? [person.id] : undefined,
       projects: project ? [project] : undefined,
       clients: client ? [client] : undefined,
       tasks: task ? [task] : undefined,
     });
     const config = await settings(ctx);
-    const money = await isTimeOwner(ctx);
     return {
       entries: rows
         .slice(0, limit)

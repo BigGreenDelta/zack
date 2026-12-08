@@ -7,17 +7,25 @@ import { createIsomorphicFn } from "@tanstack/react-start";
 import type {
   Envelope,
   ErrorCode,
+  ErrorDetails,
   OpInput,
   OpName,
   OpOutput,
 } from "@zack/core";
 import { useEffect } from "react";
+import { translateError } from "./errors";
 import { serverOp } from "./server-op";
 
 export const createQueryClient = () =>
   new QueryClient({
     defaultOptions: {
-      queries: { staleTime: 30_000, retry: 1 },
+      queries: {
+        staleTime: 30_000,
+        // A missing task or a refused request stays that way: say so at once.
+        retry: (count, error) =>
+          count < 1 &&
+          !(error instanceof ApiError && error.code !== "internal"),
+      },
       mutations: { retry: 0 },
     },
   });
@@ -27,6 +35,7 @@ export class ApiError extends Error {
     public code: ErrorCode,
     message: string,
     public hint?: string,
+    public details?: ErrorDetails,
   ) {
     super(message);
   }
@@ -80,6 +89,7 @@ export async function opWithEvents<N extends OpName>(
       result.error.code,
       result.error.message,
       result.error.hint,
+      { blockers: result.error.blockers, next: result.error.next },
     );
   return { data: result.data as OpOutput<N>, events: result.events ?? [] };
 }
@@ -96,20 +106,13 @@ export const opQuery = <N extends OpName>(name: N, input: OpInput<N>) =>
   });
 
 /**
- * German text for an error from `op`. The server answers in English; the
- * text-limit messages it uses are translated, anything else is shown as sent.
+ * German text for an error from `op`, for people. See `translateError`.
  */
 export function errorText(error: unknown) {
-  if (!(error instanceof ApiError)) return "Etwas ist schiefgelaufen.";
-  const long = /^Too long: (\d+)\/(\d+)\./.exec(error.message);
-  if (long)
-    return error.hint?.startsWith("Rewrite")
-      ? `Zu lang: ${long[1]}/${long[2]} Zeichen. Als höchstens 4 Stichpunkte schreiben.`
-      : `Zu lang: ${long[1]}/${long[2]} Zeichen. Bitte kürzen.`;
-  if (error.message.startsWith("Too much prose"))
-    return "Zu viel Fließtext. Als höchstens 4 Stichpunkte schreiben.";
-  if (error.code === "unauthorized") return "Bitte neu anmelden.";
-  return error.message;
+  if (error instanceof ApiError)
+    return translateError(error.code, error.message, error.hint);
+  if (error instanceof Error) return translateError("internal", error.message);
+  return "Etwas ist schiefgelaufen. Versuch es gleich noch mal.";
 }
 
 /**

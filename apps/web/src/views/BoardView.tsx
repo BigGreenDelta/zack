@@ -140,7 +140,7 @@ export function BoardView({ filter }: ViewProps) {
 
   return (
     <div className="-mx-4 overflow-x-auto px-4 pb-4 sm:-mx-8 sm:px-8">
-      <div className="grid min-w-[1000px] grid-cols-4 gap-3">
+      <div className="grid min-w-[880px] grid-cols-4 gap-3">
         {columns.map((column) => (
           <BoardColumn
             key={column}

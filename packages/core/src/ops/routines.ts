@@ -4,6 +4,7 @@ import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
   checkText,
@@ -100,7 +101,7 @@ async function checkRoutine(
 }
 const create = defineOp({
   name: "routine.create",
-  summary: "Schedule a recurring task in Europe/Berlin.",
+  summary: "Schedule in Berlin time. Agent-written templates create drafts.",
   kind: "write",
   positional: ["title"],
   input: fields,
@@ -140,7 +141,8 @@ export function routineSuggestionInput(input: s.Snapshot, changed: string[]) {
 
 export const routineUpdate = defineOp({
   name: "routine.update",
-  summary: "Edit a routine or its schedule.",
+  summary:
+    "Edit a routine. Agent edits to another actor’s routine need review.",
   kind: "write",
   positional: ["id"],
   input: fields.partial().extend({ id: recordId }),
@@ -202,21 +204,20 @@ export const routineUpdate = defineOp({
     });
   },
 });
-function lifecycle<
-  const N extends "routine.pause" | "routine.resume" | "routine.remove",
->(name: N, summary: string) {
+function lifecycle<const N extends "routine.pause" | "routine.resume">(
+  name: N,
+  summary: string,
+) {
   return defineOp({
     name,
     summary,
-    kind: name === "routine.remove" ? "destructive" : "write",
+    kind: "write",
     positional: ["id"],
     input: z.strictObject({ id: recordId }),
     async handler(ctx, { id }) {
       const row = await getRoutine(ctx, id);
       requireProtectedRemoval(ctx, { textBy: row.scheduledBy });
       const at = stamp(ctx);
-      if (name === "routine.remove")
-        return ctx.audit.update("routine", row, { removedAt: at });
       if (name === "routine.pause")
         return row.pausedAt
           ? row
@@ -422,7 +423,7 @@ const runs = defineOp({
 });
 const run = defineOp({
   name: "routine.run",
-  summary: "Run a routine now, including while paused.",
+  summary: "Run now even if paused. Skip while its last task remains open.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({ id: recordId }),
@@ -430,12 +431,42 @@ const run = defineOp({
     return makeRun(ctx, await getRoutine(ctx, id), null);
   },
 });
+const remove = defineOp({
+  name: "routine.remove",
+  summary:
+    "Remove a routine and keep its existing run history. Preview with dryRun.",
+  kind: "destructive",
+  positional: ["id"],
+  input: z.strictObject({ id: recordId, dryRun }),
+  async handler(ctx, { id, dryRun }) {
+    const row = await getRoutine(ctx, id);
+    requireProtectedRemoval(ctx, { textBy: row.scheduledBy });
+    const plan = new Deletion(ctx, id, dryRun);
+    let result = row;
+    plan.add("deleted", "routine", [row.title], async () => {
+      result = await ctx.audit.update("routine", row, {
+        removedAt: stamp(ctx),
+      });
+    });
+    const runs = await ctx.db.query.routineRun.findMany({
+      where: eq(s.routineRun.routineId, id),
+      columns: { id: true },
+    });
+    plan.add(
+      "kept",
+      "routine_run",
+      runs.map(({ id }) => id),
+    );
+    const preview = await plan.finish("Removed routine.");
+    return { ...result, ...preview };
+  },
+});
 export const routineOps = [
   create,
   routineUpdate,
   lifecycle("routine.pause", "Pause a routine."),
   lifecycle("routine.resume", "Resume a routine."),
-  lifecycle("routine.remove", "Remove a routine."),
+  remove,
   list,
   runs,
   run,

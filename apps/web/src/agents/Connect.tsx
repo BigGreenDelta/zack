@@ -22,10 +22,15 @@ export function snippetsFrom(setup: string): Snippet[] {
   const readonly = /(https?:\/\/[^\s)`]+\/mcp\/readonly)/.exec(setup)?.[1];
   const cli = /`(curl -fsSL [^`]+\/install\.sh \| sh)`/.exec(setup)?.[1];
   const powershell = /`(irm [^`]+\/install\.ps1 \| iex)`/.exec(setup)?.[1];
+  const skills = /`(ZACK_URL=[^`]+ zack skills install)`/.exec(setup)?.[1];
   return [
     mcp && { label: "MCP (Streamable HTTP)", value: mcp },
     readonly && { label: "MCP nur lesen", value: readonly },
     cli && { label: "CLI installieren (macOS, Linux)", value: cli },
+    skills && {
+      label: "Zack-Skill für Claude Code, Codex und Cursor installieren",
+      value: skills,
+    },
     powershell && { label: "CLI installieren (Windows)", value: powershell },
   ].filter((s): s is Snippet => Boolean(s));
 }

@@ -26,7 +26,11 @@ import { elapsed, iso, spanEnd, timezone } from "./calendar.ts";
 import { clientRef, getClient } from "./master.ts";
 
 const array = <T extends z.ZodType>(item: T, description: string) =>
-  z.array(item).min(1).max(500).optional().describe(description);
+  z
+    .union([z.array(item).min(1).max(500), item])
+    .transform((value) => (Array.isArray(value) ? value : [value]))
+    .optional()
+    .describe(description);
 export const filterFields = {
   actors: array(actorRef, "Include only these people by handle."),
   projects: array(projectRef, "Include only these projects by slug."),
@@ -75,6 +79,7 @@ export async function queryEntries(ctx: OpContext, f: Filters = {}) {
         id: s.actor.id,
         handle: s.actor.handle,
         name: s.actor.name,
+        removedAt: s.actor.removedAt,
         dailyCapacityMinutes: s.actor.dailyCapacityMinutes,
       },
       email: sql<
@@ -287,7 +292,10 @@ export function validateInterval(
     start > ctx.now.getTime() ||
     (endedAt && Date.parse(endedAt) > ctx.now.getTime())
   )
-    validation("Choose a start and end at or before the current time.");
+    validation(
+      `Start ${startedAt}${endedAt ? `, end ${endedAt}` : ""}, server time ${ctx.now.toISOString()}.`,
+      "Choose a start and end at or before the current time.",
+    );
   if (endedAt && Date.parse(endedAt) <= start)
     validation("Choose an end after the start.");
 }

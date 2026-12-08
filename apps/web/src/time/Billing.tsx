@@ -68,6 +68,7 @@ export function BillingView({ today }: { today: string }) {
   const query = useQuery({
     ...opQuery("time.list", {
       ...range.range,
+      actor: "*",
       billable: true,
       invoiced: false,
       client: customer || undefined,

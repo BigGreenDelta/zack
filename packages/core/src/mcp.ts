@@ -1,6 +1,8 @@
 import { type JsonSchemaType, McpServer } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
-import { errorText, groupedTools, resultText } from "./tools.ts";
+import { OpError } from "./errors.ts";
+import { formatResult } from "./output.ts";
+import { errorText, groupedTools, mcpFieldInstructions } from "./tools.ts";
 
 export const zackVersion = "1.0.0";
 
@@ -13,8 +15,7 @@ export function createZackMcp(
   const server = new McpServer(
     { name: "zack", version },
     {
-      instructions:
-        'Use zack_docs with action "list" for help or action "get" with a guide name such as "asse", "ideen", "time" or "operations".',
+      instructions: `Start with zack_prime (action "prime", since "last"). Use zack_docs with action "list" for guides, or "get" and name "skill" for session habits. ${mcpFieldInstructions}`,
     },
   );
   for (const tool of groupedTools(
@@ -52,22 +53,27 @@ export function createZackMcp(
           );
           const data = await invoke(op.name, input);
           const structuredContent = JSON.parse(JSON.stringify({ data }));
-          const text =
-            op.name === "docs.get" &&
-            data &&
-            typeof data === "object" &&
-            "markdown" in data &&
-            typeof data.markdown === "string"
-              ? data.markdown
-              : resultText(data, op.summary);
+          const text = formatResult(op.name, data, { compact: true });
           return {
             structuredContent,
             content: [{ type: "text", text }],
           };
         } catch (error) {
+          const failure =
+            error instanceof OpError
+              ? error
+              : new OpError("internal", "An internal error occurred.");
           return {
             isError: true,
-            content: [{ type: "text", text: errorText(error) }],
+            structuredContent: {
+              error: {
+                code: failure.code,
+                message: failure.message,
+                hint: failure.hint,
+                ...failure.details,
+              },
+            },
+            content: [{ type: "text", text: errorText(failure) }],
           };
         }
       },

@@ -8,7 +8,14 @@
 export type ShortcutDef = {
   keys: readonly string[];
   label: string;
-  group: "Allgemein" | "Navigation" | "Liste" | "Aufgabe" | "Inbox" | "Wiki";
+  group:
+    | "Allgemein"
+    | "Navigation"
+    | "Liste"
+    | "Aufgabe"
+    | "Inbox"
+    | "Wiki"
+    | "Projekte und Agents";
   /** Also fires while typing in an input. */
   inInputs?: boolean;
   /** Fires repeatedly while the key is held. */
@@ -43,6 +50,7 @@ export const shortcuts = {
   "nav.zeit": { keys: ["g z"], label: "Zeit", group: "Navigation" },
   "nav.heute": { keys: ["g h"], label: "Heute", group: "Navigation" },
   "nav.inbox": { keys: ["g i"], label: "Inbox", group: "Navigation" },
+  "nav.pinnwand": { keys: ["g n"], label: "Pinnwand", group: "Navigation" },
   "nav.backlog": { keys: ["g b"], label: "Backlog", group: "Navigation" },
   "nav.projekte": { keys: ["g p"], label: "Projekte", group: "Navigation" },
   "nav.asse": { keys: ["g s"], label: "Asse", group: "Navigation" },
@@ -51,6 +59,7 @@ export const shortcuts = {
   "nav.team": { keys: ["g t"], label: "Team", group: "Navigation" },
   "nav.wiki": { keys: ["g w"], label: "Wiki", group: "Navigation" },
   "nav.verlauf": { keys: ["g v"], label: "Verlauf", group: "Navigation" },
+  "nav.agents": { keys: ["g k"], label: "Agents", group: "Navigation" },
 
   "list.down": {
     keys: ["j", "ArrowDown"],
@@ -98,7 +107,11 @@ export const shortcuts = {
   },
 
   "inbox.accept": { keys: ["ArrowRight"], label: "Annehmen", group: "Inbox" },
-  "inbox.later": { keys: ["ArrowLeft"], label: "Später", group: "Inbox" },
+  "inbox.later": {
+    keys: ["ArrowLeft"],
+    label: "Später oder überspringen",
+    group: "Inbox",
+  },
   "inbox.pass": { keys: ["ArrowUp"], label: "Weitergeben", group: "Inbox" },
   "inbox.drop": {
     keys: ["ArrowDown"],
@@ -110,12 +123,16 @@ export const shortcuts = {
   "alle.board": { keys: ["g o"], label: "Alle: Board", group: "Navigation" },
   "alle.table": { keys: ["g e"], label: "Alle: Tabelle", group: "Navigation" },
   "alle.graph": { keys: ["g r"], label: "Alle: Graph", group: "Navigation" },
-  "agent.new": { keys: ["n"], label: "Neuer Agent", group: "Allgemein" },
+  "agent.new": {
+    keys: ["n"],
+    label: "Neuer Agent (auf Agents)",
+    group: "Projekte und Agents",
+  },
 
   "project.new": {
     keys: ["Shift+N"],
-    label: "Neues Projekt",
-    group: "Allgemein",
+    label: "Neues Projekt (auf Projekte)",
+    group: "Projekte und Agents",
   },
   "project.tab": {
     keys: ["1", "2", "3"],
@@ -134,7 +151,11 @@ export const shortcuts = {
     label: "Transkript ablegen",
     group: "Allgemein",
   },
-  "wiki.new": { keys: ["n"], label: "Neues Dokument", group: "Wiki" },
+  "wiki.new": {
+    keys: ["n"],
+    label: "Neues Dokument (im Wiki)",
+    group: "Wiki",
+  },
   "wiki.save": {
     keys: ["$mod+s"],
     label: "Jetzt speichern",

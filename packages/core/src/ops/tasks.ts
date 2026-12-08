@@ -1,12 +1,23 @@
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { agentCommentRule } from "../rules.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import { humanAssignment } from "./dispatch-policy.ts";
 import {
   actorRef,
@@ -24,6 +35,7 @@ import {
   ideaRef,
   limit,
   notify,
+  offset,
   options,
   owner,
   projectRef,
@@ -34,6 +46,7 @@ import {
   taskRef,
   title,
   today,
+  workspaceUrl,
 } from "./fields.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
@@ -100,6 +113,7 @@ const listInput = z.strictObject({
     .optional()
     .describe("Only tasks linked to this experiment."),
   limit,
+  offset,
 });
 type Details = z.output<z.ZodObject<typeof details>>;
 
@@ -348,7 +362,8 @@ export async function listTasks(
       ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
       s.task.num,
     )
-    .limit(input.limit ?? 100);
+    .limit(input.limit ?? 100)
+    .offset(input.offset ?? 0);
   const entries = await queryEntries(ctx, {
     taskIds: cards.map((card) => card.id),
   });
@@ -395,12 +410,14 @@ export async function transition(
   if (task.status === "review" && next === "done" && action !== "approve")
     conflict("Use task.approve to finish work in review.");
   if (next === "done" && ctx.actor.kind === "agent") {
-    const [managed] = await ctx.db
-      .select({ id: s.agentRun.id })
-      .from(s.agentRun)
-      .where(eq(s.agentRun.taskId, task.id))
-      .limit(1);
-    if (managed) conflict("Dispatched tasks require human approval.");
+    const dispatched = await ctx.db.query.event.findFirst({
+      columns: { id: true },
+      where: and(
+        eq(s.event.op, "run.start"),
+        sql`${s.event.after}->>'taskId' = ${task.id}`,
+      ),
+    });
+    if (dispatched) conflict("Dispatched tasks require human approval.");
   }
   if (next === "done" && task.weight === "big" && action !== "approve")
     next = "review";
@@ -409,6 +426,13 @@ export async function transition(
     (assigneeId === undefined || assigneeId === task.assigneeId)
   )
     return task;
+  const recipient = assigneeId === undefined ? task.assigneeId : assigneeId;
+  if (recipient && next !== "done" && next !== "trash") {
+    const former = await ctx.db.query.actor.findFirst({
+      where: and(eq(s.actor.id, recipient), isNotNull(s.actor.removedAt)),
+    });
+    if (former) assigneeId = null;
+  }
   if (next === "done") await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
@@ -486,7 +510,7 @@ async function transferExpiryCards(ctx: RunContext, task: Task) {
 
 const create = defineOp({
   name: "task.create",
-  summary: "Create a task.",
+  summary: "Create a task. Agent follow-ups default to drafts.",
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
@@ -501,18 +525,27 @@ const create = defineOp({
       .optional()
       .describe("Initial status (default todo)."),
   }),
-  handler: createTask,
+  async handler(ctx, input) {
+    const task = await createTask(ctx, input);
+    return { ...task, url: workspaceUrl(ctx, `/?t=${task.num}`) };
+  },
 });
 const get = defineOp({
   name: "task.get",
-  summary: "Get a task and its links.",
+  summary: "Get task details, links and five latest comments.",
   kind: "read",
   positional: ["id"],
   input: byId,
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
     const [card] = await ctx.db
-      .select(taskCardFields)
+      .select({
+        ...taskCardFields,
+        assigneeName: assignee.name,
+        assigneeRemovedAt: assignee.removedAt,
+        creatorName: creator.name,
+        creatorRemovedAt: creator.removedAt,
+      })
       .from(s.task)
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -558,11 +591,25 @@ const get = defineOp({
       .from(s.routineRun)
       .innerJoin(s.routine, eq(s.routineRun.routineId, s.routine.id))
       .where(eq(s.routineRun.taskId, task.id));
+    const comments = await ctx.db
+      .select({
+        id: s.comment.id,
+        body: s.comment.body,
+        kind: s.comment.kind,
+        author: s.actor.handle,
+        createdAt: s.comment.createdAt,
+      })
+      .from(s.comment)
+      .innerJoin(s.actor, eq(s.actor.id, s.comment.authorId))
+      .where(eq(s.comment.taskId, task.id))
+      .orderBy(desc(s.comment.createdAt), desc(s.comment.id))
+      .limit(5);
     return {
       ...task,
       ...card,
       links,
       routine: routine ?? null,
+      comments,
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),
       time: { seconds, running, byActor },
@@ -716,7 +763,7 @@ const update = defineOp({
 });
 const setStatus = defineOp({
   name: "task.status",
-  summary: "Move a task to another status.",
+  summary: "Change status. Agents need one line of evidence to close work.",
   kind: "write",
   positional: ["id", "status"],
   input: z.strictObject({
@@ -749,7 +796,7 @@ const setStatus = defineOp({
 });
 const claim = defineOp({
   name: "task.claim",
-  summary: "Claim a task and start work.",
+  summary: "Set doing. Claim an assigned task or take unassigned easy work.",
   kind: "write",
   positional: ["id"],
   input: byId,
@@ -769,14 +816,14 @@ const claim = defineOp({
       validation("Nur Menschen können schwere oder große Aufgaben nehmen.");
     checkAssignee(task.weight, ctx.actor);
     if (task.status === "doing" && task.assigneeId === ctx.actor.id)
-      return task;
+      return { ...task, assignee: ctx.actor.handle };
     // The operation registry serializes writes before reading the assignee.
     const assigned = await transition(ctx, task, "doing", {
       assigneeId: ctx.actor.id,
     });
     if (assigned.options?.length && !assigned.answer && !task.assigneeId)
       await notify(ctx, assigned, "answer", ctx.actor.id);
-    return assigned;
+    return { ...assigned, assignee: ctx.actor.handle };
   },
 });
 const release = defineOp({
@@ -907,12 +954,13 @@ const decline = defineOp({
 });
 const block = defineOp({
   name: "task.block",
-  summary: "Record a blocker.",
+  summary:
+    "Record a blocker without changing status. Mention a person to notify them.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
     id,
-    text: z.string().trim().min(1).describe("What is blocking the task?"),
+    text: z.string().trim().min(1).describe(agentCommentRule),
   }),
   async handler(ctx, { id, text }) {
     const task = await getTask(ctx, id);
@@ -921,8 +969,9 @@ const block = defineOp({
       blocker: text,
       updatedAt: stamp(ctx),
     });
-    await addComment(ctx, changed, { kind: "blocker", body: text });
-    return changed;
+    const mentions = { notified: [] as string[], unresolved: [] as string[] };
+    await addComment(ctx, changed, { kind: "blocker", body: text }, mentions);
+    return { ...changed, mentions };
   },
 });
 const unblock = defineOp({
@@ -1125,12 +1174,13 @@ const unlink = defineOp({
   summary: "Remove a link between tasks.",
   kind: "destructive",
   positional: ["id", "to"],
-  input: linkInput,
-  async handler(ctx, input) {
+  input: linkInput.extend({ dryRun }),
+  async handler(ctx, { dryRun, ...input }) {
     const { existing } = await linkTarget(ctx, input);
     const link = found(existing, "Task link");
-    await ctx.audit.remove("task_link", link);
-    return { id: link.id };
+    const plan = new Deletion(ctx, link.id, dryRun);
+    plan.remove("task_link", [link]);
+    return plan.finish("Removed task link.");
   },
 });
 const openStatuses = ["draft", "backlog", "todo", "doing", "review"] as const;

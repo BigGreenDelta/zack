@@ -1,4 +1,4 @@
-import { type ComponentProps, useLayoutEffect, useRef } from "react";
+import { type ComponentProps, useEffect, useLayoutEffect, useRef } from "react";
 import { cx } from "./cx";
 
 /** A sunken well; focus lights its edge in Strom, an error in Glut. */
@@ -8,6 +8,9 @@ export const field =
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return <input className={cx(field, "h-11", className)} {...props} />;
 }
+
+const sizedByCss = (element: HTMLElement) =>
+  getComputedStyle(element).getPropertyValue("field-sizing") === "content";
 
 /**
  * A textarea that grows with its content. `bare` drops the field chrome for
@@ -24,10 +27,27 @@ export function Textarea({
   // biome-ignore lint/correctness/useExhaustiveDependencies: resize whenever the text changes
   useLayoutEffect(() => {
     const element = own.current;
-    if (!element) return;
+    // Where CSS sizes it (field-sizing: content), it already has its height
+    // on first paint; measuring again would only move it by a few pixels.
+    if (!element || sizedByCss(element)) return;
     element.style.height = "auto";
     element.style.height = `${element.scrollHeight}px`;
   }, [value]);
+  // And when its width changes (window resized, phone turned): the text wraps
+  // onto more or fewer lines, so a frozen height would clip it.
+  useEffect(() => {
+    const element = own.current;
+    if (!element || sizedByCss(element)) return;
+    let width = element.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth === width) return;
+      width = element.clientWidth;
+      element.style.height = "auto";
+      element.style.height = `${element.scrollHeight}px`;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   return (
     <textarea
       ref={(element) => {

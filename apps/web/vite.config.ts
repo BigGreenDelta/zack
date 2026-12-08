@@ -1,4 +1,4 @@
-import { cp, mkdir } from "node:fs/promises";
+import { cp, mkdir, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -13,20 +13,16 @@ export default defineConfig({
       hooks: {
         compiled: async ({ options }) => {
           const docs = resolve(options.output.serverDir, "docs");
-          await mkdir(resolve(docs, "integrations"), { recursive: true });
+          await mkdir(docs, { recursive: true });
+          const sourceDocs = resolve(import.meta.dirname, "../../docs");
+          const guides = (await readdir(sourceDocs)).filter((file) =>
+            /^[a-z][a-z0-9-]*\.md$/.test(file),
+          );
           await Promise.all([
-            ...[
-              "setup.md",
-              "time.md",
-              "ideen.md",
-              "asse.md",
-              "integrations/slack.md",
-              "integrations/extraction.md",
-            ].map((file) =>
-              cp(
-                resolve(import.meta.dirname, "../../docs", file),
-                resolve(docs, file),
-              ),
+            ...[...guides, "integrations", "agents/skill"].map((file) =>
+              cp(resolve(sourceDocs, file), resolve(docs, file), {
+                recursive: true,
+              }),
             ),
             cp(
               resolve(

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { validation } from "../errors.ts";
 import type { OpContext } from "../ops/define.ts";
 import { date, datetime } from "../ops/fields.ts";
+import { durationSeconds } from "./duration.ts";
 
 export const timezone = (ctx: OpContext) =>
   ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
@@ -92,26 +93,14 @@ export function range(zone: string, from?: string, to?: string) {
 
 export const duration = z
   .union([z.number().min(0), z.string().max(40)])
-  .describe("Duration in minutes or as 1:30, 1,5h or 90m.");
+  .describe("Duration in minutes or as 1h 30m, 1:30, 1,5h or 90m.");
 export function parseDuration(input: z.infer<typeof duration>) {
-  const value = typeof input === "string" ? input.trim() : input;
-  let seconds = NaN;
-  if (typeof value === "number") seconds = value * 60;
-  else if (/^\d+:[0-5]\d(?::[0-5]\d)?$/.test(value)) {
-    const [hours, minutes, remainder = 0] = value.split(":").map(Number);
-    seconds = hours * 3600 + minutes * 60 + remainder;
-  } else {
-    const match = /^(\d+(?:[.,]\d+)?)\s*([hm]?)$/i.exec(value);
-    if (match)
-      seconds =
-        Number(match[1].replace(",", ".")) *
-        (match[2].toLowerCase() === "h" ? 3600 : 60);
-  }
-  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 366 * secondsPerDay)
+  const seconds = durationSeconds(input);
+  if (seconds === null)
     validation(
-      "Use a duration up to 366 days, such as 90 minutes, 1:30 or 1,5h.",
+      "Use a duration up to 366 days, such as 1h 30m, 90m, 1:30 or 1,5h.",
     );
-  return Math.round(seconds);
+  return seconds;
 }
 export function iso(at: string | number) {
   return new Date(at).toISOString();
