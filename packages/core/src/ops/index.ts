@@ -6,6 +6,7 @@ import { actor } from "../db/schema.ts";
 import { OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { audit, overview } from "../time/audit.ts";
+import { timeExport } from "../time/export.ts";
 import { gridOps } from "../time/grid.ts";
 import { masterOps } from "../time/master.ts";
 import { report } from "../time/report.ts";
@@ -38,6 +39,7 @@ export const operations = [
   report,
   audit,
   overview,
+  timeExport,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

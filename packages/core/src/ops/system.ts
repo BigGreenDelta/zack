@@ -508,6 +508,12 @@ const revert = defineOp({
       )
         forbidden("Ask the workspace owner to reverse this change.");
 
+      if (
+        !money &&
+        change.entity === "file" &&
+        (change.before?.ownerOnly || change.after?.ownerOnly)
+      )
+        forbidden("Ask the workspace owner to reverse this export.");
       if (change.entity === "file" && !change.before) {
         const [memo] = await ctx.db
           .select({ id: s.source.id })

@@ -4,6 +4,7 @@ import { createTestDb } from "../src/db/testing.ts";
 import {
   type Actor,
   callOp,
+  getFile,
   invokeOpWithEvents,
   schema,
 } from "../src/index.ts";
@@ -329,4 +330,54 @@ it("flags a one-second overlap, duplicates, long days and a DST weekend without 
   expect(findings).not.toContainEqual(
     expect.objectContaining({ kind: "missing_day", date: "2026-03-27" }),
   );
+});
+
+it("exports Clockify columns and protects files containing rates", async () => {
+  const values = {
+    from: "2026-03-28",
+    to: "2026-03-29",
+    projects: ["time-test"],
+  };
+  const csv = await callOp(ctx(ownerAgent), "time.export", {
+    ...values,
+    kind: "detailed",
+    format: "csv",
+  });
+  expect(csv.text?.split("\r\n")[0]).toBe(
+    "Project,Client,Description,Task,User,Email,Tags,Billable,Start Date,Start Time,End Date,End Time,Duration (h),Duration (decimal),Billable Rate (EUR),Billable Amount (EUR),Task number,Invoice,Week state",
+  );
+  await expect(getFile(ctx(memberAgent), csv.fileId)).rejects.toThrow(
+    "File not found",
+  );
+  const memberCsv = await callOp(ctx(member), "time.export", {
+    ...values,
+    kind: "detailed",
+    format: "csv",
+  });
+  expect(memberCsv.text).not.toContain("Billable Rate");
+  for (const [format, header] of [
+    ["xlsx", "PK"],
+    ["pdf", "%PDF"],
+  ] as const) {
+    const file = await callOp(ctx(), "time.export", {
+      ...values,
+      kind: "leistungsnachweis",
+      format,
+      ref: "RE-001",
+    });
+    expect(
+      (await getFile(ctx(ownerAgent), file.fileId)).data
+        .subarray(0, header.length)
+        .toString(),
+    ).toBe(header);
+  }
+  expect(
+    (
+      await callOp(ctx(), "time.export", {
+        ...values,
+        kind: "summary",
+        format: "csv",
+      })
+    ).text,
+  ).toContain("Gesamtsumme");
 });
