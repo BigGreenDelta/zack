@@ -2191,6 +2191,30 @@ pub mod scenes {
         state.start_blind_round(&mut tx);
     }
 
+    /// A 48-hour prototype draft on an idea without demand proof, after "Starten".
+    pub fn prototype_start(state: &mut State) {
+        let mut tx = Tx::default();
+        state.show(Screen::Ideen, &mut tx);
+        state.open_idea(3, &mut tx);
+        state.submit_idea(
+            "experiment.create",
+            serde_json::json!({ "idea": 3, "playbook": "prototyp-48h" }),
+            None,
+            false,
+            IdeaAction::Generic,
+            &mut tx,
+        );
+        let draft = state.ideas.current_detail().and_then(|b| {
+            b.detail.experiments.iter()
+                .find(|e| e.state == "entwurf" && e.playbook_slug.as_deref() == Some("prototyp-48h"))
+                .cloned()
+        });
+        if let Some(exp) = draft {
+            let warn = state.ideas.current_detail().map(|b| b.detail.prototype_warning);
+            state.start_draft_experiment(exp.id, exp.title, exp.playbook_slug.as_deref(), warn, &mut tx);
+        }
+    }
+
     pub fn inbox(state: &mut State) {
         let mut tx = Tx::default();
         state.show(Screen::Inbox, &mut tx);
@@ -2229,5 +2253,40 @@ pub mod scenes {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Api;
+    use super::super::sheets::{Entry, palette_entries};
+
+    #[test]
+    fn one_switch_hides_the_whole_area() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.show(Screen::Today, &mut tx);
+        state.ideas.area_off = true;
+
+        state.show(Screen::Ideen, &mut tx);
+        assert_eq!(state.model.screen, Screen::Today, "rail, menu and G D go through show");
+        state.go_to(crate::desktop::parse_link("zack://ideen/I-1").unwrap(), &mut tx);
+        assert_eq!(state.model.screen, Screen::Today, "deep link");
+        state.open_quick_idea(&mut tx);
+        assert!(state.ideas.quick.is_none(), "I and the palette command");
+
+        state.open_palette(&mut tx);
+        state.palette.as_mut().unwrap().query.text = "Idee".into();
+        let ideas_listed = |state: &State| palette_entries(state).iter().any(|entry| matches!(
+            entry,
+            Entry::Idea(..) | Entry::Command("new-idea", _) | Entry::Screen(Screen::Ideen)
+        ));
+        assert!(!ideas_listed(&state), "palette");
+        state.ideas.area_off = false;
+        assert!(ideas_listed(&state));
     }
 }

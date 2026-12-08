@@ -656,6 +656,51 @@ pub struct Ideas {
     pub copied_until: Option<f64>,
     pub next_round_poll: f64,
     pub next_round_tick: f64,
+    pub loads: IdeaLoads,
+    /// Hides the whole area; read only through [`State::ideas_on`].
+    pub area_off: bool,
+}
+
+/// Seconds after which an unanswered idea read counts as lost (for example after a reconnect).
+const LOAD_LOST_AFTER: f64 = 30.0;
+
+/// Idea reads that are on their way to the server. A page asked for again while its read is
+/// out is not sent twice: in the same frame the second ask is dropped (an edit's completion and
+/// the snapshot after it both ask for a reload), in a later frame it is run once more when the
+/// first read returns, so a write made in between is not missed.
+#[derive(Debug, Default)]
+pub struct IdeaLoads {
+    out: Vec<(IdeasPage, f64, bool)>,
+}
+
+impl IdeaLoads {
+    /// Whether to send a read for `page` now.
+    pub fn request(&mut self, page: &IdeasPage, clock: f64) -> bool {
+        match self.out.iter_mut().find(|(p, ..)| p == page) {
+            Some(entry) if clock - entry.1 < LOAD_LOST_AFTER => {
+                if clock > entry.1 {
+                    entry.2 = true;
+                }
+                false
+            }
+            Some(entry) => {
+                *entry = (page.clone(), clock, false);
+                true
+            }
+            None => {
+                self.out.push((page.clone(), clock, false));
+                true
+            }
+        }
+    }
+
+    /// Records the answer for `page`; true when it was asked for again meanwhile.
+    pub fn finished(&mut self, page: &IdeasPage) -> bool {
+        match self.out.iter().position(|(p, ..)| p == page) {
+            Some(index) => self.out.remove(index).2,
+            None => false,
+        }
+    }
 }
 
 impl Ideas {
@@ -854,19 +899,39 @@ pub fn slugify_german(name: &str) -> String {
 }
 
 impl State {
+    /// The one switch for the whole Ideen area: the rail, the palette, the shortcuts (`G D`,
+    /// `I`) and every deep link (`zack://ideen/…`, wiki `/ideen/…`, Inbox, task and project
+    /// chips) ask only this. When per-workspace areas land, return `self.area_on("ideas")`.
+    pub fn ideas_on(&self) -> bool {
+        !self.ideas.area_off
+    }
+
+    fn load_idea_page(&mut self, page: IdeasPage) {
+        if self.mock.is_none()
+            && self.worker.is_some()
+            && !self.ideas.loads.request(&page, self.shell.clock)
+        {
+            return;
+        }
+        self.load(Page::Ideas(page));
+    }
+
     pub fn load_ideas_overview(&mut self) {
-        self.load(Page::Ideas(IdeasPage::Overview));
+        self.load_idea_page(IdeasPage::Overview);
     }
 
     pub fn load_idea_detail(&mut self, num: u32) {
-        self.load(Page::Ideas(IdeasPage::Detail(num)));
+        self.load_idea_page(IdeasPage::Detail(num));
     }
 
     pub fn load_project_ideas(&mut self, slug: &str) {
-        self.load(Page::Ideas(IdeasPage::ProjectIdeas(slug.to_owned())));
+        self.load_idea_page(IdeasPage::ProjectIdeas(slug.to_owned()));
     }
 
     pub fn open_idea(&mut self, num: u32, tx: &mut Tx) {
+        if !self.ideas_on() {
+            return;
+        }
         self.model.show(Screen::Ideen);
         self.close_overlays(tx);
         self.ideas.open = Some(num);
@@ -893,7 +958,7 @@ impl State {
     }
 
     pub fn open_quick_idea(&mut self, tx: &mut Tx) {
-        if self.onboarding() || self.model.data.is_none() {
+        if self.onboarding() || self.model.data.is_none() || !self.ideas_on() {
             return;
         }
         if self.model.screen == Screen::Ideen
@@ -941,6 +1006,9 @@ impl State {
     }
 
     pub fn ideas_loaded(&mut self, page: IdeasPage, result: api::Result<Loaded>) {
+        if self.ideas.loads.finished(&page) {
+            self.load_idea_page(page.clone());
+        }
         match (page, result) {
             (IdeasPage::Overview, Ok(Loaded::Ideas(IdeasLoaded::Overview(mut bundle)))) => {
                 if !bundle.round.is_known() {
@@ -1009,7 +1077,7 @@ impl State {
             }
             if self.mock.is_none() && clock >= self.ideas.next_round_poll {
                 self.ideas.next_round_poll = clock + 10.0;
-                self.load(Page::Ideas(IdeasPage::RoundStatus));
+                self.load_idea_page(IdeasPage::RoundStatus);
             }
         }
         changed
@@ -2881,5 +2949,77 @@ mod tests {
         state.toggle_idea_vote(1, my_vote, &mut tx);
         let after = state.ideas.active_ideas().iter().find(|i| i.num == 1).unwrap().votes;
         assert_eq!(before, after, "voting must be a no-op while round status is unknown");
+    }
+
+    #[test]
+    fn s2_experiment_update_sends_the_assumption_selection_even_when_cleared() {
+        let (mut state, mut tx) = mock_state_on_ideen();
+        state.open_idea(1, &mut tx);
+        let exp = state.ideas.current_detail().unwrap().detail.experiments
+            .iter().find(|e| e.id == "exp-1").unwrap().clone();
+        assert_eq!(exp.assumption_ids, vec!["ass-1".to_string()]);
+        state.open_edit_experiment(&exp, &mut tx);
+        state.ideas.start_exp.as_mut().unwrap().assumption_ids.clear();
+        state.submit_experiment_dialog(false, &mut tx);
+        assert!(state.ideas.start_exp.is_none(), "dialog closes after the save");
+        let saved = state.ideas.current_detail().unwrap().detail.experiments
+            .iter().find(|e| e.id == "exp-1").unwrap().assumption_ids.clone();
+        assert!(saved.is_empty(), "a cleared checklist must reach the server, got {saved:?}");
+    }
+
+    #[test]
+    fn s5_prototype_draft_starts_only_through_the_warning_confirmation() {
+        let (mut state, mut tx) = mock_state_on_ideen();
+        state.open_idea(3, &mut tx);
+        assert!(state.ideas.current_detail().unwrap().detail.prototype_warning);
+        state.submit_idea(
+            "experiment.create",
+            json!({ "idea": 3, "playbook": "prototyp-48h" }),
+            None,
+            false,
+            IdeaAction::Generic,
+            &mut tx,
+        );
+        let draft = |state: &State| {
+            state.ideas.current_detail().unwrap().detail.experiments.iter()
+                .find(|e| e.playbook_slug.as_deref() == Some("prototyp-48h")).unwrap().clone()
+        };
+        let exp = draft(&state);
+        assert_eq!(exp.state, "entwurf");
+
+        // The server refuses a bare start; the button must not send one.
+        state.start_draft_experiment(exp.id.clone(), exp.title.clone(), Some("prototyp-48h"), Some(true), &mut tx);
+        assert!(state.ideas.start_draft_confirm.is_some(), "the warning is shown first");
+        assert_eq!(draft(&state).state, "entwurf");
+
+        state.confirm_start_draft_experiment(&mut tx);
+        assert!(state.ideas.start_draft_confirm.is_none());
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert_eq!(draft(&state).state, "laeuft");
+
+        // From the experiments list the idea's warning is not loaded: confirm as well.
+        state.close_idea_dialogs(&mut tx);
+        state.start_draft_experiment("exp-x".into(), "X".into(), Some("prototyp-48h"), None, &mut tx);
+        assert!(state.ideas.start_draft_confirm.is_some());
+    }
+
+    #[test]
+    fn s7_idea_reads_coalesce_while_one_is_out() {
+        let mut loads = IdeaLoads::default();
+        let overview = IdeasPage::Overview;
+        // An edit's completion and the snapshot after it ask in the same frame: one read.
+        assert!(loads.request(&overview, 10.0));
+        assert!(!loads.request(&overview, 10.0));
+        assert!(!loads.finished(&overview), "nothing asked later, no second read");
+        // Asked again in a later frame while out: one more read when the answer arrives.
+        assert!(loads.request(&overview, 11.0));
+        assert!(!loads.request(&overview, 12.0));
+        assert!(!loads.request(&overview, 13.0));
+        assert!(loads.finished(&overview));
+        // Other pages are independent, and a read lost for 30 s is sent again.
+        assert!(loads.request(&IdeasPage::Detail(1), 20.0));
+        assert!(loads.request(&IdeasPage::Detail(2), 20.0));
+        assert!(!loads.request(&IdeasPage::Detail(1), 49.0));
+        assert!(loads.request(&IdeasPage::Detail(1), 51.0));
     }
 }

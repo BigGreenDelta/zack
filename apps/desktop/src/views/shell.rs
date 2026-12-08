@@ -102,7 +102,9 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
             &icons::PLUS,
             State::open_composer,
         ));
-    for screen in Screen::NAV.into_iter().chain(Screen::MORE) {
+    for screen in Screen::NAV.into_iter().chain(Screen::MORE)
+        .filter(|screen| *screen != Screen::Ideen || state.ideas_on())
+    {
         let caption = if screen == Screen::Inbox {
             let count = state.model.data.as_ref().map_or(0, |data| data.inbox.len());
             if count > 0 {
