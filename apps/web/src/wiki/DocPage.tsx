@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -24,6 +24,7 @@ import {
   IconPlus,
 } from "../ui/icons";
 import { Menu } from "../ui/Menu";
+import { toast } from "../ui/Toast";
 import { Tooltip } from "../ui/Tooltip";
 import {
   backlinksQuery,
@@ -34,12 +35,17 @@ import {
   isFresh,
   NEW_TITLE,
   pageUrl,
+  registerOpenPage,
   settleFresh,
   takeDocFocus,
   useWikiActions,
 } from "./actions";
 import { useSections } from "./DocTree";
-import { parseMarkdown, serializeMarkdown } from "./editor/extensions";
+import {
+  parseMarkdown,
+  serializeMarkdown,
+  writeBack,
+} from "./editor/extensions";
 import type { PickItem } from "./editor/SlashMenu";
 import {
   applyMarkdown,
@@ -239,6 +245,11 @@ function DocView({
     const json = latestDoc.current?.toJSON();
     return json ? serializeMarkdown(json) : null;
   }, []);
+  /** The title as it would be saved (an emptied field keeps the old one). */
+  const titleNow = useCallback(
+    () => latestTitle.current.trim() || savedTitle.current,
+    [],
+  );
 
   /** Addresses the server refused (archived pages keep theirs). */
   const clashes = useRef(new Set<string>());
@@ -268,14 +279,14 @@ function DocView({
     }
     const markdown = currentMarkdown() ?? savedMarkdown.current;
     const typedTitle = latestTitle.current;
-    const nextTitle = typedTitle.trim() || savedTitle.current;
+    const nextTitle = titleNow();
     const newSlug = wantedSlug();
     if (markdown === null) return Promise.resolve();
-    if (
-      markdown === savedMarkdown.current &&
-      nextTitle === savedTitle.current &&
-      !newSlug
-    ) {
+    // Only what changed here is sent: an untouched text stays as stored.
+    const bodyChanged = markdown !== savedMarkdown.current;
+    const json = latestDoc.current?.toJSON();
+    const stored = base.current.bodyMd;
+    if (!bodyChanged && nextTitle === savedTitle.current && !newSlug) {
       setStatus((s) => (s === "dirty" || s === "saving" ? "saved" : s));
       return Promise.resolve();
     }
@@ -285,7 +296,15 @@ function DocView({
       try {
         const saved = await op("doc.update", {
           slug: from,
-          bodyMd: markdown,
+          // Blocks this edit left alone keep the text they were stored with.
+          ...(bodyChanged
+            ? {
+                bodyMd:
+                  stored === savedMarkdown.current || !json
+                    ? markdown
+                    : writeBack(stored, json),
+              }
+            : {}),
           expectedUpdatedAt: base.current.updatedAt,
           ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
           ...(newSlug ? { newSlug } : {}),
@@ -345,7 +364,7 @@ function DocView({
     })();
     inFlight.current = run;
     return run;
-  }, [client, navigate, currentMarkdown, wantedSlug]);
+  }, [client, navigate, currentMarkdown, titleNow, wantedSlug]);
 
   const schedule = useCallback(() => {
     if (blocked.current) return;
@@ -399,9 +418,10 @@ function DocView({
             hint: d.project
               ? (projects.find((p) => p.slug === d.project)?.name ?? d.project)
               : "Allgemein",
-            run: (e, range) =>
-              e
-                .chain()
+            run: (e, range) => {
+              // Linked now: the page keeps this address.
+              settleFresh(d.slug);
+              e.chain()
                 .focus()
                 .deleteRange(range)
                 .insertContent([
@@ -414,7 +434,8 @@ function DocView({
                   },
                   { type: "text", text: " " },
                 ])
-                .run(),
+                .run();
+            },
           }),
         );
       const people = actors
@@ -556,44 +577,60 @@ function DocView({
     }
   }, [editor, slug]);
 
-  /** Takes a server version: only what changed is replaced, the cursor stays. */
-  const applyServer = useCallback(
-    (next: DocDetail) => {
+  /**
+   * Takes a server version as the baseline, field by field: text and title
+   * changed here are kept when `keepMine` (the next save sends them);
+   * everything else follows the server, the text in place (cursor stays),
+   * the title with its selection.
+   */
+  const reconcile = useCallback(
+    (next: DocDetail, keepMine: boolean) => {
       if (!editor) return;
-      applyMarkdown(editor, next.bodyMd);
-      latestDoc.current = editor.state.doc;
-      setHeadings(headingsOf(editor.state.doc));
-      base.current = next;
-      savedMarkdown.current = currentMarkdown();
-      savedTitle.current = next.title;
-      if (document.activeElement !== titleRef.current) {
+      const bodyMine = keepMine && currentMarkdown() !== savedMarkdown.current;
+      const titleMine = keepMine && titleNow() !== savedTitle.current;
+      if (!bodyMine) {
+        applyMarkdown(editor, next.bodyMd);
+        latestDoc.current = editor.state.doc;
+        setHeadings(headingsOf(editor.state.doc));
+      }
+      if (!titleMine && latestTitle.current !== next.title) {
+        const field = titleRef.current;
+        const focused = field && document.activeElement === field;
+        const [from, to] = [field?.selectionStart, field?.selectionEnd];
         latestTitle.current = next.title;
         setTitle(next.title);
+        if (focused)
+          requestAnimationFrame(() =>
+            field.setSelectionRange(
+              Math.min(from ?? 0, next.title.length),
+              Math.min(to ?? 0, next.title.length),
+            ),
+          );
       }
+      base.current = next;
+      savedMarkdown.current = bodyMine
+        ? serializeMarkdown(parseMarkdown(next.bodyMd))
+        : currentMarkdown();
+      savedTitle.current = next.title;
     },
-    [editor, currentMarkdown],
+    [editor, currentMarkdown, titleNow],
   );
-
-  // Someone else saved: follow along when nothing is pending, ask otherwise.
+  // Someone else saved: take what they changed; ask only when they changed
+  // what is also changed here.
   useEffect(() => {
     if (!editor || doc.updatedAt === base.current.updatedAt) return;
-    const sameContent =
-      doc.bodyMd === base.current.bodyMd && doc.title === base.current.title;
-    if (sameContent) {
-      base.current = doc;
-      return;
-    }
     if (inFlight.current) return;
-    const pending =
-      currentMarkdown() !== savedMarkdown.current ||
-      latestTitle.current.trim() !== savedTitle.current;
-    if (pending) {
+    const clash =
+      (doc.bodyMd !== base.current.bodyMd &&
+        currentMarkdown() !== savedMarkdown.current) ||
+      (doc.title !== base.current.title && titleNow() !== savedTitle.current);
+    if (clash) {
       blocked.current = true;
       clearTimeout(timer.current);
       setConflict(doc);
       setStatus("conflict");
-    } else applyServer(doc);
-  }, [doc, editor, applyServer, currentMarkdown]);
+    } else reconcile(doc, true);
+  }, [doc, editor, reconcile, currentMarkdown, titleNow]);
 
   // Pending changes are saved when leaving the page or the tab.
   useEffect(() => {
@@ -603,7 +640,7 @@ function DocView({
     const warn = (event: BeforeUnloadEvent) => {
       const pending =
         currentMarkdown() !== savedMarkdown.current ||
-        latestTitle.current.trim() !== savedTitle.current;
+        titleNow() !== savedTitle.current;
       if (!pending || blocked.current) return;
       void save();
       event.preventDefault();
@@ -615,24 +652,42 @@ function DocView({
       window.removeEventListener("beforeunload", warn);
       void save();
     };
-  }, [save, currentMarkdown]);
+  }, [save, currentMarkdown, titleNow]);
+
+  /** Saves what is pending; true once everything here is on the server. */
+  const settle = useCallback(async () => {
+    await save();
+    // A save already in flight can start a queued autosave as it finishes.
+    while (inFlight.current) await inFlight.current;
+    return (
+      !blocked.current &&
+      (currentMarkdown() ?? savedMarkdown.current) === savedMarkdown.current &&
+      titleNow() === savedTitle.current
+    );
+  }, [save, currentMarkdown, titleNow]);
+  /** Leaving keeps a draft that is not on the server: say why, stay. */
+  const leave = useCallback(async () => {
+    if (await settle()) return true;
+    toast.error(
+      blocked.current
+        ? "Wähle zuerst „Neue Fassung laden“ oder „Meine behalten“."
+        : "Deine Änderungen sind noch nicht gespeichert. Versuch es nochmal.",
+    );
+    return false;
+  }, [settle]);
+  useBlocker({
+    // The page's own new address after its first title is no leaving.
+    shouldBlockFn: async ({ next }) =>
+      next.pathname !== `/wiki/${slugRef.current}` && !(await leave()),
+    enableBeforeUnload: false,
+  });
+  useEffect(() => registerOpenPage(leave), [leave]);
 
   useShortcut("wiki.save", () => void save());
   const versions = useRestoreVersion({
     slug,
-    beforeRestore: async () => {
-      await save();
-      // A save already in flight can start a queued autosave as it finishes.
-      while (inFlight.current) await inFlight.current;
-      return (
-        !blocked.current &&
-        (currentMarkdown() ?? savedMarkdown.current) ===
-          savedMarkdown.current &&
-        (latestTitle.current.trim() || savedTitle.current) ===
-          savedTitle.current
-      );
-    },
-    onRestored: applyServer,
+    beforeRestore: settle,
+    onRestored: (next) => reconcile(next, false),
   });
   useShortcut("close", () => setPreview(null), {
     enabled: preview !== null && !versions.busy,
@@ -843,11 +898,7 @@ function DocView({
                   label: "Archivieren",
                   icon: <IconArchive size={14} />,
                   tone: "danger",
-                  onSelect: async () => {
-                    if (!node) return;
-                    await save();
-                    void actions.archive(node, slug);
-                  },
+                  onSelect: () => node && void actions.archive(node, slug),
                 },
               ]}
             />
@@ -955,7 +1006,7 @@ function DocView({
               <Button
                 size="sm"
                 onClick={() => {
-                  applyServer(conflict);
+                  reconcile(conflict, false);
                   blocked.current = false;
                   setConflict(null);
                   setStatus("idle");
@@ -967,7 +1018,7 @@ function DocView({
                 size="sm"
                 variant="ghost"
                 onClick={() => {
-                  base.current = conflict;
+                  reconcile(conflict, true);
                   blocked.current = false;
                   setConflict(null);
                   void save();

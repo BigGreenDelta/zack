@@ -42,7 +42,8 @@ export function takeDocFocus(slug: string) {
 
 /**
  * Pages created in this tab whose address still comes from the placeholder
- * title. Their first real title becomes the address (nothing links there yet).
+ * title. Their first real title becomes the address, unless the address was
+ * handed out before (copied or linked): then it stays.
  */
 const fresh = new Set<string>();
 export function isFresh(slug: string) {
@@ -52,8 +53,21 @@ export function settleFresh(slug: string) {
   fresh.delete(slug);
 }
 
-/** The page's address in the workspace, for "Link kopieren". */
+/**
+ * The open page's check before it is left: saves what is pending, says
+ * false (and why) while a draft is not on the server.
+ */
+let leaveOpenPage: (() => Promise<boolean>) | null = null;
+export function registerOpenPage(leave: () => Promise<boolean>) {
+  leaveOpenPage = leave;
+  return () => {
+    if (leaveOpenPage === leave) leaveOpenPage = null;
+  };
+}
+
+/** The page's address in the workspace, for "Link kopieren"; it stays. */
 export function pageUrl(slug: string) {
+  settleFresh(slug);
   return `${window.location.origin}/wiki/${slug}`;
 }
 
@@ -236,11 +250,14 @@ export function useWikiActions() {
     ) => {
       const docs = subtree(node as TreeNode);
       const ids = new Set(docs.map((doc) => doc.id));
+      if (current && docs.some((doc) => doc.slug === current)) {
+        // The open page goes too: only once its draft is on the server.
+        if (leaveOpenPage && !(await leaveOpenPage())) return;
+        void navigate({ to: "/wiki" });
+      }
       const restore = patchList((list) =>
         list.filter((doc) => !ids.has(doc.id)),
       );
-      if (current && docs.some((doc) => doc.slug === current))
-        await navigate({ to: "/wiki" });
       try {
         await op("doc.archive", { slug: node.slug, children: true });
         offerUndo(
