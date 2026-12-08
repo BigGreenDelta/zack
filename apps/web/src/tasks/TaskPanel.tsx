@@ -1,5 +1,6 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { TaskDispatch } from "../agents/Workers";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -674,6 +675,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
 
         <Suggestions task={task} />
         <Links task={task} />
+        <TaskDispatch task={task} />
         <TaskRunHistory task={task.num} />
         <Comments task={task} />
         <History num={task.num} />

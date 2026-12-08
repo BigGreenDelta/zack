@@ -9,6 +9,7 @@ import {
 } from "./client.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
 
+import { inspectRunner } from "./runner-service.ts";
 import { inspectSkills } from "./skills.ts";
 
 export async function doctor() {
@@ -25,6 +26,32 @@ export async function doctor() {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
+  const runner = await inspectRunner();
+  if (runner) {
+    const local = runner.local;
+    checks.push({
+      name: "runner",
+      advisory: true,
+      ok: runner.running && local?.state === "ready",
+      detail: [
+        runner.manager,
+        local &&
+          `${local.user} · ${local.agent ?? "agent pending"} · ${local.state} since process start ${local.since}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      fix: runner.running
+        ? undefined
+        : "Check the service manager and run zack runner install to start it.",
+    });
+  } else {
+    checks.push({
+      name: "runner",
+      advisory: true,
+      ok: true,
+      detail: "No background runner installed for this profile.",
+    });
+  }
   const config = await getConfig();
   let url: string | undefined;
   try {

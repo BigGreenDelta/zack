@@ -625,7 +625,7 @@ const revert = defineOp({
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||
         event.changes.some((c) =>
-          ["actor", "api_token", "project", "client", "removed_login"].includes(
+          ["actor", "api_token", "project", "client", "removed_login", "worker"].includes(
             c.entity,
           ),
         ))
@@ -656,7 +656,7 @@ const revert = defineOp({
     if (
       event.changes.some(
         (change) =>
-          change.entity === "removed_login" ||
+          change.entity === "removed_login", "worker" ||
           (change.entity === "actor" &&
             (change.before ?? change.after)?.kind === "human" &&
             (change.before === null ||

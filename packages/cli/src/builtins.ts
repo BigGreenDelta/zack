@@ -60,6 +60,11 @@ export const builtins = {
     summary: "Update the CLI from the configured Zack server.",
     example: "zack update",
   },
+  runner: {
+    usage: "runner install | status | remove | start [--once]",
+    summary: "Run an agent worker as a per-user background service.",
+    example: "zack runner install",
+  },
   work: {
     usage:
       "work [--executor t3|claude|codex] [--once] [--dry-run] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",

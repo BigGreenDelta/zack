@@ -12,7 +12,7 @@ export type RunResult = {
   url?: string;
 };
 
-const resultSchema = {
+export const resultSchema = {
   type: "object",
   additionalProperties: false,
   required: ["outcome", "bullets", "evidence", "branch", "pr"],
@@ -43,7 +43,7 @@ export const blocked = (evidence: string): RunResult => ({
   evidence,
 });
 
-function command(
+export function command(
   executable: string,
   args: string[],
   cwd: string,
@@ -69,7 +69,17 @@ function command(
         if (!child.pid) return;
         try {
           if (group) process.kill(-child.pid, how);
-          else child.kill(how);
+          else {
+            const killer = spawn(
+              "taskkill.exe",
+              ["/PID", String(child.pid), "/T", "/F"],
+              {
+                stdio: "ignore",
+                windowsHide: true,
+              },
+            );
+            killer.once("error", () => child.kill(how));
+          }
         } catch {
           // The process has already exited.
         }
@@ -108,7 +118,7 @@ function command(
 
 const line = (value: string, size: number) =>
   value.replace(/\s+/g, " ").trim().slice(0, size);
-function readResult(raw: unknown, branch: string): RunResult {
+export function readResult(raw: unknown, branch?: string): RunResult {
   const segments =
     typeof raw === "string"
       ? JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
@@ -143,7 +153,7 @@ function readResult(raw: unknown, branch: string): RunResult {
   };
 }
 
-function childEnvironment() {
+export function childEnvironment() {
   const env = { ...process.env };
   // The runner owns Zack writes. Don't expose a token from the runner's environment.
   delete env.ZACK_TOKEN;
@@ -151,7 +161,7 @@ function childEnvironment() {
   return env;
 }
 
-async function git(repo: string, signal: AbortSignal, args: string[]) {
+export async function git(repo: string, signal: AbortSignal, args: string[]) {
   const child = await command("git", args, repo, signal);
   if (child.code !== 0)
     throw new Error(`Git could not ${args[0]} in the mapped repository.`);

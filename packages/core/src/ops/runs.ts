@@ -1,13 +1,30 @@
-import { and, desc, eq, gt, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  gt,
+  gte,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
-import { assignmentScope, runInstructions } from "./dispatch-policy.ts";
+import {
+  assignmentScope,
+  instructionsForDispatch,
+  readyTask,
+} from "./dispatch-policy.ts";
 import {
   addComment,
   checkText,
   getTask,
+  human,
   limit,
   notify,
   projectRef,
@@ -18,29 +35,52 @@ import {
   taskRef,
 } from "./fields.ts";
 import { createTask, transition } from "./tasks.ts";
+import {
+  acceptsWork,
+  harnessName,
+  ownWorker,
+  shortLine,
+  workerById,
+  workerTtl,
+} from "./workers.ts";
 
 type Run = typeof s.agentRun.$inferSelect;
 const leaseMs = 120_000;
-const lease = (ctx: RunContext, deadline: string) =>
+const lease = (ctx: RunContext, deadline: string, managed = false) =>
   new Date(
-    Math.min(ctx.now.getTime() + leaseMs, Date.parse(deadline)),
+    Math.min(
+      ctx.now.getTime() + (managed ? workerTtl : leaseMs),
+      Date.parse(deadline),
+    ),
   ).toISOString();
 const leaseExpired = (ctx: RunContext, run: Run) =>
   Date.parse(run.leaseUntil) <= ctx.now.getTime();
 const live = (ctx: RunContext, run: Run) =>
   run.state === "running" && !leaseExpired(ctx, run);
-const activeRun = (ctx: RunContext) =>
+const waiting = and(
+  eq(s.agentRun.state, "needs_input"),
+  isNull(s.agentRun.endedAt),
+);
+export const activeManagedRun = (ctx: RunContext) =>
   and(
-    eq(s.agentRun.state, "running"),
-    or(eq(s.agentRun.executor, "t3"), gt(s.agentRun.leaseUntil, stamp(ctx))),
+    isNotNull(s.agentRun.workerId),
+    or(
+      and(
+        eq(s.agentRun.state, "running"),
+        gt(s.agentRun.leaseUntil, stamp(ctx)),
+      ),
+      waiting,
+    ),
   );
-const shortLine = (cap: number) =>
-  z
-    .string()
-    .trim()
-    .min(1)
-    .max(cap)
-    .regex(/^[^\r\n\u2028\u2029]+$/);
+export const activeRun = (ctx: RunContext) =>
+  or(
+    and(
+      isNull(s.agentRun.workerId),
+      eq(s.agentRun.state, "running"),
+      or(eq(s.agentRun.executor, "t3"), gt(s.agentRun.leaseUntil, stamp(ctx))),
+    ),
+    activeManagedRun(ctx),
+  );
 const runnerName = shortLine(120);
 const clean = (task: Task, agentId: string) =>
   task.assigneeId === agentId &&
@@ -63,6 +103,7 @@ async function loseChangedRun(ctx: RunContext, task: Task, run: Run) {
   await addComment(ctx, task, { body: message });
   return ctx.audit.update("agent_run", run, {
     state: "lost",
+    resumeAnswer: null,
     summary: message,
     endedAt: stamp(ctx),
   });
@@ -111,22 +152,31 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
       continue;
     }
     const t3 = run.executor === "t3";
+    const uncertain = !!run.workerId && !!(run.launchedAt || run.externalRef);
+    const timedOut =
+      !!run.workerId && Date.parse(run.deadline) <= ctx.now.getTime();
     const cancelled = !!run.cancelRequestedAt;
-    const message = t3
-      ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
-      : cancelled
-        ? "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
-        : "Lauf verloren: Der Runner hat sich nicht mehr gemeldet.";
+    const message = timedOut
+      ? "Zeitlimit erreicht. Prüfe das Ergebnis vor einem neuen Lauf."
+      : t3
+        ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
+        : cancelled
+          ? "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
+          : "Lauf verloren: Der Runner hat sich nicht mehr gemeldet.";
     await ctx.audit.update("agent_run", run, {
-      state: t3 ? "blocked" : cancelled ? "cancelled" : "lost",
+      state: t3 || timedOut ? "blocked" : cancelled ? "cancelled" : "lost",
       endedAt: stamp(ctx),
       summary: message,
     });
     if (task.status === "doing" && task.assigneeId === run.agentId) {
       const queued = await transition(ctx, task, "todo");
-      if (t3 || cancelled)
+      if (t3 || cancelled || timedOut || uncertain)
         await ctx.audit.update("task", queued, {
-          blocker: task.blocker ?? message,
+          blocker:
+            task.blocker ??
+            (uncertain && !timedOut && !cancelled
+              ? "Verbindung verloren. Prüfe den letzten Stand vor einem neuen Lauf."
+              : message),
         });
     }
     await addComment(ctx, task, { body: message });
@@ -134,23 +184,65 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
   }
 }
 
+async function checkCapacity(
+  ctx: RunContext,
+  workerId: string,
+  checkDailyCap = true,
+) {
+  const worker = await ownWorker(ctx, workerId);
+  if (!acceptsWork(ctx, worker)) conflict("This worker is offline or paused.");
+  const [active] = await ctx.db
+    .select({ total: count() })
+    .from(s.agentRun)
+    .where(
+      and(
+        eq(s.agentRun.workerId, workerId),
+        eq(s.agentRun.state, "running"),
+        gt(s.agentRun.leaseUntil, stamp(ctx)),
+      ),
+    );
+  if (active.total >= worker.concurrency)
+    conflict("Worker concurrency limit reached.");
+  if (checkDailyCap) {
+    const [day] = await ctx.db
+      .select({ total: count() })
+      .from(s.agentRun)
+      .where(
+        and(
+          eq(s.agentRun.workerId, workerId),
+          gte(s.agentRun.createdAt, `${stamp(ctx).slice(0, 10)}T00:00:00Z`),
+        ),
+      );
+    if (day.total >= worker.dailyCap)
+      conflict("Worker daily run limit reached.");
+  }
+  return worker;
+}
+
 const start = defineOp({
   name: "run.start",
-  summary: "Claim an assigned easy task with an execution lease.",
+  summary: "Claim an eligible assigned task with a worker execution lease.",
   kind: "write",
   positional: ["task", "executor", "runner"],
   input: z.strictObject({
     task: taskRef,
-    project: projectRef.describe("Expected mapped project slug."),
-    executor: z.enum(s.runExecutor.enumValues),
+    project: projectRef
+      .optional()
+      .describe("Expected project slug. Omit for a projectless task."),
+    executor: harnessName,
     runner: runnerName,
+    workerId: recordId.optional(),
     minutes: z.number().int().min(1).max(45).default(45),
   }),
   async handler(
     ctx,
-    { task: ref, project: expectedProject, executor, runner, minutes },
+    { task: ref, project, executor, runner, workerId, minutes },
   ) {
     if (ctx.actor.kind !== "agent") forbidden("An agent token is required.");
+    if (ctx.actor.workerDelivery)
+      conflict(
+        "This agent receives assignment notifications instead of runner claims.",
+      );
     let task = await getTask(ctx, ref);
     // Expiry and claim share the operation registry's write lock.
     await expireRuns(ctx, task.id);
@@ -159,48 +251,60 @@ const start = defineOp({
       .select()
       .from(s.agentRun)
       .where(
-        and(eq(s.agentRun.taskId, task.id), eq(s.agentRun.state, "running")),
+        and(
+          eq(s.agentRun.taskId, task.id),
+          or(
+            eq(s.agentRun.state, "running"),
+            and(waiting, isNotNull(s.agentRun.workerId)),
+          ),
+        ),
       );
     if (active) conflict("This task already has an active run.");
-    const [project] = task.projectId
-      ? await ctx.db
-          .select()
-          .from(s.project)
-          .where(eq(s.project.id, task.projectId))
-      : [];
-    if (
-      !project ||
-      project.slug !== expectedProject ||
-      project.archivedAt ||
-      !clean(task, ctx.actor.id) ||
-      !["todo", "doing"].includes(task.status)
-    )
-      conflict("Only assigned, ready easy tasks in an active project can run.");
-    const assignment = await assignmentScope(ctx, task);
-    if (!assignment.human || !assignment.scope)
+    const [eligible] = await ctx.db
+      .select({ project: s.project.slug })
+      .from(s.task)
+      .leftJoin(s.project, eq(s.task.projectId, s.project.id))
+      .where(and(eq(s.task.id, task.id), readyTask(ctx.actor.id)));
+    if (!eligible || (eligible.project ?? undefined) !== project)
+      conflict(
+        "Only assigned, ready easy tasks in the expected project can run.",
+      );
+    const dispatch = await instructionsForDispatch(ctx, task);
+    if (dispatch.rejected === "assignment")
       conflict("A human must assign this task to the agent before it can run.");
-    const instructions = await runInstructions(ctx, task);
-    if (
-      !instructions.title &&
-      !instructions.body &&
-      !instructions.answer &&
-      !instructions.comments.length
-    )
+    if (dispatch.rejected === "instructions")
       conflict("A human must write instructions before this task can run.");
+    const legacy = s.runExecutor.enumValues.find((name) => name === executor);
+    if (workerId) {
+      const worker = await checkCapacity(ctx, workerId);
+      const target = task.runPreference;
+      if (
+        runner !== workerId ||
+        !worker.harnesses.includes(executor) ||
+        (target &&
+          (target.harness !== executor ||
+            (target.workerId && target.workerId !== workerId)))
+      )
+        conflict("This task needs a different worker or harness.");
+    } else if (!legacy || !project || task.runPreference) {
+      conflict("Register a worker for this task.");
+    }
     const deadline = new Date(
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
     const run = await ctx.audit.insert("agent_run", {
       taskId: task.id,
       agentId: ctx.actor.id,
-      executor,
+      executor: legacy ?? "claude",
+      workerId,
+      harness: workerId ? executor : undefined,
       runner,
       deadline,
-      scopeEventId: assignment.scope,
-      leaseUntil: lease(ctx, deadline),
+      scopeEventId: dispatch.scope,
+      leaseUntil: lease(ctx, deadline, !!workerId),
     });
     await transition(ctx, task, "doing");
-    return { ...run, instructions };
+    return { ...run, instructions: dispatch.instructions };
   },
 });
 
@@ -209,24 +313,35 @@ const heartbeat = defineOp({
   summary: "Renew a run lease and check for cancellation.",
   kind: "write",
   positional: ["id", "runner"],
-  input: runnerInput.extend({ externalRef: shortLine(200).optional() }),
-  async handler(ctx, { id, runner, externalRef }) {
+  input: runnerInput.extend({
+    externalRef: shortLine(200).optional(),
+    launch: z.boolean().optional(),
+  }),
+  async handler(ctx, { id, runner, externalRef, launch }) {
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     if (!live(ctx, run)) conflict("The run lease has ended.");
     const task = await taskForRun(ctx, run);
     const cancelRequestedAt =
       run.cancelRequestedAt ??
-      (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run))
+      ((run.workerId &&
+        (await workerById(ctx, run.workerId)).state !== "ready") ||
+      !stillAssigned(task, run) ||
+      (await scopeChanged(ctx, task, run))
         ? stamp(ctx)
         : null);
-    const leaseUntil = lease(ctx, run.deadline);
+    const leaseUntil = lease(ctx, run.deadline, !!run.workerId);
+    if (launch && run.launchedAt) conflict("The harness turn already started.");
+    const launchedAt = launch && !cancelRequestedAt ? stamp(ctx) : undefined;
     if (
+      launchedAt ||
       cancelRequestedAt !== run.cancelRequestedAt ||
       (externalRef !== undefined && externalRef !== run.externalRef)
     )
       return ctx.audit.update("agent_run", run, {
         leaseUntil,
+        launchedAt,
+        outputTail: launchedAt ? "Harness gestartet." : undefined,
         cancelRequestedAt,
         externalRef,
       });
@@ -251,6 +366,8 @@ const finish = defineOp({
     evidence: shortLine(450),
     branch: shortLine(160).optional(),
     externalRef: shortLine(200).optional(),
+    finalMessage: shortLine(600).optional(),
+    outputTail: z.string().max(2000).optional(),
     url: z
       .url({ protocol: /^https?$/ })
       .max(400)
@@ -258,12 +375,23 @@ const finish = defineOp({
   }),
   async handler(
     ctx,
-    { id, runner, outcome, bullets, evidence, branch, url, externalRef },
+    {
+      id,
+      runner,
+      outcome,
+      bullets,
+      evidence,
+      branch,
+      url,
+      externalRef,
+      finalMessage,
+      outputTail,
+    },
   ) {
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     if (run.state !== "running") return run;
-    const t3 = run.executor === "t3";
+    const t3 = !run.workerId && run.executor === "t3";
     if (leaseExpired(ctx, run)) {
       if (!t3) conflict("The run lease has ended.");
       if (outcome !== "blocked") {
@@ -276,9 +404,29 @@ const finish = defineOp({
       return loseChangedRun(ctx, task, run);
     const current = stillAssigned(task, run);
     const cancelled =
-      !(t3 && outcome === "blocked") && (!!run.cancelRequestedAt || !current);
+      !(t3 && outcome === "blocked") &&
+      (!!run.cancelRequestedAt ||
+        !current ||
+        (run.workerId &&
+          (await workerById(ctx, run.workerId)).state !== "ready"));
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
+    if (
+      !cancelled &&
+      outcome === "needs_input" &&
+      run.workerId &&
+      (externalRef ?? run.externalRef)
+    ) {
+      return ctx.audit.update("agent_run", run, {
+        state: "needs_input",
+        externalRef,
+        summary: evidence,
+        finalMessage,
+        outputTail,
+        evidence,
+      });
+    }
+
     const state = cancelled
       ? "cancelled"
       : outcome === "done"
@@ -314,7 +462,7 @@ const finish = defineOp({
         ? [evidence]
         : [
             ...bullets.map((line) => `- ${line}`),
-            `- Evidence: ${evidence}`,
+            `- ${run.workerId ? "Beleg" : "Evidence"}: ${evidence}`,
             ...(branch ? [`- Branch: ${branch}`] : []),
             ...(url ? [`- PR: ${url}`] : []),
           ];
@@ -336,7 +484,11 @@ const finish = defineOp({
     } else if (current) {
       const queued = await transition(ctx, task, "todo");
       await ctx.audit.update("task", queued, {
-        blocker: cancelled ? `Run cancelled. ${evidence}` : evidence,
+        blocker: cancelled
+          ? run.workerId
+            ? "Lauf abgebrochen. Prüfe den letzten Stand."
+            : `Run cancelled. ${evidence}`
+          : evidence,
       });
     }
     return ctx.audit.update("agent_run", run, {
@@ -346,6 +498,8 @@ const finish = defineOp({
       branch,
       url,
       externalRef,
+      finalMessage,
+      outputTail,
       endedAt: stamp(ctx),
     });
   },
@@ -361,10 +515,104 @@ const cancel = defineOp({
     const run = await getRun(ctx, id);
     if (ctx.actor.kind !== "human" && ctx.actor.id !== run.agentId)
       forbidden("Only a human or the agent running the task can cancel.");
+    if (run.workerId && run.state === "needs_input" && !run.endedAt)
+      return cancelWaitingRun(ctx, run);
     if (!live(ctx, run) || run.cancelRequestedAt) return run;
     return ctx.audit.update("agent_run", run, {
       cancelRequestedAt: stamp(ctx),
     });
+  },
+});
+
+export async function cancelWaitingRun(ctx: RunContext, run: Run) {
+  const task = await taskForRun(ctx, run);
+  if (stillAssigned(task, run) && !(await scopeChanged(ctx, task, run))) {
+    const queued = await transition(ctx, task, "todo");
+    await ctx.audit.update("task", queued, {
+      blocker: "Lauf abgebrochen. Prüfe den letzten Stand.",
+    });
+  }
+  return ctx.audit.update("agent_run", run, {
+    state: "cancelled",
+    cancelRequestedAt: stamp(ctx),
+    endedAt: stamp(ctx),
+    resumeAnswer: null,
+  });
+}
+
+const resume = defineOp({
+  name: "run.resume",
+  summary:
+    "Queue an answer for the waiting harness session. Use plain text without credentials.",
+  kind: "write",
+  positional: ["id", "answer"],
+  input: byRun.extend({ answer: shortLine(500) }),
+  async handler(ctx, { id, answer }) {
+    human(ctx);
+    const run = await getRun(ctx, id);
+    if (
+      !run.workerId ||
+      run.state !== "needs_input" ||
+      run.endedAt ||
+      run.resumeAnswer
+    )
+      conflict("Only a waiting session with no pending answer can resume.");
+    if ((await workerById(ctx, run.workerId)).state === "disconnected")
+      conflict("The worker that holds this session is disconnected.");
+    const task = await taskForRun(ctx, run);
+    if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
+      conflict("The task changed after the session started.");
+    await ctx.audit.update("agent_run", run, { resumeAnswer: answer });
+    return { id, queued: true };
+  },
+});
+
+const continueRun = defineOp({
+  name: "run.continue",
+  summary: "Claim a queued answer and renew the lease on its original session.",
+  kind: "write",
+  positional: ["id", "runner"],
+  input: runnerInput.extend({
+    minutes: z.number().int().min(1).max(45).default(45),
+  }),
+  async handler(ctx, { id, runner, minutes }) {
+    const run = await getRun(ctx, id);
+    requireRunner(ctx, run, runner);
+    if (
+      !run.workerId ||
+      !run.externalRef ||
+      !run.resumeAnswer ||
+      run.state !== "needs_input" ||
+      run.endedAt
+    )
+      conflict("There is no answer for this session.");
+    await checkCapacity(ctx, run.workerId, false);
+    const task = await taskForRun(ctx, run);
+    if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
+      return { ...(await loseChangedRun(ctx, task, run)), answer: null };
+    const deadline = new Date(
+      ctx.now.getTime() + minutes * 60_000,
+    ).toISOString();
+    const resumed = await ctx.audit.update("agent_run", run, {
+      state: "running",
+      resumeAnswer: null,
+      launchedAt: null,
+      deadline,
+      leaseUntil: lease(ctx, deadline, true),
+    });
+    return { ...resumed, answer: run.resumeAnswer };
+  },
+});
+
+const output = defineOp({
+  name: "run.output",
+  summary: "Read the latest output lines retained for a run.",
+  kind: "read",
+  positional: ["id"],
+  input: byRun,
+  async handler(ctx, { id }) {
+    const run = await getRun(ctx, id);
+    return { id, output: run.outputTail };
   },
 });
 
@@ -388,7 +636,12 @@ const list = defineOp({
         task: s.task.num,
         title: s.task.title,
         handle: s.actor.handle,
-        executor: s.agentRun.executor,
+        executor: sql<string>`coalesce(${s.agentRun.harness}, ${s.agentRun.executor}::text)`,
+        machine: s.worker.machine,
+        workerId: s.agentRun.workerId,
+        awaitingAnswer: sql<boolean>`${s.agentRun.state} = 'needs_input' and ${s.agentRun.workerId} is not null and ${s.agentRun.endedAt} is null and ${s.agentRun.resumeAnswer} is null`,
+        finalMessage: s.agentRun.finalMessage,
+        hasOutput: sql<boolean>`${s.agentRun.outputTail} is not null`,
         runner: s.agentRun.runner,
         externalRef: s.agentRun.externalRef,
         state: s.agentRun.state,
@@ -405,6 +658,7 @@ const list = defineOp({
       .from(s.agentRun)
       .innerJoin(s.task, eq(s.task.id, s.agentRun.taskId))
       .innerJoin(s.actor, eq(s.actor.id, s.agentRun.agentId))
+      .leftJoin(s.worker, eq(s.worker.id, s.agentRun.workerId))
       .where(
         and(
           task ? eq(s.agentRun.taskId, task.id) : undefined,
@@ -417,4 +671,13 @@ const list = defineOp({
   },
 });
 
-export const runOps = [start, heartbeat, finish, cancel, list] as const;
+export const runOps = [
+  start,
+  heartbeat,
+  finish,
+  cancel,
+  list,
+  resume,
+  continueRun,
+  output,
+] as const;

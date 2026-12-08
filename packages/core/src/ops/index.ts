@@ -33,6 +33,7 @@ import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { workerOps } from "./workers.ts";
 
 export const operations = [
   ...taskOps,
@@ -47,6 +48,7 @@ export const operations = [
   ...pushOps,
   ...systemOps,
   ...runOps,
+  ...workerOps,
   ...masterOps,
   ...trackingOps,
   ...gridOps,
