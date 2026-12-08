@@ -17,7 +17,7 @@ export const Route = createFileRoute("/desktop-app")({
 const platforms = {
   "macos-universal": "macOS (Apple-Chip und Intel)",
   "linux-x64": "Linux (64 Bit)",
-  "windows-x64": "Windows (64 Bit, experimentell)",
+  "windows-x64": "Windows (64 Bit)",
 };
 type Platform = keyof typeof platforms;
 
@@ -44,14 +44,22 @@ const releaseDate = new Intl.DateTimeFormat("de-DE", {
   timeZone: "UTC",
 });
 
-function InstallerCommand({ command }: { command: string }) {
+function InstallerCommand({
+  title,
+  shell,
+  command,
+}: {
+  title: string;
+  shell: string;
+  command: string;
+}) {
   const [copyStatus, setCopyStatus] = useState("");
   return (
     <section className="flex flex-col gap-2 rounded-card border border-line p-4">
-      <h2 className="font-medium">Empfohlen auf dem Mac</h2>
+      <h2 className="font-medium">{title}</h2>
       <p className="text-meta text-text-2">
-        Kopiere den Befehl, füge ihn im Terminal ein und drücke die
-        Eingabetaste. Zack wird geprüft, installiert und geöffnet.
+        Kopiere den Befehl, füge ihn {shell} ein und drücke die Eingabetaste.
+        Zack wird geprüft, installiert und geöffnet.
       </p>
       <code className="break-all font-mono text-meta">{command}</code>
       <div className="flex flex-wrap items-center gap-2">
@@ -100,6 +108,33 @@ function MacDownloadHelp({
   );
 }
 
+const macCommand = (origin: string) =>
+  `curl -fsSL ${origin}/install-app.sh | sh`;
+
+const installers = {
+  "macos-universal": {
+    title: "Empfohlen auf dem Mac",
+    shell: "im Terminal",
+    command: macCommand,
+  },
+  "windows-x64": {
+    title: "Unter Windows installieren",
+    shell: "in PowerShell",
+    command: (origin: string) => `irm '${origin}/install-app.ps1' | iex`,
+  },
+  "linux-x64": null,
+};
+
+function ArchiveHelp({ platform }: { platform: Platform }) {
+  if (platform === "macos-universal") return null;
+  const executable = platform === "windows-x64" ? "Zack.exe" : "zack-desktop";
+  return (
+    <p className="text-meta text-text-2">
+      Entpacke das Archiv und starte <code>{executable}</code>.
+    </p>
+  );
+}
+
 function Downloads() {
   const release = Route.useLoaderData();
   const detected = useSyncExternalStore(
@@ -108,11 +143,10 @@ function Downloads() {
     noPlatform,
   );
   const preferred = detected ?? "macos-universal";
-  const macPreferred = preferred === "macos-universal";
   const primary = release?.platforms[preferred];
   const mac = release?.platforms["macos-universal"];
-  const installer =
-    release?.origin && `curl -fsSL ${release.origin}/install-app.sh | sh`;
+  const origin = release?.origin;
+  const installer = installers[preferred];
   const otherBuilds = (Object.keys(platforms) as Platform[])
     .filter((platform) => !primary || platform !== preferred)
     .flatMap((platform) => {
@@ -132,8 +166,12 @@ function Downloads() {
             Version {release.version} ·{" "}
             {releaseDate.format(new Date(release.date))}
           </p>
-          {mac && installer && macPreferred && (
-            <InstallerCommand command={installer} />
+          {primary && installer && origin && (
+            <InstallerCommand
+              title={installer.title}
+              shell={installer.shell}
+              command={installer.command(origin)}
+            />
           )}
           {primary && (
             <ButtonLink
@@ -155,13 +193,12 @@ function Downloads() {
             </div>
           )}
           {mac && (
-            <MacDownloadHelp preferred={macPreferred} command={installer} />
+            <MacDownloadHelp
+              preferred={preferred === "macos-universal"}
+              command={origin && macCommand(origin)}
+            />
           )}
-          {preferred === "linux-x64" && primary && (
-            <p className="text-meta text-text-2">
-              Entpacke das Archiv und starte <code>zack-desktop</code>.
-            </p>
-          )}
+          {primary && <ArchiveHelp platform={preferred} />}
         </>
       ) : (
         <p className="text-text-2">

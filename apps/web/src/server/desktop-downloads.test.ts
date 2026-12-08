@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { desktopInstaller, desktopRelease } from "./desktop-downloads.server";
+import {
+  desktopInstaller,
+  desktopRelease,
+  windowsInstaller,
+} from "./desktop-downloads.server";
 
 const mac = {
   file: "Zack-0.1.0-macos-universal.zip",
@@ -22,6 +26,7 @@ describe("desktop downloads", () => {
     vi.stubEnv("ZACK_DOWNLOADS_URL", "");
     expect(await desktopRelease()).toBeNull();
     expect((await desktopInstaller()).status).toBe(404);
+    expect((await windowsInstaller()).status).toBe(404);
   });
 
   it("resolves release files under the configured prefix and serves a verified installer", async () => {
@@ -42,6 +47,29 @@ describe("desktop downloads", () => {
       `'https://downloads.example/releases/${mac.file}'`,
     );
     expect(script).toContain(`'${mac.sha256}' | /usr/bin/shasum`);
+  });
+
+  it("uses the Windows archive and verifies it before installing Zack.exe", async () => {
+    vi.stubEnv("ZACK_DOWNLOADS_URL", "https://downloads.example/releases");
+    const windows = { ...mac, file: "Zack-0.1.0-windows-x64.zip" };
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        ...manifest,
+        platforms: { "windows-x64": windows },
+      }),
+    );
+    expect((await desktopInstaller()).status).toBe(404);
+    const installer = await windowsInstaller();
+    expect(installer.status).toBe(200);
+    const script = await installer.text();
+    expect(script).toContain(
+      `'https://downloads.example/releases/${windows.file}'`,
+    );
+    expect(script).toContain(`-ne '${windows.sha256}'`);
+    expect(script.indexOf("Get-FileHash")).toBeLessThan(
+      script.indexOf("Expand-Archive"),
+    );
+    expect(script).toContain("Start-Process -FilePath $exe");
   });
 
   it.each(["../Zack.zip", "https://other.example/Zack.zip", "Zack';foo.zip"])(
