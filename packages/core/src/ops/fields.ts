@@ -251,6 +251,7 @@ export async function notify(
         | "time_runaway"
         | "time_budget"
         | "notice"
+        | "agent_connected"
         | "request"
       >
     | "declined"

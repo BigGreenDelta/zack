@@ -85,6 +85,7 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  agent_connection: s.agentConnection,
   workspace_setting: s.workspaceSetting,
   ai_tier: s.aiTier,
   request: s.request,

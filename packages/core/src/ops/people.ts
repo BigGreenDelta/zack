@@ -1,7 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { levelOf, requireAccess } from "../access.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
+import type { OpKind } from "../contract.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
@@ -62,6 +64,32 @@ export async function currentWriteActor(ctx: OpContext, db: Db) {
   if (!current || current.disabledAt)
     forbidden("This actor is disabled or no longer exists.");
   return current;
+}
+
+/**
+ * The writer and its access, both read under the write lock: a disconnect or
+ * downgrade that committed while the request waited applies to this write.
+ */
+export async function currentWriter(
+  ctx: OpContext,
+  db: Db,
+  name: string,
+  kind: OpKind,
+  aboutItself = false,
+) {
+  const actor = await currentWriteActor(ctx, db);
+  if (!ctx.currentScopes) {
+    if (!aboutItself) requireAccess(ctx, name, kind);
+    return { actor, scopes: ctx.scopes };
+  }
+  const scopes = await ctx.currentScopes(db);
+  if (!scopes)
+    throw new OpError(
+      "unauthorized",
+      "This agent is not connected to Zack (disconnected, expired or not yet approved).",
+    );
+  if (!aboutItself) requireAccess({ ...ctx, scopes }, name, kind);
+  return { actor, scopes };
 }
 
 export async function actorForUser(db: Db, userId: string) {
@@ -237,14 +265,33 @@ const color = z
   .describe("Display color.");
 const me = defineOp({
   name: "me",
-  summary: "Show my authenticated actor.",
+  summary: "Show my actor and, as an agent, my access.",
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    return publicActor(
-      ctx.actor,
-      (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx)),
-    );
+    return {
+      ...publicActor(
+        ctx.actor,
+        (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx)),
+      ),
+      ...(ctx.scopes
+        ? {
+            connection: {
+              id: ctx.connectionId ?? null,
+              access: levelOf(ctx.scopes),
+              scopes: ctx.scopes,
+              capabilities: ctx.connectionId
+                ? ((
+                    await ctx.db
+                      .select({ capabilities: s.agentConnection.capabilities })
+                      .from(s.agentConnection)
+                      .where(eq(s.agentConnection.id, ctx.connectionId))
+                  )[0]?.capabilities ?? [])
+                : [],
+            },
+          }
+        : {}),
+    };
   },
 });
 const list = defineOp({

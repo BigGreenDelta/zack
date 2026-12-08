@@ -1,14 +1,23 @@
 import type { ManifestEntry } from "@zack/core/contract";
 
 export const builtins = {
+  connect: {
+    usage:
+      "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--new] [--no-runner]",
+    summary:
+      "Connect this agent after one browser approval, then set up skill and MCP and print prime.",
+    example: "zack connect --url https://zack.example.com",
+  },
   hook: {
     usage: "hook install | hook remove",
     summary: "Install or remove local prompt notifications.",
     example: "zack hook install",
   },
   login: {
-    usage: "login --url <origin>",
-    summary: "Save a Zack token privately.",
+    usage:
+      "login [--url <origin>] [--access read|work|admin] [--wait <s>] | login --url <origin> --token",
+    summary:
+      "Sign in with one browser approval, or save a zk_ token privately with --token.",
     example: "zack login --url https://zack.example.com",
   },
   doctor: {
@@ -29,13 +38,14 @@ export const builtins = {
     example: "zack commands --json",
   },
   mcp: {
-    usage: "mcp [--readonly]",
-    summary: "Serve grouped MCP tools over stdio.",
-    example: "zack mcp --readonly",
+    usage: "mcp [--code | --readonly]",
+    summary:
+      "Serve MCP over stdio: --code proxies Code Mode (search, execute); without it, the grouped tools.",
+    example: "zack mcp --code",
   },
   logout: {
     usage: "logout",
-    summary: "Remove the saved token for this profile.",
+    summary: "Disconnect and remove the saved credential for this profile.",
     example: "zack --profile staging logout",
   },
   auth: {

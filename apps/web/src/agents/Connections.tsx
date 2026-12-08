@@ -1,0 +1,319 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type Access,
+  accessLabels,
+  accessLevels,
+  capabilityLimit,
+  suggestedCapabilities,
+} from "@zack/core/access";
+import { useId, useState } from "react";
+import { errorText, op, opKey, opQuery } from "../lib/api";
+import { useMe } from "../shell/data";
+import { timeAgo } from "../tasks/model";
+import { Button } from "../ui/Button";
+import { Chip } from "../ui/Chip";
+import { toast } from "../ui/Toast";
+
+type Connection = {
+  id: string;
+  agent: string;
+  agentName: string;
+  owner: string;
+  client: string | null;
+  verifiedHost: string | null;
+  access: Access | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  capabilities: string[];
+  workFrom: "owner" | "anyone";
+};
+
+/** Fits three segments at 390 px; the full wording is the tooltip. */
+const shortAccess: Record<Access, string> = {
+  read: "Lesen",
+  work: "Mitarbeiten",
+  admin: "Alles",
+};
+
+const until = (iso: string) =>
+  new Date(iso).toLocaleDateString("de-DE", { day: "numeric", month: "short" });
+
+/**
+ * Everything connected by browser approval, as a plain list: who, from where,
+ * since when, last use and access, each changeable or disconnectable.
+ */
+export function Connections() {
+  const me = useMe();
+  const client = useQueryClient();
+  const { data } = useQuery(opQuery("connection.list", {}));
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [saving, setSaving] = useState<Record<string, Access>>({});
+  const rows = (data ?? []) as Connection[];
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: opKey("connection.list") });
+  const run = async (action: Promise<unknown>, done?: string) => {
+    try {
+      await action;
+      if (done) toast.success(done);
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      await refresh();
+    }
+  };
+  const mine = rows.filter((row) => row.owner === me.handle);
+  if (!rows.length)
+    return (
+      <p className="px-1 text-meta text-text-2">
+        Noch nichts verbunden. Kopier oben den Prompt für deinen Agent.
+      </p>
+    );
+  return (
+    <div className="flex flex-col gap-2">
+      <ul className="glass-tile flex flex-col divide-y divide-line rounded-[18px] px-4">
+        {rows.map((row) => (
+          <li
+            key={row.id}
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
+          >
+            <div className="min-w-0 flex-1 basis-[220px]">
+              <p className="truncate text-body text-text">
+                {row.client ?? row.agentName}{" "}
+                <span className="font-mono text-meta text-text-2">
+                  @{row.agent}
+                </span>
+              </p>
+              <p className="text-meta text-text-2" suppressHydrationWarning>
+                {row.verifiedHost ? `${row.verifiedHost} · ` : ""}
+                verbunden {timeAgo(row.createdAt)}
+                {row.lastUsedAt
+                  ? ` · zuletzt ${timeAgo(row.lastUsedAt)}`
+                  : " · noch nicht benutzt"}
+                {row.expiresAt ? ` · bis ${until(row.expiresAt)}` : ""}
+                {row.owner !== me.handle ? ` · von @${row.owner}` : ""}
+              </p>
+              <Capabilities
+                row={row}
+                save={(capabilities) =>
+                  run(op("connection.update", { id: row.id, capabilities }))
+                }
+              />
+              {/* Shared work is a choice of the agent's person, never a default. */}
+              <label className="mt-2 flex min-h-10 cursor-pointer items-center gap-2 text-meta text-text-2">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-[var(--color-strom)]"
+                  checked={row.workFrom === "anyone"}
+                  onChange={(event) =>
+                    void run(
+                      op("connection.update", {
+                        id: row.id,
+                        workFrom: event.target.checked ? "anyone" : "owner",
+                      }),
+                      event.target.checked
+                        ? `@${row.agent} startet auch Aufgaben von anderen`
+                        : `@${row.agent} startet nur deine Aufgaben`,
+                    )
+                  }
+                />
+                Startet auch Aufgaben, die andere ihm zuweisen
+              </label>
+            </div>
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <fieldset className="contents">
+                <legend className="sr-only">Rechte von @{row.agent}</legend>
+                <div
+                  aria-busy={saving[row.id] !== undefined}
+                  className="segmented min-w-0 flex-1 sm:w-[300px] sm:flex-none"
+                >
+                  {accessLevels.map((level) => {
+                    // Until the save and the refresh are done the control
+                    // shows the chosen level and takes no further click:
+                    // a click compared against the stale level was lost.
+                    const shown = saving[row.id] ?? row.access;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        aria-pressed={shown === level}
+                        disabled={saving[row.id] !== undefined}
+                        title={accessLabels[level].detail}
+                        onClick={() => {
+                          if (shown === level) return;
+                          setSaving((current) => ({
+                            ...current,
+                            [row.id]: level,
+                          }));
+                          void run(
+                            op("connection.update", {
+                              id: row.id,
+                              access: level,
+                            }),
+                            `@${row.agent}: ${accessLabels[level].title}`,
+                          ).finally(() =>
+                            setSaving(({ [row.id]: _done, ...rest }) => rest),
+                          );
+                        }}
+                        className="segment flex-1 px-2 text-meta outline-none focus-visible:outline-solid disabled:cursor-wait"
+                      >
+                        {shortAccess[level]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+              <Button
+                size="sm"
+                onClick={() =>
+                  void run(
+                    op("connection.revoke", { id: row.id }),
+                    `@${row.agent} getrennt`,
+                  )
+                }
+              >
+                Trennen
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {mine.length > 1 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="self-start"
+          onClick={() => {
+            if (!confirmAll) return setConfirmAll(true);
+            setConfirmAll(false);
+            void run(
+              op("connection.revoke", { all: true }),
+              "Alle deine Agents getrennt",
+            );
+          }}
+          onBlur={() => setConfirmAll(false)}
+        >
+          {confirmAll
+            ? `Wirklich alle ${mine.length} trennen?`
+            : "Alle trennen"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** What the agent can do from this machine: plain words, editable inline. */
+function Capabilities({
+  row,
+  save,
+}: {
+  row: Connection;
+  save: (capabilities: string[]) => Promise<unknown>;
+}) {
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const [text, setText] = useState("");
+  const input = useId();
+  if (!draft)
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {row.capabilities.length ? (
+          row.capabilities.map((item) => <Chip key={item}>{item}</Chip>)
+        ) : (
+          <span className="text-meta text-text-3">Kann: nichts angegeben</span>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={`Was @${row.agent} kann, bearbeiten`}
+          onClick={() => {
+            setDraft(row.capabilities);
+            setText("");
+          }}
+        >
+          Bearbeiten
+        </Button>
+      </div>
+    );
+  const add = (value: string) => {
+    const item = value.trim().slice(0, capabilityLimit.length);
+    if (item && !draft.includes(item) && draft.length < capabilityLimit.items)
+      setDraft([...draft, item]);
+    setText("");
+  };
+  const suggestions = suggestedCapabilities.filter(
+    (item) => !draft.includes(item),
+  );
+  return (
+    <form
+      className="well mt-2 flex flex-col gap-2.5 rounded-card p-3"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setDraft(null);
+      }}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const next = text.trim() ? [...draft, text.trim()] : draft;
+        setDraft(null);
+        void save([...new Set(next)]);
+      }}
+    >
+      <div className="flex flex-wrap gap-1.5">
+        {draft.map((item) => (
+          <button
+            key={item}
+            type="button"
+            onClick={() => setDraft(draft.filter((other) => other !== item))}
+            aria-label={`${item} entfernen`}
+            className="inline-flex h-[30px] max-w-full items-center gap-1.5 rounded-full bg-fill-2 px-3 text-[13px] font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line)] transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] hover-fine:bg-fill-3"
+          >
+            <span className="truncate">{item}</span>
+            <span aria-hidden className="text-text-3">
+              ×
+            </span>
+          </button>
+        ))}
+        {!draft.length && (
+          <span className="py-1 text-meta text-text-3">Noch nichts.</span>
+        )}
+      </div>
+      <label className="sr-only" htmlFor={input}>
+        Was @{row.agent} von hier aus kann
+      </label>
+      <input
+        id={input}
+        value={text}
+        maxLength={capabilityLimit.length}
+        placeholder="Was kann er noch? Enter fügt hinzu"
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && text.trim()) {
+            event.preventDefault();
+            add(text);
+          }
+        }}
+        className="h-10 min-w-0 rounded-control bg-fill-1 px-3 text-body text-text placeholder:text-text-3 focus-visible:outline-2 focus-visible:outline-strom"
+      />
+      {suggestions.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {suggestions.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() => add(item)}
+              className="inline-flex h-[30px] items-center rounded-full px-3 text-[13px] font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] hover-fine:bg-fill-2 hover-fine:text-text"
+            >
+              + {item}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
+          Abbrechen
+        </Button>
+        <Button size="sm" type="submit">
+          Sichern
+        </Button>
+      </div>
+    </form>
+  );
+}
