@@ -94,8 +94,6 @@ function readDoc(root: URL, name: string, file: string, areas?: AreaState) {
       /^## Publish weekly time totals[\s\S]*?(?=^## |$(?![\s\S]))/m,
       "",
     );
-  if (areas && name === "skill/requests" && !areas.runner)
-    markdown = `${markdown.split("\n## Agent handoffs")[0].trimEnd()}\n`;
   const title = stableTitles[name] ?? /^# (.+)$/m.exec(markdown)?.[1] ?? name;
   return { name, title, markdown };
 }

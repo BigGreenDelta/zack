@@ -301,17 +301,27 @@ it("keeps time reports available without exposing runs", async () => {
   ).rejects.toMatchObject({ code: "area_disabled" });
 });
 
-it("keeps ordinary request operations when runner tools are disabled", async () => {
+it("keeps requests, handoffs and their capabilities in core when runner tools are disabled", async () => {
   const entries = visibleManifest(manifest, await readAreas(database.db)).map(
     ({ name }) => name,
   );
   expect(entries).toEqual(
     expect.arrayContaining(["request.ask", "request.answer", "request.wait"]),
   );
-  expect(entries).not.toContain("request.handoff");
+  expect(entries).toEqual(
+    expect.arrayContaining([
+      "request.handoff",
+      "request.claim",
+      "request.deliver",
+      "request.decide",
+      "request.stop",
+      "agent.profile",
+      "secret.get",
+    ]),
+  );
   await expect(
     callOp(ctx(), "request.list", { handoffs: true }),
-  ).rejects.toMatchObject({ code: "area_disabled" });
+  ).resolves.toHaveProperty("requests");
   await callOp(ctx(), "agent.create", { handle: "request-test-agent" });
   const [agent] = await database.db
     .select()
@@ -347,6 +357,48 @@ async function boundaryAgent(handle: string) {
     .where(eq(schema.actor.handle, handle));
   return agent;
 }
+
+it("routes and delivers a core handoff with agent execution off", async () => {
+  const agent = await boundaryAgent("handoff-requester");
+  const receiver = await boundaryAgent("handoff-receiver");
+  await callOp(ctx(), "agent.profile", {
+    agent: receiver.handle,
+    description: "Checks documents",
+    tags: ["documents"],
+  });
+  await callOp(ctx(), "token.create", {
+    actor: receiver.handle,
+    name: "Connected handoff receiver",
+  });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: ctx().now.toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  const row = await callOp(ctx(agent), "request.handoff", {
+    need: "Check the document",
+    why: "Another agent should review it",
+    done: "Report the result",
+    form: "text",
+    capability: "documents",
+    target: receiver.handle,
+    deadline: "2026-12-08T12:15:00Z",
+  });
+  expect(row.targetId).toBe(receiver.id);
+  if (!row.decision)
+    await callOp(ctx(), "request.decide", { id: row.id, decision: "once" });
+  const receiverBrief = await callOp(ctx(receiver), "prime", {});
+  expect(receiverBrief.handoffs).toContainEqual(
+    expect.objectContaining({ id: row.id }),
+  );
+  await callOp(ctx(receiver), "request.deliver", {
+    id: row.id,
+    result: "Checked",
+    evidence: "Read the document",
+  });
+  await expect(
+    callOp(ctx(agent), "request.wait", { id: row.id, seconds: 0 }),
+  ).resolves.toMatchObject({ answer: "Checked" });
+});
 
 async function boundaryRoutine(label: string) {
   const agent = await boundaryAgent(`routine-${label}`);
@@ -419,7 +471,11 @@ async function boundaryRequests(label: string) {
     deadline,
     task: task.num,
   });
-  const ids = [handoff.id, runApproval.id];
+  const [approvalCard] = await database.db
+    .select()
+    .from(schema.inboxItem)
+    .where(eq(schema.inboxItem.requestId, runApproval.id));
+  const ids = [runApproval.id];
   const snapshot = () =>
     Promise.all([
       database.db
@@ -433,7 +489,7 @@ async function boundaryRequests(label: string) {
         .where(inArray(schema.inboxItem.requestId, ids))
         .orderBy(schema.inboxItem.id),
     ]);
-  return { target, task, card, snapshot };
+  return { target, task, card, approvalCard, handoff, snapshot };
 }
 
 async function boundaryLink() {
@@ -570,20 +626,25 @@ it.each([
     },
   },
   {
-    label: "N3 autonomy and disabling an agent leave hidden routing untouched",
+    label: "core autonomy and handoff rerouting remain available",
     area: "runner",
     async prepare() {
-      const { target, snapshot } = await boundaryRequests("autonomy");
+      const { target, handoff, snapshot } = await boundaryRequests("autonomy");
       return {
         snapshot,
         async call() {
           await expect(
             callOp(ctx(), "agent.autonomy", { preset: "self" }),
-          ).rejects.toMatchObject(disabledArea);
+          ).resolves.toMatchObject({ preset: "self" });
           await callOp(ctx(), "actor.update", {
             handle: target.handle,
             disabled: true,
           });
+          expect(
+            await database.db.query.request.findFirst({
+              where: eq(schema.request.id, handoff.id),
+            }),
+          ).toMatchObject({ targetId: null });
         },
       };
     },
@@ -592,17 +653,21 @@ it.each([
     label: "N4 clearing a hidden Inbox item is refused",
     area: "runner",
     async prepare() {
-      const { card, snapshot } = await boundaryRequests("clear");
+      const { card, approvalCard, snapshot } = await boundaryRequests("clear");
       return {
         snapshot,
         async call() {
           const inbox = await callOp(ctx(), "inbox.list", {});
-          expect(inbox).not.toContainEqual(
+          expect(inbox).toContainEqual(
             expect.objectContaining({ id: card.id }),
           );
+          expect(inbox).not.toContainEqual(
+            expect.objectContaining({ id: approvalCard.id }),
+          );
           await expect(
-            callOp(ctx(), "inbox.clear", { id: card.id }),
+            callOp(ctx(), "inbox.clear", { id: approvalCard.id }),
           ).rejects.toMatchObject(disabledArea);
+          await callOp(ctx(), "inbox.clear", { id: card.id });
         },
       };
     },

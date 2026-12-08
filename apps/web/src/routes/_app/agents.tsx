@@ -67,11 +67,9 @@ function Agents() {
           <Autonomy />
           <AgentList requested={neu === true} />
         </Section>
-        {runner && (
-          <Section id="agent-handoffs" title="Übergaben">
-            <HandoffLog />
-          </Section>
-        )}
+        <Section id="agent-handoffs" title="Übergaben">
+          <HandoffLog />
+        </Section>
         <Section
           id="my-tokens"
           title="Deine Tokens"

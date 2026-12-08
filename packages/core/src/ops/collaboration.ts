@@ -1,6 +1,7 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { areaReviewAction } from "../area-definitions.ts";
 import { readAreas } from "../areas.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
@@ -227,6 +228,7 @@ const inboxList = defineOp({
       .select({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
+        reviewAreas: sql<boolean>`coalesce(${s.inboxItem.action} = ${areaReviewAction}, false)`,
         taskId: s.inboxItem.taskId,
         requestId: s.inboxItem.requestId,
         task: s.task.num,
@@ -312,6 +314,9 @@ const inboxList = defineOp({
       .where(
         and(
           eq(s.inboxItem.actorId, ctx.actor.id),
+          ctx.actor.role === "owner"
+            ? undefined
+            : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
           visibleInboxItems(true),
           visibleInboxAreas(await readAreas(ctx.db)),
           cleared ? undefined : isNull(s.inboxItem.clearedAt),

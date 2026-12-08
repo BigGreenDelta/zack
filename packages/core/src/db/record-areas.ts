@@ -21,24 +21,13 @@ export function visibleReference(value: SQLWrapper) {
   return sql`left(coalesce(${value}, ''), ${ideaPrefix.length}) <> ${ideaPrefix}`;
 }
 
-export function requestArea(row: {
-  handoff?: unknown;
-  approval?: unknown;
-}): Area | undefined {
+export function requestArea(row: { approval?: unknown }): Area | undefined {
   const approval = row.approval as { payload?: { kind?: string } } | undefined;
-  return row.handoff || approval?.payload?.kind === runApproval
-    ? "runner"
-    : undefined;
+  return approval?.payload?.kind === runApproval ? "runner" : undefined;
 }
 
-export function coreRequest(
-  handoff: SQLWrapper = s.request.handoff,
-  approval: SQLWrapper = s.request.approval,
-) {
-  return and(
-    isNull(handoff),
-    sql`(${approval}->'payload'->>'kind') is distinct from ${runApproval}`,
-  );
+export function coreRequest(approval: SQLWrapper = s.request.approval) {
+  return sql`(${approval}->'payload'->>'kind') is distinct from ${runApproval}`;
 }
 
 export function suggestionAreas(row: s.Snapshot) {

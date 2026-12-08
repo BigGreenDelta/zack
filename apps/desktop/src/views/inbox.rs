@@ -17,7 +17,8 @@ const THRESHOLD: f32 = 96.0;
 
 pub fn view(state: &State, look: Look) -> El {
     let cards = state.model.inbox();
-    let waiting = cards.len();
+    let review = state.model.data.as_ref().and_then(|data| data.area_review.clone());
+    let waiting = cards.len() + usize::from(review.is_some());
     let mut squares = row().gap(4.0).pb(6.0);
     for index in 0..waiting.min(12) {
         squares = squares.child(
@@ -40,6 +41,16 @@ pub fn view(state: &State, look: Look) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(head);
+    if let Some(id) = review {
+        return wrap(column.child(col().w_full().gap(10.0).padding(20.0)
+            .child(label("Bereiche prüfen", PANEL, text_1()))
+            .child(label("Wir empfehlen Zeit, Wiki, Ideen und Agent-Ausführung. Die übrigen Bereiche kannst du in den Einstellungen ausschalten.", BODY, text_2()).wrap())
+            .child(row().gap(8.0)
+                .child(ghost("review-areas-settings", "Einstellungen öffnen", None, State::open_settings))
+                .child(ghost("review-areas-dismiss", "Erledigt", None, move |state, tx| {
+                    state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
+                }).disabled(state.pending.is_some())))));
+    }
     let Some(item) = cards.first().copied() else {
         let mut empty = super::empty("Alles erledigt.", "inbox-empty");
         if let Some(flight) = &state.flight {

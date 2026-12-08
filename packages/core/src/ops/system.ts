@@ -23,7 +23,6 @@ import {
   areaIds,
   namespaceArea,
   operationNamespaces,
-  runnerOperations,
 } from "../area-definitions.ts";
 import { assertAreaCanChange, readAreas, requireEnabled } from "../areas.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
@@ -97,7 +96,6 @@ function visibleAreaEvents(areas: AreaState) {
     namespaces.length
       ? notInArray(sql<string>`split_part(${s.event.op}, '.', 1)`, namespaces)
       : undefined,
-    areas.runner ? undefined : notInArray(s.event.op, [...runnerOperations]),
     ...[s.event.before, s.event.after].map((snapshot) => {
       const field = (key: string) => sql`${snapshot}->>${key}`;
       const when = (entity: string, predicate: ReturnType<typeof and>) =>
@@ -107,10 +105,7 @@ function visibleAreaEvents(areas: AreaState) {
       return and(
         areas.runner
           ? undefined
-          : when(
-              "request",
-              coreRequest(field("handoff"), sql`${snapshot}->'approval'`),
-            ),
+          : when("request", coreRequest(sql`${snapshot}->'approval'`)),
         when("inbox_item", visibleInboxRecord(areas, field)),
         when(
           "portfolio_suggestion",
@@ -326,8 +321,8 @@ const prime = defineOp({
         ctx.actor.kind === "agent"
           ? await Promise.all([
               requestBriefing({ ...ctx, now, db }),
-              areas.runner ? assignedHandoffs({ ...ctx, now, db }) : [],
-              areas.runner ? availableHandoffs({ ...ctx, now, db }) : [],
+              assignedHandoffs({ ...ctx, now, db }),
+              availableHandoffs({ ...ctx, now, db }),
               effectiveActionPolicy({ ...ctx, now, db }),
             ])
           : [[], [], []];
@@ -1305,7 +1300,7 @@ const sweep = defineOp({
     }
     await sweepRoutines(ctx);
     await sweepRequests(ctx);
-    if (areas.runner) await expireCredentials(ctx);
+    await expireCredentials(ctx);
     return result;
   },
 });

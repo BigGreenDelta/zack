@@ -10,6 +10,9 @@ export const areaIds = [
   "hub",
   "profile",
 ] as const;
+export const defaultAreaIds = ["wiki"] as const;
+export const areaReviewAction = "review-areas";
+
 export type Area = (typeof areaIds)[number];
 export type AreaState = Record<Area, boolean>;
 
@@ -91,6 +94,7 @@ export const operationNamespaces = {
     "routine",
     "push",
     "search",
+    "secret",
     "source",
     "suggestion",
     "sweep",
@@ -103,7 +107,7 @@ export const operationNamespaces = {
   ideas: ["assumption", "evidence", "experiment", "idea", "playbook"],
   asse: ["asset", "link", "win"],
   wiki: ["doc"],
-  runner: ["run", "secret", "worker"],
+  runner: ["run", "worker"],
   slack: [],
   privat: ["privat", "private"],
   meetings: ["meeting"],
@@ -117,18 +121,19 @@ const byNamespace = new Map(
   ),
 );
 
-export const runnerOperations = new Set([
-  "request.handoff",
-  "request.claim",
-  "request.decide",
-  "request.deliver",
-  "request.stop",
-  "agent.profile",
-]);
-
 export function namespaceArea(name: string) {
-  if (runnerOperations.has(name)) return "runner";
   return byNamespace.get(name.split(".", 1)[0]);
+}
+
+const places: Record<string, Area> = {
+  "/zeit": "time",
+  "/ideen": "ideas",
+  "/asse": "asse",
+  "/wiki": "wiki",
+};
+
+export function placeArea(path: string) {
+  return places[`/${path.split("/")[1]}`];
 }
 
 // Cross-area records that can appear in the core audit trail.
@@ -148,7 +153,7 @@ export const areaEntities = {
   ],
   asse: ["asset", "asset_metric", "portfolio_link", "win"],
   wiki: ["doc", "doc_version"],
-  runner: ["agent_run", "request_secret", "worker", "worker_delivery"],
+  runner: ["agent_run", "worker", "worker_delivery"],
   slack: [],
   privat: [],
   meetings: [],

@@ -1,6 +1,8 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
-import type { Area } from "@zack/core/area-definitions";
+import { type Area, placeArea } from "@zack/core/area-definitions";
 import { opQuery } from "../lib/api";
+
+export { placeArea };
 
 export const areasQuery = opQuery("area.list", {});
 
@@ -10,17 +12,6 @@ export function useAreas() {
 
 export function useAreaOn(area: Area) {
   return useAreas().some((item) => item.id === area && item.enabled);
-}
-
-const places: Record<string, Area> = {
-  "/zeit": "time",
-  "/ideen": "ideas",
-  "/asse": "asse",
-  "/wiki": "wiki",
-};
-
-export function placeArea(path: string) {
-  return places[`/${path.split("/")[1]}`];
 }
 
 export function usePlaceVisible() {

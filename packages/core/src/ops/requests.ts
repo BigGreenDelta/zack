@@ -396,8 +396,6 @@ const list = defineOp({
   }),
   async handler(ctx, input) {
     const runner = await isAreaOn(ctx.db, "runner");
-    if (!runner && (input.handoffs || input.available))
-      throw areaDisabled("runner");
     const taskId =
       input.task === undefined
         ? undefined
@@ -903,7 +901,6 @@ export async function rerouteUnavailableHandoffs(
   ctx: RunContext,
   targetId?: string,
 ) {
-  if (!(await isAreaOn(ctx.db, "runner"))) return;
   const unavailable = await ctx.db
     .select({ row: request, recipient: actor })
     .from(request)
@@ -1332,10 +1329,8 @@ const setAutonomy = defineOp({
             : isNull(request.decision),
         ),
       );
-    const areas = await readAreas(ctx.db);
     for (const { row, target } of pending) {
       if (!(await canSeeRequestTask(ctx, row.taskId))) continue;
-      await requireRecordChange(ctx.db, async () => areas, "request", row, row);
       if (preset === "approval") {
         const held = await ctx.audit.update("request", row, {
           decision: null,
