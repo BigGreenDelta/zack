@@ -1,3 +1,4 @@
+import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
   fetchApi,
@@ -129,7 +130,9 @@ export async function doctor() {
     const match = version === zackVersion;
     add(
       "version",
-      `CLI ${zackVersion}, server ${version ?? "unknown"}.`,
+      match
+        ? `CLI and server are both on ${versionLabel(zackVersion)}.`
+        : `CLI ${versionLabel(zackVersion)}, server ${version ? versionLabel(version) : "unknown"}. They differ.`,
       match ? 0 : 5,
       match
         ? undefined
