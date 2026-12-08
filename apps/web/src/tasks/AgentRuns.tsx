@@ -55,7 +55,7 @@ function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
     <div className="relative z-10 flex min-h-[30px] min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-text-2">
       {run.cancelRequestedAt ? (
         <span className="min-w-0 break-words text-bernstein">
-          {run.executor === "t3"
+          {run.executor === "t3" && !run.workerId
             ? "Abbruch angefordert – in T3 stoppen"
             : "Abbruch angefragt"}
         </span>

@@ -198,7 +198,13 @@ export async function runT3Turn(
           "rolled_back",
         ].includes(reply.status ?? "")
       )
-        break;
+        return {
+          result: blocked("T3 hat den Lauf ohne Ergebnis beendet."),
+          externalRef: threadId,
+          stopConfirmed: ["cancelled", "interrupted"].includes(
+            reply.status ?? "",
+          ),
+        };
     }
   } catch {
     // A lost send response can still have submitted the turn.

@@ -321,3 +321,44 @@ it("commits an uncertain receipt after a rejected replacement claim even if the 
     callOp(ctx(agent, 48), "run.start", { ...input, project: "moved" }),
   ).resolves.toMatchObject({ state: "running" });
 });
+
+it("requeues a T3 claim that never launched and refuses an unconfirmed stop", async () => {
+  const worker = await machine();
+  worker.harnesses = ["t3"];
+  await callOp(ctx(agent), "worker.pulse", worker);
+  const item = await task("T3 stop fixture");
+  const input = {
+    task: item.num,
+    executor: "t3",
+    runner: worker.workerId,
+    ...workerId(worker),
+  };
+  await callOp(ctx(agent, 1), "run.start", input);
+  await callOp(ctx(owner, 42), "sweep", {});
+  expect(
+    await callOp(ctx(owner, 42), "task.get", { id: item.num }),
+  ).toMatchObject({ status: "todo", blocker: null });
+  await callOp(ctx(agent, 43), "worker.pulse", worker);
+  const run = await callOp(ctx(agent, 44), "run.start", input);
+  const turn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+  };
+  await callOp(ctx(agent, 45), "run.heartbeat", { ...turn, launch: true });
+  await callOp(ctx(owner, 46), "run.cancel", { id: run.id });
+  const result = {
+    ...turn,
+    outcome: "cancelled",
+    evidence: "T3 bestätigt den Stopp",
+  } as const;
+  await expect(
+    callOp(ctx(agent, 47), "run.finish", result),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(
+    await callOp(ctx(agent, 48), "run.finish", {
+      ...result,
+      stopConfirmed: true,
+    }),
+  ).toMatchObject({ state: "cancelled" });
+});
