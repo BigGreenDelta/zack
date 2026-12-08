@@ -656,7 +656,6 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
             .modal_tx(true, |s: &mut State, tx| {
                 s.close_graph_editor(tx);
             }),
-        look.blur,
     )
     .child(label(title, PANEL, text_1()).wrap())
     .children(
@@ -692,7 +691,7 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
         },
     )));
     Some(
-        super::sheets::scrim("graph-link-overlay", look).child(
+        super::sheets::scrim("graph-link-overlay").child(
             col()
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .padding(16.0)

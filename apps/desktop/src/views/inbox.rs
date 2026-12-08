@@ -121,7 +121,7 @@ fn wrap(column: El) -> El {
 
 fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> El {
     let data = state.model.data.as_ref();
-    let mut card = sheet(
+    let mut card = glass_sheet(
         col()
             .min_h(CARD_MIN)
             .max_h(CARD_MAX)
