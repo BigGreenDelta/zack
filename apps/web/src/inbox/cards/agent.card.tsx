@@ -17,7 +17,7 @@ const text = {
 };
 
 function groupKey(item: InboxItem) {
-  return item.kind === "agent_connected" ? `agent_connected:${item.id}` : null;
+  return item.kind === "agent_connected" ? item.card : null;
 }
 
 function useCards(items: InboxItem[]): Card[] {
@@ -26,12 +26,11 @@ function useCards(items: InboxItem[]): Card[] {
   return items
     .filter((item) => item.kind === "agent_connected")
     .map((item) => ({
-      key: `agent_connected:${item.id}`,
+      key: item.card,
       type: "agent_connected",
       at: item.createdAt,
       eyebrow: text.eyebrow,
       title: item.title ?? text.fallbackTitle,
-      group: "noted" as const,
       open: () => void navigate({ to: "/agents" }),
       options: [
         {
