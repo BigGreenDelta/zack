@@ -3,7 +3,7 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
-import { actorRef, date, getActor } from "../ops/fields.ts";
+import { actorRef, date, getActor, recordId } from "../ops/fields.ts";
 import { createTask } from "../ops/tasks.ts";
 import {
   type Client,
@@ -13,7 +13,13 @@ import {
   timeOwner,
 } from "./access.ts";
 import { dayAt, timezone } from "./calendar.ts";
-import { type EntryRow, invoiceFigures, queryEntries } from "./entries.ts";
+import {
+  type EntryRow,
+  getEntry,
+  invoiceFigures,
+  invoiceRevision,
+  queryEntries,
+} from "./entries.ts";
 import { clientRef, getClient } from "./master.ts";
 import { period } from "./workflow.ts";
 
@@ -27,42 +33,50 @@ const deDate = (day: string) =>
 /** One invoice bills at most this many entries, like time.export and time.invoice. */
 const most = 500;
 
+type Scope =
+  | { client: Client; from?: string; to?: string; ids?: undefined }
+  | { ids: string[]; client?: undefined; from?: undefined; to?: undefined };
+
 /**
- * The one set of entries an invoice for this client bills: the entries a
- * hand-off holds, or else the oldest open ones that lie wholly in the range.
- * The draft, its attachment and the final marking all use this set.
+ * The one set of entries an invoice bills: the entries a hand-off holds for
+ * the client, or else its oldest open ones that lie wholly in the range, or
+ * exactly the entries someone selected. The draft, its attachment and the
+ * final marking all use this set, and its revision names it.
  */
-async function invoiceSet(
-  ctx: RunContext,
-  config: Settings,
-  client: Client,
-  from?: string,
-  to?: string,
-) {
+async function invoiceSet(ctx: RunContext, config: Settings, scope: Scope) {
+  const { from, to } = scope;
   const zone = timezone(ctx);
   const today = dayAt(ctx.now, zone);
-  const [held] = await ctx.db
-    .select({ claim: s.timeEntry.invoiceClaim })
-    .from(s.timeEntry)
-    .innerJoin(s.project, eq(s.project.id, s.timeEntry.projectId))
-    .where(
-      and(
-        eq(s.project.clientId, client.id),
-        isNotNull(s.timeEntry.invoiceClaim),
-        isNull(s.timeEntry.invoicedAt),
-      ),
-    )
-    .orderBy(asc(s.timeEntry.startedAt))
-    .limit(1);
+  const [held] = scope.client
+    ? await ctx.db
+        .select({ claim: s.timeEntry.invoiceClaim })
+        .from(s.timeEntry)
+        .innerJoin(s.project, eq(s.project.id, s.timeEntry.projectId))
+        .where(
+          and(
+            eq(s.project.clientId, scope.client.id),
+            isNotNull(s.timeEntry.invoiceClaim),
+            isNull(s.timeEntry.invoicedAt),
+          ),
+        )
+        .orderBy(asc(s.timeEntry.startedAt))
+        .limit(1)
+    : [];
   let rows: EntryRow[];
   let boundary: string[] = [];
   let remaining = 0;
-  if (held?.claim) rows = await queryEntries(ctx, { claim: held.claim });
+  if (scope.ids) {
+    // One query for the selection; an ID it lacks gets the usual not-found.
+    rows = await queryEntries(ctx, { entryIds: scope.ids });
+    const listed = new Set(rows.map(({ entry }) => entry.id));
+    const absent = scope.ids.find((id) => !listed.has(id));
+    if (absent) await getEntry(ctx, absent);
+  } else if (held?.claim) rows = await queryEntries(ctx, { claim: held.claim });
   else {
     const bounds = period(ctx, from ?? "2000-01-01", to ?? today);
     const open = await queryEntries(ctx, {
       ...bounds,
-      clients: [client.id],
+      clients: [scope.client.id],
       billable: true,
       invoiced: false,
       onlyFinished: true,
@@ -88,8 +102,16 @@ async function invoiceSet(
   const fromDay = (!held && from) || days[0] || to || today;
   const toDay = (!held && to) || days.at(-1) || today;
   const figures = invoiceFigures(ctx, config, rows);
+  // A selection names its client when all its entries share one.
+  const owners = new Set(rows.map((row) => row.client?.id ?? null));
+  const only = rows[0]?.client;
+  const client =
+    scope.client ??
+    (owners.size === 1 && only
+      ? { id: only.id, name: only.name, address: only.address }
+      : null);
   const missing = [
-    ...(client.address?.trim() ? [] : ["address"]),
+    ...(!client || client.address?.trim() ? [] : ["address"]),
     ...new Set(
       figures.lines
         .filter((line) => line.rateCents === null)
@@ -102,8 +124,10 @@ async function invoiceSet(
       })
     : undefined;
   return {
+    client,
     rows,
     figures,
+    revision: invoiceRevision(rows, figures, config.currency),
     from: fromDay,
     to: toDay,
     missing,
@@ -123,37 +147,51 @@ async function invoiceSet(
 const range = (from: string, to: string) => `${deDate(from)} – ${deDate(to)}`;
 
 /**
- * The read half of invoicing: what an invoice for one client needs, in one
- * call, so any agent can write it in any tool and then mark the entries with
- * `time.invoice`.
+ * The read half of invoicing: what an invoice for one client (or for a
+ * selection of entries) needs, in one call, so any agent can write it in any
+ * tool and then mark the entries with `time.invoice`. The figures and the
+ * revision come from here only; a client shows them and sends the revision
+ * back with the hand-off or the marking.
  */
 const draft = defineOp({
   name: "time.invoice_draft",
   mcp: "code-only",
   kind: "read",
   summary:
-    "Gather everything an invoice for one client needs: billing address, period, positions by project with hours, rate and amount as an invoice computes them, totals, the entries it bills, the proof-of-work export and what to call afterwards.",
+    "Gather everything an invoice for one client or a selection of entries needs: billing address, period, positions by project with hours, rate and amount as an invoice computes them, totals, the entries it bills, its revision, the proof-of-work export and what to call afterwards.",
   positional: ["client"],
   input: z.strictObject({
-    client: clientRef,
+    client: clientRef.optional(),
+    ids: z
+      .array(recordId)
+      .min(1)
+      .max(most)
+      .optional()
+      .describe(
+        "Exactly these entries instead of a client's open time, e.g. a selection to mark as invoiced.",
+      ),
     from: date
       .optional()
       .describe("First day (default: the oldest open entry's day)."),
     to: date.optional().describe("Last day (default: today)."),
   }),
-  async handler(ctx, { client: ref, from, to }) {
+  async handler(ctx, { client: ref, ids, from, to }) {
     await timeOwner(ctx);
+    if (ids ? ref || from || to : !ref)
+      validation("Pass a client with an optional range, or entry IDs.");
     const config = await settings(ctx);
-    const client = await getClient(ctx, ref);
-    const set = await invoiceSet(ctx, config, client, from, to);
+    const set = await invoiceSet(
+      ctx,
+      config,
+      ids ? { ids } : { client: await getClient(ctx, ref as string), from, to },
+    );
+    const { client } = set;
     const entryIds = set.rows.map((row) => row.entry.id);
     const { lines, totals } = set.figures;
     return {
-      client: {
-        id: client.id,
-        name: client.name,
-        address: client.address ?? null,
-      },
+      client: client
+        ? { id: client.id, name: client.name, address: client.address ?? null }
+        : null,
       sender: {
         name: config.companyName ?? null,
         address: config.companyAddress ?? null,
@@ -176,6 +214,8 @@ const draft = defineOp({
         amountCents: totals.amountCents,
       },
       entryIds,
+      /** Names this set and its figures; the hand-off and time.invoice need it. */
+      revision: set.revision,
       /** Open entries beyond this invoice's limit; they go on the next one. */
       remaining: set.remaining,
       /** Entries the given range cuts through: split them or widen the range. */
@@ -197,14 +237,17 @@ const draft = defineOp({
           ? {
               ref: "<Rechnungsnummer>",
               claim: set.claim.task ? `Z-${set.claim.task.num}` : set.claim.id,
+              revision: set.revision,
             }
           : {
               ref: "<Rechnungsnummer>",
               ids: entryIds,
-              amountCents: totals.amountCents,
+              // A client's invoice needs every rate; a selection may bill 0.
+              ...(ids ? {} : { amountCents: totals.amountCents }),
+              revision: set.revision,
             },
       },
-      title: `Rechnung für ${client.name} · ${range(set.from, set.to)}`,
+      title: `Rechnung${client ? ` für ${client.name}` : ""} · ${range(set.from, set.to)}`,
     };
   },
 });
@@ -224,8 +267,14 @@ const handoff = defineOp({
   input: z.strictObject({
     client: clientRef,
     agent: actorRef.describe("Handle of an agent that works for an owner."),
+    revision: z
+      .string()
+      .max(64)
+      .describe(
+        "The revision from time.invoice_draft for this client. If the open time changed since, the call fails: read the draft again.",
+      ),
   }),
-  async handler(ctx, { client: ref, agent: handle }) {
+  async handler(ctx, { client: ref, agent: handle, revision: seen }) {
     await timeOwner(ctx);
     const agent = await getActor(ctx, handle);
     const principal = agent.ownerId
@@ -242,11 +291,16 @@ const handoff = defineOp({
       );
     const config = await settings(ctx);
     const client = await getClient(ctx, ref);
-    const set = await invoiceSet(ctx, config, client);
+    const set = await invoiceSet(ctx, config, { client });
     if (set.claim)
       return { claim: set.claim.task, reused: true, entries: set.rows.length };
     if (!set.rows.length)
       conflict(`Everything for ${client.name} is invoiced already.`);
+    // Under the write lock: only the time the owner looked at is handed off.
+    if (set.revision !== seen)
+      conflict(
+        `The open time for ${client.name} changed after you looked at the draft. Look at the draft again before handing it off.`,
+      );
     if (set.missing.length)
       validation(
         `Add ${set.missing.map((item) => (item === "address" ? "the billing address" : `the hourly rate of ${item.slice(5)}`)).join(" and ")} before handing off the invoice.`,
@@ -271,7 +325,7 @@ const handoff = defineOp({
       body: [
         `Rechnung für **${client.name}** schreiben, Leistungszeitraum ${range(set.from, set.to)}, ${ids.length} Einträge. Sie sind für diese Aufgabe reserviert.`,
         `Adresse, Positionen und Beträge liefert \`time.invoice_draft\` mit \`client\` "${client.id}", den Leistungsnachweis \`time.export\` mit \`export.input\` daraus.`,
-        "Danach die Rechnungsnummer eintragen, wie `afterwards` im Entwurf es zeigt. Passt etwas nicht, gibt `time.uninvoice` mit `claim` die Einträge wieder frei.",
+        "Danach die Rechnungsnummer eintragen, wie `afterwards` im Entwurf es zeigt, mit seiner `revision`. Passt etwas nicht, gibt `time.uninvoice` mit `claim` die Einträge wieder frei.",
       ].join("\n\n"),
       assignee: agent.handle,
       project: project?.slug,
