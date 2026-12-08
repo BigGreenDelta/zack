@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useSignOut } from "../lib/auth-client";
@@ -21,7 +22,7 @@ import { Kbd } from "../ui/Kbd";
 import { Menu } from "../ui/Menu";
 import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
-import { useInboxCount, useMe, useProjects } from "./data";
+import { shellQueries, useInboxCount, useMe, useProjects } from "./data";
 import { type NavItem, navGroups } from "./nav";
 import { useNewTask, useNewTaskPlace } from "./new-task";
 import { useShell } from "./shell-state";
@@ -40,7 +41,7 @@ export function toggleRail() {
 
 /** A destination. The current one is a lit strip of glass. */
 const itemClass =
-  "group/item relative flex h-8 items-center gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-white/90 outline-none transition-[background-color,box-shadow] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-white data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
+  "group/item relative flex h-8 items-center gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-white/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-white data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
 
 function NavLink({ item, count }: { item: NavItem; count?: number }) {
   const Icon = item.icon;
@@ -122,9 +123,25 @@ function ProjectLink({
   );
 }
 
+/**
+ * The projects that were there when the rail first had them. A project
+ * created or restored later rises into place, so you see where it went.
+ */
+function useKnownProjects() {
+  const { data } = useQuery(shellQueries.projects);
+  const [known, setKnown] = useState(() =>
+    data ? new Set(data.map((p) => p.slug)) : null,
+  );
+  useEffect(() => {
+    if (data && !known) setKnown(new Set(data.map((p) => p.slug)));
+  }, [data, known]);
+  return (slug: string) => known !== null && !known.has(slug);
+}
+
 /** The projects under the "Projekte" entry, by area. */
 function ProjectTree() {
   const { tree } = useProjects();
+  const arrived = useKnownProjects();
   return (
     <div className="flex flex-col pb-1 pl-3 rail-collapsed:hidden">
       {tiers.map((tier) => {
@@ -137,12 +154,20 @@ function ProjectTree() {
             </h3>
             <ul className="flex flex-col">
               {roots.map((project) => (
-                <li key={project.id}>
+                // Keyed by slug: the optimistic row and the saved one are the
+                // same row, so it rises in once.
+                <li
+                  key={project.slug}
+                  className={cx(arrived(project.slug) && "rise-in")}
+                >
                   <ProjectLink project={project} />
                   {project.children.length > 0 && (
                     <ul className="flex flex-col">
                       {project.children.map((child) => (
-                        <li key={child.id}>
+                        <li
+                          key={child.slug}
+                          className={cx(arrived(child.slug) && "rise-in")}
+                        >
                           <ProjectLink project={child} parent={project} />
                         </li>
                       ))}

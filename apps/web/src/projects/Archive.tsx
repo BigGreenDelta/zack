@@ -79,7 +79,9 @@ export function ProjectArchive({
           <IconChevron
             size={12}
             className={
-              open ? "rotate-90 transition-transform" : "transition-transform"
+              open
+                ? "rotate-90 transition-transform duration-150 ease-[var(--ease-out)]"
+                : "transition-transform duration-150 ease-[var(--ease-out)]"
             }
           />
           Archiv

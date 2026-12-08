@@ -125,7 +125,7 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
       <div className="glass-float relative grid h-16 flex-1 grid-cols-4 rounded-full bg-[rgb(18_22_42/0.66)] p-[5px]">
         <span
           aria-hidden="true"
-          className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[420ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+          className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[280ms] ease-[var(--ease-out)] motion-reduce:transition-none"
           style={{ transform: `translateX(${active * 100}%)` }}
         />
         {tabs.map((tab) => (
