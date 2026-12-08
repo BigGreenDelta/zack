@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { areaDefinitions } from "@zack/core/area-definitions";
 import {
   type Actor,
   type Project,
@@ -122,6 +123,17 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     (typeof row.slug === "string"
       ? ({ slug: row.slug, name: str(row.name) } as Project)
       : undefined);
+
+  if (
+    event.entity === "workspace_area" &&
+    typeof row.area === "string" &&
+    Object.hasOwn(areaDefinitions, row.area)
+  ) {
+    const area = areaDefinitions[row.area as keyof typeof areaDefinitions];
+    return {
+      text: `hat ${area.name} ${row.enabled ? "eingeschaltet" : "ausgeschaltet"}`,
+    };
+  }
 
   switch (event.op) {
     case "task.create":

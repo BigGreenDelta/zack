@@ -7,6 +7,7 @@ import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
 import { WorkerList } from "../../agents/Workers";
 import { HandoffLog } from "../../inbox/RequestCards";
+import { useAreaOn } from "../../shell/areas";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/agents")({
@@ -49,6 +50,7 @@ function Section({
 /** `/agents`: the onboarding handshake, agents and their tokens, recent agent work. */
 function Agents() {
   const { neu } = Route.useSearch();
+  const runner = useAreaOn("runner");
   return (
     <PageColumn>
       <PageHeader
@@ -77,9 +79,11 @@ function Agents() {
             <Tokens />
           </div>
         </Section>
-        <Section id="runner" title="Rechner für Agent-Aufgaben">
-          <WorkerList />
-        </Section>
+        {runner && (
+          <Section id="runner" title="Rechner für Agent-Aufgaben">
+            <WorkerList />
+          </Section>
+        )}
         <ConnectionSnippets />
         <Section id="agent-work" title="Zuletzt von Agents">
           <RecentAgentWork />

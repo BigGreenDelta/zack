@@ -224,6 +224,7 @@ const control = defineOp({
 
 const queue = defineOp({
   name: "worker.queue",
+  mcp: "code-only",
   kind: "read",
   summary: "Find ready tasks and resumable sessions for this machine.",
   positional: ["workerId"],

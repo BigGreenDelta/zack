@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { opQuery } from "../../lib/api";
+import { useAreaOn } from "../../shell/areas";
 import { useActors, useMe, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
@@ -187,7 +188,7 @@ function PersonBlock({
       </header>
 
       <div className="flex flex-col gap-4">
-        <PersonTimer handle={person.handle} />
+        <EnabledPersonTimer handle={person.handle} />
         <Group label="Jetzt" tasks={work.doing} />
         <Group
           label="Als Nächstes"
@@ -337,4 +338,8 @@ function TaskLine({
       )}
     </button>
   );
+}
+
+function EnabledPersonTimer({ handle }: { handle: string }) {
+  return useAreaOn("time") ? <PersonTimer handle={handle} /> : null;
 }

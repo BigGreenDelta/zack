@@ -94,7 +94,8 @@ pub fn view(state: &State, look: Look) -> El {
         .max_w(if screen == Screen::Alle && (state.model.board || state.model.table || state.model.graph) { 1180.0 } else { COLUMN + 32.0 })
         .grow(1.0)
         .min_h(0.0)
-        .child(header);
+        .child(header)
+        .children((screen == Screen::Today).then(|| super::areas::setup_link(state)).flatten());
     if screen == Screen::Alle && !state.model.graph {
         column = column.child(filters(state));
     }
