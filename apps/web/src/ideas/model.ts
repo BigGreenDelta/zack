@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { ideaMoreViews, ideaTabs } from "../shell/views";
 
 export type IdeaListItem = OpOutput<"idea.list">[number];
 export type IdeaDetail = OpOutput<"idea.get">;
@@ -19,14 +20,8 @@ export type ExperimentOutcome = NonNullable<
   IdeaDetail["experiments"][number]["outcome"]
 >;
 
-export const ideaViews = [
-  "wand",
-  "pipeline",
-  "matrix",
-  "experimente",
-  "archiv",
-  "vorlagen",
-] as const;
+/** Every idea view: the tabs and the ones behind the menu (`shell/views.ts`). */
+export const ideaViews = [...ideaTabs, ...ideaMoreViews] as const;
 export type IdeaView = (typeof ideaViews)[number];
 
 export const ideaViewLabel: Record<IdeaView, string> = {
@@ -166,32 +161,49 @@ export function findSimilarIdeas(
 /**
  * What the evidence says, in words: one headline and the counts behind it.
  * Only "Einsatz" (money, calendar time, an introduction, real data) counts
- * as proof; opinions are named as opinions.
+ * as proof, so the headline names a direction as proven only when Einsatz
+ * points that way. Opinions are named as opinions, and when Einsatz and
+ * opinions disagree the headline says so instead of picking one.
  */
 export function verdict(summary: {
   einsatz: number;
   meinung: number;
   supports: number;
   contradicts: number;
+  einsatzSupports: number;
+  einsatzContradicts: number;
 }) {
   const { einsatz, meinung, supports, contradicts } = summary;
+  const { einsatzSupports: realFor, einsatzContradicts: realAgainst } = summary;
   if (!supports && !contradicts && !einsatz && !meinung)
     return {
       headline: "Noch nichts belegt.",
       detail: "Ein erster Test klärt, ob jemand dafür Zeit oder Geld gibt.",
     };
-  const detail = `${supports} dafür, ${contradicts} dagegen. ${einsatz} Einsatz, ${meinung} Meinung.`;
-  if (contradicts > supports)
-    return { headline: "Spricht eher dagegen.", detail };
-  if (supports > contradicts)
-    return {
-      headline: einsatz
-        ? "Spricht dafür, mit echtem Einsatz."
-        : "Spricht dafür, bisher nur als Meinung.",
-      detail,
-    };
-  return {
-    headline: supports ? "Noch unentschieden." : "Noch kein klares Urteil.",
-    detail,
-  };
+  const opinionFor = supports - realFor;
+  const opinionAgainst = contradicts - realAgainst;
+  const detail = `Einsatz: ${realFor} dafür, ${realAgainst} dagegen. Meinung: ${opinionFor} dafür, ${opinionAgainst} dagegen.`;
+  // Direction of the real commitments and of the opinions: 1, 0 or -1.
+  const real = Math.sign(realFor - realAgainst);
+  const opinion = Math.sign(opinionFor - opinionAgainst);
+  const headline = (() => {
+    // Real commitments on both sides: say so, whatever the opinions think.
+    if (real > 0 && realAgainst > 0)
+      return "Echter Einsatz spricht überwiegend dafür.";
+    if (real < 0 && realFor > 0)
+      return "Echter Einsatz spricht überwiegend dagegen.";
+    if (real > 0)
+      return opinion < 0
+        ? "Echter Einsatz spricht dafür, Meinungen dagegen."
+        : "Spricht dafür, mit echtem Einsatz.";
+    if (real < 0)
+      return opinion > 0
+        ? "Echter Einsatz spricht dagegen, Meinungen dafür."
+        : "Spricht dagegen, mit echtem Einsatz.";
+    if (realFor > 0) return "Echter Einsatz hält sich die Waage.";
+    if (opinion > 0) return "Spricht dafür, bisher nur als Meinung.";
+    if (opinion < 0) return "Spricht eher dagegen, bisher nur als Meinung.";
+    return opinionFor > 0 ? "Noch unentschieden." : "Noch kein klares Urteil.";
+  })();
+  return { headline, detail };
 }

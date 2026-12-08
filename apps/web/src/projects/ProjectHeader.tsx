@@ -6,7 +6,7 @@ import { useInlineDraft } from "../lib/draft";
 import { useActors, useMe } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
 import { tierHint } from "../shell/terms";
-import { projectMoreViews } from "../shell/views";
+import { areaViews, type ProjectView } from "../shell/views";
 import { type Project, sideLabel, tierLabel } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -151,7 +151,7 @@ export function ProjectHeader({
   hue?: string;
   /** The page's views: tabs, the open one, and how to change it. */
   views: {
-    tabs: readonly PageTab<ProjectView>[];
+    describe: (view: ProjectView) => Omit<PageTab<ProjectView>, "id">;
     value: ProjectView;
     onChange: (view: ProjectView) => void;
   };
@@ -225,10 +225,10 @@ export function ProjectHeader({
         tabs={
           <ViewSwitcher
             label="Ansicht"
-            tabs={views.tabs}
+            views={areaViews.projekt}
+            describe={views.describe}
             value={views.value}
             onChange={views.onChange}
-            secondary={projectMoreViews}
             moreLabel={null}
             extraItems={menu}
           />
@@ -284,5 +284,3 @@ function ProjectDocs({ project }: { project: Project }) {
     </>
   );
 }
-
-export type ProjectView = "aufgaben" | "timeline" | "graph";

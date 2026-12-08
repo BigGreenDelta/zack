@@ -53,13 +53,16 @@ export function WandView({
   ideas,
   allIdeas,
   captureRef,
-  roundRequest = 0,
+  roundRequested = false,
+  onRoundRequestHandled,
 }: {
   ideas: IdeaListItem[];
   allIdeas: IdeaListItem[];
   captureRef: React.RefObject<HTMLInputElement | null>;
-  /** Raised by the page's menu ("Abstimmung starten"): opens the dialog. */
-  roundRequest?: number;
+  /** Set by the page's menu ("Abstimmung starten"): opens the dialog once. */
+  roundRequested?: boolean;
+  /** Called when the request was taken, so a later remount does not replay it. */
+  onRoundRequestHandled?: () => void;
 }) {
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
@@ -80,8 +83,10 @@ export function WandView({
   const countdown = useCountdown(round?.endsAt, roundActive);
   const roundExpired = roundActive && countdown.expired;
   useEffect(() => {
-    if (roundRequest > 0) setRoundDialogOpen(true);
-  }, [roundRequest]);
+    if (!roundRequested) return;
+    setRoundDialogOpen(true);
+    onRoundRequestHandled?.();
+  }, [roundRequested, onRoundRequestHandled]);
   const localRef = useRef<HTMLInputElement>(null);
   const inputRef = captureRef ?? localRef;
 

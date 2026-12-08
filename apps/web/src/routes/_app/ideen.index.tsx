@@ -26,7 +26,7 @@ import { WandView } from "../../ideas/WandView";
 import { useShortcut } from "../../keyboard/registry";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { ideaViewHint } from "../../shell/terms";
-import { ideaMoreViews } from "../../shell/views";
+import { areaViews } from "../../shell/views";
 import { ViewSwitcher } from "../../ui/ViewSwitcher";
 
 type IdeenSearch = { ansicht?: IdeaView };
@@ -52,7 +52,7 @@ function IdeenPage() {
   const { ansicht = "wand" } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const captureRef = useRef<HTMLInputElement>(null);
-  const [roundRequest, setRoundRequest] = useState(0);
+  const [roundRequested, setRoundRequested] = useState(false);
   const { data: round } = useRoundStatus();
   const roundActive = Boolean(round && !round.closedAt);
 
@@ -103,14 +103,13 @@ function IdeenPage() {
         }
         tabs={
           <ViewSwitcher
-            secondary={ideaMoreViews}
+            views={areaViews.ideen}
             label="Ansicht"
-            tabs={ideaViews.map((view) => ({
-              id: view,
+            describe={(view) => ({
               // The page is called Ideen; its first view is the wall of them.
               label: view === "wand" ? "Ideen" : ideaViewLabel[view],
               hint: ideaViewHint[view],
-            }))}
+            })}
             value={ansicht}
             onChange={setView}
             extraItems={
@@ -121,7 +120,7 @@ function IdeenPage() {
                       label: "Abstimmung starten …",
                       onSelect: () => {
                         setView("wand");
-                        setRoundRequest((n) => n + 1);
+                        setRoundRequested(true);
                       },
                     },
                   ]
@@ -135,7 +134,8 @@ function IdeenPage() {
           ideas={ideas}
           allIdeas={allIdeas}
           captureRef={captureRef}
-          roundRequest={roundRequest}
+          roundRequested={roundRequested}
+          onRoundRequestHandled={() => setRoundRequested(false)}
         />
       )}
       {ansicht === "pipeline" && (

@@ -4,6 +4,12 @@ import { IconChevron, IconMore } from "./icons";
 import { Menu, type MenuEntry } from "./Menu";
 import type { PageTab } from "./PageTabs";
 
+/** An area's views: the tabs, in order, and the ones behind the menu. */
+export type ViewList<Id extends string> = {
+  tabs: readonly Id[];
+  more: readonly Id[];
+};
+
 /**
  * The page-level view switch with the rare views folded away: the views a
  * person uses every day are segments, the rest (graphs, matrices, maps) sit
@@ -16,19 +22,23 @@ import type { PageTab } from "./PageTabs";
  * between the segments; the "Mehr" segment opens a menu.
  */
 export function ViewSwitcher<Id extends string>({
-  tabs,
+  views,
+  describe,
   value,
   onChange,
-  secondary,
   label,
   moreLabel = "Mehr Ansichten",
   extraItems,
 }: {
-  tabs: readonly PageTab<Id>[];
+  /**
+   * The area's lists from `shell/views.ts`: what is rendered is exactly
+   * what a budget test counts.
+   */
+  views: ViewList<Id>;
+  /** How each view is shown: its label, hint and optional count. */
+  describe: (id: Id) => Omit<PageTab<Id>, "id">;
   value: Id;
   onChange: (id: Id) => void;
-  /** Ids of the views that live behind the menu. */
-  secondary: readonly Id[];
   /** Accessible name of the switch, e.g. "Ansicht". */
   label: string;
   /** The menu's name; `null` shows only the three dots. */
@@ -38,8 +48,9 @@ export function ViewSwitcher<Id extends string>({
 }) {
   const base = useId();
   const more = useRef<HTMLButtonElement>(null);
-  const extra = tabs.filter((tab) => secondary.includes(tab.id));
-  const primary = tabs.filter((tab) => !secondary.includes(tab.id));
+  const show = (id: Id): PageTab<Id> => ({ id, ...describe(id) });
+  const extra = views.more.map(show);
+  const primary = views.tabs.map(show);
   const active = extra.find((tab) => tab.id === value);
   const hasMenu = extra.length > 0 || (extraItems?.length ?? 0) > 0;
   const index = Math.max(

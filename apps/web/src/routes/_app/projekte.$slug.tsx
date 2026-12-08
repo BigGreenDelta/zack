@@ -4,25 +4,24 @@ import { ProjectAssets } from "../../asse/Overview";
 import { TaskGraph } from "../../graph/TaskGraph";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectBudget, ProjectOrigin } from "../../projects/ProjectGlance";
-import {
-  ProjectHeader,
-  type ProjectView,
-  StandCard,
-} from "../../projects/ProjectHeader";
+import { ProjectHeader, StandCard } from "../../projects/ProjectHeader";
 import { ProjectTasks, projectTasksQuery } from "../../projects/ProjectTasks";
 import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
+import { areaViews, type ProjectView } from "../../shell/views";
 import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
 import { docsQuery } from "../../wiki/actions";
 
-const tabs = [
-  { id: "aufgaben", label: "Aufgaben" },
-  { id: "timeline", label: "Timeline" },
-  { id: "graph", label: "Graph" },
-] as const satisfies readonly { id: ProjectView; label: string }[];
-type Tab = (typeof tabs)[number]["id"];
+const viewLabel: Record<ProjectView, string> = {
+  aufgaben: "Aufgaben",
+  timeline: "Timeline",
+  graph: "Graph",
+};
+/** Keys 1, 2, 3 follow the tabs, then the menu's views. */
+const viewOrder = [...areaViews.projekt.tabs, ...areaViews.projekt.more];
+type Tab = ProjectView;
 type ProjectSearch = { tab?: Exclude<Tab, "aufgaben"> };
 
 export const Route = createFileRoute("/_app/projekte/$slug")({
@@ -69,8 +68,8 @@ function ProjectPage() {
       resetScroll: false,
     });
   useShortcut("project.tab", (event) => {
-    const next = tabs[Number(event.key) - 1];
-    if (next) show(next.id);
+    const next = viewOrder[Number(event.key) - 1];
+    if (next) show(next);
   });
   useShortcut(
     "newTask",
@@ -107,7 +106,11 @@ function ProjectPage() {
           children.reduce((n, child) => n + child.open.total, 0)
         }
         hue={hue(project.slug)}
-        views={{ tabs, value: tab, onChange: show }}
+        views={{
+          describe: (view) => ({ label: viewLabel[view] }),
+          value: tab,
+          onChange: show,
+        }}
       />
       {tab === "aufgaben" && (
         <div className="mb-6">
@@ -116,7 +119,7 @@ function ProjectPage() {
           <ProjectOrigin slug={slug} />
         </div>
       )}
-      <div role="tabpanel" aria-label={tabs.find((t) => t.id === tab)?.label}>
+      <div role="tabpanel" aria-label={viewLabel[tab]}>
         {tab === "aufgaben" && (
           <>
             <ProjectTasks project={project} subprojects={children} />

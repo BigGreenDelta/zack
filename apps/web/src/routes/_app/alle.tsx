@@ -5,7 +5,7 @@ import { type AlleView, alleViews } from "../../keyboard/shortcuts";
 import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-import { alleMoreViews } from "../../shell/views";
+import { areaViews } from "../../shell/views";
 import { useTasks } from "../../tasks/queries";
 import { ViewSwitcher } from "../../ui/ViewSwitcher";
 import { FilterBar } from "../../views/FilterBar";
@@ -128,9 +128,11 @@ function Alle() {
         }
         tabs={
           <ViewSwitcher
-            secondary={alleMoreViews}
+            views={areaViews.alle}
             label="Ansicht"
-            tabs={views.map((v) => ({ id: v.id as AlleView, label: v.label }))}
+            describe={(id) => ({
+              label: views.find((v) => v.id === id)?.label ?? id,
+            })}
             value={view.id as AlleView}
             onChange={chooseView}
           />
