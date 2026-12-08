@@ -15,15 +15,27 @@ export const minutesText = (minutes: number) =>
       ? `${minutes / 60} ${minutes === 60 ? "Stunde" : "Stunden"}`
       : `${minutes} ${minutes === 1 ? "Minute" : "Minuten"}`;
 
-/** "Dein Agent @funke möchte SPEECH_KEY und SEARCH_KEY 10 Minuten lang nutzen." */
-export function keySentence(card: Card, stage: Review["stage"], me: string) {
-  const keys = listNames(card.items.flatMap((i) => i.keys));
-  const time = `${minutesText(card.minutes)} lang`;
+/**
+ * Full: "Dein Agent @funke möchte SPEECH_KEY und SEARCH_KEY 10 Minuten lang nutzen."
+ * Short (card title, the chip already says whose agent and the line below says how long):
+ * "@funke möchte SPEECH_KEY und SEARCH_KEY nutzen."
+ */
+export function keySentence(
+  card: Card,
+  stage: Review["stage"],
+  me: string,
+  short = false,
+) {
+  const all = card.items.flatMap((i) => i.keys);
+  const keys =
+    short && all.length > 2 ? `${all.length} Schlüssel` : listNames(all);
+  const time = short ? "" : ` ${minutesText(card.minutes)} lang`;
   if (card.agent.kind !== "agent")
-    return `${card.person.id === me ? "Du möchtest" : `${card.person.name} möchte`} ${keys} ${time} nutzen.`;
+    return `${card.person.id === me ? "Du möchtest" : `${card.person.name} möchte`} ${keys}${time} nutzen.`;
+  if (short) return `@${card.agent.handle} möchte ${keys} nutzen.`;
   return stage === "person" || card.person.id === me
-    ? `Dein Agent @${card.agent.handle} möchte ${keys} ${time} nutzen.`
-    : `@${card.agent.handle}, der Agent von ${card.person.name}, möchte ${keys} ${time} nutzen.`;
+    ? `Dein Agent @${card.agent.handle} möchte ${keys}${time} nutzen.`
+    : `@${card.agent.handle}, der Agent von ${card.person.name}, möchte ${keys}${time} nutzen.`;
 }
 
 /** The confirmation after a decision, from the request's current state. */
@@ -52,23 +64,18 @@ export async function outcome(batch: string, agent: string, next?: string) {
   return parts.join(" ");
 }
 
-/** What the person decides on, in full: when the time starts, who decided before, who decides after. */
-export function keyFacts(card: Card, stage: Review["stage"]) {
+/** When the time starts and who decides after this person. */
+export function keyTiming(card: Card) {
   const next = card.items.find((i) => i.next)?.next;
   const time = minutesText(card.minutes);
-  const facts = [
-    { name: "Wofür", value: card.reason },
-    {
-      name: "Ab wann",
-      value: `Die ${time} ${time.startsWith("1 ") ? "läuft" : "laufen"} ab ${
-        next
-          ? `der Freigabe durch ${next.name}`
-          : stage === "owner" || !card.items.some((i) => i.next)
-            ? "deiner Freigabe"
-            : "der letzten Freigabe"
-      }, nicht ab jetzt.`,
-    },
-  ];
+  if (next)
+    return `Gilt ${time}, sobald auch ${next.name} freigibt, denn es ist die Sammlung von ${next.name}.`;
+  return `Gilt ${time} ab deiner Freigabe.`;
+}
+
+/** What the person decides on, in full: who decided before, which collection, which machine and task. */
+export function keyFacts(card: Card) {
+  const facts: { name: string; value: string }[] = [];
   if (card.vouched)
     facts.push({
       name: "Schon entschieden",
@@ -77,11 +84,6 @@ export function keyFacts(card: Card, stage: Review["stage"]) {
           ? ` und ${listNames(card.vouched.removed)} herausgenommen`
           : ""
       }.`,
-    });
-  if (next)
-    facts.push({
-      name: "Danach",
-      value: `Über ${listNames(card.items.filter((i) => i.next).flatMap((i) => i.keys))} entscheidet noch ${next.name}, weil es die Sammlung von ${next.name} ist.`,
     });
   for (const item of card.items)
     facts.push({
@@ -148,11 +150,12 @@ export function keyReviewCard({
     ...base,
     eyebrow: "Schlüssel-Anfrage",
     chip: "gold",
-    title: keySentence(card, review.stage, me),
+    title: keySentence(card, review.stage, me, true),
+    why: `Wofür: ${card.reason}`,
     ask: values.length
-      ? undefined
+      ? keyTiming(card)
       : "Kein Schlüssel ausgewählt. Wähle mindestens einen oder lehne ab.",
-    facts: keyFacts(card, review.stage),
+    facts: keyFacts(card),
     selection: {
       legend: "Welche Schlüssel",
       choices: review.keys,
@@ -172,8 +175,8 @@ export function keyReviewCard({
     ],
     replies: [
       {
-        label: `Ablehnen mit Nachricht an ${agent}`,
-        placeholder: "Was soll anders sein? z. B. „Nur 5 Minuten“",
+        label: "Mit Nachricht ablehnen",
+        placeholder: `Nachricht an ${agent}`,
         note: `${agent} liest sie mit der Ablehnung.`,
         maxLength: 240,
         undo: "none",

@@ -42,7 +42,7 @@ const text = {
     placeholder: "Was soll sich ändern?",
   },
   reply: { label: "Senden", placeholder: "Etwas anderes …" },
-  secret: { label: "Zugangsdaten übergeben", placeholder: "Zugangsdaten" },
+  secret: { label: "Zugangsdaten übergeben", placeholder: "Wert einfügen" },
   done: "Erledigt",
   seen: "Gesehen",
   once: ["Einmal erlauben", undefined],

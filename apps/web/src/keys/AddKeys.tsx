@@ -21,7 +21,7 @@ import {
   normalizeName,
   parseEnvBlock,
 } from "./env";
-import { bundleLabel, listNames, type Overview } from "./model";
+import { bundleLabel, listNames, type Overview, storedNote } from "./model";
 
 const NEW = "\u0000new";
 
@@ -304,7 +304,7 @@ function Form({
               autoComplete="new-password"
               spellCheck={false}
               maxLength={8192}
-              placeholder="Einfügen"
+              placeholder="Wert einfügen"
               onPaste={(event) => onPaste(event, "value")}
               onChange={(event) => {
                 setHasValue(!!event.target.value);
@@ -312,6 +312,7 @@ function Form({
               }}
               className="font-mono text-[14px] pointer-coarse:text-base"
             />
+            <span className="text-meta text-text-3">{storedNote}</span>
           </div>
         </>
       )}
