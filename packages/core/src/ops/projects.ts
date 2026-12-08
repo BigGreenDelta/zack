@@ -170,7 +170,19 @@ async function validParent(
 ) {
   const project = await getProject(ctx, parent);
   await validateProjectParent(ctx.db, project, child?.id);
-  return project.id;
+  return project;
+}
+
+/** A subproject lives in its parent's area. */
+function sameAreaAsParent(
+  tier: string,
+  parent: { tier: string; name: string },
+) {
+  if (tier !== parent.tier)
+    validation(
+      `A subproject stays in its parent's area: "${parent.name}" is in ${parent.tier}.`,
+      `Use tier ${parent.tier}, or move the parent project instead.`,
+    );
 }
 
 export async function validateProjectParent(
@@ -274,7 +286,9 @@ const create = defineOp({
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
-    const parentId = parent ? await validParent(ctx, parent) : null;
+    const parentProject = parent ? await validParent(ctx, parent) : null;
+    if (parentProject) sameAreaAsParent(values.tier, parentProject);
+    const parentId = parentProject?.id ?? null;
     const clientId = client ? (await getClient(ctx, client)).id : null;
     const slug = await newProjectSlug(ctx, values.name, parentId, given);
     const used =
@@ -320,12 +334,22 @@ const update = defineOp({
         .where(eq(s.project.slug, newSlug));
       if (holder) slugTaken(holder);
     }
-    const tier = values.tier ?? project.tier;
-    if (project.parentId && tier !== project.tier)
-      validation(
-        "A subproject stays in its parent's area.",
-        "Move the parent project instead; its subprojects move with it.",
-      );
+    // Where the project hangs after this write decides which area it may
+    // be in: under a parent, the parent's area (reparenting adopts it, and
+    // a child stuck in another area can be moved back); detached, any.
+    const destination =
+      parent === undefined
+        ? project.parentId
+          ? await ctx.db.query.project.findFirst({
+              where: eq(s.project.id, project.parentId),
+            })
+          : null
+        : parent
+          ? await validParent(ctx, parent, project)
+          : null;
+    const tier =
+      values.tier ?? (parent && destination ? destination.tier : project.tier);
+    if (destination) sameAreaAsParent(tier, destination);
     const focus = values.focus === undefined ? project.focus : values.focus;
     if (focus && tier !== "produkt")
       validation(
@@ -356,11 +380,7 @@ const update = defineOp({
         });
     }
     const parentId =
-      parent === undefined
-        ? undefined
-        : parent
-          ? await validParent(ctx, parent, project)
-          : null;
+      parent === undefined ? undefined : (destination?.id ?? null);
     const clientId =
       client === undefined
         ? undefined
@@ -369,6 +389,7 @@ const update = defineOp({
           : null;
     const updated = await ctx.audit.update("project", project, {
       ...values,
+      tier,
       clientId,
       slug: newSlug,
       parentId,
