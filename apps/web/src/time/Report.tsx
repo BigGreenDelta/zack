@@ -49,6 +49,7 @@ const seriesColors = [
   "var(--color-text-3)",
 ];
 const presets = {
+  open: "Alles bis heute",
   week: "Diese Woche",
   lastWeek: "Letzte Woche",
   month: "Dieser Monat",
@@ -60,6 +61,8 @@ function presetRange(preset: Preset, today: string): Range {
   const startOfWeek = monday(today);
   const startOfMonth = `${today.slice(0, 7)}-01`;
   switch (preset) {
+    case "open":
+      return { from: "2000-01-01", to: today };
     case "lastWeek":
       return { from: plusDays(startOfWeek, -7), to: plusDays(startOfWeek, -1) };
     case "month":

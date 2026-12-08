@@ -137,6 +137,9 @@ export const inboxKind = pgEnum("inbox_kind", [
   "mention",
   "time_submitted",
   "time_rejected",
+  "time_reminder",
+  "time_runaway",
+  "time_budget",
   "experiment_due",
   "idea_revisit",
   "idea_draft",
@@ -172,6 +175,11 @@ export const entity = pgEnum("event_entity", [
   "time_settings",
   "time_week",
   "time_entry",
+  "time_preference",
+  "time_runaway_alert",
+  "time_favourite",
+  "time_absence",
+  "time_suggestion_dismissal",
   "idea",
   "assumption",
   "experiment",
@@ -279,11 +287,13 @@ export const timeSettings = pgTable(
       .notNull()
       .default(sql`ARRAY[1,2,3,4,5]`),
     weekStart: integer("week_start").notNull().default(1),
-    requireProject: boolean("require_project").notNull().default(true),
+    // Off by default: a timer starts without a project; submit checks it when on.
+    requireProject: boolean("require_project").notNull().default(false),
     requireDescription: boolean("require_description").notNull().default(false),
     lockedUntil: date("locked_until"),
     companyName: text("company_name"),
     companyAddress: text("company_address"),
+    holidayState: text("holiday_state").notNull().default("BE"),
   },
   (t) => [
     check(
@@ -410,6 +420,8 @@ export const project = pgTable(
     billable: boolean("billable").notNull().default(false),
     hourlyRateCents: integer("hourly_rate_cents"),
     budgetMinutes: integer("budget_minutes"),
+    budgetCents: integer("budget_cents"),
+    budgetMonthly: boolean("budget_monthly").notNull().default(false),
     externalRef: text("external_ref").unique(),
     note: text("note"),
   },
@@ -420,6 +432,7 @@ export const project = pgTable(
       "project_time_values",
       sql`${t.hourlyRateCents} >= 0 and ${t.budgetMinutes} >= 0`,
     ),
+    check("project_budget_cents", sql`${t.budgetCents} >= 0`),
     check("project_status_length", sql`length(${t.statusText}) <= 600`),
   ],
 );
@@ -731,6 +744,9 @@ export const timeEntry = pgTable(
     invoiceAmountCents: bigint("invoice_amount_cents", { mode: "number" }),
     invoiceRoundingMinutes: integer("invoice_rounding_minutes"),
     invoiceRoundingMode: roundingMode("invoice_rounding_mode"),
+    // The hand-off task that holds this entry for an invoice until it is
+    // invoiced or released; its figures are frozen meanwhile.
+    invoiceClaim: uuid("invoice_claim"),
     recordedManually: boolean("recorded_manually").notNull().default(false),
     importRateCents: integer("import_rate_cents"),
     importCostRateCents: integer("import_cost_rate_cents"),
@@ -749,6 +765,7 @@ export const timeEntry = pgTable(
     index().on(t.projectId),
     index().on(t.taskId),
     index().on(t.weekId),
+    index().on(t.invoiceClaim),
     check("time_entry_interval", sql`${t.endedAt} > ${t.startedAt}`),
     check(
       "time_entry_rates",
@@ -895,6 +912,13 @@ export const inboxItem = pgTable(
     clearedAt: time("cleared_at"),
     action: text("action"),
     timeWeekId: uuid("time_week_id").references(() => timeWeek.id),
+    timeEntryId: uuid("time_entry_id").references(() => timeEntry.id, {
+      onDelete: "set null",
+    }),
+    projectId: uuid("project_id").references(() => project.id, {
+      onDelete: "set null",
+    }),
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
     title: text("title"),
   },
   (t) => [
@@ -1749,6 +1773,185 @@ export const routineRun = pgTable(
     check(
       "routine_run_result",
       sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
+    ),
+  ],
+);
+
+// --- Time tracking plus (zeit-plus) ---
+
+export const timeAbsenceKind = pgEnum("time_absence_kind", [
+  "vacation",
+  "sick",
+  "other",
+]);
+
+export const timePreference = pgTable(
+  "time_preference",
+  {
+    id: id(),
+    createdAt: created(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .unique()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    reminderEnabled: boolean("reminder_enabled").notNull().default(true),
+    workStart: text("work_start").notNull().default("09:00"),
+    workEnd: text("work_end").notNull().default("17:30"),
+    reminderAfterMinutes: integer("reminder_after_minutes")
+      .notNull()
+      .default(30),
+    reminderMaxPerDay: integer("reminder_max_per_day").notNull().default(3),
+    cutoffTime: text("cutoff_time").default("20:00"),
+    longRunMinutes: integer("long_run_minutes").notNull().default(480),
+    holidayState: text("holiday_state"),
+    // Daily target hours; null means this person has no target (the default).
+    targetMinutes: integer("target_minutes"),
+  },
+  (t) => [
+    check("time_preference_target", sql`${t.targetMinutes} between 0 and 1440`),
+    check(
+      "time_preference_reminder_after",
+      sql`${t.reminderAfterMinutes} between 5 and 480`,
+    ),
+    check(
+      "time_preference_reminder_max",
+      sql`${t.reminderMaxPerDay} between 0 and 20`,
+    ),
+    check(
+      "time_preference_long_run",
+      sql`${t.longRunMinutes} between 60 and 1440`,
+    ),
+  ],
+);
+
+export const timeReminderLog = pgTable(
+  "time_reminder_log",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    sentAt: time("sent_at").notNull(),
+  },
+  (t) => [index().on(t.actorId, t.day)],
+);
+
+export const timeRunawayAlert = pgTable(
+  "time_runaway_alert",
+  {
+    id: id(),
+    createdAt: created(),
+    timeEntryId: uuid("time_entry_id")
+      .notNull()
+      .unique()
+      .references(() => timeEntry.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    reason: text("reason").$type<"cutoff" | "long_run" | "both">().notNull(),
+    suggestedEndAt: time("suggested_end_at").notNull(),
+    alertedAt: time("alerted_at").notNull(),
+    resolvedAt: time("resolved_at"),
+    resolution: text("resolution").$type<"keep" | "cut" | "discard">(),
+  },
+  (t) => [index().on(t.actorId, t.resolvedAt)],
+);
+
+export const timeFavourite = pgTable(
+  "time_favourite",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => project.id, {
+      onDelete: "cascade",
+    }),
+    taskId: uuid("task_id").references(() => task.id, {
+      onDelete: "set null",
+    }),
+    description: text("description").notNull().default(""),
+    billable: boolean("billable"),
+    tags: text("tags").array().notNull().default(sql`ARRAY[]::text[]`),
+    label: text("label"),
+    sort: integer("sort").notNull().default(0),
+  },
+  (t) => [index().on(t.actorId, t.sort)],
+);
+
+export const timeAbsence = pgTable(
+  "time_absence",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    kind: timeAbsenceKind("kind").notNull(),
+    fromDate: date("from_date").notNull(),
+    toDate: date("to_date").notNull(),
+    halfDay: boolean("half_day").notNull().default(false),
+    note: text("note"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    index().on(t.actorId, t.fromDate, t.toDate),
+    check("time_absence_dates", sql`${t.toDate} >= ${t.fromDate}`),
+    check(
+      "time_absence_half_day",
+      sql`not ${t.halfDay} or ${t.fromDate} = ${t.toDate}`,
+    ),
+  ],
+);
+
+export const timeBudgetAlert = pgTable(
+  "time_budget_alert",
+  {
+    id: id(),
+    createdAt: created(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    unit: text("unit").$type<"hours" | "money">().notNull(),
+    period: text("period").notNull(),
+    threshold: integer("threshold").notNull(),
+    usedValue: bigint("used_value", { mode: "number" }).notNull(),
+    limitValue: bigint("limit_value", { mode: "number" }).notNull(),
+    triggeredAt: time("triggered_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("time_budget_alert_unique").on(
+      t.projectId,
+      t.unit,
+      t.period,
+      t.threshold,
+    ),
+    check("time_budget_alert_threshold", sql`${t.threshold} in (75, 90, 100)`),
+  ],
+);
+
+export const timeSuggestionDismissal = pgTable(
+  "time_suggestion_dismissal",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+  },
+  (t) => [
+    uniqueIndex("time_suggestion_dismissal_unique").on(
+      t.actorId,
+      t.day,
+      t.fingerprint,
     ),
   ],
 );
