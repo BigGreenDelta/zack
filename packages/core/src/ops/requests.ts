@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   and,
   asc,
@@ -138,26 +139,33 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
         .from(inboxItem)
         .where(eq(inboxItem.requestId, row.id))
     : [];
-  if (existing) {
-    await ctx.audit.update("inbox_item", existing, {
-      actorId: recipientId,
-      clearedAt: null,
-      action: "request-rerouted",
-      createdAt: ctx.now.toISOString(),
-    });
-  } else {
-    await ctx.audit.insert("inbox_item", {
-      kind: "request",
-      actorId: recipientId,
-      taskId: row.taskId,
-      requestId: row.id,
-      title: row.question.question,
-    });
-  }
+  const delivery = existing
+    ? await ctx.audit.update("inbox_item", existing, {
+        actorId: recipientId,
+        clearedAt: null,
+        action: `request-rerouted:${randomUUID()}`,
+        createdAt: ctx.now.toISOString(),
+      })
+    : await ctx.audit.insert("inbox_item", {
+        kind: "request",
+        actorId: recipientId,
+        taskId: row.taskId,
+        requestId: row.id,
+        title: row.question.question,
+      });
   const push = ctx.push ?? configuredPush;
   if (push)
-    ctx.afterCommit.push((db) =>
-      sendPush(db, push, recipientId, {
+    ctx.afterCommit.push(async (db) => {
+      const current = await db.query.inboxItem.findFirst({
+        where: and(eq(inboxItem.id, delivery.id), isNull(inboxItem.clearedAt)),
+      });
+      if (
+        !current ||
+        current.actorId !== recipientId ||
+        current.action !== delivery.action
+      )
+        return;
+      await sendPush(db, push, recipientId, {
         title: row.approval
           ? "Freigabe erforderlich"
           : row.action
@@ -171,9 +179,11 @@ async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
                   : "Frage an dich",
         body: row.question.question,
         path: `/inbox?r=${row.id}`,
-        tag: `zack-request-${row.id}`,
-      }),
-    );
+        tag: delivery.action
+          ? `zack-request-${row.id}-${delivery.action}`
+          : `zack-request-${row.id}`,
+      });
+    });
 }
 
 async function requestOwner(ctx: OpContext) {

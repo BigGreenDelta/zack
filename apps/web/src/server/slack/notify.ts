@@ -19,8 +19,12 @@ const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
 export async function scanNotifications(runtime: Runtime) {
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
-    select case when i.action = 'request-rerouted' then 'notify:reroute:' else 'notify:' end || i.id,
-           jsonb_build_object('kind', 'notify', 'item', i.id)
+    select case
+             when i.action like 'request-rerouted:%' then 'notify:' || i.id || ':' || i.action
+             when i.action = 'request-rerouted' then 'notify:reroute:' || i.id
+             else 'notify:' || i.id
+           end,
+           jsonb_build_object('kind', 'notify', 'item', i.id, 'revision', i.action)
     from ${schema.inboxItem} i
     join ${schema.actor} a on a.id = i.actor_id
     where i.cleared_at is null
@@ -107,6 +111,13 @@ export async function runNotify(
       .from(schema.inboxItem)
       .where(eq(schema.inboxItem.id, String(payload.item)));
     if (!item || item.clearedAt) return true;
+    if (
+      item.requestId &&
+      (payload.revision !== undefined ||
+        item.action?.startsWith("request-rerouted:")) &&
+      payload.revision !== item.action
+    )
+      return true;
     itemId = item.id;
     recipient = await actorById(runtime, item.actorId);
     if (item.requestId && recipient) {
