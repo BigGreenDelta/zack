@@ -66,8 +66,11 @@ async function invoiceSet(ctx: RunContext, config: Settings, scope: Scope) {
   let boundary: string[] = [];
   let remaining = 0;
   if (scope.ids) {
-    for (const id of new Set(scope.ids)) await getEntry(ctx, id);
+    // One query for the selection; an ID it lacks gets the usual not-found.
     rows = await queryEntries(ctx, { entryIds: scope.ids });
+    const listed = new Set(rows.map(({ entry }) => entry.id));
+    const absent = scope.ids.find((id) => !listed.has(id));
+    if (absent) await getEntry(ctx, absent);
   } else if (held?.claim) rows = await queryEntries(ctx, { claim: held.claim });
   else {
     const bounds = period(ctx, from ?? "2000-01-01", to ?? today);

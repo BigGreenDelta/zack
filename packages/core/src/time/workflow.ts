@@ -278,7 +278,6 @@ const invoice = defineOp({
         "Pass a hand-off task, entry IDs, or a from and to range with optional client or project.",
       );
     const bounds = from && to ? period(ctx, from, to) : undefined;
-    if (ids) for (const id of new Set(ids)) await getEntry(ctx, id);
     const holder = claim ? await getTask(ctx, claim) : undefined;
     const config = await settings(ctx);
     const rows = await queryEntries(
@@ -297,6 +296,12 @@ const invoice = defineOp({
               unclaimed: true,
             },
     );
+    if (ids) {
+      // One query for all IDs; an ID it lacks gets the usual not-found.
+      const listed = new Set(rows.map(({ entry }) => entry.id));
+      const absent = ids.find((id) => !listed.has(id));
+      if (absent) await getEntry(ctx, absent);
+    }
     if (holder && !rows.length)
       conflict(`Z-${holder.num} holds no entries that wait for an invoice.`);
     // The figures frozen below are the ones the draft showed for these rows.
