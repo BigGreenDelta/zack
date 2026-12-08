@@ -685,7 +685,7 @@ function DocView({
                   type="button"
                   className="press flex h-8 max-w-[45%] min-w-0 shrink items-center gap-1.5 rounded-full px-2.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
                 >
-                  <IconFolder size={14} />
+                  <IconFolder size={14} className="shrink-0" />
                   <span className="truncate">
                     {project?.name ?? "Allgemein"}
                   </span>
@@ -734,11 +734,6 @@ function DocView({
               </span>
             ))}
           </nav>
-          <SaveStatus
-            status={status}
-            uploads={uploads}
-            onRetry={() => void save()}
-          />
           <div className="flex shrink-0 items-center gap-0.5">
             {showToc && (
               <div className="@min-[1000px]:hidden">
@@ -935,6 +930,13 @@ function DocView({
                 >
                   {timeAgo(new Date(parseTime(doc.updatedAt)).toISOString())}
                 </time>
+                <span className="ml-2 inline-flex">
+                  <SaveStatus
+                    status={status}
+                    uploads={uploads}
+                    onRetry={() => void save()}
+                  />
+                </span>
               </>
             )}
           </p>

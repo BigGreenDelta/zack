@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMac } from "../../keyboard/registry";
 import { cx } from "../../ui/cx";
-import { IconClose, IconLink, IconPlus } from "../../ui/icons";
+import { IconClose, IconLink, IconPlus, IconTrash } from "../../ui/icons";
 import { Kbd } from "../../ui/Kbd";
 import { Tooltip } from "../../ui/Tooltip";
 import { useSections } from "../DocTree";
@@ -545,7 +545,7 @@ export function TableBar({ editor }: { editor: Editor }) {
   const [round, setRound] = useState(0);
   const button = (
     label: string,
-    text: string,
+    text: ReactNode,
     command: () => void,
     danger?: boolean,
   ) => (
@@ -640,7 +640,7 @@ export function TableBar({ editor }: { editor: Editor }) {
         )}
         {button(
           "Tabelle löschen",
-          "Tabelle löschen",
+          <IconTrash size={14} />,
           () => c().deleteTable().run(),
           true,
         )}
@@ -671,7 +671,7 @@ export function PhoneBar({
     <div
       role="toolbar"
       aria-label="Formatleiste"
-      className="fixed inset-x-2 bottom-[calc(var(--keyboard)+8px)] z-40 flex flex-col gap-1 md:hidden"
+      className="fixed inset-x-2 bottom-[max(calc(var(--keyboard)+8px),var(--dock))] z-40 flex flex-col gap-1 md:hidden"
     >
       {types && (
         <div className={cx(bar, "no-scrollbar overflow-x-auto")}>
