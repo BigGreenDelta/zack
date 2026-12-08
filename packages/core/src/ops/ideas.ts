@@ -287,6 +287,39 @@ export async function clearIdeaInbox(
   }
 }
 
+async function resetSweepCycle(
+  ctx: RunContext,
+  filter: {
+    kind: "experiment_due" | "idea_revisit";
+    ideaId?: string;
+    experimentId?: string;
+  },
+) {
+  const [latest] = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
+      and(
+        eq(s.inboxItem.kind, filter.kind),
+        filter.ideaId ? eq(s.inboxItem.ideaId, filter.ideaId) : undefined,
+        filter.experimentId
+          ? eq(s.inboxItem.experimentId, filter.experimentId)
+          : undefined,
+      ),
+    )
+    .orderBy(desc(s.inboxItem.createdAt))
+    .limit(1);
+  if (
+    latest &&
+    (latest.clearedAt === null || latest.action !== "rescheduled")
+  ) {
+    await ctx.audit.update("inbox_item", latest, {
+      clearedAt: latest.clearedAt ?? stamp(ctx),
+      action: "rescheduled",
+    });
+  }
+}
+
 async function resolveOwnerId(
   ctx: OpContext,
   handle?: string | null,
@@ -661,6 +694,9 @@ const ideaDecide = defineOp({
       ideaId: existing.id,
       action: `decided:${decision}`,
     });
+    if (decision === "geparkt") {
+      await resetSweepCycle(ctx, { kind: "idea_revisit", ideaId: existing.id });
+    }
     return updated;
   },
 });
@@ -2297,7 +2333,14 @@ const experimentUpdate = defineOp({
       updates.thresholdChangeReason =
         thresholdChangeReason ?? "Schwelle nach Start angepasst";
     }
-    return ctx.audit.update("experiment", existing, updates);
+    const updated = await ctx.audit.update("experiment", existing, updates);
+    if (fields.dueOn !== undefined && fields.dueOn !== existing.dueOn) {
+      await resetSweepCycle(ctx, {
+        kind: "experiment_due",
+        experimentId: existing.id,
+      });
+    }
+    return updated;
   },
 });
 
@@ -2975,18 +3018,25 @@ export async function sweepIdeas(ctx: RunContext) {
       ),
     );
   for (const { experiment: exp, idea: ideaRow } of dueExperiments) {
-    const [existing] = await ctx.db
-      .select({ id: s.inboxItem.id })
+    const [latest] = await ctx.db
+      .select({
+        id: s.inboxItem.id,
+        clearedAt: s.inboxItem.clearedAt,
+        action: s.inboxItem.action,
+      })
       .from(s.inboxItem)
       .where(
         and(
           eq(s.inboxItem.experimentId, exp.id),
           eq(s.inboxItem.kind, "experiment_due"),
-          isNull(s.inboxItem.clearedAt),
         ),
       )
+      .orderBy(desc(s.inboxItem.createdAt))
       .limit(1);
-    if (!existing) {
+    if (
+      !latest ||
+      (latest.clearedAt !== null && latest.action === "rescheduled")
+    ) {
       const recipient = exp.ownerId ?? ideaRow.ownerId ?? ideaRow.creatorId;
       await notifyIdeaInbox(ctx, {
         kind: "experiment_due",
@@ -3015,18 +3065,25 @@ export async function sweepIdeas(ctx: RunContext) {
       ),
     );
   for (const ideaRow of revisitIdeas) {
-    const [existing] = await ctx.db
-      .select({ id: s.inboxItem.id })
+    const [latest] = await ctx.db
+      .select({
+        id: s.inboxItem.id,
+        clearedAt: s.inboxItem.clearedAt,
+        action: s.inboxItem.action,
+      })
       .from(s.inboxItem)
       .where(
         and(
           eq(s.inboxItem.ideaId, ideaRow.id),
           eq(s.inboxItem.kind, "idea_revisit"),
-          isNull(s.inboxItem.clearedAt),
         ),
       )
+      .orderBy(desc(s.inboxItem.createdAt))
       .limit(1);
-    if (!existing) {
+    if (
+      !latest ||
+      (latest.clearedAt !== null && latest.action === "rescheduled")
+    ) {
       const recipient = ideaRow.ownerId ?? ideaRow.creatorId;
       await notifyIdeaInbox(ctx, {
         kind: "idea_revisit",
