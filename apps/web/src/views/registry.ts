@@ -10,7 +10,6 @@ export type ViewProps = {
   filter: TaskFilter;
   empty: ReactNode;
   emptyHint?: ReactNode;
-  emptyAction?: ReactNode;
 };
 
 export type ViewDef = {
