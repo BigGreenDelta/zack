@@ -1,6 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { primaryComposerFields } from "./Composer";
-import { charCount, splitPastedText, TITLE_LIMIT } from "./composer-storage";
+import {
+  beginSend,
+  charCount,
+  endSend,
+  loadComposerDraft,
+  onSent,
+  saveComposerDraft,
+  splitPastedText,
+  TITLE_LIMIT,
+} from "./composer-storage";
 
 describe("splitPastedText", () => {
   it("splits multi-line clipboard content into line 1 title and remaining details", () => {
@@ -55,5 +64,58 @@ describe("primaryComposerFields", () => {
       "due",
       "priority",
     ]);
+  });
+});
+
+describe("a send in flight", () => {
+  const store = new Map<string, string>();
+  beforeEach(() => {
+    store.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const draft = (title: string) => ({
+    title,
+    body: "",
+    project: null,
+    side: null,
+    weight: "easy" as const,
+    priority: "mid" as const,
+    dueOn: null,
+    dueTime: null,
+    recurrence: null,
+    later: false,
+    withOptions: false,
+    answers: ["", ""],
+  });
+
+  it("runs once at a time and clears only what was sent", () => {
+    const heard: string[] = [];
+    const stop = onSent((sent) => heard.push(sent.title));
+    saveComposerDraft("me", draft("Erste"));
+    expect(beginSend({ title: "Erste", body: "" })).toBe(true);
+    expect(beginSend({ title: "Erste", body: "" })).toBe(false);
+    saveComposerDraft("me", draft("Zweite, getippt während des Sendens"));
+    endSend("me", true);
+    expect(loadComposerDraft("me")?.title).toBe(
+      "Zweite, getippt während des Sendens",
+    );
+    expect(heard).toEqual(["Erste"]);
+    stop();
+  });
+
+  it("keeps the draft when the send fails", () => {
+    saveComposerDraft("me", draft("Wichtig"));
+    expect(beginSend({ title: "Wichtig", body: "" })).toBe(true);
+    endSend("me", false);
+    expect(loadComposerDraft("me")?.title).toBe("Wichtig");
+    expect(beginSend({ title: "Wichtig", body: "" })).toBe(true);
+    endSend("me", true);
+    expect(loadComposerDraft("me")).toBeNull();
   });
 });

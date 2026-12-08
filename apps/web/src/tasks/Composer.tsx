@@ -40,12 +40,15 @@ import { Tooltip } from "../ui/Tooltip";
 import {
   BODY_LIMIT,
   BODY_WARN_AT,
+  beginSend,
   type ComposerRecurrence,
   charCount,
   clearComposerDraft,
+  endSend,
   loadComposerDefaults,
   loadComposerDraft,
   saveComposerDefaults,
+  onSent,
   saveComposerDraft,
   splitPastedText,
   TITLE_LIMIT,
@@ -346,6 +349,25 @@ function ComposerForm({
   const [canRetry, setCanRetry] = useState(false);
   const [batchCount, setBatchCount] = useState(0);
 
+  // What the fields hold now, read after an await; and whether this sheet is still open.
+  const latest = useRef({ title, body });
+  latest.current = { title, body };
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    // When a send lands, clear the fields that still hold what was sent (in
+    // whichever sheet is open now); anything typed meanwhile stays.
+    const stop = onSent((sent) => {
+      setTitle((current) => (current === sent.title ? "" : current));
+      setBody((current) => (current === sent.body ? "" : current));
+      setRestoredBanner(false);
+    });
+    return () => {
+      mounted.current = false;
+      stop();
+    };
+  }, []);
+
   const voice = useVoiceRecorder({
     file: audio,
     onFile: setAudio,
@@ -617,16 +639,23 @@ function ComposerForm({
     titleRef.current?.focus();
   };
 
-  const canCreateRoutine = Boolean(
-    recurrence &&
-      effective.project &&
-      effective.assignee !== null &&
-      !(
-        effective.assignee &&
-        actors.byHandle.get(effective.assignee)?.kind === "agent" &&
-        effective.weight !== "easy"
-      ),
-  );
+  // Why a recurrence cannot become a routine; the task is then created once.
+  // A routine has no answer options, priority or backlog, so those keep it a task.
+  const routineBlocker = !recurrence
+    ? null
+    : !effective.project
+      ? "Wähle ein Projekt für eine wiederkehrende Routine"
+      : effective.assignee === null ||
+          (effective.assignee &&
+            actors.byHandle.get(effective.assignee)?.kind === "agent" &&
+            effective.weight !== "easy")
+        ? "Eine Routine braucht eine Person"
+        : (withOptions && answers.some((a) => a.trim())) ||
+            effective.priority !== "mid" ||
+            later
+          ? "Routinen haben keine Antwortoptionen, Priorität oder Backlog"
+          : null;
+  const canCreateRoutine = Boolean(recurrence && !routineBlocker);
 
   const create = useMutation({
     mutationFn: async ({
@@ -719,7 +748,7 @@ function ComposerForm({
 
   const submit = async (stay: boolean) => {
     const final = effective;
-    if (create.isPending || recording) return;
+    if (recording) return;
     if (!parsed.title && !audio) {
       setError("Gib zuerst einen Titel ein.");
       setCanRetry(false);
@@ -771,6 +800,12 @@ function ComposerForm({
           : `${dueTime} Uhr`
         : trimmedBody || undefined;
 
+    const sent = { title, body };
+    if (!beginSend(sent)) {
+      setError("Die letzte Aufgabe wird noch gespeichert. Einen Moment.");
+      setCanRetry(false);
+      return;
+    }
     try {
       await create.mutateAsync({
         audio,
@@ -797,38 +832,47 @@ function ComposerForm({
           side: tier === "produkt" ? final.side : null,
         });
       }
-      clearComposerDraft(me.handle);
+      endSend(me.handle, true);
+      if (!mounted.current) return;
       setError(null);
       setCanRetry(false);
-      setRestoredBanner(false);
       setPasteNotice(null);
-      if (!stay) return onClose();
+      const untouched =
+        latest.current.title === sent.title &&
+        latest.current.body === sent.body;
+      // Close only if nothing was typed while the send ran.
+      if (!stay && untouched) return onClose();
       setBatchCount((c) => c + 1);
-      setTitle("");
-      setBody("");
       setAudio(null);
       upload.current = null;
       setAnswers(["", ""]);
       setWithOptions(false);
-      setFields((current) => ({
-        ...current,
-        dueOn: null,
-        priority: "mid",
-        weight: "easy",
-      }));
-      setDueTime(null);
-      setRecurrence(null);
-      setAcceptedDate(null);
-      setSuppressedDates(new Set());
+      if (untouched) {
+        setFields((current) => ({
+          ...current,
+          dueOn: null,
+          priority: "mid",
+          weight: "easy",
+        }));
+        setDueTime(null);
+        setRecurrence(null);
+        setAcceptedDate(null);
+        setSuppressedDates(new Set());
+      }
       titleRef.current?.focus();
     } catch (failure) {
+      endSend(me.handle, false);
       const unreachable =
         !(failure instanceof ApiError) || failure.code === "internal";
-      setError(
-        unreachable
-          ? "Nicht gespeichert: Der Server antwortet gerade nicht. Dein Text bleibt hier, versuch es gleich noch mal."
-          : errorText(failure),
-      );
+      const message = unreachable
+        ? "Nicht gespeichert: Der Server antwortet gerade nicht. Dein Text bleibt hier, versuch es gleich noch mal."
+        : errorText(failure);
+      // The sheet was closed meanwhile: the draft is still stored, say so.
+      if (!mounted.current)
+        return void toast(message, {
+          description: "Dein Entwurf wartet in „Neue Aufgabe“.",
+        });
+      setError(message);
       setCanRetry(true);
     }
   };
@@ -900,7 +944,15 @@ function ComposerForm({
       dissolveAcceptedDate();
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && event.nativeEvent.isComposing) return;
+    if (event.key === "Enter" && event.shiftKey) {
+      // A title has one line: Shift+Enter continues in the details.
+      event.preventDefault();
+      setDetailsOpen(true);
+      requestAnimationFrame(() => bodyRef.current?.focus());
+      return;
+    }
+    if (event.key === "Enter") {
       event.preventDefault();
       void submit(false);
     }
@@ -1257,10 +1309,9 @@ function ComposerForm({
             </div>
           )}
 
-          {recurrence && !canCreateRoutine && (
+          {routineBlocker && (
             <p className="mt-2 text-[12.5px] text-text-2">
-              Wähle ein Projekt für eine wiederkehrende Routine – sonst einmalig
-              am{" "}
+              {routineBlocker} – sonst einmalig am{" "}
               {effective.dueOn ? dueLabel(effective.dueOn) : "nächsten Termin"}.
             </p>
           )}
@@ -1279,14 +1330,13 @@ function ComposerForm({
                   setError(null);
                   setCanRetry(false);
                 }}
+                enterKeyHint="send"
                 onKeyDown={(event) => {
-                  if (
-                    event.key === "Enter" &&
-                    (event.metaKey || event.ctrlKey)
-                  ) {
-                    event.preventDefault();
-                    void submit(true);
-                  }
+                  // Enter sends, as in the title; Shift+Enter breaks the line.
+                  if (event.key !== "Enter" || event.shiftKey) return;
+                  if (event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  void submit(event.metaKey || event.ctrlKey);
                 }}
                 onFocus={() => setActive(null)}
                 className="max-h-40 overflow-y-auto text-body text-text-2"

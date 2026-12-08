@@ -140,6 +140,40 @@ export function saveComposerDraft(
   }
 }
 
+/** The text of a send in flight. The sheet can close and reopen while it runs. */
+type Sent = { title: string; body: string };
+let sending: Sent | null = null;
+const sentListeners = new Set<(sent: Sent) => void>();
+
+/** Starts a send; false while another one is still running (any sheet instance). */
+export function beginSend(sent: Sent) {
+  if (sending) return false;
+  sending = sent;
+  return true;
+}
+
+/**
+ * Ends the running send. On success, the stored draft is dropped only if it
+ * still holds what was sent, and every open sheet clears the fields that still
+ * hold it, so text typed while the send ran is kept.
+ */
+export function endSend(handle: string, saved: boolean) {
+  const sent = sending;
+  sending = null;
+  if (!sent || !saved) return;
+  const draft = loadComposerDraft(handle);
+  if (draft && draft.title === sent.title && draft.body === sent.body)
+    clearComposerDraft(handle);
+  for (const listener of sentListeners) listener(sent);
+}
+
+export function onSent(listener: (sent: Sent) => void) {
+  sentListeners.add(listener);
+  return () => {
+    sentListeners.delete(listener);
+  };
+}
+
 export function clearComposerDraft(handle: string) {
   try {
     localStorage.removeItem(draftKey(handle));
