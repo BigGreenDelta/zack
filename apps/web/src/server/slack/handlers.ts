@@ -1,4 +1,4 @@
-import { schema } from "@zack/core";
+import { isAreaOn, schema } from "@zack/core";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
 import { fingerprint, openActionView, openTaskModal } from "./actions";
@@ -84,6 +84,7 @@ type Plan =
 async function settle(config: SlackConfig, plan: Plan) {
   const work = async () => {
     const runtime = await getRuntime();
+    if (!(await isAreaOn(runtime.db, "slack"))) return ack();
     let result: Response | Job | Job[] | undefined =
       typeof plan === "function" ? await plan() : plan;
     if (result instanceof Response) return result;

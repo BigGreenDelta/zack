@@ -4,6 +4,7 @@ import { TaskDispatch } from "../agents/Workers";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { TaskTime } from "../time/TaskTime";
@@ -378,12 +379,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
       <div className="relative flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-6 pt-2 pb-8 max-sm:px-5">
         {task.routine && (
           <Link
-            to="/asse"
-            search={
-              task.routine.assetId
-                ? { tab: "hebel", ass: task.routine.assetId, t: undefined }
-                : { tab: "routinen", t: undefined }
-            }
+            to="/"
+            search={{ routinen: true, t: undefined }}
             className="text-meta text-text-2 underline decoration-line-strong underline-offset-4"
           >
             Aus Routine {task.routine.title}
@@ -621,7 +618,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           />
         )}
 
-        <TaskTime task={task} />
+        <EnabledTaskTime task={task} />
 
         {editingOptions ? (
           <OptionsForm
@@ -828,4 +825,8 @@ function OptionsForm({
       </div>
     </form>
   );
+}
+
+function EnabledTaskTime(props: Parameters<typeof TaskTime>[0]) {
+  return useAreaOn("time") ? <TaskTime {...props} /> : null;
 }
