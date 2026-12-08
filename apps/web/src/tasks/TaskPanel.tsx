@@ -1,5 +1,6 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { TaskDispatch } from "../agents/Workers";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
@@ -32,7 +33,7 @@ import { Kbd } from "../ui/Kbd";
 import { Menu, Popover } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
 import { ringState, StateRing } from "../ui/StateRing";
-import { TaskRunHistory } from "./AgentRuns";
+import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import {
   dueLabel,
@@ -677,6 +678,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
 
         <Suggestions task={task} />
         <Links task={task} />
+        <TaskDispatch task={task} />
+        <RunAcknowledgement task={task.num} uncertain={task.uncertainRunId} />
         <TaskRunHistory task={task.num} />
         <RequestLog task={task.num} />
         <Comments task={task} />

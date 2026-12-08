@@ -277,7 +277,7 @@ fn node(state: &State, data: &Snapshot, num: u32, at: [f32; 2], zoom: f32) -> El
     if selected {
         node = lit(node).border(1.0, strom().alpha(0.7));
     }
-    node.child(
+    let node = node.child(
         col()
             .key(format!("graph-open-{num}"))
             .role("button")
@@ -337,7 +337,8 @@ fn node(state: &State, data: &Snapshot, num: u32, at: [f32; 2], zoom: f32) -> El
                     if selected { strom() } else { text_2() },
                 )),
         ),
-    )
+    );
+    super::context::task_number(node, num)
 }
 
 fn details(state: &State, data: &Snapshot, links: &[Link], num: u32) -> El {

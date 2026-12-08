@@ -259,7 +259,9 @@ impl State {
 
     fn select_board(lists: &mut Lists, task: &Task, tx: &mut Tx) {
         lists.board_selected = Some(task.num);
-        tx.scroll_into_view(format!("board-{}", task.id));
+        let key = format!("board-{}", task.id);
+        tx.scroll_into_view(key.clone());
+        tx.focus_when_shown(key, true);
     }
 
     pub fn task_picker_key(&mut self, event: &KeyEvent, task: &Task) -> bool {
