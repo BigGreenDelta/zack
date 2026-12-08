@@ -471,31 +471,14 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
       : lastProject
         ? lastProject.name
         : "Timer in Zack starten";
-    await ctx.audit.insert("inbox_item", {
-      kind: "time_reminder",
-      actorId: person.id,
-      taskId: lastTask?.id ?? null,
-      projectId: lastProject?.id ?? null,
-      title: "Kein Timer läuft",
-      meta: {
-        date: today,
-        idleMinutes,
-        countToday: personLogs.length + 1,
-        maxPerDay: pref.reminderMaxPerDay,
-        lastEntryId: lastEntry?.entry.id ?? null,
-        lastTaskNum: lastTask?.num ?? null,
-        lastTaskTitle: lastTask?.title ?? null,
-        lastProjectSlug: lastProject?.slug ?? null,
-        lastProjectName: lastProject?.name ?? null,
-        lastDescription: lastEntry?.entry.description ?? "",
-      },
-    });
+    // A reminder is a push and a quiet state on the shell timer, never an
+    // Inbox item: it is about now, not something to work through later.
     if (push) {
       ctx.afterCommit.push((db) =>
         sendPush(db, push, person.id, {
           title: "Kein Timer läuft",
           body: `Seit ${idleMinutes} Min. ohne Timer · ${hint}`,
-          path: "/inbox",
+          path: "/zeit",
           tag: `zack-time-reminder-${person.id}`,
         }),
       );

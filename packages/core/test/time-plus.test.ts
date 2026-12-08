@@ -261,23 +261,22 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   await callOp(ctx(owner, "2026-06-08T09:35:00+02:00"), "sweep", {});
   // Wait a tick for afterCommit push job.
   await new Promise((r) => setTimeout(r, 30));
-  const inbox1 = (await callOp(ctx(member), "inbox.list", {})).filter(
-    (i) => i.kind === "time_reminder",
-  );
-  expect(inbox1).toHaveLength(1);
-  expect(inbox1[0].meta).toMatchObject({
-    lastTaskNum: task.num,
-    lastTaskTitle: "API-Endpunkt fertigstellen",
-    countToday: 1,
-  });
+  // A reminder is a push only, never an Inbox item.
   expect(
-    sentPushes.filter(
-      (p) =>
-        p.actorId === member.id &&
-        (p.payload.notification as { tag?: string })?.tag ===
-          `zack-time-reminder-${member.id}`,
+    (await callOp(ctx(member), "inbox.list", {})).filter(
+      (i) => i.kind === "time_reminder",
     ),
-  ).toHaveLength(1);
+  ).toHaveLength(0);
+  const reminders = sentPushes.filter(
+    (p) =>
+      p.actorId === member.id &&
+      (p.payload.notification as { tag?: string })?.tag ===
+        `zack-time-reminder-${member.id}`,
+  );
+  expect(reminders).toHaveLength(1);
+  expect(
+    (reminders[0].payload.notification as { body?: string }).body,
+  ).toContain("API-Endpunkt fertigstellen");
 
   // At 09:50 (only 15m after 1st reminder) -> no new reminder yet.
   sentPushes.length = 0;
@@ -285,14 +284,9 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   await new Promise((r) => setTimeout(r, 20));
   expect(sentPushes.filter((p) => p.actorId === member.id)).toHaveLength(0);
 
-  // At 10:10 (35m after 1st reminder) -> 2nd reminder replaces inbox line (still only 1 unread).
+  // At 10:10 (35m after 1st reminder) -> 2nd reminder, again a push only.
   await callOp(ctx(owner, "2026-06-08T10:10:00+02:00"), "sweep", {});
   await new Promise((r) => setTimeout(r, 30));
-  const inbox2 = (await callOp(ctx(member), "inbox.list", {})).filter(
-    (i) => i.kind === "time_reminder",
-  );
-  expect(inbox2).toHaveLength(1);
-  expect(inbox2[0].meta).toMatchObject({ countToday: 2 });
   expect(sentPushes.filter((p) => p.actorId === member.id)).toHaveLength(1);
 
   // At 11:00 -> daily cap (2) reached, no 3rd reminder!
@@ -301,7 +295,7 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   await new Promise((r) => setTimeout(r, 20));
   expect(sentPushes.filter((p) => p.actorId === member.id)).toHaveLength(0);
 
-  // Starting a timer clears the unread reminder inbox item.
+  // Nothing waits in the Inbox after starting a timer either.
   const started = await callOp(
     ctx(member, "2026-06-08T11:05:00+02:00"),
     "time.start",
