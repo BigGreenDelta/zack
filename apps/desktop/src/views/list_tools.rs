@@ -133,7 +133,7 @@ pub fn table(state: &State, tasks: &[&Task]) -> El {
                 width,
             ));
         }
-        body = body.child(line);
+        body = body.child(super::context::task(line, task));
     }
     col()
         .key("table-viewport")
@@ -280,7 +280,7 @@ pub fn trash(state: &State) -> El {
                     )),
             );
         }
-        column = column.child(item);
+        column = column.child(super::context::task(item, task));
     }
     column
 }

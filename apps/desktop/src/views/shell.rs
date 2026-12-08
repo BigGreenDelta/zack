@@ -137,6 +137,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
         })
         .gap(2.0);
     if let Some(data) = &state.model.data {
+        projects = projects.child(round("rail-new-project", "Neues Projekt", &icons::PLUS, State::new_project_from_rail));
         for project in &data.projects {
             let slug = project.slug.clone();
             let button = round(
@@ -147,7 +148,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
                     state.show_project(&slug, tx);
                 },
             );
-            projects = projects.child(button);
+            projects = projects.child(projects::context_menu(button, project));
         }
     }
     clear(

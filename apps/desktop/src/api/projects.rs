@@ -23,7 +23,30 @@ pub enum ProjectEdit {
         slug: String,
         focus: Option<String>,
     },
+    Details { slug: String, patch: ProjectPatch },
     Archive(String),
+    Restore(String),
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ProjectPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Option<String>>,
+}
+
+impl ProjectPatch {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && self.tier.is_none() && self.color.is_none()
+            && self.focus.is_none() && self.parent.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -77,11 +100,40 @@ impl Http {
             ProjectEdit::Focus { slug, focus } => {
                 self.write("project.update", json!({"slug": slug, "focus": focus}))?;
             }
+            ProjectEdit::Details { slug, patch } => {
+                let mut fields = json!(patch);
+                fields["slug"] = json!(slug);
+                return self.admin_audited("project.update", fields);
+            }
+            ProjectEdit::Restore(id) => {
+                let mut before: Option<String> = None;
+                loop {
+                    let mut query = json!({"entity": "project", "entityId": id, "limit": 100});
+                    if let Some(cursor) = &before { query["before"] = json!(cursor); }
+                    let entries: Vec<HistoryEvent> = self.call("history.list", query)?;
+                    if let Some(archive) = entries.iter().find(|event|
+                        event.op == "project.archive" && event.before["archivedAt"].is_null()
+                            && event.after["archivedAt"].is_string()
+                    ) {
+                        self.write("history.revert", json!({"id": archive.id}))
+                            .map_err(super::history::revert_error)?;
+                        break;
+                    }
+                    if entries.len() < 100 { return Err(ApiError::local("Kein passender Archiveintrag im Verlauf.")); }
+                    before = entries.last().map(|event| event.id.clone());
+                }
+            }
             ProjectEdit::Archive(slug) => {
                 return self.admin_audited("project.archive", json!({"slug": slug}));
             }
         }
         Ok(Outcome::default())
+    }
+
+    pub(super) fn archived_projects(&self) -> Result<Vec<Project>> {
+        let mut projects: Vec<Project> = self.call("project.list", json!({"archived": true, "limit": 500}))?;
+        projects.retain(|project| project.archived_at.is_some());
+        Ok(projects)
     }
 
     pub(super) fn load_project_tasks(&self, slug: &str) -> Result<Vec<Task>> {
@@ -132,4 +184,16 @@ impl Http {
 
 pub fn sort_timeline(entries: &mut [TimelineEntry]) {
     entries.sort_by_cached_key(|entry| std::cmp::Reverse(parse_time(&entry.at)));
+}
+
+
+#[cfg(test)]
+#[test]
+fn project_patch_distinguishes_unchanged_from_cleared() {
+    let patch = ProjectPatch {
+        name: Some("Neuer Name".into()),
+        focus: Some(None),
+        ..ProjectPatch::default()
+    };
+    assert_eq!(json!(patch), json!({"name": "Neuer Name", "focus": null}));
 }
