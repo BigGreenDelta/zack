@@ -26,6 +26,7 @@ export function outcomeData(
   >,
 ) {
   return {
+    withdrawn: row.question.withdrawal,
     answer:
       row.selections ??
       row.answer ??
@@ -83,6 +84,7 @@ export async function wakeTaskSession(
               ? eq(request.id, run.waitingRequestId)
               : undefined,
             or(
+              isNotNull(request.stoppedAt),
               isNotNull(request.answeredAt),
               isNotNull(request.fallbackAt),
               and(

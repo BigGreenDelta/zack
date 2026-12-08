@@ -79,6 +79,9 @@ export async function waitForAgentEvents(
             verdict: request.verdict,
             selections: request.selections,
             decision: request.decision,
+            withdrawn: sql<
+              typeof request.$inferSelect.question.withdrawal | null
+            >`${request.question}->'withdrawal'`,
             fallbackAt: request.fallbackAt,
             fallback: sql<
               string | null
