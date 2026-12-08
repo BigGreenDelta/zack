@@ -377,6 +377,7 @@ const list = defineOp({
       provider: meeting.provider,
       startedAt: meeting.startedAt,
       state: meeting.state,
+      restricted: meeting.restricted,
       project,
       people: people(meeting).map((person) => person.name),
       decisions: meeting.summary?.decisions ?? [],
