@@ -63,7 +63,7 @@ it("validates the fenced setup requests", async () => {
   const restBlock = setup.split("## REST path")[1] ?? "";
   const requests = [
     ...restBlock.matchAll(
-      /--data '([^']+)'[^\n]*\n[^\n]+\/api\/v1\/op\/([\w.]+)/g,
+      /--data '([^']+)'[^\n]*\n[^\n]+\/api\/v1\/op\/([^\s'"]+)/g,
     ),
   ];
   expect(requests, "Expected the fenced REST request.").toHaveLength(1);

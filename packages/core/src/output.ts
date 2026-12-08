@@ -64,6 +64,9 @@ function timeText(name: string, data: RecordValue) {
           endedAt,
           seconds,
           description,
+          billable,
+          tags,
+          invoiceRef,
         }) =>
           [
             id,
@@ -72,6 +75,9 @@ function timeText(name: string, data: RecordValue) {
             isRecord(task) ? `Z-${task.num}` : "",
             `${startedAt} → ${endedAt ?? "running"}`,
             `${seconds}s`,
+            billable === false ? "not billable" : billable ? "billable" : "",
+            Array.isArray(tags) ? tags.map((tag) => `#${tag}`).join(" ") : "",
+            invoiceRef ? `invoice ${invoiceRef}` : "",
             singleLine(description),
           ]
             .filter(Boolean)
