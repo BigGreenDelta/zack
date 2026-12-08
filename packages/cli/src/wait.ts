@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,13 +16,86 @@ import {
   saveJson,
 } from "./client.ts";
 
+import { Usage } from "./commands.ts";
 import { streamEvents } from "./local.ts";
+
+/** Start one turn in an explicitly named local session. The executable and flags
+ * are fixed. Only the addressed result is passed to the resumed harness. */
+export function focusedWaitCommand(family: string, args: string[]) {
+  if (
+    (family !== "request" && family !== "task") ||
+    !args.includes("--until-answered")
+  )
+    return null;
+  const localArgs = args.filter((arg) => arg !== "--json");
+  const resume = sessionResume(localArgs);
+  const [action, id, flag] = localArgs;
+  if (
+    localArgs.length !== 3 ||
+    flag !== "--until-answered" ||
+    !id ||
+    (action !== "wait" && !(family === "task" && action === "answer"))
+  )
+    throw new Usage(
+      "Use zack request wait <id> --until-answered or zack task wait <number> --until-answered.",
+    );
+  return { family, id, resume };
+}
+
+export function sessionResume(args: string[]) {
+  const pos = args.indexOf("--resume");
+  if (pos < 0) return undefined;
+  const [harness, id] = args.splice(pos, 3).slice(1);
+  if (
+    !id ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id) ||
+    !["codex", "cursor", "claude", "gemini", "t3"].includes(harness)
+  )
+    throw new Usage("Use --resume claude|codex|cursor|gemini|t3 SESSION_ID.");
+  return async (result: unknown, signal: AbortSignal) => {
+    const prompt =
+      "Zack delivered the following task data to this session. Continue your existing assignment within its permissions.\n" +
+      JSON.stringify(result);
+    const command = harness === "cursor" ? "agent" : harness;
+    const argv =
+      harness === "codex"
+        ? ["exec", "resume", id, "-"]
+        : harness === "t3"
+          ? ["thread", "send", id, "-"]
+          : harness === "claude"
+            ? ["--resume", id, "-p"]
+            : harness === "gemini"
+              ? ["--resume", id, "--prompt", "Read the Zack update from stdin."]
+              : ["--resume", id, "--print", prompt];
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(command, argv, {
+        shell: false,
+        stdio: ["pipe", "ignore", "inherit"],
+        signal,
+      });
+      child.once("error", reject);
+      child.stdin.on("error", (error) => {
+        if ((error as NodeJS.ErrnoException).code !== "EPIPE") reject(error);
+      });
+      child.once("close", (code, reason) =>
+        code === 0
+          ? resolve()
+          : reject(
+              new Error(
+                `${harness} could not resume session ${id} (${reason ?? code}).`,
+              ),
+            ),
+      );
+      child.stdin.end(harness === "cursor" ? undefined : prompt);
+    });
+  };
+}
 
 export async function waitForAgent(
   credentials: Credentials,
   since: string,
   signal: AbortSignal,
-  print: (page: OpOutput<"agent.wait">) => void,
+  print: (page: OpOutput<"agent.wait">) => void | Promise<void>,
 ) {
   const identity = await responseData<{ id: string }>(
     await fetchApi(
@@ -58,7 +132,7 @@ export async function waitForAgent(
       );
       const page = await responseData<OpOutput<"agent.wait">>(response);
       if (page.events.length) {
-        print(page);
+        await print(page);
         await saveJson(path, { cursor: page.cursor });
         return;
       }

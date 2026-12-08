@@ -51,7 +51,7 @@ export const builtins = {
     example: "zack open Z-12 --url",
   },
   wait: {
-    usage: "wait [--since last|CURSOR] [--json]",
+    usage: "wait [--since last|CURSOR] [--resume HARNESS SESSION_ID] [--json]",
     summary:
       "Wait for an addressed event and resume from the last printed cursor.",
     example: "zack wait --since last",
