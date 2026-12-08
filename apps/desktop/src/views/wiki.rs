@@ -721,7 +721,7 @@ fn actor_name(state: &State, id: Option<&str>, handle: Option<&str>) -> Option<S
 
 fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     let wide = wide(cx);
-    let split = page.editing && cx.window_size().0 >= SPLIT;
+    let split = state.wiki_editing() && cx.window_size().0 >= SPLIT;
     let mut content = col().key("wiki-article").w_full().child(top_bar(state, page, wide));
     if let Some(theirs) = &page.conflict {
         let who = actor_name(state, theirs.updated_by.as_deref(), None).unwrap_or_else(|| "Jemand".into());
@@ -819,12 +819,19 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             })
             .child(label(meta, META, text_2()).wrap()),
     );
-    let body = if page.editing { editor(state, page, split) } else { reading(state, page) };
+    // While a sign-out holds the wiki, even a page that opens in edit mode is only read.
+    // Only the editor takes dropped files as attachments; elsewhere they reach the window's
+    // capture (a transcript dropped on an article read here is not attached to it).
+    let body = if state.wiki_editing() {
+        editor(state, page, split)
+            .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], tx: &mut Tx| s.wiki_upload_paths(paths, tx))
+            .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| s.wiki.file_hover = over)
+    } else {
+        reading(state, page)
+    };
     let content = content.child(body);
-    let mut frame = column("wiki-page", if split { 1320.0 } else { 780.0 }, content)
-        .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], tx: &mut Tx| s.wiki_upload_paths(paths, tx))
-        .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| s.wiki.file_hover = over);
-    if state.wiki.file_hover {
+    let mut frame = column("wiki-page", if split { 1320.0 } else { 780.0 }, content);
+    if state.wiki.file_hover && state.wiki_editing() {
         frame = frame.child(
             el().pin(Some(12.0), Some(12.0), Some(12.0), Some(12.0))
                 .radius(22.0)

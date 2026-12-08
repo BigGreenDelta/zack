@@ -217,6 +217,10 @@ impl State {
     }
 
     pub fn sign_out(&mut self, _: &mut Tx) {
+        if self.wiki.revoked {
+            self.end_revoked_session(true);
+            return;
+        }
         // Wiki text still on its way is saved (or kept on disk) while the token still works;
         // the wiki takes no new edits until the session ends or stays.
         if !self.wiki_sign_out() {
@@ -236,16 +240,30 @@ impl State {
     }
 
     pub fn finish_device_revocation(&mut self) {
-        // The token is gone: wiki text the server can no longer take is kept on disk first.
-        self.wiki_settle();
+        self.end_revoked_session(false);
+    }
+
+    /// The token is gone: wiki text the server can no longer take is kept on disk first.
+    /// Text that can be kept nowhere holds the session until the user signs out again.
+    fn end_revoked_session(&mut self, confirmed: bool) {
+        if !self.wiki_revoked(confirmed) {
+            return;
+        }
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
                 Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
             });
         }
+        if self.sign_in.job.is_none() {
+            self.wiki_unlock();
+        }
     }
 
     pub fn sign_out_locally(&mut self, _: &mut Tx) {
+        if self.wiki.revoked {
+            self.end_revoked_session(true);
+            return;
+        }
         if let Some(config) = self
             .config
             .clone()

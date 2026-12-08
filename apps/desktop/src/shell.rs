@@ -95,6 +95,11 @@ impl Shell {
     pub fn cancel_navigation(&mut self) {
         self.navigate_until = None;
     }
+
+    /// A G sequence was started and waits for its second key.
+    pub fn navigating(&self) -> bool {
+        self.navigate_until.is_some_and(|until| self.clock <= until)
+    }
 }
 
 #[derive(Clone, Copy)]
