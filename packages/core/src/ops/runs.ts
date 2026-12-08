@@ -297,6 +297,9 @@ const finish = defineOp({
   positional: ["id", "runner", "outcome"],
   input: runnerInput.extend({
     outcome: z.enum(["done", "blocked", "needs_input", "cancelled"]),
+    infrastructureFailure: z
+      .enum(["launch", "waiter-lost", "invalid-report"])
+      .optional(),
     bullets: z.array(shortLine(120)).max(5).default([]),
     evidence: shortLine(450),
     branch: shortLine(160).optional(),
@@ -308,7 +311,17 @@ const finish = defineOp({
   }),
   async handler(
     ctx,
-    { id, runner, outcome, bullets, evidence, branch, url, externalRef },
+    {
+      id,
+      runner,
+      outcome,
+      bullets,
+      evidence,
+      branch,
+      url,
+      externalRef,
+      infrastructureFailure,
+    },
   ) {
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
@@ -329,7 +342,17 @@ const finish = defineOp({
       !(t3 && outcome === "blocked") && (!!run.cancelRequestedAt || !current);
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
-    if (!cancelled) requireStand(ctx, task, run.id);
+    if (
+      infrastructureFailure &&
+      ((outcome !== "blocked" && outcome !== "cancelled") ||
+        bullets.length ||
+        branch ||
+        url)
+    )
+      validation(
+        "Infrastructure failure only records a blocked or cancelled run with evidence.",
+      );
+    if (!cancelled && !infrastructureFailure) requireStand(ctx, task, run.id);
     const state = cancelled
       ? "cancelled"
       : outcome === "done"

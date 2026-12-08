@@ -210,11 +210,14 @@ export async function dispatch(
           run.executor === "t3"
             ? waiter
               ? (waiter.result ?? null)
-              : t3Blocked(
-                  "hat nach dem Runner-Neustart keinen lokalen Warteprozess",
-                  ref,
-                  runBranch(run),
-                )
+              : {
+                  ...t3Blocked(
+                    "hat nach dem Runner-Neustart keinen lokalen Warteprozess",
+                    ref,
+                    runBranch(run),
+                  ),
+                  infrastructureFailure: "waiter-lost",
+                }
             : await execution.read(join(folder, "result.json"));
         if (
           !result &&
@@ -254,6 +257,7 @@ export async function dispatch(
             return api("run.finish", {
               ...input,
               outcome: cancelled ? "cancelled" : "blocked",
+              infrastructureFailure: "invalid-report",
               evidence:
                 "Zack rejected the executor report. Inspect the worktree and agent session.",
             });
@@ -299,7 +303,8 @@ export async function dispatch(
       const folder = join(state.root, run.id);
       if (
         run.executor === "t3" ||
-        (await execution.read(join(folder, "job.json")))
+        (await execution.read(join(folder, "job.json"))) ||
+        (await execution.read(join(folder, "result.json")))
       )
         track(run.task, monitor(run, folder));
     }
@@ -353,10 +358,10 @@ export async function dispatch(
       try {
         await execution.launch(job, folder);
       } catch {
-        await execution.save(
-          join(folder, "result.json"),
-          blocked("The local run worker could not start."),
-        );
+        await execution.save(join(folder, "result.json"), {
+          ...blocked("The local run worker could not start."),
+          infrastructureFailure: "launch",
+        });
       }
       track(task.num, monitor(activeRun, folder));
     }

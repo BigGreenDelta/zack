@@ -6,6 +6,7 @@ import { readJson, saveJson } from "./client.ts";
 export type ExecutorName = "t3" | "claude" | "codex";
 export type RunResult = {
   outcome: "done" | "blocked" | "needs_input" | "cancelled";
+  infrastructureFailure?: "launch" | "waiter-lost" | "invalid-report";
   bullets: string[];
   evidence: string;
   branch?: string;

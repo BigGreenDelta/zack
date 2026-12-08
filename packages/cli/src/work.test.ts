@@ -122,3 +122,86 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
   expect(await start()).toMatchObject({ results: [completed] });
   expect(launch).toHaveBeenCalledTimes(1);
 });
+
+it("reconciles a launch failure through the real run operation without a worker Stand", async () => {
+  const { callOp, provisionActor, schema } = await import("@zack/core");
+  const { createTestDb } = await import("@zack/core/testing");
+  const { RemoteError } = await import("./client.ts");
+  const database = await createTestDb();
+  try {
+    const [user] = await database.db
+      .insert(schema.user)
+      .values({
+        id: "launch-owner",
+        name: "Launch owner",
+        email: "launch@example.test",
+      })
+      .returning();
+    const owner = await provisionActor(database.db, user);
+    const context = {
+      db: database.db,
+      via: "cli" as const,
+      now: new Date(),
+      actor: owner,
+    };
+    await callOp(context, "agent.create", { handle: "launch-agent" });
+    const [agent] = (await database.db.select().from(schema.actor)).filter(
+      (row) => row.handle === "launch-agent",
+    );
+    await callOp(context, "project.create", {
+      slug: "launch",
+      name: "Launch",
+      tier: "firma",
+    });
+    const task = await callOp(context, "task.create", {
+      title: "Verify launch reconciliation",
+      assignee: agent.handle,
+      project: "launch",
+    });
+    const api: Parameters<typeof dispatch>[0] = async (name, input) => {
+      try {
+        return await callOp({ ...context, actor: agent }, name, input);
+      } catch (error) {
+        if (error instanceof Error && "code" in error)
+          throw new RemoteError(error.code as "validation", error.message);
+        throw error;
+      }
+    };
+    const files = new Map<string, unknown>();
+    const result = await dispatch(
+      api,
+      {
+        executor: "codex",
+        concurrency: 2,
+        once: true,
+        minutes: 45,
+        dryRun: false,
+      },
+      { launch: "/repo" },
+      { root: "/state", url: "http://localhost", runner: "laptop" },
+      new AbortController().signal,
+      async () => {},
+      {
+        launch: async () => {
+          throw new Error("Cannot spawn");
+        },
+        read: async (path) => files.get(path) ?? null,
+        save: async (path, data) => {
+          files.set(path, data);
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      results: [
+        { state: "blocked", evidence: "The local run worker could not start." },
+      ],
+    });
+    expect(await callOp(context, "task.get", { id: task.num })).toMatchObject({
+      status: "todo",
+      stand: null,
+    });
+    expect(await callOp(context, "run.list", { active: true })).toEqual([]);
+  } finally {
+    await database.close();
+  }
+}, 30_000);
