@@ -1,5 +1,11 @@
 import { Link, useSearch } from "@tanstack/react-router";
-import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { TaskDispatch } from "../agents/Workers";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
@@ -15,7 +21,6 @@ import { Button } from "../ui/Button";
 import { FieldChip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { Sheet, SheetClose } from "../ui/Dialog";
-import { DictateButton } from "../ui/Dictate";
 import { FieldMessage, Input } from "../ui/Input";
 import {
   IconBacklog,
@@ -45,6 +50,7 @@ import { ringState, StateRing } from "../ui/StateRing";
 import { toast } from "../ui/Toast";
 import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
+import { DictateButton } from "./Dictate";
 import {
   daysLeft,
   dueLabel,
@@ -1110,6 +1116,7 @@ function RestoreBanner({
   onRestore: (reason: string, status: "todo" | "backlog") => Promise<void>;
 }) {
   const [reason, setReason] = useState("");
+  const reasonRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const ready = reason.trim().length >= MIN_RESTORE_REASON;
 
@@ -1154,6 +1161,7 @@ function RestoreBanner({
       <span className="relative">
         <Input
           autoFocus
+          ref={reasonRef}
           aria-label="Warum soll die Aufgabe zurück?"
           className="pr-12 max-sm:pr-14"
           placeholder="Warum soll sie zurück?"
@@ -1173,10 +1181,9 @@ function RestoreBanner({
         />
         <span className="absolute top-1/2 right-1 -translate-y-1/2">
           <DictateButton
-            onText={(spoken) => {
-              setReason((current) =>
-                current.trim() ? `${current.trimEnd()} ${spoken}` : spoken,
-              );
+            field={reasonRef}
+            onText={(next) => {
+              setReason(next);
               setError(null);
             }}
           />
@@ -1226,6 +1233,7 @@ function BlockerForm({
   onCancel: () => void;
 }) {
   const [text, setText] = useState(initial);
+  const textRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   return (
     <form
@@ -1243,6 +1251,7 @@ function BlockerForm({
       <span className="relative">
         <Input
           autoFocus
+          ref={textRef}
           aria-label="Was blockiert?"
           className="pr-12 max-sm:pr-14"
           placeholder="Was blockiert?"
@@ -1261,10 +1270,9 @@ function BlockerForm({
         />
         <span className="absolute top-1/2 right-1 -translate-y-1/2">
           <DictateButton
-            onText={(spoken) => {
-              setText((current) =>
-                current.trim() ? `${current.trimEnd()} ${spoken}` : spoken,
-              );
+            field={textRef}
+            onText={(next) => {
+              setText(next);
               setError(null);
             }}
           />

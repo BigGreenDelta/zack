@@ -1,15 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors } from "../../shell/data";
 import { ActorName, Avatar } from "../../ui/Avatar";
 import { Button, Orb } from "../../ui/Button";
 import { cx } from "../../ui/cx";
-import { DictateButton } from "../../ui/Dictate";
 import { FieldMessage, Textarea } from "../../ui/Input";
 import { IconArrowUp } from "../../ui/icons";
 import { toast } from "../../ui/Toast";
+import { DictateButton } from "../Dictate";
 import { type TaskDetail, timeAgo } from "../model";
 
 export const commentsQuery = (num: number) =>
@@ -228,6 +228,7 @@ export function CommentComposer({
 }) {
   const client = useQueryClient();
   const [text, setText] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
   const [error, setError] = useState<string | null>(null);
   const send = useMutation({
     mutationFn: (body: string) => op("comment.add", { id: num, text: body }),
@@ -256,6 +257,7 @@ export function CommentComposer({
       <div className="well flex items-end gap-1.5 rounded-[24px] py-[5px] pr-[5px] pl-[18px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]">
         <Textarea
           bare
+          ref={field}
           id={composerId}
           aria-label="Kommentar"
           aria-invalid={!!error}
@@ -277,13 +279,7 @@ export function CommentComposer({
           }}
           className="max-h-40 min-h-6 self-center overflow-y-auto py-[7px] text-body"
         />
-        <DictateButton
-          onText={(spoken) =>
-            setText((current) =>
-              current.trim() ? `${current.trimEnd()} ${spoken}` : spoken,
-            )
-          }
-        />
+        <DictateButton field={field} onText={setText} />
         {text.trim().length > 0 && (
           <Orb
             type="submit"

@@ -16,6 +16,8 @@ type ComposerSeed = {
   side?: TaskCard["side"];
   pinnwand?: boolean;
   audio?: File;
+  /** Opened via keyboard shortcut: no opening animation. */
+  instant?: boolean;
 };
 
 type ShellState = {

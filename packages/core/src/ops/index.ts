@@ -12,6 +12,7 @@ import { timeExport } from "../time/export.ts";
 import { gridOps } from "../time/grid.ts";
 import { importOps } from "../time/import.ts";
 import { masterOps } from "../time/master.ts";
+import { timeParse } from "../time/parse-date.ts";
 import { report } from "../time/report.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
@@ -24,7 +25,6 @@ import type { OpContext } from "./define.ts";
 import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
-import { dictationOps } from "./dictation.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
@@ -70,6 +70,7 @@ export const operations = [
   audit,
   overview,
   timeExport,
+  timeParse,
   ...importOps,
   ...docsOps((): ManifestEntry[] => manifest),
   ...ideaOps,
@@ -77,7 +78,6 @@ export const operations = [
   ...portfolioEvidenceOps,
   ...routineOps,
   ...planOps,
-  ...dictationOps,
   ...aiOps,
   ...requestOps,
   getSecret,

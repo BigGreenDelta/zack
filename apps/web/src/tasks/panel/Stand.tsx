@@ -1,9 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { op } from "../../lib/api";
 import { Button } from "../../ui/Button";
-import { DictateButton } from "../../ui/Dictate";
 import { FieldMessage, Input } from "../../ui/Input";
+import { DictateButton } from "../Dictate";
 import type { TaskDetail } from "../model";
 
 const fields = {
@@ -65,41 +65,18 @@ export function TaskStand({ task }: { task: TaskDetail }) {
           className="grid gap-1 text-meta text-text-2"
         >
           {fields[key].label}
-          <span className="relative">
-            <Input
-              id={`${id}-${key}`}
-              value={draft[key]}
-              placeholder={fields[key].hint}
-              maxLength={120}
-              required
-              onChange={(event) =>
-                setDraft((current) => ({
-                  ...current,
-                  [key]: event.target.value,
-                }))
-              }
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  setOpen(false);
-                }
-              }}
-              className="pr-12 max-sm:pr-14"
-            />
-            <span className="absolute top-1/2 right-1 -translate-y-1/2">
-              <DictateButton
-                onText={(spoken) =>
-                  setDraft((current) => ({
-                    ...current,
-                    [key]: (current[key]
-                      ? `${current[key].trimEnd()} ${spoken}`
-                      : spoken
-                    ).slice(0, 120),
-                  }))
-                }
-              />
-            </span>
-          </span>
+          <StandLine
+            id={`${id}-${key}`}
+            value={draft[key]}
+            hint={fields[key].hint}
+            onChange={(value) =>
+              setDraft((current) => ({
+                ...current,
+                [key]: value.slice(0, 120),
+              }))
+            }
+            onCancel={() => setOpen(false)}
+          />
         </label>
       ))}
       <FieldMessage>
@@ -190,5 +167,45 @@ export function TaskStand({ task }: { task: TaskDetail }) {
         </>
       )}
     </section>
+  );
+}
+
+/** One line of the Stand, with the microphone at its end. */
+function StandLine({
+  id,
+  value,
+  hint,
+  onChange,
+  onCancel,
+}: {
+  id: string;
+  value: string;
+  hint: string;
+  onChange: (value: string) => void;
+  onCancel: () => void;
+}) {
+  const field = useRef<HTMLInputElement>(null);
+  return (
+    <span className="relative">
+      <Input
+        ref={field}
+        id={id}
+        value={value}
+        placeholder={hint}
+        maxLength={120}
+        required
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            onCancel();
+          }
+        }}
+        className="pr-12 max-sm:pr-14"
+      />
+      <span className="absolute top-1/2 right-1 -translate-y-1/2">
+        <DictateButton field={field} onText={onChange} />
+      </span>
+    </span>
   );
 }

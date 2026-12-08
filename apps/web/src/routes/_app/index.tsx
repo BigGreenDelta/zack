@@ -6,7 +6,6 @@ import { useAreaOn } from "../../shell/areas";
 import { FirstSteps } from "../../shell/FirstSteps";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
-import { TranscriptButton } from "../../sources/TranscriptDrop";
 import { DayBar } from "../../tasks/DayBar";
 import {
   isoDate,
@@ -81,19 +80,16 @@ function Heute() {
       <PageHeader
         title="Heute"
         actions={
-          <div className="flex items-center gap-3">
-            <Link
-              to="/"
-              search={(previous) => ({
-                ...previous,
-                routinen: routinen ? undefined : true,
-              })}
-              className="text-meta text-text-2"
-            >
-              {routinen ? "Zu Heute" : "Routinen"}
-            </Link>
-            <TranscriptButton />
-          </div>
+          <Link
+            to="/"
+            search={(previous) => ({
+              ...previous,
+              routinen: routinen ? undefined : true,
+            })}
+            className="text-meta text-text-2"
+          >
+            {routinen ? "Zu Heute" : "Routinen"}
+          </Link>
         }
         meta={
           // Server and browser may sit in different time zones around midnight.

@@ -30,6 +30,7 @@ const reading: Record<string, string> = {
   "source.list": "Lese Quellen",
   "source.get": "Lese Quelle",
   "history.list": "Lese Verlauf",
+  "time.parse": "Erkenne Datum",
 };
 
 const ref = (value: unknown) =>
@@ -68,8 +69,6 @@ export function describeOp(name: string, input: Record<string, unknown>) {
       return `${id} blockiert: ${clip(input.text, 40)}`;
     case "task.unblock":
       return `${id} Blocker lösen`;
-    case "file.transcribe":
-      return "Aufnahme in Text umwandeln";
     case "task.answer":
       return `${id} beantworten: ${clip(input.answer, 40)}`;
     case "task.approve":
