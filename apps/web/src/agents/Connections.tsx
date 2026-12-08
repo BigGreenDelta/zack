@@ -3,6 +3,7 @@ import {
   type Access,
   accessLabels,
   accessLevels,
+  capabilityLimit,
   suggestedCapabilities,
 } from "@zack/core/access";
 import { useId, useState } from "react";
@@ -10,6 +11,7 @@ import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
+import { Chip } from "../ui/Chip";
 import { toast } from "../ui/Toast";
 
 type Connection = {
@@ -24,6 +26,13 @@ type Connection = {
   lastUsedAt: string | null;
   expiresAt: string | null;
   capabilities: string[];
+};
+
+/** Fits three segments at 390 px; the full wording is the tooltip. */
+const shortAccess: Record<Access, string> = {
+  read: "Lesen",
+  work: "Mitarbeiten",
+  admin: "Alles",
 };
 
 const until = (iso: string) =>
@@ -55,7 +64,7 @@ export function Connections() {
   if (!rows.length)
     return (
       <p className="px-1 text-meta text-text-2">
-        Noch nichts verbunden. Kopiere oben den Prompt in deinen Agent.
+        Noch nichts verbunden. Kopiere oben den Link für deinen Agent.
       </p>
     );
   return (
@@ -89,40 +98,45 @@ export function Connections() {
                 }
               />
             </div>
-            <label className="sr-only" htmlFor={`access-${row.id}`}>
-              Rechte von @{row.agent}
-            </label>
-            <select
-              id={`access-${row.id}`}
-              value={row.access ?? "read"}
-              onChange={(event) =>
-                void run(
-                  op("connection.update", {
-                    id: row.id,
-                    access: event.target.value as Access,
-                  }),
-                  "Rechte geändert",
-                )
-              }
-              className="h-10 rounded-control bg-fill-1 px-2 text-meta text-text"
-            >
-              {accessLevels.map((level) => (
-                <option key={level} value={level}>
-                  {accessLabels[level].title}
-                </option>
-              ))}
-            </select>
-            <Button
-              size="sm"
-              onClick={() =>
-                void run(
-                  op("connection.revoke", { id: row.id }),
-                  `@${row.agent} getrennt`,
-                )
-              }
-            >
-              Trennen
-            </Button>
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <fieldset className="contents">
+                <legend className="sr-only">Rechte von @{row.agent}</legend>
+                <div className="segmented min-w-0 flex-1 sm:w-[300px] sm:flex-none">
+                  {accessLevels.map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      aria-pressed={row.access === level}
+                      title={accessLabels[level].detail}
+                      onClick={() =>
+                        row.access !== level &&
+                        void run(
+                          op("connection.update", {
+                            id: row.id,
+                            access: level,
+                          }),
+                          `@${row.agent}: ${accessLabels[level].title}`,
+                        )
+                      }
+                      className="segment flex-1 px-2 text-meta outline-none focus-visible:outline-solid"
+                    >
+                      {shortAccess[level]}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+              <Button
+                size="sm"
+                onClick={() =>
+                  void run(
+                    op("connection.revoke", { id: row.id }),
+                    `@${row.agent} getrennt`,
+                  )
+                }
+              >
+                Trennen
+              </Button>
+            </div>
           </li>
         ))}
       </ul>
@@ -150,7 +164,7 @@ export function Connections() {
   );
 }
 
-/** What the agent can do from this machine: free words, editable inline. */
+/** What the agent can do from this machine: plain words, editable inline. */
 function Capabilities({
   row,
   save,
@@ -158,54 +172,110 @@ function Capabilities({
   row: Connection;
   save: (capabilities: string[]) => Promise<unknown>;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<string[] | null>(null);
   const [text, setText] = useState("");
-  const list = useId();
-  if (!editing)
+  const input = useId();
+  if (!draft)
     return (
-      <button
-        type="button"
-        onClick={() => {
-          setText(row.capabilities.join(", "));
-          setEditing(true);
-        }}
-        className="mt-1 text-left text-meta text-text-2 underline decoration-white/20 underline-offset-2"
-      >
-        Kann: {row.capabilities.join(" · ") || "nichts angegeben"}
-      </button>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {row.capabilities.length ? (
+          row.capabilities.map((item) => <Chip key={item}>{item}</Chip>)
+        ) : (
+          <span className="text-meta text-text-3">Kann: nichts angegeben</span>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={`Was @${row.agent} kann, bearbeiten`}
+          onClick={() => {
+            setDraft(row.capabilities);
+            setText("");
+          }}
+        >
+          Bearbeiten
+        </Button>
+      </div>
     );
+  const add = (value: string) => {
+    const item = value.trim().slice(0, capabilityLimit.length);
+    if (item && !draft.includes(item) && draft.length < capabilityLimit.items)
+      setDraft([...draft, item]);
+    setText("");
+  };
+  const suggestions = suggestedCapabilities.filter(
+    (item) => !draft.includes(item),
+  );
   return (
     <form
-      className="mt-1 flex gap-2"
+      className="well mt-2 flex flex-col gap-2.5 rounded-card p-3"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setDraft(null);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
-        setEditing(false);
-        void save(
-          text
-            .split(",")
-            .map((item) => item.trim())
-            .filter(Boolean),
-        );
+        const next = text.trim() ? [...draft, text.trim()] : draft;
+        setDraft(null);
+        void save([...new Set(next)]);
       }}
     >
-      <label className="sr-only" htmlFor={`${list}-input`}>
-        Was @{row.agent} von hier aus kann, mit Komma getrennt
+      <div className="flex flex-wrap gap-1.5">
+        {draft.map((item) => (
+          <button
+            key={item}
+            type="button"
+            onClick={() => setDraft(draft.filter((other) => other !== item))}
+            aria-label={`${item} entfernen`}
+            className="inline-flex h-[30px] max-w-full items-center gap-1.5 rounded-full bg-fill-2 px-3 text-[13px] font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line)] transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] hover-fine:bg-fill-3"
+          >
+            <span className="truncate">{item}</span>
+            <span aria-hidden className="text-text-3">
+              ×
+            </span>
+          </button>
+        ))}
+        {!draft.length && (
+          <span className="py-1 text-meta text-text-3">Noch nichts.</span>
+        )}
+      </div>
+      <label className="sr-only" htmlFor={input}>
+        Was @{row.agent} von hier aus kann
       </label>
       <input
-        id={`${list}-input`}
-        list={list}
+        id={input}
         value={text}
+        maxLength={capabilityLimit.length}
+        placeholder="Was kann er noch? Enter fügt hinzu"
         onChange={(event) => setText(event.target.value)}
-        className="h-9 min-w-0 flex-1 rounded-control bg-fill-1 px-2 text-meta text-text"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && text.trim()) {
+            event.preventDefault();
+            add(text);
+          }
+        }}
+        className="h-10 min-w-0 rounded-control bg-fill-1 px-3 text-body text-text placeholder:text-text-3 focus-visible:outline-2 focus-visible:outline-strom"
       />
-      <datalist id={list}>
-        {suggestedCapabilities.map((item) => (
-          <option key={item} value={`${text ? `${text}, ` : ""}${item}`} />
-        ))}
-      </datalist>
-      <Button size="sm" type="submit">
-        Sichern
-      </Button>
+      {suggestions.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {suggestions.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() => add(item)}
+              className="inline-flex h-[30px] items-center rounded-full px-3 text-[13px] font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] hover-fine:bg-fill-2 hover-fine:text-text"
+            >
+              + {item}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
+          Abbrechen
+        </Button>
+        <Button size="sm" type="submit">
+          Sichern
+        </Button>
+      </div>
     </form>
   );
 }

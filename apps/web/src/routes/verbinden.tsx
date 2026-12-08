@@ -276,7 +276,11 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
           </button>
         </dd>
       </dl>
-      <p className="edge-bernstein mt-4 rounded-card bg-fill-1 px-3 py-2 text-meta text-text">
+      <p className="relative mt-4 overflow-hidden rounded-card bg-fill-1 py-2.5 pr-3 pl-4 text-meta text-text shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
+        <span
+          aria-hidden
+          className="edge-bernstein absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
+        />
         Nicht von dir gestartet? Dann <strong>Ablehnen</strong>. Zack fragt nie
         nach Passwort oder Code im Chat.
       </p>

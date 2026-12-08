@@ -67,10 +67,10 @@ export function PromptHero() {
         <span aria-live="polite">{copied ? "Kopiert" : "Link kopieren"}</span>
       </Button>
       <p className="relative text-meta text-text-2">
-        Link vom Agent bekommen, aber anderes Gerät?{" "}
+        Dein Agent zeigt dir einen Code?{" "}
         <Link
           to="/verbinden"
-          className="text-text underline decoration-white/35 underline-offset-2"
+          className="-my-3 inline-block rounded-control px-1 py-3 font-medium text-text underline decoration-white/35 underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-strom hover-fine:decoration-white/70"
         >
           Code eingeben
         </Link>
