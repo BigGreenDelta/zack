@@ -1,21 +1,21 @@
 import { memo, type ReactNode } from "react";
-import { duration } from "../time/model";
-import { TaskTimerButton } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
+import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
-import { IconMic, WeightGlyph } from "../ui/icons";
+import { IconMic } from "../ui/icons";
 import { type RingState, ringState, StateRing } from "../ui/StateRing";
 import { TaskRunStatus } from "./AgentRuns";
 import {
   type Actor,
   daysLeft,
   dueLabel,
+  expiryPhrase,
+  isoDate,
   type Project,
   sideLabel,
   type TaskCard,
-  weightLabel,
 } from "./model";
 
 /**
@@ -44,19 +44,12 @@ export function TaskCheck({
         event.stopPropagation();
         onClick?.();
       }}
-      className="relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full outline-none focus-visible:outline-solid max-sm:-m-2.5 max-sm:size-12 max-sm:[--ring:28px]"
+      className="relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full outline-none focus-visible:outline-solid max-sm:-m-2 max-sm:size-11 max-sm:[--ring:26px] pointer-coarse:-m-2 pointer-coarse:size-11"
     >
       <StateRing state={done ? "done" : (state ?? ringState({ status }))} />
     </button>
   );
 }
-
-/** What the weight glyph means, on hover. */
-const weightMeaning: Record<TaskCard["weight"], string> = {
-  easy: "kann ein Agent erledigen",
-  hard: "braucht einen Menschen",
-  big: "braucht die Freigabe des Inhabers",
-};
 
 export type TaskRowProps = {
   task: TaskCard;
@@ -76,15 +69,18 @@ export type TaskRowProps = {
   timingActors?: Actor[];
   onOpen: (task: TaskCard) => void;
   onCheck: (task: TaskCard) => void;
+  /** One-click keep for expiring backlog rows. */
+  onExtend?: (task: TaskCard) => void;
   onHover?: (task: TaskCard) => void;
   /** Extra controls at the far right, shown on hover, selection and touch. */
   actions?: ReactNode;
 };
 
 /**
- * One task, one row: a headline and a ring. The ring carries the state, the
- * second line names the project (with its bead) and what holds the task up,
- * and the right edge keeps at most the date, the assignee and the weight.
+ * One task, one row: a headline and a ring. On desktop, metadata sits calmly on
+ * the second line and date/assignee/menu on the right; on a phone, person, dates
+ * and backlog expiry move under the title so the title keeps full width and
+ * every tap target is at least 44 px.
  */
 export const TaskRow = memo(function TaskRow({
   task,
@@ -100,6 +96,7 @@ export const TaskRow = memo(function TaskRow({
   timingActors,
   onOpen,
   onCheck,
+  onExtend,
   onHover,
   actions,
 }: TaskRowProps) {
@@ -110,25 +107,46 @@ export const TaskRow = memo(function TaskRow({
   const done = leaving || task.status === "done";
   const ring = ringState(task);
   const working = ring === "agent" && assignee;
-  const second =
-    showProject ||
-    agentMade ||
-    task.blocker ||
-    working ||
-    task.trackedSeconds > 0 ||
-    task.timing.length > 0;
+  const today = isoDate(new Date());
   const expiring =
-    task.status === "backlog" && task.expiresAt
+    task.status === "backlog" && task.expiresAt && !task.dueOn
       ? daysLeft(task.expiresAt)
       : null;
-  const due = task.dueOn && expiring === null ? dueLabel(task.dueOn) : null;
+  const overdue =
+    !!task.dueOn && task.dueOn < today && !done && task.status !== "trash";
+  const showDue =
+    !!task.dueOn &&
+    expiring === null &&
+    (overdue || task.dueOn === today || task.status === "backlog");
+  const due = showDue && task.dueOn ? dueLabel(task.dueOn) : null;
+  const planned =
+    task.plannedOn &&
+    task.plannedOn !== today &&
+    task.status !== "done" &&
+    task.status !== "trash"
+      ? dueLabel(task.plannedOn)
+      : null;
+  const showDesktopSecond =
+    showProject ||
+    (draft && agentMade) ||
+    task.blocker ||
+    working ||
+    planned ||
+    (timingActors?.length ?? 0) > 0;
+  const showMobileSecond =
+    showDesktopSecond ||
+    !hideAssignee ||
+    draft ||
+    task.status === "review" ||
+    due !== null;
+
   return (
     <div className={leaving ? "row-leaving" : undefined}>
       <div
         data-task={task.num}
         onPointerEnter={onHover ? () => onHover(task) : undefined}
         className={cx(
-          "group relative grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3.5 pl-4 transition-[background-color] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-3 max-sm:pl-3.5",
+          "group relative grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3 pl-4 transition-[background-color] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-x-3 max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-1.5 max-sm:pl-3.5",
           // Urgency lights the row from its edge.
           high &&
             !selected &&
@@ -146,13 +164,16 @@ export const TaskRow = memo(function TaskRow({
             className="edge-glut absolute top-1/2 left-0 h-[26px] w-[3px] -translate-y-1/2 rounded-full max-sm:top-4 max-sm:h-[30px] max-sm:translate-y-0"
           />
         )}
-        <TaskCheck
-          status={task.status}
-          state={ring}
-          done={done}
-          label={draft ? "Entwurf öffnen" : "Als erledigt markieren"}
-          onClick={() => (draft ? onOpen(task) : onCheck(task))}
-        />
+        <div className="max-sm:pt-0.5">
+          <TaskCheck
+            status={task.status}
+            state={ring}
+            done={done}
+            label={draft ? "Entwurf öffnen" : "Als erledigt markieren"}
+            onClick={() => (draft ? onOpen(task) : onCheck(task))}
+          />
+        </div>
+
         <div className="min-w-0">
           <button
             type="button"
@@ -161,7 +182,7 @@ export const TaskRow = memo(function TaskRow({
             data-row-open
             onClick={() => onOpen(task)}
             className={cx(
-              "block max-w-full truncate text-left text-title outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17.5px] max-sm:leading-[22px] max-sm:break-words max-sm:whitespace-normal max-sm:text-pretty",
+              "block max-w-full truncate text-left text-title outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px] max-sm:break-words max-sm:whitespace-normal max-sm:text-pretty",
               done
                 ? "strike w-fit text-text-3"
                 : draft
@@ -180,36 +201,90 @@ export const TaskRow = memo(function TaskRow({
             )}
             {task.title}
           </button>
-          {second ? (
-            <p className="mt-[3px] flex min-w-0 items-center gap-x-[7px] text-[13px] leading-[17px] text-text-2 max-sm:mt-1 max-sm:flex-wrap max-sm:gap-y-0.5 max-sm:text-[14px] max-sm:leading-[18px]">
+
+          {showMobileSecond ? (
+            <div
+              className={cx(
+                "mt-[3px] flex min-w-0 items-center gap-x-[8px] text-[13px] leading-[17px] text-text-2 max-sm:mt-1.5 max-sm:flex-wrap max-sm:gap-y-1 max-sm:text-[13.5px] max-sm:leading-[18px]",
+                !showDesktopSecond && "sm:hidden",
+              )}
+            >
               {showProject && (
                 <span className="flex min-w-0 shrink items-center gap-[7px]">
                   <Bead hue={hue} />
                   <span className="truncate">{project.name}</span>
                 </span>
               )}
-              {task.trackedSeconds > 0 && (
-                <span className="font-mono tabular-nums text-text-3">
-                  {duration(task.trackedSeconds)}
+              {showProject && task.side && (
+                <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
+                  {sideLabel[task.side]}
+                </span>
+              )}
+              {/* Phone only: person moves under the title so the title keeps full width. */}
+              {!hideAssignee && (
+                <span className="hidden shrink-0 items-center gap-1.5 max-sm:inline-flex">
+                  {assignee ? (
+                    <>
+                      <Avatar
+                        actor={assignee}
+                        size="xs"
+                        me={assignee.handle === meHandle}
+                      />
+                      <span
+                        className={cx(
+                          "max-w-32 truncate text-text-2",
+                          assignee.kind === "agent" && "font-mono text-[12px]",
+                        )}
+                      >
+                        {assignee.kind === "agent"
+                          ? assignee.handle
+                          : assignee.name.split(" ")[0]}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-text-3">Pinnwand</span>
+                  )}
+                </span>
+              )}
+              {draft && (
+                <Chip tone="draft" className="hidden max-sm:inline-flex">
+                  Entwurf
+                </Chip>
+              )}
+              {task.status === "review" && (
+                <Chip tone="gold" className="hidden max-sm:inline-flex">
+                  Freigabe
+                </Chip>
+              )}
+              {planned && (
+                <span className="shrink-0 text-[#bfd3ff]">
+                  Geplant {planned}
+                </span>
+              )}
+              {due && (
+                <span
+                  className={cx(
+                    "tabular hidden shrink-0 whitespace-nowrap max-sm:inline",
+                    overdue
+                      ? "font-medium text-glut"
+                      : due === "Heute"
+                        ? "font-semibold text-text"
+                        : "text-text-2",
+                  )}
+                >
+                  {due === "Heute" ? "Fällig heute" : `Fällig ${due}`}
                 </span>
               )}
               {timingActors?.map((actor) => (
                 <span
                   key={actor.id}
                   title={`Timer läuft · ${actor.name}`}
-                  className="inline-flex items-center gap-1"
+                  className="inline-flex shrink-0 items-center gap-1 text-strom"
                 >
                   <span className="size-1.5 rounded-full bg-strom" />
                   <Avatar actor={actor} size="xs" />
                 </span>
               ))}
-              {/* The side qualifies the project: shown with it, for both
-                  sides; inside a side's own column it would only repeat. */}
-              {showProject && task.side && (
-                <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
-                  {sideLabel[task.side]}
-                </span>
-              )}
               {task.blocker && (
                 <span className="min-w-0 truncate text-bernstein max-sm:whitespace-normal">
                   <span className="sr-only">Blockiert: </span>
@@ -225,73 +300,113 @@ export const TaskRow = memo(function TaskRow({
                   <span className="livebar" aria-hidden="true" />
                 </span>
               )}
-              {agentMade && !working && !task.blocker && (
+              {draft && agentMade && !working && !task.blocker && (
                 <ActorName actor={creator} className="shrink-0" />
               )}
-            </p>
+            </div>
           ) : null}
+
+          {/* Phone only: explicit backlog expiry and 1-tap keep right under the title. */}
+          {expiring !== null && !leaving && (
+            <div className="relative z-10 mt-2 hidden flex-wrap items-center gap-2 max-sm:flex">
+              <span
+                className={cx(
+                  "text-[13.5px]",
+                  expiring <= 1 ? "font-medium text-glut" : "text-text-2",
+                )}
+              >
+                {expiryPhrase(expiring)}
+              </span>
+              {onExtend && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-11 px-3.5 text-meta"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onExtend(task);
+                  }}
+                >
+                  7 Tage behalten
+                </Button>
+              )}
+            </div>
+          )}
+
           {task.status === "doing" && <TaskRunStatus task={task.num} />}
         </div>
-        <div className="flex shrink-0 items-center gap-2.5 text-meta text-text-2 max-sm:pt-0.5 max-sm:text-[14px]">
-          {draft && <Chip tone="draft">Entwurf</Chip>}
-          {task.status === "review" && <Chip tone="gold">Freigabe</Chip>}
+
+        {/* Right rail: desktop shows metadata + keep + assignee + menu; phone keeps only the 44px menu. */}
+        <div className="flex shrink-0 items-center gap-2.5 text-meta text-text-2 max-sm:-mt-1">
+          {draft && (
+            <Chip tone="draft" className="max-sm:hidden">
+              Entwurf
+            </Chip>
+          )}
+          {task.status === "review" && (
+            <Chip tone="gold" className="max-sm:hidden">
+              Freigabe
+            </Chip>
+          )}
           {due && (
             <span
+              title={task.dueOn ? `Fällig am ${task.dueOn}` : undefined}
               className={cx(
-                "tabular whitespace-nowrap",
-                due === "Heute" &&
-                  "rounded-full bg-fill-3 px-[9px] py-[3px] font-semibold text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.14)]",
+                "tabular whitespace-nowrap max-sm:hidden",
+                overdue
+                  ? "font-medium text-glut"
+                  : due === "Heute" &&
+                      "rounded-full bg-fill-3 px-[9px] py-[3px] font-semibold text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.14)]",
               )}
             >
-              {due}
+              {planned && due !== "Heute" ? `Fällig ${due}` : due}
             </span>
           )}
           {expiring !== null && (
-            <span
-              className={cx(
-                "tabular whitespace-nowrap",
-                expiring <= 1 && "font-medium text-glut",
-              )}
-            >
-              {expiring === 0 ? (
-                "läuft heute ab"
-              ) : (
-                <>
-                  <span className="max-sm:hidden">noch </span>
-                  {expiring} {expiring === 1 ? "Tag" : "Tage"}
-                </>
+            <span className="flex items-center gap-2 max-sm:hidden">
+              <span
+                className={cx(
+                  "tabular whitespace-nowrap",
+                  expiring <= 1 ? "font-medium text-glut" : "text-text-2",
+                )}
+              >
+                {expiryPhrase(expiring)}
+              </span>
+              {onExtend && !leaving && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="relative z-10 h-7 px-2.5 text-[12.5px]"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onExtend(task);
+                  }}
+                >
+                  7 Tage behalten
+                </Button>
               )}
             </span>
           )}
-          {!hideAssignee &&
-            (assignee ? (
-              <Avatar
-                actor={assignee}
-                size="xs"
-                me={assignee.handle === meHandle}
-              />
-            ) : (
-              <span
-                className="size-5 rounded-full border border-dashed border-white/30"
-                title="Niemand zugewiesen"
-              />
-            ))}
-          <span
-            title={`${weightLabel[task.weight]}: ${weightMeaning[task.weight]}`}
-            className="text-text-3 max-sm:hidden"
-          >
-            <WeightGlyph weight={task.weight} />
-            <span className="sr-only">Gewicht {weightLabel[task.weight]}</span>
-          </span>
-          {!leaving && (
-            <div className="relative z-10 -my-1 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100">
-              <TaskTimerButton task={task} compact />
-            </div>
+          {!hideAssignee && (
+            <span className="max-sm:hidden">
+              {assignee ? (
+                <Avatar
+                  actor={assignee}
+                  size="xs"
+                  me={assignee.handle === meHandle}
+                />
+              ) : (
+                <span
+                  className="block size-5 rounded-full border border-dashed border-white/30"
+                  title="Niemand zugewiesen"
+                />
+              )}
+            </span>
           )}
           {actions && (
             <div
               className={cx(
-                "relative z-10 -my-1 flex items-center transition-opacity duration-150 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100 pointer-fine:has-[[data-popup-open]]:opacity-100",
+                "relative z-10 -my-1 flex items-center transition-opacity duration-150 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100 pointer-fine:has-[[data-popup-open]]:opacity-100 max-sm:my-0 max-sm:opacity-100",
                 selected && "pointer-fine:opacity-100",
               )}
             >

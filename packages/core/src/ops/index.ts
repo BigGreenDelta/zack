@@ -23,6 +23,7 @@ import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
+import { planOps } from "./plan.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
@@ -32,7 +33,6 @@ import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
-import { planOps } from "./plan.ts";
 
 export const operations = [
   ...taskOps,

@@ -5,7 +5,7 @@ import { errorText, opKey, opWithEvents } from "../lib/api";
 import { completeTick } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { toast, undoToast } from "../ui/Toast";
-import { type Status, type TaskCard, taskId } from "./model";
+import { dueLabel, type Status, type TaskCard, taskId } from "./model";
 import { patchTaskCache, type TaskPatch } from "./queries";
 
 type TaskRef = Pick<TaskCard, "num" | "title"> &
@@ -158,8 +158,75 @@ export function useTaskActions() {
       setStatus,
       complete: (task: TaskRef) => {
         completeTick();
+        if (task.status === "review") {
+          return quiet(
+            run({
+              task,
+              name: "task.approve",
+              input: { id: task.num },
+              patch: { status: "done" },
+              undoLabel:
+                client.getQueryData<
+                  import("@zack/core").OpOutput<"time.status">
+                >(opKey("time.status", {}))?.entry?.task?.num === task.num
+                  ? "Freigegeben · Timer gestoppt"
+                  : "Freigegeben",
+            }),
+          );
+        }
         return setStatus(task, "done", "Erledigt");
       },
+      plan: (task: TaskRef, on: string | null) =>
+        quiet(
+          run({
+            task,
+            name: "todo.plan",
+            input: { id: task.num, on },
+            patch: {
+              plannedOn: on,
+              status: on
+                ? task.status === "doing"
+                  ? "doing"
+                  : "todo"
+                : "backlog",
+              ...(on ? { expiresAt: null } : {}),
+            },
+            undoLabel: on
+              ? `Eingeplant für ${dueLabel(on)}`
+              : "Tagesplanung entfernt",
+          }),
+        ),
+      extend: (
+        task: TaskRef & { dueOn?: string | null; expiresAt?: string | null },
+      ) => {
+        if (task.dueOn) return Promise.resolve();
+        const nextExpiry = new Date(
+          Math.max(Date.now(), Date.parse(task.expiresAt ?? "") || 0) +
+            7 * 86_400_000,
+        ).toISOString();
+        return quiet(
+          run({
+            task,
+            name: "task.extend",
+            input: { id: task.num },
+            patch: { expiresAt: nextExpiry },
+            undoLabel: "7 Tage behalten",
+          }),
+        );
+      },
+      restore: (
+        task: TaskRef,
+        reason: string,
+        status: "todo" | "backlog" = "backlog",
+      ) =>
+        run({
+          task,
+          name: "task.restore",
+          input: { id: task.num, reason, status },
+          patch: { status },
+          undoLabel: "Zurückgeholt",
+          inline: true,
+        }),
       claim: (task: TaskRef) =>
         quiet(
           run({

@@ -63,6 +63,8 @@ export type TaskPatch = Partial<
     | "project"
     | "side"
     | "dueOn"
+    | "plannedOn"
+    | "expiresAt"
     | "blocker"
     | "title"
   >

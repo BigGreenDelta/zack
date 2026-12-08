@@ -6,7 +6,8 @@ import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useTasks } from "../../tasks/queries";
-import { PageTabs } from "../../ui/PageTabs";
+import { IconCheck, IconChevron } from "../../ui/icons";
+import { Menu } from "../../ui/Menu";
 import { FilterBar } from "../../views/FilterBar";
 import {
   type AlleSearch,
@@ -14,6 +15,10 @@ import {
   toTaskFilter,
 } from "../../views/filters";
 import { viewById, views } from "../../views/registry";
+
+/** Exported for page-budget tests: /alle uses one view menu, zero page tabs. */
+export const alleTabs = [] as const;
+export { views as alleViewOptions };
 
 export const Route = createFileRoute("/_app/alle")({
   validateSearch: (
@@ -104,22 +109,45 @@ function Alle() {
     });
 
   const View = view.component;
-  return (
-    <PageColumn wide>
+  const fullWidth = view.id === "board" || view.id === "table";
+  const content = (
+    <>
       <PageHeader
         title="Alle"
         meta={
           <span className="tabular">
             {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
+            {view.id === "board" && " offen"}
             {view.id === "graph" && " im Graph"}
           </span>
         }
-        tabs={
-          <PageTabs
-            label="Ansicht"
-            tabs={views.map((v) => ({ id: v.id as AlleView, label: v.label }))}
-            value={view.id as AlleView}
-            onChange={chooseView}
+        actions={
+          <Menu
+            align="end"
+            label="Ansicht wechseln"
+            trigger={
+              <button
+                type="button"
+                aria-label={`Ansicht: ${view.label}`}
+                className="press flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 pr-3 pl-3.5 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.1)] outline-none transition-[background-color,transform] duration-150 ease-out hover-fine:bg-fill-3 focus-visible:outline-solid max-sm:h-11 max-sm:pr-3.5 max-sm:pl-4 pointer-coarse:h-11"
+              >
+                <span>{view.label}</span>
+                <IconChevron
+                  size={12}
+                  className="shrink-0 rotate-90 opacity-65"
+                />
+              </button>
+            }
+            items={views.map((item) => ({
+              label: item.label,
+              icon:
+                item.id === view.id ? (
+                  <IconCheck size={14} />
+                ) : (
+                  <span className="block size-3.5" aria-hidden="true" />
+                ),
+              onSelect: () => chooseView(item.id as AlleView),
+            }))}
           />
         }
       />
@@ -141,6 +169,10 @@ function Alle() {
           filtered ? undefined : "Hier steht jede offene Aufgabe des Teams."
         }
       />
-    </PageColumn>
+    </>
   );
+
+  if (fullWidth)
+    return <div className="w-full px-[22px] pb-32 sm:px-8">{content}</div>;
+  return <PageColumn wide={view.id === "graph"}>{content}</PageColumn>;
 }

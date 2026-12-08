@@ -1,11 +1,12 @@
 import {
   useInfiniteQuery,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useMemo, useState } from "react";
-import { errorText, op } from "../lib/api";
+import { errorText, op, opQuery } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { clockTime, toDate } from "../projects/time";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -114,7 +115,7 @@ const Entry = memo(function Entry({
         {description.text}
       </span>
       {(description.detail || via || reverted) && (
-        <span className="mt-0.5 block truncate text-meta text-text-3">
+        <span className="mt-0.5 block line-clamp-2 text-meta text-text-3">
           {reverted && (
             <span className="text-text-2">rückgängig gemacht · </span>
           )}
@@ -164,7 +165,7 @@ const Entry = memo(function Entry({
           aria-label={open ? "Änderung ausblenden" : "Änderung zeigen"}
           title={open ? "Änderung ausblenden" : "Änderung zeigen"}
           onClick={() => setOpen(!open)}
-          className="press relative z-10 -my-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-9"
+          className="press relative z-10 -my-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 pointer-coarse:size-11"
         >
           <IconChevron
             size={12}
@@ -182,7 +183,7 @@ const Entry = memo(function Entry({
       >
         {clockTime(event.at)}
       </time>
-      <span className="flex w-7 shrink-0 justify-center">
+      <span className="flex w-7 shrink-0 justify-center max-sm:w-11 pointer-coarse:w-11">
         {canRevert && (
           <Button
             variant="ghost"
@@ -192,7 +193,7 @@ const Entry = memo(function Entry({
             title="Rückgängig machen"
             icon={<IconUndo size={14} />}
             onClick={() => onRevert(event)}
-            className="relative z-10 -my-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100 pointer-coarse:opacity-100"
+            className="relative z-10 -my-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:size-11 max-sm:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"
           />
         )}
       </span>
@@ -264,6 +265,12 @@ function RevertDialog({
   );
 }
 
+const ideaIndexQuery = opQuery("idea.list", {
+  archived: true,
+  drafts: true,
+  limit: 500,
+});
+
 /**
  * The audit trail, newest first, grouped by day. Humans and agents look
  * different; every entry can be opened and reverted.
@@ -281,6 +288,17 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
   const actors = useActors();
   const { byId: projects } = useProjects();
   const tasks = useTaskIndex();
+  const { data: ideaList } = useQuery(ideaIndexQuery);
+  const ideas = useMemo(
+    () =>
+      new Map<string, { num: number; title: string }>(
+        (ideaList ?? []).map((item) => [
+          item.id,
+          { num: item.num, title: item.title },
+        ]),
+      ),
+    [ideaList],
+  );
   const openTask = useOpenTask();
   const navigate = useNavigate();
   const [reverting, setReverting] = useState<HistoryEvent | null>(null);
@@ -293,9 +311,10 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
       task: (id) => (typeof id === "string" ? tasks.get(id) : undefined),
       project: (id) => (typeof id === "string" ? projects.get(id) : undefined),
       actor: (id) => (typeof id === "string" ? actors.byId.get(id) : undefined),
+      idea: (id) => (typeof id === "string" ? ideas.get(id) : undefined),
       event: (id) => byId.get(id),
     };
-  }, [events, tasks, projects, actors]);
+  }, [events, tasks, projects, actors, ideas]);
   const revertedIds = useMemo(
     () => new Set(events.map((e) => e.revertsId).filter(Boolean)),
     [events],

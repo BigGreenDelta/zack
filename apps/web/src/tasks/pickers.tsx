@@ -31,6 +31,7 @@ export type FieldKind =
   | "side"
   | "weight"
   | "priority"
+  | "plan"
   | "due";
 
 export const fieldLabel: Record<FieldKind, string> = {
@@ -39,6 +40,7 @@ export const fieldLabel: Record<FieldKind, string> = {
   side: "Seite",
   weight: "Gewicht",
   priority: "Prio",
+  plan: "Einplanen",
   due: "Fällig",
 };
 const pickerTitle: Record<FieldKind, string> = {
@@ -47,6 +49,7 @@ const pickerTitle: Record<FieldKind, string> = {
   side: "Seite wählen",
   weight: "Gewicht wählen",
   priority: "Priorität wählen",
+  plan: "Einplanen für",
   due: "Fällig am",
 };
 
@@ -71,6 +74,7 @@ export type PickerValues = {
   side?: Side | null;
   weight?: Weight;
   priority?: Priority;
+  plannedOn?: string | null;
   dueOn?: string | null;
 };
 
@@ -166,27 +170,46 @@ export function usePickerOptions(
           label: priorityLabel[priority],
           icon: priorityIcon[priority],
         }));
+      case "plan":
       case "due": {
         const now = new Date();
         const monday = addDays(now, (8 - now.getDay()) % 7 || 7);
         const friday = addDays(now, (5 - now.getDay() + 7) % 7 || 7);
-        const dates = [
-          ["Heute", now],
-          ["Morgen", addDays(now, 1)],
-          ["Freitag", friday],
-          ["Nächsten Montag", monday],
-          ["In zwei Wochen", addDays(now, 14)],
-        ] as const;
+        const rawDates =
+          kind === "plan"
+            ? ([
+                ["Heute", now],
+                ["Morgen", addDays(now, 1)],
+                ["Freitag", friday],
+                ["Nächsten Montag", monday],
+              ] as const)
+            : ([
+                ["Heute", now],
+                ["Morgen", addDays(now, 1)],
+                ["Freitag", friday],
+                ["Nächsten Montag", monday],
+                ["In zwei Wochen", addDays(now, 14)],
+              ] as const);
+        const seen = new Set<string>();
+        const options = rawDates.flatMap(([label, date]) => {
+          const value = isoDate(date);
+          if (seen.has(value)) return [];
+          seen.add(value);
+          const hint = dueLabel(value, now);
+          return [
+            {
+              value,
+              label,
+              hint: hint === label ? undefined : hint,
+            },
+          ];
+        });
         return [
-          ...dates.map(([label, date]) => ({
-            value: isoDate(date),
-            label,
-            hint:
-              dueLabel(isoDate(date), now) === label
-                ? undefined
-                : dueLabel(isoDate(date), now),
-          })),
-          { value: NONE, label: "Kein Datum" },
+          ...options,
+          {
+            value: NONE,
+            label: kind === "plan" ? "Kein Tag (Backlog)" : "Kein Datum",
+          },
         ];
       }
     }
@@ -206,9 +229,11 @@ export function currentValue(kind: FieldKind, values: PickerValues): string {
   const value =
     kind === "due"
       ? values.dueOn
-      : kind === "assignee"
-        ? values.assignee
-        : values[kind];
+      : kind === "plan"
+        ? values.plannedOn
+        : kind === "assignee"
+          ? values.assignee
+          : values[kind];
   return value ?? NONE;
 }
 
@@ -304,16 +329,18 @@ export function PickerCommand({
           </Command.Group>
         ))}
       </Command.List>
-      {kind === "due" && (
+      {(kind === "due" || kind === "plan") && (
         <label className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-meta text-text-2">
           Datum
           <input
             type="date"
-            defaultValue={values.dueOn ?? ""}
+            defaultValue={
+              (kind === "plan" ? values.plannedOn : values.dueOn) ?? ""
+            }
             onChange={(event) =>
               event.target.value && onSelect(event.target.value)
             }
-            className="well ml-auto h-8 rounded-[10px] px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
+            className="well ml-auto h-9 rounded-[10px] px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
           />
         </label>
       )}
@@ -366,6 +393,8 @@ export function useApplyField() {
             { undoLabel: "Priorität geändert" },
           ),
         );
+      case "plan":
+        return void actions.plan(task, value);
       case "due":
         return quiet(
           actions.update(
@@ -414,7 +443,11 @@ export function QuickPicker() {
           </div>
           <PickerCommand
             kind={picker.kind}
-            values={{ ...task, dueOn: task.dueOn }}
+            values={{
+              ...task,
+              dueOn: task.dueOn,
+              plannedOn: task.plannedOn,
+            }}
             onSelect={(value) => {
               apply(picker.kind, task, value);
               closePicker();

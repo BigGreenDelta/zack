@@ -5,13 +5,20 @@ import { NewTaskButton } from "../../shell/NewTaskButton";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import { type TaskFilter, taskId, weightLabel } from "../../tasks/model";
+import {
+  dueLabel,
+  type TaskFilter,
+  taskId,
+  weightLabel,
+} from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { AudioPlayer } from "../../tasks/VoiceMemo";
 import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
+
+export const pinnwandTabs = [] as const;
 
 const filter: TaskFilter = {
   assignee: null,
@@ -82,10 +89,15 @@ function Pinnwand() {
               <button
                 type="button"
                 onClick={() => openTask(task.num)}
-                className="self-start rounded-[6px] text-left text-[17.5px] leading-[23px] font-semibold tracking-[-0.01em] break-words text-balance outline-none hover-fine:underline focus-visible:outline-solid"
+                className="min-h-11 self-start rounded-[6px] text-left text-[17.5px] leading-[23px] font-semibold tracking-[-0.01em] break-words text-balance outline-none hover-fine:underline focus-visible:outline-solid"
               >
                 {task.title}
               </button>
+              {task.blocker && (
+                <p className="line-clamp-2 text-meta text-bernstein">
+                  Blockiert: {task.blocker}
+                </p>
+              )}
               {task.preview && (
                 <p className="line-clamp-3 break-words text-body text-text-2">
                   {task.preview}
@@ -98,11 +110,12 @@ function Pinnwand() {
                   {creator &&
                     `von ${creator.kind === "agent" ? creator.handle : creator.name.split(" ")[0]} · `}
                   {weightLabel[task.weight]}
+                  {task.dueOn && ` · Fällig ${dueLabel(task.dueOn)}`}
                 </span>
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="md"
-                  className="pointer-coarse:h-11 pointer-coarse:px-5"
+                  className="max-sm:h-11 max-sm:px-5 pointer-coarse:h-11 pointer-coarse:px-5"
                   onClick={() => void actions.claim(task)}
                 >
                   Nehme ich

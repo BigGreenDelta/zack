@@ -451,11 +451,7 @@ export function publicSnapshot(
   entity?: string,
 ) {
   if (!value) return null;
-  const {
-    tokenHash: _tokenHash,
-    email: _emailBlock,
-    ...rest
-  } = value;
+  const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
   const data =
     !entity || entity === "source"
       ? (({ text: _sourceText, ...clean }) => clean)(rest)

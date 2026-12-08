@@ -28,7 +28,7 @@ export const NOBODY = "niemand";
 const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const weights: Weight[] = ["big", "hard", "easy"];
 const priorities: Priority[] = ["high", "mid", "low"];
-const statuses: StatusFilter[] = [...openStatuses, "done", "alle"];
+const statuses: StatusFilter[] = [...openStatuses, "done", "trash", "alle"];
 
 const pick = <T extends string>(value: unknown, allowed: readonly T[]) =>
   allowed.includes(value as T) ? (value as T) : undefined;

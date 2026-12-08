@@ -15,7 +15,7 @@ import {
 } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
-import { IconCheck, IconChevron, WeightGlyph } from "../ui/icons";
+import { IconCheck, IconChevron } from "../ui/icons";
 import { listHeading, listItem, Popover } from "../ui/Menu";
 import { type AlleSearch, NOBODY, type StatusFilter } from "./filters";
 
@@ -62,7 +62,7 @@ function FilterChip({
         <button
           type="button"
           className={cx(
-            "press inline-flex h-8 max-w-56 shrink-0 items-center gap-1.5 rounded-full pr-2.5 pl-3 text-meta font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-solid pointer-coarse:h-10 pointer-coarse:pr-3 pointer-coarse:pl-3.5 pointer-coarse:text-body",
+            "press inline-flex h-8 max-w-56 shrink-0 items-center gap-1.5 rounded-full pr-2.5 pl-3 text-meta font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-solid max-sm:h-11 max-sm:pr-3 max-sm:pl-3.5 max-sm:text-body pointer-coarse:h-11 pointer-coarse:pr-3 pointer-coarse:pl-3.5 pointer-coarse:text-body",
             current
               ? "bg-[rgb(111_157_255/0.2)] text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55),inset_0_1px_0_rgb(255_255_255/0.14)]"
               : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text data-[popup-open]:bg-fill-2 data-[popup-open]:text-text",
@@ -159,6 +159,7 @@ const statusOptions: StatusFilter[] = [
   "backlog",
   "draft",
   "done",
+  "trash",
   "alle",
 ];
 
@@ -249,7 +250,6 @@ export function FilterBar({
           value: weight,
           label: weightLabel[weight],
           hint: weightHint[weight],
-          icon: <WeightGlyph weight={weight} className="text-text-2" />,
         }))}
         onChange={(gewicht) => onChange({ gewicht: gewicht as Weight })}
       />
@@ -297,7 +297,7 @@ export function FilterBar({
               tag: undefined,
             })
           }
-          className="h-8 shrink-0 rounded-full px-2.5 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-10"
+          className="h-8 shrink-0 rounded-full px-2.5 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid max-sm:h-11 max-sm:px-3.5 pointer-coarse:h-11"
         >
           Zurücksetzen
         </button>

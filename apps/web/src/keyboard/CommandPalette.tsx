@@ -37,6 +37,7 @@ import {
   IconSearch,
   IconSettings,
   IconSidebar,
+  IconToday,
   IconTranscript,
   IconTrash,
   IconUser,
@@ -254,6 +255,17 @@ function Palette({ close }: { close: () => void }) {
                 >
                   In anderes Projekt …
                 </Item>
+                {!["draft", "done", "trash"].includes(card.status) && (
+                  <Item
+                    value="Tag planen Einplanen"
+                    keywords={["planen", "freitag", "morgen", "heute", "datum"]}
+                    icon={<IconToday size={14} />}
+                    shortcut="task.plan"
+                    onSelect={run(() => shell.openPicker("plan", card))}
+                  >
+                    Für Tag einplanen …
+                  </Item>
+                )}
                 {card.blocker ? (
                   <Item
                     value="Blocker aufheben"
@@ -578,6 +590,26 @@ function Palette({ close }: { close: () => void }) {
               </Item>
             );
           })}
+          <Item
+            value="Gehe zu Papierkorb"
+            keywords={[
+              "papierkorb",
+              "trash",
+              "gelöscht",
+              "weggeworfen",
+              "müll",
+            ]}
+            icon={<IconTrash size={14} />}
+            onSelect={run(
+              () =>
+                void navigate({
+                  to: "/backlog",
+                  search: { tab: "papierkorb" },
+                }),
+            )}
+          >
+            Papierkorb
+          </Item>
         </Command.Group>
 
         <Command.Group heading="Konto" className={group}>

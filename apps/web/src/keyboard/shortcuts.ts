@@ -87,6 +87,7 @@ export const shortcuts = {
   "task.assign": { keys: ["a"], label: "Zuweisen", group: "Aufgabe" },
   "task.priority": { keys: ["p"], label: "Priorität", group: "Aufgabe" },
   "task.project": { keys: ["[Shift]+#"], label: "Projekt", group: "Aufgabe" },
+  "task.plan": { keys: ["d"], label: "Für Tag einplanen", group: "Aufgabe" },
   "task.today": { keys: ["h"], label: "In Heute holen", group: "Aufgabe" },
   "task.extend": { keys: ["v"], label: "Verlängern", group: "Aufgabe" },
   "task.drop": { keys: ["w"], label: "Weg damit", group: "Aufgabe" },

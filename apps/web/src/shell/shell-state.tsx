@@ -9,7 +9,7 @@ import {
 } from "react";
 import type { TaskCard } from "../tasks/model";
 
-export type PickerKind = "assignee" | "project" | "priority";
+export type PickerKind = "assignee" | "project" | "priority" | "plan" | "due";
 type PickerRequest = { kind: PickerKind; task: TaskCard };
 type ComposerSeed = {
   project?: string;

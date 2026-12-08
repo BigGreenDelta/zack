@@ -61,19 +61,28 @@ export function Suggestions({ task }: { task: TaskDetail }) {
               <span>schlägt eine Änderung vor</span>
             </p>
             {suggestion.patch?.title !== undefined && (
-              <p className="mt-2 text-body font-medium text-text">
-                {suggestion.patch.title}
-              </p>
+              <div className="mt-2 space-y-0.5">
+                {suggestion.patch.base?.title &&
+                  suggestion.patch.base.title !== suggestion.patch.title && (
+                    <p className="text-meta text-text-3 line-through">
+                      {suggestion.patch.base.title}
+                    </p>
+                  )}
+                <p className="text-body font-medium text-text">
+                  {suggestion.patch.title}
+                </p>
+              </div>
             )}
             {suggestion.patch?.body !== undefined && (
-              <p className="mt-1 text-meta whitespace-pre-wrap text-text-2">
+              <p className="mt-1.5 text-meta whitespace-pre-wrap text-text-2">
                 {suggestion.patch.body || "Beschreibung leeren"}
               </p>
             )}
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 size="sm"
                 variant="primary"
+                className="max-sm:h-11 max-sm:px-4 pointer-coarse:h-11 pointer-coarse:px-4"
                 disabled={resolve.isPending}
                 onClick={() =>
                   resolve.mutate({ id: suggestion.id, apply: true })
@@ -84,6 +93,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
               <Button
                 size="sm"
                 variant="ghost"
+                className="max-sm:h-11 max-sm:px-4 pointer-coarse:h-11 pointer-coarse:px-4"
                 disabled={resolve.isPending}
                 onClick={() =>
                   resolve.mutate({ id: suggestion.id, apply: false })
@@ -109,6 +119,8 @@ export function Comments({ task }: { task: TaskDetail }) {
     .reverse();
   const authors = [...new Set(comments.map((c) => c.author))];
   const shown = only ? comments.filter((c) => c.author === only) : comments;
+  // Empty comments stay quiet: the composer at the bottom is the only affordance.
+  if (comments.length === 0) return null;
   return (
     <section aria-labelledby="comments-heading" className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
@@ -116,7 +128,10 @@ export function Comments({ task }: { task: TaskDetail }) {
           id="comments-heading"
           className="text-meta font-semibold text-text-2"
         >
-          Kommentare
+          Kommentare{" "}
+          <span className="tabular font-normal text-text-3">
+            {comments.length}
+          </span>
         </h3>
         {authors.length > 1 && (
           <fieldset className="ml-auto flex items-center gap-1">
@@ -144,61 +159,53 @@ export function Comments({ task }: { task: TaskDetail }) {
           </fieldset>
         )}
       </div>
-      {shown.length === 0 ? (
-        <p className="text-meta text-text-3">Noch keine Kommentare.</p>
-      ) : (
-        <ol className="flex flex-col gap-4">
-          {shown.map((comment) => {
-            const author = actors.byHandle.get(comment.author);
-            const agent = comment.actorKind === "agent";
-            return (
-              <li key={comment.id} className="flex gap-3">
-                {author && (
-                  <Avatar actor={author} size="md" className="mt-0.5" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-baseline gap-2 text-meta">
-                    {author ? (
-                      <ActorName
-                        actor={author}
-                        className="font-semibold text-text"
-                      />
-                    ) : (
-                      <span>{comment.author}</span>
-                    )}
-                    {kindText[comment.kind] && (
-                      <span
-                        className={
-                          comment.kind === "blocker"
-                            ? "text-warn"
-                            : "text-text-2"
-                        }
-                      >
-                        {kindText[comment.kind]}
-                      </span>
-                    )}
-                    <time
-                      dateTime={comment.createdAt}
-                      className="text-[12px] text-text-3"
+      <ol className="flex flex-col gap-4">
+        {shown.map((comment) => {
+          const author = actors.byHandle.get(comment.author);
+          const agent = comment.actorKind === "agent";
+          return (
+            <li key={comment.id} className="flex gap-3">
+              {author && <Avatar actor={author} size="md" className="mt-0.5" />}
+              <div className="min-w-0 flex-1">
+                <p className="flex items-baseline gap-2 text-meta">
+                  {author ? (
+                    <ActorName
+                      actor={author}
+                      className="font-semibold text-text"
+                    />
+                  ) : (
+                    <span>{comment.author}</span>
+                  )}
+                  {kindText[comment.kind] && (
+                    <span
+                      className={
+                        comment.kind === "blocker" ? "text-warn" : "text-text-2"
+                      }
                     >
-                      {timeAgo(comment.createdAt)}
-                    </time>
-                  </p>
-                  <p
-                    className={cx(
-                      "mt-0.5 text-body break-words whitespace-pre-wrap text-text",
-                      agent &&
-                        "relative mt-1.5 rounded-[12px] bg-fill-1 py-2.5 pr-3.5 pl-4 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]",
-                    )}
+                      {kindText[comment.kind]}
+                    </span>
+                  )}
+                  <time
+                    dateTime={comment.createdAt}
+                    className="text-[12px] text-text-3"
                   >
-                    {comment.body}
-                  </p>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      )}
+                    {timeAgo(comment.createdAt)}
+                  </time>
+                </p>
+                <p
+                  className={cx(
+                    "mt-0.5 text-body break-words whitespace-pre-wrap text-text",
+                    agent &&
+                      "relative mt-1.5 rounded-[12px] bg-fill-1 py-2.5 pr-3.5 pl-4 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]",
+                  )}
+                >
+                  {comment.body}
+                </p>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }
@@ -250,15 +257,17 @@ export function CommentComposer({ num }: { num: number }) {
           }}
           className="max-h-40 min-h-6 overflow-y-auto py-[7px] text-body"
         />
-        <Orb
-          type="submit"
-          size="sm"
-          aria-label="Senden"
-          title={`Senden (${mac ? "⌘" : "Strg"} ↵)`}
-          disabled={!text.trim() || send.isPending}
-        >
-          <IconArrowUp size={16} />
-        </Orb>
+        {text.trim().length > 0 && (
+          <Orb
+            type="submit"
+            size="sm"
+            aria-label="Senden"
+            title={`Senden (${mac ? "⌘" : "Strg"} ↵)`}
+            disabled={send.isPending}
+          >
+            <IconArrowUp size={16} />
+          </Orb>
+        )}
       </div>
       <FieldMessage>{error}</FieldMessage>
     </form>
