@@ -15,7 +15,6 @@ import {
 import { transition } from "../ops/tasks.ts";
 import {
   checkEditable,
-  humanActor,
   isTimeOwner,
   linkedWeek,
   settings,
@@ -32,7 +31,7 @@ import {
   timeBound,
   timezone,
 } from "./calendar.ts";
-import { protectTime } from "./deletion.ts";
+import { checkRemovable } from "./deletion.ts";
 import {
   description,
   entryView,
@@ -88,9 +87,7 @@ const startTimer = defineOp({
     actor: actorField,
     at,
     from: id.optional().describe("Copy fields from this earlier entry."),
-    favourite: id
-      .optional()
-      .describe("Start from a pinned timer favourite UUID."),
+    favourite: id.optional().describe("Pinned favourite UUID."),
     stopDescription: description
       .optional()
       .describe("Description for the previous timer."),
@@ -446,12 +443,7 @@ const remove = defineOp({
   input: z.strictObject({ id, dryRun }),
   async handler(ctx, { id, dryRun }) {
     const entry = await getEntry(ctx, id);
-    const person = await humanActor(ctx);
-    if (entry.actorId !== person.id && person.role !== "owner")
-      forbidden("Ask the workspace owner to remove another person's time.");
-    await protectTime(ctx, [entry]);
-    if (ctx.actor.kind === "agent" && entry.createdBy !== ctx.actor.id)
-      forbidden("Agents may remove only the entries they recorded.");
+    await checkRemovable(ctx, [entry]);
     const plan = new Deletion(ctx, id, dryRun);
     plan.remove("time_entry", [entry]);
     return plan.finish("Deleted time entry.");

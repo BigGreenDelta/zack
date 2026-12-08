@@ -21,6 +21,13 @@ impl Screen {
     pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
     pub const MORE: [Screen; 6] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Projects];
 
+    pub fn area(self) -> Option<&'static str> {
+        match self {
+            Self::Wiki => Some("wiki"),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Today => "Heute",
@@ -406,7 +413,7 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::TimeReminder => "Timer-Erinnerung",
         InboxKind::TimeRunaway => "Timer prüfen",
         InboxKind::TimeBudget => "Projektbudget",
-        InboxKind::Other => "Hinweis",
+        InboxKind::Unknown => "Unbekannt",
     }
 }
 

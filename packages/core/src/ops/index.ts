@@ -1,8 +1,10 @@
-import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { namespaceArea } from "../area-definitions.ts";
+import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
-import { actor } from "../db/schema.ts";
+import { visibleRecordFields } from "../db/record-areas.ts";
+import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { absenceOps } from "../time/absences.ts";
@@ -16,11 +18,14 @@ import { importOps } from "../time/import.ts";
 import { invoiceOps } from "../time/invoice.ts";
 import { masterOps } from "../time/master.ts";
 import { parseOps } from "../time/parse.ts";
+import { timeParse } from "../time/parse-date.ts";
 import { preferenceOps } from "../time/preferences.ts";
 import { report } from "../time/report.ts";
 import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { aiOps } from "./ai.ts";
+import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
@@ -31,23 +36,31 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
-import { peopleOps } from "./people.ts";
+import { invitationOps } from "./invitations.ts";
+import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
 import { removeActorOps } from "./remove-actors.ts";
+import { getSecret, revokeSecret } from "./request-secrets.ts";
+import { requestOps } from "./requests.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { wikiOps } from "./wiki.ts";
+import { workerOps } from "./workers.ts";
 
 export const operations = [
   ...taskOps,
+  ...areaOps,
   ...collaborationOps,
   ...projectOps,
+  ...wikiOps,
   ...sourceOps,
   ...peopleOps,
+  ...invitationOps,
   ...removeActorOps,
   ...deleteContentOps,
   ...deleteIdeaOps,
@@ -55,6 +68,7 @@ export const operations = [
   ...pushOps,
   ...systemOps,
   ...runOps,
+  ...workerOps,
   ...masterOps,
   ...trackingOps,
   ...parseOps,
@@ -71,12 +85,17 @@ export const operations = [
   audit,
   overview,
   timeExport,
+  timeParse,
   ...importOps,
   ...docsOps((): ManifestEntry[] => manifest),
   ...ideaOps,
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...aiOps,
+  ...requestOps,
+  getSecret,
+  revokeSecret,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
@@ -91,6 +110,7 @@ export const manifest: ManifestEntry[] = operations.map((op) => ({
   name: op.name,
   summary: op.summary,
   kind: op.kind,
+  ...(op.mcp && { mcp: op.mcp }),
   input: z.toJSONSchema(op.input, { io: "input" }),
   cli: { positional: op.positional },
 }));
@@ -158,9 +178,18 @@ export async function invokeOpWithEvents(
   }
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
-  if (ctx.readonly && operation.kind !== "read")
-    throw new OpError("forbidden", "Only read operations are available.");
+  const area = namespaceArea(name);
+  if (!area) throw new Error(`Unclassified operation: ${name}`);
+  const checkArea = async (db: OpContext["db"]) => {
+    if (ctx.via === "slack" && !(await isAreaOn(db, "slack")))
+      throw areaDisabled("slack");
+    if (area !== "core" && !(await isAreaOn(db, area)))
+      throw areaDisabled(area);
+    if (ctx.readonly && operation.kind !== "read")
+      throw new OpError("forbidden", "Only read operations are available.");
+  };
   try {
+    if (ctx.deadline) remainingTime(ctx.deadline);
     const identity = (at: string) => ({
       actorId: ctx.via === "system" ? null : ctx.actor.id,
       via: ctx.via,
@@ -170,31 +199,70 @@ export async function invokeOpWithEvents(
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
     if (operation.kind === "read") {
+      await checkArea(ctx.db);
       const data = await operation.run(
         { ...ctx, audit: new Audit(ctx.db, identity(stamp(ctx))), afterCommit },
         input,
       );
       return { data };
     }
-    const result = await writeTransaction(ctx.db, async (db) => {
-      const [current] = await db
-        .select()
-        .from(actor)
-        .where(eq(actor.id, ctx.actor.id));
-      if (!current || current.disabledAt)
-        throw new OpError(
-          "forbidden",
-          "This actor is disabled or no longer exists.",
+    const result = await writeTransaction(
+      ctx.db,
+      async (db) => {
+        const current = await currentWriteActor(ctx, db);
+        await checkArea(db);
+        const now = ctx.clock?.() ?? ctx.now;
+        const opContext = { ...ctx, actor: current, now, db, afterCommit };
+        if (ctx.deadline) {
+          remainingTime(ctx.deadline);
+          ctx.deadline.onWriteStart?.();
+        }
+        const prepared = new Audit(db, identity(now.toISOString()));
+        await operation.prepareWrite?.(
+          { ...opContext, audit: prepared },
+          input,
         );
-      const now = ctx.clock?.() ?? ctx.now;
-      const audit = new Audit(db, identity(now.toISOString()));
-      const data = await operation.run(
-        { ...ctx, actor: current, now, db, audit, afterCommit },
-        input,
-      );
-      await audit.flush(operation.summary);
-      return { data, events: audit.eventIds, liveEvents: audit.events };
-    });
+        const run = async (tx: OpContext["db"]) => {
+          const audit = new Audit(tx, identity(now.toISOString()));
+          const data = await operation.run(
+            { ...opContext, db: tx, audit },
+            input,
+          );
+          await audit.flush(operation.summary);
+          const result =
+            name.startsWith("task.") &&
+            data &&
+            typeof data === "object" &&
+            "ideaId" in data
+              ? visibleRecordFields(await readAreas(tx), "task", data)
+              : data;
+          return {
+            data: result,
+            events: audit.eventIds,
+            liveEvents: audit.events,
+          };
+        };
+        if (!prepared.eventIds.length) return run(db);
+        // A rejected claim rolls back its own writes but preserves expiry receipts.
+        try {
+          const handled = await db.transaction(run);
+          return {
+            data: handled.data,
+            events: [...prepared.eventIds, ...handled.events],
+            liveEvents: [...prepared.events, ...handled.liveEvents],
+          };
+        } catch (error) {
+          if (!(error instanceof OpError)) throw error;
+          afterCommit.length = 0;
+          return {
+            rejection: error,
+            events: prepared.eventIds,
+            liveEvents: prepared.events,
+          };
+        }
+      },
+      ctx.deadline,
+    );
     const settle = (db: OpContext["db"]) => {
       ctx.bus?.publish(result.liveEvents);
       startJobs(afterCommit, { ...ctx, db });
@@ -202,6 +270,7 @@ export async function invokeOpWithEvents(
     // Inside a caller's transaction nothing is visible yet: publish on its commit.
     if (ctx.deferred) ctx.deferred.push(settle);
     else settle(ctx.db);
+    if ("rejection" in result) throw result.rejection;
     return { data: result.data, events: result.events };
   } catch (error) {
     const normalized =

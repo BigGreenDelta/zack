@@ -5,6 +5,7 @@ import {
   eq,
   exists,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -17,19 +18,44 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { visibleInboxItems } from "../db/inbox.ts";
+import {
+  type AreaState,
+  areaEntities,
+  areaIds,
+  namespaceArea,
+  operationNamespaces,
+} from "../area-definitions.ts";
+import { assertAreaCanChange, readAreas, requireEnabled } from "../areas.ts";
+import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
+import {
+  coreRequest,
+  requireRecordChange,
+  visibleInboxRecord,
+  visibleRecordFields,
+  visibleReference,
+  visibleSuggestionRecord,
+} from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
+import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
-import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import {
+  checkTimeChange,
+  isTimeOwner,
+  personalTimeEntities,
+  personalTimeFilter,
+  settings,
+} from "../time/access.ts";
 import { checkProjectBudgets } from "../time/budgets.ts";
+import { iso, range, timeBound, timezone } from "../time/calendar.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { searchPortfolio } from "./assets.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { portfolioDependencies } from "./delete-portfolio.ts";
 import {
   actorRef,
   datetime,
@@ -48,14 +74,19 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
-import { publicActor } from "./people.ts";
-import {
-  listLinks,
-  listWins,
-  renamePortfolioProject,
-} from "./portfolio-evidence.ts";
+import { currentWriteActor, publicActor } from "./people.ts";
+import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { visibleRequestEvent } from "./request-access.ts";
+import { effectiveActionPolicy } from "./request-policy.ts";
+import { expireCredentials } from "./request-secrets.ts";
+import {
+  assignedHandoffs,
+  availableHandoffs,
+  requestBriefing,
+  sweepRequests,
+} from "./requests.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
@@ -63,6 +94,54 @@ import {
   requireBigTaskDowngradeOwner,
   transition,
 } from "./tasks.ts";
+
+function visibleAreaEvents(areas: AreaState) {
+  const hidden = areaIds.filter((area) => !areas[area]);
+  const entities = hidden.flatMap((area) => areaEntities[area]);
+  const namespaces = hidden.flatMap((area) => operationNamespaces[area]);
+  return and(
+    entities.length
+      ? notInArray(sql<string>`${s.event.entity}::text`, entities)
+      : undefined,
+    namespaces.length
+      ? notInArray(sql<string>`split_part(${s.event.op}, '.', 1)`, namespaces)
+      : undefined,
+    ...[s.event.before, s.event.after].map((snapshot) => {
+      const field = (key: string) => sql`${snapshot}->>${key}`;
+      const when = (entity: string, predicate: ReturnType<typeof and>) =>
+        predicate
+          ? sql`(${s.event.entity} <> ${entity} or ${snapshot} is null or (${predicate}))`
+          : undefined;
+      return and(
+        areas.runner
+          ? undefined
+          : when("request", coreRequest(sql`${snapshot}->'approval'`)),
+        when("inbox_item", visibleInboxRecord(areas, field)),
+        when(
+          "portfolio_suggestion",
+          visibleSuggestionRecord(
+            areas,
+            field("op"),
+            sql`${snapshot}->'input'`,
+            sql`${snapshot}->'base'`,
+          ),
+        ),
+        areas.ideas
+          ? undefined
+          : and(
+              when(
+                "portfolio_link",
+                and(
+                  visibleReference(field("from")),
+                  visibleReference(field("to")),
+                ),
+              ),
+              when("win", visibleReference(field("of"))),
+            ),
+      );
+    }),
+  );
+}
 
 const primeCheckpoint = "prime.checkpoint";
 const visibleBallotEvent = sql`(
@@ -72,6 +151,10 @@ const visibleBallotEvent = sql`(
     where ${s.ideaRound.closedAt} is not null
       and ${s.ideaRound.id}::text = coalesce(${s.event.after}->>'roundId', ${s.event.before}->>'roundId')
   )
+)`;
+/** Pins are personal: only their owner sees or undoes their events. */
+const visiblePinEvent = (actorId: string) => sql`(
+  ${s.event.entity} <> 'doc_pin' or ${s.event.actorId} = ${actorId}
 )`;
 const prime = defineOp({
   name: "prime",
@@ -84,12 +167,8 @@ const prime = defineOp({
       .describe("Last briefing or ISO timestamp."),
   }),
   async handler(ctx, { since }) {
-    return writeTransaction(ctx.db, async (db) => {
-      const current = await db.query.actor.findFirst({
-        where: eq(s.actor.id, ctx.actor.id),
-      });
-      if (!current || current.disabledAt)
-        forbidden("This actor is disabled or no longer exists.");
+    const snapshot = async (db: RunContext["db"]) => {
+      const areas = await readAreas(db);
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
       const [checkpoint] = await db
@@ -103,6 +182,18 @@ const prime = defineOp({
           ),
         )
         .limit(1);
+      const persists =
+        !ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now);
+      // A removed person has no valid credential left: say so before saying the actor is disabled.
+      if (persists && ctx.revalidateCredential)
+        await currentWriteActor(ctx, db);
+      else {
+        const current = await db.query.actor.findFirst({
+          where: eq(s.actor.id, ctx.actor.id),
+        });
+        if (!current || current.disabledAt)
+          forbidden("This actor is disabled or no longer exists.");
+      }
       const from = since === "last" ? checkpoint?.at : since;
       const seen = checkpoint?.after?.seen;
       const recent =
@@ -136,6 +227,9 @@ const prime = defineOp({
             lte(s.event.at, at),
             ne(s.event.op, primeCheckpoint),
             visibleBallotEvent,
+            visibleAreaEvents(areas),
+            visiblePinEvent(ctx.actor.id),
+            visibleRequestEvent(ctx),
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -167,6 +261,7 @@ const prime = defineOp({
               eq(s.inboxItem.actorId, ctx.actor.id),
               isNull(s.inboxItem.clearedAt),
               visibleInboxItems(true),
+              visibleInboxAreas(areas),
             ),
           )
           .groupBy(s.inboxItem.kind),
@@ -191,69 +286,129 @@ const prime = defineOp({
               eq(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
               visibleBallotEvent,
+              visiblePinEvent(ctx.actor.id),
+              visibleRequestEvent(ctx),
             ),
           ),
-        db
-          .select({ stage: s.idea.stage })
-          .from(s.idea)
-          .where(
-            and(
-              isNull(s.idea.archivedAt),
-              eq(s.idea.draft, false),
-              inArray(s.idea.stage, ["funke", "auswahl", "validierung"]),
-            ),
-          ),
-        db
-          .select({ dueOn: s.experiment.dueOn })
-          .from(s.experiment)
-          .where(eq(s.experiment.state, "laeuft")),
+        areas.ideas
+          ? db
+              .select({ stage: s.idea.stage })
+              .from(s.idea)
+              .where(
+                and(
+                  isNull(s.idea.archivedAt),
+                  eq(s.idea.draft, false),
+                  inArray(s.idea.stage, ["funke", "auswahl", "validierung"]),
+                ),
+              )
+          : [],
+        areas.ideas
+          ? db
+              .select({ dueOn: s.experiment.dueOn })
+              .from(s.experiment)
+              .where(eq(s.experiment.state, "laeuft"))
+          : [],
       ]);
       // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
       const after = { seen: atBoundary.map(({ id }) => id) };
-      if (!ctx.readonly && checkpoint) {
-        if (new Date(checkpoint.at) <= now)
+      if (persists) {
+        if (ctx.deadline) {
+          remainingTime(ctx.deadline);
+          ctx.deadline.onWriteStart?.();
+        }
+        if (checkpoint) {
           await db
             .update(s.event)
             .set({ at, after })
             .where(eq(s.event.id, checkpoint.id));
-      } else if (!ctx.readonly) {
-        await db.insert(s.event).values({
-          at,
-          op: primeCheckpoint,
-          via: ctx.via,
-          entity: "actor",
-          entityId: ctx.actor.id,
-          changes: [],
-          after,
-          summary: "",
-        });
+        } else {
+          await db.insert(s.event).values({
+            at,
+            op: primeCheckpoint,
+            via: ctx.via,
+            entity: "actor",
+            entityId: ctx.actor.id,
+            changes: [],
+            after,
+            summary: "",
+          });
+        }
       }
+      const [requests, handoffs, availableNeeds, actionPolicy] =
+        ctx.actor.kind === "agent"
+          ? await Promise.all([
+              requestBriefing({ ...ctx, now, db }),
+              assignedHandoffs({ ...ctx, now, db }),
+              availableHandoffs({ ...ctx, now, db }),
+              effectiveActionPolicy({ ...ctx, now, db }),
+            ])
+          : [[], [], []];
+      const { "run-task": runPolicy, ...humanActionPolicy } =
+        actionPolicy ?? {};
       return {
-        actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
+        ...(actionPolicy
+          ? {
+              actionPolicy: {
+                ...humanActionPolicy,
+                ...(areas.runner ? { "run-task": runPolicy } : {}),
+              },
+            }
+          : {}),
+        ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
+        ...(requests.length > 20 ? { moreRequests: true } : {}),
+        ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
+        ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
+        ...(availableNeeds.length
+          ? { availableNeeds: availableNeeds.slice(0, 10) }
+          : {}),
+        ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
+        areas: areaIds.filter((area) => areas[area]),
+        actor: publicActor(
+          ctx.actor,
+          areas.time && (await isTimeOwner({ ...ctx, db })),
+        ),
         tasks: tasks
           .slice(0, 20)
-          .map(({ num, title, status, project, priority, blocker }) => ({
-            num,
-            title,
-            status,
-            project,
-            priority,
-            blocker,
-          })),
+          .map(
+            ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }) => ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }),
+          ),
         ...(tasks.length > 20 ? { moreTasks: true } : {}),
         inbox: Object.fromEntries(
           inbox.map(({ kind, count }) => [kind, count]),
         ),
         projects,
-        ideen: {
-          active: openIdeas.length,
-          validating: openIdeas.filter((i) => i.stage === "validierung").length,
-          runningExperiments: runningExps.length,
-          overdueExperiments: runningExps.filter(
-            (e) => e.dueOn !== null && e.dueOn < todayDate,
-          ).length,
-          note: "Ideenbörse operations: idea.list, experiment.list and playbook.list.",
-        },
+        ...(areas.ideas
+          ? {
+              ideen: {
+                active: openIdeas.length,
+                validating: openIdeas.filter((i) => i.stage === "validierung")
+                  .length,
+                runningExperiments: runningExps.length,
+                overdueExperiments: runningExps.filter(
+                  (e) => e.dueOn !== null && e.dueOn < todayDate,
+                ).length,
+                note: "Ideenbörse operations: idea.list, experiment.list and playbook.list.",
+              },
+            }
+          : {}),
         ...(since
           ? {
               changes: changes.slice(0, 20).map((change) => ({
@@ -265,16 +420,19 @@ const prime = defineOp({
             }
           : {}),
         writingRules,
-        portfolio: "Portfolio operations: asset.overview and asset.map.",
+        ...(areas.asse
+          ? { portfolio: "Portfolio operations: asset.overview and asset.map." }
+          : {}),
         skill: { name: "skill", path: "/skills/zack/SKILL.md" },
       };
-    });
+    };
+    return writeTransaction(ctx.db, snapshot, ctx.deadline);
   },
 });
 
 const search = defineOp({
   name: "search",
-  summary: "Search tasks, projects, wiki documents, ideas, assets and wins.",
+  summary: "Search workspace records in enabled areas.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
@@ -309,6 +467,7 @@ const search = defineOp({
       )
       .orderBy(desc(s.event.at))
       .limit(1);
+    const areas = await readAreas(ctx.db);
     const [tasks, projects, docs, ideas, portfolio, actors] = await Promise.all(
       [
         ctx.db
@@ -383,60 +542,71 @@ const search = defineOp({
             s.project.slug,
           )
           .limit(max),
-        ctx.db
-          .select({ slug: s.doc.slug, title: s.doc.title })
-          .from(s.doc)
-          .where(
-            and(
-              isNull(s.doc.archivedAt),
-              or(
-                docSlug,
-                searchLike(s.doc.slug, query),
-                docTitle,
-                searchLike(s.doc.bodyMd, query),
-              ),
-            ),
-          )
-          .orderBy(
-            sql`case when ${docSlug} then 0
+        areas.wiki
+          ? ctx.db
+              .select({
+                slug: s.doc.slug,
+                title: s.doc.title,
+                snippet: docSnippet(query),
+              })
+              .from(s.doc)
+              .where(
+                and(
+                  isNull(s.doc.archivedAt),
+                  or(
+                    docSlug,
+                    searchLike(s.doc.slug, query),
+                    docTitle,
+                    searchLike(s.doc.bodyMd, query),
+                  ),
+                ),
+              )
+              .orderBy(
+                sql`case when ${docSlug} then 0
                    when ${searchLike(s.doc.title, query, true)} then 1
                    when ${docTitle} then 2 else 3 end`,
-            desc(s.doc.updatedAt),
-            s.doc.slug,
-          )
-          .limit(max),
-        ctx.db
-          .select({
-            num: s.idea.num,
-            title: s.idea.title,
-            stage: s.idea.stage,
-          })
-          .from(s.idea)
-          .where(
-            and(
-              isNull(s.idea.archivedAt),
-              eq(s.idea.draft, false),
-              or(
-                ideaIdCond,
-                ideaTitle,
-                searchLike(s.idea.summary, query),
-                searchLike(s.idea.briefProblem, query),
-                searchLike(s.idea.briefSolution, query),
-                searchLike(s.idea.notesMd, query),
-              ),
-            ),
-          )
-          .orderBy(
-            sql`case when ${ideaIdCond} then 0
+                desc(s.doc.updatedAt),
+                s.doc.slug,
+              )
+              .limit(max)
+          : [],
+        areas.ideas
+          ? ctx.db
+              .select({
+                num: s.idea.num,
+                title: s.idea.title,
+                stage: s.idea.stage,
+              })
+              .from(s.idea)
+              .where(
+                and(
+                  isNull(s.idea.archivedAt),
+                  eq(s.idea.draft, false),
+                  or(
+                    ideaIdCond,
+                    ideaTitle,
+                    searchLike(s.idea.summary, query),
+                    searchLike(s.idea.briefProblem, query),
+                    searchLike(s.idea.briefSolution, query),
+                    searchLike(s.idea.notesMd, query),
+                  ),
+                ),
+              )
+              .orderBy(
+                sql`case when ${ideaIdCond} then 0
                    when ${searchLike(s.idea.title, query, true)} then 1
                    when ${ideaTitle} then 2 else 3 end`,
-            desc(s.idea.updatedAt),
-            s.idea.num,
-          )
-          .limit(max),
-        searchPortfolio(ctx, query, max),
+                desc(s.idea.updatedAt),
+                s.idea.num,
+              )
+              .limit(max)
+          : [],
+        areas.asse
+          ? searchPortfolio(ctx, query, max)
+          : { assets: [], wins: [] },
         ctx.db
           .select({
+            id: s.actor.id,
             handle: s.actor.handle,
             name: s.actor.name,
             kind: s.actor.kind,
@@ -455,33 +625,174 @@ const search = defineOp({
           .limit(max),
       ],
     );
-    return { tasks, projects, docs, ideas, ...portfolio, actors };
+    const actorIds = actors.map((a) => a.id);
+    const openByActor = new Map<
+      string,
+      {
+        count: number;
+        tasks: {
+          num: number;
+          title: string;
+          status: (typeof s.status.enumValues)[number];
+          project: string | null;
+        }[];
+      }
+    >();
+    if (actorIds.length) {
+      const assigned = await ctx.db
+        .select({
+          assigneeId: s.task.assigneeId,
+          num: s.task.num,
+          title: s.task.title,
+          status: s.task.status,
+          project: s.project.slug,
+        })
+        .from(s.task)
+        .leftJoin(s.project, eq(s.task.projectId, s.project.id))
+        .where(
+          and(
+            inArray(s.task.assigneeId, actorIds),
+            inArray(s.task.status, [
+              "doing",
+              "todo",
+              "review",
+              "backlog",
+              "draft",
+            ]),
+          ),
+        )
+        .orderBy(
+          sql`case ${s.task.status}
+            when 'doing' then 0
+            when 'todo' then 1
+            when 'review' then 2
+            when 'backlog' then 3
+            else 4 end`,
+          desc(s.task.priority),
+          s.task.num,
+        );
+      for (const row of assigned) {
+        if (!row.assigneeId) continue;
+        const bucket = openByActor.get(row.assigneeId) ?? {
+          count: 0,
+          tasks: [],
+        };
+        bucket.count += 1;
+        if (bucket.tasks.length < 4) {
+          bucket.tasks.push({
+            num: row.num,
+            title: row.title,
+            status: row.status,
+            project: row.project,
+          });
+        }
+        openByActor.set(row.assigneeId, bucket);
+      }
+    }
+    const enrichedActors = actors.map(({ id, ...actor }) => {
+      const bucket = openByActor.get(id);
+      return {
+        ...actor,
+        openCount: bucket?.count ?? 0,
+        openTasks: bucket?.tasks ?? [],
+      };
+    });
+    return {
+      tasks,
+      projects,
+      docs: docs.map((doc) => ({ ...doc, snippet: snippetText(doc.snippet) })),
+      ideas,
+      ...portfolio,
+      actors: enrichedActors,
+    };
   },
 });
 
+/** Up to 200 characters of a page body around the first match, or null. */
+function docSnippet(query: string) {
+  const at = sql`strpos(lower(${s.doc.bodyMd}), ${query.toLowerCase()})`;
+  return sql<string | null>`case when ${at} > 0 then
+    substring(${s.doc.bodyMd} from greatest(1, ${at} - 60) for 200) end`;
+}
+/** The snippet as plain text: Markdown syntax and line breaks removed. */
+function snippetText(snippet: string | null) {
+  if (!snippet) return null;
+  return snippet
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)?/g, "$1")
+    .replace(/^\s*(?:[#>]+|[-*+]|\d+[.)]|- \[[ xX]\])\s+/gm, "")
+    .replace(/[*_`~=]{1,3}|<\/?[A-Za-z][^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const cursor = alias(s.event, "cursor");
+/** The snapshot fields the history feed prints, so search finds what it shows. */
+const historyTextKeys = [
+  "title",
+  "name",
+  "statusText",
+  "label",
+  "sentence",
+  "body",
+  "text",
+  "statement",
+  "hypothesis",
+  "result",
+  "handle",
+] as const;
 
 const historyList = defineOp({
   name: "history.list",
   summary: "Read the audit trail.",
   kind: "read",
   input: z.strictObject({
+    query: z.string().trim().max(160).optional(),
+    lastWeek: z
+      .boolean()
+      .optional()
+      .describe("Previous calendar week in the workspace timezone."),
     actor: actorRef.optional(),
-    agentsOnly: z.boolean().optional().describe("Only agent events."),
+    agentsOnly: z.boolean().optional(),
     project: projectRef.optional(),
     before: recordId.optional().describe("Event ID cursor."),
+    from: timeBound
+      .optional()
+      .describe("Include events from this date or timestamp."),
+    to: timeBound
+      .optional()
+      .describe("Include events up to this date or timestamp."),
     task: taskRef.optional(),
-    entity: z.enum(s.entity.enumValues).optional().describe("Entity type."),
+    entity: z.enum(s.entity.enumValues).optional(),
     entityId: recordId.optional().describe("Entity UUID."),
     limit,
   }),
   async handler(
     ctx,
-    { actor, agentsOnly, project, before, task, entity, entityId, limit },
+    {
+      actor,
+      agentsOnly,
+      project,
+      before,
+      from,
+      to,
+      task,
+      entity,
+      entityId,
+      limit,
+      query,
+      lastWeek,
+    },
   ) {
+    const areas = await readAreas(ctx.db);
     const author = actor ? await getActor(ctx, actor, false) : undefined;
     const affectedTask = task ? await getTask(ctx, task) : undefined;
     const scope = project ? await getProject(ctx, project) : undefined;
+    const bounds: { start?: number; end?: number } =
+      from !== undefined || to !== undefined
+        ? range(timezone(ctx), from, to)
+        : {};
+    const zone = ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
+    const monday = sql`date_trunc('week', ${today(ctx)}::date::timestamp)`;
     const rows = await ctx.db
       .select({
         id: s.event.id,
@@ -499,6 +810,12 @@ const historyList = defineOp({
         after: s.event.after,
         revertsId: s.event.revertsId,
         summary: s.event.summary,
+        // Whether a later event reversed this one, whatever the filters hide:
+        // a change from last week that was undone today is not undoable again.
+        reverted: sql<boolean>`exists (
+          select 1 from ${s.event} as undoing
+          where undoing.reverts_id = ${s.event.id}
+        )`,
       })
       .from(s.event)
       .leftJoin(s.actor, eq(s.actor.id, s.event.actorId))
@@ -506,9 +823,41 @@ const historyList = defineOp({
         and(
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
+          visibleAreaEvents(areas),
+          lastWeek
+            ? sql`${s.event.at} >= ((${monday} - interval '7 days') at time zone ${zone}) and ${s.event.at} < (${monday} at time zone ${zone})`
+            : undefined,
+          query
+            ? or(
+                ...[
+                  s.event.summary,
+                  s.event.op,
+                  s.actor.name,
+                  s.actor.handle,
+                  // What the feed shows besides the summary: the names, titles
+                  // and texts inside both snapshots.
+                  ...[s.event.before, s.event.after].flatMap((snapshot) =>
+                    historyTextKeys.map((key) => sql`${snapshot}->>${key}`),
+                  ),
+                ].map((field) => searchLike(field, query)),
+              )
+            : undefined,
+          visiblePinEvent(ctx.actor.id),
+          visibleRequestEvent(ctx),
+          // Background AI (budget, models, notices with amounts) is the human
+          // owner's: nobody else, not even the owner's agents, reads it.
+          ctx.actor.kind === "human" && ctx.actor.role === "owner"
+            ? undefined
+            : sql`not (${s.event.entity} in ('workspace_setting', 'ai_tier') or ${s.event.op} like 'ai.%')`,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
+          bounds.start !== undefined
+            ? gte(s.event.at, iso(bounds.start))
+            : undefined,
+          bounds.end !== undefined
+            ? lt(s.event.at, iso(bounds.end))
+            : undefined,
           before
             ? sql`(${s.event.at}, ${s.event.createdAt}, ${s.event.id}) <
                 (${ctx.db
@@ -518,10 +867,16 @@ const historyList = defineOp({
                     id: cursor.id,
                   })
                   .from(cursor)
-                  .where(eq(cursor.id, before))})`
+                  .where(
+                    and(
+                      eq(cursor.id, before),
+                      visibleRequestEvent(ctx, cursor.changes),
+                    ),
+                  )})`
             : undefined,
           entity ? eq(s.event.entity, entity) : undefined,
           entityId ? eq(s.event.entityId, entityId) : undefined,
+          await personalTimeFilter(ctx),
           affectedTask
             ? or(
                 eq(s.event.entityId, affectedTask.id),
@@ -534,11 +889,17 @@ const historyList = defineOp({
       )
       .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
       .limit(limit ?? 100);
-    const money = await isTimeOwner(ctx);
+    const money = areas.time && (await isTimeOwner(ctx));
     return rows.map(({ before, after, ...row }) => ({
       ...row,
-      before: publicSnapshot(before, money),
-      after: publicSnapshot(after, money),
+      before: publicSnapshot(
+        visibleRecordFields(areas, row.entity, before),
+        money,
+      ),
+      after: publicSnapshot(
+        visibleRecordFields(areas, row.entity, after),
+        money,
+      ),
     }));
   },
 });
@@ -621,15 +982,28 @@ const revert = defineOp({
       .select({ event: s.event, author: s.actor.kind })
       .from(s.event)
       .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
-      .where(and(eq(s.event.id, id), ne(s.event.op, primeCheckpoint)));
+      .where(
+        and(
+          eq(s.event.id, id),
+          ne(s.event.op, primeCheckpoint),
+          visiblePinEvent(ctx.actor.id),
+          visibleRequestEvent(ctx),
+        ),
+      );
     const { event, author } = found(row, "Event");
     if (
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||
         event.changes.some((c) =>
-          ["actor", "api_token", "project", "client", "removed_login"].includes(
-            c.entity,
-          ),
+          [
+            "actor",
+            "api_token",
+            "project",
+            "client",
+            "removed_login",
+            "worker",
+            "invitation",
+          ].includes(c.entity),
         ))
     ) {
       forbidden(
@@ -647,6 +1021,26 @@ const revert = defineOp({
       conflict(
         "Remove the person or agent again through the corresponding operation.",
       );
+    const areas = await readAreas(ctx.db);
+    const originArea = namespaceArea(event.op);
+    if (originArea && originArea !== "core") requireEnabled(areas, originArea);
+    for (const change of event.changes) {
+      if (change.entity === "workspace_area") {
+        owner(ctx);
+        await assertAreaCanChange(
+          ctx.db,
+          String(change.before?.area),
+          change.before?.enabled === true,
+        );
+      }
+      await requireRecordChange(
+        ctx.db,
+        async () => areas,
+        change.entity,
+        change.before,
+        change.after,
+      );
+    }
     if (event.op === "idea.round.delete") owner(ctx);
     if (
       event.op === "token.revoke" ||
@@ -659,6 +1053,7 @@ const revert = defineOp({
       event.changes.some(
         (change) =>
           change.entity === "removed_login" ||
+          change.entity === "invitation" ||
           (change.entity === "actor" &&
             (change.before ?? change.after)?.kind === "human" &&
             (change.before === null ||
@@ -667,13 +1062,26 @@ const revert = defineOp({
       )
     )
       owner(ctx);
+    for (const change of event.changes) {
+      if (change.entity !== "request" || change.irreversible) continue;
+      const snapshot = change.after ?? change.before;
+      if (
+        ctx.actor.kind === "agent"
+          ? event.actorId !== ctx.actor.id
+          : snapshot?.ownerId !== ctx.actor.id
+      )
+        forbidden(
+          "Only the request owner or original agent author can revert this change.",
+        );
+    }
     if (
       event.changes.some(
         (change) =>
-          change.entity === "agent_run" &&
-          (ctx.actor.kind !== "human" ||
-            (change.before && change.after) ||
-            (change.before ?? change.after)?.state === "running"),
+          change.entity === "worker" ||
+          (change.entity === "agent_run" &&
+            (ctx.actor.kind !== "human" ||
+              (change.before && change.after) ||
+              (change.before ?? change.after)?.state === "running")),
       )
     )
       conflict(
@@ -700,6 +1108,8 @@ const revert = defineOp({
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
       if (change.irreversible) continue;
+      // The AI budget and model choice are the owner's alone.
+      if (["workspace_setting", "ai_tier"].includes(change.entity)) owner(ctx);
       if (change.entity === "time_entry") {
         if (!money && event.op === "time.rerate")
           forbidden("Ask the workspace owner to reverse a rate change.");
@@ -716,13 +1126,7 @@ const revert = defineOp({
       if (
         !money &&
         (["client", "time_settings"].includes(change.entity) ||
-          ([
-            "time_preference",
-            "time_favourite",
-            "time_absence",
-            "time_runaway_alert",
-            "time_suggestion_dismissal",
-          ].includes(change.entity) &&
+          (personalTimeEntities.includes(change.entity) &&
             (change.before ?? change.after)?.actorId !==
               (ctx.actor.ownerId ?? ctx.actor.id)) ||
           (change.entity === "time_week" &&
@@ -763,10 +1167,16 @@ const revert = defineOp({
           change.entity === "asset"
             ? `asset:${change.id}`
             : `project:${change.after?.slug}`;
-        const [links, wins] = await Promise.all([
-          listLinks(ctx, ref),
-          listWins(ctx, { of: ref, max: 1 }),
-        ]);
+        const { links, wins } = await portfolioDependencies(ctx, [ref]);
+        for (const link of links)
+          await requireRecordChange(
+            ctx.db,
+            async () => areas,
+            "portfolio_link",
+            link,
+          );
+        for (const win of wins)
+          await requireRecordChange(ctx.db, async () => areas, "win", win);
         if (links.length || wins.length)
           conflict("Remove dependent portfolio connections and wins first.");
       }
@@ -865,6 +1275,24 @@ const revert = defineOp({
         .select()
         .from(s.actor)
         .where(eq(s.actor.id, actorId));
+      if (
+        change.entity === "actor" &&
+        (change.before?.autonomyPreset ?? null) !==
+          (change.after?.autonomyPreset ?? null)
+      )
+        conflict("Change autonomy through agent.autonomy.");
+      if (
+        change.entity === "actor" &&
+        ["actionPolicy", "capabilityProfile"].some(
+          (field) =>
+            JSON.stringify(change.before?.[field] ?? null) !==
+            JSON.stringify(change.after?.[field] ?? null),
+        ) &&
+        (ctx.actor.kind !== "human" || person?.ownerId !== ctx.actor.id)
+      )
+        forbidden(
+          "Only the agent owner can reverse an agent policy or profile change.",
+        );
       if (
         ctx.actor.role !== "owner" &&
         person?.id !== ctx.actor.id &&
@@ -1000,12 +1428,14 @@ const revert = defineOp({
 
 const sweep = defineOp({
   name: "sweep",
+  mcp: "code-only",
   summary: "Move stale tasks and issue expiry notices.",
   kind: "write",
   input: z.strictObject({}),
   async handler(ctx) {
     const result = { backlogged: 0, scheduled: 0, notified: 0, trashed: 0 };
-    await expireRuns(ctx);
+    const areas = await readAreas(ctx.db);
+    if (areas.runner) await expireRuns(ctx);
     const dueSoon = daysAfter(new Date(today(ctx)), 2)
       .toISOString()
       .slice(0, 10);
@@ -1081,16 +1511,22 @@ const sweep = defineOp({
       await ctx.audit.flush(`Trashed stale draft Z-${task.num}.`);
       result.trashed++;
     }
-    const ideaSweep = await sweepIdeas(ctx);
-    result.notified +=
-      ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
+    if (areas.ideas) {
+      const ideaSweep = await sweepIdeas(ctx);
+      result.notified +=
+        ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
+    }
     await sweepRoutines(ctx);
-    const timeGuardrails = await sweepTimeGuardrails(ctx);
-    const budgetAlerts = await checkProjectBudgets(ctx, undefined, true);
-    result.notified +=
-      timeGuardrails.remindersSent +
-      timeGuardrails.runawayAlertsSent +
-      budgetAlerts.alertsSent;
+    await sweepRequests(ctx);
+    await expireCredentials(ctx);
+    if (areas.time) {
+      const timeGuardrails = await sweepTimeGuardrails(ctx);
+      const budgetAlerts = await checkProjectBudgets(ctx, undefined, true);
+      result.notified +=
+        timeGuardrails.remindersSent +
+        timeGuardrails.runawayAlertsSent +
+        budgetAlerts.alertsSent;
+    }
     return result;
   },
 });

@@ -233,7 +233,9 @@ it("S15 freezes lock dates, approved weeks and invoiced entries and restores dec
   }
   await callOp(ctx(), "time.settings_update", { lockedUntil: null });
   await callOp(ctx(member), "time.submit", { week: values.date });
-  expect(await callOp(ctx(), "inbox.list", {})).toContainEqual(
+  expect(
+    await callOp(ctx(), "inbox.list", { includeAllKinds: true }),
+  ).toContainEqual(
     expect.objectContaining({
       title: "Woche von Member freigeben",
       week: values.date,
@@ -262,9 +264,9 @@ it("S15 freezes lock dates, approved weeks and invoiced entries and restores dec
     week: values.date,
     note: "Check billing",
   });
-  expect(await callOp(ctx(member), "inbox.list", {})).toContainEqual(
-    expect.objectContaining({ weekNote: "Check billing" }),
-  );
+  expect(
+    await callOp(ctx(member), "inbox.list", { includeAllKinds: true }),
+  ).toContainEqual(expect.objectContaining({ weekNote: "Check billing" }));
   const invoiced = await invokeOpWithEvents(ctx(), "time.invoice", {
     ref: "INV-001",
     ids: [entry.id],

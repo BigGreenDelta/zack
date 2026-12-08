@@ -1,6 +1,14 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/problem.ts";
+import type { AreaState } from "../area-definitions.ts";
+import {
+  areaDisabled,
+  isAreaOn,
+  readAreas,
+  visibleManifest,
+} from "../areas.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
@@ -117,6 +125,19 @@ export const agentTools: AgentToolSpec[] = [
   })),
   extractTool,
 ];
+
+function availableAgentTools(areas: AreaState): AgentToolSpec[] {
+  return [
+    ...groupedTools(visibleManifest(manifest, areas), agentMayUse).map(
+      (tool) => ({
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.inputSchema as Record<string, unknown>,
+      }),
+    ),
+    extractTool,
+  ];
+}
 
 const maxResult = 5_000;
 function compact(value: unknown): unknown {
@@ -975,24 +996,44 @@ export async function runAgentTurn(options: {
               (block): block is ToolUse => block.type === "tool_use",
             );
       if (!uses.length) return finish(finalText(last), false);
+      if (via === "slack" && !(await isAreaOn(db, "slack")))
+        throw areaDisabled("slack");
       await runTools(uses);
       continue;
     }
+    if (via === "slack" && !(await isAreaOn(db, "slack")))
+      throw areaDisabled("slack");
     const steps = state.steps ?? 0;
+    const finalStep = steps >= maxSteps - 1;
+    const modelMessages = [...windowed({ ...session, messages })];
+    if (finalStep)
+      modelMessages.push({
+        role: "system",
+        content:
+          "Letzter Schritt: Werkzeuge sind aus. Antworte mit dem, was du hast, und sag, was fehlt.",
+      });
     let reply: Awaited<ReturnType<AgentModel["respond"]>>;
     try {
       reply = await model.respond(
         {
           system: agentSystemPrompt,
-          tools: agentTools,
-          messages: windowed({ ...session, messages }),
-          toolChoice: steps >= maxSteps - 1 ? "none" : "auto",
+          tools: availableAgentTools(await readAreas(runtime.db)),
+          messages: modelMessages,
+          toolChoice: finalStep ? "none" : "auto",
           maxTokens: 8_000,
         },
         options.signal,
       );
     } catch (error) {
       if (options.signal?.aborted) continue;
+      // No key, credit or budget: the turn ends here as a finished turn with
+      // one plain sentence, keeping the cards and pending sources it has, so
+      // a delivery retry replays the answer instead of calling the model.
+      if (error instanceof AiUnavailable && error.persistent) {
+        repairMessages(messages);
+        messages.push({ role: "assistant", content: error.message });
+        return finish(error.message, false);
+      }
       throw error;
     }
     state.steps = steps + 1;

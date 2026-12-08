@@ -199,7 +199,7 @@ impl State {
             .take()
             .is_some_and(|until| self.shell.clock <= until)
         {
-            if let Some((_, screen)) = NAVIGATION.iter().find(|(letter, _)| *letter == key) {
+            if let Some((_, screen)) = NAVIGATION.iter().find(|(letter, screen)| *letter == key && self.screen_visible(*screen)) {
                 if *screen == Screen::Project {
                     let slug = self.model.project.clone().or_else(|| {
                         self.model

@@ -1,13 +1,19 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
-import { type Actor, defineOp, type RunContext } from "./define.ts";
+import {
+  type Actor,
+  defineOp,
+  type OpContext,
+  type RunContext,
+} from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
@@ -20,6 +26,8 @@ import {
   stamp,
 } from "./fields.ts";
 
+import { rerouteUnavailableHandoffs } from "./requests.ts";
+
 export function publicActor(actor: Actor, money: boolean) {
   const {
     userId,
@@ -27,6 +35,9 @@ export function publicActor(actor: Actor, money: boolean) {
     costRateCents,
     inviteEmail,
     removedAt: _removedAt,
+    workerDelivery: _delivery,
+    runDefault: _run,
+    workspaceRunDefault: _workspaceRun,
     ...profile
   } = actor;
   return {
@@ -42,7 +53,18 @@ export async function loginRemoved(db: Db, email: string) {
   }));
 }
 
-async function actorForUser(db: Db, userId: string) {
+export async function currentWriteActor(ctx: OpContext, db: Db) {
+  const current = ctx.revalidateCredential
+    ? await ctx.revalidateCredential(db)
+    : (await db.select().from(s.actor).where(eq(s.actor.id, ctx.actor.id)))[0];
+  if (ctx.revalidateCredential && (!current || current.id !== ctx.actor.id))
+    throw new OpError("unauthorized", "Sign in or supply a valid Zack token.");
+  if (!current || current.disabledAt)
+    forbidden("This actor is disabled or no longer exists.");
+  return current;
+}
+
+export async function actorForUser(db: Db, userId: string) {
   const [actor] = await db
     .select()
     .from(s.actor)
@@ -80,6 +102,11 @@ export async function provisionActor(
   db: Db,
   user: { id: string; email: string; name: string; emailVerified?: boolean },
   bus?: EventBus,
+  /**
+   * Whether the address may still sign in, asked under the write lock: an
+   * invitation withdrawn a moment ago must not create a person.
+   */
+  admit?: (tx: Db) => Promise<boolean>,
 ) {
   const existing = await actorForUser(db, user.id);
   if (existing && !existing.removedAt) return existing;
@@ -88,6 +115,8 @@ export async function provisionActor(
       forbidden("This person has been removed from the workspace.");
     const concurrent = await actorForUser(tx, user.id);
     if (concurrent) return { actor: concurrent, events: [] };
+    if (admit && !(await admit(tx)))
+      forbidden("This address may not sign in to the workspace.");
     const [invite] = await tx
       .select()
       .from(s.actor)
@@ -106,6 +135,7 @@ export async function provisionActor(
       .from(s.actor)
       .where(eq(s.actor.kind, "human"))
       .limit(1);
+    if (!first) await initializeAreas(tx);
     const handle = await availableHandle(
       user.email.split("@")[0],
       async (handle) =>
@@ -114,6 +144,13 @@ export async function provisionActor(
         })),
     );
     const now = new Date().toISOString();
+    // The person is in now; their invitation link has done its job, however
+    // they signed in.
+    if (invite)
+      await tx
+        .update(s.invitation)
+        .set({ tokenHash: null })
+        .where(eq(s.invitation.actorId, invite.id));
     const [actor] = invite
       ? await tx
           .update(s.actor)
@@ -165,7 +202,7 @@ const sha256 = (token: string) => createHash("sha256").update(token).digest();
 export async function authenticateToken(
   db: Db,
   token: string,
-  now = new Date(),
+  now: Date | null = new Date(),
 ) {
   if (!/^zk_[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [record] = await db
@@ -183,10 +220,11 @@ export async function authenticateToken(
     ? Buffer.from(record.token.tokenHash, "hex")
     : Buffer.alloc(32);
   if (!timingSafeEqual(sha256(token), hash) || !record) return null;
-  await db
-    .update(s.apiToken)
-    .set({ lastUsedAt: now.toISOString() })
-    .where(eq(s.apiToken.id, record.token.id));
+  if (now)
+    await db
+      .update(s.apiToken)
+      .set({ lastUsedAt: now.toISOString() })
+      .where(eq(s.apiToken.id, record.token.id));
   return record.actor;
 }
 
@@ -203,7 +241,10 @@ const me = defineOp({
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    return publicActor(ctx.actor, await isTimeOwner(ctx));
+    return publicActor(
+      ctx.actor,
+      (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx)),
+    );
   },
 });
 const list = defineOp({
@@ -241,12 +282,13 @@ const list = defineOp({
       )
       .orderBy(s.actor.handle);
     const actors = await (limit === undefined ? rows : rows.limit(limit));
-    const money = await isTimeOwner(ctx);
+    const money = (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx));
     return actors.map((actor) => publicActor(actor, money));
   },
 });
 const update = defineOp({
   name: "actor.update",
+  mcp: "code-only",
   summary: "Edit an actor's profile.",
   kind: "write",
   positional: ["handle"],
@@ -280,7 +322,13 @@ const update = defineOp({
       values.hourlyRateCents !== undefined ||
       values.costRateCents !== undefined ||
       values.dailyCapacityMinutes !== undefined;
-    if (timeFields) await timeOwner(ctx);
+    const time = await isAreaOn(ctx.db, "time");
+    if (timeFields) {
+      if (!time) throw areaDisabled("time");
+      await timeOwner(ctx);
+    }
+    if (values.slackUserId !== undefined && !(await isAreaOn(ctx.db, "slack")))
+      throw areaDisabled("slack");
     const timeOnly =
       timeFields &&
       newHandle === undefined &&
@@ -302,19 +350,20 @@ const update = defineOp({
     if (disabled && actor.role === "owner")
       conflict("The workspace owner cannot be disabled.");
     if (disabled !== undefined && actor.kind === "human") owner(ctx);
-    return publicActor(
-      await ctx.audit.update("actor", actor, {
-        ...values,
-        handle: newHandle,
-        disabledAt:
-          disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
-      }),
-      await isTimeOwner(ctx),
-    );
+    const updated = await ctx.audit.update("actor", actor, {
+      ...values,
+      handle: newHandle,
+      disabledAt:
+        disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
+    });
+    if (disabled && actor.kind === "agent")
+      await rerouteUnavailableHandoffs(ctx, actor.id);
+    return publicActor(updated, time && (await isTimeOwner(ctx)));
   },
 });
 const agent = defineOp({
   name: "agent.create",
+  mcp: "code-only",
   summary: "Create an agent owned by a human.",
   kind: "write",
   positional: ["handle"],
@@ -357,6 +406,7 @@ const tokenFields = {
 };
 const tokenCreate = defineOp({
   name: "token.create",
+  mcp: "code-only",
   summary: "Mint a token and show it once.",
   kind: "write",
   positional: ["name"],
@@ -381,6 +431,7 @@ const tokenCreate = defineOp({
 });
 const tokenList = defineOp({
   name: "token.list",
+  mcp: "code-only",
   summary: "List token metadata.",
   kind: "read",
   input: z.strictObject({
@@ -408,6 +459,7 @@ const tokenList = defineOp({
 });
 const tokenRevoke = defineOp({
   name: "token.revoke",
+  mcp: "code-only",
   summary: "Revoke a token.",
   kind: "destructive",
   positional: ["id"],
@@ -423,9 +475,16 @@ const tokenRevoke = defineOp({
     tokenAccess(ctx, actor);
     const plan = new Deletion(ctx, id, dryRun);
     if (!token.revokedAt) {
-      plan.add("deleted", "token access", [token.name], () =>
-        ctx.audit.update("api_token", token, { revokedAt: stamp(ctx) }, true),
-      );
+      plan.add("deleted", "token access", [token.name], async () => {
+        await ctx.audit.update(
+          "api_token",
+          token,
+          { revokedAt: stamp(ctx) },
+          true,
+        );
+        if (actor.kind === "agent")
+          await rerouteUnavailableHandoffs(ctx, actor.id);
+      });
       plan.irreversible(
         "API tokens cannot be reactivated. Create a new token if needed.",
       );

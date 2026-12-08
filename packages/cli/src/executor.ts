@@ -6,13 +6,14 @@ import { readJson, saveJson } from "./client.ts";
 export type ExecutorName = "t3" | "claude" | "codex";
 export type RunResult = {
   outcome: "done" | "blocked" | "needs_input" | "cancelled";
+  infrastructureFailure?: "launch" | "waiter-lost" | "invalid-report";
   bullets: string[];
   evidence: string;
   branch?: string;
   url?: string;
 };
 
-const resultSchema = {
+export const resultSchema = {
   type: "object",
   additionalProperties: false,
   required: ["outcome", "bullets", "evidence", "branch", "pr"],
@@ -29,6 +30,7 @@ export type Job = {
   id: string;
   task: number;
   repo: string;
+  baseCommit: string;
   executor: ExecutorName;
   prompt: string;
   branch: string;
@@ -43,7 +45,7 @@ export const blocked = (evidence: string): RunResult => ({
   evidence,
 });
 
-function command(
+export function command(
   executable: string,
   args: string[],
   cwd: string,
@@ -51,6 +53,7 @@ function command(
   input = "",
   env: NodeJS.ProcessEnv = process.env,
   onRunning?: (running: boolean) => void,
+  onOutput?: (stream: "stdout" | "stderr", chunk: string) => void,
 ) {
   signal.throwIfAborted();
   return new Promise<{ code: number | null; stdout: string; stderr: string }>(
@@ -69,7 +72,17 @@ function command(
         if (!child.pid) return;
         try {
           if (group) process.kill(-child.pid, how);
-          else child.kill(how);
+          else {
+            const killer = spawn(
+              "taskkill.exe",
+              ["/PID", String(child.pid), "/T", "/F"],
+              {
+                stdio: "ignore",
+                windowsHide: true,
+              },
+            );
+            killer.once("error", () => child.kill(how));
+          }
         } catch {
           // The process has already exited.
         }
@@ -83,9 +96,11 @@ function command(
       child.stdin.on("error", () => {});
       child.stdin.end(input);
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        onOutput?.("stdout", chunk);
         stdout = (stdout + chunk).slice(-1024 * 1024);
       });
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        onOutput?.("stderr", chunk);
         stderr = (stderr + chunk).slice(-8192);
       });
       child.once("spawn", () => onRunning?.(true));
@@ -108,7 +123,7 @@ function command(
 
 const line = (value: string, size: number) =>
   value.replace(/\s+/g, " ").trim().slice(0, size);
-function readResult(raw: unknown, branch: string): RunResult {
+export function readResult(raw: unknown, branch?: string): RunResult {
   const segments =
     typeof raw === "string"
       ? JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
@@ -143,7 +158,7 @@ function readResult(raw: unknown, branch: string): RunResult {
   };
 }
 
-function childEnvironment() {
+export function childEnvironment() {
   const env = { ...process.env };
   // The runner owns Zack writes. Don't expose a token from the runner's environment.
   delete env.ZACK_TOKEN;
@@ -151,7 +166,7 @@ function childEnvironment() {
   return env;
 }
 
-async function git(repo: string, signal: AbortSignal, args: string[]) {
+export async function git(repo: string, signal: AbortSignal, args: string[]) {
   const child = await command("git", args, repo, signal);
   if (child.code !== 0)
     throw new Error(`Git could not ${args[0]} in the mapped repository.`);
@@ -163,6 +178,22 @@ export async function repoRoot(repo: string) {
     "rev-parse",
     "--show-toplevel",
   ]);
+}
+
+export async function resolveCheckout(path: string) {
+  const repo = await repoRoot(path);
+  const baseCommit = await git(repo, AbortSignal.timeout(10_000), [
+    "rev-parse",
+    "--verify",
+    "HEAD^{commit}",
+  ]);
+  return { repo, baseCommit };
+}
+
+function approvedBase(job: Job) {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(job.baseCommit))
+    throw new Error("The job has no approved base commit.");
+  return job.baseCommit;
 }
 
 export function t3Blocked(reason: string, thread?: string, branch?: string) {
@@ -188,7 +219,7 @@ export async function waitForT3(
   try {
     const schema = join(folder, "schema.json");
     await saveJson(schema, resultSchema);
-    const base = await git(job.repo, deadline, ["rev-parse", "HEAD"]);
+    const base = approvedBase(job);
     const waiter = await command(
       "t3",
       [
@@ -249,13 +280,31 @@ export async function waitForT3(
   );
 }
 
-async function execute(job: Job, folder: string, signal: AbortSignal) {
+async function execute(
+  job: Job,
+  folder: string,
+  signal: AbortSignal,
+): Promise<RunResult> {
   const schema = join(folder, "schema.json");
   await saveJson(schema, resultSchema);
-  const base = await git(job.repo, signal, ["rev-parse", "HEAD"]);
-
   const cwd = join(folder, "checkout");
-  await git(job.repo, signal, ["worktree", "add", "-b", job.branch, cwd, base]);
+  let base: string;
+  try {
+    base = approvedBase(job);
+    await git(job.repo, signal, [
+      "worktree",
+      "add",
+      "-b",
+      job.branch,
+      cwd,
+      base,
+    ]);
+  } catch {
+    return {
+      ...blocked("Could not check out the approved repository and commit."),
+      infrastructureFailure: "launch",
+    };
+  }
   const env = childEnvironment();
   const prompt =
     job.prompt +

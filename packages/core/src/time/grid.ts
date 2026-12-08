@@ -9,7 +9,13 @@ import {
   loadCalendarContexts,
   targetMinutes,
 } from "./absences.ts";
-import { checkEditable, type Settings, settings, subject } from "./access.ts";
+import {
+  checkEditable,
+  readsPersonalTime,
+  type Settings,
+  settings,
+  subject,
+} from "./access.ts";
 import { checkProjectBudgets } from "./budgets.ts";
 import {
   duration,
@@ -23,7 +29,7 @@ import {
   timezone,
   weekday,
 } from "./calendar.ts";
-import { queryEntries } from "./entries.ts";
+import { queryEntries, revision } from "./entries.ts";
 import { createEntry, placement, requirement } from "./mutations.ts";
 import { description } from "./tracking.ts";
 
@@ -109,6 +115,8 @@ async function grid(
     plusDays(week, 6),
   );
   const personContext = contexts.get(person.id);
+  // Colleagues see the hours an absence leaves, not what the absence was.
+  const personal = await readsPersonalTime(ctx, person.id);
   const dayInfo = days.map((day) =>
     effectiveDayCapacity(config, person, day, zone, personContext),
   );
@@ -136,7 +144,7 @@ async function grid(
     days,
     holidays: dayInfo.map((info) => info.holiday),
     absences: dayInfo.map((info) =>
-      info.absence
+      info.absence && personal
         ? {
             id: info.absence.id,
             kind: info.absence.kind,
@@ -158,6 +166,8 @@ async function grid(
           (a.task?.num ?? 0) - (b.task?.num ?? 0),
       ),
     dayTotals: total,
+    /** Pass to time.approve: it fails if the week changed since. */
+    revision: revision(entries),
     capacitySeconds,
     target,
     totalSeconds: total.reduce((sum, value) => sum + value, 0),
@@ -340,7 +350,7 @@ const set = defineOp({
     description: description.optional(),
     defaultDescription: description
       .optional()
-      .describe("Description to use when there is no existing one."),
+      .describe("Used when the cell has no description yet."),
   }),
   async handler(ctx, input) {
     const person = await subject(ctx, input.actor, true);

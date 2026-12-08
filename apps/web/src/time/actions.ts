@@ -6,13 +6,13 @@ import { toast, undoToast } from "../ui/Toast";
 import { defaultZone } from "./model";
 
 export const timerKey = opKey("time.status", {});
-export function useTimeSettings() {
-  const config = useQuery(opQuery("time.settings", {})).data;
+export function useTimeSettings(enabled = true) {
+  const config = useQuery({ ...opQuery("time.settings", {}), enabled }).data;
   return { config, zone: config?.timezone ?? defaultZone };
 }
 const timeScopes = [
   "time.status",
-  "time.parse",
+  "time.phrase",
   "time.active",
   "time.list",
   "time.week",
@@ -20,6 +20,7 @@ const timeScopes = [
   "time.audit",
   "time.overview",
   "time.invoices",
+  "time.invoice_draft",
   "time.settings",
   "time.preferences",
   "time.favourites",
@@ -37,9 +38,11 @@ const timeScopes = [
   "project.list",
   "actor.list",
 ] as const;
+/** The writes the time pages batch: copied or suggested entries and approvals. */
+type StepName = "time.add" | "time.approve";
 export type Step = {
-  [N in OpName]: { name: N; input: OpInput<N> };
-}[OpName];
+  [N in StepName]: { name: N; input: OpInput<N> };
+}[StepName];
 
 async function revert(events: string[], refresh: () => void) {
   try {
@@ -101,7 +104,10 @@ export function useTimeWrite() {
   );
   /** Several writes as one step: one toast, one undo. Failed steps are reported, not fatal. */
   const writeAll = useCallback(
-    async (steps: Step[], label: string) => {
+    async (
+      steps: Step[],
+      label: string | ((done: number, failed: number) => string),
+    ) => {
       if (running.current) return { done: 0, failed: [] as string[] };
       running.current = true;
       setBusy(true);
@@ -110,10 +116,7 @@ export function useTimeWrite() {
       try {
         for (const step of steps) {
           try {
-            const result = await opWithEvents(
-              step.name as OpName,
-              step.input as never,
-            );
+            const result = await opWithEvents(step.name, step.input as never);
             events.push(...result.events);
           } catch (error) {
             failed.push(errorText(error));
@@ -121,7 +124,11 @@ export function useTimeWrite() {
         }
         if (events.length)
           undoToast(
-            failed.length ? `${label} · ${failed.length} gesperrt` : label,
+            typeof label === "function"
+              ? label(steps.length - failed.length, failed.length)
+              : failed.length
+                ? `${label} · ${failed.length} gesperrt`
+                : label,
             () => void revert(events, refresh),
           );
         else if (failed[0]) toast.error(failed[0]);

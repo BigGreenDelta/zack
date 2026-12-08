@@ -4,14 +4,14 @@ use crate::{
     api::{Comment, Edit, Priority, Status, Task},
     task_detail::TextField,
 };
-use rune::{ScrollSpec, Spring, SpringPair};
+use rune::ScrollSpec;
 use serde_json::Value;
 
 pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets, width: f32) -> El {
     let task = &panel.task;
     // Keep clear of Windows' caption buttons, which sit over the top right corner.
     let top = if insets.trailing > 0.0 { insets.height + 6.0 } else { 10.0 };
-    let mut sheet = theme::sheet(
+    let mut sheet = theme::overlay_sheet(
         col()
             .key("task-panel")
             .role("dialog")
@@ -22,17 +22,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
             .pt(14.0)
             .pb(14.0)
             .gap(12.0),
-        look.blur,
     );
-    if !look.reduced {
-        sheet = sheet.transition(
-            Transition::offset(36.0, 0.0)
-                .combined(Transition::opacity())
-                .springs(SpringPair::new(Spring::new(0.4, 0.12), Spring::new(0.26, 0.0))),
-        );
-    } else {
-        sheet = sheet.transition(Transition::opacity());
-    }
+    sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(36.0, 0.0));
     let head = row()
         .w_full()
         .px(18.0)
@@ -123,7 +114,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     }
     body = body.child(super::task_detail::links(state, panel));
     body = body.children(super::time::task_panel_time(state, task));
-    body = body.children(super::task_detail::run_section(state, panel.extra.runs.as_ref(), false))
+    body = body.children(state.area_on("runner").then(|| super::task_detail::run_section(state, panel.extra.runs.as_ref(), false)).flatten())
         .child(comments(state, panel))
         .child(super::task_detail::history(state, panel));
     let footer = row()
@@ -152,8 +143,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         );
     sheet = sheet.child(head).child(body).child(footer);
     // Clicks beside the sheet close it.
-    super::capture::drop_target(el().key("detail-overlay")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap())
+    super::capture::drop_target(overlay_fade(el().key("detail-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap()))
         .child(
             layer()
                 .fill(shade(0.25))

@@ -1,6 +1,19 @@
 import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
+import { setResponseHeaders } from "@tanstack/react-start/server";
+import {
+  actorForUser,
+  type Db,
+  invited,
   loginRemoved,
+  OpError,
+  peekInvitation,
   provisionActor,
+  redeemInvitation,
   schema,
   writeTransaction,
 } from "@zack/core";
@@ -8,8 +21,10 @@ import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins/email-otp";
+import { magicLink } from "better-auth/plugins/magic-link";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
-import { eq } from "drizzle-orm";
+import { and, eq, gt, like, lt, sql } from "drizzle-orm";
+import { MailError, sendSignIn } from "./mail.server";
 import { getRuntime } from "./runtime.server";
 
 const allowed = (env: string | undefined) =>
@@ -19,26 +34,64 @@ const allowed = (env: string | undefined) =>
       .split(/[\s,]+/)
       .filter(Boolean),
   );
-function checkEmail(email: string) {
+/**
+ * Who may sign in: the server's allow list or an owner's invitation
+ * (invite.create), and never a person who was removed.
+ */
+async function admitted(db: Db, email: string) {
   const address = email.toLowerCase();
   const domain = address.split("@").at(-1) ?? "";
-  if (
-    !allowed(process.env.ZACK_ALLOWED_EMAILS).has(address) &&
-    !allowed(process.env.ZACK_ALLOWED_DOMAINS).has(domain)
-  ) {
-    throw new APIError("FORBIDDEN", {
-      message: "Diese E-Mail-Adresse ist nicht zugelassen.",
-    });
-  }
+  return (
+    (allowed(process.env.ZACK_ALLOWED_EMAILS).has(address) ||
+      allowed(process.env.ZACK_ALLOWED_DOMAINS).has(domain) ||
+      (await invited(db, address))) &&
+    !(await loginRemoved(db, address))
+  );
 }
-function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
+const refused = () =>
+  new APIError("FORBIDDEN", {
+    message: "Diese E-Mail-Adresse ist nicht zugelassen.",
+  });
+/** provisionActor's refusal, as Better Auth reports it. */
+const refuse = (error: unknown): never => {
+  throw error instanceof OpError && error.code === "forbidden"
+    ? refused()
+    : error;
+};
+
+/** Link sign-in lives five minutes, like the code beside it. */
+const linkSeconds = 300;
+const secureCookies = () =>
+  (process.env.BETTER_AUTH_URL ?? "").startsWith("https:");
+/**
+ * The browser that asks for a sign-in link gets a random secret in a cookie;
+ * the server keeps only its hash, next to the link's token. Nothing in the
+ * mail reveals the secret, so a forwarded link or a mail scanner signs in
+ * nobody, and only that browser's click on the landing page uses the link.
+ */
+export const linkCookie = () =>
+  secureCookies() ? "__Host-zack-link" : "zack-link";
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("base64url");
+/** Where the hash of the browser secret lives, beside Better Auth's own rows. */
+const linkKey = (token: string) => `zack-link:${digest(token)}`;
+/** Only same-site paths: an open redirect would hand the session elsewhere. */
+export const safeNext = (next: string | null | undefined) =>
+  next?.startsWith("/") && !next.startsWith("//") && !next.includes("\\")
+    ? next
+    : "/";
+/**
+ * Tokens minted on the server for an invitation are handed back here instead
+ * of being mailed (see signInAs).
+ */
+const captures = new Map<string, (token: string) => void>();
+function createAuth(
+  runtime: Awaited<ReturnType<typeof getRuntime>>,
+  readOnly = false,
+) {
   const { db, bus } = runtime;
   const checkLogin = async (email: string) => {
-    checkEmail(email);
-    if (await loginRemoved(db, email))
-      throw new APIError("FORBIDDEN", {
-        message: "Diese E-Mail-Adresse ist nicht zugelassen.",
-      });
+    if (!(await admitted(db, email))) throw refused();
   };
   const development = process.env.NODE_ENV !== "production";
   const fixedCode = development ? process.env.ZACK_DEV_OTP : undefined;
@@ -54,11 +107,13 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
     console.warn(
       "Zack cannot send login codes: set RESEND_API_KEY and RESEND_FROM.",
     );
-  return betterAuth({
+  const auth = betterAuth({
     appName: "Zack",
     secret,
     baseURL,
     database: drizzleAdapter(db, { provider: "pg", schema }),
+    // With deferred refresh enabled, even expired GET sessions are read-only.
+    ...(readOnly ? { session: { deferSessionRefresh: true } } : {}),
     rateLimit: { enabled: true },
     logger: { disabled: true },
     hooks: {
@@ -71,34 +126,32 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
             message: "Nur Anmeldecodes sind verfügbar.",
           });
         }
-        if (
-          ctx.path === "/email-otp/send-verification-otp" ||
-          ctx.path === "/sign-in/email-otp"
-        ) {
-          if (typeof ctx.body?.email === "string")
-            await checkLogin(ctx.body.email);
-        }
+        // The link is used only by linkSignIn, which checks the browser.
+        if (ctx.path === "/magic-link/verify" && ctx.request)
+          throw new APIError("NOT_FOUND");
+        // No admission check here: asking for a mail and trying a code answer
+        // the same for every address, so nobody learns who is invited or
+        // allowed. A refused address simply gets no mail (see the senders),
+        // and creating its user or session is refused below.
       }),
     },
     databaseHooks: {
       session: {
         create: {
+          // Asked again under the write lock as the session is issued: a
+          // removal or withdrawal since the address was checked wins.
           after: async (session) => {
             const removed = await writeTransaction(db, async (tx) => {
               const person = await tx.query.user.findFirst({
                 where: eq(schema.user.id, session.userId),
               });
-              if (!person || !(await loginRemoved(tx, person.email)))
-                return false;
+              if (person && (await admitted(tx, person.email))) return false;
               await tx
                 .delete(schema.session)
                 .where(eq(schema.session.id, session.id));
               return true;
             });
-            if (removed)
-              throw new APIError("FORBIDDEN", {
-                message: "Diese E-Mail-Adresse ist nicht zugelassen.",
-              });
+            if (removed) throw refused();
           },
         },
       },
@@ -108,7 +161,9 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
             await checkLogin(user.email);
           },
           after: async (user) => {
-            await provisionActor(db, user, bus);
+            await provisionActor(db, user, bus, (tx) =>
+              admitted(tx, user.email),
+            ).catch(refuse);
           },
         },
       },
@@ -122,57 +177,326 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
         ...(fixedCode ? { generateOTP: () => fixedCode } : {}),
         async sendVerificationOTP({ email, otp, type }) {
           if (type !== "sign-in") return;
-          await checkLogin(email);
+          if (!(await admitted(db, email))) return;
           if (fixedCode) return;
-          const key = process.env.RESEND_API_KEY;
-          const from = process.env.RESEND_FROM;
-          if (!key && development) {
-            console.info(`Zack login code for ${email}: ${otp}`);
-            return;
-          }
-          if (!key || !from)
-            throw new APIError("INTERNAL_SERVER_ERROR", {
-              message: "E-Mail-Versand ist nicht eingerichtet.",
-            });
-          const response = await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${key}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              from,
-              to: [email],
-              subject: "Zack-Anmeldecode",
-              text: `Dein Zack-Anmeldecode lautet ${otp}. Er läuft in fünf Minuten ab.`,
-            }),
-          }).catch(() => null);
-          if (!response?.ok)
-            throw new APIError("INTERNAL_SERVER_ERROR", {
-              message: "Anmeldecode konnte nicht gesendet werden.",
-            });
+          // The desktop app asks for the code alone.
+          await sendSignIn(db, { to: email, code: otp }).catch(mailFailure);
         },
       }),
-      tanstackStartCookies(),
+      magicLink({
+        expiresIn: linkSeconds,
+        storeToken: "hashed",
+        async sendMagicLink({ email, token, url, metadata }, ctx) {
+          const capture =
+            typeof metadata?.capture === "string"
+              ? captures.get(metadata.capture)
+              : undefined;
+          if (capture) return capture(token);
+          // Every address gets the same cookie and the same answer; only an
+          // admitted one gets a mail and a link that can be used.
+          const browser = randomBytes(32).toString("base64url");
+          ctx?.setCookie(linkCookie(), browser, {
+            httpOnly: true,
+            secure: secureCookies(),
+            sameSite: "lax",
+            path: "/",
+            maxAge: linkSeconds,
+          });
+          if (!(await admitted(db, email))) return;
+          // One mail, both ways in: the link for this browser, the code for
+          // the desktop app and other devices.
+          const code = await auth.api.createVerificationOTP({
+            body: { email, type: "sign-in" },
+          });
+          await db
+            .delete(schema.verification)
+            .where(
+              and(
+                like(schema.verification.identifier, "zack-link:%"),
+                lt(schema.verification.expiresAt, new Date()),
+              ),
+            );
+          await db.insert(schema.verification).values({
+            id: randomUUID(),
+            identifier: linkKey(token),
+            value: digest(browser),
+            expiresAt: new Date(Date.now() + linkSeconds * 1000),
+          });
+          const next = safeNext(new URL(url).searchParams.get("callbackURL"));
+          const link = new URL("/login/link", baseURL);
+          link.searchParams.set("token", token);
+          if (next !== "/") link.searchParams.set("next", next);
+          if (fixedCode) {
+            console.info(`Zack sign-in link for ${email}: ${link}`);
+            return;
+          }
+          await sendSignIn(db, {
+            to: email,
+            code,
+            url: link.toString(),
+          }).catch(mailFailure);
+        },
+      }),
+      ...(readOnly ? [] : [tanstackStartCookies()]),
     ],
+  });
+  return auth;
+}
+function mailFailure(error: unknown): never {
+  throw new APIError("INTERNAL_SERVER_ERROR", {
+    message:
+      error instanceof MailError
+        ? error.message
+        : "Die E-Mail konnte nicht gesendet werden.",
   });
 }
 let auth: ReturnType<typeof createAuth> | undefined;
-export async function getAuth() {
+let readOnlyAuth: ReturnType<typeof createAuth> | undefined;
+export async function getAuth(readOnly = false) {
   const runtime = await getRuntime();
+  if (readOnly) {
+    readOnlyAuth ??= createAuth(runtime, true);
+    return readOnlyAuth;
+  }
   auth ??= createAuth(runtime);
   return auth;
 }
-export async function sessionActor(headers: Headers, revalidate = false) {
-  const auth = await getAuth();
+export async function sessionIdentity(
+  headers: Headers,
+  revalidate = false,
+  readOnly = false,
+) {
+  const runtime = await getRuntime();
+  const auth = await getAuth(readOnly);
   const session = await auth.api.getSession({
     headers,
-    query: revalidate
-      ? { disableCookieCache: true, disableRefresh: true }
-      : undefined,
+    query:
+      revalidate || readOnly
+        ? { disableCookieCache: true, disableRefresh: true }
+        : undefined,
   });
   if (!session) return null;
-  const { db, bus } = await getRuntime();
+  const { db, bus } = runtime;
   if (await loginRemoved(db, session.user.email)) return null;
-  return provisionActor(db, session.user, bus);
+  const actor = readOnly
+    ? await actorForUser(db, session.user.id)
+    : await provisionActor(db, session.user, bus, (tx) =>
+        admitted(tx, session.user.email),
+      ).catch((error: unknown) => {
+        if (error instanceof OpError && error.code === "forbidden") return null;
+        throw error;
+      });
+  if (!actor) return null;
+  const { id, token } = session.session;
+  return {
+    actor,
+    async revalidateCredential(tx: Db) {
+      const [current] = await tx
+        .select({ actor: schema.actor })
+        .from(schema.session)
+        .innerJoin(schema.actor, eq(schema.actor.userId, schema.session.userId))
+        .where(
+          and(
+            eq(schema.session.id, id),
+            eq(schema.session.token, token),
+            gt(schema.session.expiresAt, sql`clock_timestamp()`),
+          ),
+        )
+        .for("share", { of: schema.session });
+      return current?.actor ?? null;
+    },
+  };
+}
+
+/**
+ * The referrer policy of pages whose address carries a token: the address
+ * never leaves Zack's origin. Not no-referrer: under that policy a browser
+ * sends `Origin: null` with the page's form POST, and the origin check would
+ * refuse the person's own click.
+ */
+export const tokenReferrer = "same-origin";
+const privateHeaders = {
+  "referrer-policy": tokenReferrer,
+  "cache-control": "no-store",
+};
+/** For pages whose address carries a token: never sent on, never cached. */
+export function privatePage() {
+  setResponseHeaders(new Headers(privateHeaders));
+}
+
+/**
+ * What the welcome page shows about an invitation link. Its server function
+ * can be called on its own, so the answer carries the private headers too.
+ */
+export async function welcomeInvitation(token: string) {
+  privatePage();
+  const { db } = await getRuntime();
+  const invitation = await peekInvitation(db, token);
+  return (
+    invitation && {
+      inviter: invitation.inviter,
+      language: invitation.language,
+      expired: invitation.expired,
+      email: invitation.email,
+    }
+  );
+}
+function readCookie(request: Request, name: string) {
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+}
+const sameValue = (a: string, b: string) =>
+  a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+/** Form posts count only from Zack's own pages. */
+function sameOrigin(request: Request) {
+  const site = new URL(process.env.BETTER_AUTH_URL ?? request.url).origin;
+  return request.headers.get("origin") === site;
+}
+
+/** Whether this browser asked for this link, within the last five minutes. */
+async function linkBound(request: Request, token: string) {
+  const secret = readCookie(request, linkCookie());
+  if (!token || !secret) return false;
+  const { db } = await getRuntime();
+  const row = await db.query.verification.findFirst({
+    where: and(
+      eq(schema.verification.identifier, linkKey(token)),
+      gt(schema.verification.expiresAt, new Date()),
+    ),
+  });
+  return !!row && sameValue(row.value, digest(secret));
+}
+
+/**
+ * GET /login/link only shows a page: a button for the browser that asked,
+ * a pointer to the code anywhere else. Reading it uses nothing.
+ */
+export async function linkState(request: Request, token: string) {
+  privatePage();
+  return { bound: await linkBound(request, token) };
+}
+
+/**
+ * POST /login/link from the landing page's button: signs in once, and only
+ * the browser that asked. A fetch of the mailed address (a scanner, a
+ * preview, even in that browser) is a GET and returns null here.
+ */
+export async function linkSignIn(request: Request) {
+  if (request.method !== "POST") return null;
+  if (!sameOrigin(request)) return new Response("Forbidden", { status: 403 });
+  const form = await request.formData().catch(() => null);
+  const token = String(form?.get("token") ?? "");
+  const next = safeNext(String(form?.get("next") ?? "/"));
+  const expired = `/login?link=abgelaufen${next === "/" ? "" : `&next=${encodeURIComponent(next)}`}`;
+  const clear = `${linkCookie()}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secureCookies() ? "; Secure" : ""}`;
+  const headers = new Headers(privateHeaders);
+  headers.append("set-cookie", clear);
+  // Claiming the binding and checking it is one statement, so two clicks
+  // racing each other cannot both get through.
+  const secret = readCookie(request, linkCookie());
+  const { db } = await getRuntime();
+  const claimed =
+    token && secret
+      ? await db
+          .delete(schema.verification)
+          .where(
+            and(
+              eq(schema.verification.identifier, linkKey(token)),
+              eq(schema.verification.value, digest(secret)),
+              gt(schema.verification.expiresAt, new Date()),
+            ),
+          )
+          .returning({ id: schema.verification.id })
+      : [];
+  if (!claimed.length) {
+    headers.set("location", expired);
+    return new Response(null, { status: 303, headers });
+  }
+  const response = await (await getAuth()).api.magicLinkVerify({
+    query: { token, callbackURL: next, errorCallbackURL: expired },
+    headers: request.headers,
+    asResponse: true,
+  });
+  for (const [key, value] of response.headers)
+    if (key === "set-cookie") continue;
+    else headers.set(key, value);
+  for (const cookie of response.headers.getSetCookie())
+    headers.append("set-cookie", cookie);
+  for (const [key, value] of Object.entries(privateHeaders))
+    headers.set(key, value);
+  return new Response(null, { status: 303, headers });
+}
+
+/**
+ * Signs in as an allowed address without a mail: mints a link token through
+ * the magic-link plugin, captures it and uses it at once.
+ */
+async function signInAs(
+  email: string,
+  name: string,
+  headers: Headers,
+  next: string,
+) {
+  const auth = await getAuth();
+  const id = randomUUID();
+  let token = "";
+  captures.set(id, (value) => {
+    token = value;
+  });
+  try {
+    await auth.api.signInMagicLink({
+      body: { email, name, callbackURL: next, metadata: { capture: id } },
+      headers,
+    });
+  } finally {
+    captures.delete(id);
+  }
+  return auth.api.magicLinkVerify({
+    query: { token, callbackURL: next, errorCallbackURL: "/login" },
+    headers,
+    asResponse: true,
+  });
+}
+
+/**
+ * POST /willkommen from the welcome page's button: uses the invitation link
+ * once and signs the person in. A scanner's GET of the mailed link only reads
+ * the page. Expired links fall back to the normal sign-in for that address.
+ */
+export async function invitationSignIn(request: Request) {
+  // Browsers send Origin on every form POST; a post without one is not the
+  // welcome page's button.
+  if (!sameOrigin(request)) return new Response("Forbidden", { status: 403 });
+  const form = await request.formData().catch(() => null);
+  const token = String(form?.get("token") ?? "");
+  const { db } = await getRuntime();
+  const invitation = await redeemInvitation(db, token);
+  const redirect = (location: string) =>
+    new Response(null, {
+      status: 303,
+      headers: { location, ...privateHeaders },
+    });
+  if (invitation.status === "expired")
+    return redirect(
+      `/login?einladung=abgelaufen&email=${encodeURIComponent(invitation.email)}`,
+    );
+  if (invitation.status === "invalid")
+    return redirect("/login?einladung=ungueltig");
+  try {
+    const response = await signInAs(
+      invitation.email,
+      invitation.name,
+      request.headers,
+      "/",
+    );
+    const headers = new Headers(response.headers);
+    for (const [key, value] of Object.entries(privateHeaders))
+      headers.set(key, value);
+    return new Response(null, { status: 303, headers });
+  } catch {
+    return redirect("/login?einladung=ungueltig");
+  }
 }

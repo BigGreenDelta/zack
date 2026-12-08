@@ -55,7 +55,7 @@ pub fn team(state: &State, look: Look) -> El {
             .min_h(0.0)
             .child(header("Team", Some(lede), Some(browser_button())))
             .child(scroller("team-grid").gap(14.0)
-                .children(super::task_detail::run_section(state, state.active_runs.as_ref(), true))
+                .children(state.area_on("runner").then(|| super::task_detail::run_section(state, state.active_runs.as_ref(), true)).flatten())
                 .child(row().w_full().px(8.0).gap(16.0).items_start().child(left).child(right))),
     )
 }
@@ -104,7 +104,7 @@ fn task_line(state: &State, task: &Task, note: Option<(&str, Color)>) -> El {
     if let Some((note, color)) = note {
         line = line.child(label(note, META, color).truncate());
     }
-    line
+    super::context::task(line, task)
 }
 
 fn person_card(state: &State, person: &Actor, look: Look) -> El {
@@ -183,8 +183,16 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
             Some(task) => nested.child(task_line(state, task, None)),
             None => nested.child(label("Wartet auf Arbeit.", META, text_2()).pl(34.0)),
         };
-        card = card.child(nested);
+        card = card.child(super::agents::context_menu(nested, agent));
     }
     let _ = look;
-    card
+    let id = person.id.clone();
+    let live_id = id.clone();
+    super::context::with_checked_menu(
+        card.key(format!("person-{id}")).focusable(true).label(person.display()),
+        move |s| s.model.data.as_ref().is_some_and(|data| {
+            data.actors.iter().any(|actor| actor.id == live_id && !actor.agent())
+        }),
+        move |_| super::context::references(id.clone(), "/team".into()).into(),
+    )
 }

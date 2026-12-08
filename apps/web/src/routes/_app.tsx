@@ -8,7 +8,9 @@ import {
 } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { ApiError } from "../lib/api";
+import { renewPushOnLaunch } from "../settings/push-device";
 import { AppShell } from "../shell/AppShell";
+import { areasQuery, placeArea, usePlaceVisible } from "../shell/areas";
 import { shellQueries } from "../shell/data";
 import { taskQuery } from "../tasks/queries";
 
@@ -30,6 +32,10 @@ export const Route = createFileRoute("/_app")({
         ...shellQueries.me,
         staleTime: Infinity,
       });
+      const area = placeArea(location.pathname);
+      const areas = await context.queryClient.query(areasQuery);
+      if (area && areas.some((item) => item.id === area && !item.enabled))
+        throw redirect({ to: "/" });
     } catch (error) {
       if (error instanceof ApiError && error.code === "unauthorized") {
         // An unknown address is not worth signing in for.
@@ -55,6 +61,13 @@ export const Route = createFileRoute("/_app")({
 function AppRoute() {
   const router = useRouter();
   const client = useQueryClient();
+  const visible = usePlaceVisible()(router.state.location.pathname);
+  useEffect(() => {
+    if (!visible) void router.navigate({ to: "/", replace: true });
+  }, [router, visible]);
+  useEffect(() => {
+    void renewPushOnLaunch().catch(() => undefined);
+  }, []);
   // A page restored from the back/forward cache may belong to a session that
   // has ended since: check it again, which sends a signed-out visitor to /login.
   useEffect(() => {
@@ -69,9 +82,5 @@ function AppRoute() {
     window.addEventListener("pageshow", onShow);
     return () => window.removeEventListener("pageshow", onShow);
   }, [client, router]);
-  return (
-    <AppShell>
-      <Outlet />
-    </AppShell>
-  );
+  return <AppShell>{visible && <Outlet />}</AppShell>;
 }

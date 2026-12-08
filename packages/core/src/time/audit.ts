@@ -30,6 +30,7 @@ import {
   entryView,
   filterFields,
   queryEntries,
+  revision,
 } from "./entries.ts";
 import { period, periodFields } from "./workflow.ts";
 
@@ -518,6 +519,8 @@ export const audit = defineOp({
       from,
       to,
       timezone: timezone(ctx),
+      /** For one person's week: pass to time.approve with these findings. */
+      revision: revision(entries),
       findings: matching
         ? findings.filter(({ entries }) =>
             entries.some((id) => matching.has(id)),
@@ -528,6 +531,7 @@ export const audit = defineOp({
 });
 export const overview = defineOp({
   name: "time.overview",
+  mcp: "code-only",
   kind: "read",
   summary: "Get the owner dashboard's time, capacity, billing and approvals.",
   input: z.strictObject(periodFields),

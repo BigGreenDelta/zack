@@ -2,6 +2,7 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { opQuery } from "../lib/api";
 import type { Actor, Project, Tier } from "../tasks/model";
+import { isTimeRecord } from "../time/inbox-records";
 import { projectHues } from "../ui/hue";
 
 /** Queries every page of the shell needs; prefetched by the `_app` loader. */
@@ -9,7 +10,7 @@ export const shellQueries = {
   me: opQuery("me", {}),
   actors: opQuery("actor.list", {}),
   projects: opQuery("project.list", {}),
-  inbox: opQuery("inbox.list", {}),
+  inbox: opQuery("inbox.list", { includeAllKinds: true }),
 };
 
 export function useMe() {
@@ -71,5 +72,6 @@ export function useProjects() {
 
 export function useInboxCount() {
   const { data } = useQuery(shellQueries.inbox);
-  return data?.length ?? 0;
+  // Noted time records (a returned week, a runaway timer) are not counted.
+  return data?.filter((item) => !isTimeRecord(item)).length ?? 0;
 }

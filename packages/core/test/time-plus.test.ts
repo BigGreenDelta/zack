@@ -212,7 +212,7 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   sentPushes.length = 0;
   await callOp(ctx(owner, "2026-06-02T07:30:00+02:00"), "sweep", {});
   expect(
-    (await callOp(ctx(member), "inbox.list", {})).filter(
+    (await callOp(ctx(member), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_reminder",
     ),
   ).toHaveLength(0);
@@ -220,7 +220,7 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   // 2. Weekend (Saturday 2026-06-06 11:00) -> no reminder.
   await callOp(ctx(owner, "2026-06-06T11:00:00+02:00"), "sweep", {});
   expect(
-    (await callOp(ctx(member), "inbox.list", {})).filter(
+    (await callOp(ctx(member), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_reminder",
     ),
   ).toHaveLength(0);
@@ -228,7 +228,7 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   // 3. Bavaria holiday (Fronleichnam 2026-06-04 11:00) -> no reminder for member (BY)!
   await callOp(ctx(owner, "2026-06-04T11:00:00+02:00"), "sweep", {});
   expect(
-    (await callOp(ctx(member), "inbox.list", {})).filter(
+    (await callOp(ctx(member), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_reminder",
     ),
   ).toHaveLength(0);
@@ -241,7 +241,7 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   });
   await callOp(ctx(owner, "2026-06-05T11:00:00+02:00"), "sweep", {});
   expect(
-    (await callOp(ctx(member), "inbox.list", {})).filter(
+    (await callOp(ctx(member), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_reminder",
     ),
   ).toHaveLength(0);
@@ -250,7 +250,7 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   // At 09:20 (only 20m after 09:00) -> too early, no reminder.
   await callOp(ctx(owner, "2026-06-08T09:20:00+02:00"), "sweep", {});
   expect(
-    (await callOp(ctx(member), "inbox.list", {})).filter(
+    (await callOp(ctx(member), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_reminder",
     ),
   ).toHaveLength(0);
@@ -263,7 +263,7 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
   await new Promise((r) => setTimeout(r, 30));
   // A reminder is a push only, never an Inbox item.
   expect(
-    (await callOp(ctx(member), "inbox.list", {})).filter(
+    (await callOp(ctx(member), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_reminder",
     ),
   ).toHaveLength(0);
@@ -302,7 +302,7 @@ it("sends no-timer reminders only in working hours, skips nights/weekends/holida
     { task: task.num },
   );
   expect(
-    (await callOp(ctx(member), "inbox.list", {})).filter(
+    (await callOp(ctx(member), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_reminder",
     ),
   ).toHaveLength(0);
@@ -346,7 +346,7 @@ it("detects runaway timers past cut-off or long-run limit and resolves keep, cut
   await callOp(ctx(owner, "2026-06-09T20:15:00+02:00"), "sweep", {});
   await new Promise((r) => setTimeout(r, 30));
   expect(
-    (await callOp(ctx(owner), "inbox.list", {})).filter(
+    (await callOp(ctx(owner), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_runaway",
     ),
   ).toHaveLength(1);
@@ -368,7 +368,7 @@ it("detects runaway timers past cut-off or long-run limit and resolves keep, cut
     },
   );
   expect(
-    (await callOp(ctx(owner), "inbox.list", {})).filter(
+    (await callOp(ctx(owner), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_runaway",
     ),
   ).toHaveLength(0);
@@ -797,7 +797,7 @@ it("warns owner once at 75, 90 and 100 percent for hours and money budgets, incl
   expect(memberBudgets.projects[0]).not.toHaveProperty("budgetCents");
 
   const budgetInbox = async () =>
-    (await callOp(ctx(owner), "inbox.list", {})).filter(
+    (await callOp(ctx(owner), "inbox.list", { includeAllKinds: true })).filter(
       (i) => i.kind === "time_budget" && i.meta?.projectSlug === "retainer",
     );
 
@@ -946,6 +946,14 @@ it("proposes day entries from tasks, comments, supervised agent runs, meetings a
       runner: "test-runner",
     },
   );
+  await callOp(ctx(memberAgent, `${day}T13:06:00+02:00`), "task.stand", {
+    id: `Z-${t3.num}`,
+    goal: "Tippfehler in der Doku",
+    done: "Korrigiert",
+    next: "Nichts",
+    where: "Doku",
+    open: "Nichts",
+  });
   await callOp(ctx(memberAgent, `${day}T13:06:30+02:00`), "run.finish", {
     id: run.id,
     runner: "test-runner",

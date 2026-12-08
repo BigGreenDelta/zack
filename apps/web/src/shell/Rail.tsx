@@ -2,7 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useSignOut } from "../lib/auth-client";
+import { buildLabel } from "../lib/build-info";
+import {
+  desktopDownloadLabel,
+  getDesktopRelease,
+  useDesktopPlatform,
+} from "../lib/desktop-release";
 import { openSettings } from "../settings/Settings";
+import { copyVersion } from "../settings/VersionLine";
 import { type Project, tierLabel, tiers } from "../tasks/model";
 import { ShellTimer } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
@@ -10,6 +17,7 @@ import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import {
   IconChevron,
+  IconCopy,
   IconDownload,
   IconKeyboard,
   IconLogout,
@@ -23,6 +31,7 @@ import { Kbd } from "../ui/Kbd";
 import { Menu } from "../ui/Menu";
 import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
+import { usePlaceVisible } from "./areas";
 import { shellQueries, useInboxCount, useMe, useProjects } from "./data";
 import { type NavItem, navGroups } from "./nav";
 import { useNewTask } from "./new-task";
@@ -216,10 +225,19 @@ function CurrentUser() {
   const signOut = useSignOut();
   const navigate = useNavigate();
   const { setHelpOpen } = useShell();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const platform = useDesktopPlatform();
+  const { data: release } = useQuery({
+    queryKey: ["desktop-release"],
+    queryFn: () => getDesktopRelease(),
+    enabled: menuOpen && platform !== null,
+  });
+  const version = platform ? release?.platforms[platform]?.version : undefined;
   return (
     <Menu
       align="start"
       label="Konto"
+      onOpenChange={setMenuOpen}
       trigger={
         <button
           type="button"
@@ -234,6 +252,12 @@ function CurrentUser() {
       }
       items={[
         {
+          id: "desktop-download",
+          label: desktopDownloadLabel(version),
+          icon: <IconDownload />,
+          onSelect: () => void navigate({ to: "/desktop-app" }),
+        },
+        {
           label: "Einstellungen",
           icon: <IconSettings />,
           onSelect: openSettings,
@@ -244,16 +268,17 @@ function CurrentUser() {
           shortcut: "help",
           onSelect: () => setHelpOpen(true),
         },
-        {
-          label: "Desktop-App",
-          icon: <IconDownload />,
-          onSelect: () => void navigate({ to: "/desktop-app" }),
-        },
         "separator",
         {
           label: "Abmelden",
           icon: <IconLogout />,
           onSelect: signOut,
+        },
+        "separator",
+        {
+          label: `Zack ${buildLabel}`,
+          icon: <IconCopy />,
+          onSelect: () => void copyVersion(),
         },
       ]}
     />
@@ -327,6 +352,7 @@ export function Rail({
   inDrawer?: boolean;
   onTimer?: () => void;
 }) {
+  const visible = usePlaceVisible();
   const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
   return (
@@ -405,21 +431,23 @@ export function Rail({
               </h2>
             )}
             <ul className="flex min-h-0 flex-col rail-collapsed:items-center">
-              {group.items.map((item) => (
-                <li
-                  key={item.to}
-                  className={cx(
-                    "relative",
-                    item.tree ? "flex min-h-0 flex-col" : "shrink-0",
-                  )}
-                >
-                  <NavLink
-                    item={item}
-                    count={item.to === "/inbox" ? inbox : undefined}
-                  />
-                  {item.tree && <ProjectTree />}
-                </li>
-              ))}
+              {group.items
+                .filter((item) => visible(item.to))
+                .map((item) => (
+                  <li
+                    key={item.to}
+                    className={cx(
+                      "relative",
+                      item.tree ? "flex min-h-0 flex-col" : "shrink-0",
+                    )}
+                  >
+                    <NavLink
+                      item={item}
+                      count={item.to === "/inbox" ? inbox : undefined}
+                    />
+                    {item.tree && <ProjectTree />}
+                  </li>
+                ))}
             </ul>
           </section>
         ))}

@@ -17,7 +17,9 @@ const THRESHOLD: f32 = 96.0;
 
 pub fn view(state: &State, look: Look) -> El {
     let cards = state.model.inbox();
-    let waiting = cards.len();
+    let review = state.model.data.as_ref().and_then(|data| data.area_review.clone());
+    let has_review = review.is_some();
+    let waiting = cards.len() + usize::from(has_review);
     let mut squares = row().gap(4.0).pb(6.0);
     for index in 0..waiting.min(12) {
         squares = squares.child(
@@ -27,10 +29,12 @@ pub fn view(state: &State, look: Look) -> El {
                 .border(1.0, Color::WHITE.alpha(0.12)),
         );
     }
-    let lede = match waiting {
-        0 => "Nichts wartet auf dich.".to_string(),
-        1 => "1 wartet auf dich".into(),
-        n => format!("{n} warten auf dich"),
+    let newer = state.model.data.as_ref().map_or(0, |data| data.newer_inbox_items);
+    let lede = match (waiting, newer) {
+        (0, 0) => "Nichts wartet auf dich.".to_string(),
+        (0, _) => "Keine Karten in dieser Version sichtbar.".into(),
+        (1, _) => "1 wartet auf dich".into(),
+        (n, _) => format!("{n} warten auf dich"),
     };
     let head = header("Inbox", Some(lede), Some(squares));
     let mut column = col()
@@ -39,9 +43,31 @@ pub fn view(state: &State, look: Look) -> El {
         .max_w(WIDTH + 32.0)
         .grow(1.0)
         .min_h(0.0)
-        .child(head)
-        .children(super::time::inbox_time(state));
+        .child(head);
+    if let Some(id) = review {
+        let dismiss = ghost("review-areas-dismiss", "Erledigt", None, move |state, tx| {
+            state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
+        }).disabled(state.pending.is_some());
+        column = column.child(col().w_full().gap(10.0).padding(20.0)
+            .child(label("Bereiche prüfen", PANEL, text_1()))
+            .child(label("Wir empfehlen Zeit, Wiki, Ideen und Agent-Ausführung. Die übrigen Bereiche kannst du in den Einstellungen ausschalten.", BODY, text_2()).wrap())
+            .child(row().gap(8.0)
+                .child(ghost("review-areas-settings", "Einstellungen öffnen", None, State::open_settings))
+                .child(dismiss)));
+    }
+    if newer > 0 {
+        let notice = if newer == 1 {
+            "1 Karte braucht eine neuere Version.".into()
+        } else {
+            format!("{newer} Karten brauchen eine neuere Version.")
+        };
+        column = column.child(row().px(16.0).pb(8.0).child(label(notice, META, text_2())));
+    }
+    column = column.children(super::time::inbox_time(state));
     let Some(item) = cards.first().copied() else {
+        if (has_review || newer > 0) && state.flight.is_none() && state.undo.is_none() {
+            return wrap(column);
+        }
         let mut empty = super::empty("Alles erledigt.", "inbox-empty");
         if let Some(flight) = &state.flight {
             empty = col()
@@ -57,7 +83,7 @@ pub fn view(state: &State, look: Look) -> El {
     // The card sits in the flow and sizes the stack; the cards behind it peek out underneath.
     let mut stack = col().key("inbox-stack").w_full().min_h(0.0).shrink().px(16.0).pb(26.0);
     for (depth, inset) in [(2usize, 32.0), (1, 16.0)] {
-        if waiting > depth {
+        if cards.len() > depth {
             stack = stack.child(tile(
                 el().pin(Some(16.0 + inset), Some(0.0), Some(16.0 + inset), Some(26.0 - inset * 0.8))
                     .radius(26.0),
@@ -78,7 +104,11 @@ pub fn view(state: &State, look: Look) -> El {
                 .springs(SpringPair::new(Spring::new(0.34, 0.18), Spring::NONE)),
         );
     }
-    stack = stack.child(card);
+    let id = item.id.clone();
+    stack = stack.child(super::context::with_menu(
+        card.focusable(true).role("group").label("Inbox-Eintrag"),
+        move |state| context_items(state, &id),
+    ));
     if let Some(flight) = &state.flight {
         stack = stack.child(outgoing(state, flight));
     }
@@ -108,6 +138,66 @@ pub fn view(state: &State, look: Look) -> El {
     }
     column = column.child(stack).child(actions).child(hints);
     wrap(column)
+}
+
+pub(super) fn context_items(state: &State, id: &str) -> Vec<super::context::Item> {
+    use super::context::{Item, references};
+    let Some(item) = state.card().filter(|item| item.id == id) else {
+        return vec![];
+    };
+    let mut items = Vec::new();
+    if let Some(task) = &item.task {
+        let num = task.num;
+        items.push(Item::new("Aufgabe öffnen", move |s, tx| {
+            s.open_task(num, tx)
+        }));
+    }
+    if state.pending.is_none() {
+        let actions = [
+            InboxAction::Accept,
+            InboxAction::Later,
+            InboxAction::Pass(None),
+        ];
+        for action in actions {
+            if let Some(label) = inbox_label(item, &action) {
+                items.push(menu_action(id, label, action));
+            }
+        }
+        if item.kind == InboxKind::Answer
+            && let Some(options) = item.task.as_ref().and_then(|task| task.options.as_ref())
+        {
+            for (index, option) in options.iter().take(4).enumerate() {
+                let (id, option) = (id.to_owned(), option.clone());
+                items.push(Item::new(format!("Antwort: {option}"), move |s, tx| {
+                    if s.card()
+                        .filter(|item| item.id == id)
+                        .and_then(|item| item.task.as_ref())
+                        .and_then(|task| task.options.as_ref())
+                        .and_then(|options| options.get(index))
+                        == Some(&option)
+                    {
+                        s.inbox_action_for(Some(&id), InboxAction::Answer(index), tx);
+                    }
+                }));
+            }
+        }
+    }
+    let path = item
+        .task
+        .as_ref()
+        .map_or_else(|| "/inbox".into(), |task| format!("/inbox?t={}", task.num));
+    items.extend(references(id.to_owned(), path));
+    if let Some(label) = inbox_label(item, &InboxAction::Drop).filter(|_| state.pending.is_none()) {
+        items.push(menu_action(id, label, InboxAction::Drop).danger());
+    }
+    items
+}
+
+fn menu_action(id: &str, label: impl Into<String>, action: InboxAction) -> super::context::Item {
+    let id = id.to_owned();
+    super::context::Item::new(label, move |s, tx| {
+        s.inbox_action_for(Some(&id), action.clone(), tx);
+    })
 }
 
 fn wrap(column: El) -> El {

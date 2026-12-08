@@ -8,8 +8,10 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
+import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
+import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
 
@@ -38,6 +40,7 @@ export class EventBus {
 
 const tables = {
   actor: s.actor,
+  workspace_area: s.workspaceArea,
   removed_login: s.removedLogin,
   api_token: s.apiToken,
   project: s.project,
@@ -47,11 +50,13 @@ const tables = {
   task_link: s.taskLink,
   doc: s.doc,
   doc_version: s.docVersion,
+  doc_pin: s.docPin,
   timeline: s.timelineEntry,
   source: s.source,
   file: s.file,
   push_subscription: s.pushSubscription,
   agent_run: s.agentRun,
+  worker: s.worker,
   client: s.client,
   time_settings: s.timeSettings,
   time_entry: s.timeEntry,
@@ -78,6 +83,11 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  workspace_setting: s.workspaceSetting,
+  ai_tier: s.aiTier,
+  request: s.request,
+  request_secret: s.requestSecret,
+  invitation: s.invitation,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -108,6 +118,24 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     return rest;
   }
   if (entity === "push_subscription") return { id: row.id };
+  if (entity === "agent_run") {
+    const {
+      resumeAnswer: _answer,
+      outputTail: _output,
+      turnLeaseId: _lease,
+      ...rest
+    } = row;
+    return rest;
+  }
+  if (entity === "request_secret") {
+    const { sealed: _sealed, ...rest } = row;
+    return rest;
+  }
+  // A restored invitation must not revive its link: send it again instead.
+  if (entity === "invitation") {
+    const { tokenHash: _tokenHash, ...rest } = row;
+    return rest;
+  }
   if (entity === "file") {
     const { data: _data, ...rest } = row;
     return rest;
@@ -117,6 +145,21 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
 
 export class Audit {
   private changes: s.Change[] = [];
+  private areas?: ReturnType<typeof readAreas>;
+
+  private guard(
+    entity: Entity,
+    before: s.Snapshot | null,
+    after: s.Snapshot | null,
+  ) {
+    return requireRecordChange(
+      this.db,
+      () => (this.areas ??= readAreas(this.db)),
+      entity,
+      before,
+      after,
+    );
+  }
   readonly events: LiveEvent[] = [];
   readonly eventIds: string[] = [];
 
@@ -141,6 +184,7 @@ export class Audit {
       .insert(table)
       .values({ createdAt: this.identity.at, ...values })
       .returning();
+    await this.guard(entity, null, row);
     this.remember(entity, null, row);
     return row as Row<E>;
   }
@@ -157,6 +201,7 @@ export class Audit {
       .set(values)
       .where(eq(table.id, String(before.id)))
       .returning();
+    await this.guard(entity, before, after);
     this.remember(entity, before, after, irreversible);
     return after as Row<E>;
   }
@@ -167,6 +212,7 @@ export class Audit {
     irreversible = false,
   ) {
     const table: Identifiable = tables[entity];
+    await this.guard(entity, before, null);
     await this.db.delete(table).where(eq(table.id, String(before.id)));
     if (irreversible) {
       this.changes.push({
@@ -221,24 +267,32 @@ export class Audit {
       })
       .returning();
     this.eventIds.push(record.id);
-    const taskId = (change.after ?? change.before)?.taskId;
     if (record.entity !== "idea_round_vote") {
-      this.events.push({
-        entity: record.entity,
-        id: record.entityId,
-        op: record.op,
-        actorId: record.actorId,
-        ...(typeof taskId === "string" ? { taskId } : {}),
-        ...(this.changes.some(
-          (item) =>
-            (item.entity === "actor" &&
-              (!item.after || Boolean(item.after.disabledAt))) ||
-            (item.entity === "api_token" &&
-              (!item.after || Boolean(item.after.revokedAt))),
-        )
-          ? { accessChanged: true }
-          : {}),
-      });
+      const wake = [
+        change,
+        ...this.changes.filter(
+          (other) => other !== change && other.entity === "request",
+        ),
+      ];
+      const accessChanged = this.changes.some(
+        (item) =>
+          (item.entity === "actor" &&
+            (!item.after || Boolean(item.after.disabledAt))) ||
+          (item.entity === "api_token" &&
+            (!item.after || Boolean(item.after.revokedAt))),
+      );
+      for (const item of wake) {
+        const { taskId, runId } = item.after ?? item.before ?? {};
+        this.events.push({
+          entity: item === change ? record.entity : "request",
+          id: item.id,
+          op: record.op,
+          actorId: record.actorId,
+          ...(typeof taskId === "string" ? { taskId } : {}),
+          ...(typeof runId === "string" ? { runId } : {}),
+          ...(accessChanged ? { accessChanged: true } : {}),
+        });
+      }
     }
     this.changes = [];
     return record;
@@ -264,6 +318,20 @@ export class Audit {
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
     if (change.irreversible) return;
+    await this.guard(entity, change.after, change.before);
+    if (
+      entity === "request" &&
+      change.after?.consumedAt &&
+      !change.before?.consumedAt
+    )
+      conflict("Consumed approval is irreversible.");
+    if (
+      entity === "request" &&
+      (change.before?.handoff || change.after?.handoff)
+    )
+      conflict("Manage handoffs through request operations.");
+    if (entity === "request_secret")
+      conflict("Credential delivery and expiry are irreversible.");
     if (entity === "push_subscription")
       conflict("Manage push devices through the push operations.");
     const table: Identifiable = tables[entity];
@@ -344,6 +412,7 @@ export class Audit {
       return;
     }
     const [row] = await this.db.insert(table).values(before).returning(columns);
+    await this.guard(entity, null, row);
     this.remember(entity, null, row);
   }
 }
@@ -470,6 +539,11 @@ export function publicSnapshot(value: s.Snapshot | null, money = false) {
     importRateCents: _importRate,
     importCostRateCents: _importCost,
     invoiceAmountCents: _invoiceAmount,
+    aiBudgetCents: _aiBudget,
+    aiTierModels: _aiPins,
+    aiNotices: _aiNotices,
+    aiProblem: _aiProblem,
+    aiProblemAt: _aiProblemAt,
     ...visible
   } = data;
   return visible;

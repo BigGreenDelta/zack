@@ -33,6 +33,7 @@ import {
   timezone,
   weekday,
 } from "./calendar.ts";
+import { checkRemovable } from "./deletion.ts";
 import { description, getEntry, viewEntries } from "./entries.ts";
 import { germanState, holidayOn, normalizeState } from "./holidays.ts";
 import { activeEntry, stopEntry } from "./mutations.ts";
@@ -492,6 +493,7 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
 
 const preferencesRead = defineOp({
   name: "time.preferences",
+  mcp: "code-only",
   kind: "read",
   summary:
     "Read a person's working hours, reminder, cut-off, long-run and holiday-state settings.",
@@ -518,6 +520,7 @@ const preferencesRead = defineOp({
 
 const preferencesUpdate = defineOp({
   name: "time.preferences_update",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Update working hours, no-timer reminders, daily cut-off, long-run alert or federal state.",
@@ -625,6 +628,7 @@ const preferencesUpdate = defineOp({
 
 const resolveRunaway = defineOp({
   name: "time.resolve_runaway",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Resolve a timer that ran past cut-off or long-run limit: keep running, cut at a time, or discard.",
@@ -718,7 +722,12 @@ const resolveRunaway = defineOp({
       return { decision, entry: view };
     }
 
-    // decision === "discard"
+    // decision === "discard": only a timer that ran away, by whoever may delete it.
+    if (!existingAlert && !runaway)
+      conflict(
+        "This timer is not running away. Stop it with time.stop or delete it with time.delete.",
+      );
+    await checkRemovable(ctx, [entry]);
     if (existingAlert) {
       await ctx.audit.remove("time_runaway_alert", existingAlert);
     }

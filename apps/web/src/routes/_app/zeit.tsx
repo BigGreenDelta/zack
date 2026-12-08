@@ -13,7 +13,7 @@ import { TimeSettingsButton } from "../../time/TimeSettings";
 import { WeekView } from "../../time/Week";
 import { PageTabs } from "../../ui/PageTabs";
 
-const tabs = [
+export const zeitTabs = [
   { id: "meine", label: "Meine Zeit" },
   { id: "team", label: "Team", owner: true },
   { id: "abrechnung", label: "Abrechnung", owner: true },
@@ -21,12 +21,12 @@ const tabs = [
 ] as const;
 // Links from before the redesign still land on the right surface.
 const legacy = ["tag", "woche", "kalender"] as const;
-export type TimeTab = (typeof tabs)[number]["id"] | (typeof legacy)[number];
+export type TimeTab = (typeof zeitTabs)[number]["id"] | (typeof legacy)[number];
 type TimeSearch = { tab?: TimeTab; week?: string; person?: string };
 
 export const Route = createFileRoute("/_app/zeit")({
   validateSearch: (search: Record<string, unknown>): TimeSearch => ({
-    tab: [...tabs.map(({ id }) => id), ...legacy].find(
+    tab: [...zeitTabs.map(({ id }) => id), ...legacy].find(
       (id) => id === search.tab,
     ),
     week:
@@ -50,7 +50,7 @@ function Zeit() {
   const today = timer?.today ?? localDate(new Date(), zone);
   const week = search.week ?? monday(today);
   const owner = me.role === "owner";
-  const visible = tabs.filter((item) => !("owner" in item) || owner);
+  const visible = zeitTabs.filter((item) => !("owner" in item) || owner);
   const tab = visible.find(({ id }) => id === search.tab)?.id ?? "meine";
   const setWeek = (next: string) => {
     void navigate({

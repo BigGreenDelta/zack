@@ -132,11 +132,7 @@ export function AssetsList({
                 Matrix
               </button>
             </fieldset>
-            <Link
-              className="asse-text-link"
-              to="/asse"
-              search={{ tab: "routinen" }}
-            >
+            <Link className="asse-text-link" to="/" search={{ routinen: true }}>
               <IconClock size={16} /> Routinen
             </Link>
           </div>

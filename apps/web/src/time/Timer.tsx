@@ -15,6 +15,7 @@ import {
 } from "react";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opQuery } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import type { TaskCard } from "../tasks/model";
@@ -54,7 +55,7 @@ type Timer = {
   /** Open the line (the `Shift+T` dialog), optionally with words in it. */
   openLine: (text?: string, day?: string) => void;
   continueEntry: (id: string) => void;
-  /** Start from a ready `time.start` input, e.g. what `time.parse` returned. */
+  /** Start from a ready `time.start` input, e.g. what `time.phrase` returned. */
   startInput: (input: OpInput<"time.start">, label?: string) => Promise<void>;
   /** Set when the running timer passed the cut-off or the long-run limit. */
   runaway: Runaway | null;
@@ -83,12 +84,13 @@ const clockQueries = new Set([
   "time.overview",
 ]);
 
-function useTimerStatus(zone: string) {
+function useTimerStatus(zone: string, enabled: boolean) {
   const client = useQueryClient();
   const { data, refetch } = useQuery({
     queryKey: timerKey,
     // The cut-off and the long-run limit pass while the page sits open.
     refetchInterval: 60_000,
+    enabled,
     queryFn: async () => {
       const status = await op("time.status", {});
       return {
@@ -105,6 +107,7 @@ function useTimerStatus(zone: string) {
   const previousDay = useRef<string>(undefined);
   const clock = data?.clock;
   useEffect(() => {
+    if (!enabled) return;
     let alarm: ReturnType<typeof setTimeout>;
     function schedule() {
       if (!clock) return;
@@ -146,7 +149,7 @@ function useTimerStatus(zone: string) {
       window.removeEventListener("pageshow", resume);
       window.removeEventListener("focus", resume);
     };
-  }, [client, clock, refetch, zone]);
+  }, [client, clock, refetch, zone, enabled]);
   return {
     entry: data?.entry ?? null,
     runaway: data?.runaway ?? null,
@@ -159,8 +162,16 @@ export function TimeProvider({ children }: { children: ReactNode }) {
   const [quick, setQuick] = useState<{ text?: string; day?: string }>();
   const [confirm, setConfirm] = useState<TimerAction>();
   const [asking, setAsking] = useState(false);
-  const { config, zone } = useTimeSettings();
-  const { entry, runaway, clock, today } = useTimerStatus(zone);
+  const enabled = useAreaOn("time");
+  const { config, zone } = useTimeSettings(enabled);
+  const { entry, runaway, clock, today } = useTimerStatus(zone, enabled);
+  useEffect(() => {
+    if (!enabled) {
+      setQuick(undefined);
+      setAsking(false);
+      setConfirm(undefined);
+    }
+  }, [enabled]);
   const { write, busy } = useTimeWrite();
   const perform = useCallback(
     async (action: TimerAction, text?: string) => {
@@ -280,59 +291,63 @@ export function TimeProvider({ children }: { children: ReactNode }) {
     ],
   );
   return (
-    <TimeContext.Provider value={state}>
+    <TimeContext.Provider value={enabled ? state : undefined}>
       {children}
-      <TimerShortcut />
-      {entry && clock && (
-        <RunningTitle startedAt={entry.startedAt} clock={clock} />
-      )}
-      <Dialog
-        open={Boolean(quick)}
-        onOpenChange={(open) => !open && setQuick(undefined)}
-        title={quick?.text ? "Zeit erfassen" : "Woran arbeitest du?"}
-        placement="top"
-        className="overflow-visible"
-      >
-        {quick && (
-          <div className="p-4 pt-3">
-            <TimeLine
-              autoFocus
-              initial={quick.text}
-              day={quick.day}
-              onDone={() => setQuick(undefined)}
-            />
-          </div>
-        )}
-      </Dialog>
-      <Dialog
-        open={asking && Boolean(entry)}
-        onOpenChange={setAsking}
-        title="Was ist passiert?"
-        placement="top"
-      >
-        {asking && entry && (
-          <RunAway entry={entry} onDone={() => setAsking(false)} />
-        )}
-      </Dialog>
-      <Dialog
-        open={Boolean(confirm)}
-        onOpenChange={(open) => {
-          if (!open && !busy) setConfirm(undefined);
-        }}
-        title={confirm?.start ? "Timer wechseln" : "Timer stoppen"}
-      >
-        {confirm?.entry && (
-          <StopDescription
-            entry={confirm.entry}
-            switching={Boolean(confirm.start)}
-            busy={busy}
-            confirm={async (text) => {
-              await perform(confirm, text);
-              setConfirm(undefined);
+      {enabled && (
+        <>
+          <TimerShortcut />
+          {entry && clock && (
+            <RunningTitle startedAt={entry.startedAt} clock={clock} />
+          )}
+          <Dialog
+            open={Boolean(quick)}
+            onOpenChange={(open) => !open && setQuick(undefined)}
+            title={quick?.text ? "Zeit erfassen" : "Woran arbeitest du?"}
+            placement="top"
+            className="overflow-visible"
+          >
+            {quick && (
+              <div className="p-4 pt-3">
+                <TimeLine
+                  autoFocus
+                  initial={quick.text}
+                  day={quick.day}
+                  onDone={() => setQuick(undefined)}
+                />
+              </div>
+            )}
+          </Dialog>
+          <Dialog
+            open={asking && Boolean(entry)}
+            onOpenChange={setAsking}
+            title="Was ist passiert?"
+            placement="top"
+          >
+            {asking && entry && (
+              <RunAway entry={entry} onDone={() => setAsking(false)} />
+            )}
+          </Dialog>
+          <Dialog
+            open={Boolean(confirm)}
+            onOpenChange={(open) => {
+              if (!open && !busy) setConfirm(undefined);
             }}
-          />
-        )}
-      </Dialog>
+            title={confirm?.start ? "Timer wechseln" : "Timer stoppen"}
+          >
+            {confirm?.entry && (
+              <StopDescription
+                entry={confirm.entry}
+                switching={Boolean(confirm.start)}
+                busy={busy}
+                confirm={async (text) => {
+                  await perform(confirm, text);
+                  setConfirm(undefined);
+                }}
+              />
+            )}
+          </Dialog>
+        </>
+      )}
     </TimeContext.Provider>
   );
 }

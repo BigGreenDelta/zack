@@ -1,11 +1,18 @@
-import { type CSSProperties, useSyncExternalStore } from "react";
+import { useLocation } from "@tanstack/react-router";
+import {
+  type CSSProperties,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { Toaster as SonnerToaster, toast as sonner } from "sonner";
 import { Kbd } from "./Kbd";
 import { usePhone } from "./media";
 
 /**
- * Something docked at the bottom (the composer) is open: toasts move to the
- * top so they never cover its controls.
+ * Something docked at the bottom (the composer) is open: on phones toasts move
+ * to the top so they never cover its controls; on desktop toasts stay anchored
+ * at bottom-right clear of both the centred composer and top header actions.
  */
 let bottomTaken = 0;
 let panelOpen = 0;
@@ -22,9 +29,8 @@ export function takeBottom() {
   };
 }
 /**
- * The detail panel is open: on a wide screen toasts centre in the space left
- * of it; on a phone, where it fills the screen, they sit just above its
- * comment field, over content that scrolls, never over a control.
+ * The detail panel is open: on a wide screen toasts shift left of the 480 px
+ * panel; on a phone they sit just above its comment field.
  */
 export function takePanel() {
   panelOpen += 1;
@@ -39,12 +45,29 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
+const transientToasts = new Set<string | number>();
+
+function trackTransient(
+  id: string | number,
+  options?: { id?: string | number; duration?: number },
+) {
+  const isSourceProgress =
+    typeof options?.id === "string" && options.id.startsWith("source-");
+  if (!isSourceProgress && options?.duration !== Number.POSITIVE_INFINITY) {
+    transientToasts.add(id);
+  }
+  return id;
+}
+
 /**
- * The one toaster: a lens of glass at the bottom centre of the work surface
- * (right of the rail), above the phone dock.
+ * The one toaster: anchored bottom-right on desktop (away from the centred
+ * composer and top-right page actions), and above the dock on phones. Clears
+ * transient toasts on route navigation so stale notices never stick across pages.
  */
 export function Toaster() {
   const phone = usePhone();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const prevPath = useRef(pathname);
   const panel = useSyncExternalStore(
     subscribe,
     () => panelOpen > 0,
@@ -55,18 +78,36 @@ export function Toaster() {
     () => bottomTaken > 0,
     () => false,
   );
-  const top = docked;
+
+  useEffect(() => {
+    if (prevPath.current === pathname) return;
+    prevPath.current = pathname;
+    for (const id of transientToasts) sonner.dismiss(id);
+    transientToasts.clear();
+    newestUndo = undefined;
+  }, [pathname]);
+
+  const topOnPhone = phone && docked;
   return (
     <SonnerToaster
-      position={top ? "top-center" : "bottom-center"}
-      offset={24}
-      mobileOffset={top ? { top: 16 } : { bottom: panel && phone ? 76 : 108 }}
+      position={
+        topOnPhone ? "top-center" : phone ? "bottom-center" : "bottom-right"
+      }
+      offset={
+        phone
+          ? 16
+          : {
+              bottom: 24,
+              right: panel ? 514 : 24,
+            }
+      }
+      mobileOffset={
+        topOnPhone ? { top: 16 } : { bottom: panel && phone ? 76 : 108 }
+      }
       gap={8}
-      // Sonner's list is as wide as the toast, so the toast is centred too.
       style={
         {
-          "--width": "420px",
-          // The panel is 480 px wide plus its 10 px margin.
+          "--width": "344px",
           "--toast-room": panel ? "490px" : "0px",
         } as CSSProperties
       }
@@ -75,10 +116,10 @@ export function Toaster() {
         unstyled: true,
         classNames: {
           toast:
-            "glass-float flex min-h-11 w-[min(420px,calc(100vw-32px))] items-center gap-3 rounded-[22px] bg-[rgb(24_28_48/0.82)] py-1.5 pr-1.5 pl-[18px] text-[14.5px] font-medium text-text",
+            "glass-float flex min-h-11 w-[min(344px,calc(100vw-32px))] items-center gap-3 rounded-[22px] bg-[rgb(24_28_48/0.86)] py-1.5 pr-1.5 pl-[18px] text-[14.5px] font-medium text-text",
           content: "min-w-0 flex-1 py-1",
           title: "font-medium",
-          description: "font-normal text-text-2",
+          description: "truncate font-normal text-text-2",
           actionButton:
             "press ml-auto inline-flex h-8 shrink-0 items-center gap-2 rounded-full bg-fill-3 px-3 text-meta font-semibold text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.16)] hover-fine:bg-white/20",
           error:
@@ -105,21 +146,42 @@ export function undoToast(message: string, undo: () => void) {
     ran = true;
     if (newestUndo?.run === run) newestUndo = undefined;
     sonner.dismiss(id);
+    transientToasts.delete(id);
     undo();
   };
-  const id = sonner(message, {
-    duration: 6000,
-    action: {
-      label: (
-        <>
-          Rückgängig <Kbd shortcut="undo" />
-        </>
-      ),
-      onClick: run,
-    },
-  });
+  const id = trackTransient(
+    sonner(message, {
+      duration: 6000,
+      action: {
+        label: (
+          <>
+            Rückgängig <Kbd shortcut="undo" />
+          </>
+        ),
+        onClick: run,
+      },
+    }),
+  );
   newestUndo = { run, expires: Date.now() + 6000 };
   return id;
 }
 
-export const toast = sonner;
+const wrappedToast = Object.assign(
+  (...args: Parameters<typeof sonner>) =>
+    trackTransient(sonner(...args), args[1]),
+  sonner,
+  {
+    success: (...args: Parameters<typeof sonner.success>) =>
+      trackTransient(sonner.success(...args), args[1]),
+    error: (...args: Parameters<typeof sonner.error>) =>
+      trackTransient(sonner.error(...args), args[1]),
+    info: (...args: Parameters<typeof sonner.info>) =>
+      trackTransient(sonner.info(...args), args[1]),
+    warning: (...args: Parameters<typeof sonner.warning>) =>
+      trackTransient(sonner.warning(...args), args[1]),
+    message: (...args: Parameters<typeof sonner.message>) =>
+      trackTransient(sonner.message(...args), args[1]),
+  },
+) as typeof sonner;
+
+export const toast = wrappedToast;
