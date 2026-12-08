@@ -33,6 +33,12 @@ impl Settings {
 }
 
 impl State {
+    pub fn settings_dirty(&self) -> bool {
+        self.settings.as_ref().zip(self.model.data.as_ref()).is_some_and(|(form, data)| {
+            form.name.text != data.me.name || form.handle.text != data.me.handle
+        })
+    }
+
     pub fn open_settings(&mut self, tx: &mut Tx) {
         let Some(data) = self.model.data.as_ref() else {
             return;
@@ -271,6 +277,7 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
+        .child(super::update::settings_line(state))
         .child(
             col()
                 .w_full()
