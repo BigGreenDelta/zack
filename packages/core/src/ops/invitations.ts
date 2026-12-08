@@ -152,6 +152,8 @@ async function openInvitation(ctx: RunContext, address: string) {
 
 const create = defineOp({
   name: "invite.create",
+  // Owner and human only: agents are refused, so their discovery skips it.
+  mcp: "code-only",
   summary:
     "Owner only. Invite a person by e-mail: the address may sign in from now on, and the mail's link signs them in once within seven days. The mail goes out right after; invite.list shows its delivery (sent, sending or failed).",
   kind: "write",
@@ -232,6 +234,7 @@ const create = defineOp({
 
 const list = defineOp({
   name: "invite.list",
+  mcp: "code-only",
   summary:
     "Owner only. List open invitations (people invited by e-mail who have not signed in yet) and the language new invitations default to.",
   kind: "read",
@@ -257,6 +260,7 @@ const list = defineOp({
 
 const resend = defineOp({
   name: "invite.resend",
+  mcp: "code-only",
   summary:
     "Owner only. Send an open invitation again with a fresh seven-day link; the previous link stops working.",
   kind: "write",
@@ -278,6 +282,7 @@ const resend = defineOp({
 
 const withdraw = defineOp({
   name: "invite.withdraw",
+  mcp: "code-only",
   summary:
     "Owner only. Withdraw an open invitation: its link stops working and the address may no longer sign in (unless the server's allow list names it). Preview with dryRun.",
   kind: "destructive",
