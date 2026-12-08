@@ -635,8 +635,10 @@ const ingest = defineOp({
     project: projectRef.optional(),
     occurredAt: datetime.optional(),
     instruction: z.string().trim().max(4000).optional(),
+    // Not z.json(): its recursive $defs do not survive grouping into the
+    // zack_source MCP tool, which then advertised an unresolvable $ref.
     meta: z
-      .record(z.string(), z.json())
+      .record(z.string(), z.unknown())
       .optional()
       .describe("Source metadata."),
   }),
