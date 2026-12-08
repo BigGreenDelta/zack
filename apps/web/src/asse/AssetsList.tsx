@@ -337,6 +337,8 @@ function LeverMatrix({
                     <button
                       className="asse-cell-item press"
                       type="button"
+                      aria-label={`${entries[0].title} · Wert ${value}, Aufwand ${effort}${entries[0].status === "automatisiert" ? " · Automatisiert" : ""}`}
+                      title={entries[0].title}
                       onClick={() => open(entries[0].id)}
                     >
                       {entries[0].status === "automatisiert" && (
@@ -346,7 +348,10 @@ function LeverMatrix({
                           aria-label="Automatisiert"
                         />
                       )}
-                      <span>{entries[0].title}</span>
+                      <span className="asse-cell-name">{entries[0].title}</span>
+                      <span className="asse-cell-short" aria-hidden="true">
+                        {matrixMark(entries[0].title)}
+                      </span>
                     </button>
                   )}
                   {entries.length > 1 && (
@@ -410,6 +415,27 @@ function LeverMatrix({
             ))}
         </div>
       )}
+      <ul className="asse-matrix-directory">
+        {[...assets]
+          .sort((a, b) => b.value - a.value || a.effort - b.effort)
+          .map((asset) => (
+            <li key={asset.id}>
+              <button type="button" onClick={() => open(asset.id)}>
+                <span className="asse-matrix-mark" aria-hidden="true">
+                  {matrixMark(asset.title)}
+                </span>
+                <span>{asset.title}</span>
+                {asset.status === "automatisiert" && (
+                  <span
+                    className="asse-agent-dot"
+                    role="img"
+                    aria-label="Automatisiert"
+                  />
+                )}
+              </button>
+            </li>
+          ))}
+      </ul>
       {assets.some(({ status }) => status === "automatisiert") && (
         <div className="asse-matrix-legend">
           <span>
@@ -419,4 +445,9 @@ function LeverMatrix({
       )}
     </div>
   );
+}
+
+function matrixMark(title: string) {
+  const initials = shortTitle(title.replace(/[-–]/g, " "));
+  return initials.length > 1 ? initials : title.slice(0, 2).toUpperCase();
 }

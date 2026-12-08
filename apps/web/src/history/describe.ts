@@ -71,6 +71,13 @@ const entityLabel: Record<string, string> = {
   idea_round: "eine Abstimmung",
   idea_round_vote: "eine verdeckte Stimme",
   idea_comment: "einen Ideen-Kommentar",
+  asset: "ein Ass",
+  asset_metric: "eine Kennzahl",
+  portfolio_link: "eine Verbindung",
+  portfolio_suggestion: "einen Asse-Vorschlag",
+  win: "einen Erfolg",
+  routine: "eine Routine",
+  routine_run: "einen Routinendurchlauf",
 };
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
@@ -226,15 +233,76 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         detail: str(row.body) || undefined,
       };
     case "suggestion.apply":
+      if (
+        ["asset", "win", "routine", "portfolio_suggestion"].includes(
+          event.entity,
+        )
+      )
+        return {
+          text:
+            event.entity === "win" && !before
+              ? "hat einen vorgeschlagenen Erfolg übernommen"
+              : "hat einen Asse-Vorschlag übernommen",
+          detail: str(row.title ?? row.sentence),
+        };
       return viaTask(
         row.taskId,
         (r) => `hat einen Vorschlag zu ${r} übernommen`,
       );
     case "suggestion.dismiss":
+      if (event.entity === "portfolio_suggestion")
+        return {
+          text: "hat einen Asse-Vorschlag verworfen",
+          detail: str(row.title),
+        };
       return viaTask(
         row.taskId,
         (r) => `hat einen Vorschlag zu ${r} verworfen`,
       );
+    case "asset.create":
+      return { text: "hat ein Ass angelegt", detail: str(row.title) };
+    case "asset.archive":
+      return { text: "hat ein Ass archiviert", detail: str(row.title) };
+    case "asset.rate":
+      return { text: "hat ein Ass bewertet", detail: str(row.title) };
+    case "asset.metric":
+      return {
+        text: "hat eine Kennzahl eingetragen",
+        detail: `${str(row.label)} · ${row.value}`,
+      };
+    case "asset.update":
+    case "win.update":
+    case "routine.update":
+      return {
+        text:
+          event.entity === "portfolio_suggestion"
+            ? "hat eine Änderung vorgeschlagen"
+            : `hat ${entityLabel[event.entity]} bearbeitet`,
+        detail: str(row.title ?? row.sentence),
+      };
+    case "link.add":
+      return { text: "hat eine Verbindung angelegt", detail: str(row.label) };
+    case "link.remove":
+      return { text: "hat eine Verbindung entfernt", detail: str(row.label) };
+    case "win.add":
+      return {
+        text: "hat einen Erfolg festgehalten",
+        detail: str(row.sentence),
+      };
+    case "win.remove":
+      return { text: "hat einen Erfolg entfernt", detail: str(row.sentence) };
+    case "routine.create":
+      return { text: "hat eine Routine angelegt", detail: str(row.title) };
+    case "routine.pause":
+      return { text: "hat eine Routine pausiert", detail: str(row.title) };
+    case "routine.resume":
+      return { text: "hat eine Routine fortgesetzt", detail: str(row.title) };
+    case "routine.remove":
+      return { text: "hat eine Routine entfernt", detail: str(row.title) };
+    case "routine.run":
+      return event.entity === "task"
+        ? task(`hat ${ref} aus einer Routine erstellt`)
+        : { text: "hat einen Routinenlauf übersprungen" };
     case "run.start":
     case "run.heartbeat":
     case "run.finish":

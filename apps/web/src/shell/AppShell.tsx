@@ -1,6 +1,8 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
+import { WinCapture } from "../asse/Wins";
+import "../asse/asse.css";
 import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
 import { useShortcut } from "../keyboard/registry";
@@ -34,6 +36,13 @@ import { allNav, type NavItem } from "./nav";
 import { useNewTask, useNewTaskPlace } from "./new-task";
 import { Rail, toggleRail } from "./Rail";
 import { ShellProvider, useShell } from "./shell-state";
+
+function PortfolioCapture() {
+  const { winCaptureOpen, setWinCaptureOpen } = useShell();
+  return (
+    <WinCapture open={winCaptureOpen} close={() => setWinCaptureOpen(false)} />
+  );
+}
 
 function GlobalShortcuts() {
   const shell = useShell();
@@ -272,6 +281,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Composer />
         <QuickIdeaDialog />
         <CommandPalette />
+        <PortfolioCapture />
         <HelpOverlay />
         <QuickPicker />
         <TranscriptDrop />

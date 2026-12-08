@@ -485,9 +485,7 @@ function Palette({ close }: { close: () => void }) {
             value="Erfolg festhalten"
             keywords={["Asse", "Lob", "Anhaltspunkt"]}
             icon={<IconFlag size={14} />}
-            onSelect={run(
-              () => void navigate({ to: "/asse", search: { neu: true } }),
-            )}
+            onSelect={run(() => shell.setWinCaptureOpen(true))}
           >
             Erfolg festhalten
           </Item>

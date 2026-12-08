@@ -33,13 +33,10 @@ export function Field({
 }) {
   const id = useId();
   return (
-    <label
-      htmlFor={id}
-      className="grid min-w-0 gap-1.5 text-meta font-medium text-text-2"
-    >
-      {label}
+    <div className="grid min-w-0 gap-1.5 text-meta font-medium text-text-2">
+      <label htmlFor={id}>{label}</label>
       {cloneElement(children, { id })}
-    </label>
+    </div>
   );
 }
 

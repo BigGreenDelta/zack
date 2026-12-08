@@ -88,15 +88,8 @@
 .asse-overview > section {
   min-width: 0;
 }
-.asse-overview-wins {
-  grid-row: span 2;
-}
-.asse-overview-routines {
-  grid-column: 1;
-}
-.asse-overview-contacts {
-  grid-column: 2;
-  grid-row: 2;
+.asse-overview-recent {
+  grid-column: 1 / -1;
 }
 .asse-supporting,
 .asse-wall,
@@ -106,7 +99,7 @@
   gap: 12px;
 }
 .asse-supporting {
-  margin-top: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
 }
 .asse-win {
   display: flex;
@@ -159,12 +152,20 @@
 .asse-win-hero blockquote,
 .asse-win-hero .asse-fact {
   margin: auto 0 20px;
-  max-width: 23ch;
+  max-width: 25ch;
+  text-wrap: balance;
   padding-top: 13px;
-  font-size: clamp(29px, 3.5vw, 49px);
+  font-size: clamp(29px, 3.2vw, 46px);
   font-weight: 550;
   line-height: 1.07;
   letter-spacing: -0.055em;
+}
+.asse-win-hero[data-long] :is(blockquote, .asse-fact) {
+  font-size: clamp(24px, 2.45vw, 35px);
+  max-width: 39ch;
+  line-height: 1.18;
+  letter-spacing: -0.035em;
+  text-wrap: pretty;
 }
 .asse-byline {
   display: flex;
@@ -719,6 +720,28 @@
 .asse-cell-item[aria-pressed="true"] {
   outline: 1px solid var(--color-strom);
 }
+.asse-cell-short,
+.asse-matrix-directory {
+  display: none;
+}
+.asse-matrix-directory button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 5px 0;
+  border-top: 1px solid var(--color-line);
+  text-align: left;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+.asse-matrix-mark {
+  flex: none;
+  width: 30px;
+  color: var(--color-text-2);
+  font-family: var(--font-mono);
+}
 .asse-matrix-selection {
   display: flex;
   gap: 5px;
@@ -756,6 +779,12 @@
   background: var(--color-raised);
   color: var(--color-text);
   cursor: pointer;
+}
+.asse-map-node[data-confidence="4"] {
+  background: color-mix(in srgb, var(--color-strom) 5%, var(--color-raised));
+}
+.asse-map-node[data-confidence="5"] {
+  background: color-mix(in srgb, var(--color-strom) 9%, var(--color-raised));
 }
 .asse-map-node[data-value="4"],
 .asse-map-node[data-value="5"] {
@@ -1044,6 +1073,9 @@
   border-radius: 14px;
   overflow-wrap: anywhere;
 }
+.asse-project-card:not([data-metric]) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto;
+}
 .asse-project-card strong {
   display: block;
   font-size: 16.5px;
@@ -1053,6 +1085,10 @@
   grid-column: -2;
 }
 .asse-project-win {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
   color: var(--color-text-2);
   font-size: 13.5px;
 }
@@ -1183,11 +1219,17 @@
     flex-direction: column;
     gap: 2px;
   }
-  .asse-cell-item > span:last-child {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+  .asse-cell-item .asse-cell-name {
+    display: none;
+  }
+  .asse-cell-item .asse-cell-short {
+    display: inline;
+    font-size: 13px;
+  }
+  .asse-matrix-directory {
+    display: grid;
+    gap: 1px;
+    margin-top: 13px;
   }
   .asse-sheet-scroll {
     padding-inline: 17px;
@@ -1197,6 +1239,12 @@
   }
   .asse-project-card {
     grid-template-columns: minmax(0, 1fr) minmax(0, 0.7fr) auto;
+  }
+  .asse-project-card:not([data-metric]) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .asse-project-card:not([data-metric]) .asse-project-win {
+    grid-column: 1;
   }
   .asse-project-win {
     grid-row: 2;

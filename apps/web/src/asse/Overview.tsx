@@ -28,12 +28,15 @@ export function Overview({
           : "Überblick wird geladen …"}
       </p>
     );
-  const wins = [
+  const lead = data.pinnedWins[0] ?? data.latestWins[0];
+  const supporting = [
     ...new Map(
-      [...data.pinnedWins, ...data.latestWins].map((win) => [win.id, win]),
+      [...data.pinnedWins.slice(0, 2), ...data.latestWins].map((win) => [
+        win.id,
+        win,
+      ]),
     ).values(),
-  ];
-  const [lead, ...supporting] = wins;
+  ].filter((win) => win.id !== lead?.id);
   const titleOf = (ref: string | null) =>
     map?.nodes.find(({ id }) => id === ref)?.title;
   return (
@@ -68,13 +71,6 @@ export function Overview({
             Halte den ersten Erfolg fest, auf den du später zurückblicken
             willst.
           </EmptyState>
-        )}
-        {supporting.length > 0 && (
-          <div className="asse-supporting">
-            {supporting.slice(0, 4).map((win) => (
-              <WinCard key={win.id} win={win} belongs={titleOf(win.of)} />
-            ))}
-          </div>
         )}
       </section>
       <section className="asse-overview-products">
@@ -246,6 +242,16 @@ export function Overview({
           </EmptyState>
         )}
       </section>
+      {!!supporting.length && (
+        <section className="asse-overview-recent">
+          <Heading>Weitere Erfolge</Heading>
+          <div className="asse-supporting">
+            {supporting.slice(0, 4).map((win) => (
+              <WinCard key={win.id} win={win} belongs={titleOf(win.of)} />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -276,6 +282,7 @@ function ProjectAsset({ id }: { id: string }) {
   return (
     <Link
       className="asse-project-card glass-tile"
+      data-metric={!!latest || undefined}
       to="/asse"
       search={{ tab: "produkte", ass: id }}
     >

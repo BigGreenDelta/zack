@@ -31,6 +31,7 @@ export function WinCard({
   const quote = win.kind === "lob";
   return (
     <article
+      data-long={win.sentence.length > 165 || undefined}
       className={
         hero ? "asse-win asse-win-hero glass-tile" : "asse-win glass-tile"
       }
@@ -100,6 +101,8 @@ function WinForm({
 }) {
   const { data: map } = useQuery(opQuery("asset.map", {}));
   const { write, busy } = usePortfolioWrite();
+  const [belongs, setBelongs] = useState(win?.of ?? of ?? "");
+  const [contact, setContact] = useState(win?.contactId ?? "");
   const sentenceInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     sentenceInput.current?.focus();
@@ -115,8 +118,8 @@ function WinForm({
         const values = {
           sentence,
           kind: (formString(data, "kind") || "meilenstein") as Win["kind"],
-          of: formString(data, "of") || of || null,
-          contactId: formString(data, "contactId") || null,
+          of: belongs || null,
+          contactId: contact || null,
           at: formString(data, "at") || undefined,
         };
         const result = win
@@ -151,7 +154,13 @@ function WinForm({
             <Input type="date" name="at" defaultValue={win?.at} />
           </Field>
           <Field label="Gehört zu">
-            <Select name="of" defaultValue={win?.of ?? of ?? ""}>
+            <Select
+              value={belongs}
+              onChange={(event) => setBelongs(event.target.value)}
+            >
+              {belongs && !map?.nodes.some(({ id }) => id === belongs) && (
+                <option value={belongs}>Bisherige Zuordnung</option>
+              )}
               <option value="">Ohne Zuordnung</option>
               {map?.nodes.map((node) => (
                 <option key={node.id} value={node.id}>
@@ -161,7 +170,16 @@ function WinForm({
             </Select>
           </Field>
           <Field label="Von wem?">
-            <Select name="contactId" defaultValue={win?.contactId ?? ""}>
+            <Select
+              value={contact}
+              onChange={(event) => setContact(event.target.value)}
+            >
+              {contact &&
+                !map?.nodes.some(({ id }) => id === `asset:${contact}`) && (
+                  <option value={contact}>
+                    {win?.contact ?? "Bisheriger Kontakt"}
+                  </option>
+                )}
               <option value="">Ohne Kontakt</option>
               {map?.nodes
                 .filter((node) => node.kind === "kontakt")

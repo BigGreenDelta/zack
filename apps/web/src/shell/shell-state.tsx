@@ -21,6 +21,8 @@ type ComposerSeed = {
 type ShellState = {
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean) => void;
+  winCaptureOpen: boolean;
+  setWinCaptureOpen: (open: boolean) => void;
   composer: ComposerSeed | null;
   openComposer: (seed?: ComposerSeed) => void;
   closeComposer: () => void;
@@ -39,6 +41,7 @@ const Context = createContext<ShellState | null>(null);
 /** Global UI state of the shell: overlays and the selected task. */
 export function ShellProvider({ children }: { children: ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [winCaptureOpen, setWinCaptureOpen] = useState(false);
   const [composer, setComposer] = useState<ComposerSeed | null>(null);
   const openComposer = useCallback(
     (seed: ComposerSeed = {}) => setComposer(seed),
@@ -51,6 +54,8 @@ export function ShellProvider({ children }: { children: ReactNode }) {
     () => ({
       paletteOpen,
       setPaletteOpen,
+      winCaptureOpen,
+      setWinCaptureOpen,
       composer,
       openComposer,
       closeComposer: () => setComposer(null),
@@ -62,7 +67,15 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       selected,
       setSelected,
     }),
-    [paletteOpen, composer, openComposer, helpOpen, picker, selected],
+    [
+      paletteOpen,
+      winCaptureOpen,
+      composer,
+      openComposer,
+      helpOpen,
+      picker,
+      selected,
+    ],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

@@ -50,7 +50,7 @@ export function AssetDetailSheet({ id, close, ...props }: DetailProps) {
     <Sheet
       open={!!id}
       onOpenChange={(value) => !value && close()}
-      title={query.data?.title ?? "Ass"}
+      title="Ass im Detail"
       scope="modal"
     >
       <div className="asse-sheet">
