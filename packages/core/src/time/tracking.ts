@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { conflict, forbidden, validation } from "../errors.ts";
 import { defineOp } from "../ops/define.ts";
+import { Deletion, dryRun } from "../ops/deletion.ts";
 import {
   actorRef,
   date,
@@ -14,6 +15,7 @@ import {
 import { transition } from "../ops/tasks.ts";
 import {
   checkEditable,
+  humanActor,
   isTimeOwner,
   linkedWeek,
   settings,
@@ -29,6 +31,7 @@ import {
   timeBound,
   timezone,
 } from "./calendar.ts";
+import { protectTime } from "./deletion.ts";
 import {
   entryView,
   getEntry,
@@ -395,12 +398,18 @@ const remove = defineOp({
   kind: "destructive",
   summary: "Delete a time entry.",
   positional: ["id"],
-  input: z.strictObject({ id }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id, dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const entry = await getEntry(ctx, id);
-    await checkEditable(ctx, entry, await settings(ctx));
-    await ctx.audit.remove("time_entry", entry);
-    return { id };
+    const person = await humanActor(ctx);
+    if (entry.actorId !== person.id && person.role !== "owner")
+      forbidden("Ask the workspace owner to remove another person's time.");
+    await protectTime(ctx, [entry]);
+    if (ctx.actor.kind === "agent" && entry.createdBy !== ctx.actor.id)
+      forbidden("Agents may remove only the entries they recorded.");
+    const plan = new Deletion(ctx, id, dryRun);
+    plan.remove("time_entry", [entry]);
+    return plan.finish("Deleted time entry.");
   },
 });
 const split = defineOp({

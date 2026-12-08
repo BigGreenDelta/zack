@@ -24,9 +24,10 @@ import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { searchPortfolio } from "./assets.ts";
-import { defineOp } from "./define.ts";
+import { defineOp, type RunContext } from "./define.ts";
 import {
   actorRef,
   datetime,
@@ -36,6 +37,7 @@ import {
   getTask,
   limit,
   notify,
+  owner,
   projectRef,
   recordId,
   searchLike,
@@ -81,6 +83,11 @@ const prime = defineOp({
   }),
   async handler(ctx, { since }) {
     return writeTransaction(ctx.db, async (db) => {
+      const current = await db.query.actor.findFirst({
+        where: eq(s.actor.id, ctx.actor.id),
+      });
+      if (!current || current.disabledAt)
+        forbidden("This actor is disabled or no longer exists.");
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
       const [checkpoint] = await db
@@ -478,6 +485,8 @@ const historyList = defineOp({
         id: s.event.id,
         at: s.event.at,
         actor: s.actor.handle,
+        actorName: s.actor.name,
+        actorRemovedAt: s.actor.removedAt,
         actorId: s.event.actorId,
         actorKind: s.actor.kind,
         via: s.event.via,
@@ -560,6 +569,45 @@ function projectEvents(id: string) {
 const sqlTaskId = (column: typeof s.event.before | typeof s.event.after) =>
   sql<string>`${column}->>'taskId'`;
 
+// A project move may change the project of protected hours while preserving the
+// client, task and every billing value. Undo has the same restriction.
+async function sameClientProjectMove(
+  ctx: RunContext,
+  event: typeof s.event.$inferSelect,
+  change: s.Change,
+) {
+  if (
+    ctx.actor.kind !== "human" ||
+    ctx.actor.role !== "owner" ||
+    !change.before ||
+    !change.after
+  )
+    return false;
+  const from = change.before.projectId;
+  const to = change.after.projectId;
+  if (
+    typeof from !== "string" ||
+    typeof to !== "string" ||
+    from === to ||
+    Object.keys(change.before).some(
+      (key) =>
+        key !== "projectId" &&
+        change.before?.[key] !== change.after?.[key] &&
+        JSON.stringify(change.before?.[key]) !==
+          JSON.stringify(change.after?.[key]),
+    )
+  )
+    return false;
+  const project = event.changes.find(
+    ({ entity, id }) => entity === "project" && id === from,
+  );
+  if (!project?.before || project.after) return false;
+  const target = await ctx.db.query.project.findFirst({
+    where: eq(s.project.id, to),
+  });
+  return target && (project.before.clientId ?? null) === target.clientId;
+}
+
 const revert = defineOp({
   name: "history.revert",
   summary: "Reverse an audited change.",
@@ -576,15 +624,56 @@ const revert = defineOp({
     if (
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||
-        event.changes.some(
-          (c) => c.entity === "actor" || c.entity === "api_token",
+        event.changes.some((c) =>
+          ["actor", "api_token", "project", "client", "removed_login"].includes(
+            c.entity,
+          ),
         ))
     ) {
       forbidden(
         "Agents may only revert agent changes outside actor and token management.",
       );
     }
-    if (event.changes.some((change) => change.entity === "agent_run"))
+    if (
+      event.op === "history.revert" &&
+      event.changes.some(
+        (change) =>
+          change.entity === "actor" &&
+          change.before?.removedAt !== change.after?.removedAt,
+      )
+    )
+      conflict(
+        "Remove the person or agent again through the corresponding operation.",
+      );
+    if (event.op === "idea.round.delete") owner(ctx);
+    if (
+      event.op === "token.revoke" ||
+      event.changes.every((change) => change.irreversible)
+    )
+      conflict(
+        "This action permanently revoked access. Create a new token or register the device again.",
+      );
+    if (
+      event.changes.some(
+        (change) =>
+          change.entity === "removed_login" ||
+          (change.entity === "actor" &&
+            (change.before ?? change.after)?.kind === "human" &&
+            (change.before === null ||
+              change.after === null ||
+              change.before.removedAt !== change.after.removedAt)),
+      )
+    )
+      owner(ctx);
+    if (
+      event.changes.some(
+        (change) =>
+          change.entity === "agent_run" &&
+          (ctx.actor.kind !== "human" ||
+            (change.before && change.after) ||
+            (change.before ?? change.after)?.state === "running"),
+      )
+    )
       conflict(
         "Use run.cancel to stop active execution. Run history is kept for audit.",
       );
@@ -608,6 +697,7 @@ const revert = defineOp({
       );
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
+      if (change.irreversible) continue;
       if (change.entity === "time_entry") {
         if (!money && event.op === "time.rerate")
           forbidden("Ask the workspace owner to reverse a rate change.");
@@ -616,7 +706,9 @@ const revert = defineOp({
           (event.op !== "time.invoice" && event.op !== "time.uninvoice")
         ) {
           const config = await settings(ctx);
-          await checkTimeChange(ctx, change, config);
+          if (!(await sameClientProjectMove(ctx, event, change))) {
+            await checkTimeChange(ctx, change, config);
+          }
         }
       }
       if (
@@ -747,6 +839,8 @@ const revert = defineOp({
           }
         }
       }
+      if (change.entity === "api_token" && change.before && !change.after)
+        conflict("Revoked credentials cannot be restored. Create a new token.");
       if (change.entity !== "actor" && change.entity !== "api_token") continue;
       const snapshot = change.before ?? change.after;
       const actorId =
@@ -763,6 +857,25 @@ const revert = defineOp({
       )
         forbidden("You cannot restore or remove this actor or token.");
     }
+    if (event.op === "client.delete" || event.op === "history.revert") {
+      const projects = event.changes.filter(
+        ({ entity, before, after }) =>
+          entity === "project" &&
+          before &&
+          after &&
+          before.clientId !== after.clientId,
+      );
+      if (projects.length)
+        await protectTime(
+          ctx,
+          await ctx.db.query.timeEntry.findMany({
+            where: inArray(
+              s.timeEntry.projectId,
+              projects.map(({ id }) => id),
+            ),
+          }),
+        );
+    }
     const [previous] = await ctx.db
       .select({ id: s.event.id })
       .from(s.event)
@@ -772,6 +885,42 @@ const revert = defineOp({
       await ctx.audit.reverse(change, ctx.actor.kind);
     for (const { entity, id, before, after } of event.changes) {
       if (!before) continue;
+      if (
+        entity === "task" &&
+        typeof before.assigneeId === "string" &&
+        before.status !== "done" &&
+        before.status !== "trash"
+      ) {
+        const former = await ctx.db.query.actor.findFirst({
+          where: and(
+            eq(s.actor.id, before.assigneeId),
+            isNotNull(s.actor.removedAt),
+          ),
+        });
+        if (former) {
+          const task = await ctx.db.query.task.findFirst({
+            where: eq(s.task.id, id),
+          });
+          if (task?.assigneeId === former.id)
+            await ctx.audit.update("task", task, { assigneeId: null });
+        }
+      }
+      if (
+        entity === "routine" &&
+        !before.removedAt &&
+        typeof before.assigneeId === "string"
+      ) {
+        const former = await ctx.db.query.actor.findFirst({
+          where: and(
+            eq(s.actor.id, before.assigneeId),
+            isNotNull(s.actor.removedAt),
+          ),
+        });
+        if (former)
+          conflict(
+            "Restore the former member's access before undoing removal of their routine.",
+          );
+      }
       try {
         if (
           entity === "doc" &&
@@ -785,7 +934,7 @@ const revert = defineOp({
           await validateDocPlacement(
             ctx.db,
             doc,
-            before.projectId !== after?.projectId,
+            Boolean(after && before.projectId !== after.projectId),
           );
         }
         if (

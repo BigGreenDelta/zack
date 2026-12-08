@@ -19,6 +19,7 @@ import { conflict, forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
   checkText,
@@ -906,11 +907,11 @@ const ideaVoteOp = defineOp({
 
 const ideaUnvoteOp = defineOp({
   name: "idea.unvote",
-  summary: "Remove your public vote.",
-  kind: "write",
+  summary: "Remove your public vote. Preview with dryRun.",
+  kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: ideaRef }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: ideaRef, dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const existing = await getIdea(ctx, id);
     const [current] = await ctx.db
       .select()
@@ -921,12 +922,18 @@ const ideaUnvoteOp = defineOp({
           eq(s.ideaVote.actorId, ctx.actor.id),
         ),
       );
-    if (current) await ctx.audit.remove("idea_vote", current);
+    const plan = new Deletion(ctx, existing.id, dryRun);
+    if (current) plan.remove("idea_vote", [current]);
     const [{ total }] = await ctx.db
       .select({ total: count() })
       .from(s.ideaVote)
       .where(eq(s.ideaVote.ideaId, existing.id));
-    return { idea: existing.num, voted: false, votes: total };
+    return {
+      ...(await plan.finish("Removed idea vote.")),
+      idea: existing.num,
+      voted: !!(dryRun && current),
+      votes: total - (current && !dryRun ? 1 : 0),
+    };
   },
 });
 
@@ -1129,6 +1136,10 @@ const ideaPromote = defineOp({
 
     // S9: Recognise a completed promotion only via promotedProjectId and an exact target match;
     // refuse conflicting requests with a clear message naming the promoted project.
+    if (!existing.promotedProjectId && existing.promotedSlug)
+      conflict(
+        `This idea was promoted to the deleted project '${existing.promotedSlug}'. Restore the project through history before retrying the promotion.`,
+      );
     let targetProject: typeof s.project.$inferSelect;
     if (existing.promotedProjectId) {
       const [promotedProj] = await ctx.db
@@ -1446,8 +1457,11 @@ const roundVote = defineOp({
       .boolean()
       .optional()
       .describe("Set true to retract your vote for this idea."),
+    dryRun,
   }),
-  async handler(ctx, { idea: ref, roundId, remove }) {
+  async handler(ctx, { idea: ref, roundId, remove, dryRun }) {
+    if (dryRun && !remove)
+      validation("Preview is available when retracting a vote.");
     const targetIdea = await getIdea(ctx, ref);
     const [round] = await ctx.db
       .select()
@@ -1480,8 +1494,16 @@ const roundVote = defineOp({
       );
     const existingVote = myVotes.find((v) => v.ideaId === targetIdea.id);
     if (remove) {
-      if (existingVote) await ctx.audit.remove("idea_round_vote", existingVote);
+      const plan = new Deletion(ctx, active.id, dryRun);
+      if (existingVote)
+        plan.remove(
+          "idea_round_vote",
+          [existingVote],
+          () => `I-${targetIdea.num}`,
+        );
+      const result = await plan.finish("Retracted blind vote.");
       return {
+        ...result,
         roundId: active.id,
         idea: targetIdea.num,
         voted: false,
@@ -2156,8 +2178,8 @@ const assumptionRemove = defineOp({
   summary: "Remove an assumption. Agents can remove their own.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Assumption ID.") }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: recordId.describe("Assumption ID."), dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const [row] = await ctx.db
       .select()
       .from(s.assumption)
@@ -2169,15 +2191,38 @@ const assumptionRemove = defineOp({
       .select()
       .from(s.evidence)
       .where(eq(s.evidence.assumptionId, existing.id));
-    for (const ev of linkedEvidence) {
-      await ctx.audit.update("evidence", ev, { assumptionId: null });
-    }
-    await ctx.audit.remove("assumption", existing);
-    await ctx.audit.flush("Remove an assumption.", undefined, {
-      entity: "assumption",
-      id: existing.id,
+    const experiments = await ctx.db.query.experiment.findMany({
+      where: sql`${id}::uuid = any(${s.experiment.assumptionIds})`,
     });
-    return { removed: true, id };
+    const plan = new Deletion(ctx, id, dryRun);
+    plan.add(
+      "moved",
+      "evidence detached from assumption",
+      linkedEvidence.map(({ id }) => id),
+      async () => {
+        for (const ev of linkedEvidence)
+          await ctx.audit.update("evidence", ev, { assumptionId: null });
+      },
+    );
+    plan.add(
+      "moved",
+      "experiments detached from assumption",
+      experiments.map(({ id }) => id),
+      async () => {
+        for (const experiment of experiments)
+          await ctx.audit.update("experiment", experiment, {
+            assumptionIds: experiment.assumptionIds.filter((ref) => ref !== id),
+          });
+      },
+    );
+    plan.remove("assumption", [existing]);
+    return {
+      ...(await plan.finish("Removed assumption.", {
+        entity: "assumption",
+        id,
+      })),
+      removed: !dryRun,
+    };
   },
 });
 
@@ -2973,8 +3018,8 @@ const evidenceRemove = defineOp({
   summary: "Remove evidence. Agents can remove their own.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Evidence ID.") }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({ id: recordId.describe("Evidence ID."), dryRun }),
+  async handler(ctx, { id, dryRun }) {
     const [row] = await ctx.db
       .select()
       .from(s.evidence)
@@ -2982,8 +3027,9 @@ const evidenceRemove = defineOp({
     const existing = found(row, "Evidence");
     if (ctx.actor.kind === "agent" && existing.creatorId !== ctx.actor.id)
       forbidden("Agents may only remove evidence they recorded.");
-    await ctx.audit.remove("evidence", existing);
-    return { removed: true, id };
+    const plan = new Deletion(ctx, id, dryRun);
+    plan.remove("evidence", [existing]);
+    return { ...(await plan.finish("Removed evidence.")), removed: !dryRun };
   },
 });
 

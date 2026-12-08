@@ -70,6 +70,7 @@ export function createZackMcp(
                 code: failure.code,
                 message: failure.message,
                 hint: failure.hint,
+                ...failure.details,
               },
             },
             content: [{ type: "text", text: errorText(failure) }],

@@ -2,7 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Envelope, ErrorCode, ManifestEntry } from "@zack/core/contract";
+import type {
+  Envelope,
+  ErrorCode,
+  ErrorDetails,
+  ManifestEntry,
+} from "@zack/core/contract";
 import { embeddedVersion } from "./embedded.ts";
 
 export const directory = join(
@@ -29,7 +34,12 @@ export type Credentials = { url: string; token: string };
 export class RemoteError extends Error {
   readonly code: ErrorCode;
   readonly hint?: string;
-  constructor(code: ErrorCode, message: string, hint?: string) {
+  constructor(
+    code: ErrorCode,
+    message: string,
+    hint?: string,
+    readonly details?: ErrorDetails,
+  ) {
     super(message);
     this.code = code;
     this.hint = hint;
@@ -169,6 +179,7 @@ export async function responseData<T>(response: Response): Promise<T> {
       result.error.code,
       result.error.message,
       result.error.hint,
+      { blockers: result.error.blockers, next: result.error.next },
     );
   return result.data;
 }

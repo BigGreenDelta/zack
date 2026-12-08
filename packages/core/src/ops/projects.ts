@@ -16,6 +16,7 @@ import { conflict, found, validation } from "../errors.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import {
   body,
   checkText,
@@ -379,14 +380,22 @@ const timelineRemove = defineOp({
   summary: "Remove a timeline entry.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Timeline entry ID.") }),
-  async handler(ctx, { id }) {
+  input: z.strictObject({
+    id: recordId.describe("Timeline entry ID."),
+    dryRun,
+  }),
+  async handler(ctx, { id, dryRun }) {
     const [row] = await ctx.db
       .select()
       .from(s.timelineEntry)
       .where(eq(s.timelineEntry.id, id));
-    await ctx.audit.remove("timeline", found(row, "Timeline entry"));
-    return { id };
+    const plan = new Deletion(ctx, id, dryRun);
+    plan.remove(
+      "timeline",
+      [found(row, "Timeline entry")],
+      ({ title }) => title,
+    );
+    return plan.finish("Removed timeline entry.");
   },
 });
 

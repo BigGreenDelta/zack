@@ -1,20 +1,27 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
-import { conflict, found, validation } from "../errors.ts";
+import { conflict, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
+import {
+  projectDependencies,
+  projectDependencyCounts,
+} from "../ops/delete-portfolio.ts";
+import { blocked, counted, dryRun } from "../ops/deletion.ts";
 import {
   actorRef,
   datetime,
   getActor,
   getProject,
+  owner,
   projectRef,
   recordId,
   stamp,
 } from "../ops/fields.ts";
-import { availableHandle, handleBase } from "../ops/people.ts";
+import { availableHandle, handleBase, loginRemoved } from "../ops/people.ts";
+import { actorHistory } from "../ops/remove-actors.ts";
 import {
   checkTimeChange,
   frozenReason,
@@ -24,6 +31,7 @@ import {
   timeOwner,
 } from "./access.ts";
 import { iso } from "./calendar.ts";
+import { protectTime } from "./deletion.ts";
 import { cents, clientRef, getClient } from "./master.ts";
 import { activeEntry } from "./mutations.ts";
 
@@ -510,13 +518,19 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
             .where(
               and(
                 eq(s.actor.kind, "human"),
+                isNull(s.actor.removedAt),
                 sql`lower(coalesce(${s.user.email}, ${s.actor.inviteEmail})) = ${email}`,
               ),
             )
             .orderBy(sql`${s.actor.userId} is null`)
             .limit(1);
-    if (existing && existing.kind !== "human")
-      validation("Map Clockify users to human actors.");
+    if (existing && (existing.kind !== "human" || existing.removedAt))
+      validation("Map Clockify users to current human actors.");
+    if (!existing && (await loginRemoved(ctx.db, email)))
+      conflict(
+        `Clockify person "${row.name}" (${row.id}) has a removed Zack login.`,
+        `Map ${row.id} to a current Zack member or set skip: true.`,
+      );
     const person =
       existing ??
       (await ctx.audit.insert("actor", {
@@ -702,49 +716,217 @@ const clockifyImport = defineOp({
     return { dryRun: false, ...result, eventId: event?.id ?? null };
   },
 });
+async function importedMasterInUse(ctx: RunContext, change: s.Change) {
+  const { entity, id, before } = change;
+  // The import can fill in a client on an existing project. Keep the
+  // association once other entries use it, including approved billable time.
+  if (before) {
+    if (entity === "project" && before.clientId !== change.after?.clientId)
+      return Boolean(
+        await ctx.db.query.timeEntry.findFirst({
+          where: eq(s.timeEntry.projectId, id),
+        }),
+      );
+    return false;
+  }
+  const { db } = ctx;
+  if (entity === "actor") {
+    const history = await actorHistory(ctx, id, new Set());
+    return (
+      history.some(({ refs }) => refs.length) ||
+      Boolean(
+        (await db.query.actor.findFirst({ where: eq(s.actor.ownerId, id) })) ||
+          (await db.query.apiToken.findFirst({
+            where: eq(s.apiToken.actorId, id),
+          })) ||
+          (await db.query.inboxItem.findFirst({
+            where: eq(s.inboxItem.actorId, id),
+          })) ||
+          (await db.query.pushSubscription.findFirst({
+            where: eq(s.pushSubscription.actorId, id),
+          })) ||
+          (await db.query.slackMember.findFirst({
+            where: eq(s.slackMember.actorId, id),
+          })),
+      )
+    );
+  }
+  if (entity === "project")
+    return Boolean(
+      projectDependencyCounts(
+        await projectDependencies(ctx, [id], [`project:${change.after?.slug}`]),
+      ).length ||
+        (await db.query.project.findFirst({
+          where: eq(s.project.parentId, id),
+        })) ||
+        (await db.query.task.findFirst({ where: eq(s.task.projectId, id) })) ||
+        (await db.query.doc.findFirst({ where: eq(s.doc.projectId, id) })) ||
+        (await db.query.source.findFirst({
+          where: eq(s.source.projectId, id),
+        })) ||
+        (await db.query.timelineEntry.findFirst({
+          where: eq(s.timelineEntry.projectId, id),
+        })) ||
+        (await db.query.timeEntry.findFirst({
+          where: eq(s.timeEntry.projectId, id),
+        })) ||
+        (await db.query.timeWeek.findFirst({
+          where: sql`${s.timeWeek.templateRows} @> ${JSON.stringify([{ projectId: id }])}::jsonb`,
+        })),
+    );
+  if (entity === "client")
+    return Boolean(
+      await db.query.project.findFirst({ where: eq(s.project.clientId, id) }),
+    );
+  return false;
+}
+
+// A target can be created before all upstream projects resolve its client.
+// Reverse the final state of that master record as one change.
+function importChanges(changes: s.Change[]) {
+  const grouped = new Map<string, s.Change>();
+  for (const change of changes) {
+    const key = `${change.entity}:${change.id}`;
+    const earlier = grouped.get(key);
+    grouped.set(key, earlier ? { ...change, before: earlier.before } : change);
+  }
+  return [...grouped.values()];
+}
+
+async function reverseImport(ctx: RunContext, ids: string[]) {
+  const records = await ctx.db
+    .select()
+    .from(s.event)
+    .where(and(eq(s.event.op, "time.import"), inArray(s.event.id, ids)));
+  if (records.length !== ids.length)
+    validation("Pass only Clockify import event IDs.");
+  const reverted = await ctx.db.query.event.findMany({
+    where: inArray(s.event.revertsId, ids),
+  });
+  if (reverted.length)
+    blocked(
+      "One or more import batches have already been reverted.",
+      [
+        counted(
+          "events",
+          reverted.map(({ revertsId }) => String(revertsId)),
+        ),
+      ],
+      [{ op: "history.list", input: { limit: 20 } }],
+    );
+  const byId = new Map(records.map((record) => [record.id, record]));
+  const config = await settings(ctx);
+  const groups = {
+    deleted: new Map<string, string[]>(),
+    moved: new Map<string, string[]>(),
+    kept: new Map<string, string[]>(),
+  };
+  const add = (
+    effect: keyof typeof groups,
+    { entity, id, after }: s.Change,
+  ) => {
+    const refs = groups[effect].get(entity) ?? [];
+    refs.push(String(after?.slug ?? after?.handle ?? after?.name ?? id));
+    groups[effect].set(entity, refs);
+  };
+  const entries = await ctx.db.query.timeEntry.findMany({
+    where: inArray(
+      s.timeEntry.id,
+      records.flatMap(({ changes }) =>
+        changes.flatMap(({ id, entity }) =>
+          entity === "time_entry" ? [id] : [],
+        ),
+      ),
+    ),
+  });
+  await protectTime(ctx, entries);
+  // Respect the original order supplied by the CLI, including equal timestamps.
+  for (const id of [...ids].reverse()) {
+    const record = byId.get(id);
+    if (!record) validation("Pass only Clockify import event IDs.");
+    let primary: Parameters<Audit["flush"]>[2];
+    for (const change of importChanges(record.changes).reverse()) {
+      if (change.entity === "time_entry") {
+        await checkTimeChange(ctx, change, config);
+        await ctx.audit.reverse(change, ctx.actor.kind);
+      } else {
+        if (await importedMasterInUse(ctx, change)) {
+          add("kept", change);
+          continue;
+        }
+        try {
+          await ctx.audit.reverse(change, ctx.actor.kind);
+        } catch (error) {
+          if (!(error instanceof OpError) || error.code !== "conflict")
+            throw error;
+          add("kept", change);
+          continue;
+        }
+      }
+      add(change.before ? "moved" : "deleted", change);
+      if (
+        change.entity !== "doc_version" &&
+        (!primary || change.id === record.entityId)
+      )
+        primary = { entity: change.entity, id: change.id };
+    }
+    await ctx.audit.flush("Reverted a Clockify import batch.", id, primary);
+  }
+  const effects = (map: Map<string, string[]>) =>
+    [...map].map(([kind, refs]) => counted(kind, [...new Set(refs)]));
+  return {
+    count: records.length,
+    deleted: effects(groups.deleted),
+    moved: effects(groups.moved),
+    kept: effects(groups.kept),
+    irreversible: [],
+  };
+}
+
+class RevertPreview extends Error {
+  constructor(readonly result: Awaited<ReturnType<typeof reverseImport>>) {
+    super("Clockify revert preview");
+  }
+}
+
 const revertImport = defineOp({
   name: "time.import_revert",
   kind: "destructive",
-  summary: "Undo a Clockify import's batches in one transaction.",
+  summary:
+    "Owner only. Undo Clockify batches in reverse order, keeping people, projects and clients that have since been used or changed. Preview with dryRun.",
   input: z.strictObject({
     events: z
       .array(recordId)
       .min(1)
       .max(250)
       .describe("Import event UUIDs in the order the CLI returned them."),
+    dryRun,
   }),
-  async handler(ctx, { events }) {
-    await timeOwner(ctx);
+  async handler(ctx, { events, dryRun }) {
+    owner(ctx);
     const ids = [...new Set(events)];
-    const records = await ctx.db
-      .select()
-      .from(s.event)
-      .where(and(eq(s.event.op, "time.import"), inArray(s.event.id, ids)));
-    if (records.length !== ids.length)
-      validation("Pass only Clockify import event IDs.");
-    const reverted = await ctx.db
-      .select()
-      .from(s.event)
-      .where(inArray(s.event.revertsId, ids));
-    if (reverted.length)
-      conflict("One or more import batches have already been reverted.");
-    const byId = new Map(records.map((record) => [record.id, record]));
-    const config = await settings(ctx);
-    for (const id of ids.reverse()) {
-      const record = byId.get(id);
-      if (!record) validation("Pass only Clockify import event IDs.");
-      for (const change of [...record.changes].reverse()) {
-        if (change.entity === "time_entry") {
-          await checkTimeChange(ctx, change, config);
-        }
-        await ctx.audit.reverse(change, ctx.actor.kind);
-      }
-      await ctx.audit.flush("Reverted a Clockify import batch.", id, {
-        entity: record.entity,
-        id: record.entityId,
-      });
+    if (!dryRun) {
+      const result = await reverseImport(ctx, ids);
+      return { dryRun: false, ...result, eventIds: ctx.audit.eventIds };
     }
-    return { count: records.length };
+    try {
+      await ctx.db.transaction(async (db) => {
+        const audit = new Audit(db, {
+          actorId: ctx.actor.id,
+          via: ctx.via,
+          at: stamp(ctx),
+          op: "time.import_revert",
+        });
+        throw new RevertPreview(
+          await reverseImport({ ...ctx, db, audit }, ids),
+        );
+      });
+    } catch (error) {
+      if (error instanceof RevertPreview)
+        return { dryRun: true, ...error.result, eventIds: [] };
+      throw error;
+    }
+    throw new Error("Missing Clockify revert preview.");
   },
 });
 export const importOps = [clockifyImport, revertImport] as const;

@@ -73,3 +73,21 @@ export const builtins = {
     example: "zack import outline export.zip --dry-run",
   },
 };
+
+// File transfer is local plumbing. Other file actions come from the registry.
+export function isFileTransfer(action: string | undefined) {
+  return action === "upload" || action === "get";
+}
+
+export function isBuiltin(
+  name: string,
+  action?: string,
+): name is keyof typeof builtins {
+  return (
+    Object.hasOwn(builtins, name) &&
+    (name !== "file" ||
+      !action ||
+      action.startsWith("-") ||
+      isFileTransfer(action))
+  );
+}

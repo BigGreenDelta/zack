@@ -12,6 +12,7 @@ export {
 export type {
   Envelope,
   ErrorCode,
+  ErrorDetails,
   LiveEvent,
   ManifestEntry,
   OpKind,
@@ -38,5 +39,9 @@ export {
   normalizeOpError,
   operations,
 } from "./ops/index.ts";
-export { authenticateToken, provisionActor } from "./ops/people.ts";
+export {
+  authenticateToken,
+  loginRemoved,
+  provisionActor,
+} from "./ops/people.ts";
 export { resumeSources } from "./ops/sources.ts";

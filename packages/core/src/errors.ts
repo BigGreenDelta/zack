@@ -1,10 +1,11 @@
-import type { ErrorCode } from "./contract.ts";
+import type { ErrorCode, ErrorDetails } from "./contract.ts";
 
 export class OpError extends Error {
   constructor(
     public code: ErrorCode,
     message: string,
     public hint?: string,
+    public details?: ErrorDetails,
   ) {
     super(message);
   }

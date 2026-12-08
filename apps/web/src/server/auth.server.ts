@@ -1,9 +1,15 @@
-import { provisionActor, schema } from "@zack/core";
+import {
+  loginRemoved,
+  provisionActor,
+  schema,
+  writeTransaction,
+} from "@zack/core";
 import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
+import { eq } from "drizzle-orm";
 import { getRuntime } from "./runtime.server";
 
 const allowed = (env: string | undefined) =>
@@ -27,6 +33,13 @@ function checkEmail(email: string) {
 }
 function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
   const { db, bus } = runtime;
+  const checkLogin = async (email: string) => {
+    checkEmail(email);
+    if (await loginRemoved(db, email))
+      throw new APIError("FORBIDDEN", {
+        message: "Diese E-Mail-Adresse ist nicht zugelassen.",
+      });
+  };
   const development = process.env.NODE_ENV !== "production";
   const fixedCode = development ? process.env.ZACK_DEV_OTP : undefined;
   if (fixedCode && !/^\d{6}$/.test(fixedCode))
@@ -62,15 +75,37 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
           ctx.path === "/email-otp/send-verification-otp" ||
           ctx.path === "/sign-in/email-otp"
         ) {
-          if (typeof ctx.body?.email === "string") checkEmail(ctx.body.email);
+          if (typeof ctx.body?.email === "string")
+            await checkLogin(ctx.body.email);
         }
       }),
     },
     databaseHooks: {
+      session: {
+        create: {
+          after: async (session) => {
+            const removed = await writeTransaction(db, async (tx) => {
+              const person = await tx.query.user.findFirst({
+                where: eq(schema.user.id, session.userId),
+              });
+              if (!person || !(await loginRemoved(tx, person.email)))
+                return false;
+              await tx
+                .delete(schema.session)
+                .where(eq(schema.session.id, session.id));
+              return true;
+            });
+            if (removed)
+              throw new APIError("FORBIDDEN", {
+                message: "Diese E-Mail-Adresse ist nicht zugelassen.",
+              });
+          },
+        },
+      },
       user: {
         create: {
           before: async (user) => {
-            checkEmail(user.email);
+            await checkLogin(user.email);
           },
           after: async (user) => {
             await provisionActor(db, user, bus);
@@ -87,7 +122,7 @@ function createAuth(runtime: Awaited<ReturnType<typeof getRuntime>>) {
         ...(fixedCode ? { generateOTP: () => fixedCode } : {}),
         async sendVerificationOTP({ email, otp, type }) {
           if (type !== "sign-in") return;
-          checkEmail(email);
+          await checkLogin(email);
           if (fixedCode) return;
           const key = process.env.RESEND_API_KEY;
           const from = process.env.RESEND_FROM;
@@ -138,5 +173,6 @@ export async function sessionActor(headers: Headers, revalidate = false) {
   });
   if (!session) return null;
   const { db, bus } = await getRuntime();
+  if (await loginRemoved(db, session.user.email)) return null;
   return provisionActor(db, session.user, bus);
 }

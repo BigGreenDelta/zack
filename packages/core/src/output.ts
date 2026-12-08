@@ -132,11 +132,86 @@ function timeText(name: string, data: RecordValue) {
   }
 }
 
+const effectGroups = ["deleted", "moved", "kept"] as const;
+
+function deletionRecord(value: unknown): RecordValue | undefined {
+  if (
+    isRecord(value) &&
+    typeof value.dryRun === "boolean" &&
+    effectGroups.every((key) => Array.isArray(value[key]))
+  )
+    return value;
+}
+
+export function deletionUndoIds(
+  name: string,
+  value: unknown,
+): string[] | undefined {
+  const data = deletionRecord(value);
+  if (!data) return;
+  if (data.dryRun || name === "token.revoke" || name === "push.unsubscribe")
+    return [];
+  return Array.isArray(data.eventIds)
+    ? data.eventIds
+        .filter((id): id is string => typeof id === "string")
+        .reverse()
+    : typeof data.eventId === "string"
+      ? [data.eventId]
+      : [];
+}
+
+export function formatDeletion(name: string, value: unknown, compact = false) {
+  const data = deletionRecord(value);
+  if (!data) return;
+  const lines = [data.dryRun ? "Dry run" : "Applied"];
+  if (typeof data.id === "string") lines.push(`Record ${data.id}`);
+  for (const effect of effectGroups) {
+    const rows = recordRows(data[effect]);
+    if (!rows.length) continue;
+    lines.push(effect[0].toUpperCase() + effect.slice(1));
+    for (const { kind, count, examples } of rows) {
+      const sample =
+        Array.isArray(examples) && examples.length
+          ? ` · examples: ${examples.map(singleLine).join(", ")}`
+          : "";
+      lines.push(`- ${count} ${kind}${sample}`);
+    }
+  }
+  if (effectGroups.every((key) => recordRows(data[key]).length === 0))
+    lines.push("No records affected.");
+  if (data.count !== undefined) lines.push(`Import batches: ${data.count}`);
+  if (typeof data.votes === "number") lines.push(`Public votes: ${data.votes}`);
+  if (typeof data.usedVotes === "number" && typeof data.votesEach === "number")
+    lines.push(`Votes used: ${data.usedVotes} of ${data.votesEach}`);
+  if (typeof data.eventId === "string")
+    lines.push(`History event ${data.eventId}`);
+  if (Array.isArray(data.eventIds) && data.eventIds.length)
+    lines.push(`History events ${data.eventIds.join(", ")}`);
+  if (Array.isArray(data.irreversible) && data.irreversible.length)
+    lines.push(
+      "Irreversible effects",
+      ...data.irreversible.map((item) => `- ${item}`),
+    );
+  const undo = deletionUndoIds(name, data) ?? [];
+  if (undo.length)
+    lines.push(
+      "Undo in this order",
+      ...undo.map((id) =>
+        compact
+          ? `- history.revert {"id":"${id}"}`
+          : `- zack history revert ${id}`,
+      ),
+    );
+  return lines.join("\n");
+}
+
 export function formatResult(
   name: string,
   data: unknown,
   { compact = false } = {},
 ) {
+  const deletion = formatDeletion(name, data, compact);
+  if (deletion !== undefined) return deletion;
   if (Array.isArray(data) && name === "docs.list")
     return recordRows(data)
       .map(({ name, title }) => `${name} · ${singleLine(title)}`)

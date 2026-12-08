@@ -945,6 +945,10 @@ it("rejects competing Clockify client rules and applies compatible rules once", 
   expect(run.plan.projects.map(({ clientId }) => clientId)).toEqual([id, id]);
   expect(run.eventId).toBeTruthy();
   expect((await callOp(ctx(), "time.import", compatible)).eventId).toBeNull();
+  await callOp(ctx(), "time.import_revert", { events: [run.eventId ?? ""] });
+  expect(
+    await callOp(ctx(), "project.get", { slug: "clockify-shared-client" }),
+  ).toMatchObject({ clientId: id, externalRef: null });
 });
 
 it("S3 and S7 preserve frozen Clockify records and imported rates", async () => {

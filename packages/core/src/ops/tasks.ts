@@ -1,4 +1,13 @@
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
@@ -8,6 +17,7 @@ import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { Deletion, dryRun } from "./deletion.ts";
 import { humanAssignment } from "./dispatch-policy.ts";
 import {
   actorRef,
@@ -400,12 +410,14 @@ export async function transition(
   if (task.status === "review" && next === "done" && action !== "approve")
     conflict("Use task.approve to finish work in review.");
   if (next === "done" && ctx.actor.kind === "agent") {
-    const [managed] = await ctx.db
-      .select({ id: s.agentRun.id })
-      .from(s.agentRun)
-      .where(eq(s.agentRun.taskId, task.id))
-      .limit(1);
-    if (managed) conflict("Dispatched tasks require human approval.");
+    const dispatched = await ctx.db.query.event.findFirst({
+      columns: { id: true },
+      where: and(
+        eq(s.event.op, "run.start"),
+        sql`${s.event.after}->>'taskId' = ${task.id}`,
+      ),
+    });
+    if (dispatched) conflict("Dispatched tasks require human approval.");
   }
   if (next === "done" && task.weight === "big" && action !== "approve")
     next = "review";
@@ -414,6 +426,13 @@ export async function transition(
     (assigneeId === undefined || assigneeId === task.assigneeId)
   )
     return task;
+  const recipient = assigneeId === undefined ? task.assigneeId : assigneeId;
+  if (recipient && next !== "done" && next !== "trash") {
+    const former = await ctx.db.query.actor.findFirst({
+      where: and(eq(s.actor.id, recipient), isNotNull(s.actor.removedAt)),
+    });
+    if (former) assigneeId = null;
+  }
   if (next === "done") await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
@@ -520,7 +539,13 @@ const get = defineOp({
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
     const [card] = await ctx.db
-      .select(taskCardFields)
+      .select({
+        ...taskCardFields,
+        assigneeName: assignee.name,
+        assigneeRemovedAt: assignee.removedAt,
+        creatorName: creator.name,
+        creatorRemovedAt: creator.removedAt,
+      })
       .from(s.task)
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -1149,12 +1174,13 @@ const unlink = defineOp({
   summary: "Remove a link between tasks.",
   kind: "destructive",
   positional: ["id", "to"],
-  input: linkInput,
-  async handler(ctx, input) {
+  input: linkInput.extend({ dryRun }),
+  async handler(ctx, { dryRun, ...input }) {
     const { existing } = await linkTarget(ctx, input);
     const link = found(existing, "Task link");
-    await ctx.audit.remove("task_link", link);
-    return { id: link.id };
+    const plan = new Deletion(ctx, link.id, dryRun);
+    plan.remove("task_link", [link]);
+    return plan.finish("Removed task link.");
   },
 });
 const openStatuses = ["draft", "backlog", "todo", "doing", "review"] as const;

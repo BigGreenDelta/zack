@@ -60,6 +60,8 @@ const commentList = defineOp({
       .select({
         ...commentFields,
         author: s.actor.handle,
+        authorName: s.actor.name,
+        authorRemovedAt: s.actor.removedAt,
         actorKind: s.actor.kind,
       })
       .from(s.comment)
