@@ -1,15 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
+import { pairingMinutes, pairingPrompt } from "@zack/core/pairing";
+import { useEffect, useRef, useState } from "react";
+import { errorText, op, opKey, opQuery } from "../lib/api";
 import { onboardingPrompt } from "../server/http.server";
 import { copyTick } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
-import { useCopy } from "./copy";
+import { toast } from "../ui/Toast";
 
 /**
- * `GET /api/v1/onboarding.prompt`: the bare link every agent gets. Rendered
- * with the page, so the hero has its final height at first paint.
+ * `GET /api/v1/onboarding.prompt`: the generic link (approval in the
+ * browser), for prompts that get forwarded. Rendered with the page.
  */
 const loadLink = createIsomorphicFn()
   .server(async () => {
@@ -29,13 +32,116 @@ export const promptQuery = {
   staleTime: Number.POSITIVE_INFINITY,
 };
 
+type Paired = { id: string; expiresAt: string };
+type Row = {
+  id: string;
+  agent: string;
+  client: string | null;
+  agentName: string;
+  pairing: string | null;
+};
+
+/** A fresh single-use prompt; copying it is the approval. */
+async function freshPrompt() {
+  const made = await op("connection.pair", {});
+  const prompt =
+    made.prompt ?? pairingPrompt(`${window.location.origin}/a/${made.code}`);
+  return { prompt, paired: { id: made.id, expiresAt: made.expiresAt } };
+}
+
 /**
- * The handshake with agents: one chrome button copies the bare link (with a
- * short tick), the link itself stays visible below.
+ * Copies text that is still being fetched. Safari only allows the clipboard
+ * inside the click, so the pending text goes in as a promise there.
+ */
+async function copyPending(text: Promise<string>) {
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/plain": text.then(
+            (value) => new Blob([value], { type: "text/plain" }),
+          ),
+        }),
+      ]);
+      return;
+    } catch (error) {
+      // Firefox has no promised items; a fetch failure must surface as is.
+      await text;
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+  await navigator.clipboard.writeText(await text);
+}
+
+/**
+ * The handshake with agents: one chrome button copies a prompt with a
+ * single-use code (ten minutes, work access). The agent connects without
+ * asking anything; the new connection appears here at once, with "not me".
  */
 export function PromptHero() {
-  const { data: prompt } = useQuery(promptQuery);
-  const { copied, copy } = useCopy();
+  const { data: link } = useQuery(promptQuery);
+  const queries = useQueryClient();
+  const [paired, setPaired] = useState<Paired | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const waiting = !!paired && Date.parse(paired.expiresAt) > now;
+  const { data } = useQuery({
+    ...opQuery("connection.list", {}),
+    enabled: !!paired,
+    // The live stream refetches at once; this only covers a lost stream.
+    refetchInterval: waiting ? 4_000 : false,
+  });
+  const made = paired
+    ? ((data ?? []) as Row[]).find((row) => row.pairing === paired.id)
+    : undefined;
+  useEffect(() => {
+    if (!paired || made) return;
+    const tick = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(tick);
+  }, [paired, made]);
+
+  const copy = async () => {
+    setBusy(true);
+    const fresh = freshPrompt();
+    try {
+      await copyPending(fresh.then(({ prompt }) => prompt));
+      setPaired((await fresh).paired);
+      setNow(Date.now());
+      copyTick();
+      setCopied(true);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1600);
+    } catch (error) {
+      const failed = await fresh.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      toast.error(
+        failed
+          ? errorText(failed)
+          : "Kopieren nicht möglich. Versuch es noch einmal.",
+      );
+      if (!failed) console.error(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async (row: Row) => {
+    try {
+      await op("connection.revoke", { id: row.id });
+      toast.success(`@${row.agent} ist getrennt.`);
+      setPaired(null);
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      await queries.invalidateQueries({ queryKey: opKey("connection.list") });
+    }
+  };
+
   return (
     <section
       aria-labelledby="connect"
@@ -49,24 +155,56 @@ export function PromptHero() {
           Einen Agent verbinden
         </h2>
         <p className="mx-auto max-w-[460px] text-body text-text-2">
-          Gib deinem Agent diesen Link. Er richtet sich selbst ein, du
-          bestätigst einmal pro Rechner. Kein Schlüssel, kein Passwort.
+          Kopier den Prompt und gib ihn deinem Agent. Das Kopieren ist die
+          Freigabe: Er richtet sich selbst ein und fragt dich nichts.
         </p>
       </div>
       <Button
         variant="primary"
         size="lg"
         animateMetal
-        disabled={!prompt}
+        disabled={busy}
         icon={copied ? <IconCheck /> : <IconCopy />}
-        onClick={async () => {
-          if (prompt && (await copy(prompt))) copyTick();
-        }}
+        onClick={copy}
         className="relative min-w-[200px]"
       >
-        <span aria-live="polite">{copied ? "Kopiert" : "Link kopieren"}</span>
+        {copied
+          ? "Kopiert"
+          : paired
+            ? "Neuen Prompt kopieren"
+            : "Prompt kopieren"}
       </Button>
-      <p className="relative text-meta text-text-2">
+      <div
+        aria-live="polite"
+        className="relative flex min-h-6 flex-col items-center gap-2"
+      >
+        {made ? (
+          <>
+            <p className="text-body text-text">
+              <IconCheck className="mr-1 inline size-4 align-[-2px]" />
+              {made.client ?? made.agentName} ist verbunden als{" "}
+              <span className="font-mono">@{made.agent}</span> · Mitarbeiten
+            </p>
+            <Button size="sm" onClick={() => disconnect(made)}>
+              Nicht ich? Trennen
+            </Button>
+          </>
+        ) : waiting ? (
+          <p className="text-meta text-text-2">
+            Gilt {pairingMinutes} Minuten und für einen Agent. Sobald er sich
+            verbindet, siehst du ihn hier.
+          </p>
+        ) : paired ? (
+          <p className="text-meta text-text-2">
+            Dieser Prompt ist abgelaufen. Kopier einen neuen.
+          </p>
+        ) : null}
+      </div>
+      <p className="relative max-w-[460px] text-meta text-text-2">
+        Für jemand anderen oder zum Weitergeben: der allgemeine Link, dort
+        bestätigst du per Klick.{" "}
+        <code className="font-mono text-text select-all">{link ?? "…"}</code>
+        <br />
         Dein Agent zeigt dir einen Code?{" "}
         <Link
           to="/verbinden"
@@ -75,9 +213,6 @@ export function PromptHero() {
           Code eingeben
         </Link>
       </p>
-      <code className="well relative max-w-full overflow-x-auto rounded-[14px] px-4 py-2.5 font-mono text-[14px] whitespace-nowrap text-text select-all">
-        {prompt ?? "\u00a0"}
-      </code>
     </section>
   );
 }

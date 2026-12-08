@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
+import { isPairingCode, pairingFailure } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
 import {
   type Credentials,
@@ -220,7 +221,13 @@ async function poll(url: string, pending: Pending): Promise<Poll> {
 }
 
 export type LoginResult =
-  | { state: "connected"; credentials: Credentials; actor: Actor }
+  | {
+      state: "connected";
+      credentials: Credentials;
+      actor: Actor;
+      /** It was connected before this run (a pairing code stayed unused). */
+      already?: boolean;
+    }
   | {
       state: "pending";
       link: string;
@@ -234,6 +241,43 @@ type Actor = {
   kind?: string;
   connection?: { id?: string; access: string; capabilities?: string[] } | null;
 };
+
+/** A pairing code that did not work; `message` is the sentence for the human. */
+export class PairingRefused extends Error {}
+
+/**
+ * Exchanges a copied prompt's pairing code (`/a/zp_…`) for this
+ * installation's connection: one request, no browser, nothing to type.
+ * Never retried: a second use of a code ends the first connection.
+ */
+async function pairWithCode(url: string, code: string, name: string) {
+  const saved = await readProfile();
+  const same = saved.url === url;
+  const response = await fetchApi(url, "/api/v1/pair", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      code,
+      client_name: name,
+      client_id: same
+        ? (saved.oauth?.clientId ?? saved.pending?.clientId)
+        : undefined,
+    }),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || typeof body?.access_token !== "string")
+    throw new PairingRefused(
+      typeof body?.message === "string" ? body.message : pairingFailure,
+    );
+  await storeTokens({ ...(same ? saved : {}), url, name }, body.client_id, {
+    accessToken: body.access_token,
+    refreshToken: body.refresh_token,
+    expiresAt: Date.now() + Number(body.expires_in ?? 900) * 1000,
+  });
+  const connected = await currentConnection(url);
+  if (!connected) throw new PairingRefused(pairingFailure);
+  return connected;
+}
 
 export const humanLine = (link: string) =>
   `Bitte bestätige mich in Zack: ${link}`;
@@ -255,6 +299,8 @@ export async function login(options: {
   /** Remembered until the approval: where to start, what it can do. */
   start?: string;
   can?: string[];
+  /** A pairing code from a copied prompt: connect without any approval step. */
+  code?: string;
 }): Promise<LoginResult> {
   let saved = await readProfile();
   const url = normalizeUrl(
@@ -274,7 +320,7 @@ export async function login(options: {
   }
   if (!options.restart) {
     const existing = await currentConnection(url);
-    if (existing) return existing;
+    if (existing) return { ...existing, already: true };
   }
   const installed = runningHarness()
     ? []
@@ -284,6 +330,7 @@ export async function login(options: {
   const name =
     options.name ??
     `${harness ? harnessNames[harness] : "Zack CLI"} auf ${hostname().split(".")[0]}`;
+  if (options.code) return pairWithCode(url, options.code, name);
   let pending =
     saved.url === url && saved.pending && saved.pending.expiresAt > Date.now()
       ? saved.pending
@@ -723,6 +770,7 @@ export const connectFlags = (args: string[]) => {
     restart: boolean;
     start?: string;
     can: string[];
+    code?: string;
   } = { restart: false, can: [] };
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i].split(/=(.*)/s, 2);
@@ -753,7 +801,14 @@ export const connectFlags = (args: string[]) => {
         throw new Usage("--start takes a task (Z-12), an idea (I-3) or next.");
       options.start = start;
     } else if (flag === "--can") options.can.push(value().trim().slice(0, 80));
-    else if (flag === "--new") options.restart = true;
+    else if (flag === "--code") {
+      const code = value().trim();
+      // The whole link works too: the agent may pass what it was given.
+      const found = /zp_[A-Za-z0-9_-]{32}/.exec(code)?.[0] ?? code;
+      if (!isPairingCode(found))
+        throw new Usage("--code takes the code from the copied prompt (zp_…).");
+      options.code = found;
+    } else if (flag === "--new") options.restart = true;
     else throw new Usage(`Unknown option ${flag}.`);
   }
   return options;

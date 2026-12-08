@@ -57,6 +57,7 @@ import { Route as ApiV1FilesRouteImport } from './routes/api/v1/files'
 import { Route as ApiV1OnboardingDotpromptRouteImport } from './routes/api.v1.onboarding[.]prompt'
 import { Route as ApiV1OpenapiDotjsonRouteImport } from './routes/api/v1/openapi[.]json'
 import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
+import { Route as ApiV1PairRouteImport } from './routes/api/v1/pair'
 import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
 import { Route as ApiV1TypesDotdDottsRouteImport } from './routes/api/v1/types[.]d[.]ts'
 import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
@@ -307,6 +308,11 @@ const ApiV1OpsRoute = ApiV1OpsRouteImport.update({
   path: '/api/v1/ops',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1PairRoute = ApiV1PairRouteImport.update({
+  id: '/api/v1/pair',
+  path: '/api/v1/pair',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1StreamRoute = ApiV1StreamRouteImport.update({
   id: '/api/v1/stream',
   path: '/api/v1/stream',
@@ -378,6 +384,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
+  '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
@@ -432,6 +439,7 @@ export interface FileRoutesByTo {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
+  '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
@@ -488,6 +496,7 @@ export interface FileRoutesById {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
+  '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
@@ -544,6 +553,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
+    | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
@@ -598,6 +608,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
+    | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
@@ -653,6 +664,7 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
+    | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
@@ -689,6 +701,7 @@ export interface RootRouteChildren {
   ApiV1OnboardingDotpromptRoute: typeof ApiV1OnboardingDotpromptRoute
   ApiV1OpenapiDotjsonRoute: typeof ApiV1OpenapiDotjsonRoute
   ApiV1OpsRoute: typeof ApiV1OpsRoute
+  ApiV1PairRoute: typeof ApiV1PairRoute
   ApiV1StreamRoute: typeof ApiV1StreamRoute
   ApiV1TypesDotdDottsRoute: typeof ApiV1TypesDotdDottsRoute
   SkillsZackSplatRoute: typeof SkillsZackSplatRoute
@@ -1033,6 +1046,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1OpsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/pair': {
+      id: '/api/v1/pair'
+      path: '/api/v1/pair'
+      fullPath: '/api/v1/pair'
+      preLoaderRoute: typeof ApiV1PairRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/stream': {
       id: '/api/v1/stream'
       path: '/api/v1/stream'
@@ -1207,6 +1227,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1OnboardingDotpromptRoute: ApiV1OnboardingDotpromptRoute,
   ApiV1OpenapiDotjsonRoute: ApiV1OpenapiDotjsonRoute,
   ApiV1OpsRoute: ApiV1OpsRoute,
+  ApiV1PairRoute: ApiV1PairRoute,
   ApiV1StreamRoute: ApiV1StreamRoute,
   ApiV1TypesDotdDottsRoute: ApiV1TypesDotdDottsRoute,
   SkillsZackSplatRoute: SkillsZackSplatRoute,

@@ -4,6 +4,7 @@ import {
   finishConnect,
   humanLine,
   login,
+  PairingRefused,
 } from "./connect.ts";
 
 const accessText: Record<string, string> = {
@@ -30,25 +31,48 @@ export async function connectCommand(
   json: boolean,
 ) {
   const tty = !!process.stdout.isTTY && !!process.stdin.isTTY;
-  const result = await login({
-    ...flags,
-    wait: flags.wait ?? (tty ? 600 : 100),
-    // Agent harnesses show output only after exit: hand over the link first.
-    printFirst: !tty && flags.wait === undefined,
-    onPending(pending, fresh) {
-      if (json) return;
-      const code = `${pending.userCode.slice(0, 4)}-${pending.userCode.slice(4)}`;
-      if (tty)
-        process.stderr.write(
-          `Open this link and approve the connection:\n  ${pending.verificationUri}\n  Code ${code}\nWaiting …\n`,
-        );
-      else if (!fresh || flags.wait)
-        // Visible even if the harness stops this command while it waits.
-        process.stderr.write(
-          `Waiting for approval at ${pending.verificationUri} (code ${code}) …\n`,
-        );
-    },
-  });
+  let result: Awaited<ReturnType<typeof login>>;
+  try {
+    result = await login({
+      ...flags,
+      wait: flags.wait ?? (tty ? 600 : 100),
+      // Agent harnesses show output only after exit: hand over the link first.
+      printFirst: !tty && flags.wait === undefined,
+      onPending(pending, fresh) {
+        if (json) return;
+        const code = `${pending.userCode.slice(0, 4)}-${pending.userCode.slice(4)}`;
+        if (tty)
+          process.stderr.write(
+            `Open this link and approve the connection:\n  ${pending.verificationUri}\n  Code ${code}\nWaiting …\n`,
+          );
+        else if (!fresh || flags.wait)
+          // Visible even if the harness stops this command while it waits.
+          process.stderr.write(
+            `Waiting for approval at ${pending.verificationUri} (code ${code}) …\n`,
+          );
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof PairingRefused)) throw error;
+    // One sentence for the human; never a token prompt as a fallback.
+    if (json)
+      console.log(
+        JSON.stringify({
+          ok: false,
+          data: { tellHuman: error.message },
+          summary: "Not connected: the pairing code did not work.",
+          next: [],
+        }),
+      );
+    else
+      console.log(`NOT CONNECTED. Tell your human exactly this sentence, then stop:
+
+  ${error.message}
+
+Do not ask for a token, password or code, and do not retry with the same link.`);
+    process.exitCode = 2;
+    return;
+  }
   if (result.state === "pending") {
     const message = humanLine(result.link);
     if (json)
@@ -75,6 +99,20 @@ Never ask your human for a password, API key or code.`);
   }
   const { actor } = result;
   const access = actor.connection?.access;
+  if (result.already && flags.code) {
+    const text = `Already connected to ${result.credentials.url} as @${actor.handle}${access ? ` (${access})` : ""}. Nothing to do; the code from the prompt stays unused.`;
+    console.log(
+      json
+        ? JSON.stringify({
+            ok: true,
+            data: { url: result.credentials.url, agent: actor, already: true },
+            summary: text,
+            next: ["zack prime --since last"],
+          })
+        : `${text}\n\nTell your human: Ich bin schon mit Zack verbunden (@${actor.handle}).`,
+    );
+    return;
+  }
   if (command === "login") {
     const text = `Connected to ${result.credentials.url} as @${actor.handle}${access ? ` (${access})` : ""}.`;
     console.log(

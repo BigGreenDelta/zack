@@ -36,6 +36,11 @@ export { readBundledDoc, skillBundle } from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
+export {
+  type PairingResult,
+  pairingState,
+  redeemPairing,
+} from "./ops/connections.ts";
 export type {
   Actor,
   DeviceRequest,
