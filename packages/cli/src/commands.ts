@@ -353,6 +353,13 @@ export function parseInput(
         throw new Usage("JSON input must be an object.");
       return { input: { ...data, ...command.defaults }, outputJson, out };
     }
+    if (command.op.name === "key.request" && positionalValues.length > 1) {
+      if (input.name !== undefined || input.names !== undefined)
+        throw new Usage(
+          "Supply key names together as positionals or with --names.",
+        );
+      input.names = positionalValues.splice(0);
+    }
     const available = positionals.filter((key) => !Object.hasOwn(input, key));
     for (const [i, value] of positionalValues.entries()) {
       const field = fields.find(({ key }) => key === available[i]);
