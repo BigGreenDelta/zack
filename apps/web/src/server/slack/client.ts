@@ -147,6 +147,14 @@ export function slackClient(config: SlackConfig) {
       }
       return messages;
     },
+    /** The DM channel (D…) with a user; posting and recovery both use it. */
+    async openDm(user: string) {
+      return (
+        await call<{ channel: { id: string } }>("conversations.open", {
+          users: user,
+        })
+      ).channel.id;
+    },
     async history(channel: string, oldest: string) {
       return (
         await call<{ messages: SlackMessage[] }>("conversations.history", {

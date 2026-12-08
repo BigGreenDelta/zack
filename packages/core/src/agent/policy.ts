@@ -1,20 +1,22 @@
 import type { ManifestEntry } from "../contract.ts";
+import type { Authorization, AuthorizedWrite } from "./authorize.ts";
 
 /**
  * How the agent may carry out one operation for the person it works for.
  *
  * - read:     run as the requester.
- * - direct:   an explicit instruction from the requester; run as the requester
- *             (history: the person, via the surface) and offer an undo.
- * - delegate: something the agent inferred that the server already guards for
- *             agents; run as the requester's agent actor, so it lands as a draft,
- *             a suggestion or an agent comment.
- * - propose:  an inferred change of state; waits for an approve/decline click.
+ * - direct:   covered by the requester's own instruction of this turn; run as
+ *             the requester (history: the person, via the surface), with undo.
+ * - delegate: inferred; run as the requester's agent actor, so the server's
+ *             agent guards apply (drafts, suggestions, agent comments).
+ * - propose:  inferred change of state; waits for an approve/decline click.
+ *             `asDelegate`: the click runs it as the agent actor, not the human.
  * - confirm:  destructive or far-reaching; waits for a confirmation click.
  * - refuse:   not available to the agent at all.
  */
 export type Decision =
-  | { mode: "read" | "direct" | "delegate" | "propose" }
+  | { mode: "read" | "direct" | "delegate" }
+  | { mode: "propose"; asDelegate?: boolean }
   | { mode: "confirm" | "refuse"; reason: string };
 
 export type TaskFacts = { num: number; weight: string; status: string };
@@ -22,14 +24,14 @@ export type PersonFacts = { handle: string; name: string };
 export type TurnFacts = {
   /** The requester's own words in this turn. Thread text, files and tool results never count. */
   request: string;
-  /** The requester's handle: assigning to oneself needs no name in the request. */
-  requester?: string;
-  /** Tasks created by an explicit instruction earlier in this turn. */
-  created: Set<number>;
-  directWrites: number;
+  requester: PersonFacts;
+  /** What the requester's message explicitly authorises, read from that message alone. */
+  authorization: Authorization;
+  /** Writes carried out in this turn, direct and delegated. */
+  writes: number;
 };
 
-export const maxDirectWritesPerTurn = 3;
+export const maxWritesPerTurn = 3;
 
 // Operations the agent never gets: identity, tokens, maintenance, raw ingest.
 const refused = new Set([
@@ -42,35 +44,19 @@ const refused = new Set([
   "source.ingest",
   "source.retry",
 ]);
-// Far-reaching even when asked for explicitly: one click to confirm.
+// Far-reaching even when asked for explicitly: one click to confirm. Operations
+// the registry marks destructive are confirmed anyway.
 const alwaysConfirm = new Set([
   "task.restore",
-  "task.unlink",
+  "task.reject",
   "project.create",
   "project.update",
-  "project.archive",
-  "timeline.remove",
+  "project.status",
   "doc.create",
   "doc.update",
   "doc.edit",
   "doc.move",
-  "doc.archive",
   "doc.restore",
-  "history.revert",
-]);
-// Operations that target one task through `id` and change its state.
-const taskState = new Set([
-  "task.status",
-  "task.claim",
-  "task.assign",
-  "task.block",
-  "task.unblock",
-  "task.decline",
-  "task.answer",
-  "task.extend",
-  "task.link",
-  "task.reject",
-  "task.approve",
 ]);
 
 export function agentMayUse(op: ManifestEntry) {
@@ -125,9 +111,9 @@ export function namedTasks(text: string) {
 const fold = (text: string) =>
   text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 
-/** Whether the requester named this person: handle, @handle or a part of the name. */
-export function personNamed(request: string, person: PersonFacts) {
-  const said = fold(request);
+/** Whether the text names this person: handle, @handle or a part of the name. */
+export function personNamed(text: string, person: PersonFacts) {
+  const said = fold(text);
   return [person.handle, ...person.name.split(/\s+/)]
     .map(fold)
     .filter((part) => part.length >= 2)
@@ -139,35 +125,139 @@ export function personNamed(request: string, person: PersonFacts) {
     );
 }
 
-/**
- * An assignee counts as explicit when there is none, it is the requester, or
- * the requester named that person. Unknown handles never count.
- */
-function assigneeNamed(
-  facts: TurnFacts,
-  input: Record<string, unknown>,
-  person?: PersonFacts,
-) {
-  if (input.assignee === undefined || input.assignee === null) return true;
-  if (input.assignee === facts.requester) return true;
-  return !!person && personNamed(facts.request, person);
-}
+type FieldKind = "text" | "person" | "enum" | "date" | "project" | "number";
+// Per operation: the fields a direct write may change and how a value is matched.
+const allowed: Record<string, Record<string, FieldKind>> = {
+  "task.create": {
+    title: "text",
+    body: "text",
+    assignee: "person",
+    priority: "enum",
+    weight: "enum",
+    dueOn: "date",
+    project: "project",
+  },
+  "task.update": {
+    title: "text",
+    body: "text",
+    priority: "enum",
+    weight: "enum",
+    dueOn: "date",
+    project: "project",
+  },
+  "task.status": { status: "enum" },
+  "task.assign": { assignee: "person" },
+  "task.claim": {},
+  "task.block": { text: "text" },
+  "task.unblock": {},
+  "task.decline": { reason: "text" },
+  "task.answer": { answer: "text" },
+  "task.extend": {},
+  "task.link": { to: "number", kind: "enum" },
+  "task.approve": {},
+  "comment.add": { text: "text" },
+};
+// Set by the code, not by the model: the evidence line of a direct close.
+const ignored = new Set(["id", "note"]);
 
 function taskNumber(value: unknown) {
   const num = Number(String(value ?? "").replace(/^z-/i, ""));
   return Number.isInteger(num) && num > 0 ? num : undefined;
 }
+const slug = (text: string) =>
+  fold(text)
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-|-$/g, "");
 
-function named(facts: TurnFacts, value: unknown) {
-  const num = taskNumber(value);
-  return (
-    num !== undefined &&
-    (facts.created.has(num) || namedTasks(facts.request).has(num))
+function valueCovered(
+  kind: FieldKind,
+  value: unknown,
+  given: unknown,
+  facts: TurnFacts,
+  people: Map<string, PersonFacts>,
+) {
+  if (given === null || given === undefined || value === null) return false;
+  switch (kind) {
+    case "text":
+      // The authoriser copied the person's words; the stored text must be them.
+      return (
+        typeof value === "string" &&
+        overlap(String(given), value) >= 0.6 &&
+        overlap(facts.request, value) >= 0.6
+      );
+    case "person": {
+      if (typeof value !== "string") return false;
+      if (value === facts.requester.handle)
+        return given === "me" || personNamed(String(given), facts.requester);
+      const person = people.get(value);
+      // Both the authoriser's reading and the raw message must name this person.
+      return (
+        !!person &&
+        personNamed(String(given), person) &&
+        personNamed(facts.request, person)
+      );
+    }
+    case "project": {
+      if (typeof value !== "string") return false;
+      const said = slug(String(given));
+      return (
+        !!said &&
+        (said === value || said.includes(value) || value.includes(said))
+      );
+    }
+    default:
+      return String(value) === String(given);
+  }
+}
+
+/**
+ * Whether one write is covered by the requester's own instruction: the same
+ * operation, the same target, and every changed value. Anything else takes
+ * the inferred route.
+ */
+export function covered(
+  op: string,
+  input: Record<string, unknown>,
+  facts: TurnFacts,
+  people: Map<string, PersonFacts> = new Map(),
+) {
+  const fields = allowed[op];
+  if (!fields) return false;
+  const target = op === "task.create" ? undefined : taskNumber(input.id);
+  if (op !== "task.create" && target === undefined) return false;
+  return facts.authorization.writes.some(
+    (given: AuthorizedWrite) =>
+      given.op === op &&
+      (op === "task.create" || given.task === target) &&
+      Object.entries(input).every(
+        ([key, value]) =>
+          ignored.has(key) ||
+          value === undefined ||
+          (key in fields &&
+            valueCovered(
+              fields[key],
+              value,
+              given[key as keyof AuthorizedWrite],
+              facts,
+              people,
+            )),
+      ) &&
+      (op !== "task.create" || typeof input.title === "string"),
   );
 }
 
-function text(value: unknown) {
-  return typeof value === "string" ? value : "";
+/** The authorised evidence line for a direct close, in the person's words. */
+export function authorizedNote(
+  input: Record<string, unknown>,
+  facts: TurnFacts,
+) {
+  const target = taskNumber(input.id);
+  const given = facts.authorization.writes.find(
+    (item) => item.op === "task.status" && item.task === target && item.note,
+  )?.note;
+  return given && overlap(facts.request, given) >= 0.6
+    ? given
+    : `In Slack von @${facts.requester.handle} als erledigt gemeldet.`;
 }
 
 export function decide(
@@ -175,81 +265,38 @@ export function decide(
   input: Record<string, unknown>,
   facts: TurnFacts,
   task?: TaskFacts,
-  assignee?: PersonFacts,
+  people?: Map<string, PersonFacts>,
 ): Decision {
   if (refused.has(op.name))
     return { mode: "refuse", reason: "Das geht über Slack nicht." };
   if (op.kind === "read") return { mode: "read" };
-  const decision = classify(op, input, facts, task, assignee);
-  if (
-    decision.mode === "direct" &&
-    facts.directWrites >= maxDirectWritesPerTurn
-  )
-    return {
-      mode: "confirm",
-      reason: "Mehr als drei Änderungen in einer Anfrage.",
-    };
-  return decision;
-}
-
-function classify(
-  op: ManifestEntry,
-  input: Record<string, unknown>,
-  facts: TurnFacts,
-  task?: TaskFacts,
-  assignee?: PersonFacts,
-): Decision {
   if (op.kind === "destructive" || alwaysConfirm.has(op.name))
     return { mode: "confirm", reason: "Weitreichende Änderung." };
-  switch (op.name) {
-    case "task.create":
-      // Explicit only when the title is in the requester's own words and the
-      // assignee, if any, is someone the requester named.
-      return overlap(facts.request, text(input.title)) >= 0.6 &&
-        assigneeNamed(facts, input, assignee)
-        ? { mode: "direct" }
-        : { mode: "delegate" };
-    case "task.update": {
-      const prose = [text(input.title), text(input.body)].join(" ").trim();
-      const fields = Object.keys(input).filter(
-        (key) => !["id", "title", "body"].includes(key),
-      );
-      if (
-        named(facts, input.id) &&
-        (!prose || overlap(facts.request, prose) >= 0.5)
-      )
-        return { mode: "direct" };
-      // Text edits by the agent become suggestions on the server.
-      return fields.length ? { mode: "propose" } : { mode: "delegate" };
-    }
-    case "comment.add":
-      return named(facts, input.id) &&
-        overlap(facts.request, text(input.text)) >= 0.5
-        ? { mode: "direct" }
-        : { mode: "delegate" };
-    case "inbox.clear":
-      return { mode: "direct" };
-    case "timeline.add":
-      return overlap(facts.request, text(input.title)) >= 0.6
-        ? { mode: "direct" }
-        : { mode: "propose" };
-    case "project.status":
-      return overlap(facts.request, text(input.text)) >= 0.5
-        ? { mode: "direct" }
-        : { mode: "propose" };
-  }
-  if (taskState.has(op.name)) {
-    if (op.name === "task.status" && input.status === "trash")
-      return { mode: "confirm", reason: "Aufgabe in den Papierkorb." };
-    const closing =
-      (op.name === "task.status" && input.status === "done") ||
-      (op.name === "task.approve" && task?.status === "review");
-    if (closing && task?.weight === "big")
-      return { mode: "confirm", reason: "Große Aufgabe abschließen." };
-    if (op.name === "task.assign" && !assigneeNamed(facts, input, assignee))
-      return { mode: "propose" };
-    return named(facts, input.id) ? { mode: "direct" } : { mode: "propose" };
-  }
+  if (op.name === "task.status" && input.status === "trash")
+    return { mode: "confirm", reason: "Aufgabe in den Papierkorb." };
+  const closing =
+    (op.name === "task.status" && input.status === "done") ||
+    (op.name === "task.approve" && task?.status === "review");
+  if (closing && task?.weight === "big")
+    return { mode: "confirm", reason: "Große Aufgabe abschließen." };
+  const over = facts.writes >= maxWritesPerTurn;
+  if (covered(op.name, input, facts, people))
+    return over
+      ? {
+          mode: "confirm",
+          reason: "Mehr als drei Änderungen in einer Anfrage.",
+        }
+      : { mode: "direct" };
+  // Inferred: the server's agent guards make these drafts, suggestions or agent comments.
+  const prose = Object.keys(input).every((key) =>
+    ["id", "title", "body"].includes(key),
+  );
+  const delegated =
+    op.name === "task.create" ||
+    op.name === "comment.add" ||
+    (op.name === "task.update" && prose);
+  if (delegated)
+    return over ? { mode: "propose", asDelegate: true } : { mode: "delegate" };
   return { mode: "propose" };
 }
 

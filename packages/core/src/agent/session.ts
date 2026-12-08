@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq } from "drizzle-orm";
-import type { Db } from "../db/index.ts";
+import { and, eq, sql } from "drizzle-orm";
+import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { EventBus } from "../events.ts";
 import type { Actor } from "../ops/define.ts";
@@ -117,13 +117,33 @@ export async function resetSession(db: Db, id: string) {
     .where(eq(s.agentSession.id, id));
 }
 
-export async function requestStop(db: Db, key: string) {
-  const [session] = await db
+/**
+ * Stops one turn: the newest turn this person started before `before` (a Slack
+ * ts in seconds). A finished turn, or someone else's, is left alone.
+ */
+export async function requestStop(
+  db: Db,
+  key: string,
+  by: { actorId: string; before: number },
+) {
+  const session = await findSession(db, key);
+  if (!session) return undefined;
+  // Turn ids end in the Slack ts of the person's message.
+  const [turnId, turn] =
+    Object.entries(session.journal.turns)
+      .filter(([id]) => !(Number(id.split(":").at(-1)) > by.before))
+      .sort(([, a], [, b]) => b.start - a.start)
+      .at(0) ?? [];
+  if (!turnId || !turn || turn.done || turn.requesterId !== by.actorId)
+    return undefined;
+  await db
     .update(s.agentSession)
-    .set({ stopRequestedAt: new Date().toISOString() })
-    .where(eq(s.agentSession.key, key))
-    .returning();
-  return session;
+    .set({
+      stopRequestedAt: new Date().toISOString(),
+      meta: sql`coalesce(${s.agentSession.meta}, '{}'::jsonb) || ${JSON.stringify({ stopTurn: turnId })}::jsonb`,
+    })
+    .where(eq(s.agentSession.id, session.id));
+  return turnId;
 }
 
 export async function createAction(
@@ -143,7 +163,10 @@ export type ActionOutcome =
 
 /**
  * A click on an action button is a direct human action: it runs as the person
- * who clicked, with their own permissions, exactly once.
+ * who clicked, with their own permissions, exactly once. Claim, operation and
+ * outcome commit together, so a crash leaves the action pending, never half
+ * done; a failed operation rolls back alone and is recorded as failed.
+ * `meta.runAs`: inferred work the requester approved runs as their agent actor.
  */
 export async function decideAction(
   runtime: { db: Db; bus?: EventBus },
@@ -164,45 +187,64 @@ export async function decideAction(
       action: current,
       message: "Das kann nur die Person entscheiden, die gefragt hat.",
     };
-  const [claimed] = await db
-    .update(s.agentAction)
-    .set({
-      status: "running",
-      decidedBy: decider.id,
-      decidedAt: new Date().toISOString(),
-    })
-    // Only a pending action can be claimed; concurrent clicks lose here.
-    .where(and(eq(s.agentAction.id, id), eq(s.agentAction.status, "pending")))
-    .returning();
-  if (!claimed)
-    return {
-      status: "already",
-      action: current,
-      message:
-        current.status === "declined"
-          ? "Bereits abgelehnt."
-          : "Bereits erledigt.",
-    };
-  const op = approve ? claimed.op : claimed.declineOp;
-  const input = approve ? claimed.input : claimed.declineInput;
-  let status: "done" | "declined" | "failed" = approve ? "done" : "declined";
-  let message = approve ? "Erledigt." : "Abgelehnt.";
-  if (op) {
-    try {
-      await invokeOpWithEvents(
-        { db, bus: runtime.bus, actor: decider, via, now: new Date() },
-        op,
-        input ?? {},
-      );
-    } catch (error) {
-      status = "failed";
-      message = normalizeOpError(error).message;
+  return writeTransaction(db, async (tx) => {
+    const [claimed] = await tx
+      .update(s.agentAction)
+      .set({
+        status: "running",
+        decidedBy: decider.id,
+        decidedAt: new Date().toISOString(),
+      })
+      // Only a pending action can be claimed; concurrent clicks lose here.
+      .where(and(eq(s.agentAction.id, id), eq(s.agentAction.status, "pending")))
+      .returning();
+    if (!claimed) {
+      const [latest] = await tx
+        .select()
+        .from(s.agentAction)
+        .where(eq(s.agentAction.id, id));
+      return {
+        status: "already" as const,
+        action: latest ?? current,
+        message:
+          latest?.status === "declined"
+            ? "Bereits abgelehnt."
+            : latest?.status === "failed"
+              ? `Fehlgeschlagen: ${latest.result ?? ""}`.trim()
+              : "Bereits erledigt.",
+      };
     }
-  }
-  const [action] = await db
-    .update(s.agentAction)
-    .set({ status, result: message })
-    .where(eq(s.agentAction.id, id))
-    .returning();
-  return { status, action, message };
+    const op = approve ? claimed.op : claimed.declineOp;
+    const input = approve ? claimed.input : claimed.declineInput;
+    let status: "done" | "declined" | "failed" = approve ? "done" : "declined";
+    let message = approve ? "Erledigt." : "Abgelehnt.";
+    if (op) {
+      try {
+        const runAs = claimed.meta?.runAs;
+        let actor = decider;
+        if (approve && typeof runAs === "string") {
+          const [delegate] = await tx
+            .select()
+            .from(s.actor)
+            .where(and(eq(s.actor.id, runAs), eq(s.actor.ownerId, decider.id)));
+          if (!delegate) throw new Error("Zack-Agent nicht gefunden.");
+          actor = delegate;
+        }
+        await invokeOpWithEvents(
+          { db: tx, bus: runtime.bus, actor, via, now: new Date() },
+          op,
+          input ?? {},
+        );
+      } catch (error) {
+        status = "failed";
+        message = normalizeOpError(error).message;
+      }
+    }
+    const [action] = await tx
+      .update(s.agentAction)
+      .set({ status, result: message })
+      .where(eq(s.agentAction.id, id))
+      .returning();
+    return { status, action, message };
+  });
 }

@@ -121,4 +121,61 @@ export function describeOp(name: string, input: Record<string, unknown>) {
   return name;
 }
 
+const fieldName: Record<string, string> = {
+  title: "Titel",
+  body: "Beschreibung",
+  bodyMd: "Inhalt",
+  text: "Text",
+  note: "Nachweis",
+  answer: "Antwort",
+  reason: "Grund",
+  assignee: "Zuständig",
+  status: "Status",
+  priority: "Priorität",
+  weight: "Gewicht",
+  dueOn: "Fällig",
+  project: "Projekt",
+  side: "Seite",
+  tags: "Tags",
+  options: "Optionen",
+  to: "Mit",
+  kind: "Art",
+  level: "Ebene",
+  at: "Zeitpunkt",
+  slug: "Seite",
+  parent: "Unter",
+  focus: "Fokus",
+  tier: "Stufe",
+  statusText: "Stand",
+  name: "Name",
+  find: "Suche",
+  replace: "Ersetze durch",
+};
+
+/**
+ * The stored target and every value a click would write, one line each, so a
+ * person approves what will actually run (wiki content included).
+ */
+export function describeChanges(name: string, input: Record<string, unknown>) {
+  const lines: string[] = [];
+  if (input.id !== undefined && name !== "history.revert")
+    lines.push(`Ziel: ${ref(input.id)}`);
+  for (const [key, value] of Object.entries(input)) {
+    if (key === "id" || value === undefined) continue;
+    const label = fieldName[key] ?? key;
+    const shown =
+      value === null
+        ? "(leer)"
+        : key === "status"
+          ? (statusName[String(value)] ?? String(value))
+          : key === "to"
+            ? ref(value)
+            : typeof value === "string"
+              ? clip(value, key === "bodyMd" || key === "body" ? 400 : 160)
+              : clip(JSON.stringify(value), 160);
+    lines.push(`${label}: ${shown}`);
+  }
+  return lines.join("\n").slice(0, 2_000);
+}
+
 export { statusName };

@@ -249,6 +249,11 @@ async function processSource(ctx: OpContext, source: Source) {
               : source.kind;
         const recordedProjects = new Set<string>();
         let recorded = false;
+        // An agent reading a Slack thread or upload only suggests timeline
+        // entries; the person who asked adds them with a click.
+        const suggestOnly =
+          ctx.actor.kind === "agent" && !!metaString(source, "slackJobId");
+        const timelineSuggestions: Record<string, unknown>[] = [];
         const timelineBase = {
           kind,
           actorId: ctx.actor.id,
@@ -271,6 +276,19 @@ async function processSource(ctx: OpContext, source: Source) {
             })
           )
             continue;
+          if (suggestOnly) {
+            // A timeline entry needs a project to be added with a click.
+            if (project)
+              timelineSuggestions.push({
+                title: entry.title,
+                ...(entry.body ? { body: entry.body } : {}),
+                kind,
+                ...(entry.level ? { level: entry.level } : {}),
+                at: new Date(source.occurredAt).toISOString(),
+                project: project.slug,
+              });
+            continue;
+          }
           await audit.insert("timeline", {
             ...timelineBase,
             title: entry.title,
@@ -298,8 +316,10 @@ async function processSource(ctx: OpContext, source: Source) {
         if (suggestions.size)
           meta.projectStatusSuggestions = [...suggestions.values()];
         if (defaultProject) linkedProjects.add(defaultProject.slug);
+        if (timelineSuggestions.length)
+          meta.timelineSuggestions = timelineSuggestions;
         const fallbackTitle = Array.from(source.title).slice(0, 100).join("");
-        for (const slug of linkedProjects) {
+        for (const slug of suggestOnly ? [] : linkedProjects) {
           if (recordedProjects.has(slug)) continue;
           await audit.insert("timeline", {
             ...timelineBase,
@@ -308,7 +328,7 @@ async function processSource(ctx: OpContext, source: Source) {
           });
           recorded = true;
         }
-        if (!recorded)
+        if (!recorded && !suggestOnly)
           await audit.insert("timeline", {
             ...timelineBase,
             title: fallbackTitle,
@@ -392,7 +412,7 @@ const ingest = defineOp({
         .from(s.source)
         .where(
           and(
-            eq(s.source.kind, "slack"),
+            eq(s.source.createdBy, ctx.actor.id),
             sql`${s.source.meta}->>'slackJobId' = ${slackJobId}`,
           ),
         )
@@ -405,6 +425,7 @@ const ingest = defineOp({
       "duplicates",
       "furtherMentions",
       "projectStatusSuggestions",
+      "timelineSuggestions",
     ])
       delete metadata[key];
     const source = await ctx.audit.insert("source", {

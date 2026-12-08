@@ -2,8 +2,10 @@ import { schema } from "@zack/core";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
 import { openTaskModal } from "./actions";
+import { slackClient } from "./client";
 import { type SlackConfig, slackConfig } from "./config";
 import { hasSession, sessionKey, stopSession } from "./conversation";
+import { createUserLookup, unmappedHint } from "./identity";
 import { verifySlackSignature } from "./signature";
 import { runSlackJobs } from "./worker";
 
@@ -29,6 +31,7 @@ type SlackEvent = {
   files?: unknown;
   links?: unknown;
   message_ts?: unknown;
+  event_ts?: unknown;
   source?: unknown;
 };
 type SlackEnvelope = {
@@ -130,7 +133,17 @@ function fileSummary(files: unknown) {
   );
 }
 
-function eventPlan(envelope: SlackEnvelope): Plan | undefined {
+/** The Zack human behind a Slack user, checked before anything is touched. */
+async function identify(config: SlackConfig, team: string, user: string) {
+  const { db } = await getRuntime();
+  const lookup = createUserLookup(db, slackClient(config), config, team);
+  return (await lookup(user).catch(() => ({ actor: undefined }))).actor;
+}
+
+function eventPlan(
+  config: SlackConfig,
+  envelope: SlackEnvelope,
+): Plan | undefined {
   const event = envelope.event;
   const team = envelope.team_id;
   if (!event || !slackId(team) || !slackId(envelope.event_id)) return invalid();
@@ -143,10 +156,25 @@ function eventPlan(envelope: SlackEnvelope): Plan | undefined {
 
   switch (event.type) {
     case "agent_session_stopped": {
-      if (!slackId(event.channel) || !timestamp(event.thread_ts)) return ack();
+      if (
+        !slackId(event.channel) ||
+        !timestamp(event.thread_ts) ||
+        !slackId(event.user)
+      )
+        return ack();
       const key = sessionKey(team, event.channel, event.thread_ts);
+      const user = event.user;
+      const before = timestamp(event.event_ts)
+        ? Number(event.event_ts)
+        : Date.now() / 1000;
       return async () => {
-        await stopSession((await getRuntime()).db, key);
+        const actor = await identify(config, team, user);
+        // Only the person whose turn is running can stop it.
+        if (actor)
+          await stopSession((await getRuntime()).db, key, {
+            actorId: actor.id,
+            before,
+          });
         return ack();
       };
     }
@@ -228,7 +256,12 @@ function eventPlan(envelope: SlackEnvelope): Plan | undefined {
     const { db } = await getRuntime();
     const known = await hasSession(db, key);
     if (stopWords.test(text.replace(/<@[A-Z0-9]+>/g, "")) && known) {
-      await stopSession(db, key);
+      const actor = await identify(config, team, String(event.user));
+      if (actor)
+        await stopSession(db, key, {
+          actorId: actor.id,
+          before: Number(event.ts),
+        });
       return ack();
     }
     if (event.type === "app_mention" || channelType === "im") return turn;
@@ -296,6 +329,14 @@ function interactionPlan(
     if (typeof trigger !== "string") return invalid();
     return async () => {
       const runtime = await getRuntime();
+      // Team and project choices are only for mapped people.
+      if (!(await identify(config, team, user))) {
+        if (slackId(channel))
+          await slackClient(config)
+            .ephemeral({ channel, user, text: unmappedHint })
+            .catch(() => undefined);
+        return ack();
+      }
       await openTaskModal(runtime, config, {
         triggerId: trigger,
         channel,
@@ -385,7 +426,7 @@ export async function receiveSlack(
       (config.appId && config.appId !== envelope.api_app_id)
     )
       return new Response(null, { status: 403 });
-    const plan = eventPlan(envelope);
+    const plan = eventPlan(config, envelope);
     return plan ? settle(config, plan) : ack();
   }
 

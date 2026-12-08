@@ -1,4 +1,17 @@
-export { describeOp, statusName } from "./labels.ts";
+export type {
+  Authorization,
+  AuthorizedWrite,
+  AuthorizeInput,
+  Authorizer,
+} from "./authorize.ts";
+export {
+  AnthropicAuthorizer,
+  createAuthorizer,
+  nothingAuthorized,
+  parseAuthorization,
+  write as authorizedWrite,
+} from "./authorize.ts";
+export { describeChanges, describeOp, statusName } from "./labels.ts";
 export type {
   AgentAttachment,
   AgentCard,
@@ -25,7 +38,13 @@ export {
   FakeAgentModel,
 } from "./model.ts";
 export type { Decision, PersonFacts, TurnFacts } from "./policy.ts";
-export { decide, namedTasks, overlap, personNamed } from "./policy.ts";
+export {
+  covered,
+  decide,
+  namedTasks,
+  overlap,
+  personNamed,
+} from "./policy.ts";
 export { agentSystemPrompt } from "./prompt.ts";
 export type { ActionOutcome, AgentActionRow, Session } from "./session.ts";
 export {

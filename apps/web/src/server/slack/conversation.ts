@@ -9,6 +9,7 @@ import {
   type AgentAttachment,
   type AgentModel,
   type AgentProgress,
+  type Authorizer,
   composeUserMessage,
   openSession,
   requestStop,
@@ -38,7 +39,11 @@ import { createUserLookup, unmappedHint } from "./identity";
 import { once, postOnce, RetryLater } from "./outbox";
 
 export type Runtime = { db: Db; bus: EventBus };
-export type SlackDeps = { model?: AgentModel; extractor?: Extractor };
+export type SlackDeps = {
+  model?: AgentModel;
+  extractor?: Extractor;
+  authorizer?: Authorizer;
+};
 export type Job = typeof schema.slackJob.$inferSelect;
 export type TurnPayload = {
   kind: "turn";
@@ -63,11 +68,18 @@ const aborts = shared.zackSlackAborts;
 export const sessionKey = (team: string, channel: string, root: string) =>
   `slack:${team}:${channel}:${root}`;
 
-/** Stop control: flags the session (any process) and aborts a local run at once. */
-export async function stopSession(db: Db, key: string) {
-  const session = await requestStop(db, key);
-  aborts.get(key)?.abort(new Error("stopped"));
-  return session;
+/**
+ * Stop control for one turn: the newest turn this person started before the
+ * stop. Flags it (any process) and aborts a local run at once.
+ */
+export async function stopSession(
+  db: Db,
+  key: string,
+  by: { actorId: string; before: number },
+) {
+  const turnId = await requestStop(db, key, by);
+  if (turnId) aborts.get(`${key}|${turnId}`)?.abort(new Error("stopped"));
+  return turnId;
 }
 
 export async function hasSession(db: Db, key: string) {
@@ -189,20 +201,38 @@ class StreamWriter {
       if (this.disabled) return;
       if (!this.ts) {
         try {
-          const ts = await once(
-            this.db,
-            `stream:${this.turnId}`,
-            this.target.channel,
-            () =>
-              this.client.startStream({
-                channel: this.target.channel,
-                thread_ts: this.target.thread_ts,
-                recipient_user_id: this.target.user,
-                recipient_team_id: this.target.team,
-                chunks: [chunk],
-              }),
-          );
-          this.ts = ts;
+          const key = `stream:${this.turnId}`;
+          const claimed = await this.db
+            .insert(schema.slackPost)
+            .values({ key, channel: this.target.channel })
+            .onConflictDoNothing()
+            .returning();
+          if (!claimed.length) {
+            const [prior] = await this.db
+              .select()
+              .from(schema.slackPost)
+              .where(eq(schema.slackPost.key, key));
+            // An earlier run may have opened a stream we never heard back
+            // about: start no second one, the answer goes out as a message.
+            if (!prior?.ts) {
+              this.disabled = true;
+              return;
+            }
+            this.ts = prior.ts;
+          } else {
+            this.ts = await this.client.startStream({
+              channel: this.target.channel,
+              thread_ts: this.target.thread_ts,
+              recipient_user_id: this.target.user,
+              recipient_team_id: this.target.team,
+              chunks: [chunk],
+            });
+            await this.db
+              .update(schema.slackPost)
+              .set({ ts: this.ts })
+              .where(eq(schema.slackPost.key, key));
+          }
+          const ts = this.ts;
           await this.db
             .update(schema.slackJob)
             .set({ state: { ...this.job.state, streamTs: ts } })
@@ -352,7 +382,7 @@ export async function runTurn(
   if (!(await lock(db, session.id, job.id))) throw new RetryLater(2);
   const turnId = `${payload.channel}:${payload.ts}`;
   const controller = new AbortController();
-  aborts.set(key, controller);
+  aborts.set(`${key}|${turnId}`, controller);
   try {
     if (!session.journal.turns[turnId]) {
       // A voice message is transcribed by Slack shortly after upload.
@@ -410,6 +440,7 @@ export async function runTurn(
       requester,
       via: "slack",
       request: await requestText(lookup, payload),
+      authorizer: deps.authorizer,
       attachments,
       signal: controller.signal,
       onProgress: (update) => writer.progress(update),
@@ -417,10 +448,6 @@ export async function runTurn(
     const answer = linkTasks(result.answer, config);
     if (writer.ts) {
       const stopKey = `stop:${attempt}`;
-      const [prior] = await db
-        .select()
-        .from(schema.slackPost)
-        .where(eq(schema.slackPost.key, stopKey));
       try {
         await once(db, stopKey, payload.channel, () =>
           writer.finish(answer, cardBlocks(result.cards, config)),
@@ -432,17 +459,11 @@ export async function runTurn(
           ["message_not_in_streaming_state", "message_not_found"].includes(
             error.code,
           );
-        // Timeouts and 5xx: retry the same stop. An earlier stop that Slack
-        // applied without us hearing back means the answer is already there.
+        // Timeouts and 5xx: retry the same stop.
         if (!ended) throw error;
-        if (prior) {
-          await db
-            .update(schema.slackPost)
-            .set({ ts: writer.ts })
-            .where(eq(schema.slackPost.key, stopKey));
-          return true;
-        }
-        // The stream expired or the person stopped it: post the answer instead.
+        // The stream has ended: by an earlier stop we never heard back about,
+        // by expiry or by the person. Unclear which, so the answer goes out as
+        // a normal message, found again through its metadata on a retry.
       }
     }
     await postOnce(db, client, `answer:${turnId}`, {
@@ -458,7 +479,7 @@ export async function runTurn(
       .catch(() => undefined);
     return true;
   } finally {
-    aborts.delete(key);
+    aborts.delete(`${key}|${turnId}`);
     await unlock(db, session.id, job.id);
   }
 }

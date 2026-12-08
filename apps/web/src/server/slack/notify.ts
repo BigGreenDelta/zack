@@ -129,7 +129,15 @@ export async function runNotify(
         .select()
         .from(schema.source)
         .where(eq(schema.source.id, task.sourceId));
-      if (source?.createdBy === recipient.id && source.meta?.slackJobId)
+      // Extracted in the recipient's own Slack turn (by them or their agent):
+      // the drafts are already in that thread.
+      const author = source?.meta?.slackJobId
+        ? await actorById(runtime, source.createdBy)
+        : undefined;
+      if (
+        author &&
+        (author.id === recipient.id || author.ownerId === recipient.id)
+      )
         return true;
     }
     const from = by ? ` von @${by.handle}` : "";
@@ -259,6 +267,8 @@ export async function runNotify(
   }
   const slackUser = await slackUserFor(db, client, config, recipient);
   if (!slackUser) return true;
+  // Post and recover in the DM channel itself; history does not take a user id.
+  const channel = await client.openDm(slackUser);
 
   const key = `notify:${payload.item ?? `event:${payload.event}`}`;
   // Buttons are created once per job, so a retried job reuses them.
@@ -334,7 +344,7 @@ export async function runNotify(
   if (task?.body)
     blocks.splice(1, 0, context(escapeSlack(task.body.slice(0, 200))));
   await postOnce(db, client, key, {
-    channel: slackUser,
+    channel,
     text: lines[0].replace(/\*/g, ""),
     blocks,
   });
@@ -460,9 +470,10 @@ export async function runDigest(
   const client = slackClient(config);
   const slackUser = await slackUserFor(runtime.db, client, config, actor);
   if (!slackUser) return true;
+  const channel = await client.openDm(slackUser);
   const data = await today(runtime, actor);
   await postOnce(runtime.db, client, job.id, {
-    channel: slackUser,
+    channel,
     text: `Heute ${data.tasks.length} Aufgaben, ${data.inbox.length} im Posteingang.`,
     blocks: [
       ...todayBlocks(config, data),

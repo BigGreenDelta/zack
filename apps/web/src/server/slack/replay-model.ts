@@ -1,7 +1,9 @@
-import type {
-  AgentModel,
-  AgentModelReply,
-  AgentModelRequest,
+import {
+  type AgentModel,
+  type AgentModelReply,
+  type AgentModelRequest,
+  type Authorizer,
+  authorizedWrite,
 } from "@zack/core/agent";
 
 // Scripted stand-in for the model in local replays without an API key. It maps a
@@ -136,6 +138,52 @@ export function replayModel(): AgentModel {
       return say(
         "Kurz: Frag mich nach deinen Aufgaben oder lass etwas anlegen.",
       );
+    },
+  };
+}
+
+/**
+ * Scripted stand-in for the authoriser: it reads the person's message alone and
+ * authorises the same phrasings the replay model acts on.
+ */
+export function replayAuthorizer(): Authorizer {
+  return {
+    async authorize({ request }) {
+      const text = request.trim();
+      let match = /aufgabe für (\w+)[^:]*:\s*(.+)$/i.exec(text);
+      if (match)
+        return {
+          writes: [
+            authorizedWrite("task.create", {
+              title: match[2].trim(),
+              assignee: match[1],
+            }),
+          ],
+        };
+      match = /setz(?:e)? z-(\d+) auf erledigt/i.exec(text);
+      if (match)
+        return {
+          writes: [
+            authorizedWrite("task.status", {
+              task: Number(match[1]),
+              status: "done",
+            }),
+          ],
+        };
+      match =
+        /(?:wirf|papierkorb|lösch\w*).*z-(\d+)|z-(\d+).*(?:weg|papierkorb)/i.exec(
+          text,
+        );
+      if (match)
+        return {
+          writes: [
+            authorizedWrite("task.status", {
+              task: Number(match[1] ?? match[2]),
+              status: "trash",
+            }),
+          ],
+        };
+      return { writes: [] };
     },
   };
 }

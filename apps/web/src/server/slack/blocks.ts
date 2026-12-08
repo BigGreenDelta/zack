@@ -80,6 +80,16 @@ export function actionRow(
   ];
 }
 
+/** What the click will write, from the stored action, under the card's label. */
+function detailed(label: string, card: AgentCard) {
+  if (card.kind !== "action" || !card.detail) return label;
+  const lines = card.detail
+    .split("\n")
+    .map((line) => `> ${escapeSlack(line)}`)
+    .join("\n");
+  return `${label}\n${lines}`.slice(0, 2_900);
+}
+
 export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
   const blocks: Block[] = [];
   for (const card of cards.slice(0, 12)) {
@@ -101,7 +111,7 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
       blocks.push(
         ...actionRow(
           card.action,
-          `*Bestätigen:* ${escapeSlack(card.label)}`,
+          detailed(`*Bestätigen:* ${escapeSlack(card.label)}`, card),
           "Bestätigen",
           "Abbrechen",
           "danger",
@@ -111,7 +121,7 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
       blocks.push(
         ...actionRow(
           card.action,
-          `*Vorschlag:* ${escapeSlack(card.label)}`,
+          detailed(`*Vorschlag:* ${escapeSlack(card.label)}`, card),
           card.mode === "suggestion" ? "Übernehmen" : "Ausführen",
           "Ablehnen",
           "primary",
