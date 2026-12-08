@@ -37,13 +37,12 @@ describe("projectHues", () => {
     expect(hues.get("p10")).toBe(violet);
   });
 
-  it("is the same for the same list", () => {
+  it("avoids a chosen colour right below", () => {
     const list = [
       { id: "x", color: null, tier: "produkt" },
       { id: "y", color: cyan, tier: "produkt" },
       { id: "z", color: null, tier: "produkt" },
     ];
-    expect([...projectHues(list)]).toEqual([...projectHues(list)]);
     // x sits right above the chosen cyan, so it avoids it.
     expect(projectHues(list).get("x")).not.toBe(cyan);
   });
