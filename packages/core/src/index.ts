@@ -89,6 +89,7 @@ export {
   loginRemoved,
   provisionActor,
 } from "./ops/people.ts";
+export { inboxRoleSql, taskIsRecord } from "./ops/records.ts";
 export { canSeeRequestTask } from "./ops/request-access.ts";
 export { registerRequestSlot } from "./ops/request-slots.ts";
 export {
@@ -97,6 +98,7 @@ export {
 } from "./ops/requests.ts";
 export { sendWorkNotices, type WorkNotice } from "./ops/runner-delivery.ts";
 export { resumeSources } from "./ops/sources.ts";
+export type { SlackReceipt } from "./slack-health.ts";
 export {
   GERMAN_STATE_NAMES,
   GERMAN_STATES,

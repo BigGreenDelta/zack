@@ -542,6 +542,8 @@ export const task = pgTable(
     ),
     approvedBy: uuid("approved_by").references(() => actor.id),
     approvedAt: time("approved_at"),
+    // Set when an agent closed its own record (a draft no person confirmed).
+    unconfirmed: boolean("unconfirmed").notNull().default(false),
     doneAt: time("done_at"),
     trashedAt: time("trashed_at"),
     updatedAt: time("updated_at").notNull().defaultNow(),
@@ -1824,6 +1826,29 @@ export const routineRun = pgTable(
       sql`(${t.taskId} is null) <> (${t.skipped} is null)`,
     ),
   ],
+);
+
+// ---- Idempotent creates (reibung) ----
+
+// The first result of an idempotent operation per actor and key, replayed for
+// a retry with the same key within a day (rows older than that are ignored
+// and pruned). Written under the shared write lock, so parallel retries
+// serialize and the second one finds the first's row.
+export const idempotencyKey = pgTable(
+  "idempotency_key",
+  {
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    op: text("op").notNull(),
+    // Hash of the validated input without the key; a different input with
+    // the same key is a conflict, not a replay.
+    fingerprint: text("fingerprint").notNull(),
+    result: jsonb("result").notNull(),
+    createdAt: created(),
+  },
+  (t) => [primaryKey({ columns: [t.actorId, t.key] }), index().on(t.createdAt)],
 );
 
 // --- Time tracking plus (zeit-plus) ---
