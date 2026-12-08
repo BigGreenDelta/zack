@@ -12,7 +12,7 @@ use rune::{
 };
 
 /// Reading-column body font inside the unified live editor.
-pub const DOC_BODY: TextStyle = TextStyle::new(16.0, 450.0).lh(26.0);
+pub const DOC_BODY: TextStyle = TextStyle::new(16.0, 450.0).lh(24.0);
 const CODE_EDIT: TextStyle = TextStyle::new(13.0, 450.0).lh(20.0).mono();
 const CELL_BODY: TextStyle = TextStyle::new(14.0, 450.0).lh(20.0);
 const CELL_HEAD: TextStyle = TextStyle::new(13.5, 600.0).lh(20.0);
@@ -289,15 +289,16 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
                         .icon(&icons::CHECK)
                         .radius(5.0)
                         .pad_x(2.0)
-                        .margin_x(3.0)
+                        .margin_x(4.0)
                 } else {
                     PillStyle::new()
                         .bg(Color::TRANSPARENT)
                         .fg(Color::TRANSPARENT)
+                        .icon(&icons::CHECK)
                         .ring(Color::WHITE.alpha(0.48), 1.4)
                         .radius(5.0)
-                        .pad_x(6.0)
-                        .margin_x(3.0)
+                        .pad_x(2.0)
+                        .margin_x(4.0)
                 }
             } else {
                 // Embed anchor pills are invisible sentinels; their rich widgets render below via `line_widget`.
@@ -412,15 +413,21 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
                 (RichBlock::Bullet(_), RichBlock::Bullet(_)) | (RichBlock::Numbered(_), RichBlock::Numbered(_))
             ) || (doc.checklist_on_line(i).is_some() && doc.checklist_on_line(i + 1).is_some());
             if !next.soft_break && !same_list && !next_is_embed {
-                let gap = match p.block {
-                    RichBlock::Heading(1 | 2) => 10.0,
-                    RichBlock::Heading(_) => 6.0,
-                    RichBlock::Quote if next.block == RichBlock::Quote => 0.0,
-                    _ if p.range.is_empty() => 0.0,
-                    _ => 8.0,
+                let gap = if matches!(next.block, RichBlock::Heading(1 | 2)) {
+                    20.0
+                } else if matches!(next.block, RichBlock::Heading(_)) {
+                    15.0
+                } else {
+                    match p.block {
+                        RichBlock::Heading(1 | 2) => 8.0,
+                        RichBlock::Heading(_) => 5.0,
+                        RichBlock::Quote if next.block == RichBlock::Quote => 0.0,
+                        _ if p.range.is_empty() => 0.0,
+                        _ => 11.0,
+                    }
                 };
                 if gap > 0.0 {
-                    field = field.line_widget(p.range.start, gap, el());
+                    field = field.line_widget(p.range.start, gap, el().key(format!("wiki-gap-{i}")));
                 }
             }
         }
@@ -535,7 +542,7 @@ fn mini_btn(key: String, caption: &str, active: bool, danger: bool, press: impl 
 }
 
 fn render_embed(state: &State, page: &Page, eid: u64, embed: &Embed) -> (f32, El) {
-    match embed {
+    let (h, widget) = match embed {
         Embed::Table { rows, has_header } => render_table(page, eid, rows, *has_header),
         Embed::Image { alt, src, width } => render_image(state, page, eid, alt, src, *width),
         Embed::File { name, src } => render_file(eid, name, src),
@@ -544,7 +551,8 @@ fn render_embed(state: &State, page: &Page, eid: u64, embed: &Embed) -> (f32, El
         Embed::Mermaid { code } => render_mermaid(page, eid, code),
         Embed::Artifact { code } => render_artifact(page, eid, code),
         Embed::Raw { markdown } => render_raw(page, eid, markdown),
-    }
+    };
+    (h, col().key(format!("wiki-emb-slot-{eid}")).w_full().child(widget))
 }
 
 fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -> (f32, El) {
@@ -1353,17 +1361,17 @@ pub fn overlays(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_
     }
 
     // 3. Grouped `/` or `+` block menu (`wiki-design.md:31, 59-62`).
-    if let Some(menu) = slash_menu(page, look, cx) {
+    if let Some(menu) = slash_menu(page, look, cx, reading_left_x) {
         out.push(menu);
     }
 
     // 4. `[[` / `@` Link Picker (`wiki-design.md:32`).
-    if let Some(picker) = link_picker(state, page, look, cx) {
+    if let Some(picker) = link_picker(state, page, look, cx, reading_left_x) {
         out.push(picker);
     }
 
     // 5. Floating Link Bar / Link Editor (`wiki-design.md:33`).
-    if let Some(bar) = link_bar(page, look, cx) {
+    if let Some(bar) = link_bar(page, look, cx, reading_left_x) {
         out.push(bar);
     }
 
@@ -1653,9 +1661,9 @@ fn block_action(key: &str, caption: &str, glyph: &'static Icon, danger: bool, pr
         .child(label(caption, META, if danger { glut() } else { text_1() }))
 }
 
-fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
+fn slash_menu(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> Option<El> {
     let slash = page.slash.as_ref()?;
-    let caret = cx.caret("wiki-body").unwrap_or([360.0, 220.0, 2.0, 24.0]);
+    let caret = cx.caret("wiki-body").unwrap_or([reading_left_x, 260.0, 2.0, 24.0]);
     let items = edit::filter(&slash.query);
     if items.is_empty() {
         return None;
@@ -1724,9 +1732,9 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
     )
 }
 
-fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
+fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> Option<El> {
     let picker = page.link_picker.as_ref()?;
-    let caret = cx.caret("wiki-body").unwrap_or([360.0, 220.0, 2.0, 24.0]);
+    let caret = cx.caret("wiki-body").unwrap_or([reading_left_x, 260.0, 2.0, 24.0]);
     let candidates = state.wiki_link_candidates(picker.trigger, &picker.query);
     let (win_w, win_h) = cx.window_size();
     let height = (candidates.len().max(1) as f32 * 40.0 + 36.0).min(340.0);
@@ -1802,14 +1810,14 @@ fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> Option
     )
 }
 
-fn link_bar(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
+fn link_bar(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> Option<El> {
     let bar = page.link_bar.as_ref()?;
     let anchor = cx
         .field_selection_rects("wiki-body")
         .first()
         .copied()
         .or_else(|| cx.caret("wiki-body"))
-        .unwrap_or([360.0, 220.0, 2.0, 24.0]);
+        .unwrap_or([reading_left_x, 260.0, 2.0, 24.0]);
     let (win_w, win_h) = cx.window_size();
     let w = if bar.editing { 340.0 } else { 320.0 };
     let h = if bar.editing { 132.0 } else { 42.0 };
