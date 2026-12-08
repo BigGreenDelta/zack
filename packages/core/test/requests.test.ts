@@ -91,9 +91,9 @@ it("validates the question and keeps fallback and override across sessions", asy
     }),
   ).rejects.toThrow("Possible credential");
   const row = await callOp(opening, "request.ask", question(1));
-  expect(await callOp(ctx(owner, 1), "inbox.list", {})).toContainEqual(
-    expect.objectContaining({ requestId: row.id }),
-  );
+  expect(
+    await callOp(ctx(owner, 1), "inbox.list", { includeAllKinds: true }),
+  ).toContainEqual(expect.objectContaining({ requestId: row.id }));
   await expect(
     callOp(ctx(outsider, 1), "request.answer", {
       id: row.id,
@@ -136,9 +136,9 @@ it("validates the question and keeps fallback and override across sessions", asy
     }),
   );
   expect(
-    (await callOp(ctx(owner, 1.3), "inbox.list", {})).some(
-      (item) => item.requestId === row.id,
-    ),
+    (
+      await callOp(ctx(owner, 1.3), "inbox.list", { includeAllKinds: true })
+    ).some((item) => item.requestId === row.id),
   ).toBe(false);
 });
 
@@ -757,9 +757,11 @@ it("routes only recently connected agents and returns unreachable handoffs to th
     decision: null,
     state: "pending",
   });
-  expect(await callOp(ctx(owner, hour + 0.1), "inbox.list", {})).toContainEqual(
-    expect.objectContaining({ requestId: live.id }),
-  );
+  expect(
+    await callOp(ctx(owner, hour + 0.1), "inbox.list", {
+      includeAllKinds: true,
+    }),
+  ).toContainEqual(expect.objectContaining({ requestId: live.id }));
   await callOp(ctx(owner, hour + 0.1), "request.answer", {
     id: live.id,
     reply: "Ich habe die Probe abgelegt.",
@@ -801,7 +803,9 @@ it("routes only recently connected agents and returns unreachable handoffs to th
     }),
   ).toMatchObject({ targetId: receiver.id, decision: "preset" });
   expect(
-    await callOp(ctx(owner, hour + 1.6), "inbox.list", {}),
+    await callOp(ctx(owner, hour + 1.6), "inbox.list", {
+      includeAllKinds: true,
+    }),
   ).not.toContainEqual(expect.objectContaining({ requestId: delayed.id }));
 });
 
@@ -812,9 +816,9 @@ it("takes a late capability need, resumes after hands needed, and revokes an unr
     capability: "later",
   });
   expect(row.targetId).toBeNull();
-  expect(await callOp(ctx(owner, hour), "inbox.list", {})).not.toContainEqual(
-    expect.objectContaining({ requestId: row.id }),
-  );
+  expect(
+    await callOp(ctx(owner, hour), "inbox.list", { includeAllKinds: true }),
+  ).not.toContainEqual(expect.objectContaining({ requestId: row.id }));
   expect(
     (await callOp(ctx(receiver, hour), "prime", {})).availableNeeds,
   ).toBeUndefined();
@@ -859,9 +863,9 @@ it("takes a late capability need, resumes after hands needed, and revokes an unr
     where: "Lokaler Testbrowser",
     deadline: new Date(row.deadline).toISOString(),
   });
-  expect(await callOp(ctx(owner, hour), "inbox.list", {})).toContainEqual(
-    expect.objectContaining({ requestId: hands.id }),
-  );
+  expect(
+    await callOp(ctx(owner, hour), "inbox.list", { includeAllKinds: true }),
+  ).toContainEqual(expect.objectContaining({ requestId: hands.id }));
   await callOp(ctx(owner, hour), "request.answer", {
     id: hands.id,
     reply: "Erledigt",
@@ -963,9 +967,9 @@ it("requires a one-time receiving-owner decision across owners after an offline 
     decision: null,
     reviewerId: outsider.id,
   });
-  expect(await callOp(ctx(outsider, hour), "inbox.list", {})).toContainEqual(
-    expect.objectContaining({ requestId: row.id }),
-  );
+  expect(
+    await callOp(ctx(outsider, hour), "inbox.list", { includeAllKinds: true }),
+  ).toContainEqual(expect.objectContaining({ requestId: row.id }));
   const input = { id: row.id, result: "Fertig", evidence: "Geprüft" };
   await expect(
     callOp(ctx(foreign, hour), "request.claim", { id: row.id }),
