@@ -7,9 +7,10 @@ import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
+import { inboxCardKey, inboxCards, inboxRowRole } from "../inbox-cards.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
-import { defineOp } from "./define.ts";
+import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
 import {
   actorRef,
   addComment,
@@ -29,6 +30,7 @@ import {
   getAsset,
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
+import { inboxRoleSql } from "./records.ts";
 
 import {
   getRoutine,
@@ -42,6 +44,7 @@ const commentAdd = defineOp({
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     id: taskRef,
     text: z.string().trim().min(1).describe(agentCommentRule),
   }),
@@ -226,6 +229,194 @@ export const defaultInboxKinds = [
   "mention",
 ] as const;
 
+/** Options of inbox.list; push and Slack list the same way the web does. */
+export type InboxListing = {
+  cleared?: boolean;
+  includeAllKinds?: boolean;
+  limit?: number;
+};
+
+/**
+ * The person's Inbox rows, each stamped with its card and that card's role
+ * (inbox-cards.ts). inbox.list, the push badge and Slack's digest all read
+ * this, so they count the same cards as the web pile.
+ */
+export async function listInbox(
+  ctx: Pick<OpContext, "db" | "actor" | "now">,
+  { cleared, includeAllKinds, limit }: InboxListing = {},
+) {
+  // Blocker: someone waits for this person. Record: an agent noted its
+  // own work; nobody waits, it is listed after the blockers.
+  const role = inboxRoleSql(s.inboxItem.kind, s.task, creator, assignee);
+  const fromKind = sql<
+    "human" | "agent" | null
+  >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  const rows = await ctx.db
+    .select({
+      id: s.inboxItem.id,
+      kind: s.inboxItem.kind,
+      reviewAreas: sql<boolean>`coalesce(${s.inboxItem.action} = ${areaReviewAction}, false)`,
+      taskId: s.inboxItem.taskId,
+      requestId: s.inboxItem.requestId,
+      task: s.task.num,
+      title: sql<
+        string | null
+      >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
+      stand: s.task.stand,
+      timeWeekId: s.inboxItem.timeWeekId,
+      timeEntryId: s.inboxItem.timeEntryId,
+      projectId: s.inboxItem.projectId,
+      meta: s.inboxItem.meta,
+      week: s.timeWeek.week,
+      weekNote: s.timeWeek.note,
+      weekActor: weekPerson.handle,
+      body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
+      status: s.task.status,
+      blocker: s.task.blocker,
+      from: sql<
+        string | null
+      >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
+      fromKind,
+      project: s.project.slug,
+      weight: s.task.weight,
+      priority: s.task.priority,
+      dueOn: s.task.dueOn,
+      expiresAt: s.task.expiresAt,
+      options: s.task.options,
+      multiple: s.task.multiple,
+      selections: s.task.selections,
+      answer: s.task.answer,
+      assignee: assignee.handle,
+      sourceId: sql<
+        string | null
+      >`coalesce(${s.task.sourceId}, ${s.idea.sourceId}, ${s.portfolioSuggestion.sourceId})`,
+      commentId: s.inboxItem.commentId,
+      portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
+      portfolioTitle: s.portfolioSuggestion.title,
+      portfolioInput: s.portfolioSuggestion.input,
+      portfolioBase: s.portfolioSuggestion.base,
+      portfolioEvidence: s.portfolioSuggestion.evidence,
+      portfolioOp: s.portfolioSuggestion.op,
+      comment: s.comment.body,
+      patch: s.comment.patch,
+      ideaId: s.inboxItem.ideaId,
+      idea: s.idea.num,
+      ideaStage: s.idea.stage,
+      ideaQuote: s.idea.sourceQuote,
+      revisitTrigger: s.idea.revisitTrigger,
+      revisitOn: s.idea.revisitOn,
+      experimentId: s.inboxItem.experimentId,
+      experimentTitle: s.experiment.title,
+      experimentHypothesis: s.experiment.hypothesis,
+      experimentThreshold: s.experiment.threshold,
+      experimentDueOn: s.experiment.dueOn,
+      ideaCommentId: s.inboxItem.ideaCommentId,
+      ideaComment: s.ideaComment.body,
+      ideaPatch: s.ideaComment.patch,
+      createdAt: s.inboxItem.createdAt,
+      clearedAt: s.inboxItem.clearedAt,
+      action: s.inboxItem.action,
+      // Blocker: someone waits for this person. Record: an agent noted its
+      // own work; nobody waits, it is listed apart and never counted.
+      role,
+    })
+    .from(s.inboxItem)
+    .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
+    .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
+    .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+    .leftJoin(
+      s.portfolioSuggestion,
+      eq(s.portfolioSuggestion.id, s.inboxItem.portfolioSuggestionId),
+    )
+    .leftJoin(
+      portfolioAuthor,
+      eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
+    )
+    .leftJoin(creator, eq(creator.id, s.task.creatorId))
+    .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
+    .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+    .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
+    .leftJoin(author, eq(author.id, s.comment.authorId))
+    .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
+    .leftJoin(ideaCreator, eq(ideaCreator.id, s.idea.creatorId))
+    .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
+    .leftJoin(s.ideaComment, eq(s.ideaComment.id, s.inboxItem.ideaCommentId))
+    .leftJoin(
+      ideaCommentAuthor,
+      eq(ideaCommentAuthor.id, s.ideaComment.authorId),
+    )
+    .where(
+      and(
+        eq(s.inboxItem.actorId, ctx.actor.id),
+        ctx.actor.role === "owner"
+          ? undefined
+          : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
+        visibleInboxItems(true),
+        visibleInboxAreas(await readAreas(ctx.db)),
+        includeAllKinds
+          ? undefined
+          : inArray(s.inboxItem.kind, defaultInboxKinds),
+        cleared ? undefined : isNull(s.inboxItem.clearedAt),
+      ),
+    )
+    // What people put on this person's plate comes before agents' items.
+    .orderBy(
+      sql`${role} = 'record'`,
+      sql`${fromKind} = 'agent' nulls first`,
+      desc(s.inboxItem.createdAt),
+    )
+    .limit(limit ?? 100);
+  const listed = rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
+    ...row,
+    portfolioPreview:
+      portfolioInput && portfolioBase && row.portfolioOp
+        ? portfolioChangePreview(
+            row.portfolioOp === "win.add"
+              ? {
+                  kind: portfolioInput.kind,
+                  at: portfolioInput.at,
+                  of: portfolioInput.of,
+                }
+              : portfolioProposalInput({
+                  op: row.portfolioOp,
+                  input: portfolioInput,
+                  base: portfolioBase,
+                }),
+          )
+        : null,
+  }));
+  const requestIds = [
+    ...new Set(listed.flatMap((row) => (row.requestId ? [row.requestId] : []))),
+  ];
+  const requests = new Map(
+    requestIds.length
+      ? (
+          await ctx.db
+            .select()
+            .from(s.request)
+            .where(inArray(s.request.id, requestIds))
+        ).map((row) => [row.id, row])
+      : [],
+  );
+  const stamped = listed.map((row) => ({
+    ...row,
+    card: inboxCardKey(row),
+    role: inboxRowRole(
+      { ...row, record: row.role === "record" },
+      row.requestId ? requests.get(row.requestId) : undefined,
+      ctx.actor.id,
+      ctx.now,
+    ),
+  }));
+  const roles = new Map(
+    inboxCards(stamped).map((card) => [card.key, card.role]),
+  );
+  // Every row of a card shares the card's role; what waits comes first.
+  return stamped
+    .map((row) => ({ ...row, role: roles.get(row.card) ?? row.role }))
+    .sort((a, b) => Number(a.role === "record") - Number(b.role === "record"));
+}
+
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
@@ -238,136 +429,7 @@ const inboxList = defineOp({
       .describe("Include newer kinds (requests, time reviews, ideas, etc.)."),
     limit,
   }),
-  async handler(ctx, { cleared, includeAllKinds, limit }) {
-    const rows = await ctx.db
-      .select({
-        id: s.inboxItem.id,
-        kind: s.inboxItem.kind,
-        reviewAreas: sql<boolean>`coalesce(${s.inboxItem.action} = ${areaReviewAction}, false)`,
-        taskId: s.inboxItem.taskId,
-        requestId: s.inboxItem.requestId,
-        task: s.task.num,
-        title: sql<
-          string | null
-        >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
-        stand: s.task.stand,
-        timeWeekId: s.inboxItem.timeWeekId,
-        timeEntryId: s.inboxItem.timeEntryId,
-        projectId: s.inboxItem.projectId,
-        meta: s.inboxItem.meta,
-        week: s.timeWeek.week,
-        weekNote: s.timeWeek.note,
-        weekActor: weekPerson.handle,
-        body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
-        status: s.task.status,
-        blocker: s.task.blocker,
-        from: sql<
-          string | null
-        >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
-        fromKind: sql<
-          "human" | "agent" | null
-        >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`,
-        project: s.project.slug,
-        weight: s.task.weight,
-        priority: s.task.priority,
-        dueOn: s.task.dueOn,
-        expiresAt: s.task.expiresAt,
-        options: s.task.options,
-        multiple: s.task.multiple,
-        selections: s.task.selections,
-        answer: s.task.answer,
-        assignee: assignee.handle,
-        sourceId: sql<
-          string | null
-        >`coalesce(${s.task.sourceId}, ${s.idea.sourceId}, ${s.portfolioSuggestion.sourceId})`,
-        commentId: s.inboxItem.commentId,
-        portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
-        portfolioTitle: s.portfolioSuggestion.title,
-        portfolioInput: s.portfolioSuggestion.input,
-        portfolioBase: s.portfolioSuggestion.base,
-        portfolioEvidence: s.portfolioSuggestion.evidence,
-        portfolioOp: s.portfolioSuggestion.op,
-        comment: s.comment.body,
-        patch: s.comment.patch,
-        ideaId: s.inboxItem.ideaId,
-        idea: s.idea.num,
-        ideaStage: s.idea.stage,
-        ideaQuote: s.idea.sourceQuote,
-        revisitTrigger: s.idea.revisitTrigger,
-        revisitOn: s.idea.revisitOn,
-        experimentId: s.inboxItem.experimentId,
-        experimentTitle: s.experiment.title,
-        experimentHypothesis: s.experiment.hypothesis,
-        experimentThreshold: s.experiment.threshold,
-        experimentDueOn: s.experiment.dueOn,
-        ideaCommentId: s.inboxItem.ideaCommentId,
-        ideaComment: s.ideaComment.body,
-        ideaPatch: s.ideaComment.patch,
-        createdAt: s.inboxItem.createdAt,
-        clearedAt: s.inboxItem.clearedAt,
-        action: s.inboxItem.action,
-      })
-      .from(s.inboxItem)
-      .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
-      .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
-      .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
-      .leftJoin(
-        s.portfolioSuggestion,
-        eq(s.portfolioSuggestion.id, s.inboxItem.portfolioSuggestionId),
-      )
-      .leftJoin(
-        portfolioAuthor,
-        eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
-      )
-      .leftJoin(creator, eq(creator.id, s.task.creatorId))
-      .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
-      .leftJoin(s.project, eq(s.project.id, s.task.projectId))
-      .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
-      .leftJoin(author, eq(author.id, s.comment.authorId))
-      .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
-      .leftJoin(ideaCreator, eq(ideaCreator.id, s.idea.creatorId))
-      .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
-      .leftJoin(s.ideaComment, eq(s.ideaComment.id, s.inboxItem.ideaCommentId))
-      .leftJoin(
-        ideaCommentAuthor,
-        eq(ideaCommentAuthor.id, s.ideaComment.authorId),
-      )
-      .where(
-        and(
-          eq(s.inboxItem.actorId, ctx.actor.id),
-          ctx.actor.role === "owner"
-            ? undefined
-            : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
-          visibleInboxItems(true),
-          visibleInboxAreas(await readAreas(ctx.db)),
-          includeAllKinds
-            ? undefined
-            : inArray(s.inboxItem.kind, defaultInboxKinds),
-          cleared ? undefined : isNull(s.inboxItem.clearedAt),
-        ),
-      )
-      .orderBy(desc(s.inboxItem.createdAt))
-      .limit(limit ?? 100);
-    return rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
-      ...row,
-      portfolioPreview:
-        portfolioInput && portfolioBase && row.portfolioOp
-          ? portfolioChangePreview(
-              row.portfolioOp === "win.add"
-                ? {
-                    kind: portfolioInput.kind,
-                    at: portfolioInput.at,
-                    of: portfolioInput.of,
-                  }
-                : portfolioProposalInput({
-                    op: row.portfolioOp,
-                    input: portfolioInput,
-                    base: portfolioBase,
-                  }),
-            )
-          : null,
-    }));
-  },
+  handler: (ctx, input) => listInbox(ctx, input),
 });
 const inboxClear = defineOp({
   name: "inbox.clear",

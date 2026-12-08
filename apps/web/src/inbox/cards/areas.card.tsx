@@ -19,7 +19,7 @@ const text = {
 };
 
 function groupKey(item: InboxItem) {
-  return item.reviewAreas ? `areas:${item.id}` : null;
+  return item.reviewAreas ? item.card : null;
 }
 
 function useCards(items: InboxItem[]): Card[] {
@@ -27,12 +27,11 @@ function useCards(items: InboxItem[]): Card[] {
   return items
     .filter((item) => item.reviewAreas)
     .map((item) => ({
-      key: `areas:${item.id}`,
+      key: item.card,
       type: "areas",
       at: item.createdAt,
       eyebrow: text.eyebrow,
       title: text.title,
-      group: "noted" as const,
       open: openSettings,
       options: [
         {

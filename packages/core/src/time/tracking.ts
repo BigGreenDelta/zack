@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { conflict, forbidden, validation } from "../errors.ts";
-import { defineOp } from "../ops/define.ts";
+import { defineOp, idempotencyKey } from "../ops/define.ts";
 import { Deletion, dryRun } from "../ops/deletion.ts";
 import {
   actorRef,
@@ -251,6 +251,7 @@ const add = defineOp({
   kind: "write",
   summary: "Log completed work for your human owner by default.",
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     ...placementFields,
     actor: actorField,
     date: date
