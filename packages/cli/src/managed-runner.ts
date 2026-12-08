@@ -334,11 +334,13 @@ export async function runManaged(
     let desktopLock: Awaited<ReturnType<typeof claimRunner>> | undefined;
     let localStop: ReturnType<typeof setInterval> | undefined;
     let localCancellation: Promise<void> | undefined;
+    const deferDesktop = (reason: string): never => {
+      deferred = true;
+      throw new Usage(reason);
+    };
     const requireIdle = async () => {
-      if (!config.desktop || !(await desktopIdle(config.desktop, root))) {
-        deferred = true;
-        throw new Usage("Der Mac ist gerade nicht frei.");
-      }
+      if (!config.desktop || !(await desktopIdle(config.desktop, root)))
+        deferDesktop("Der Mac ist gerade nicht frei.");
     };
     try {
       const harness = config.harnesses[name];
@@ -370,17 +372,20 @@ export async function runManaged(
         desktopLock = await claimRunner(join(homedir(), ".zack-desktop")).catch(
           (error: unknown) => {
             if (!(error instanceof Usage)) throw error;
-            throw new Usage("Eine andere Zack-Sitzung nutzt gerade den Mac.");
+            return deferDesktop(
+              "Eine andere Zack-Sitzung nutzt gerade den Mac.",
+            );
           },
         );
-        if (
-          !config.desktop ||
-          (await desktopChecks(config.desktop, root)).some((check) => !check.ok)
-        )
-          throw new Usage("Die Mac-Steuerung ist noch nicht bereit.");
+        const unavailable =
+          config.desktop &&
+          (await desktopChecks(config.desktop, root)).find(
+            (check) => !check.ok,
+          );
+        if (unavailable) deferDesktop(unavailable.detail);
         await notifyDesktop(task, root, runSignal);
         if (await desktopPaused(root))
-          throw new Usage("Die Mac-Steuerung ist pausiert.");
+          deferDesktop("Die Mac-Steuerung ist pausiert.");
         localStop = setInterval(() => {
           void desktopPaused(root).then((paused) => {
             if (paused && !localCancellation) {

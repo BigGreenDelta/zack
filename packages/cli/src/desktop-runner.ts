@@ -84,6 +84,15 @@ export async function desktopChecks(
       ];
 }
 
+export function consoleUnlocked(registry: string) {
+  return (
+    registry.includes('"IOConsoleUsers"') &&
+    !/"(?:CGSSessionScreenIsLocked|IOConsoleLocked)"\s*=\s*(?:Yes|true|1)\b/i.test(
+      registry,
+    )
+  );
+}
+
 export async function desktopIdle(config: DesktopConfig, root: string) {
   if (
     process.platform !== "darwin" ||
@@ -91,16 +100,24 @@ export async function desktopIdle(config: DesktopConfig, root: string) {
     !(await activeConsole())
   )
     return false;
-  const response = await command(
-    "/usr/sbin/ioreg",
-    ["-r", "-c", "IOHIDSystem", "-d", "1", "-l"],
-    root,
-    AbortSignal.timeout(2000),
-  ).catch(() => null);
+  const probe = (args: string[]) =>
+    command("/usr/sbin/ioreg", args, root, AbortSignal.timeout(2000)).catch(
+      () => null,
+    );
+  const [response, console] = await Promise.all([
+    probe(["-r", "-c", "IOHIDSystem", "-d", "1", "-l"]),
+    probe(["-n", "Root", "-d", "1", "-l"]),
+  ]);
   const elapsed = Number(
     /"HIDIdleTime"\s*=\s*(\d+)/.exec(response?.stdout ?? "")?.[1],
   );
-  return elapsed >= config.idleSeconds * 1e9 && (await activeConsole());
+  return (
+    elapsed >= config.idleSeconds * 1e9 &&
+    console?.code === 0 &&
+    consoleUnlocked(console.stdout) &&
+    !(await desktopPaused(root)) &&
+    (await activeConsole())
+  );
 }
 
 export async function notifyDesktop(

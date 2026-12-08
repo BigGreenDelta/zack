@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { desktopHarnesses, desktopPermissions } from "./desktop-runner.ts";
+import {
+  consoleUnlocked,
+  desktopHarnesses,
+  desktopPermissions,
+} from "./desktop-runner.ts";
 import { parseHarnesses } from "./harness.ts";
 
 it("reports each missing Bridge permission without trusting an unknown response", () => {
@@ -44,4 +48,13 @@ it("generates separate opt-in Bridge harnesses with no foreground flags", () => 
       fixture: { command: "node", start: [], capabilities: ["computer-use"] },
     }),
   ).toThrow();
+});
+
+it.each([
+  ['"IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes})', true],
+  ['"IOConsoleUsers" = ({"CGSSessionScreenIsLocked"=Yes})', false],
+  ['"IOConsoleUsers" = ()\n"IOConsoleLocked" = Yes', false],
+  ["", false],
+])("checks lock status in the console registry (%s)", (registry, unlocked) => {
+  expect(consoleUnlocked(registry)).toBe(unlocked);
 });
