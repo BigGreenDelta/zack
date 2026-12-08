@@ -686,6 +686,7 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
 
 const clockifyImport = defineOp({
   name: "time.import",
+  mcp: "code-only",
   kind: "write",
   summary: "Plan or apply a normalized Clockify import batch.",
   input: schema,
@@ -893,6 +894,7 @@ class RevertPreview extends Error {
 
 const revertImport = defineOp({
   name: "time.import_revert",
+  mcp: "code-only",
   kind: "destructive",
   summary:
     "Owner only. Undo Clockify batches in reverse order, keeping people, projects and clients that have since been used or changed. Preview with dryRun.",
