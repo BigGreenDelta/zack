@@ -1,7 +1,7 @@
 /**
  * Reads a plain time phrase ("2h gestern Angebot", "9 bis 11 Daily",
  * "seit 9:30 Review", "2h yesterday proposal") into its time parts and the
- * words that remain. Pure and browser-safe: the operation `time.parse`
+ * words that remain. Pure and browser-safe: the operation `time.phrase`
  * resolves the remaining words to a project and task, and the web capture
  * imports this module directly (`@zack/core/phrase`). The words of each
  * language live in `phraseWords`; the grammar is shared.

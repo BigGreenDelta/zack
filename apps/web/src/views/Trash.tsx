@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -18,8 +18,14 @@ const MIN_REASON = 3;
  * The trash heap, collapsed under the backlog. Getting something back out
  * should hurt a little: it takes a typed reason, stored as a comment.
  */
-export function Trash() {
-  const [open, setOpen] = useState(false);
+export function Trash({ defaultOpen = false }: { defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const sectionRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!defaultOpen) return;
+    setOpen(true);
+    sectionRef.current?.scrollIntoView({ behavior: "instant", block: "start" });
+  }, [defaultOpen]);
   const { data = [] } = useQuery(opQuery("task.list", trashFilter));
   const tasks = [...data].sort((a, b) =>
     (b.trashedAt ?? "").localeCompare(a.trashedAt ?? ""),
@@ -28,7 +34,7 @@ export function Trash() {
   const count =
     data.length >= (trashFilter.limit ?? 0) ? `${data.length}+` : data.length;
   return (
-    <section className="mt-14">
+    <section ref={sectionRef} id="papierkorb" className="mt-14">
       <button
         type="button"
         aria-expanded={open}

@@ -20,7 +20,7 @@ import { useTimeWrite } from "./actions";
 import { duration, type Entry } from "./model";
 import { useTimer } from "./Timer";
 
-type Parsed = OpOutput<"time.parse">;
+type Parsed = OpOutput<"time.phrase">;
 type Choice = Parsed["choices"][number];
 type Favourites = OpOutput<"time.favourites">;
 type Place = Favourites["projects"][number];
@@ -134,7 +134,7 @@ export function usePin() {
 
 /**
  * Die Zeile: type what you are doing or what happened, in plain German, and
- * press Enter. The server reads it (`time.parse`); the line shows what Enter
+ * press Enter. The server reads it (`time.phrase`); the line shows what Enter
  * will do, with client, area and billing, before it does it. Empty, it offers
  * what you did lately and your projects; typing, it offers matching rows.
  */
@@ -171,7 +171,7 @@ export function TimeLine({
   const starts = useQuickStarts();
   const wanted = useDeferredValue(text.trim());
   const query = useQuery({
-    ...opQuery("time.parse", { text: wanted, day }),
+    ...opQuery("time.phrase", { text: wanted, day }),
     enabled: wanted.length > 1,
     placeholderData: keepPreviousData,
     staleTime: 15000,
@@ -223,7 +223,7 @@ export function TimeLine({
       const parsed: Parsed =
         preview && wanted === phrase && !query.isPlaceholderData
           ? preview
-          : await op("time.parse", { text: phrase, day });
+          : await op("time.phrase", { text: phrase, day });
       await run(parsed, active >= 0 ? parsed.choices[active] : undefined);
     } catch (error) {
       setMessage(errorText(error));

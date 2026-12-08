@@ -18,6 +18,7 @@ import { importOps } from "../time/import.ts";
 import { invoiceOps } from "../time/invoice.ts";
 import { masterOps } from "../time/master.ts";
 import { parseOps } from "../time/parse.ts";
+import { timeParse } from "../time/parse-date.ts";
 import { preferenceOps } from "../time/preferences.ts";
 import { report } from "../time/report.ts";
 import { signalOps } from "../time/signals.ts";
@@ -84,6 +85,7 @@ export const operations = [
   audit,
   overview,
   timeExport,
+  timeParse,
   ...importOps,
   ...docsOps((): ManifestEntry[] => manifest),
   ...ideaOps,

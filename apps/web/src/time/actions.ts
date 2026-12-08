@@ -12,7 +12,7 @@ export function useTimeSettings(enabled = true) {
 }
 const timeScopes = [
   "time.status",
-  "time.parse",
+  "time.phrase",
   "time.active",
   "time.list",
   "time.week",

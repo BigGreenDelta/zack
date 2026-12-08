@@ -1,12 +1,20 @@
+import { useQuery } from "@tanstack/react-query";
 import { Command } from "cmdk";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useDeferredValue, useMemo, useState } from "react";
+import { opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useShell } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
-import { IconCheck, IconClose, IconFlag, WeightGlyph } from "../ui/icons";
+import {
+  IconCalendar,
+  IconCheck,
+  IconClose,
+  IconFlag,
+  WeightGlyph,
+} from "../ui/icons";
 import { listHeading, listItem } from "../ui/Menu";
 import { useTaskActions } from "./actions";
 import {
@@ -231,8 +239,27 @@ export function PickerCommand({
   className?: string;
 }) {
   const me = useMe();
+  const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search.trim());
+  const parsedDue = useQuery({
+    ...opQuery("time.parse", { text: deferredSearch }),
+    enabled: kind === "due" && deferredSearch.length > 0,
+    staleTime: 60_000,
+  }).data?.match;
   const all = usePickerOptions(kind, values);
   const options = forward ? all.filter((o) => o.value !== NONE) : all;
+  const parsedOption =
+    kind === "due" &&
+    parsedDue?.date &&
+    !options.some((o) => o.value === parsedDue.date)
+      ? {
+          value: parsedDue.date,
+          label: parsedDue.label,
+          hint: parsedDue.date,
+          icon: <IconCalendar size={14} className="text-strom" />,
+          keywords: [deferredSearch, parsedDue.raw],
+        }
+      : null;
   const current = currentValue(kind, values);
   const groups = [...new Set(options.map((o) => o.group))];
   // Assigning starts on the current assignee (or me), forwarding on the
@@ -258,14 +285,39 @@ export function PickerCommand({
     >
       <Command.Input
         autoFocus
-        placeholder={`${pickerTitle[kind]} …`}
+        value={search}
+        onValueChange={setSearch}
+        placeholder={
+          kind === "due"
+            ? "Fällig am (z. B. morgen, Fr, in 3 Tagen) …"
+            : `${pickerTitle[kind]} …`
+        }
         data-own-size=""
         className="h-[52px] w-full border-b border-line bg-transparent px-[18px] text-[17px] font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
       />
-      <Command.List className="max-h-[min(360px,50vh)] scroll-py-1.5 overflow-y-auto p-1.5">
+      <Command.List className="max-h-[min(360px,50vh)] scroll-py-1.5 overflow-y-auto overscroll-contain p-1.5">
         <Command.Empty className="px-3 py-6 text-center text-meta text-text-2">
           Nichts gefunden.
         </Command.Empty>
+        {parsedOption && (
+          <Command.Group heading="Erkanntes Datum" className={listHeading}>
+            <Command.Item
+              key={`parsed-${parsedOption.value}`}
+              value={`${deferredSearch} ${parsedOption.value} ${parsedOption.label}`}
+              keywords={parsedOption.keywords}
+              onSelect={() => onSelect(parsedOption.value)}
+              className={listItem}
+            >
+              <span className="flex w-5 shrink-0 items-center justify-center">
+                {parsedOption.icon}
+              </span>
+              <span className="flex-1 truncate">{parsedOption.label}</span>
+              <span className="shrink-0 font-mono text-[12px] text-text-2">
+                {parsedOption.hint}
+              </span>
+            </Command.Item>
+          </Command.Group>
+        )}
         {groups.map((group) => (
           <Command.Group
             key={group ?? "none"}

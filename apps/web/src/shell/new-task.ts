@@ -10,15 +10,21 @@ export function useNewTask() {
   const { openComposer } = useShell();
   const { bySlug } = useProjects();
   const path = useLocation({ select: (location) => location.pathname });
-  return () => {
+  return (options?: unknown) => {
+    const instant =
+      typeof options === "object" &&
+      options !== null &&
+      "instant" in options &&
+      (options as { instant?: boolean }).instant === true;
     const slug = path.match(/^\/projekte\/([^/]+)/)?.[1];
     const project = slug ? bySlug.get(decodeURIComponent(slug)) : undefined;
-    openComposer(
-      project
+    openComposer({
+      ...(project
         ? { project: project.slug, side: project.focus }
         : path === "/pinnwand"
           ? { pinnwand: true }
-          : undefined,
-    );
+          : {}),
+      ...(instant ? { instant: true } : {}),
+    });
   };
 }

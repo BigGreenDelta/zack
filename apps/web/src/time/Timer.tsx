@@ -55,7 +55,7 @@ type Timer = {
   /** Open the line (the `Shift+T` dialog), optionally with words in it. */
   openLine: (text?: string, day?: string) => void;
   continueEntry: (id: string) => void;
-  /** Start from a ready `time.start` input, e.g. what `time.parse` returned. */
+  /** Start from a ready `time.start` input, e.g. what `time.phrase` returned. */
   startInput: (input: OpInput<"time.start">, label?: string) => Promise<void>;
   /** Set when the running timer passed the cut-off or the long-run limit. */
   runaway: Runaway | null;

@@ -103,6 +103,18 @@ export {
   type GermanState,
   holidaysForYear,
 } from "./time/holidays.ts";
+export type {
+  DateLocale,
+  ParseDateResult,
+  ParsedDateKind,
+  ParsedDateMatch,
+  ParsedRecurrence,
+} from "./time/parse-date.ts";
+export {
+  datesInText,
+  dateVocabulary,
+  parseNaturalDate,
+} from "./time/parse-date.ts";
 export {
   type DaySignal,
   type DaySignalContext,
