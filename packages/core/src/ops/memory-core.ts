@@ -1655,6 +1655,7 @@ export async function recordProjectActivity(db: Db, audit: Audit, at: string) {
       .from(s.doc)
       .where(inArray(s.doc.id, docs)))
       if (row.projectId) ids.add(row.projectId);
+  for (const id of audit.touched.slept) ids.delete(id);
   if (!ids.size) return;
   const projects = await db
     .select()

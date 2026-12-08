@@ -108,6 +108,11 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     const { lastUsedAt: _lastUsedAt, ...rest } = row;
     return rest;
   }
+  if (entity === "project") {
+    // Activity time moves after each op and on every later write; reverts ignore it.
+    const { lastActivityAt: _lastActivityAt, ...rest } = row;
+    return rest;
+  }
   if (entity === "push_subscription") return { id: row.id };
   if (entity === "file") {
     const { data: _data, ...rest } = row;
@@ -135,6 +140,8 @@ export class Audit {
     projects: new Set<string>(),
     tasks: new Set<string>(),
     docs: new Set<string>(),
+    /** Projects this operation put to sleep, such as reverting a wake. */
+    slept: new Set<string>(),
   };
   readonly events: LiveEvent[] = [];
   readonly eventIds: string[] = [];
@@ -192,8 +199,11 @@ export class Audit {
   ) {
     const row = after ?? before;
     if (row && activityEntities.has(entity)) {
-      if (entity === "project") this.touched.projects.add(String(row.id));
-      else if (typeof row.projectId === "string")
+      if (entity === "project") {
+        this.touched.projects.add(String(row.id));
+        if (after?.dormantAt && !before?.dormantAt)
+          this.touched.slept.add(String(row.id));
+      } else if (typeof row.projectId === "string")
         this.touched.projects.add(row.projectId);
       else if (typeof row.taskId === "string")
         this.touched.tasks.add(row.taskId);
