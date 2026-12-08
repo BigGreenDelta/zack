@@ -15,6 +15,7 @@ import { masterOps } from "../time/master.ts";
 import { report } from "../time/report.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { aiOps } from "./ai.ts";
 import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
@@ -27,6 +28,7 @@ import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
 import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
+import { invitationOps } from "./invitations.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -39,6 +41,7 @@ import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { wikiOps } from "./wiki.ts";
 import { workerOps } from "./workers.ts";
 
 export const operations = [
@@ -46,8 +49,10 @@ export const operations = [
   ...areaOps,
   ...collaborationOps,
   ...projectOps,
+  ...wikiOps,
   ...sourceOps,
   ...peopleOps,
+  ...invitationOps,
   ...removeActorOps,
   ...deleteContentOps,
   ...deleteIdeaOps,
@@ -70,6 +75,7 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...aiOps,
   ...requestOps,
   getSecret,
   revokeSecret,

@@ -146,6 +146,10 @@ const visibleBallotEvent = sql`(
       and ${s.ideaRound.id}::text = coalesce(${s.event.after}->>'roundId', ${s.event.before}->>'roundId')
   )
 )`;
+/** Pins are personal: only their owner sees or undoes their events. */
+const visiblePinEvent = (actorId: string) => sql`(
+  ${s.event.entity} <> 'doc_pin' or ${s.event.actorId} = ${actorId}
+)`;
 const prime = defineOp({
   name: "prime",
   summary: "Load my work, project context and writing rules.",
@@ -218,6 +222,7 @@ const prime = defineOp({
             ne(s.event.op, primeCheckpoint),
             visibleBallotEvent,
             visibleAreaEvents(areas),
+            visiblePinEvent(ctx.actor.id),
             visibleRequestEvent(ctx),
           ),
         )
@@ -280,6 +285,7 @@ const prime = defineOp({
               eq(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
               visibleBallotEvent,
+              visiblePinEvent(ctx.actor.id),
               visibleRequestEvent(ctx),
             ),
           ),
@@ -537,7 +543,11 @@ const search = defineOp({
           .limit(max),
         areas.wiki
           ? ctx.db
-              .select({ slug: s.doc.slug, title: s.doc.title })
+              .select({
+                slug: s.doc.slug,
+                title: s.doc.title,
+                snippet: docSnippet(query),
+              })
               .from(s.doc)
               .where(
                 and(
@@ -613,34 +623,90 @@ const search = defineOp({
           .limit(max),
       ],
     );
-    return { tasks, projects, docs, ideas, ...portfolio, actors };
+    return {
+      tasks,
+      projects,
+      docs: docs.map((doc) => ({ ...doc, snippet: snippetText(doc.snippet) })),
+      ideas,
+      ...portfolio,
+      actors,
+    };
   },
 });
 
+/** Up to 200 characters of a page body around the first match, or null. */
+function docSnippet(query: string) {
+  const at = sql`strpos(lower(${s.doc.bodyMd}), ${query.toLowerCase()})`;
+  return sql<string | null>`case when ${at} > 0 then
+    substring(${s.doc.bodyMd} from greatest(1, ${at} - 60) for 200) end`;
+}
+/** The snippet as plain text: Markdown syntax and line breaks removed. */
+function snippetText(snippet: string | null) {
+  if (!snippet) return null;
+  return snippet
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)?/g, "$1")
+    .replace(/^\s*(?:[#>]+|[-*+]|\d+[.)]|- \[[ xX]\])\s+/gm, "")
+    .replace(/[*_`~=]{1,3}|<\/?[A-Za-z][^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const cursor = alias(s.event, "cursor");
+/** The snapshot fields the history feed prints, so search finds what it shows. */
+const historyTextKeys = [
+  "title",
+  "name",
+  "statusText",
+  "label",
+  "sentence",
+  "body",
+  "text",
+  "statement",
+  "hypothesis",
+  "result",
+  "handle",
+] as const;
 
 const historyList = defineOp({
   name: "history.list",
   summary: "Read the audit trail.",
   kind: "read",
   input: z.strictObject({
+    query: z.string().trim().max(160).optional(),
+    lastWeek: z
+      .boolean()
+      .optional()
+      .describe("Previous calendar week in the workspace timezone."),
     actor: actorRef.optional(),
-    agentsOnly: z.boolean().optional().describe("Only agent events."),
+    agentsOnly: z.boolean().optional(),
     project: projectRef.optional(),
     before: recordId.optional().describe("Event ID cursor."),
     task: taskRef.optional(),
-    entity: z.enum(s.entity.enumValues).optional().describe("Entity type."),
+    entity: z.enum(s.entity.enumValues).optional(),
     entityId: recordId.optional().describe("Entity UUID."),
     limit,
   }),
   async handler(
     ctx,
-    { actor, agentsOnly, project, before, task, entity, entityId, limit },
+    {
+      actor,
+      agentsOnly,
+      project,
+      before,
+      task,
+      entity,
+      entityId,
+      limit,
+      query,
+      lastWeek,
+    },
   ) {
     const areas = await readAreas(ctx.db);
     const author = actor ? await getActor(ctx, actor, false) : undefined;
     const affectedTask = task ? await getTask(ctx, task) : undefined;
     const scope = project ? await getProject(ctx, project) : undefined;
+    const zone = ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
+    const monday = sql`date_trunc('week', ${today(ctx)}::date::timestamp)`;
     const rows = await ctx.db
       .select({
         id: s.event.id,
@@ -658,6 +724,12 @@ const historyList = defineOp({
         after: s.event.after,
         revertsId: s.event.revertsId,
         summary: s.event.summary,
+        // Whether a later event reversed this one, whatever the filters hide:
+        // a change from last week that was undone today is not undoable again.
+        reverted: sql<boolean>`exists (
+          select 1 from ${s.event} as undoing
+          where undoing.reverts_id = ${s.event.id}
+        )`,
       })
       .from(s.event)
       .leftJoin(s.actor, eq(s.actor.id, s.event.actorId))
@@ -666,7 +738,31 @@ const historyList = defineOp({
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
           visibleAreaEvents(areas),
+          lastWeek
+            ? sql`${s.event.at} >= ((${monday} - interval '7 days') at time zone ${zone}) and ${s.event.at} < (${monday} at time zone ${zone})`
+            : undefined,
+          query
+            ? or(
+                ...[
+                  s.event.summary,
+                  s.event.op,
+                  s.actor.name,
+                  s.actor.handle,
+                  // What the feed shows besides the summary: the names, titles
+                  // and texts inside both snapshots.
+                  ...[s.event.before, s.event.after].flatMap((snapshot) =>
+                    historyTextKeys.map((key) => sql`${snapshot}->>${key}`),
+                  ),
+                ].map((field) => searchLike(field, query)),
+              )
+            : undefined,
+          visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
+          // Background AI (budget, models, notices with amounts) is the human
+          // owner's: nobody else, not even the owner's agents, reads it.
+          ctx.actor.kind === "human" && ctx.actor.role === "owner"
+            ? undefined
+            : sql`not (${s.event.entity} in ('workspace_setting', 'ai_tier') or ${s.event.op} like 'ai.%')`,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -797,6 +893,7 @@ const revert = defineOp({
         and(
           eq(s.event.id, id),
           ne(s.event.op, primeCheckpoint),
+          visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
         ),
       );
@@ -812,6 +909,7 @@ const revert = defineOp({
             "client",
             "removed_login",
             "worker",
+            "invitation",
           ].includes(c.entity),
         ))
     ) {
@@ -862,6 +960,7 @@ const revert = defineOp({
       event.changes.some(
         (change) =>
           change.entity === "removed_login" ||
+          change.entity === "invitation" ||
           (change.entity === "actor" &&
             (change.before ?? change.after)?.kind === "human" &&
             (change.before === null ||
@@ -916,6 +1015,8 @@ const revert = defineOp({
     const money = await isTimeOwner(ctx);
     for (const change of event.changes) {
       if (change.irreversible) continue;
+      // The AI budget and model choice are the owner's alone.
+      if (["workspace_setting", "ai_tier"].includes(change.entity)) owner(ctx);
       if (change.entity === "time_entry") {
         if (!money && event.op === "time.rerate")
           forbidden("Ask the workspace owner to reverse a rate change.");
