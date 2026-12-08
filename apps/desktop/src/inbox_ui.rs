@@ -39,9 +39,11 @@ pub struct InboxUi {
     pub notiert: bool,
     /// Clarifications chosen so far, by request id.
     pub picked: HashMap<String, Vec<String>>,
-    /// A clarification that just moved on, until its next question has been on screen: no
-    /// key, click or release answers a question nobody has seen yet.
-    pub settling: bool,
+    /// The card and question Rune last reported on screen (a frame showing them was presented,
+    /// not skipped). Nothing answers a card and step until it is this one: `State::answerable`.
+    pub shown: Option<(String, usize)>,
+    /// The card and question a presentation report is awaited for.
+    pub watching: Option<(String, usize)>,
     /// Harvests opened under Notiert ("Durchsehen"), by source.
     pub harvests: Vec<String>,
     /// The expanded free-text field of the top card.
@@ -106,11 +108,64 @@ impl State {
         self.card().is_some_and(|card| card.id == id)
     }
 
-    /// Whether card `id` is on top and still shows question `step`, and that question has been
-    /// on screen. A press or release drawn for an earlier step of a clarification never answers
-    /// the next one.
+    /// The card and question on top of the pile while the pile is on screen.
+    pub fn face(&self) -> Option<(String, usize)> {
+        let shown = self.model.screen == crate::state::Screen::Inbox && !self.inbox_ui.notiert;
+        self.card().filter(|_| shown).map(|card| (card.id.clone(), self.inbox_ui.step(card)))
+    }
+
+    /// The one rule every answer goes through (keys, clicks, the round actions, swipes): the top
+    /// card, only once a frame showing it at its current question has been presented. A key or a
+    /// release that comes earlier, or after a skipped frame, answers nothing.
+    pub fn answerable(&self) -> Option<&InboxItem> {
+        let face = self.face()?;
+        (self.inbox_ui.shown.as_ref() == Some(&face)).then(|| self.card()).flatten()
+    }
+
+    /// Ask Rune to report when the current card and question reach the screen (from `poll`,
+    /// which runs before each frame commits, so the report is for the frame that shows them).
+    pub fn watch_presented(&mut self, tx: &mut Tx) {
+        let face = self.face();
+        if face.is_none() || face == self.inbox_ui.shown || face == self.inbox_ui.watching {
+            return;
+        }
+        self.inbox_ui.watching = face.clone();
+        tx.after_presented(move |state: &mut State, outcome, _| state.presented(face, &outcome));
+    }
+
+    /// Rune's report for a frame drawn while `face` was on top. Only a frame that was presented,
+    /// and only while that card and question are still the ones on top, opens the gate; a
+    /// skipped frame leaves it closed and the next frame is watched instead.
+    pub fn presented(&mut self, face: Option<(String, usize)>, outcome: &rune::PresentedOutcome) {
+        if self.inbox_ui.watching == face {
+            self.inbox_ui.watching = None;
+        }
+        if matches!(outcome, rune::PresentedOutcome::Presented(_)) && self.face() == face {
+            self.inbox_ui.shown = face;
+        }
+    }
+
+    /// A drag on the pile begins: it holds the card and question it began on, and only when
+    /// they were on screen. A drag that begins before that is refused (and does not move).
+    pub fn drag_begin(&mut self) {
+        self.drag_face = self.answerable().map(|card| (card.id.clone(), self.inbox_ui.step(card)));
+    }
+
+    /// The drag ends: whether its release may act, which needs the same answerable card and
+    /// question it began on.
+    pub fn drag_release(&mut self) -> bool {
+        self.drag_face.take().is_some_and(|(id, step)| self.on_step(&id, step))
+    }
+
+    /// Debug scenes and tests, which have no presented frames: the top card counts as seen.
+    pub fn assume_presented(&mut self) {
+        self.inbox_ui.shown = self.face();
+    }
+
+    /// Whether card `id` is answerable and still shows question `step`. A press or release
+    /// drawn for an earlier step of a clarification, or for another card, never answers.
     pub fn on_step(&self, id: &str, step: usize) -> bool {
-        !self.inbox_ui.settling && self.card().is_some_and(|card| card.id == id && self.inbox_ui.step(card) == step)
+        self.answerable().is_some_and(|card| card.id == id && self.inbox_ui.step(card) == step)
     }
 
     /// A click on answer `index` of question `step` on card `id`, which showed `label`: done
@@ -131,10 +186,10 @@ impl State {
     /// Always taken: an Enter that moved a clarification on, or that came before the next
     /// question was on screen, ends here and reaches nothing else.
     pub fn inbox_enter(&mut self, tx: &mut Tx) -> bool {
-        if self.inbox_ui.settling {
+        if self.answerable().is_none() {
             return true;
         }
-        if let Some(item) = self.card().filter(|card| card.kind == InboxKind::Request).cloned() {
+        if let Some(item) = self.answerable().filter(|card| card.kind == InboxKind::Request).cloned() {
             let (choices, _) = self.request_choices(&item);
             if let Some(choice) = choices.into_iter().find(|choice| choice.recommended) {
                 self.run_choice(item, choice, tx);
@@ -196,14 +251,11 @@ impl State {
     /// Choose the top card's answer `index` (keys 1 to 4 or a click on its row). A click does
     /// it at once; a key arms what cannot be taken back, as the round actions do.
     pub fn request_choose(&mut self, index: usize, by_key: bool, tx: &mut Tx) -> bool {
-        let Some(item) = self.card().cloned().filter(|item| item.kind == InboxKind::Request) else {
+        let Some(item) = self.answerable().cloned().filter(|item| item.kind == InboxKind::Request) else {
             return false;
         };
         let (choices, _) = self.request_choices(&item);
         let Some(choice) = choices.get(index).cloned() else { return false };
-        if self.inbox_ui.settling {
-            return false;
-        }
         if by_key && choice.arm && !self.inbox_ui.armed(&item.id, index, tx.clock()) {
             self.inbox_ui.armed = Some((item.id.clone(), index, tx.clock() + ARMED));
             tx.wake_at(tx.clock() + ARMED + 0.05);
@@ -214,7 +266,7 @@ impl State {
 
     /// → or ↓ (and their swipes) on a request card: the choice on that side.
     pub fn request_side(&mut self, side: Side, armed_first: bool, tx: &mut Tx) -> bool {
-        let Some(item) = self.card().cloned().filter(|item| item.kind == InboxKind::Request) else {
+        let Some(item) = self.answerable().cloned().filter(|item| item.kind == InboxKind::Request) else {
             return false;
         };
         let (choices, _) = self.request_choices(&item);
@@ -228,17 +280,15 @@ impl State {
 
     /// Whether the card left the pile (a step of a clarification keeps it).
     fn run_choice(&mut self, item: InboxItem, choice: Choice, tx: &mut Tx) -> bool {
-        if self.pending.is_some() || self.inbox_ui.settling {
+        if self.pending.is_some() || self.answerable().is_none_or(|card| card.id != item.id) {
             return false;
         }
         if choice.step {
             if let (Some(request), Reply::Selections(picked)) = (&item.request, &choice.reply) {
                 self.inbox_ui.picked.insert(request.id.clone(), picked.clone());
             }
+            // The next question is a new face: nothing answers it until it was presented.
             self.inbox_ui.armed = None;
-            // Nothing answers the next question until a frame has shown it.
-            self.inbox_ui.settling = true;
-            tx.after_presented(|state: &mut State, _, _| state.inbox_ui.settling = false);
             return false;
         }
         self.send_reply(item, choice.reply, tx);
@@ -390,8 +440,15 @@ impl State {
     }
 
     /// One record's own action: keep it ("Festschreiben", or "Gelesen"), or discard the draft.
+    /// The same for a draft of a harvest opened with "Durchsehen", as the web's harvest rows.
     pub fn record_action(&mut self, id: &str, keep: bool, tx: &mut Tx) {
-        let Some(item) = self.model.records().into_iter().find(|item| item.id == id).cloned() else {
+        let opened = self
+            .model
+            .harvests()
+            .into_iter()
+            .filter(|(source, _)| self.inbox_ui.harvests.contains(source))
+            .flat_map(|(_, items)| items);
+        let Some(item) = self.model.records().into_iter().chain(opened).find(|item| item.id == id).cloned() else {
             return;
         };
         if self.pending.is_some() {
@@ -409,6 +466,22 @@ impl State {
         }
     }
 
+    /// Something that takes the person's attention off the pile: a blocking modal (settings,
+    /// palette, picker, help, capture, composer, a form or editor) or the task panel.
+    pub fn covers_inbox(&self) -> bool {
+        self.settings.is_some()
+            || self.panel.is_some()
+            || self.palette.is_some()
+            || self.picker.is_some()
+            || self.shell.help
+            || self.capture.visible
+            || self.composer
+            || self.lists.restore.is_some()
+            || self.history_revert_open()
+            || self.graph_picker_open()
+            || self.project_modal_open()
+    }
+
     /// The one guard over what the Inbox keeps for its top card. Rune runs it after every
     /// handler, before the view commits (`State::poll`), so every way off a card ends here: a
     /// refresh, the rail, another screen or project, Notiert. What no longer belongs to the
@@ -423,11 +496,13 @@ impl State {
         }
         let shown = self.model.screen == crate::state::Screen::Inbox && !self.inbox_ui.notiert;
         let top = self.card().filter(|_| shown).cloned();
-        // The field stays only on the card on screen, and only while that card still offers it
-        // (a refresh that lost the request's payload takes the field away, and its text).
-        let field_kept = self.inbox_ui.field.as_ref().is_none_or(|(id, field)| {
-            top.as_ref().is_some_and(|item| item.id == *id && self.request_choices(item).1.contains(field))
-        });
+        // The field stays only on the card on screen, only while that card still offers it (a
+        // refresh that lost the request's payload takes the field away, and its text), and only
+        // while nothing covers it: a modal or the task panel is leaving the card, too.
+        let field_kept = !self.covers_inbox()
+            && self.inbox_ui.field.as_ref().is_none_or(|(id, field)| {
+                top.as_ref().is_some_and(|item| item.id == *id && self.request_choices(item).1.contains(field))
+            });
         if !field_kept {
             self.inbox_ui.close_field();
         }
@@ -451,6 +526,7 @@ mod tests {
         state.model.replace(mock.snapshot().unwrap());
         state.mock = Some(mock);
         state.model.show(crate::state::Screen::Inbox);
+        state.assume_presented();
         (state, Tx::default())
     }
 
@@ -465,6 +541,9 @@ mod tests {
         assert_eq!(top.kind, InboxKind::Request);
         assert_eq!(top.request.as_ref().unwrap().id, "r1");
         let waiting = state.model.waiting();
+        // Not before a frame showed it.
+        assert!(!state.request_choose(1, true, &mut tx));
+        state.assume_presented();
         assert!(state.request_choose(1, true, &mut tx));
         assert_eq!(state.model.waiting(), waiting - 1);
         let receipt = state.inbox_ui.receipt.as_ref().unwrap();
@@ -475,6 +554,7 @@ mod tests {
         let id = state.card().unwrap().id.clone();
         state.model.skip(&id);
         assert_eq!(state.card().unwrap().id, "in-r1");
+        state.assume_presented();
     }
 
     #[test]
@@ -599,23 +679,91 @@ mod tests {
         // Enter takes the first step's recommended answer and is consumed.
         assert!(state.inbox_enter(&mut tx));
         assert_eq!(state.inbox_ui.picked.get("r1").map(Vec::as_slice), Some(&["Breit".to_string()][..]));
-        // Until a frame has shown the second question, nothing answers it: not Enter, not a
-        // number key, not a press or a release.
-        assert!(state.inbox_enter(&mut tx));
-        assert!(!state.request_choose(0, true, &mut tx));
-        assert!(!state.request_side(requests::Side::Right, false, &mut tx));
-        assert!(!state.request_press(&id, 1, 1, "Nein", &mut tx));
-        assert!(state.inbox_ui.receipt.is_none() && state.on_card(&id));
-        // The frame with the second question was presented.
-        state.inbox_ui.settling = false;
+        let second = Some((id.clone(), 1));
+        assert_eq!(state.face(), second);
+        // Until a frame showing the second question is presented, nothing answers it: not
+        // Enter, not a number key, not → or a click, not a swipe.
+        let nothing_answers = |state: &mut State, tx: &mut Tx| {
+            assert!(state.inbox_enter(tx));
+            assert!(!state.request_choose(0, true, tx));
+            assert!(!state.request_side(requests::Side::Right, false, tx));
+            assert!(!state.request_press(&id, 1, 1, "Nein", tx));
+            state.drag_begin();
+            assert!(!state.drag_release());
+            assert!(state.inbox_ui.receipt.is_none() && state.on_card(&id));
+        };
+        nothing_answers(&mut state, &mut tx);
+        // A frame that was skipped (Metal dropped it, the window hid) opens nothing.
+        state.presented(second.clone(), &rune::PresentedOutcome::Discarded);
+        nothing_answers(&mut state, &mut tx);
+        // A report for the first question, arriving late, opens nothing either.
+        state.presented(Some((id.clone(), 0)), &rune::PresentedOutcome::Presented(None));
+        nothing_answers(&mut state, &mut tx);
+        // A drag begun while the gate was closed stays refused after the frame is presented.
+        state.drag_begin();
+        state.presented(second.clone(), &rune::PresentedOutcome::Presented(None));
+        assert!(!state.drag_release());
         // A press drawn for the first step (its key path, its label) does nothing on the second.
         assert!(!state.request_press(&id, 0, 1, "Breit", &mut tx));
         assert!(!state.request_press(&id, 0, 1, "Nein", &mut tx));
         assert!(state.on_card(&id) && state.inbox_ui.receipt.is_none());
+        // A drag begun on the second question, now on screen, may act on release.
+        state.drag_begin();
+        assert!(state.drag_release());
         assert!(state.request_press(&id, 1, 1, "Nein", &mut tx));
         assert!(!state.on_card(&id));
         let receipt = state.inbox_ui.receipt.as_ref().unwrap();
         assert!(receipt.text.contains("Nein"), "{}", receipt.text);
+        // The card that came up next is not answerable before its own frame.
+        assert!(state.answerable().is_none());
+    }
+
+    #[test]
+    fn a_credential_is_wiped_when_a_modal_or_the_task_panel_covers_it() {
+        let (mut state, mut tx) = state();
+        let open = |state: &mut State, tx: &mut Tx| {
+            state.bring_card("in-r4");
+            state.assume_presented();
+            assert!(state.request_field(Some(Field::Credential), tx));
+            state.inbox_ui.credential.replace_text("s3cret-value");
+        };
+        let wiped = |state: &State| state.inbox_ui.credential.text.is_empty() && state.inbox_ui.field.is_none();
+        // Einstellungen from the rail, closed again.
+        open(&mut state, &mut tx);
+        state.open_settings(&mut tx);
+        state.inbox_check();
+        state.close_settings(&mut tx);
+        assert!(wiped(&state));
+        // The command palette.
+        open(&mut state, &mut tx);
+        state.open_palette(&mut tx);
+        assert!(state.palette.is_some());
+        state.inbox_check();
+        state.palette = None;
+        assert!(wiped(&state));
+        // The task panel.
+        open(&mut state, &mut tx);
+        let num = state.model.data.as_ref().unwrap().tasks[0].num;
+        state.open_task(num, &mut tx);
+        assert!(state.panel.is_some());
+        state.inbox_check();
+        assert!(wiped(&state));
+    }
+
+    #[test]
+    fn a_draft_of_an_opened_harvest_is_kept_or_discarded_on_its_own_row() {
+        let (mut state, mut tx) = state();
+        state.inbox_ui.notiert = true;
+        let tasks = |state: &State| state.model.data.as_ref().unwrap().inbox.iter().filter(|c| c.id == "in-81" || c.id == "in-82").count();
+        // Not opened: the rows are not shown, and nothing acts on them.
+        state.record_action("in-81", true, &mut tx);
+        assert_eq!(tasks(&state), 2);
+        state.review_harvest("transkript-workshop");
+        state.record_action("in-81", true, &mut tx);
+        assert_eq!(tasks(&state), 1);
+        state.record_action("in-82", false, &mut tx);
+        assert_eq!(tasks(&state), 0);
+        assert!(state.model.harvests().is_empty());
     }
 
     #[test]
@@ -714,6 +862,7 @@ mod tests {
             let id = state.card().unwrap().id.clone();
             state.model.skip(&id);
         }
+        state.assume_presented();
         let id = state.card().unwrap().id.clone();
         assert!(!state.request_side(Side::Right, true, &mut tx), "the first → only arms");
         assert_eq!(state.card().unwrap().id, id);
@@ -737,6 +886,7 @@ mod pile_tests {
         state.mock = Some(mock);
         state.model.show(crate::state::Screen::Inbox);
         let mut tx = Tx::default();
+        state.assume_presented();
         let top = state.card().unwrap().id.clone();
         assert!(state.inbox_action(InboxAction::Accept, &mut tx));
         assert_ne!(state.card().map(|c| c.id.clone()), Some(top.clone()));
