@@ -47,12 +47,13 @@ function PortfolioCapture() {
 function GlobalShortcuts() {
   const shell = useShell();
   const actions = useTaskActions();
+  const newTask = useNewTask();
   const both = { scope: "app" } as const;
   useShortcut("palette", () => shell.setPaletteOpen(!shell.paletteOpen), {
     scope: "*",
   });
   useShortcut("search", () => shell.setPaletteOpen(true), both);
-  useShortcut("newTask", () => shell.openComposer(), both);
+  useShortcut("newTask", newTask, both);
   useShortcut("help", () => shell.setHelpOpen(true), both);
   useShortcut("rail", toggleRail, both);
   useShortcut(

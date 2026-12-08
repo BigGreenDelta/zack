@@ -122,7 +122,14 @@ function Alle() {
       </div>
       <View
         filter={filter}
-        empty={filtered ? "Nichts passt zu diesen Filtern." : "Alles erledigt."}
+        empty={
+          filtered
+            ? "Nichts passt zu diesen Filtern."
+            : "Keine offenen Aufgaben."
+        }
+        emptyHint={
+          filtered ? undefined : "Hier steht jede offene Aufgabe des Teams."
+        }
       />
     </PageColumn>
   );

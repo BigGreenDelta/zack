@@ -6,7 +6,12 @@ import { ListView } from "./ListView";
 import { TableView } from "./TableView";
 
 /** What every view of /alle gets: the filters from the URL as a `task.list` input. */
-export type ViewProps = { filter: TaskFilter; empty: ReactNode };
+export type ViewProps = {
+  filter: TaskFilter;
+  empty: ReactNode;
+  emptyHint?: ReactNode;
+  emptyAction?: ReactNode;
+};
 
 export type ViewDef = {
   id: string;

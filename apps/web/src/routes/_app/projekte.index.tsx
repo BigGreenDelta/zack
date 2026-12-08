@@ -9,6 +9,7 @@ import { ProjectSettings } from "../../projects/ProjectSettings";
 import { freshness } from "../../projects/time";
 import { useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { tierHint } from "../../shell/terms";
 import { type Project, type Tier, tierLabel, tiers } from "../../tasks/model";
 import { Button } from "../../ui/Button";
 import { IconPlus } from "../../ui/icons";
@@ -168,15 +169,20 @@ function Projects() {
           const all = roots.reduce((n, p) => n + 1 + p.children.length, 0);
           return (
             <section key={tier} aria-labelledby={`tier-${tier}`}>
-              <h2
-                id={`tier-${tier}`}
-                className="flex items-baseline gap-2 px-4 pb-1.5 text-eyebrow font-semibold text-text-2"
-              >
-                {tierLabel[tier]}
-                {all > 0 && (
-                  <span className="tabular font-normal text-text-3">{all}</span>
-                )}
-              </h2>
+              <div className="px-4 pb-1.5">
+                <h2
+                  id={`tier-${tier}`}
+                  className="flex items-baseline gap-2 text-eyebrow font-semibold text-text-2"
+                >
+                  {tierLabel[tier]}
+                  {all > 0 && (
+                    <span className="tabular font-normal text-text-3">
+                      {all}
+                    </span>
+                  )}
+                </h2>
+                <p className="text-meta text-text-3">{tierHint[tier]}</p>
+              </div>
               <div className="flex flex-col gap-0.5">
                 {roots.map((project) => (
                   <Fragment key={project.id}>

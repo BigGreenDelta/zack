@@ -7,7 +7,7 @@ import type { ViewProps } from "./registry";
 const order: Status[] = ["doing", "review", "todo", "backlog", "draft", "done"];
 
 /** The plain list, grouped by status; the default view. */
-export function ListView({ filter, empty }: ViewProps) {
+export function ListView({ filter, empty, emptyHint, emptyAction }: ViewProps) {
   const { tasks } = useTasks(filter);
   const sections = useMemo(
     () =>
@@ -18,5 +18,12 @@ export function ListView({ filter, empty }: ViewProps) {
       })),
     [tasks],
   );
-  return <TaskList sections={sections} empty={empty} />;
+  return (
+    <TaskList
+      sections={sections}
+      empty={empty}
+      emptyHint={emptyHint}
+      emptyAction={emptyAction}
+    />
+  );
 }

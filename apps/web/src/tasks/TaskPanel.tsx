@@ -530,6 +530,9 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   von <ActorName actor={creator} className="text-text" />
                 </>
               )}
+              <span className="block text-meta text-text-2">
+                Zählt erst, wenn ein Mensch freigibt.
+              </span>
             </span>
             <Button
               size="sm"

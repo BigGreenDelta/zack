@@ -322,7 +322,7 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
   if (isError && !data) return <EmptyState>{errorText(error)}</EmptyState>;
   if (!days.length)
     return (
-      <EmptyState>
+      <EmptyState hint="Jede Änderung, auch von Agents, landet hier und lässt sich zurücknehmen.">
         {agentsOnly ? "Keine Änderungen von Agents." : "Noch nichts passiert."}
       </EmptyState>
     );

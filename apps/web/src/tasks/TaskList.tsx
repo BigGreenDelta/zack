@@ -73,6 +73,8 @@ type Ghost = { task: TaskCard; section: string; index: number };
 export function TaskList({
   sections,
   empty = "Alles erledigt.",
+  emptyHint,
+  emptyAction,
   hideAssignee = false,
   hideProject = false,
   keyboard = true,
@@ -81,6 +83,10 @@ export function TaskList({
 }: {
   sections: TaskSection[];
   empty?: ReactNode;
+  /** A quieter line under `empty`: what belongs here, how it gets here. */
+  emptyHint?: ReactNode;
+  /** The first action offered on an empty list. */
+  emptyAction?: ReactNode;
   hideAssignee?: boolean;
   hideProject?: boolean;
   keyboard?: boolean;
@@ -242,7 +248,9 @@ export function TaskList({
   if (!items.length)
     return (
       <>
-        <EmptyState>{empty}</EmptyState>
+        <EmptyState hint={emptyHint} action={emptyAction}>
+          {empty}
+        </EmptyState>
         {footer}
       </>
     );

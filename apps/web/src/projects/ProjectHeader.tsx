@@ -94,12 +94,14 @@ export function StandCard({
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_120%_at_0%_0%,color-mix(in_oklab,var(--h)_22%,transparent),transparent_70%)]"
       />
       <div className="relative flex h-7 items-center gap-2">
-        <h2
-          id="stand-heading"
-          className="text-eyebrow font-semibold text-text-2"
-        >
-          Stand
-        </h2>
+        <Tooltip content={terms.stand}>
+          <h2
+            id="stand-heading"
+            className="text-eyebrow font-semibold text-text-2"
+          >
+            Stand
+          </h2>
+        </Tooltip>
         {!editing && (
           <Button
             variant="ghost"
