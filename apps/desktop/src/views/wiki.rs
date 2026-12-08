@@ -366,18 +366,10 @@ fn creating_row(state: &State, depth: usize) -> El {
                         true
                     }
                     _ => false,
-                })
-                .on_focus_change(|s: &mut State, focused: bool, tx: &mut Tx| {
-                    // Leaving the field creates the document if it has a title, as on the web.
-                    if !focused && s.wiki.creating.is_some() {
-                        if s.wiki.creating.as_ref().is_some_and(|c| !c.title.text.trim().is_empty()) {
-                            s.wiki_submit_create(tx);
-                        } else {
-                            s.wiki.creating = None;
-                        }
-                    }
                 }),
         )
+        .child(round("wiki-create-submit", "Dokument anlegen", &icons::CHECK, State::wiki_submit_create))
+        .child(round("wiki-create-cancel", "Entwurf verwerfen", &icons::CLOSE, State::wiki_cancel_create))
 }
 
 fn rows(state: &State) -> El {
