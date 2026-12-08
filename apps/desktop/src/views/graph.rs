@@ -539,6 +539,15 @@ fn choices<'a>(state: &'a State, editor: &Editor) -> impl Iterator<Item = &'a Ta
     let project = (state.model.screen == Screen::Project)
         .then(|| state.model.project.as_deref())
         .flatten();
+    let origin_in_project = from
+        .and_then(|num| {
+            state
+                .model
+                .data
+                .as_ref()
+                .and_then(|data| task_info(data, num))
+        })
+        .is_some_and(|task| task.project.as_deref() == project);
     state
         .model
         .data
@@ -547,7 +556,7 @@ fn choices<'a>(state: &'a State, editor: &Editor) -> impl Iterator<Item = &'a Ta
         .filter(move |task| {
             !matches!(task.status, Status::Done | Status::Trash)
                 && Some(task.num) != from
-                && (from.is_some() || project.is_none() || task.project.as_deref() == project)
+                && (origin_in_project || project.is_none() || task.project.as_deref() == project)
                 && (task.title.to_lowercase().contains(&needle)
                     || task.reference().to_lowercase().contains(&needle))
         })
@@ -698,6 +707,35 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scoped_link_requires_an_endpoint_in_the_project() {
+        let task = |num, project: &str| Task {
+            num,
+            project: Some(project.into()),
+            ..Task::default()
+        };
+        let mut state = State::new();
+        state.model.show_project("inside");
+        state.model.data = Some(Snapshot {
+            tasks: vec![task(1, "outside"), task(2, "outside"), task(3, "inside")],
+            ..Snapshot::default()
+        });
+        let mut editor = Editor {
+            from: Some(1),
+            query: TextEdit::default(),
+            kind: "relates",
+        };
+        assert_eq!(
+            choices(&state, &editor).map(|t| t.num).collect::<Vec<_>>(),
+            vec![3]
+        );
+        editor.from = Some(3);
+        assert_eq!(
+            choices(&state, &editor).map(|t| t.num).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
+
     #[test]
     fn cycles_and_disconnected_tasks_each_get_a_distinct_position() {
         let edge = |from, to| Link {
