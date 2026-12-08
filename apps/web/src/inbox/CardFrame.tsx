@@ -243,6 +243,28 @@ export function CardFrame({
       )}
 
       <div className="relative flex shrink-0 flex-col gap-2">
+        {card.selection && (
+          <fieldset disabled={!active} className="grid gap-1">
+            <legend className="text-meta text-text-2">
+              Mehrere Antworten möglich
+            </legend>
+            {card.selection.choices.map((choice) => (
+              <label
+                key={choice}
+                className="flex min-h-11 items-center gap-2 rounded-control bg-fill-1 px-3"
+              >
+                <input
+                  type="checkbox"
+                  data-inbox-choice
+                  checked={card.selection?.values.includes(choice)}
+                  onChange={() => card.selection?.toggle(choice)}
+                />
+                {choice}
+                {choice === card.selection?.recommended && " · Empfohlen"}
+              </label>
+            ))}
+          </fieldset>
+        )}
         {card.options.map((option, index) => (
           <OptionRow
             key={option.label}
@@ -264,7 +286,7 @@ export function CardFrame({
             onSubmit={(value) => onReply(reply, value)}
           />
         ))}
-        {!card.options.length && !card.replies?.length && (
+        {!card.selection && !card.options.length && !card.replies?.length && (
           <p className="text-meta text-text-2">{text.noOptions}</p>
         )}
       </div>

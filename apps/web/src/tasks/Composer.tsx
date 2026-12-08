@@ -294,6 +294,7 @@ function ComposerForm({
       dueTime: draft?.dueTime ?? null,
       recurrence: draft?.recurrence ?? null,
       later: seed.backlog ? true : (draft?.later ?? false),
+      multiple: draft?.multiple ?? false,
       withOptions: draft?.withOptions ?? false,
       answers: draft?.answers ?? ["", ""],
       detailsOpen: Boolean(
@@ -339,6 +340,7 @@ function ComposerForm({
   const [picked, setPicked] = useState<ReadonlySet<ComposerField>>(
     () => new Set(),
   );
+  const [multiple, setMultiple] = useState(initial.multiple);
   const [withOptions, setWithOptions] = useState(initial.withOptions);
   const [later, setLater] = useState(initial.later);
   const [answers, setAnswers] = useState(initial.answers);
@@ -389,6 +391,7 @@ function ComposerForm({
     recurrence,
     later,
     withOptions,
+    multiple,
     answers,
   });
 
@@ -407,6 +410,7 @@ function ComposerForm({
       recurrence,
       later,
       withOptions,
+      multiple,
       answers,
     });
   }, [
@@ -418,6 +422,7 @@ function ComposerForm({
     recurrence,
     later,
     withOptions,
+    multiple,
     answers,
   ]);
 
@@ -833,6 +838,8 @@ function ComposerForm({
         priority: final.priority,
         dueOn: final.dueOn ?? undefined,
         status: later ? "backlog" : undefined,
+        multiple:
+          (withOptions && optionList.length >= 2 && multiple) || undefined,
         options: withOptions && optionList.length >= 2 ? optionList : undefined,
       },
     };
@@ -892,6 +899,7 @@ function ComposerForm({
       upload.current = null;
       setAnswers(["", ""]);
       setWithOptions(false);
+      setMultiple(false);
       if (untouched || (stay && !resend)) {
         setFields((current) => ({
           ...current,
@@ -1605,6 +1613,14 @@ function ComposerForm({
 
         {detailsOpen && withOptions && (
           <div className="grid gap-1.5 px-6 pt-3 max-sm:px-5 sm:grid-cols-2">
+            <label className="sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={multiple}
+                onChange={(event) => setMultiple(event.target.checked)}
+              />{" "}
+              Mehrfachauswahl
+            </label>
             {answers.map((answer, index) => (
               <input
                 // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots
