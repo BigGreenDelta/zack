@@ -99,14 +99,41 @@ function componentMarkup(source: ts.SourceFile, component: string) {
   return markup;
 }
 
+function jsxAttribute(element: ts.JsxOpeningLikeElement, key: string) {
+  return element.attributes.properties.find(
+    (attr): attr is ts.JsxAttribute =>
+      ts.isJsxAttribute(attr) && attr.name.getText() === key,
+  )?.initializer;
+}
+
+const compactSource = (source: string) => source.replace(/\s+|,(?=\s*})/g, "");
+
+function railDestinations(destinations: readonly NavItem[]) {
+  const source = parse("shell/Rail.tsx");
+  const links = jsx(source).filter((element) =>
+    /^(a|Link|NavLink)$/.test(tag(element)),
+  );
+  const entries = links.map((element) =>
+    jsxAttribute(
+      element,
+      tag(element) === "NavLink" ? "item" : "to",
+    )?.getText(),
+  );
+  if (
+    entries.join("|") !== '{item.to}|"/projekte/$slug"|"/"|{item}' ||
+    !source.text.includes("navGroups.map(") ||
+    !source.text.includes("group.items.map(")
+  )
+    throw new Error(
+      "Count new Rail links through navGroups or update the rail counter.",
+    );
+  return count(destinations.map(({ to }) => to));
+}
+
 function jsxName(element: ts.JsxOpeningLikeElement) {
   for (const key of ["aria-label", "aria-labelledby", "label", "id"]) {
-    const attribute = element.attributes.properties.find(
-      (attr): attr is ts.JsxAttribute =>
-        ts.isJsxAttribute(attr) && attr.name.getText() === key,
-    );
-    if (attribute?.initializer && ts.isStringLiteral(attribute.initializer))
-      return attribute.initializer.text;
+    const attribute = jsxAttribute(element, key);
+    if (attribute && ts.isStringLiteral(attribute)) return attribute.text;
   }
   if (ts.isJsxOpeningElement(element)) {
     const text = element.parent.children
@@ -135,9 +162,33 @@ function composerControls() {
     throw new Error(
       "Update the simplicity counter for the composer metadata row.",
     );
-  const extraControls = row.parent.children
+  const mapping = row.parent.children.find(usesFields);
+  const expression =
+    mapping && ts.isJsxExpression(mapping) ? mapping.expression : undefined;
+  if (
+    !expression ||
+    !ts.isCallExpression(expression) ||
+    !ts.isPropertyAccessExpression(expression.expression) ||
+    expression.expression.name.text !== "map" ||
+    compactSource(expression.expression.expression.getText()) !==
+      'primaryComposerFields.filter((field)=>field!=="side"||product)'
+  )
+    throw new Error("Render capture pickers from primaryComposerFields.");
+  const extraMarkup = row.parent.children
     .filter((child) => !usesFields(child))
-    .flatMap(jsx)
+    .flatMap(jsx);
+  if (
+    extraMarkup.some(
+      (element) =>
+        !/^(Tooltip|IconPlus|IconBacklog|button|Button|input|Switch|Toggle)$/.test(
+          tag(element),
+        ),
+    )
+  )
+    throw new Error(
+      "Count the new capture-row control or wrapper in the simplicity budget.",
+    );
+  const extraControls = extraMarkup
     .filter((element) =>
       /^(button|Button|input|Switch|Toggle)$/.test(tag(element)),
     )
@@ -150,6 +201,16 @@ function composerControls() {
 
 function inboxBoxes() {
   const markup = componentMarkup(parse("routes/_app/inbox.tsx"), "Inbox");
+  const html = jsx(markup)
+    .map(tag)
+    .filter((name) => /^[a-z]/.test(name));
+  if (
+    html.filter((name) => name === "div").length !== 1 ||
+    html.some((name) => !["div", "section", "aside", "article"].includes(name))
+  )
+    throw new Error(
+      "Count new Inbox boxes as sections or extend the Inbox counter.",
+    );
   const boxes: string[] = [];
   function visit(node: ts.Node) {
     const opening = ts.isJsxElement(node) ? node.openingElement : node;
@@ -183,8 +244,8 @@ function memberSettings() {
       "Update the simplicity counter for the member settings container.",
     );
 
-  // Count panels at the dialog's top level, including conditional panels.
-  // Descendants of those panels and the sign-out footer are controls.
+  // SettingsForm renders the same panels for members and owners.
+  // Look through layout divs. The sign-out controls are not panels.
   const sections: string[] = [];
   function visit(node: ts.Node) {
     const opening = ts.isJsxElement(node) ? node.openingElement : node;
@@ -194,8 +255,9 @@ function memberSettings() {
     ) {
       const name = tag(opening);
       if (name === "form") sections.push("Profile");
-      else if (/^[A-Z]|^section$/.test(name)) sections.push(jsxName(opening));
-      return;
+      else if (name !== "Button" && /^[A-Z]|^section$/.test(name))
+        sections.push(jsxName(opening));
+      if (name !== "div") return;
     }
     ts.forEachChild(node, visit);
   }
@@ -218,6 +280,15 @@ function pageTabs() {
     ),
     "zeit.tsx": ids(zeitTabs),
   };
+  const tabProps: Record<string, string> = {
+    "alle.tsx": "{views.map((v)=>({id:v.idasAlleView,label:v.label}))}",
+    "asse.tsx":
+      "{asseTabs.map(([id,label])=>({id,label,hint:asseTabHint[id]}))}",
+    "ideen.index.tsx":
+      "{ideaViews.map((view)=>({id:view,label:ideaViewLabel[view],hint:ideaViewHint[view]}))}",
+    "projekte.$slug.tsx": "{projectTabs}",
+    "zeit.tsx": "{visible.map(({id,label})=>({id,label}))}",
+  };
   const routes = new URL("routes/_app/", sourceRoot);
   for (const file of readdirSync(routes, {
     recursive: true,
@@ -225,11 +296,24 @@ function pageTabs() {
   })) {
     if (!file.endsWith(".tsx")) continue;
     const source = readFileSync(new URL(file, routes), "utf8");
-    const count = source.match(/<PageTabs\b/g)?.length ?? 0;
-    if (count !== Number(Object.hasOwn(pages, file)))
-      throw new Error(
-        `Update the simplicity tab sources for ${file} (${count} PageTabs).`,
-      );
+    if (!source.includes("<PageTabs") && !Object.hasOwn(tabProps, file))
+      continue;
+    const tabs = jsx(parse(`routes/_app/${file}`)).filter(
+      (element) => tag(element) === "PageTabs",
+    );
+    if (
+      tabs.length !== 1 ||
+      compactSource(jsxAttribute(tabs[0], "tabs")?.getText() ?? "") !==
+        tabProps[file]
+    )
+      throw new Error(`Update the simplicity tab sources for ${file}.`);
+    if (
+      file === "zeit.tsx" &&
+      !compactSource(source).includes(
+        'constvisible=zeitTabs.filter((item)=>!("owner"initem)||owner);',
+      )
+    )
+      throw new Error("Update the member and owner time tab counts.");
   }
   return (owner: boolean): Measure => {
     const byPage = {
@@ -250,14 +334,24 @@ function pageTabs() {
 }
 
 function helpShortcuts() {
-  const groups = array(parse("keyboard/HelpOverlay.tsx"), "groups").map(
-    literal,
-  );
-  return count(
-    Object.keys(shortcuts).filter((id) =>
-      groups.includes(shortcuts[id as keyof typeof shortcuts].group),
-    ),
-  );
+  const source = parse("keyboard/HelpOverlay.tsx");
+  const groups = array(source, "groups").map(literal);
+  const registry = Object.entries(shortcuts)
+    .filter(([, shortcut]) => groups.includes(shortcut.group))
+    .map(([id]) => id);
+  const inMarkup = jsx(componentMarkup(source, "HelpOverlay"))
+    .filter(
+      (element) =>
+        tag(element) === "Kbd" &&
+        jsxAttribute(element, "shortcut")?.getText() !== "{id}",
+    )
+    .map(
+      (element) =>
+        jsxAttribute(element, "keys")?.getText() ??
+        jsxAttribute(element, "shortcut")?.getText() ??
+        "Kbd",
+    );
+  return count([...registry, ...inMarkup]);
 }
 
 const origin = "https://zack.example.test";
@@ -340,7 +434,7 @@ export async function measureSimplicity(
   ]);
   const tabs = pageTabs();
   // Main renders the same destination links in both rail widths.
-  const links = count(destinations.map(({ to }) => to));
+  const links = railDestinations(destinations);
   const measures: Record<string, Measure> = {
     "Rail destinations": links,
     "Compact rail icons": links,
