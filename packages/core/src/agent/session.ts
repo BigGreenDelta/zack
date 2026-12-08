@@ -234,6 +234,7 @@ export async function decideAction(
   decider: Actor,
   approve: boolean,
   via: (typeof s.via.enumValues)[number],
+  selections?: string[],
 ): Promise<ActionOutcome> {
   const { db } = runtime;
   const [current] = await db
@@ -247,6 +248,25 @@ export async function decideAction(
       action: current,
       message: "Das kann nur die Person entscheiden, die gefragt hat.",
     };
+  if (selections || current.meta?.options) {
+    const choices = current.meta?.options;
+    if (
+      !approve ||
+      current.kind !== "inbox" ||
+      !["task.answer", "request.answer"].includes(current.op ?? "") ||
+      current.meta?.runAs ||
+      !Array.isArray(choices) ||
+      !selections?.length ||
+      new Set(selections).size !== selections.length ||
+      selections.some((choice) => !choices.includes(choice))
+    ) {
+      return {
+        status: "forbidden",
+        action: current,
+        message: "Wähle die angezeigten Antworten.",
+      };
+    }
+  }
   return deferredTransaction(db, async (tx, deferred) => {
     const [claimed] = await tx
       .update(s.agentAction)
@@ -329,7 +349,7 @@ export async function decideAction(
             proposed: claimed.meta?.verified !== true,
           },
           op,
-          input ?? {},
+          selections ? { ...input, selections } : (input ?? {}),
         );
       } catch (error) {
         status = "failed";

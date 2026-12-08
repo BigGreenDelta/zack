@@ -72,6 +72,7 @@ export async function runNotify(
   let lines: string[] = [];
   let buttons: Button[] = [];
   let options: string[] = [];
+  let multiple: string[] | undefined;
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
   let requestId: string | undefined;
@@ -183,7 +184,7 @@ export async function runNotify(
           deny: "Ablehnen",
         };
         options = handoffDecisions.map((decision) => labels[decision]);
-      } else if (q.multiple) lines.push("Mehrfachauswahl in Zack öffnen.");
+      } else if (q.multiple) multiple = q.options;
       else options = q.options;
     } else {
       [task] = item.taskId
@@ -311,7 +312,7 @@ export async function runNotify(
         case "answer":
           if (task.answer || !task.options?.length) return true;
           lines = [`*Frage an dich*${from}: ${ref}`];
-          if (task.multiple) lines.push("Mehrfachauswahl in Zack öffnen.");
+          if (task.multiple) multiple = task.options;
           else options = task.options.slice(0, 4);
           break;
         case "expiry":
@@ -381,6 +382,17 @@ export async function runNotify(
         ).id,
       );
     const group = crypto.randomUUID();
+    if (multiple) {
+      const action = await createAction(db, {
+        kind: "inbox",
+        actorId: recipient.id,
+        op: requestId ? "request.answer" : "task.answer",
+        input: { id: requestId ?? task?.num },
+        label: "Auswahl gesendet",
+        meta: { ...meta, group, options: multiple },
+      });
+      actions.push(action.id);
+    }
     for (const [index, option] of options.entries())
       actions.push(
         (
@@ -426,6 +438,27 @@ export async function runNotify(
       type: "section",
       text: { type: "mrkdwn", text: lines.join("\n") },
     });
+    if (multiple)
+      blocks.push({
+        type: "actions",
+        block_id: `act:${state.group}`,
+        elements: [
+          {
+            type: "checkboxes",
+            action_id: "zack:choices",
+            options: multiple.map((value) => ({
+              text: { type: "plain_text", text: value.slice(0, 75) },
+              value,
+            })),
+          },
+          {
+            type: "button",
+            action_id: "zack:submit-choices",
+            text: { type: "plain_text", text: "Auswahl senden" },
+            value: ids[0],
+          },
+        ],
+      });
     if (options.length)
       blocks.push({
         type: "actions",

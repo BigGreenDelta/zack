@@ -295,6 +295,7 @@ function interactionPlan(
     if (
       typeof actionId !== "string" ||
       !actionId.startsWith("zack:") ||
+      actionId === "zack:choices" ||
       actionId === "zack:open" ||
       actionId === "zack:link"
     )
@@ -330,6 +331,29 @@ function interactionPlan(
         return ack();
       };
     }
+    let selections: string[] | undefined;
+    if (actionId === "zack:submit-choices") {
+      const state = body.state as
+        | {
+            values?: Record<
+              string,
+              Record<string, { selected_options?: { value?: unknown }[] }>
+            >;
+          }
+        | undefined;
+      const chosen =
+        state?.values?.[String(action?.block_id)]?.["zack:choices"]
+          ?.selected_options;
+      selections = Array.isArray(chosen)
+        ? chosen
+            .flatMap((item) =>
+              typeof item.value === "string" && item.value.length <= 120
+                ? [item.value]
+                : [],
+            )
+            .slice(0, 4)
+        : [];
+    }
     return {
       // Dedupe per click; the action row itself only runs once anyway.
       id: `${team}:action:${user}:${stamp}`,
@@ -338,6 +362,7 @@ function interactionPlan(
         team,
         user,
         actionId,
+        selections,
         value: String(action?.value ?? ""),
         channel,
         messageTs: container.message_ts,
