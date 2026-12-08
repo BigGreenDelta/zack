@@ -158,6 +158,9 @@ it("applies personal defaults and lets only the original worker resume a waiting
     evidence: "Welches Format soll ich nehmen?",
     externalRef: "session-1",
   });
+  await expect(
+    callOp(ctx(owner, 5), "run.delete", { id: run.id }),
+  ).rejects.toMatchObject({ code: "conflict" });
   await callOp(ctx(owner, 5), "run.resume", { ...id, answer: "PDF" });
   await expect(
     callOp(ctx(other, 6), "run.continue", lease),
