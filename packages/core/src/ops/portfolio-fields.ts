@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -43,27 +43,11 @@ export async function getAsset(ctx: OpContext, id: string, archived = false) {
 }
 
 export async function ideaNodes(db: Db) {
-  // Ideas are an optional module. Test for its schema before referencing the table.
-  const available = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(sql`information_schema.columns`)
-    .where(
-      sql`table_schema = 'public' and table_name = 'idea' and column_name in ('id', 'title')`,
-    );
-  if (available[0].count !== 2) return [];
   const rows = await db
-    .select({
-      id: sql<string>`entry.id::text`,
-      title: sql<string>`entry.title`,
-      status: sql<
-        string | null
-      >`coalesce(to_jsonb(entry)->>'status', to_jsonb(entry)->>'state')`,
-    })
-    .from(sql`public.idea as entry`)
-    .where(
-      sql`to_jsonb(entry)->>'archived_at' is null and to_jsonb(entry)->>'removed_at' is null`,
-    )
-    .orderBy(sql`entry.title, entry.id`);
+    .select({ id: s.idea.id, title: s.idea.title, status: s.idea.stage })
+    .from(s.idea)
+    .where(isNull(s.idea.archivedAt))
+    .orderBy(s.idea.title, s.idea.id);
   return rows.map(({ id, ...row }) => ({
     id: `idea:${id}`,
     kind: "idea" as const,

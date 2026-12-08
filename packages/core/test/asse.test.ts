@@ -1,4 +1,3 @@
-import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import {
@@ -579,15 +578,9 @@ it("shows every proposed asset value in the inbox before approval", async () => 
   });
 });
 
-it("includes idea nodes and connects to them when the optional table is installed", async () => {
-  const id = crypto.randomUUID();
-  await database.db.execute(
-    sql`create table idea (id uuid primary key, title text not null, status text, archived_at timestamptz)`,
-  );
-  await database.db.execute(
-    sql`insert into idea (id, title, status) values (${id}, 'Versandfenster', 'offen')`,
-  );
+it("includes idea nodes and connects to them from the idea pipeline", async () => {
   const ctx = context();
+  const { id } = await callOp(ctx, "idea.create", { title: "Versandfenster" });
   const contact = await callOp(ctx, "asset.create", {
     kind: "kontakt",
     title: "Lamio Blattrand",
@@ -603,7 +596,7 @@ it("includes idea nodes and connects to them when the optional table is installe
       id: `idea:${id}`,
       kind: "idea",
       title: "Versandfenster",
-      status: "offen",
+      status: "funke",
     }),
   );
   expect(graph.edges).toEqual([edge]);

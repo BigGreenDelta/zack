@@ -183,7 +183,7 @@ export function useResolveCard() {
           if (dir === "accept") {
             void navigate({
               to: "/ideen/$ref",
-              params: { ref: ideaId(card.num) },
+              params: { ref: ideaId(id) },
             });
           }
           await clearOnly(
@@ -195,7 +195,7 @@ export function useResolveCard() {
             await actions.run({
               task,
               name: "idea.reopen",
-              input: { id: card.num },
+              input: { id },
               undoLabel: "Idee wieder geöffnet",
             });
           } else {
@@ -208,7 +208,7 @@ export function useResolveCard() {
           await actions.run({
             task,
             name: dir === "accept" ? "idea.approve" : "idea.reject",
-            input: { id: card.num },
+            input: { id },
             undoLabel:
               dir === "accept"
                 ? "Idee übernommen (Funke)"

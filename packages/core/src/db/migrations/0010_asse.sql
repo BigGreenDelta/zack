@@ -161,6 +161,6 @@ CREATE INDEX "routine_run_routine_id_created_at_index" ON "routine_run" USING bt
 CREATE INDEX "win_of_ref_at_index" ON "win" USING btree ("of_ref","at");--> statement-breakpoint
 CREATE INDEX "win_contact_id_index" ON "win" USING btree ("contact_id");--> statement-breakpoint
 CREATE INDEX "win_at_index" ON "win" USING btree ("at");--> statement-breakpoint
-ALTER TABLE "inbox_item" ADD CONSTRAINT "inbox_item_portfolio_suggestion_id_portfolio_suggestion_id_fk" FOREIGN KEY ("portfolio_suggestion_id") REFERENCES "public"."portfolio_suggestion"("id") ON DELETE no action ON UPDATE no action;ALTER TABLE "inbox_item" ADD CONSTRAINT "inbox_item_portfolio_suggestion_id_portfolio_suggestion_id_fk" FOREIGN KEY ("portfolio_suggestion_id") REFERENCES "public"."portfolio_suggestion"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "inbox_item" ADD CONSTRAINT "inbox_item_portfolio_suggestion_id_portfolio_suggestion_id_fk" FOREIGN KEY ("portfolio_suggestion_id") REFERENCES "public"."portfolio_suggestion"("id") ON DELETE no action ON UPDATE no action;
 --> statement-breakpoint
 UPDATE "routine" SET "agent_title" = "agent_written", "agent_body" = "agent_written" AND "body" <> '';

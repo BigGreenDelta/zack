@@ -46,6 +46,7 @@ async function projectView(ctx: RunContext, project: Project) {
     client: client && { id: client.id, name: client.name },
   };
 }
+
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 
 const fields = {

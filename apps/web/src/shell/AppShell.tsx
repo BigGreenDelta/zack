@@ -1,7 +1,7 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
-import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import { WinCapture } from "../asse/Wins";
+import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";

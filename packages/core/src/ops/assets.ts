@@ -38,20 +38,32 @@ import { listRoutines } from "./routines.ts";
 const kind = z.enum(s.assetKind.enumValues).describe("Portfolio category.");
 const status = z
   .enum([...s.assetStates.produkt, ...s.assetStates.hebel])
-  .describe("Product or lever state.");
+  .describe(
+    "Product: aktiv, läuft von selbst, geparkt, eingestellt. Lever: idee, läuft, automatisiert, beendet.",
+  );
 const rating = z.number().int().min(1).max(5);
 const ratings = {
-  value: rating.optional().describe("Potential value from 1 to 5."),
+  value: rating
+    .optional()
+    .describe(
+      "For create, update and rate, an integer value score from 1 to 5.",
+    ),
   effort: rating.optional().describe("Effort to use from 1 to 5."),
   confidence: rating.optional().describe("Confidence from 1 to 5."),
 };
 const details = {
   title: line(120, "Asset name."),
-  summary: line(240, "One-line summary.").or(z.literal("")).optional(),
+  summary: line(240, "One-line summary.")
+    .or(z.literal(""))
+    .optional()
+    .describe("One-line summary. Pass an empty string to clear it."),
   notes: z.string().max(8000).optional().describe("Markdown notes."),
   tags: z.array(line(40, "Tag.")).max(20).optional().describe("Tags."),
   status: status.optional(),
-  project: projectRef.nullable().optional(),
+  project: projectRef
+    .nullable()
+    .optional()
+    .describe("Project slug for a product. Pass null to unlink it."),
   relationship: z
     .string()
     .max(500)
@@ -192,7 +204,7 @@ const metric = defineOp({
   input: z.strictObject({
     id: recordId,
     label: line(60, "Metric name."),
-    value: z.number().describe("Measured number."),
+    value: z.number().describe("For metric, the measured number."),
     at: date.optional(),
   }),
   async handler(ctx, { id, label, value, at }) {

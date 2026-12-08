@@ -41,7 +41,8 @@ const rank: Record<InboxKind, number> = {
 export function buildCards(items: InboxItem[]): InboxCard[] {
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
-    if (item.task == null && item.idea == null && !item.portfolioSuggestionId) continue;
+    if (item.task == null && item.idea == null && !item.portfolioSuggestionId)
+      continue;
     const key = item.portfolioSuggestionId
       ? `portfolio:${item.portfolioSuggestionId}`
       : item.kind === "suggestion" || item.kind === "mention"

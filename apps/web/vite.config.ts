@@ -19,6 +19,7 @@ export default defineConfig({
               "setup.md",
               "time.md",
               "ideen.md",
+              "asse.md",
               "integrations/slack.md",
               "integrations/extraction.md",
             ].map((file) =>

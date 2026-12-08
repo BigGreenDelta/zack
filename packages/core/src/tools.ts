@@ -145,6 +145,14 @@ function mergeFields(previous: Field, next: Field): Field {
           variants.map((variant) => [JSON.stringify(variant), variant]),
         ).values(),
       ],
+      description:
+        [
+          ...new Set(
+            variants.flatMap(({ description }) =>
+              description ? [description] : [],
+            ),
+          ),
+        ].join(" ") || undefined,
     };
   }
   return {
