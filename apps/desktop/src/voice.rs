@@ -137,12 +137,12 @@ impl State {
         }
         let Some(mime) = mime(path) else { return };
         self.open_composer(tx);
-        self.discard_voice();
         match path.metadata() {
             Ok(info) if info.is_file() && info.len() > MAX_FILE => {
                 self.voice.error = Some("Dateien dürfen höchstens 10 MB groß sein.".into());
             }
-            Ok(info) if info.is_file() && info.len() > 0 => {
+            Ok(info) if info.is_file() && info.len() > 0 && File::open(path).is_ok() => {
+                self.discard_voice();
                 self.voice.attachment = Some(Attachment {
                     id: Default::default(),
                     name: path
