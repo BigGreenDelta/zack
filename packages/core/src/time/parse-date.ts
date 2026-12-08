@@ -434,9 +434,7 @@ const monthToken = byLengthDesc(Object.keys(monthMap))
   .join("|");
 const numberToken = `\\d+|${byLengthDesc(Object.keys(numberWords)).join("|")}`;
 const relativeDayToken = byLengthDesc(Object.keys(relativeDayMap)).join("|");
-const dayPartToken = byLengthDesc(locales.flatMap((v) => v.dayParts)).join(
-  "|",
-);
+const dayPartToken = byLengthDesc(locales.flatMap((v) => v.dayParts)).join("|");
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 

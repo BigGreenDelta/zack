@@ -47,13 +47,14 @@ import {
   endSend,
   loadComposerDefaults,
   loadComposerDraft,
-  saveComposerDefaults,
   onSent,
+  saveComposerDefaults,
   saveComposerDraft,
   splitPastedText,
   TITLE_LIMIT,
   TITLE_WARN_AT,
 } from "./composer-storage";
+import { DictateButton } from "./Dictate";
 import {
   dueLabel,
   priorityLabel,
@@ -372,6 +373,23 @@ function ComposerForm({
     file: audio,
     onFile: setAudio,
     onActive: setRecording,
+  });
+
+  /** Everything but the text, as stored with a draft. */
+  const draftOf = () => ({
+    title,
+    body,
+    assignee: fields.assignee,
+    project: fields.project,
+    side: fields.side,
+    weight: fields.weight,
+    priority: fields.priority,
+    dueOn: fields.dueOn,
+    dueTime,
+    recurrence,
+    later,
+    withOptions,
+    answers,
   });
 
   // Persist unsent draft locally so Escape, reload, or failed save never loses text.
@@ -801,37 +819,64 @@ function ComposerForm({
         : trimmedBody || undefined;
 
     const sent = { title, body };
+    const args: SendArgs = {
+      audio,
+      routine: canCreateRoutine ? recurrence : null,
+      quiet: stay,
+      input: {
+        title: parsed.title,
+        body: withTimeBody,
+        assignee: final.assignee,
+        project: final.project ?? undefined,
+        side: tier === "produkt" ? (final.side ?? undefined) : undefined,
+        weight: final.weight,
+        priority: final.priority,
+        dueOn: final.dueOn ?? undefined,
+        status: later ? "backlog" : undefined,
+        options: withOptions && optionList.length >= 2 ? optionList : undefined,
+      },
+    };
+    const remember = () => {
+      // Remember the chosen project for the next capture (when not pinned by route).
+      if (!seed.pinnwand)
+        saveComposerDefaults(me.handle, {
+          project: final.project,
+          side: tier === "produkt" ? final.side : null,
+        });
+    };
+    await send(args, sent, stay, remember);
+  };
+
+  type SendArgs = Parameters<typeof create.mutateAsync>[0];
+  /** The send that failed while newer text was already in the fields. */
+  const [unsent, setUnsent] = useState<{
+    args: SendArgs;
+    sent: { title: string; body: string };
+  } | null>(null);
+
+  const send = async (
+    args: SendArgs,
+    sent: { title: string; body: string },
+    stay: boolean,
+    onSaved?: () => void,
+    /** Resending an earlier failure: the fields hold newer text, leave them. */
+    resend = false,
+  ) => {
     if (!beginSend(sent)) {
       setError("Die letzte Aufgabe wird noch gespeichert. Einen Moment.");
       setCanRetry(false);
       return;
     }
+    setUnsent(null);
+    // Several in a row: the field is free for the next title at once.
+    if (stay && !resend) {
+      setTitle("");
+      setBody("");
+      setAudio(null);
+    }
     try {
-      await create.mutateAsync({
-        audio,
-        routine: canCreateRoutine ? recurrence : null,
-        quiet: stay,
-        input: {
-          title: parsed.title,
-          body: withTimeBody,
-          assignee: final.assignee,
-          project: final.project ?? undefined,
-          side: tier === "produkt" ? (final.side ?? undefined) : undefined,
-          weight: final.weight,
-          priority: final.priority,
-          dueOn: final.dueOn ?? undefined,
-          status: later ? "backlog" : undefined,
-          options:
-            withOptions && optionList.length >= 2 ? optionList : undefined,
-        },
-      });
-      // Remember the chosen project for the next capture (when not pinned by route).
-      if (!seed.pinnwand) {
-        saveComposerDefaults(me.handle, {
-          project: final.project,
-          side: tier === "produkt" ? final.side : null,
-        });
-      }
+      await create.mutateAsync(args);
+      onSaved?.();
       endSend(me.handle, true);
       if (!mounted.current) return;
       setError(null);
@@ -847,7 +892,7 @@ function ComposerForm({
       upload.current = null;
       setAnswers(["", ""]);
       setWithOptions(false);
-      if (untouched) {
+      if (untouched || (stay && !resend)) {
         setFields((current) => ({
           ...current,
           dueOn: null,
@@ -864,15 +909,32 @@ function ComposerForm({
       endSend(me.handle, false);
       const unreachable =
         !(failure instanceof ApiError) || failure.code === "internal";
-      const message = unreachable
-        ? "Nicht gespeichert: Der Server antwortet gerade nicht. Dein Text bleibt hier, versuch es gleich noch mal."
+      const reason = unreachable
+        ? "Der Server antwortet gerade nicht."
         : errorText(failure);
-      // The sheet was closed meanwhile: the draft is still stored, say so.
-      if (!mounted.current)
+      const message = unreachable
+        ? `Nicht gespeichert: ${reason} Dein Text bleibt hier, versuch es gleich noch mal.`
+        : reason;
+      if (!mounted.current) {
+        // Sheet closed meanwhile: put the text back in the draft and say so.
+        if (!loadComposerDraft(me.handle))
+          saveComposerDraft(me.handle, { ...draftOf(), ...sent });
         return void toast(message, {
           description: "Dein Entwurf wartet in „Neue Aufgabe“.",
         });
-      setError(message);
+      }
+      const free = !latest.current.title.trim() && !latest.current.body.trim();
+      if (free) {
+        // Nothing new typed: the text comes back to the fields.
+        setTitle(sent.title);
+        setBody(sent.body);
+        if (args.audio) setAudio(args.audio);
+        setError(message);
+      } else {
+        // Newer text is in the fields: keep it, and keep the failed one to resend.
+        setUnsent({ args, sent });
+        setError(`„${args.input.title}“ ist nicht gespeichert: ${reason}`);
+      }
       setCanRetry(true);
     }
   };
@@ -1317,45 +1379,59 @@ function ComposerForm({
           )}
 
           {detailsOpen && (
-            <div className="mt-2.5 border-t border-line/70 pt-2.5">
-              <Textarea
-                ref={bodyRef}
-                bare
-                aria-label="Beschreibung"
-                placeholder="Details, Kontext oder Stichpunkte (optional)"
-                value={body}
-                onChange={(event) => {
-                  setBody(event.target.value);
-                  setPasteNotice(null);
-                  setError(null);
-                  setCanRetry(false);
-                }}
-                enterKeyHint="send"
-                onKeyDown={(event) => {
-                  // Enter sends, as in the title; Shift+Enter breaks the line.
-                  if (event.key !== "Enter" || event.shiftKey) return;
-                  if (event.nativeEvent.isComposing) return;
-                  event.preventDefault();
-                  void submit(event.metaKey || event.ctrlKey);
-                }}
-                onFocus={() => setActive(null)}
-                className="max-h-40 overflow-y-auto text-body text-text-2"
-              />
-              {pasteNotice && (
-                <p className="mt-1 text-[12.5px] text-text-3">{pasteNotice}</p>
-              )}
-              {bodyCount >= BODY_WARN_AT && (
-                <p
-                  className={cx(
-                    "mt-1 tabular font-mono text-[12.5px]",
-                    bodyTooLong ? "font-semibold text-glut" : "text-text-3",
-                  )}
-                >
-                  Details: {bodyCount} / {BODY_LIMIT} Zeichen
-                  {bodyTooLong && ` (${bodyCount - BODY_LIMIT} zu viel)`}
-                </p>
-              )}
-            </div>
+            <>
+              <div className="mt-2.5 flex items-start gap-2 border-t border-line/70 pt-2.5">
+                <Textarea
+                  ref={bodyRef}
+                  bare
+                  aria-label="Beschreibung"
+                  placeholder="Details, Kontext oder Stichpunkte (optional)"
+                  value={body}
+                  onChange={(event) => {
+                    setBody(event.target.value);
+                    setPasteNotice(null);
+                    setError(null);
+                    setCanRetry(false);
+                  }}
+                  enterKeyHint="send"
+                  onKeyDown={(event) => {
+                    // Enter sends, as in the title; Shift+Enter breaks the line.
+                    if (event.key !== "Enter" || event.shiftKey) return;
+                    if (event.nativeEvent.isComposing) return;
+                    event.preventDefault();
+                    void submit(event.metaKey || event.ctrlKey);
+                  }}
+                  onFocus={() => setActive(null)}
+                  className="max-h-40 min-w-0 flex-1 overflow-y-auto text-body text-text-2"
+                />
+                <DictateButton
+                  field={bodyRef}
+                  onText={(next) => {
+                    setBody(next);
+                    setError(null);
+                  }}
+                  className="-mt-1 -mr-1.5"
+                />
+              </div>
+              <div>
+                {pasteNotice && (
+                  <p className="mt-1 text-[12.5px] text-text-3">
+                    {pasteNotice}
+                  </p>
+                )}
+                {bodyCount >= BODY_WARN_AT && (
+                  <p
+                    className={cx(
+                      "mt-1 tabular font-mono text-[12.5px]",
+                      bodyTooLong ? "font-semibold text-glut" : "text-text-3",
+                    )}
+                  >
+                    Details: {bodyCount} / {BODY_LIMIT} Zeichen
+                    {bodyTooLong && ` (${bodyCount - BODY_LIMIT} zu viel)`}
+                  </p>
+                )}
+              </div>
+            </>
           )}
 
           {error && (
@@ -1368,7 +1444,11 @@ function ComposerForm({
                   variant="secondary"
                   size="sm"
                   disabled={create.isPending}
-                  onClick={() => void submit(false)}
+                  onClick={() =>
+                    void (unsent
+                      ? send(unsent.args, unsent.sent, true, undefined, true)
+                      : submit(false))
+                  }
                 >
                   Erneut versuchen
                 </Button>
