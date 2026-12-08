@@ -189,6 +189,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const review = task.status === "review";
   const closed = task.status === "done" || task.status === "trash";
   const canApprove = review && (task.weight !== "big" || me.role === "owner");
+  const approver = actors.humans.find((actor) => actor.role === "owner");
   const canAnswer = !task.assignee || task.assignee === me.handle;
 
   const on = { scope: "panel" as const };
@@ -560,6 +561,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
           <Banner tone="gold">
             <span className="flex-1 font-semibold text-[#ffd9cd]">
               Wartet auf Freigabe
+              {!canApprove && approver && (
+                <span className="block text-meta font-normal text-text-2">
+                  Große Aufgaben kann nur {approver.name} freigeben.
+                </span>
+              )}
             </span>
             {canApprove && (
               <>

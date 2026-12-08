@@ -127,6 +127,7 @@ export function Links({ task }: { task: TaskDetail }) {
       </ul>
       {adding && (
         <LinkSearch
+          num={task.num}
           exclude={[task.num, ...others.map((l) => l.other)]}
           onCancel={() => setAdding(false)}
           onPick={(to, kind) => {
@@ -140,10 +141,13 @@ export function Links({ task }: { task: TaskDetail }) {
 }
 
 function LinkSearch({
+  num,
   exclude,
   onPick,
   onCancel,
 }: {
+  /** The task the link starts from. */
+  num: number;
   exclude: number[];
   onPick: (num: number, kind: Kind) => void;
   onCancel: () => void;
@@ -189,7 +193,9 @@ function LinkSearch({
                 kind === value ? "bg-white/[0.1] text-text" : "text-text-2",
               )}
             >
-              {value === "relates" ? "verbunden" : "blockiert"}
+              {value === "relates"
+                ? "verbunden mit"
+                : `${taskId(num)} blockiert`}
             </button>
           ))}
         </fieldset>
