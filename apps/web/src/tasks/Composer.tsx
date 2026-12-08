@@ -515,12 +515,10 @@ function ComposerForm({
             className="text-[21px] leading-[27px] font-semibold tracking-[-0.015em] max-sm:text-[25px] max-sm:leading-[31px]"
           />
           {/* Right under the title, where the caret is: a long description
-              below never pushes the suggestions out of sight. */}
+              below never pushes the suggestions out of sight, and nothing
+              scrolls, so the caret line stays where it is. */}
           {token && (
-            <div
-              ref={reveal}
-              className="well -mx-2 mt-2 mb-1 rounded-[16px] max-sm:-mx-1"
-            >
+            <div className="well -mx-2 mt-2 mb-1 rounded-[16px] max-sm:-mx-1">
               <OptionList
                 id={listId}
                 options={options}
