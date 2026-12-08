@@ -17,12 +17,12 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
-import { visibleInboxItems } from "./collaboration.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,

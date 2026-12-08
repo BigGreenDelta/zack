@@ -113,7 +113,7 @@ export async function createTask(
       status?: "draft" | "todo" | "backlog";
       confirmed?: boolean;
     },
-  source?: { id: string; draft: boolean },
+  source?: { id: string; draft: boolean; extractorId?: string },
 ) {
   checkText(ctx, "title", input.title, !!source?.draft);
   checkText(ctx, "body", input.body, !!source?.draft);
@@ -139,6 +139,7 @@ export async function createTask(
     priority: input.priority,
     dueOn: input.dueOn,
     options: input.options,
+    askedBy: input.options ? ctx.actor.id : null,
     tags: input.tags,
     sourceId: source?.id,
     status: initial,
@@ -154,6 +155,8 @@ export async function createTask(
       task,
       "draft",
       source?.draft ? ctx.actor.id : await reviewers(ctx, task),
+      undefined,
+      source?.extractorId,
     );
   } else {
     await notifyAssignment(ctx, task);
@@ -514,6 +517,7 @@ const update = defineOp({
     }
     if (options !== undefined) {
       change.options = options;
+      change.askedBy = options ? ctx.actor.id : null;
       change.answer = null;
       change.answerBy = null;
     }
@@ -725,7 +729,7 @@ const decline = defineOp({
         actorId: ctx.actor.id,
       });
     await transferExpiryCards(ctx, changed);
-    await notify(ctx, changed, "assigned", assigneeId);
+    await notify(ctx, changed, "declined", assigneeId);
     await addComment(ctx, changed, { body: comment });
     return changed;
   },
@@ -758,9 +762,13 @@ const unblock = defineOp({
   input: byId,
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
-    return task.blocker
-      ? ctx.audit.update("task", task, { blocker: null, updatedAt: stamp(ctx) })
-      : task;
+    if (!task.blocker) return task;
+    const changed = await ctx.audit.update("task", task, {
+      blocker: null,
+      updatedAt: stamp(ctx),
+    });
+    await notify(ctx, changed, "unblocked", task.assigneeId ?? task.creatorId);
+    return changed;
   },
 });
 const answer = defineOp({
@@ -785,6 +793,8 @@ const answer = defineOp({
     });
     await addComment(ctx, changed, { kind: "answer", body: answer });
     await clearTaskInbox(ctx, changed, "answer", "answered");
+    if (task.answer !== answer)
+      await notify(ctx, changed, "answered", task.askedBy ?? task.creatorId);
     return changed;
   },
 });
