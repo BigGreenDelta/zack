@@ -21,7 +21,7 @@ import {
   taskRef,
 } from "./fields.ts";
 import { markDigestLineResolved } from "./memory.ts";
-import { syncDocLinks, touchProjectActivity } from "./memory-core.ts";
+import { resolveDocSuggestion } from "./memory-core.ts";
 import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
 import {
   closePortfolioSuggestion,
@@ -47,7 +47,6 @@ const commentAdd = defineOp({
     checkText(ctx, "comment", text);
     const task = await getTask(ctx, id);
     const created = await addComment(ctx, task, { body: text });
-    await touchProjectActivity(ctx, task.projectId);
     return created;
   },
 });
@@ -162,78 +161,7 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
         .from(s.docSuggestion)
         .where(eq(s.docSuggestion.id, id));
       if (docSug) {
-        if (docSug.resolvedAt)
-          conflict("This suggestion has already been resolved.");
-        const [doc] = await ctx.db
-          .select()
-          .from(s.doc)
-          .where(eq(s.doc.id, docSug.docId));
-        const targetDoc = found(doc, "Document");
-        if (apply) {
-          if (targetDoc.archivedAt)
-            conflict("Restore the document before applying this suggestion.");
-          if (
-            (docSug.base.title !== undefined &&
-              targetDoc.title !== docSug.base.title) ||
-            (docSug.base.standMd !== undefined &&
-              targetDoc.standMd !== docSug.base.standMd) ||
-            (docSug.base.agentNotes !== undefined &&
-              targetDoc.agentNotes !== docSug.base.agentNotes) ||
-            (docSug.base.bodyMd !== undefined &&
-              targetDoc.bodyMd !== docSug.base.bodyMd) ||
-            (docSug.base.kind !== undefined &&
-              targetDoc.kind !== docSug.base.kind)
-          )
-            conflict(
-              "The suggested document fields changed after this suggestion was filed.",
-            );
-          const now = new Date(
-            Math.max(ctx.now.getTime(), Date.parse(targetDoc.updatedAt) + 1),
-          ).toISOString();
-          const standChanged =
-            docSug.standMd !== null && docSug.standMd !== targetDoc.standMd;
-          const agentNotesChanged =
-            docSug.agentNotes !== null &&
-            docSug.agentNotes !== targetDoc.agentNotes;
-          const updated = await ctx.audit.update("doc", targetDoc, {
-            ...(docSug.title !== null ? { title: docSug.title } : {}),
-            ...(docSug.standMd !== null ? { standMd: docSug.standMd } : {}),
-            ...(docSug.agentNotes !== null
-              ? { agentNotes: docSug.agentNotes }
-              : {}),
-            ...(docSug.bodyMd !== null ? { bodyMd: docSug.bodyMd } : {}),
-            ...(docSug.kind !== null ? { kind: docSug.kind } : {}),
-            ...(docSug.playbook !== null ? { playbook: docSug.playbook } : {}),
-            ...(standChanged
-              ? { standUpdatedAt: now, standUpdatedBy: ctx.actor.id }
-              : {}),
-            ...(agentNotesChanged
-              ? { agentNotesUpdatedAt: now, agentNotesUpdatedBy: ctx.actor.id }
-              : {}),
-            verifiedAt: now,
-            verifiedBy: ctx.actor.id,
-            staleFlaggedAt: null,
-            fadedAt: null,
-            updatedBy: ctx.actor.id,
-            updatedAt: now,
-          });
-          await ctx.audit.insert("doc_version", {
-            docId: updated.id,
-            title: updated.title,
-            standMd: updated.standMd,
-            agentNotes: updated.agentNotes,
-            bodyMd: updated.bodyMd,
-            actorId: ctx.actor.id,
-            at: now,
-          });
-          await syncDocLinks(ctx, updated.id);
-          await touchProjectActivity(ctx, updated.projectId);
-        }
-        const resolved = await ctx.audit.update("doc_suggestion", docSug, {
-          resolvedAt: stamp(ctx),
-          resolvedBy: ctx.actor.id,
-          resolution: apply ? "applied" : "dismissed",
-        });
+        const resolved = await resolveDocSuggestion(ctx, docSug, apply);
         await markDigestLineResolved(
           ctx,
           "doc_suggestion",

@@ -43,7 +43,7 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
-import { runMemoryUpkeep } from "./memory.ts";
+import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
 import { buildPrimeBrief, searchMemory, syncDocLinks } from "./memory-core.ts";
 import { publicActor } from "./people.ts";
 import {
@@ -72,40 +72,30 @@ const visibleBallotEvent = sql`(
 )`;
 const prime = defineOp({
   name: "prime",
-  summary:
-    "Load my work, project context, writing rules, and an optional budgeted project/topic brief.",
+  summary: "Load my work, rules and an optional project/topic/task brief.",
   kind: "read",
   input: z.strictObject({
     since: z
       .union([z.literal("last"), datetime])
       .optional()
       .describe("Last briefing or ISO timestamp."),
-    project: projectRef
-      .optional()
-      .describe(
-        "Project slug to build a budgeted context brief (<=2000 tokens).",
-      ),
-    topic: z
-      .string()
-      .trim()
-      .min(1)
-      .max(160)
-      .optional()
-      .describe("Topic to brief from shared memory (<=2000 tokens)."),
-    task: taskRef
-      .optional()
-      .describe(
-        "Task number (e.g. Z-12) to include its Stand and project brief.",
-      ),
+    project: projectRef.optional(),
+    topic: z.string().trim().min(1).max(160).optional(),
+    task: taskRef.optional(),
     maxTokens: z
       .number()
       .int()
       .min(200)
       .max(2000)
       .optional()
-      .describe("Hard brief token cap (default 2000)."),
+      .describe("Brief cap, default 2000."),
   }),
   async handler(ctx, { since, project, topic, task, maxTokens }) {
+    // The brief only reads, so it is built outside the workspace write lock.
+    const brief =
+      project || topic || task !== undefined
+        ? await buildPrimeBrief(ctx, { project, topic, task, maxTokens })
+        : undefined;
     return writeTransaction(ctx.db, async (db) => {
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
@@ -245,13 +235,6 @@ const prime = defineOp({
           summary: "",
         });
       }
-      const brief =
-        project || topic || task !== undefined
-          ? await buildPrimeBrief(
-              { ...ctx, db },
-              { project, topic, task, maxTokens },
-            )
-          : undefined;
       return {
         actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
         tasks: tasks
@@ -301,8 +284,7 @@ const prime = defineOp({
 
 const search = defineOp({
   name: "search",
-  summary:
-    "Full-text and typo-tolerant search over wiki Stand/Verlauf, tasks, projects, ideas, assets and wins.",
+  summary: "Search pages, tasks, projects, ideas and portfolio.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
@@ -310,8 +292,8 @@ const search = defineOp({
     includeArchived: z
       .boolean()
       .optional()
-      .describe("Include dormant projects and faded/archived pages."),
-    project: projectRef.optional().describe("Restrict results to one project."),
+      .describe("Include dormant and archived."),
+    project: projectRef.optional(),
     limit,
   }),
   async handler(ctx, { query, includeArchived, project, limit }) {
@@ -324,56 +306,66 @@ const search = defineOp({
         ? eq(s.idea.num, ideaNum)
         : sql`false`;
     const ideaTitle = searchLike(s.idea.title, query);
-    const [memory, ideas, portfolio, actors] = await Promise.all([
-      searchMemory(ctx, { query, limit: max, includeArchived, project }),
-      ctx.db
-        .select({
-          num: s.idea.num,
-          title: s.idea.title,
-          stage: s.idea.stage,
-        })
-        .from(s.idea)
-        .where(
-          and(
-            includeArchived ? undefined : isNull(s.idea.archivedAt),
-            eq(s.idea.draft, false),
-            or(
-              ideaIdCond,
-              ideaTitle,
-              searchLike(s.idea.summary, query),
-              searchLike(s.idea.briefProblem, query),
-              searchLike(s.idea.briefSolution, query),
-              searchLike(s.idea.notesMd, query),
-            ),
-          ),
-        )
-        .orderBy(
-          sql`case when ${ideaIdCond} then 0
+    const memory = await searchMemory(ctx, {
+      query,
+      limit: max,
+      includeArchived,
+      project,
+    });
+    // Ideas, portfolio and people belong to no project.
+    const [ideas, portfolio, actors] = await Promise.all([
+      project
+        ? []
+        : ctx.db
+            .select({
+              num: s.idea.num,
+              title: s.idea.title,
+              stage: s.idea.stage,
+            })
+            .from(s.idea)
+            .where(
+              and(
+                includeArchived ? undefined : isNull(s.idea.archivedAt),
+                eq(s.idea.draft, false),
+                or(
+                  ideaIdCond,
+                  ideaTitle,
+                  searchLike(s.idea.summary, query),
+                  searchLike(s.idea.briefProblem, query),
+                  searchLike(s.idea.briefSolution, query),
+                  searchLike(s.idea.notesMd, query),
+                ),
+              ),
+            )
+            .orderBy(
+              sql`case when ${ideaIdCond} then 0
                    when ${searchLike(s.idea.title, query, true)} then 1
                    when ${ideaTitle} then 2 else 3 end`,
-          desc(s.idea.updatedAt),
-          s.idea.num,
-        )
-        .limit(max),
-      searchPortfolio(ctx, query, max),
-      ctx.db
-        .select({
-          handle: s.actor.handle,
-          name: s.actor.name,
-          kind: s.actor.kind,
-        })
-        .from(s.actor)
-        .where(
-          and(
-            isNull(s.actor.disabledAt),
-            or(
-              searchLike(s.actor.handle, query.replace(/^@/, "")),
-              searchLike(s.actor.name, query),
-            ),
-          ),
-        )
-        .orderBy(s.actor.handle)
-        .limit(max),
+              desc(s.idea.updatedAt),
+              s.idea.num,
+            )
+            .limit(max),
+      project ? { assets: [], wins: [] } : searchPortfolio(ctx, query, max),
+      project
+        ? []
+        : ctx.db
+            .select({
+              handle: s.actor.handle,
+              name: s.actor.name,
+              kind: s.actor.kind,
+            })
+            .from(s.actor)
+            .where(
+              and(
+                isNull(s.actor.disabledAt),
+                or(
+                  searchLike(s.actor.handle, query.replace(/^@/, "")),
+                  searchLike(s.actor.name, query),
+                ),
+              ),
+            )
+            .orderBy(s.actor.handle)
+            .limit(max),
     ]);
     return {
       tasks: memory.tasks,
@@ -509,6 +501,28 @@ const revert = defineOp({
       .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
       .where(and(eq(s.event.id, id), ne(s.event.op, primeCheckpoint)));
     const { event, author } = found(row, "Event");
+    if (event.op === "doc.import" && event.entity === "memory_import") {
+      // A batch is undone as a whole, without deleting anything.
+      const outcome = await revertImportBatch(ctx, event.entityId);
+      const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
+        entity: "memory_import",
+        id: event.entityId,
+      });
+      if (!result) throw new Error("Missing revert audit record.");
+      return { id: result.id, revertsId: id, ...outcome };
+    }
+    if (ctx.actor.kind === "agent")
+      for (const change of event.changes) {
+        if (change.entity !== "doc") continue;
+        const [page] = await ctx.db
+          .select({ draft: s.doc.draft, createdBy: s.doc.createdBy })
+          .from(s.doc)
+          .where(eq(s.doc.id, change.id));
+        if (page && !(page.draft && page.createdBy === ctx.actor.id))
+          forbidden(
+            "Only a human can revert changes to a published page. Propose the old text with doc.update instead.",
+          );
+      }
     if (
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||

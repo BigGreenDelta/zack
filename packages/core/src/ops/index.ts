@@ -21,6 +21,7 @@ import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
 import { memoryOps } from "./memory.ts";
+import { recordProjectActivity } from "./memory-core.ts";
 import { peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -170,6 +171,9 @@ export async function invokeOpWithEvents(
         { ...ctx, actor: current, now, db, audit, afterCommit },
         input,
       );
+      // Scheduler runs and upkeep never count as a project being worked on.
+      if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
+        await recordProjectActivity(db, audit, now.toISOString());
       await audit.flush(operation.summary);
       return { data, events: audit.eventIds, liveEvents: audit.events };
     });

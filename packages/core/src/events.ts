@@ -116,8 +116,26 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   return row;
 }
 
+const activityEntities = new Set<string>([
+  "project",
+  "task",
+  "comment",
+  "timeline",
+  "time_entry",
+  "source",
+  "doc",
+  "doc_entry",
+  "doc_suggestion",
+]);
+
 export class Audit {
   private changes: s.Change[] = [];
+  /** Rows this operation touched that can belong to a project, for project activity. */
+  readonly touched = {
+    projects: new Set<string>(),
+    tasks: new Set<string>(),
+    docs: new Set<string>(),
+  };
   readonly events: LiveEvent[] = [];
   readonly eventIds: string[] = [];
 
@@ -172,6 +190,15 @@ export class Audit {
     before: s.Snapshot | null,
     after: s.Snapshot | null,
   ) {
+    const row = after ?? before;
+    if (row && activityEntities.has(entity)) {
+      if (entity === "project") this.touched.projects.add(String(row.id));
+      else if (typeof row.projectId === "string")
+        this.touched.projects.add(row.projectId);
+      else if (typeof row.taskId === "string")
+        this.touched.tasks.add(row.taskId);
+      else if (typeof row.docId === "string") this.touched.docs.add(row.docId);
+    }
     this.changes.push({
       entity,
       id: String((after ?? before)?.id),
@@ -295,6 +322,28 @@ export class Audit {
           taskId: null,
           skipped: "reverted",
         });
+      } else if (entity === "doc_version") {
+        // Versions are history; undoing the change they record keeps them.
+      } else if (entity === "doc_entry") {
+        await this.update("doc_entry", current as Row<"doc_entry">, {
+          reviewState: "reverted",
+        });
+      } else if (entity === "doc_suggestion") {
+        if (!actual?.resolvedAt)
+          await this.update(
+            "doc_suggestion",
+            current as Row<"doc_suggestion">,
+            {
+              resolvedAt: this.identity.at,
+              resolution: "reverted",
+            },
+          );
+      } else if (entity === "doc") {
+        // A page is archived, never deleted: its history and links stay.
+        if (!actual?.archivedAt)
+          await this.update("doc", current as Row<"doc">, {
+            archivedAt: this.identity.at,
+          });
       } else {
         await assertNoDependents(this.db, entity, id);
         await this.db.delete(table).where(eq(table.id, id));

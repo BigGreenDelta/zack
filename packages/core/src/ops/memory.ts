@@ -3,7 +3,7 @@ import {
   count,
   desc,
   eq,
-  gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -15,15 +15,18 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import {
-  createMemoryAssistant,
-  type MemoryModelUsageReport,
+  type MemoryJob,
+  type MemoryJobInput,
+  type MemoryModel,
+  runMemoryJob,
 } from "../ai/memory.ts";
+import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
-  actorRef,
   date,
   datetime,
   daysAfter,
@@ -41,21 +44,22 @@ import {
 } from "./fields.ts";
 import {
   checkAgentDailyLimit,
-  checkAgentMemorySafety,
-  checkAgentNotesText,
-  checkStandText,
+  checkDocPatch,
   createDocSuggestion,
+  type DocPatch,
   docEffectiveOwnerId,
   docFreshnessAnchor,
   docReviewDays,
   findDuplicateDoc,
   freeDocSlug,
   getMemorySettings,
-  getMonthlyModelBudget,
-  requiresDocSuggestion,
+  guardMemoryText,
+  type MemoryConfig,
+  memoryWriteRoute,
   resolveDocBySlugOrAlias,
+  resolveDocSuggestion,
+  resolvePendingLinks,
   syncDocLinks,
-  touchProjectActivity,
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import { berlinDay } from "./routine-schedule.ts";
@@ -63,48 +67,47 @@ import { createTask } from "./tasks.ts";
 
 export { docPlaybookSchema, docPlaybookStepSchema } from "./memory-core.ts";
 
+type Doc = typeof s.doc.$inferSelect;
+
 export async function markDigestLineResolved(
   ctx: RunContext,
   kind: s.MemoryDigestLine["kind"],
   actionId: string,
   resolution: string,
 ) {
-  const openItems = await ctx.db
-    .select({
-      inbox: s.inboxItem,
-      digest: s.memoryDigest,
-    })
+  const open = await ctx.db
+    .select({ inbox: s.inboxItem, digest: s.memoryDigest })
     .from(s.inboxItem)
     .innerJoin(
       s.memoryDigest,
       eq(s.memoryDigest.id, s.inboxItem.memoryDigestId),
     )
     .where(
-      and(eq(s.inboxItem.kind, "memory_digest"), isNull(s.inboxItem.clearedAt)),
+      and(
+        eq(s.inboxItem.kind, "memory_digest"),
+        isNull(s.inboxItem.clearedAt),
+        sql`${s.memoryDigest.lines} @> ${JSON.stringify([{ kind, actionId }])}::jsonb`,
+      ),
     );
-  for (const { inbox, digest } of openItems) {
-    let changed = false;
-    const nextLines = digest.lines.map((line) => {
-      if (line.kind === kind && line.actionId === actionId && !line.resolved) {
-        changed = true;
-        return { ...line, resolved: true, resolution };
-      }
-      return line;
-    });
-    if (!changed) continue;
+  for (const { inbox, digest } of open) {
+    const lines = digest.lines.map((line) =>
+      line.kind === kind && line.actionId === actionId && !line.resolved
+        ? { ...line, resolved: true, resolution }
+        : line,
+    );
     await ctx.db
       .update(s.memoryDigest)
-      .set({ lines: nextLines })
+      .set({ lines })
       .where(eq(s.memoryDigest.id, digest.id));
-    if (nextLines.every((l) => l.resolved)) {
+    if (lines.every((line) => line.resolved || line.kind === "more"))
       await ctx.audit.update("inbox_item", inbox, {
         clearedAt: stamp(ctx),
         action: "resolved",
       });
-    }
   }
 }
 
+/** A closing note on a playbook task becomes a learning in the playbook's Verlauf. */
 export async function recordPlaybookLearning(
   ctx: RunContext,
   task: typeof s.task.$inferSelect,
@@ -114,145 +117,145 @@ export async function recordPlaybookLearning(
   const [doc] = await ctx.db
     .select()
     .from(s.doc)
-    .where(eq(s.doc.id, task.playbookDocId))
-    .limit(1);
+    .where(eq(s.doc.id, task.playbookDocId));
   if (!doc || doc.archivedAt) return;
-  const [proj] = task.projectId
+  guardMemoryText(ctx, { note });
+  const [project] = task.projectId
     ? await ctx.db
         .select({ slug: s.project.slug })
         .from(s.project)
         .where(eq(s.project.id, task.projectId))
-        .limit(1)
-    : [undefined];
-  const text = proj
-    ? `[${proj.slug}] ${task.title}: ${note.trim()}`
-    : `${task.title}: ${note.trim()}`;
-  const trimmed = text.length > 1500 ? `${text.slice(0, 1499)}…` : text;
+    : [];
+  const text = `${project ? `[${project.slug}] ` : ""}${task.title}: ${note.trim()}`;
   await ctx.audit.insert("doc_entry", {
     docId: doc.id,
     at: stamp(ctx),
     kind: "learning",
-    text: trimmed,
+    text: text.length > 1500 ? `${text.slice(0, 1499)}…` : text,
     source: `Z-${task.num}`,
-    sourceRef: proj ? `project:${proj.slug}` : null,
-    reviewState: "accepted",
+    sourceRef: project ? `project:${project.slug}` : null,
     actorId: ctx.actor.id,
   });
   await syncDocLinks(ctx, doc.id);
 }
 
+async function versionDoc(ctx: RunContext, doc: Doc) {
+  await ctx.audit.insert("doc_version", {
+    docId: doc.id,
+    title: doc.title,
+    standMd: doc.standMd,
+    agentNotes: doc.agentNotes,
+    bodyMd: doc.bodyMd,
+    actorId: ctx.actor.id,
+    at: stamp(ctx),
+  });
+}
+
+/** Creates a page; an agent's page is always a draft for its human. */
+export async function insertMemoryDoc(
+  ctx: RunContext,
+  values: Omit<
+    typeof s.doc.$inferInsert,
+    "createdBy" | "updatedBy" | "updatedAt" | "ownerId" | "draft"
+  >,
+  settings: MemoryConfig,
+  options: { draft?: boolean } = {},
+) {
+  const route = memoryWriteRoute(ctx, null);
+  if (route === "draft") await checkAgentDailyLimit(ctx, "page", settings);
+  const draft = route === "draft" || !!options.draft;
+  const now = stamp(ctx);
+  const created = await ctx.audit.insert("doc", {
+    ...values,
+    ownerId:
+      ctx.actor.kind === "agent" ? (ctx.actor.ownerId ?? null) : ctx.actor.id,
+    draft,
+    standUpdatedAt: values.standMd ? now : null,
+    standUpdatedBy: values.standMd ? ctx.actor.id : null,
+    agentNotesUpdatedAt: values.agentNotes ? now : null,
+    agentNotesUpdatedBy: values.agentNotes ? ctx.actor.id : null,
+    verifiedAt: draft ? null : now,
+    verifiedBy: draft ? null : ctx.actor.id,
+    createdBy: ctx.actor.id,
+    updatedBy: ctx.actor.id,
+    updatedAt: now,
+  });
+  await versionDoc(ctx, created);
+  await syncDocLinks(ctx, created.id);
+  await resolvePendingLinks(ctx, "doc", created.id, [
+    created.slug,
+    ...created.aliases,
+  ]);
+  return created;
+}
+
+const verlaufFields = {
+  text: z.string().trim().min(1).max(1500).describe("One fact."),
+  source: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe("Z-12, meeting:2026-12-08, a URL."),
+  sourceRef: z.string().trim().max(300).optional(),
+  quote: z.string().trim().max(500).optional(),
+  saidBy: z.string().trim().max(120).optional(),
+};
+
 const docRemember = defineOp({
   name: "doc.remember",
   summary:
-    "Write back learned knowledge: routes to Verlauf, Stand/agentNotes suggestion, or draft page.",
+    "Write back a sourced fact: Verlauf entry; a new page is a draft, Stand changes a suggestion.",
   kind: "write",
   positional: ["text"],
   input: z.strictObject({
-    doc: slug.optional().describe("Existing page slug (or old alias)."),
-    project: projectRef
-      .optional()
-      .describe("Project slug to resolve or attach the page."),
-    title: title
-      .max(140)
-      .optional()
-      .describe("Page title when matching or proposing a new page."),
-    text: z
-      .string()
-      .trim()
-      .min(1)
-      .max(1500)
-      .describe("Short sourced fact or learning for Verlauf."),
-    source: z
-      .string()
-      .trim()
-      .min(1)
-      .max(200)
-      .describe("Where this came from, e.g. Z-12, meeting:2026-12-08, or URL."),
-    sourceRef: z
-      .string()
-      .trim()
-      .max(300)
-      .optional()
-      .describe("Optional canonical source link or reference."),
-    quote: z
-      .string()
-      .trim()
-      .max(500)
-      .optional()
-      .describe("Optional verbatim source quote."),
-    saidBy: z.string().trim().max(120).optional().describe("Who stated this."),
-    kind: z
-      .enum(s.docEntryKind.enumValues)
-      .optional()
-      .describe("Verlauf entry kind (default note)."),
-    at: datetime.optional().describe("When the event occurred (default now)."),
-    standMd: z
-      .string()
-      .optional()
-      .describe(
-        "Optional updated human Stand (short pleasant German, <=1800 chars). Suggestion on human pages.",
-      ),
-    agentNotes: z
-      .string()
-      .optional()
-      .describe(
-        "Optional dense technical notes for agents (IDs, commands, edge cases, <=4000 chars). Suggestion on human pages.",
-      ),
-    standSources: z
-      .array(z.string().trim().min(1).max(120))
-      .max(30)
-      .optional()
-      .describe(
-        "Verlauf entry IDs or source pointers that back the rewritten Stand.",
-      ),
-    entityType: z
-      .string()
-      .trim()
-      .max(40)
-      .optional()
-      .describe(
-        "Entity type if creating a new page (e.g. product, customer, process).",
-      ),
+    doc: slug.optional(),
+    project: projectRef.optional(),
+    title: title.max(140).optional(),
+    ...verlaufFields,
+    kind: z.enum(["note", "decision", "learning", "correction"]).optional(),
+    at: datetime.optional(),
+    standMd: z.string().optional(),
+    agentNotes: z.string().optional(),
+    entityType: z.string().trim().max(40).optional(),
   }),
   async handler(ctx, input) {
     const settings = await getMemorySettings(ctx);
     const vis = memoryVisibility(ctx.actor);
-    const maxEntryLen = ctx.actor.kind === "agent" ? 600 : 1500;
-    const textLen = Array.from(input.text).length;
-    if (textLen > maxEntryLen) {
-      const hint = `Shorten the Verlauf entry to at most ${maxEntryLen} characters.`;
-      validation(`Too long: ${textLen}/${maxEntryLen}. ${hint}`, hint);
-    }
-    if (input.standMd !== undefined) {
-      checkStandText(ctx, input.standMd, settings.standMaxChars);
-      checkAgentMemorySafety(ctx, input.standMd, "stand");
-    }
-    if (input.agentNotes !== undefined) {
-      checkAgentNotesText(input.agentNotes, settings.agentNotesMaxChars);
-      checkAgentMemorySafety(ctx, input.agentNotes, "agentNotes");
-    }
-    checkAgentMemorySafety(ctx, input.text, "verlauf");
+    const max = ctx.actor.kind === "agent" ? 600 : 1500;
+    if (Array.from(input.text).length > max)
+      validation(
+        `text too long: ${Array.from(input.text).length}/${max} characters.`,
+        "Write one fact per entry.",
+      );
+    guardMemoryText(ctx, {
+      text: input.text,
+      source: input.source,
+      sourceRef: input.sourceRef,
+      quote: input.quote,
+      saidBy: input.saidBy,
+    });
+    const patch: DocPatch = {};
+    if (input.standMd !== undefined) patch.standMd = input.standMd;
+    if (input.agentNotes !== undefined) patch.agentNotes = input.agentNotes;
+    checkDocPatch(ctx, patch, settings);
 
     const project = input.project ? await getProject(ctx, input.project) : null;
-    let target: typeof s.doc.$inferSelect | null = null;
+    let target: Doc | null = null;
     if (input.doc) {
-      target = await resolveDocBySlugOrAlias(ctx, input.doc);
-      if (!target) found(undefined, "Document");
+      target = found(await resolveDocBySlugOrAlias(ctx, input.doc), "Document");
     } else if (input.title) {
       const dup = await findDuplicateDoc(ctx, {
         title: input.title,
         standMd: input.standMd,
       });
-      if (dup) {
-        const [matched] = await ctx.db
+      if (dup)
+        [target] = await ctx.db
           .select()
           .from(s.doc)
-          .where(and(eq(s.doc.id, dup.id), vis.canSeeDoc()))
-          .limit(1);
-        target = matched ?? null;
-      }
+          .where(eq(s.doc.id, dup.id));
     } else if (project) {
-      const [projDoc] = await ctx.db
+      [target] = await ctx.db
         .select()
         .from(s.doc)
         .where(
@@ -265,234 +268,148 @@ const docRemember = defineOp({
         )
         .orderBy(
           sql`case when ${s.doc.kind} = 'entity' then 0 else 1 end`,
-          desc(s.doc.standUpdatedAt),
           desc(s.doc.updatedAt),
         )
         .limit(1);
-      target = projDoc ?? null;
     }
-
-    const entryAt = input.at ?? stamp(ctx);
-
-    if (target) {
-      const [existingEntry] = await ctx.db
-        .select()
-        .from(s.docEntry)
-        .where(
-          and(
-            eq(s.docEntry.docId, target.id),
-            ne(s.docEntry.reviewState, "rejected"),
-            sql`lower(trim(${s.docEntry.text})) = lower(trim(${input.text}))`,
-            sql`lower(trim(${s.docEntry.source})) = lower(trim(${input.source}))`,
-          ),
-        )
-        .limit(1);
-
-      const entry =
-        existingEntry ??
-        (await ctx.audit.insert("doc_entry", {
-          docId: target.id,
-          at: entryAt,
-          kind: input.kind ?? "note",
-          text: input.text,
-          source: input.source,
-          sourceRef: input.sourceRef ?? null,
-          quote: input.quote ?? null,
-          saidBy: input.saidBy ?? null,
-          reviewState: "accepted",
-          actorId: ctx.actor.id,
-        }));
-
-      if (target.fadedAt) {
-        await ctx.audit.update("doc", target, {
-          fadedAt: null,
-          updatedAt: stamp(ctx),
-          updatedBy: ctx.actor.id,
-        });
-      }
-      await touchProjectActivity(ctx, target.projectId ?? project?.id);
-
-      let suggestionId: string | undefined;
-      let outcome: "verlauf" | "verlauf+stand" | "verlauf+suggestion" =
-        "verlauf";
-
-      const patch: { standMd?: string; agentNotes?: string } = {};
-      if (input.standMd !== undefined && input.standMd !== target.standMd)
-        patch.standMd = input.standMd;
-      if (
-        input.agentNotes !== undefined &&
-        input.agentNotes !== target.agentNotes
-      )
-        patch.agentNotes = input.agentNotes;
-
-      if (Object.keys(patch).length > 0) {
-        if (await requiresDocSuggestion(ctx, target, patch)) {
-          const suggestion = await createDocSuggestion(
-            ctx,
-            target,
-            patch,
-            `Vorschlag (${input.source}): ${input.text.slice(0, 120)}`,
-          );
-          suggestionId = suggestion.suggestionId;
-          outcome = "verlauf+suggestion";
-        } else {
-          const now = stamp(ctx);
-          const nextSources = input.standSources
-            ? [...new Set([...input.standSources, entry.id])]
-            : patch.standMd !== undefined
-              ? [...new Set([...(target.standSources ?? []), entry.id])].slice(
-                  -30,
-                )
-              : undefined;
-          const updated = await ctx.audit.update("doc", target, {
-            ...(patch.standMd !== undefined
-              ? {
-                  standMd: patch.standMd,
-                  standUpdatedAt: now,
-                  standUpdatedBy: ctx.actor.id,
-                }
-              : {}),
-            ...(patch.agentNotes !== undefined
-              ? {
-                  agentNotes: patch.agentNotes,
-                  agentNotesUpdatedAt: now,
-                  agentNotesUpdatedBy: ctx.actor.id,
-                }
-              : {}),
-            ...(nextSources ? { standSources: nextSources } : {}),
-            updatedBy: ctx.actor.id,
-            updatedAt: new Date(
-              Math.max(ctx.now.getTime(), Date.parse(target.updatedAt) + 1),
-            ).toISOString(),
-            staleFlaggedAt: null,
-            fadedAt: null,
-          });
-          await ctx.audit.insert("doc_version", {
-            docId: updated.id,
-            title: updated.title,
-            standMd: updated.standMd,
-            agentNotes: updated.agentNotes,
-            bodyMd: updated.bodyMd,
-            actorId: ctx.actor.id,
-            at: now,
-          });
-          outcome = "verlauf+stand";
-        }
-      }
-
-      await syncDocLinks(ctx, target.id);
-      return {
-        outcome,
-        doc: target.slug,
-        entryId: entry.id,
-        deduplicated: Boolean(existingEntry),
-        ...(suggestionId ? { suggestionId } : {}),
-      };
-    }
-
-    if (!input.title) {
+    if (!target && !input.title)
       validation(
-        "Pass doc (existing slug), project (with an existing page), or title to propose a new page.",
+        "Pass doc, a project that has a page, or title for a new page.",
+      );
+    if (target?.archivedAt)
+      conflict(
+        "This page is archived. Ask a human to restore it, or remember into another page.",
+      );
+
+    if (!target) {
+      target = await insertMemoryDoc(
+        ctx,
+        {
+          slug: await freeDocSlug(ctx, input.title ?? "seite"),
+          title: input.title ?? "Seite",
+          kind: "entity",
+          entityType: input.entityType ?? null,
+          projectId: project?.id ?? null,
+          standMd: input.standMd ?? null,
+          agentNotes: input.agentNotes ?? null,
+          bodyMd: "",
+        },
+        settings,
       );
     }
+    const [existing] = await ctx.db
+      .select()
+      .from(s.docEntry)
+      .where(
+        and(
+          eq(s.docEntry.docId, target.id),
+          inArray(s.docEntry.reviewState, ["accepted", "pending"]),
+          sql`lower(trim(${s.docEntry.text})) = lower(trim(${input.text}))`,
+          sql`lower(trim(${s.docEntry.source})) = lower(trim(${input.source}))`,
+        ),
+      )
+      .limit(1);
+    const entry =
+      existing ??
+      (await ctx.audit.insert("doc_entry", {
+        docId: target.id,
+        at: input.at ?? stamp(ctx),
+        kind: input.kind ?? "note",
+        text: input.text,
+        source: input.source,
+        sourceRef: input.sourceRef ?? null,
+        quote: input.quote ?? null,
+        saidBy: input.saidBy ?? null,
+        actorId: ctx.actor.id,
+      }));
 
-    await checkAgentDailyLimit(ctx, "page", settings);
-    const isAgent = ctx.actor.kind === "agent";
-    const ownerId =
-      isAgent && ctx.actor.ownerId ? ctx.actor.ownerId : ctx.actor.id;
-    const docSlug = await freeDocSlug(ctx, input.title);
-    const now = stamp(ctx);
-    const created = await ctx.audit.insert("doc", {
-      slug: docSlug,
-      title: input.title,
-      kind: "entity",
-      entityType: input.entityType ?? null,
-      projectId: project?.id ?? null,
-      ownerId,
-      draft: isAgent,
-      standMd: input.standMd ?? null,
-      standUpdatedAt: input.standMd ? now : null,
-      standUpdatedBy: input.standMd ? ctx.actor.id : null,
-      standSources: input.standSources ?? [],
-      agentNotes: input.agentNotes ?? null,
-      agentNotesUpdatedAt: input.agentNotes ? now : null,
-      agentNotesUpdatedBy: input.agentNotes ? ctx.actor.id : null,
-      verifiedAt: isAgent ? null : now,
-      verifiedBy: isAgent ? null : ctx.actor.id,
-      bodyMd: "",
-      createdBy: ctx.actor.id,
-      updatedBy: ctx.actor.id,
-      updatedAt: now,
-    });
-    await ctx.audit.insert("doc_version", {
-      docId: created.id,
-      title: created.title,
-      standMd: created.standMd,
-      agentNotes: created.agentNotes,
-      bodyMd: created.bodyMd,
-      actorId: ctx.actor.id,
-      at: now,
-    });
-    const entry = await ctx.audit.insert("doc_entry", {
-      docId: created.id,
-      at: entryAt,
-      kind: input.kind ?? "note",
-      text: input.text,
-      source: input.source,
-      sourceRef: input.sourceRef ?? null,
-      quote: input.quote ?? null,
-      saidBy: input.saidBy ?? null,
-      reviewState: "accepted",
-      actorId: ctx.actor.id,
-    });
-    await syncDocLinks(ctx, created.id);
-    await touchProjectActivity(ctx, created.projectId);
+    let outcome: "verlauf" | "verlauf+stand" | "verlauf+suggestion" | "draft" =
+      target.draft && target.createdBy === ctx.actor.id && !existing
+        ? "draft"
+        : "verlauf";
+    let suggestionId: string | undefined;
+    const changed: DocPatch = {};
+    if (patch.standMd !== undefined && patch.standMd !== target.standMd) {
+      changed.standMd = patch.standMd;
+      changed.standSources = [...new Set([...target.standSources, entry.id])];
+    }
+    if (
+      patch.agentNotes !== undefined &&
+      patch.agentNotes !== target.agentNotes
+    )
+      changed.agentNotes = patch.agentNotes;
+    if (Object.keys(changed).length && outcome !== "draft") {
+      if (memoryWriteRoute(ctx, target, changed) === "suggestion") {
+        const suggestion = await createDocSuggestion(
+          ctx,
+          target,
+          changed,
+          `${input.source}: ${input.text.slice(0, 120)}`,
+        );
+        suggestionId = suggestion.suggestionId;
+        outcome = "verlauf+suggestion";
+      } else {
+        const now = new Date(
+          Math.max(ctx.now.getTime(), Date.parse(target.updatedAt) + 1),
+        ).toISOString();
+        const updated = await ctx.audit.update("doc", target, {
+          ...changed,
+          ...(changed.standMd !== undefined
+            ? { standUpdatedAt: now, standUpdatedBy: ctx.actor.id }
+            : {}),
+          ...(changed.agentNotes !== undefined
+            ? { agentNotesUpdatedAt: now, agentNotesUpdatedBy: ctx.actor.id }
+            : {}),
+          ...(ctx.actor.kind === "human"
+            ? { staleFlaggedAt: null, fadedAt: null }
+            : {}),
+          updatedBy: ctx.actor.id,
+          updatedAt: now,
+        });
+        await versionDoc(ctx, updated);
+        outcome = "verlauf+stand";
+      }
+    }
+    await syncDocLinks(ctx, target.id);
     return {
-      outcome: isAgent ? ("draft" as const) : ("created" as const),
-      doc: created.slug,
+      outcome,
+      doc: target.slug,
       entryId: entry.id,
-      draft: created.draft,
+      deduplicated: Boolean(existing),
+      draft: target.draft,
+      ...(suggestionId ? { suggestionId } : {}),
     };
   },
 });
 
 const docVerify = defineOp({
   name: "doc.verify",
-  summary: "Confirm a wiki page is still current and wake it if faded.",
+  summary: "Confirm a page is current.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
     slug,
-    verifyEveryDays: z
-      .number()
-      .int()
-      .min(7)
-      .max(730)
-      .nullable()
-      .optional()
-      .describe("Optional per-page review interval in days."),
+    verifyEveryDays: z.number().int().min(7).max(730).nullable().optional(),
   }),
   async handler(ctx, { slug, verifyEveryDays }) {
     human(ctx);
     const doc = await getDoc(ctx, slug);
-    const now = stamp(ctx);
+    if (doc.draft) conflict("Approve the draft with doc.approve first.");
     const updated = await ctx.audit.update("doc", doc, {
-      verifiedAt: now,
+      verifiedAt: stamp(ctx),
       verifiedBy: ctx.actor.id,
       staleFlaggedAt: null,
       fadedAt: null,
-      draft: false,
       ...(verifyEveryDays !== undefined ? { verifyEveryDays } : {}),
     });
     await markDigestLineResolved(ctx, "stale_doc", doc.slug, "verified");
-    await touchProjectActivity(ctx, doc.projectId);
     return updated;
   },
 });
 
 const docApprove = defineOp({
   name: "doc.approve",
-  summary: "Approve an agent draft wiki page.",
+  summary: "Publish an agent's draft page.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({ slug }),
@@ -500,24 +417,21 @@ const docApprove = defineOp({
     human(ctx);
     const doc = await getDoc(ctx, slug);
     if (!doc.draft) return doc;
-    const now = stamp(ctx);
+    if (doc.archivedAt) conflict("Restore the page before approving it.");
     const updated = await ctx.audit.update("doc", doc, {
       draft: false,
       ownerId: doc.ownerId ?? ctx.actor.id,
-      verifiedAt: now,
+      verifiedAt: stamp(ctx),
       verifiedBy: ctx.actor.id,
-      staleFlaggedAt: null,
-      fadedAt: null,
     });
     await markDigestLineResolved(ctx, "doc_draft", doc.slug, "approved");
-    await touchProjectActivity(ctx, doc.projectId);
     return updated;
   },
 });
 
 const docReject = defineOp({
   name: "doc.reject",
-  summary: "Reject and archive an agent draft wiki page.",
+  summary: "Reject (archive) an agent's draft page.",
   kind: "destructive",
   positional: ["slug"],
   input: z.strictObject({ slug }),
@@ -536,32 +450,26 @@ const docReject = defineOp({
 
 const docRunPlaybook = defineOp({
   name: "doc.run_playbook",
-  summary: "Start a playbook for a project, creating linked tasks.",
+  summary: "Run a playbook: one task per step.",
   kind: "write",
   positional: ["slug", "project"],
-  input: z.strictObject({
-    slug,
-    project: projectRef,
-  }),
+  input: z.strictObject({ slug, project: projectRef }),
   async handler(ctx, { slug, project: projectSlug }) {
     const doc = await getDoc(ctx, slug);
-    if (doc.kind !== "playbook" || !doc.playbook?.steps?.length)
+    if (doc.kind !== "playbook" || !doc.playbook?.steps.length)
       validation(
         "This page is not a playbook with steps.",
-        "Create a playbook page with kind: playbook and playbook.steps first.",
+        "Give the page kind playbook and playbook.steps first.",
       );
     if (doc.archivedAt || doc.draft)
       conflict("Approve or restore the playbook before running it.");
     const project = await getProject(ctx, projectSlug);
     if (project.archivedAt) conflict("Choose an active project.");
-    await touchProjectActivity(ctx, project.id);
-
     const ownerId = await docEffectiveOwnerId(ctx, doc);
     const [ownerActor] = await ctx.db
       .select()
       .from(s.actor)
-      .where(eq(s.actor.id, ownerId))
-      .limit(1);
+      .where(eq(s.actor.id, ownerId));
     const [ownerAgent] = await ctx.db
       .select()
       .from(s.actor)
@@ -573,454 +481,364 @@ const docRunPlaybook = defineOp({
         ),
       )
       .limit(1);
-
-    const createdTasks: Array<{
-      num: number;
-      title: string;
-      status: string;
-      assignee: string | null;
-      requiresApproval: boolean;
-    }> = [];
-
+    const tasks = [];
     for (const step of doc.playbook.steps) {
       const requiresApproval = Boolean(step.requiresApproval);
-      const weight = step.weight ?? (requiresApproval ? "big" : "easy");
-      let assigneeHandle: string | null = null;
-      if (step.defaultAssignee === "owner") {
-        assigneeHandle = ownerActor?.handle ?? ctx.actor.handle;
-      } else if (step.defaultAssignee === "agent") {
-        assigneeHandle =
-          weight === "hard"
-            ? (ownerActor?.handle ?? null)
-            : ctx.actor.kind === "agent"
+      // A step that needs approval is big work: finishing it sends it to the
+      // owner's review instead of closing it.
+      const weight = requiresApproval ? "big" : (step.weight ?? "easy");
+      const assignee =
+        step.defaultAssignee === "owner"
+          ? (ownerActor?.handle ?? null)
+          : step.defaultAssignee === "agent" && weight !== "hard"
+            ? ctx.actor.kind === "agent"
               ? ctx.actor.handle
-              : (ownerAgent?.handle ?? null);
-      }
-      const dueOn =
-        step.dayOffset && step.dayOffset > 0
-          ? daysAfter(new Date(today(ctx)), step.dayOffset)
-              .toISOString()
-              .slice(0, 10)
-          : undefined;
-      const tags = [
-        `playbook:${doc.slug}`,
-        ...(requiresApproval ? ["braucht-freigabe"] : []),
-      ];
-
+              : (ownerAgent?.handle ?? null)
+            : null;
       const task = await createTask(ctx, {
         title: step.title,
         body: step.body ?? `Playbook: [[${doc.slug}]]`,
         project: project.slug,
         weight,
-        assignee: assigneeHandle,
-        dueOn,
-        tags,
+        assignee,
+        dueOn: step.dayOffset
+          ? daysAfter(new Date(today(ctx)), step.dayOffset)
+              .toISOString()
+              .slice(0, 10)
+          : undefined,
+        tags: [
+          `playbook:${doc.slug}`,
+          ...(requiresApproval ? ["braucht-freigabe"] : []),
+        ],
         playbookDocId: doc.id,
       });
-      createdTasks.push({
+      tasks.push({
         num: task.num,
         title: task.title,
         status: task.status,
-        assignee: assigneeHandle,
+        weight: task.weight,
+        assignee,
         requiresApproval,
       });
     }
-
     await ctx.audit.insert("doc_entry", {
       docId: doc.id,
       at: stamp(ctx),
       kind: "note",
-      text: `Gestartet für [[project:${project.slug}]] (${createdTasks.length} Aufgaben: ${createdTasks.map((t) => `[[Z-${t.num}]]`).join(", ")}).`,
+      text: `Gestartet für [[project:${project.slug}]]: ${tasks.map((t) => `[[Z-${t.num}]]`).join(", ")}.`,
       source: `project:${project.slug}`,
-      reviewState: "accepted",
       actorId: ctx.actor.id,
     });
     await syncDocLinks(ctx, doc.id);
-
-    return {
-      playbook: doc.slug,
-      project: project.slug,
-      tasks: createdTasks,
-    };
+    return { playbook: doc.slug, project: project.slug, tasks };
   },
 });
 
 const projectWake = defineOp({
   name: "project.wake",
-  summary: "Wake a dormant or archived project.",
+  summary: "Wake a dormant project.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({ slug: projectRef }),
   async handler(ctx, { slug }) {
     const project = await getProject(ctx, slug);
-    const now = stamp(ctx);
-    const updated =
-      project.dormantAt || project.archivedAt
-        ? await ctx.audit.update("project", project, {
-            dormantAt: null,
-            archivedAt: null,
-            lastActivityAt: now,
-          })
-        : project;
+    // Any real write to a project wakes it; this one exists to wake on purpose.
+    const updated = project.dormantAt
+      ? await ctx.audit.update("project", project, { dormantAt: null })
+      : project;
     await markDigestLineResolved(ctx, "dormant_project", project.slug, "woken");
     return updated;
   },
 });
 
+const settingFields = {
+  projectDormantDays: z.number().int().min(1).max(365),
+  pageVerifyDays: z.number().int().min(7).max(730),
+  playbookVerifyDays: z.number().int().min(7).max(365),
+  staleFadeGraceDays: z.number().int().min(1).max(180),
+  draftExpireDays: z.number().int().min(1).max(180),
+  agentMaxPagesPerDay: z.number().int().min(1).max(100),
+  agentMaxSuggestionsPerDay: z.number().int().min(1).max(200),
+  standMaxChars: z.number().int().min(300).max(4000),
+  agentNotesMaxChars: z.number().int().min(500).max(12000),
+  oversizedDocChars: z.number().int().min(2000).max(100000),
+  standDriftEntries: z.number().int().min(1).max(50),
+  upkeepHourBerlin: z.number().int().min(0).max(23),
+  digestHourBerlin: z.number().int().min(0).max(23),
+};
+
 const docSettingsGet = defineOp({
   name: "doc.settings_get",
-  summary:
-    "Read workspace memory, decay, agent limits and monthly model budget/spend.",
+  summary: "Read memory settings.",
   kind: "read",
   input: z.strictObject({}),
-  async handler(ctx) {
-    const settings = await getMemorySettings(ctx);
-    const modelBudget = await getMonthlyModelBudget(ctx, settings);
-    return { ...settings, modelBudget };
-  },
+  handler: (ctx) => getMemorySettings(ctx),
 });
 
 const docSettingsSet = defineOp({
   name: "doc.settings_set",
-  summary:
-    "Update workspace memory, decay, agent limits and monthly model budget.",
+  summary: "Change memory settings.",
   kind: "write",
-  input: z.strictObject({
-    projectDormantDays: z.number().int().min(1).max(365).optional(),
-    pageVerifyDays: z.number().int().min(7).max(730).optional(),
-    playbookVerifyDays: z.number().int().min(7).max(365).optional(),
-    staleFadeGraceDays: z.number().int().min(1).max(180).optional(),
-    draftExpireDays: z.number().int().min(1).max(180).optional(),
-    agentMaxPagesPerDay: z.number().int().min(1).max(100).optional(),
-    agentMaxSuggestionsPerDay: z.number().int().min(1).max(200).optional(),
-    standMaxChars: z.number().int().min(300).max(4000).optional(),
-    agentNotesMaxChars: z.number().int().min(500).max(12000).optional(),
-    oversizedDocChars: z.number().int().min(2000).max(100000).optional(),
-    standDriftEntries: z.number().int().min(1).max(50).optional(),
-    upkeepHourBerlin: z.number().int().min(0).max(23).optional(),
-    digestHourBerlin: z.number().int().min(0).max(23).optional(),
-    monthlyModelBudgetCents: z
-      .number()
-      .int()
-      .min(0)
-      .max(1000000)
-      .optional()
-      .describe(
-        "Monthly server model budget in cents (default 3000 = €30; 0 disables server model).",
-      ),
-  }),
+  input: z.strictObject(settingFields).partial(),
   async handler(ctx, input) {
     owner(ctx);
     const [existing] = await ctx.db
       .select()
       .from(s.memorySettings)
-      .where(eq(s.memorySettings.id, s.memorySettingsId))
-      .limit(1);
-    if (!existing) {
+      .where(eq(s.memorySettings.id, s.memorySettingsId));
+    if (!existing)
       await ctx.audit.insert("memory_settings", {
         id: s.memorySettingsId,
         ...input,
       });
-    } else if (Object.keys(input).length > 0) {
+    else if (Object.keys(input).length)
       await ctx.audit.update("memory_settings", existing, input);
-    }
-    const settings = await getMemorySettings(ctx);
-    return {
-      ...settings,
-      modelBudget: await getMonthlyModelBudget(ctx, settings),
-    };
+    return getMemorySettings(ctx);
   },
 });
 
-function berlinHour(now: Date): number {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Berlin",
-    hour: "2-digit",
-    hour12: false,
-  }).formatToParts(now);
-  return Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+// ---- Nightly upkeep ----
+
+/** What one pass may change, so a backlog spreads over nights instead of landing at once. */
+export const upkeepCaps = { dormant: 5, stale: 10, faded: 10, modelJobs: 3 };
+const digestMaxLines = 15;
+
+function berlinHour(now: Date) {
+  return Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Berlin",
+      hour: "2-digit",
+      hour12: false,
+    }).format(now),
+  );
 }
 
-async function computeProjectLastActivity(
-  ctx: OpContext,
-  project: typeof s.project.$inferSelect,
-): Promise<number> {
-  const [taskMax, commentMax, docMax, entryMax, tlMax, timeMax] =
-    await Promise.all([
-      ctx.db
-        .select({ at: sql<string | null>`max(${s.task.updatedAt})` })
-        .from(s.task)
-        .where(eq(s.task.projectId, project.id)),
-      ctx.db
-        .select({ at: sql<string | null>`max(${s.comment.createdAt})` })
-        .from(s.comment)
-        .innerJoin(s.task, eq(s.task.id, s.comment.taskId))
-        .where(eq(s.task.projectId, project.id)),
-      ctx.db
-        .select({ at: sql<string | null>`max(${s.doc.updatedAt})` })
+function rows<T>(result: unknown): T[] {
+  return Array.isArray(result)
+    ? (result as T[])
+    : ((result as { rows?: T[] })?.rows ?? []);
+}
+
+function memoryModel(ctx: OpContext): MemoryModel | null | undefined {
+  return ctx.memoryModel;
+}
+
+/** One small unassigned task an agent can claim; never twice for one issue. */
+async function upkeepTask(
+  ctx: RunContext,
+  doc: Pick<
+    Doc,
+    "id" | "slug" | "title" | "projectId" | "ownerId" | "createdBy"
+  >,
+  tag: string,
+  taskTitle: string,
+  body: string,
+) {
+  const [open] = await ctx.db
+    .select({ id: s.task.id })
+    .from(s.task)
+    .where(
+      and(
+        notInArray(s.task.status, ["done", "trash"]),
+        sql`${s.task.tags} @> array[${tag}]::text[]`,
+      ),
+    )
+    .limit(1);
+  if (open) return false;
+  const [creator] = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.id, await docEffectiveOwnerId(ctx, doc)));
+  const [project] = doc.projectId
+    ? await ctx.db
+        .select({ slug: s.project.slug })
+        .from(s.project)
+        .where(eq(s.project.id, doc.projectId))
+    : [];
+  await createTask(
+    { ...ctx, actor: creator ?? ctx.actor },
+    {
+      title: taskTitle.slice(0, 100),
+      body,
+      project: project?.slug,
+      assignee: null,
+      weight: "easy",
+      priority: "low",
+      tags: ["upkeep", tag],
+      confirmed: true,
+    },
+  );
+  await ctx.audit.flush(`Created upkeep task for ${doc.slug}.`);
+  return true;
+}
+
+async function hasOpenSuggestion(ctx: OpContext, docId: string) {
+  const [open] = await ctx.db
+    .select({ id: s.docSuggestion.id })
+    .from(s.docSuggestion)
+    .where(
+      and(eq(s.docSuggestion.docId, docId), isNull(s.docSuggestion.resolvedAt)),
+    )
+    .limit(1);
+  return Boolean(open);
+}
+
+type ModelWork = {
+  job: MemoryJob;
+  doc: Doc;
+  duplicate?: Doc;
+  input: MemoryJobInput[MemoryJob];
+  fallback: [tag: string, title: string, body: string];
+};
+
+/**
+ * Runs a model job after the pass has committed, outside the write lock, then
+ * writes its result in a short transaction: a suggestion from "Zack KI" if
+ * the page is unchanged, else nothing; without a model, the agent task.
+ */
+function queueModelWork(ctx: RunContext, work: ModelWork) {
+  ctx.afterCommit.push(async (db: Db) => {
+    const result = await runMemoryJob(
+      work.job,
+      work.input,
+      memoryModel(ctx),
+    ).catch(() => null);
+    await writeTransaction(db, async (tx) => {
+      const at = (ctx.clock?.() ?? ctx.now).toISOString();
+      const [doc] = await tx
+        .select()
         .from(s.doc)
-        .where(eq(s.doc.projectId, project.id)),
-      ctx.db
-        .select({ at: sql<string | null>`max(${s.docEntry.createdAt})` })
-        .from(s.docEntry)
-        .innerJoin(s.doc, eq(s.doc.id, s.docEntry.docId))
-        .where(eq(s.doc.projectId, project.id)),
-      ctx.db
-        .select({ at: sql<string | null>`max(${s.timelineEntry.at})` })
-        .from(s.timelineEntry)
-        .where(eq(s.timelineEntry.projectId, project.id)),
-      ctx.db
-        .select({ at: sql<string | null>`max(${s.timeEntry.updatedAt})` })
-        .from(s.timeEntry)
-        .where(eq(s.timeEntry.projectId, project.id)),
-    ]);
-  const candidates = [
-    project.createdAt,
-    project.statusAt,
-    project.lastActivityAt,
-    taskMax[0]?.at,
-    commentMax[0]?.at,
-    docMax[0]?.at,
-    entryMax[0]?.at,
-    tlMax[0]?.at,
-    timeMax[0]?.at,
-  ]
-    .filter((v): v is string => Boolean(v))
-    .map((v) => Date.parse(v))
-    .filter((n) => Number.isFinite(n));
-  return Math.max(...candidates, Date.parse(project.createdAt));
-}
-
-function detectStandAgentDrift(doc: typeof s.doc.$inferSelect): boolean {
-  if (!doc.standMd?.trim() || !doc.agentNotes?.trim()) return false;
-  const standAt = doc.standUpdatedAt ? Date.parse(doc.standUpdatedAt) : 0;
-  const agentAt = doc.agentNotesUpdatedAt
-    ? Date.parse(doc.agentNotesUpdatedAt)
-    : 0;
-  // Flag if the two faces diverged in age by more than 7 days, or if numeric/currency/status markers contradict.
-  if (
-    standAt > 0 &&
-    agentAt > 0 &&
-    Math.abs(standAt - agentAt) > 7 * 86_400_000
-  )
-    return true;
-  const polarityPairs: Array<[RegExp, RegExp]> = [
-    [
-      /\b(?:aktiv|live|läuft)\b/i,
-      /\b(?:eingestellt|pausiert|geparkt|deprecated|disabled)\b/i,
-    ],
-    [
-      /\b(?:eingestellt|pausiert|geparkt|deprecated|disabled)\b/i,
-      /\b(?:aktiv|live|läuft)\b/i,
-    ],
-  ];
-  for (const [reA, reB] of polarityPairs) {
-    if (reA.test(doc.standMd) && reB.test(doc.agentNotes)) return true;
-  }
-  return false;
+        .where(eq(s.doc.id, work.doc.id));
+      if (!doc || doc.updatedAt !== work.doc.updatedAt || doc.archivedAt)
+        return;
+      const audit = new Audit(tx, {
+        actorId: null,
+        via: "system",
+        op: "doc.upkeep",
+        at,
+      });
+      const base = {
+        ...ctx,
+        db: tx,
+        audit,
+        now: new Date(at),
+        afterCommit: [],
+      };
+      if (await hasOpenSuggestion(base, doc.id)) return;
+      if (!result) {
+        await upkeepTask(base, doc, ...work.fallback);
+        return;
+      }
+      const ai = await ensureAiActor(tx, audit);
+      const run = {
+        ...base,
+        actor: ai,
+        audit: new Audit(tx, {
+          actorId: ai.id,
+          via: "system",
+          op: "doc.upkeep",
+          at,
+        }),
+      };
+      try {
+        await createDocSuggestion(
+          run,
+          doc,
+          {
+            standMd: result.standMd,
+            ...("standSources" in result
+              ? { standSources: result.standSources }
+              : {}),
+          },
+          result.reason,
+          work.duplicate ? { mergeDocId: work.duplicate.id } : {},
+        );
+        await run.audit.flush(`Proposed a Stand for ${doc.slug}.`);
+      } catch {
+        // A refused or over-limit proposal falls back to the agent task.
+        await upkeepTask(base, doc, ...work.fallback);
+      }
+    });
+  });
 }
 
 export async function runMemoryUpkeep(
   ctx: RunContext,
-  opts: { scheduled?: boolean; force?: boolean; adoptPlaybook?: string } = {},
+  options: { scheduled?: boolean; force?: boolean } = {},
 ) {
   const settings = await getMemorySettings(ctx);
-  const dayBerlin = berlinDay(ctx.now);
-  const monthBerlin = dayBerlin.slice(0, 7);
+  const day = berlinDay(ctx.now);
   const hour = berlinHour(ctx.now);
-
-  const [priorRun] = await ctx.db
+  const [prior] = await ctx.db
     .select()
     .from(s.memoryUpkeepRun)
-    .where(eq(s.memoryUpkeepRun.dayBerlin, dayBerlin))
-    .limit(1);
-
-  if (opts.scheduled && !opts.force && !opts.adoptPlaybook) {
-    if (priorRun || hour < settings.upkeepHourBerlin) {
-      return {
-        skipped: true,
-        dayBerlin,
-        dormantProjects: [] as string[],
-        staleFlagged: [] as string[],
-        fadedPages: [] as string[],
-        expiredDrafts: 0,
-        expiredSuggestions: 0,
-        lint: {
-          staleStand: [] as string[],
-          agentNotesDrift: [] as string[],
-          nearDuplicates: [] as Array<{
-            a: string;
-            b: string;
-            similarity: number;
-          }>,
-          brokenLinks: [] as Array<{ doc: string; target: string }>,
-          orphans: [] as string[],
-          oversized: [] as string[],
-        },
-        modelSuggestionsCreated: 0,
-        modelCostCents: 0,
-        upkeepTasksCreated: 0,
-        digestsCreated: 0,
-      };
-    }
-  } else if (priorRun && !opts.force && !opts.adoptPlaybook) {
-    return {
-      skipped: true,
-      dayBerlin,
-      ...(priorRun.summary as Record<string, unknown>),
-    };
+    .where(eq(s.memoryUpkeepRun.dayBerlin, day));
+  const runPass =
+    options.force ||
+    (!prior && (!options.scheduled || hour >= settings.upkeepHourBerlin));
+  const summary = runPass
+    ? await upkeepPass(ctx, settings)
+    : ((prior?.summary as UpkeepSummary | undefined) ?? null);
+  if (runPass && summary) {
+    if (prior)
+      await ctx.db
+        .update(s.memoryUpkeepRun)
+        .set({ ranAt: stamp(ctx), summary })
+        .where(eq(s.memoryUpkeepRun.id, prior.id));
+    else
+      await ctx.db
+        .insert(s.memoryUpkeepRun)
+        .values({ dayBerlin: day, ranAt: stamp(ctx), summary });
   }
+  const digests =
+    !options.scheduled || hour >= settings.digestHourBerlin
+      ? await deliverDigests(ctx, settings, summary)
+      : { digestsCreated: 0, digestOverflow: 0 };
+  return { ran: runPass, dayBerlin: day, ...(summary ?? {}), ...digests };
+}
 
+type UpkeepSummary = Awaited<ReturnType<typeof upkeepPass>>;
+
+async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
+  const now = ctx.now.getTime();
   const nowIso = stamp(ctx);
-  const todayDate = today(ctx);
-  const dormantProjects: string[] = [];
-  const staleFlagged: string[] = [];
-  const fadedPages: string[] = [];
-  let expiredDrafts = 0;
-  let expiredSuggestions = 0;
-  let modelSuggestionsCreated = 0;
-  let modelCostCents = 0;
-  let upkeepTasksCreated = 0;
-  let digestsCreated = 0;
+  const rollout = Date.parse(settings.rolloutAt);
+  const days = (n: number) => n * 86_400_000;
 
-  const assistant =
-    ctx.memoryAssistant !== undefined
-      ? ctx.memoryAssistant
-      : createMemoryAssistant(process.env);
-  let budget = await getMonthlyModelBudget(ctx, settings);
-  const canCallModel = () => Boolean(assistant && !budget.exhausted);
-  const recordUsage = async (
-    job: "stand_refresh" | "merge_proposal" | "playbook_adopt" | "intake_sort",
-    usage: MemoryModelUsageReport,
-    docId?: string,
-  ) => {
-    await ctx.db.insert(s.memoryModelUsage).values({
-      monthBerlin,
-      job,
-      model: usage.model,
-      inputTokens: usage.inputTokens,
-      outputTokens: usage.outputTokens,
-      costCents: usage.costCents,
-      docId: docId ?? null,
-    });
-    modelCostCents = Number((modelCostCents + usage.costCents).toFixed(4));
-    budget = await getMonthlyModelBudget(ctx, settings);
-  };
-
-  // 1. Project dormancy (14d default; exempt if work in progress, upcoming due date, or active child).
-  const activeProjects = await ctx.db
-    .select()
+  // 1. Projects nobody touched go dormant: oldest first, a few per night.
+  const projects = await ctx.db
+    .select({
+      project: s.project,
+      exempt: sql<boolean>`exists (
+        select 1 from ${s.task} t where t.project_id = ${s.project.id}
+          and (t.status = 'doing' or (t.status not in ('done', 'trash') and t.due_on >= ${today(ctx)}))
+      ) or exists (
+        select 1 from ${s.project} c where c.parent_id = ${s.project.id}
+          and c.archived_at is null and c.dormant_at is null
+      )`,
+    })
     .from(s.project)
     .where(and(isNull(s.project.archivedAt), isNull(s.project.dormantAt)));
-
-  const orderedProjects = [
-    ...activeProjects.filter((p) => p.parentId !== null),
-    ...activeProjects.filter((p) => p.parentId === null),
-  ];
-  const newlyDormantIds = new Set<string>();
-
-  for (const proj of orderedProjects) {
-    const [exemptTask] = await ctx.db
-      .select({ id: s.task.id })
-      .from(s.task)
-      .where(
-        and(
-          eq(s.task.projectId, proj.id),
-          or(
-            eq(s.task.status, "doing"),
-            and(
-              notInArray(s.task.status, ["done", "trash"]),
-              isNotNull(s.task.dueOn),
-              sql`${s.task.dueOn} >= ${todayDate}`,
-            ),
-          ),
-        ),
-      )
-      .limit(1);
-    if (exemptTask) continue;
-
-    const activeChild = activeProjects.some(
-      (c) => c.parentId === proj.id && !newlyDormantIds.has(c.id),
-    );
-    if (activeChild) continue;
-
-    const lastMs = await computeProjectLastActivity(ctx, proj);
-    const dormantCutoff =
-      ctx.now.getTime() - settings.projectDormantDays * 86_400_000;
-    if (lastMs <= dormantCutoff) {
-      await ctx.audit.update("project", proj, { dormantAt: nowIso });
-      await ctx.audit.flush(`Marked inactive project ${proj.slug} dormant.`);
-      dormantProjects.push(proj.slug);
-      newlyDormantIds.add(proj.id);
-    }
-  }
-
-  // 2. Page staleness & fading.
-  const liveDocs = await ctx.db
-    .select()
-    .from(s.doc)
-    .where(and(isNull(s.doc.archivedAt), eq(s.doc.draft, false)));
-
-  for (const doc of liveDocs) {
-    const reviewMs = docReviewDays(doc, settings) * 86_400_000;
-    const anchorMs = Date.parse(docFreshnessAnchor(doc));
-    if (!doc.staleFlaggedAt && ctx.now.getTime() - anchorMs > reviewMs) {
-      await ctx.audit.update("doc", doc, { staleFlaggedAt: nowIso });
-      await ctx.audit.flush(`Flagged stale page ${doc.slug}.`);
-      staleFlagged.push(doc.slug);
-    } else if (
-      doc.staleFlaggedAt &&
-      !doc.fadedAt &&
-      ctx.now.getTime() - Date.parse(doc.staleFlaggedAt) >=
-        settings.staleFadeGraceDays * 86_400_000
-    ) {
-      await ctx.audit.update("doc", doc, { fadedAt: nowIso });
-      await ctx.audit.flush(`Faded unverified page ${doc.slug}.`);
-      fadedPages.push(doc.slug);
-    }
-  }
-
-  // 3. Expire stale draft pages & unresolved doc suggestions (14d default).
-  const expireCutoff = daysAfter(
-    ctx.now,
-    -settings.draftExpireDays,
-  ).toISOString();
-  const oldDraftDocs = await ctx.db
-    .select()
-    .from(s.doc)
-    .where(
-      and(
-        eq(s.doc.draft, true),
-        isNull(s.doc.archivedAt),
-        lt(s.doc.createdAt, expireCutoff),
+  const dueToSleep = projects
+    .filter(({ exempt }) => !exempt)
+    .map(({ project }) => ({
+      project,
+      last: Math.max(
+        Date.parse(project.lastActivityAt ?? project.createdAt),
+        rollout,
       ),
-    );
-  for (const draft of oldDraftDocs) {
-    await ctx.audit.update("doc", draft, { archivedAt: nowIso });
-    await ctx.audit.flush(`Expired stale draft page ${draft.slug}.`);
-    expiredDrafts++;
+    }))
+    .filter(({ last }) => now - last > days(settings.projectDormantDays))
+    .sort((a, b) => a.last - b.last);
+  const dormantProjects: string[] = [];
+  for (const { project } of dueToSleep.slice(0, upkeepCaps.dormant)) {
+    await ctx.audit.update("project", project, { dormantAt: nowIso });
+    await ctx.audit.flush(`Project ${project.slug} is dormant.`);
+    dormantProjects.push(project.slug);
   }
 
-  const oldSuggestions = await ctx.db
-    .select()
-    .from(s.docSuggestion)
-    .where(
-      and(
-        isNull(s.docSuggestion.resolvedAt),
-        lt(s.docSuggestion.createdAt, expireCutoff),
-      ),
-    );
-  for (const sug of oldSuggestions) {
-    await ctx.audit.update("doc_suggestion", sug, {
-      resolvedAt: nowIso,
-      resolution: "expired",
-    });
-    await ctx.audit.flush("Expired stale page suggestion.");
-    expiredSuggestions++;
-  }
-
-  // 4. Deterministic Wiki Lint (zero LLM!).
-  const visibleDocs = await ctx.db
+  // 2. Pages past their review date get flagged, then fade after the grace.
+  const pages = await ctx.db
     .select()
     .from(s.doc)
     .where(
@@ -1030,655 +848,472 @@ export async function runMemoryUpkeep(
         isNull(s.doc.fadedAt),
       ),
     );
-
-  const staleStand: string[] = [];
-  const agentNotesDrift: string[] = [];
-  const oversized: string[] = [];
-  const orphans: string[] = [];
-
-  for (const doc of visibleDocs) {
-    const standAnchor = doc.standUpdatedAt ?? doc.createdAt;
-    const [{ newerCount }] = await ctx.db
-      .select({ newerCount: count() })
-      .from(s.docEntry)
-      .where(
-        and(
-          eq(s.docEntry.docId, doc.id),
-          eq(s.docEntry.reviewState, "accepted"),
-          gt(s.docEntry.createdAt, standAnchor),
-        ),
-      );
-    if (newerCount >= settings.standDriftEntries) staleStand.push(doc.slug);
-
-    if (detectStandAgentDrift(doc)) agentNotesDrift.push(doc.slug);
-
-    if (
-      Array.from(doc.bodyMd).length > settings.oversizedDocChars ||
-      (doc.standMd &&
-        Array.from(doc.standMd).length > settings.standMaxChars) ||
-      (doc.agentNotes &&
-        Array.from(doc.agentNotes).length > settings.agentNotesMaxChars)
-    ) {
-      oversized.push(doc.slug);
-    }
-
-    if (doc.kind === "entity" && !doc.projectId && !doc.parentId) {
-      const [{ incoming }] = await ctx.db
-        .select({ incoming: count() })
-        .from(s.docLink)
-        .where(eq(s.docLink.targetDocId, doc.id));
-      if (incoming === 0) orphans.push(doc.slug);
-    }
+  const dueToFlag = pages
+    .filter((doc) => !doc.staleFlaggedAt)
+    .map((doc) => ({
+      doc,
+      anchor: Date.parse(docFreshnessAnchor(doc, settings)),
+    }))
+    .filter(
+      ({ doc, anchor }) => now - anchor > days(docReviewDays(doc, settings)),
+    )
+    .sort((a, b) => a.anchor - b.anchor);
+  const staleFlagged: string[] = [];
+  for (const { doc } of dueToFlag.slice(0, upkeepCaps.stale)) {
+    await ctx.audit.update("doc", doc, { staleFlaggedAt: nowIso });
+    await ctx.audit.flush(`Page ${doc.slug} needs a check.`);
+    staleFlagged.push(doc.slug);
+  }
+  const dueToFade = pages
+    .filter(
+      (doc) =>
+        doc.staleFlaggedAt &&
+        now - Date.parse(doc.staleFlaggedAt) >=
+          days(settings.staleFadeGraceDays),
+    )
+    .sort((a, b) =>
+      String(a.staleFlaggedAt).localeCompare(String(b.staleFlaggedAt)),
+    );
+  const fadedPages: string[] = [];
+  for (const doc of dueToFade.slice(0, upkeepCaps.faded)) {
+    await ctx.audit.update("doc", doc, { fadedAt: nowIso });
+    await ctx.audit.flush(`Page ${doc.slug} faded.`);
+    fadedPages.push(doc.slug);
   }
 
-  const brokenRows = await ctx.db
+  // 3. Drafts and suggestions nobody looked at expire (archived / resolved, never deleted).
+  const cutoff = daysAfter(ctx.now, -settings.draftExpireDays).toISOString();
+  const oldDrafts = await ctx.db
+    .select()
+    .from(s.doc)
+    .where(
+      and(
+        eq(s.doc.draft, true),
+        isNull(s.doc.archivedAt),
+        lt(s.doc.createdAt, cutoff),
+      ),
+    );
+  for (const draft of oldDrafts) {
+    await ctx.audit.update("doc", draft, { archivedAt: nowIso });
+    await ctx.audit.flush(`Draft page ${draft.slug} expired.`);
+  }
+  const oldSuggestions = await ctx.db
+    .select()
+    .from(s.docSuggestion)
+    .where(
+      and(
+        isNull(s.docSuggestion.resolvedAt),
+        lt(s.docSuggestion.createdAt, cutoff),
+      ),
+    );
+  for (const suggestion of oldSuggestions) {
+    await ctx.audit.update("doc_suggestion", suggestion, {
+      resolvedAt: nowIso,
+      resolution: "expired",
+    });
+    await ctx.audit.flush("Page suggestion expired.");
+  }
+
+  // 4. Links written before this feature, or before their target existed.
+  const unlinked = await ctx.db
+    .select({ id: s.doc.id })
+    .from(s.doc)
+    .where(
+      and(
+        isNull(s.doc.archivedAt),
+        sql`(${s.doc.bodyMd} like '%[[%' or ${s.doc.standMd} like '%[[%')`,
+        sql`not exists (select 1 from ${s.docLink} l where l.from_doc_id = ${s.doc.id})`,
+      ),
+    )
+    .limit(200);
+  for (const doc of unlinked) await syncDocLinks(ctx, doc.id);
+
+  // 5. Checks that need no model.
+  const live = and(
+    isNull(s.doc.archivedAt),
+    eq(s.doc.draft, false),
+    isNull(s.doc.fadedAt),
+  );
+  const drifting = await ctx.db
+    .select({ doc: s.doc, newer: count(s.docEntry.id) })
+    .from(s.doc)
+    .innerJoin(
+      s.docEntry,
+      and(
+        eq(s.docEntry.docId, s.doc.id),
+        eq(s.docEntry.reviewState, "accepted"),
+        sql`${s.docEntry.createdAt} > coalesce(${s.doc.standUpdatedAt}, ${s.doc.createdAt})`,
+      ),
+    )
+    .where(live)
+    .groupBy(s.doc.id)
+    .having(sql`count(${s.docEntry.id}) >= ${settings.standDriftEntries}`)
+    .orderBy(desc(count(s.docEntry.id)))
+    .limit(20);
+  const oversized = await ctx.db
+    .select({ slug: s.doc.slug })
+    .from(s.doc)
+    .where(
+      and(
+        live,
+        or(
+          sql`length(${s.doc.bodyMd}) > ${settings.oversizedDocChars}`,
+          sql`length(coalesce(${s.doc.standMd}, '')) > ${settings.standMaxChars}`,
+          sql`length(coalesce(${s.doc.agentNotes}, '')) > ${settings.agentNotesMaxChars}`,
+        ),
+      ),
+    )
+    .limit(20);
+  const orphans = await ctx.db
+    .select({ slug: s.doc.slug })
+    .from(s.doc)
+    .where(
+      and(
+        live,
+        eq(s.doc.kind, "entity"),
+        isNull(s.doc.projectId),
+        isNull(s.doc.parentId),
+        sql`not exists (select 1 from ${s.docLink} l where l.target_doc_id = ${s.doc.id})`,
+      ),
+    )
+    .limit(20);
+  const brokenLinks = await ctx.db
     .select({ doc: s.doc.slug, target: s.docLink.rawTarget })
     .from(s.docLink)
     .innerJoin(s.doc, eq(s.doc.id, s.docLink.fromDocId))
     .where(
       and(
-        isNull(s.doc.archivedAt),
-        eq(s.doc.draft, false),
+        live,
         isNull(s.docLink.targetDocId),
         isNull(s.docLink.targetProjectId),
         isNull(s.docLink.targetTaskId),
       ),
     )
-    .limit(30);
-
-  const nearDuplicates: Array<{ a: string; b: string; similarity: number }> =
-    [];
-  if (visibleDocs.length >= 2) {
-    const dupPairs: unknown = await ctx.db.execute(sql`
-      select a.slug as slug_a, b.slug as slug_b,
-             similarity(lower(a.title), lower(b.title))::float as sim
-      from doc a
-      join doc b on a.id < b.id
+    .limit(20);
+  // Trigram-indexed pairs; a pair someone already merged or kept apart is not proposed again.
+  const nearDuplicates = rows<{ a: string; b: string; similarity: number }>(
+    await ctx.db.execute(sql`
+      select a.id as a, b.id as b, similarity(lower(a.title), lower(b.title))::float as similarity
+      from doc a join doc b on lower(a.title) % lower(b.title) and a.id < b.id
       where a.archived_at is null and b.archived_at is null
-        and a.draft = false and b.draft = false
-        and a.faded_at is null and b.faded_at is null
+        and not a.draft and not b.draft and a.faded_at is null and b.faded_at is null
         and similarity(lower(a.title), lower(b.title)) >= 0.65
-      order by sim desc
-      limit 10
-    `);
-    const rows: Array<{ slug_a: string; slug_b: string; sim: number }> =
-      Array.isArray(dupPairs)
-        ? dupPairs
-        : ((
-            dupPairs as {
-              rows?: Array<{ slug_a: string; slug_b: string; sim: number }>;
-            }
-          )?.rows ?? []);
-    for (const pair of rows) {
-      nearDuplicates.push({
-        a: pair.slug_a,
-        b: pair.slug_b,
-        similarity: Number(pair.sim.toFixed(2)),
-      });
-    }
-  }
+        and not exists (
+          select 1 from doc_suggestion x
+          where x.resolution in ('dismissed', 'applied')
+            and ((x.doc_id = a.id and x.merge_doc_id = b.id) or (x.doc_id = b.id and x.merge_doc_id = a.id))
+        )
+      order by similarity desc limit 10`),
+  );
 
-  // 5. Reading/writing jobs: run through packages/core/src/ai when key & budget are available
-  // (output ONLY as doc_suggestion, never direct rewrite); fall back to small agent task otherwise.
-  const activeAgents = await ctx.db
-    .select()
-    .from(s.actor)
-    .where(and(eq(s.actor.kind, "agent"), isNull(s.actor.disabledAt)));
-  const docBySlug = new Map(visibleDocs.map((d) => [d.slug, d]));
-
-  async function hasOpenDocSuggestion(docId: string) {
-    const [open] = await ctx.db
-      .select({ id: s.docSuggestion.id })
-      .from(s.docSuggestion)
+  // 6. Reading and writing work: a model proposal after commit, or a task for an agent.
+  const byId = new Map(pages.map((doc) => [doc.id, doc]));
+  const model =
+    memoryModel(ctx) === undefined
+      ? process.env.ANTHROPIC_API_KEY
+        ? "env"
+        : null
+      : memoryModel(ctx);
+  let modelJobs = 0;
+  let upkeepTasks = 0;
+  const work = async (item: ModelWork) => {
+    if (await hasOpenSuggestion(ctx, item.doc.id)) return;
+    if (model && modelJobs < upkeepCaps.modelJobs) {
+      modelJobs++;
+      queueModelWork(ctx, item);
+    } else if (await upkeepTask(ctx, item.doc, ...item.fallback)) upkeepTasks++;
+  };
+  for (const { doc } of drifting.slice(0, 5)) {
+    const entries = await ctx.db
+      .select({
+        id: s.docEntry.id,
+        at: s.docEntry.at,
+        source: s.docEntry.source,
+        text: s.docEntry.text,
+      })
+      .from(s.docEntry)
       .where(
         and(
-          eq(s.docSuggestion.docId, docId),
-          isNull(s.docSuggestion.resolvedAt),
+          eq(s.docEntry.docId, doc.id),
+          eq(s.docEntry.reviewState, "accepted"),
         ),
       )
-      .limit(1);
-    return Boolean(open);
-  }
-
-  async function ensureUpkeepTask(
-    tag: string,
-    taskTitle: string,
-    taskBody: string,
-    ownerId: string,
-    projectId: string | null,
-  ) {
-    const [existing] = await ctx.db
-      .select({ id: s.task.id })
-      .from(s.task)
-      .where(
-        and(
-          notInArray(s.task.status, ["done", "trash"]),
-          sql`${tag} = any(${s.task.tags})`,
-        ),
-      )
-      .limit(1);
-    if (existing) return;
-    const agent =
-      activeAgents.find((a) => a.ownerId === ownerId) ??
-      activeAgents[0] ??
-      null;
-    const [proj] = projectId
-      ? await ctx.db
-          .select({ slug: s.project.slug })
-          .from(s.project)
-          .where(eq(s.project.id, projectId))
-          .limit(1)
-      : [undefined];
-    const task = await ctx.audit.insert("task", {
-      title: taskTitle.slice(0, 100),
-      body: taskBody.slice(0, 400),
-      projectId: proj ? projectId : null,
-      weight: "easy",
-      priority: "low",
-      status: "todo",
-      assigneeId: agent?.id ?? null,
-      creatorId: ownerId,
-      tags: ["upkeep", tag],
-      plannedOn: agent ? todayDate : null,
-      updatedAt: nowIso,
+      .orderBy(desc(s.docEntry.at))
+      .limit(12);
+    await work({
+      job: "stand_refresh",
+      doc,
+      input: {
+        slug: doc.slug,
+        title: doc.title,
+        standMd: doc.standMd,
+        agentNotes: doc.agentNotes,
+        entries,
+        standMaxChars: settings.standMaxChars,
+      },
+      fallback: [
+        `upkeep:stand:${doc.id}`,
+        `Stand von „${doc.title}“ aktualisieren`,
+        `Seite \`${doc.slug}\` hat neue Verlauf-Einträge. Lies sie mit \`doc.get ${doc.slug}\` und schlage per \`doc.update\` einen kurzen Stand vor.`,
+      ],
     });
-    await ctx.audit.flush(`Created upkeep task Z-${task.num}.`);
-    upkeepTasksCreated++;
   }
-
-  // Optional targeted playbook adoption of an existing free-text how-to page.
-  if (opts.adoptPlaybook) {
-    const targetDoc = await getDoc(ctx, opts.adoptPlaybook);
-    const ownerId = await docEffectiveOwnerId(ctx, targetDoc);
-    if (
-      canCallModel() &&
-      assistant &&
-      !(await hasOpenDocSuggestion(targetDoc.id))
-    ) {
-      try {
-        const res = await assistant.adoptPlaybook({
-          slug: targetDoc.slug,
-          title: targetDoc.title,
-          bodyMd: targetDoc.bodyMd,
-          standMd: targetDoc.standMd,
-        });
-        await recordUsage("playbook_adopt", res.usage, targetDoc.id);
-        await createDocSuggestion(
-          ctx,
-          targetDoc,
-          {
-            kind: "playbook",
-            playbook: res.playbook,
-            ...(res.standMd ? { standMd: res.standMd } : {}),
-          },
-          res.reason,
-        );
-        await ctx.audit.flush(
-          `Proposed playbook adoption for ${targetDoc.slug}.`,
-        );
-        modelSuggestionsCreated++;
-      } catch {
-        await ensureUpkeepTask(
-          `upkeep:playbook:${targetDoc.id}`,
-          `Seite „${targetDoc.title}“ als Playbook strukturieren`,
-          `- Lies \`doc.get ${targetDoc.slug}\` und schlage mit \`doc.update ${targetDoc.slug} --kind playbook\` eine strukturierte Playbook-Fassung vor.`,
-          ownerId,
-          targetDoc.projectId,
-        );
-      }
-    } else if (!(await hasOpenDocSuggestion(targetDoc.id))) {
-      await ensureUpkeepTask(
-        `upkeep:playbook:${targetDoc.id}`,
-        `Seite „${targetDoc.title}“ als Playbook strukturieren`,
-        `- Lies \`doc.get ${targetDoc.slug}\` und schlage mit \`doc.update ${targetDoc.slug} --kind playbook\` eine strukturierte Playbook-Fassung vor.`,
-        ownerId,
-        targetDoc.projectId,
-      );
-    }
-  }
-
-  for (const slugItem of staleStand.slice(0, 5)) {
-    const doc = docBySlug.get(slugItem);
-    if (!doc) continue;
-    const ownerId = await docEffectiveOwnerId(ctx, doc);
-    if (canCallModel() && assistant && !(await hasOpenDocSuggestion(doc.id))) {
-      try {
-        const recentEntries = await ctx.db
-          .select({
-            id: s.docEntry.id,
-            at: s.docEntry.at,
-            kind: s.docEntry.kind,
-            source: s.docEntry.source,
-            text: s.docEntry.text,
-          })
-          .from(s.docEntry)
-          .where(
-            and(
-              eq(s.docEntry.docId, doc.id),
-              eq(s.docEntry.reviewState, "accepted"),
-            ),
-          )
-          .orderBy(desc(s.docEntry.at))
-          .limit(12);
-        const res = await assistant.refreshStand({
-          slug: doc.slug,
-          title: doc.title,
-          currentStandMd: doc.standMd,
-          currentAgentNotes: doc.agentNotes,
-          recentEntries,
-          standMaxChars: settings.standMaxChars,
-          agentNotesMaxChars: settings.agentNotesMaxChars,
-        });
-        await recordUsage("stand_refresh", res.usage, doc.id);
-        await createDocSuggestion(
-          ctx,
-          doc,
-          {
-            standMd: res.standMd,
-            ...(res.agentNotes !== undefined &&
-            res.agentNotes !== doc.agentNotes
-              ? { agentNotes: res.agentNotes }
-              : {}),
-          },
-          res.reason,
-        );
-        await ctx.audit.flush(`Proposed Stand refresh for ${doc.slug}.`);
-        modelSuggestionsCreated++;
-        continue;
-      } catch {
-        // Fall through to agent task on model failure.
-      }
-    }
-    await ensureUpkeepTask(
-      `upkeep:stand:${doc.id}`,
-      `Stand von „${doc.title}“ aktualisieren`,
-      `- Seite \`${doc.slug}\` hat neue Verlauf-Einträge seit dem letzten Stand.\n- Lies \`doc.get ${doc.slug}\` und reiche einen kurzen Stand-Vorschlag per \`doc.update\` ein.`,
-      ownerId,
-      doc.projectId,
-    );
-  }
-
-  for (const slugItem of agentNotesDrift.slice(0, 5)) {
-    const doc = docBySlug.get(slugItem);
-    if (!doc) continue;
-    const ownerId = await docEffectiveOwnerId(ctx, doc);
-    await ensureUpkeepTask(
-      `upkeep:drift:${doc.id}`,
-      `Stand und Agenten-Notizen von „${doc.title}“ abgleichen`,
-      `- Seite \`${doc.slug}\`: Stand und Agenten-Notizen weichen voneinander ab.\n- Lies \`doc.get ${doc.slug}\` und schlage eine abgestimmte Fassung per \`doc.update\` vor.`,
-      ownerId,
-      doc.projectId,
-    );
-  }
-
   for (const pair of nearDuplicates.slice(0, 3)) {
-    const docA = docBySlug.get(pair.a);
-    const docB = docBySlug.get(pair.b);
-    if (!docA || !docB) continue;
-    const ownerId = await docEffectiveOwnerId(ctx, docA);
-    if (canCallModel() && assistant && !(await hasOpenDocSuggestion(docA.id))) {
-      try {
-        const res = await assistant.proposeMerge({
-          primary: {
-            slug: docA.slug,
-            title: docA.title,
-            standMd: docA.standMd,
-            agentNotes: docA.agentNotes,
-            bodyMd: docA.bodyMd,
-          },
-          secondary: {
-            slug: docB.slug,
-            title: docB.title,
-            standMd: docB.standMd,
-            agentNotes: docB.agentNotes,
-            bodyMd: docB.bodyMd,
-          },
-          standMaxChars: settings.standMaxChars,
-          agentNotesMaxChars: settings.agentNotesMaxChars,
-        });
-        await recordUsage("merge_proposal", res.usage, docA.id);
-        await createDocSuggestion(
-          ctx,
-          docA,
-          {
-            standMd: res.standMd,
-            ...(res.agentNotes !== undefined &&
-            res.agentNotes !== docA.agentNotes
-              ? { agentNotes: res.agentNotes }
-              : {}),
-          },
-          res.reason,
-        );
-        await ctx.audit.flush(
-          `Proposed merge of ${docB.slug} into ${docA.slug}.`,
-        );
-        modelSuggestionsCreated++;
-        continue;
-      } catch {
-        // Fall through to agent task on model failure.
-      }
-    }
-    await ensureUpkeepTask(
-      `upkeep:dup:${docA.id}:${docB.id}`,
-      `Doppelte Seiten „${docA.title}“ / „${docB.title}“ prüfen`,
-      `- Ähnliche Seiten: \`${docA.slug}\` und \`${docB.slug}\`.\n- Inhalt prüfen und Zusammenführung als Stand-Vorschlag einreichen.`,
-      ownerId,
-      docA.projectId ?? docB.projectId,
-    );
+    const primary = byId.get(pair.a);
+    const duplicate = byId.get(pair.b);
+    if (!primary || !duplicate) continue;
+    const face = (doc: Doc) => ({
+      slug: doc.slug,
+      title: doc.title,
+      standMd: doc.standMd,
+      agentNotes: doc.agentNotes,
+      bodyMd: doc.bodyMd.slice(0, 3000),
+    });
+    await work({
+      job: "merge_proposal",
+      doc: primary,
+      duplicate,
+      input: {
+        primary: face(primary),
+        secondary: face(duplicate),
+        standMaxChars: settings.standMaxChars,
+      },
+      fallback: [
+        `upkeep:dup:${primary.id}:${duplicate.id}`,
+        `Doppelte Seiten „${primary.title}“ und „${duplicate.title}“ prüfen`,
+        `\`${primary.slug}\` und \`${duplicate.slug}\` beschreiben dasselbe. Schlage für \`${primary.slug}\` per \`doc.update\` einen gemeinsamen Stand vor.`,
+      ],
+    });
   }
 
-  // 6. One Daily German Digest per Person in Inbox (at most 15 lines, routed through visibility seam).
+  return {
+    dormantProjects,
+    dormantWaiting: Math.max(0, dueToSleep.length - dormantProjects.length),
+    staleFlagged,
+    staleWaiting: Math.max(0, dueToFlag.length - staleFlagged.length),
+    fadedPages,
+    fadeWaiting: Math.max(0, dueToFade.length - fadedPages.length),
+    expiredDrafts: oldDrafts.length,
+    expiredSuggestions: oldSuggestions.length,
+    linksBackfilled: unlinked.length,
+    lint: {
+      staleStand: drifting.map(({ doc }) => doc.slug),
+      nearDuplicates: nearDuplicates.map((pair) => ({
+        a: byId.get(pair.a)?.slug ?? pair.a,
+        b: byId.get(pair.b)?.slug ?? pair.b,
+        similarity: Number(pair.similarity.toFixed(2)),
+      })),
+      brokenLinks,
+      orphans: orphans.map((row) => row.slug),
+      oversized: oversized.map((row) => row.slug),
+    },
+    modelJobs,
+    upkeepTasks,
+  };
+}
+
+/** At most one digest per person and day, at most 15 lines; what does not fit is counted, not dropped. */
+async function deliverDigests(
+  ctx: RunContext,
+  settings: MemoryConfig,
+  summary: UpkeepSummary | null,
+) {
+  const day = berlinDay(ctx.now);
   const humans = await ctx.db
     .select()
     .from(s.actor)
     .where(and(eq(s.actor.kind, "human"), isNull(s.actor.disabledAt)));
-  const ownerHuman =
-    humans.find((h) => h.role === "owner") ?? humans[0] ?? null;
-
+  const workspaceOwner = humans.find((h) => h.role === "owner") ?? humans[0];
+  const since = daysAfter(ctx.now, -1).toISOString();
+  let digestsCreated = 0;
+  let digestOverflow = 0;
   for (const person of humans) {
-    const [existingDigest] = await ctx.db
+    const [done] = await ctx.db
       .select({ id: s.memoryDigest.id })
       .from(s.memoryDigest)
       .where(
         and(
           eq(s.memoryDigest.actorId, person.id),
-          eq(s.memoryDigest.dayBerlin, dayBerlin),
-        ),
-      )
-      .limit(1);
-    if (existingDigest) continue;
-
-    const personVis = memoryVisibility(person);
-    const [personSuggestions, personDrafts, personStaleDocs, personDormant] =
-      await Promise.all([
-        ctx.db
-          .select({
-            suggestion: s.docSuggestion,
-            docSlug: s.doc.slug,
-            docTitle: s.doc.title,
-            authorHandle: s.actor.handle,
-          })
-          .from(s.docSuggestion)
-          .innerJoin(s.doc, eq(s.doc.id, s.docSuggestion.docId))
-          .innerJoin(s.actor, eq(s.actor.id, s.docSuggestion.authorId))
-          .where(
-            and(
-              personVis.canSeeDoc(),
-              eq(s.docSuggestion.recipientId, person.id),
-              isNull(s.docSuggestion.resolvedAt),
-              isNull(s.doc.archivedAt),
-            ),
-          )
-          .orderBy(desc(s.docSuggestion.createdAt))
-          .limit(15),
-        ctx.db
-          .select({
-            doc: s.doc,
-            authorHandle: s.actor.handle,
-          })
-          .from(s.doc)
-          .innerJoin(s.actor, eq(s.actor.id, s.doc.createdBy))
-          .where(
-            and(
-              personVis.canSeeDoc(),
-              eq(s.doc.draft, true),
-              isNull(s.doc.archivedAt),
-            ),
-          )
-          .orderBy(desc(s.doc.createdAt))
-          .limit(20),
-        ctx.db
-          .select()
-          .from(s.doc)
-          .where(
-            and(
-              personVis.canSeeDoc(),
-              isNotNull(s.doc.staleFlaggedAt),
-              isNull(s.doc.fadedAt),
-              isNull(s.doc.archivedAt),
-              eq(s.doc.draft, false),
-            ),
-          )
-          .limit(20),
-        dormantProjects.length
-          ? ctx.db
-              .select()
-              .from(s.project)
-              .where(
-                and(
-                  personVis.canSeeProject(),
-                  inArray(s.project.slug, dormantProjects),
-                ),
-              )
-          : Promise.resolve([]),
-      ]);
-
-    const lines: s.MemoryDigestLine[] = [];
-    const pushLine = (line: Omit<s.MemoryDigestLine, "id">) => {
-      if (lines.length >= 15) return;
-      lines.push({ ...line, id: `${line.kind}:${line.actionId}` });
-    };
-
-    for (const row of personSuggestions) {
-      pushLine({
-        kind: "doc_suggestion",
-        label: `Vorschlag für „${row.docTitle}“ von @${row.authorHandle} übernehmen?`,
-        ref: row.docSlug,
-        actionId: row.suggestion.id,
-      });
-    }
-
-    for (const { doc, authorHandle } of personDrafts) {
-      const targetOwner = doc.ownerId ?? ownerHuman?.id;
-      if (targetOwner !== person.id) continue;
-      pushLine({
-        kind: "doc_draft",
-        label: `Neuer Entwurf „${doc.title}“ von @${authorHandle} — freigeben?`,
-        ref: doc.slug,
-        actionId: doc.slug,
-      });
-    }
-
-    for (const doc of personStaleDocs) {
-      const targetOwner = doc.ownerId ?? ownerHuman?.id;
-      if (targetOwner !== person.id) continue;
-      const ageDays = Math.max(
-        1,
-        Math.floor(
-          (ctx.now.getTime() - Date.parse(docFreshnessAnchor(doc))) /
-            86_400_000,
+          eq(s.memoryDigest.dayBerlin, day),
         ),
       );
-      pushLine({
-        kind: "stale_doc",
-        label: `Stimmt „${doc.title}“ noch? (zuletzt geprüft vor ${ageDays} Tagen)`,
+    if (done) continue;
+    const vis = memoryVisibility(person);
+    const owns =
+      person.id === workspaceOwner?.id
+        ? or(eq(s.doc.ownerId, person.id), isNull(s.doc.ownerId))
+        : eq(s.doc.ownerId, person.id);
+    const take = digestMaxLines + 1;
+    const [suggestions, drafts, stale, dormant] = await Promise.all([
+      ctx.db
+        .select({
+          id: s.docSuggestion.id,
+          slug: s.doc.slug,
+          title: s.doc.title,
+          author: s.actor.handle,
+          merge: s.docSuggestion.mergeDocId,
+        })
+        .from(s.docSuggestion)
+        .innerJoin(s.doc, eq(s.doc.id, s.docSuggestion.docId))
+        .innerJoin(s.actor, eq(s.actor.id, s.docSuggestion.authorId))
+        .where(
+          and(
+            vis.canSeeDoc(),
+            eq(s.docSuggestion.recipientId, person.id),
+            isNull(s.docSuggestion.resolvedAt),
+            isNull(s.doc.archivedAt),
+          ),
+        )
+        .orderBy(desc(s.docSuggestion.createdAt))
+        .limit(take),
+      ctx.db
+        .select({
+          slug: s.doc.slug,
+          title: s.doc.title,
+          author: s.actor.handle,
+        })
+        .from(s.doc)
+        .innerJoin(s.actor, eq(s.actor.id, s.doc.createdBy))
+        .where(
+          and(
+            vis.canSeeDoc(),
+            owns,
+            eq(s.doc.draft, true),
+            isNull(s.doc.archivedAt),
+          ),
+        )
+        .orderBy(desc(s.doc.createdAt))
+        .limit(take),
+      ctx.db
+        .select()
+        .from(s.doc)
+        .where(
+          and(
+            vis.canSeeDoc(),
+            owns,
+            isNotNull(s.doc.staleFlaggedAt),
+            isNull(s.doc.fadedAt),
+            isNull(s.doc.archivedAt),
+            eq(s.doc.draft, false),
+          ),
+        )
+        .orderBy(s.doc.staleFlaggedAt)
+        .limit(take),
+      person.id === workspaceOwner?.id
+        ? ctx.db
+            .select({ slug: s.project.slug, name: s.project.name })
+            .from(s.project)
+            .where(and(vis.canSeeProject(), gte(s.project.dormantAt, since)))
+            .limit(take)
+        : [],
+    ]);
+    const candidates: Omit<s.MemoryDigestLine, "id">[] = [
+      ...suggestions.map((row) => ({
+        kind: "doc_suggestion" as const,
+        label: row.merge
+          ? `„${row.title}“ mit einer Doppelseite zusammenführen? (von @${row.author})`
+          : `Neuer Stand für „${row.title}“ von @${row.author} übernehmen?`,
+        ref: row.slug,
+        actionId: row.id,
+      })),
+      ...drafts.map((row) => ({
+        kind: "doc_draft" as const,
+        label: `Entwurf „${row.title}“ von @${row.author} freigeben?`,
+        ref: row.slug,
+        actionId: row.slug,
+      })),
+      ...stale.map((doc) => ({
+        kind: "stale_doc" as const,
+        label: `Stimmt „${doc.title}“ noch? Zuletzt bestätigt vor ${Math.max(1, Math.floor((ctx.now.getTime() - Date.parse(docFreshnessAnchor(doc))) / 86_400_000))} Tagen.`,
         ref: doc.slug,
         actionId: doc.slug,
+      })),
+      ...dormant.map((project) => ({
+        kind: "dormant_project" as const,
+        label: `„${project.name}“ ruht: ${settings.projectDormantDays} Tage ohne Aktivität.`,
+        ref: project.slug,
+        actionId: project.slug,
+      })),
+      ...(person.id === workspaceOwner?.id && summary?.lint.brokenLinks[0]
+        ? [
+            {
+              kind: "lint" as const,
+              label: `${summary.lint.brokenLinks.length} Links zeigen ins Leere, z. B. in „${summary.lint.brokenLinks[0].doc}“.`,
+              ref: summary.lint.brokenLinks[0].doc,
+              actionId: `broken:${summary.lint.brokenLinks[0].doc}`,
+            },
+          ]
+        : []),
+    ];
+    if (!candidates.length) continue;
+    const fits = candidates.length <= digestMaxLines;
+    const shown = candidates.slice(
+      0,
+      fits ? digestMaxLines : digestMaxLines - 1,
+    );
+    const hidden = candidates.length - shown.length;
+    const lines: s.MemoryDigestLine[] = shown.map((line) => ({
+      ...line,
+      id: `${line.kind}:${line.actionId}`,
+    }));
+    if (hidden > 0) {
+      digestOverflow += hidden;
+      lines.push({
+        id: "more",
+        kind: "more",
+        label: `Und ${hidden}${candidates.length > digestMaxLines + 1 ? "+" : ""} weitere Punkte – sie kommen in den nächsten Tagen.`,
+        ref: "",
+        actionId: "more",
       });
     }
-
-    if (person.id === ownerHuman?.id) {
-      for (const proj of personDormant) {
-        pushLine({
-          kind: "dormant_project",
-          label: `Projekt „${proj.name}“ ruht (${settings.projectDormantDays} Tage ohne Aktivität).`,
-          ref: proj.slug,
-          actionId: proj.slug,
-        });
-      }
-      if (agentNotesDrift.length > 0) {
-        pushLine({
-          kind: "lint",
-          label: `Stand & Agenten-Notizen weichen ab: „${agentNotesDrift[0]}“.`,
-          ref: agentNotesDrift[0],
-          actionId: `drift:${agentNotesDrift[0]}`,
-        });
-      }
-      if (brokenRows.length > 0) {
-        pushLine({
-          kind: "lint",
-          label: `${brokenRows.length} defekte Wiki-Links (z. B. in „${brokenRows[0].doc}“ → [[${brokenRows[0].target}]]).`,
-          ref: brokenRows[0].doc,
-          actionId: `broken:${brokenRows[0].doc}`,
-        });
-      }
-      if (oversized.length > 0) {
-        pushLine({
-          kind: "lint",
-          label: `Sehr lange Seite prüfen: „${oversized[0]}“.`,
-          ref: oversized[0],
-          actionId: `oversized:${oversized[0]}`,
-        });
-      }
-    }
-
-    if (lines.length === 0) continue;
-
-    const summaryText = lines.map((l) => `• ${l.label}`).join("\n");
     const digest = await ctx.audit.insert("memory_digest", {
       actorId: person.id,
-      dayBerlin,
+      dayBerlin: day,
       lines,
-      summaryText,
+      summaryText: lines.map((line) => `• ${line.label}`).join("\n"),
     });
     await ctx.audit.insert("inbox_item", {
       actorId: person.id,
       kind: "memory_digest",
       memoryDigestId: digest.id,
-      title: `Gedächtnis-Übersicht (${lines.length} ${lines.length === 1 ? "Punkt" : "Punkte"})`,
+      title: `Gedächtnis: ${shown.length} ${shown.length === 1 ? "Punkt" : "Punkte"} für dich`,
     });
-    await ctx.audit.flush(`Created daily memory digest for @${person.handle}.`);
+    await ctx.audit.flush(`Daily memory digest for @${person.handle}.`);
     digestsCreated++;
   }
-
-  const summary = {
-    dormantProjects,
-    staleFlagged,
-    fadedPages,
-    expiredDrafts,
-    expiredSuggestions,
-    lint: {
-      staleStand,
-      agentNotesDrift,
-      nearDuplicates,
-      brokenLinks: brokenRows,
-      orphans,
-      oversized,
-    },
-    modelSuggestionsCreated,
-    modelCostCents,
-    modelBudget: budget,
-    upkeepTasksCreated,
-    digestsCreated,
-  };
-
-  if (priorRun) {
-    await ctx.db
-      .update(s.memoryUpkeepRun)
-      .set({ ranAt: nowIso, summary })
-      .where(eq(s.memoryUpkeepRun.id, priorRun.id));
-  } else {
-    await ctx.db.insert(s.memoryUpkeepRun).values({
-      dayBerlin,
-      ranAt: nowIso,
-      summary,
-    });
-  }
-
-  return { skipped: false, dayBerlin, ...summary };
+  return { digestsCreated, digestOverflow };
 }
 
 const docUpkeep = defineOp({
   name: "doc.upkeep",
-  summary:
-    "Run wiki upkeep (dormancy, staleness, lint, budgeted model suggestions or agent fallback, daily digest).",
+  summary: "Run the nightly memory upkeep now.",
   kind: "write",
   input: z.strictObject({
-    force: z
-      .boolean()
-      .optional()
-      .describe("Run again even if today's pass already ran."),
-    adoptPlaybook: slug
-      .optional()
-      .describe(
-        "Propose converting an existing free-text how-to page into a structured playbook suggestion.",
-      ),
+    force: z.boolean().optional().describe("Run again today."),
   }),
-  async handler(ctx, { force, adoptPlaybook }) {
-    return runMemoryUpkeep(ctx, {
-      scheduled: false,
-      force: !!force,
-      adoptPlaybook,
-    });
+  async handler(ctx, { force }) {
+    human(ctx);
+    return runMemoryUpkeep(ctx, { force: !!force });
   },
 });
 
-// ---- Batch knowledge & meeting intake under review (up to 1000 items) ----
+// ---- Intake of old knowledge under review ----
 
 const importFactSchema = z.strictObject({
-  page: z
-    .string()
-    .trim()
-    .min(1)
-    .max(140)
-    .optional()
-    .describe("Target page slug or proposed title (digest reader field)."),
-  doc: slug.optional().describe("Target page slug if known."),
-  title: title.max(140).optional().describe("Existing or proposed page title."),
-  project: projectRef.optional().describe("Optional project slug."),
-  entityType: z.string().trim().max(40).optional(),
-  kind: z
-    .string()
-    .trim()
-    .max(40)
-    .optional()
-    .describe(
-      "Entry kind (note, decision, learning, correction; other labels map cleanly).",
-    ),
-  text: z.string().trim().min(1).max(1500).describe("Candidate fact text."),
-  source: z
-    .string()
-    .trim()
-    .min(1)
-    .max(200)
-    .describe("Origin of the fact (thread ID, transcript, meeting, link)."),
-  sourceRef: z.string().trim().max(300).optional(),
-  date: z
-    .string()
-    .trim()
-    .max(64)
-    .optional()
-    .describe("YYYY-MM-DD or ISO timestamp (digest reader field)."),
-  at: datetime.optional().describe("ISO timestamp of the fact."),
-  quote: z
-    .string()
-    .trim()
-    .max(500)
-    .optional()
-    .describe("Verbatim supporting quote."),
-  saidBy: z.string().trim().max(120).optional().describe("Speaker/author."),
-  said_by: z.string().trim().max(120).optional().describe("Alias for saidBy."),
-  status: z
-    .string()
-    .trim()
-    .max(40)
-    .optional()
-    .describe("Candidate status label."),
-  confidence: z
-    .number()
-    .min(0)
-    .max(1)
-    .describe("Extraction confidence between 0 and 1."),
-  standMd: z.string().max(1800).optional(),
-  agentNotes: z.string().max(4000).optional(),
-});
-
-const importStandSuggestionSchema = z.strictObject({
-  page: z.string().trim().min(1).max(140).optional(),
   doc: slug.optional(),
   title: title.max(140).optional(),
-  standMd: z.string().max(1800).optional(),
-  agentNotes: z.string().max(4000).optional(),
+  project: projectRef.optional(),
+  kind: z.enum(["note", "decision", "learning", "correction"]).optional(),
+  ...verlaufFields,
+  at: z.string().trim().max(64).optional(),
+  confidence: z.number().min(0).max(1),
+  standMd: z.string().optional(),
+});
+
+const importStandSchema = z.strictObject({
+  doc: slug.optional(),
+  title: title.max(140).optional(),
+  standMd: z.string(),
   reason: z.string().trim().max(300).optional(),
 });
 
@@ -1686,65 +1321,42 @@ const importTaskSchema = z.strictObject({
   title: title.max(120),
   body: z.string().max(800).optional(),
   project: projectRef.optional(),
-  assignee: actorRef.nullable().optional(),
-  weight: z.enum(s.weight.enumValues).optional(),
   dueOn: date.optional(),
-  quote: z.string().trim().max(500).optional(),
 });
 
-function normalizeEntryKind(
-  raw?: string,
-): (typeof s.docEntryKind.enumValues)[number] {
-  if (!raw) return "note";
-  const k = raw.toLowerCase();
-  if (k === "decision" || k === "entscheidung") return "decision";
-  if (k === "learning" || k === "erkenntnis" || k === "lesson")
-    return "learning";
-  if (k === "correction" || k === "korrektur") return "correction";
-  return "note";
+function factTime(raw: string | undefined, fallback: string) {
+  if (!raw) return fallback;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return `${raw}T12:00:00.000Z`;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : fallback;
 }
 
-function normalizeFactTimestamp(
-  at?: string,
-  rawDate?: string,
-  fallback?: string,
-): string {
-  if (at) return at;
-  if (rawDate) {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return `${rawDate}T12:00:00.000Z`;
-    const parsed = Date.parse(rawDate);
-    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
-  }
-  return fallback ?? new Date().toISOString();
-}
-
-function normalizeMatchKey(str: string) {
-  return str
+function matchKey(text: string) {
+  return text
     .toLowerCase()
     .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[̀-ͯ]/g, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
 
 class ImportPreview extends Error {
-  constructor(readonly result: Record<string, unknown>) {
+  constructor(readonly result: unknown) {
     super("Import preview");
   }
 }
 
-async function applyMemoryImport(
-  ctx: RunContext,
-  input: {
-    label: string;
-    sourceId?: string;
-    minConfidence: number;
-    items: Array<z.output<typeof importFactSchema>>;
-    standSuggestions: Array<z.output<typeof importStandSuggestionSchema>>;
-    tasks: Array<z.output<typeof importTaskSchema>>;
-  },
-) {
-  const vis = memoryVisibility(ctx.actor);
+type ImportInput = {
+  label: string;
+  sourceId?: string;
+  minConfidence: number;
+  items: z.output<typeof importFactSchema>[];
+  standSuggestions: z.output<typeof importStandSchema>[];
+  tasks: z.output<typeof importTaskSchema>[];
+};
+
+async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
+  const settings = await getMemorySettings(ctx);
   const now = stamp(ctx);
   const stats: s.MemoryImportStats = {
     total: input.items.length,
@@ -1757,389 +1369,215 @@ async function applyMemoryImport(
     draftTasks: 0,
   };
   const sidecar: s.MemoryImportSidecarItem[] = [];
-  const batchRow = await ctx.audit.insert("memory_import", {
+  const batch = await ctx.audit.insert("memory_import", {
     actorId: ctx.actor.id,
     label: input.label,
     sourceId: input.sourceId ?? null,
     stats,
     sidecar,
   });
-
-  // Preload visible docs & existing entry fingerprints so 500-1000 item batches run in < 1s.
-  const allVisibleDocs = await ctx.db
-    .select()
-    .from(s.doc)
-    .where(and(vis.canSeeDoc(), isNull(s.doc.archivedAt)));
-
-  const docBySlug = new Map<string, typeof s.doc.$inferSelect>();
-  const docByNormTitle = new Map<string, typeof s.doc.$inferSelect>();
-  for (const d of allVisibleDocs) {
-    docBySlug.set(d.slug.toLowerCase(), d);
-    docByNormTitle.set(normalizeMatchKey(d.title), d);
-    for (const a of d.aliases ?? []) {
-      docBySlug.set(a.toLowerCase(), d);
-      docByNormTitle.set(normalizeMatchKey(a), d);
-    }
-  }
-
-  const existingEntries = allVisibleDocs.length
-    ? await ctx.db
-        .select({ docId: s.docEntry.docId, text: s.docEntry.text })
-        .from(s.docEntry)
-        .where(
-          and(
-            inArray(
-              s.docEntry.docId,
-              allVisibleDocs.map((d) => d.id),
-            ),
-            ne(s.docEntry.reviewState, "rejected"),
-          ),
-        )
-    : [];
-  const existingKeys = new Set<string>(
-    existingEntries.map((e) => `${e.docId}::${normalizeMatchKey(e.text)}`),
-  );
-
-  const projectCache = new Map<string, typeof s.project.$inferSelect>();
-  const resolveProject = async (ref?: string) => {
-    if (!ref) return null;
-    const hit = projectCache.get(ref);
-    if (hit) return hit;
-    const proj = await getProject(ctx, ref);
-    projectCache.set(ref, proj);
-    return proj;
-  };
-
-  const matchedDocIds = new Set<string>();
-  const touchedDocIds = new Set<string>();
-  const pageReports = new Map<
+  const byKey = new Map<string, Doc>();
+  const matched = new Set<string>();
+  const pages = new Map<
     string,
     { slug: string; title: string; draft: boolean; entries: number }
   >();
+  const seenFacts = new Set<string>();
 
-  const findOrCreateTarget = async (spec: {
+  const target = async (spec: {
     doc?: string;
-    page?: string;
     title?: string;
     project?: string;
     entityType?: string;
     standMd?: string;
-    agentNotes?: string;
   }) => {
-    const slugKey = (spec.doc ?? spec.page)?.toLowerCase();
-    if (slugKey && docBySlug.has(slugKey))
-      return docBySlug.get(slugKey) ?? null;
-
-    const titleRaw = spec.title ?? spec.page ?? spec.doc;
-    if (!titleRaw) validation("Each import item needs page, doc, or title.");
-
-    const norm = normalizeMatchKey(titleRaw);
-    if (docByNormTitle.has(norm)) return docByNormTitle.get(norm) ?? null;
-
-    // Fallback to pg_trgm duplicate check only when no explicit distinct slug was given.
-    if (!slugKey || !/^[a-z0-9][a-z0-9-]*$/.test(slugKey)) {
+    const name = spec.title ?? spec.doc;
+    if (!name) validation("Each item needs doc or title.");
+    const key = spec.doc ? `slug:${spec.doc}` : `title:${matchKey(name)}`;
+    const cached = byKey.get(key);
+    if (cached) return cached;
+    let doc = spec.doc ? await resolveDocBySlugOrAlias(ctx, spec.doc) : null;
+    if (!doc) {
       const dup = await findDuplicateDoc(ctx, {
-        title: titleRaw,
+        title: name,
         standMd: spec.standMd,
       });
-      if (dup) {
-        const hit = docBySlug.get(dup.slug.toLowerCase());
-        if (hit) {
-          docByNormTitle.set(norm, hit);
-          return hit;
-        }
-      }
+      if (dup)
+        [doc] = await ctx.db.select().from(s.doc).where(eq(s.doc.id, dup.id));
     }
-
-    const project = await resolveProject(spec.project);
-    const docSlug = await freeDocSlug(
-      ctx,
-      slugKey && /^[a-z0-9][a-z0-9-]*$/.test(slugKey) ? slugKey : titleRaw,
-    );
-    const ownerId =
-      ctx.actor.kind === "agent" && ctx.actor.ownerId
-        ? ctx.actor.ownerId
-        : ctx.actor.id;
-    const created = await ctx.audit.insert("doc", {
-      slug: docSlug,
-      title: titleRaw,
-      kind: "entity",
-      entityType: spec.entityType ?? null,
-      projectId: project?.id ?? null,
-      ownerId,
-      draft: true,
-      standMd: spec.standMd ?? null,
-      standUpdatedAt: spec.standMd ? now : null,
-      standUpdatedBy: spec.standMd ? ctx.actor.id : null,
-      agentNotes: spec.agentNotes ?? null,
-      agentNotesUpdatedAt: spec.agentNotes ? now : null,
-      agentNotesUpdatedBy: spec.agentNotes ? ctx.actor.id : null,
-      bodyMd: "",
-      importId: batchRow.id,
-      createdBy: ctx.actor.id,
-      updatedBy: ctx.actor.id,
-      updatedAt: now,
-    });
-    await ctx.audit.insert("doc_version", {
-      docId: created.id,
-      title: created.title,
-      standMd: created.standMd,
-      agentNotes: created.agentNotes,
-      bodyMd: created.bodyMd,
-      actorId: ctx.actor.id,
-      at: now,
-    });
-    docBySlug.set(created.slug.toLowerCase(), created);
-    docByNormTitle.set(norm, created);
-    stats.draftPages++;
-    return created;
+    if (doc?.archivedAt) doc = null;
+    if (doc) {
+      if (doc.importId !== batch.id) matched.add(doc.id);
+    } else {
+      const project = spec.project ? await getProject(ctx, spec.project) : null;
+      checkDocPatch(ctx, { title: name, standMd: spec.standMd }, settings);
+      doc = await insertMemoryDoc(
+        ctx,
+        {
+          slug: await freeDocSlug(ctx, spec.doc ?? name),
+          title: name,
+          kind: "entity",
+          entityType: spec.entityType ?? null,
+          projectId: project?.id ?? null,
+          standMd: spec.standMd ?? null,
+          bodyMd: "",
+          importId: batch.id,
+        },
+        settings,
+        { draft: true },
+      );
+      stats.draftPages++;
+    }
+    byKey.set(key, doc);
+    return doc;
   };
 
-  // Optional server-side sorting of unsorted candidates (missing page/doc/title) when model & budget are available.
-  const unsortedIndexes = input.items
-    .map((item, idx) =>
-      item.confidence >= input.minConfidence &&
-      !item.doc &&
-      !item.page &&
-      !item.title
-        ? idx
-        : -1,
-    )
-    .filter((i) => i >= 0);
-  if (unsortedIndexes.length > 0) {
-    const settings = await getMemorySettings(ctx);
-    const assistant =
-      ctx.memoryAssistant !== undefined
-        ? ctx.memoryAssistant
-        : createMemoryAssistant(process.env);
-    const budget = await getMonthlyModelBudget(ctx, settings);
-    if (assistant && !budget.exhausted) {
-      const sorted = await assistant.sortIntakeCandidates({
-        existingPages: allVisibleDocs.slice(0, 80).map((d) => ({
-          slug: d.slug,
-          title: d.title,
-          aliases: d.aliases ?? [],
-          entityType: d.entityType,
-        })),
-        candidates: unsortedIndexes.slice(0, 50).map((idx) => ({
-          index: idx,
-          page: input.items[idx].page,
-          text: input.items[idx].text,
-          source: input.items[idx].source,
-        })),
-      });
-      await ctx.db.insert(s.memoryModelUsage).values({
-        monthBerlin: berlinDay(ctx.now).slice(0, 7),
-        job: "intake_sort",
-        model: sorted.usage.model,
-        inputTokens: sorted.usage.inputTokens,
-        outputTokens: sorted.usage.outputTokens,
-        costCents: sorted.usage.costCents,
-      });
-      for (const a of sorted.assignments) {
-        const item = input.items[a.index];
-        if (!item) continue;
-        if (a.slug) item.doc = a.slug;
-        else if (a.proposedTitle) item.title = a.proposedTitle;
-      }
-    }
-  }
-
   for (const item of input.items) {
+    guardMemoryText(ctx, {
+      text: item.text,
+      source: item.source,
+      sourceRef: item.sourceRef,
+      quote: item.quote,
+      saidBy: item.saidBy,
+    });
     if (item.confidence < input.minConfidence) {
       stats.lowConfidence++;
       sidecar.push({
-        doc: item.doc ?? item.page,
-        title: item.title ?? item.page,
+        doc: item.doc,
+        title: item.title,
         text: item.text,
         source: item.source,
-        at: item.at ?? item.date,
+        at: item.at,
         confidence: item.confidence,
-        reason: `Below confidence threshold (${item.confidence} < ${input.minConfidence})`,
+        reason: `confidence ${item.confidence} < ${input.minConfidence}`,
       });
       continue;
     }
-    checkAgentMemorySafety(ctx, item.text, "verlauf");
-    checkAgentMemorySafety(ctx, item.standMd, "stand");
-    checkAgentMemorySafety(ctx, item.agentNotes, "agentNotes");
-
-    const target = await findOrCreateTarget(item);
-    if (!target) continue;
-    if (!target.importId || target.importId !== batchRow.id) {
-      matchedDocIds.add(target.id);
+    const doc = await target(item);
+    const fact = `${doc.id}:${matchKey(item.text)}`;
+    if (!seenFacts.size) {
+      // Facts already on the touched pages; loaded lazily per page below.
     }
-
-    const dedupeKey = `${target.id}::${normalizeMatchKey(item.text)}`;
-    if (existingKeys.has(dedupeKey)) {
+    if (seenFacts.has(fact)) {
       stats.droppedDuplicates++;
       continue;
     }
-
-    existingKeys.add(dedupeKey);
+    const [existing] = await ctx.db
+      .select({ id: s.docEntry.id })
+      .from(s.docEntry)
+      .where(
+        and(
+          eq(s.docEntry.docId, doc.id),
+          inArray(s.docEntry.reviewState, ["accepted", "pending"]),
+          sql`lower(trim(${s.docEntry.text})) = lower(trim(${item.text}))`,
+        ),
+      )
+      .limit(1);
+    seenFacts.add(fact);
+    if (existing) {
+      stats.droppedDuplicates++;
+      continue;
+    }
     await ctx.audit.insert("doc_entry", {
-      docId: target.id,
-      at: normalizeFactTimestamp(item.at, item.date, now),
-      kind: normalizeEntryKind(item.kind),
+      docId: doc.id,
+      at: factTime(item.at, now),
+      kind: item.kind ?? "note",
       text: item.text,
       source: item.source,
       sourceRef: item.sourceRef ?? null,
       quote: item.quote ?? null,
-      saidBy: item.saidBy ?? item.said_by ?? null,
-      status: item.status ?? null,
+      saidBy: item.saidBy ?? null,
       confidence: item.confidence,
       reviewState: "pending",
-      importId: batchRow.id,
+      importId: batch.id,
       actorId: ctx.actor.id,
     });
     stats.filed++;
-    touchedDocIds.add(target.id);
-    const prev = pageReports.get(target.slug);
-    pageReports.set(target.slug, {
-      slug: target.slug,
-      title: target.title,
-      draft: target.draft,
-      entries: (prev?.entries ?? 0) + 1,
+    const page = pages.get(doc.slug);
+    pages.set(doc.slug, {
+      slug: doc.slug,
+      title: doc.title,
+      draft: doc.draft,
+      entries: (page?.entries ?? 0) + 1,
     });
   }
 
-  // Stage Stand/agentNotes suggestions belonging to this import batch.
-  for (const prop of input.standSuggestions) {
-    if (!prop.standMd && !prop.agentNotes) continue;
-    const target = await findOrCreateTarget({
-      doc: prop.doc,
-      page: prop.page,
-      title: prop.title,
-    });
-    if (!target) continue;
+  for (const proposal of input.standSuggestions) {
+    const doc = await target(proposal);
+    if (doc.importId === batch.id) continue;
     await createDocSuggestion(
       ctx,
-      target,
-      {
-        ...(prop.standMd !== undefined ? { standMd: prop.standMd } : {}),
-        ...(prop.agentNotes !== undefined
-          ? { agentNotes: prop.agentNotes }
-          : {}),
-      },
-      prop.reason ?? `Import: ${input.label}`,
-      batchRow.id,
+      doc,
+      { standMd: proposal.standMd },
+      proposal.reason ?? `Import: ${input.label}`,
+      { importId: batch.id },
     );
     stats.standSuggestions = (stats.standSuggestions ?? 0) + 1;
   }
 
-  // Stage proposed draft tasks (e.g. from meeting transcript intake).
-  const createdTaskNums: number[] = [];
+  const taskNums: number[] = [];
   for (const t of input.tasks) {
     const task = await createTask(
       ctx,
-      {
-        title: t.title,
-        body: t.body ?? (t.quote ? `„${t.quote}“` : undefined),
-        project: t.project,
-        assignee: t.assignee,
-        weight: t.weight ?? "easy",
-        dueOn: t.dueOn,
-        status: "draft",
-      },
+      { ...t, weight: "easy", status: "draft" },
       input.sourceId ? { id: input.sourceId, draft: true } : undefined,
     );
-    await ctx.audit.update("task", task, { importId: batchRow.id });
-    createdTaskNums.push(task.num);
+    await ctx.audit.update("task", task, { importId: batch.id });
+    taskNums.push(task.num);
     stats.draftTasks = (stats.draftTasks ?? 0) + 1;
   }
 
-  // Mark linked meeting source as processed by this import batch.
   if (input.sourceId) {
-    const [src] = await ctx.db
+    const [source] = await ctx.db
       .select()
       .from(s.source)
-      .where(eq(s.source.id, input.sourceId))
-      .limit(1);
-    if (src) {
-      await ctx.audit.update("source", src, {
-        status: "ready",
-        meta: {
-          ...(src.meta ?? {}),
-          awaitingIntake: false,
-          importId: batchRow.id,
-        },
+      .where(eq(s.source.id, input.sourceId));
+    if (source)
+      await ctx.audit.update("source", source, {
+        meta: { ...source.meta, awaitingIntake: false, importId: batch.id },
       });
-    }
   }
-
-  stats.matchedPages = matchedDocIds.size;
-  await ctx.audit.update("memory_import", batchRow, { stats, sidecar });
-  for (const docId of touchedDocIds) await syncDocLinks(ctx, docId);
-
+  stats.matchedPages = matched.size;
+  await ctx.audit.update("memory_import", batch, { stats, sidecar });
+  for (const doc of byKey.values()) await syncDocLinks(ctx, doc.id);
   return {
-    importId: batchRow.id,
+    importId: batch.id,
     label: input.label,
-    sourceId: input.sourceId ?? null,
     stats,
     sidecarCount: sidecar.length,
-    pages: [...pageReports.values()],
-    tasks: createdTaskNums,
+    pages: [...pages.values()],
+    tasks: taskNums,
   };
 }
 
 const docImport = defineOp({
   name: "doc.import",
-  summary:
-    "Import a batch of candidate facts (and optional Stand suggestions / draft tasks from meetings) for page-by-page review.",
+  summary: "Import facts for review, as one revertable batch.",
   kind: "write",
   input: z.strictObject({
-    label: z
-      .string()
-      .trim()
-      .min(1)
-      .max(120)
-      .describe("Short label for this import batch or meeting."),
-    sourceId: recordId
-      .optional()
-      .describe(
-        "Optional source UUID (e.g. meeting transcript from source.ingest).",
-      ),
-    dryRun: z
-      .boolean()
-      .optional()
-      .describe("Preview matching and dedupe without saving."),
-    minConfidence: z
-      .number()
-      .min(0)
-      .max(1)
-      .optional()
-      .describe(
-        "Facts below this confidence go to the sidecar only (default 0.7).",
-      ),
-    items: z
-      .array(importFactSchema)
-      .max(1000)
-      .default([])
-      .describe(
-        "Up to 1000 candidate facts to match, dedupe and stage for review.",
-      ),
-    standSuggestions: z
-      .array(importStandSuggestionSchema)
-      .max(50)
-      .optional()
-      .describe(
-        "Optional Stand / agentNotes proposals to review with this batch.",
-      ),
-    tasks: z
-      .array(importTaskSchema)
-      .max(50)
-      .optional()
-      .describe("Optional proposed draft tasks (e.g. from a meeting)."),
+    label: z.string().trim().min(1).max(120),
+    sourceId: recordId.optional(),
+    dryRun: z.boolean().optional(),
+    minConfidence: z.number().min(0).max(1).optional().describe("Default 0.7."),
+    items: z.array(importFactSchema).max(1000).default([]),
+    standSuggestions: z.array(importStandSchema).max(50).optional(),
+    tasks: z.array(importTaskSchema).max(50).optional(),
   }),
   async handler(ctx, input) {
-    const items = input.items ?? [];
-    const standSuggestions = input.standSuggestions ?? [];
-    const tasks = input.tasks ?? [];
-    if (!items.length && !standSuggestions.length && !tasks.length) {
-      validation(
-        "Supply at least one fact in items, standSuggestions, or tasks.",
-      );
-    }
-    const minConfidence = input.minConfidence ?? 0.7;
+    const batch: ImportInput = {
+      label: input.label,
+      sourceId: input.sourceId,
+      minConfidence: input.minConfidence ?? 0.7,
+      items: input.items,
+      standSuggestions: input.standSuggestions ?? [],
+      tasks: input.tasks ?? [],
+    };
+    if (
+      !batch.items.length &&
+      !batch.standSuggestions.length &&
+      !batch.tasks.length
+    )
+      validation("Supply items, standSuggestions or tasks.");
     if (input.dryRun) {
       try {
         await ctx.db.transaction(async (db) => {
@@ -2150,57 +1588,37 @@ const docImport = defineOp({
             op: "doc.import",
           });
           throw new ImportPreview(
-            await applyMemoryImport(
-              { ...ctx, db, audit },
-              {
-                label: input.label,
-                sourceId: input.sourceId,
-                minConfidence,
-                items,
-                standSuggestions,
-                tasks,
-              },
-            ),
+            await applyMemoryImport({ ...ctx, db, audit }, batch),
           );
         });
       } catch (error) {
-        if (error instanceof ImportPreview) {
-          return { dryRun: true, ...error.result, eventId: null };
-        }
+        if (error instanceof ImportPreview)
+          return {
+            dryRun: true,
+            ...(error.result as Awaited<ReturnType<typeof applyMemoryImport>>),
+          };
         throw error;
       }
-      throw new Error("Missing import preview result.");
     }
-    const result = await applyMemoryImport(ctx, {
-      label: input.label,
-      sourceId: input.sourceId,
-      minConfidence,
-      items,
-      standSuggestions,
-      tasks,
-    });
-    const ev = await ctx.audit.flush(
+    const result = await applyMemoryImport(ctx, batch);
+    const event = await ctx.audit.flush(
       `Imported knowledge batch "${input.label}".`,
     );
-    if (ev) {
+    if (event)
       await ctx.db
         .update(s.memoryImport)
-        .set({ eventId: ev.id })
+        .set({ eventId: event.id })
         .where(eq(s.memoryImport.id, result.importId));
-    }
-    return { dryRun: false, ...result, eventId: ev?.id ?? null };
+    return { dryRun: false, ...result };
   },
 });
 
 const docImportList = defineOp({
   name: "doc.import_list",
-  summary:
-    "List knowledge import batches and their pending items grouped by page.",
+  summary: "List import batches by page.",
   kind: "read",
   input: z.strictObject({
-    importId: recordId
-      .optional()
-      .describe("Inspect one specific import batch."),
+    importId: recordId.optional(),
     includeReverted: z.boolean().optional(),
     limit,
   }),
@@ -2213,7 +1631,6 @@ const docImportList = defineOp({
         label: s.memoryImport.label,
         sourceId: s.memoryImport.sourceId,
         actor: s.actor.handle,
-        eventId: s.memoryImport.eventId,
         stats: s.memoryImport.stats,
         sidecar: s.memoryImport.sidecar,
         revertedAt: s.memoryImport.revertedAt,
@@ -2228,15 +1645,13 @@ const docImportList = defineOp({
       )
       .orderBy(desc(s.memoryImport.createdAt))
       .limit(limit ?? 20);
-
     if (!batches.length) return [];
-    const batchIds = batches.map((b) => b.id);
-    const [entries, suggestions, batchTasks] = await Promise.all([
+    const ids = batches.map((b) => b.id);
+    const [entries, suggestions, tasks] = await Promise.all([
       ctx.db
         .select({
           id: s.docEntry.id,
           importId: s.docEntry.importId,
-          docId: s.doc.id,
           docSlug: s.doc.slug,
           docTitle: s.doc.title,
           docDraft: s.doc.draft,
@@ -2245,16 +1660,14 @@ const docImportList = defineOp({
           kind: s.docEntry.kind,
           text: s.docEntry.text,
           source: s.docEntry.source,
-          sourceRef: s.docEntry.sourceRef,
           quote: s.docEntry.quote,
           saidBy: s.docEntry.saidBy,
-          status: s.docEntry.status,
           confidence: s.docEntry.confidence,
           reviewState: s.docEntry.reviewState,
         })
         .from(s.docEntry)
         .innerJoin(s.doc, eq(s.doc.id, s.docEntry.docId))
-        .where(and(inArray(s.docEntry.importId, batchIds), vis.canSeeDoc()))
+        .where(and(inArray(s.docEntry.importId, ids), vis.canSeeDoc()))
         .orderBy(s.doc.title, desc(s.docEntry.at)),
       ctx.db
         .select({
@@ -2263,19 +1676,15 @@ const docImportList = defineOp({
           docSlug: s.doc.slug,
           docTitle: s.doc.title,
           standMd: s.docSuggestion.standMd,
-          agentNotes: s.docSuggestion.agentNotes,
           reason: s.docSuggestion.reason,
           resolvedAt: s.docSuggestion.resolvedAt,
           resolution: s.docSuggestion.resolution,
         })
         .from(s.docSuggestion)
         .innerJoin(s.doc, eq(s.doc.id, s.docSuggestion.docId))
-        .where(
-          and(inArray(s.docSuggestion.importId, batchIds), vis.canSeeDoc()),
-        ),
+        .where(and(inArray(s.docSuggestion.importId, ids), vis.canSeeDoc())),
       ctx.db
         .select({
-          id: s.task.id,
           importId: s.task.importId,
           num: s.task.num,
           title: s.task.title,
@@ -2284,13 +1693,9 @@ const docImportList = defineOp({
         })
         .from(s.task)
         .leftJoin(s.project, eq(s.project.id, s.task.projectId))
-        .where(and(inArray(s.task.importId, batchIds), vis.canSeeTask())),
+        .where(and(inArray(s.task.importId, ids), vis.canSeeTask())),
     ]);
-
     return batches.map((batch) => {
-      const batchEntries = entries.filter((e) => e.importId === batch.id);
-      const batchSugs = suggestions.filter((sg) => sg.importId === batch.id);
-      const tasksForBatch = batchTasks.filter((t) => t.importId === batch.id);
       const byPage = new Map<
         string,
         {
@@ -2299,129 +1704,136 @@ const docImportList = defineOp({
           draft: boolean;
           standMd: string | null;
           pendingCount: number;
-          entries: typeof batchEntries;
-          suggestions: typeof batchSugs;
+          entries: typeof entries;
+          suggestions: typeof suggestions;
         }
       >();
-      for (const e of batchEntries) {
-        const cur = byPage.get(e.docSlug) ?? {
-          slug: e.docSlug,
-          title: e.docTitle,
-          draft: e.docDraft,
-          standMd: e.docStandMd,
+      const pageOf = (
+        slug: string,
+        title: string,
+        draft = false,
+        standMd: string | null = null,
+      ) => {
+        const page = byPage.get(slug) ?? {
+          slug,
+          title,
+          draft,
+          standMd,
           pendingCount: 0,
           entries: [],
           suggestions: [],
         };
-        if (e.reviewState === "pending") cur.pendingCount++;
-        cur.entries.push(e);
-        byPage.set(e.docSlug, cur);
+        byPage.set(slug, page);
+        return page;
+      };
+      for (const e of entries.filter((e) => e.importId === batch.id)) {
+        const page = pageOf(e.docSlug, e.docTitle, e.docDraft, e.docStandMd);
+        if (e.reviewState === "pending") page.pendingCount++;
+        page.entries.push(e);
       }
-      for (const sg of batchSugs) {
-        const cur = byPage.get(sg.docSlug) ?? {
-          slug: sg.docSlug,
-          title: sg.docTitle,
-          draft: false,
-          standMd: null,
-          pendingCount: 0,
-          entries: [],
-          suggestions: [],
-        };
-        if (!sg.resolvedAt) cur.pendingCount++;
-        cur.suggestions.push(sg);
-        byPage.set(sg.docSlug, cur);
+      for (const sg of suggestions.filter((sg) => sg.importId === batch.id)) {
+        const page = pageOf(sg.docSlug, sg.docTitle);
+        if (!sg.resolvedAt) page.pendingCount++;
+        page.suggestions.push(sg);
       }
+      const list = [...byPage.values()];
       return {
         ...batch,
-        pendingTotal:
-          batchEntries.filter((e) => e.reviewState === "pending").length +
-          batchSugs.filter((sg) => !sg.resolvedAt).length,
-        pages: [...byPage.values()],
-        tasks: tasksForBatch,
+        pendingTotal: list.reduce((sum, page) => sum + page.pendingCount, 0),
+        pages: list,
+        tasks: tasks.filter((t) => t.importId === batch.id),
       };
     });
   },
 });
 
+async function getBatch(ctx: OpContext, importId: string) {
+  const [batch] = await ctx.db
+    .select()
+    .from(s.memoryImport)
+    .where(eq(s.memoryImport.id, importId));
+  const row = found(batch, "Import batch");
+  if (row.revertedAt) conflict("This import batch has already been reverted.");
+  return row;
+}
+
 const docImportReview = defineOp({
   name: "doc.import_review",
-  summary:
-    "Review imported facts page by page: accept all, reject all, or edit one entry.",
+  summary: "Review a batch page by page.",
   kind: "write",
   input: z.strictObject({
-    importId: recordId.describe("Import batch UUID."),
-    doc: slug.describe("Page slug being reviewed."),
-    decision: z
-      .enum(["accept_all", "reject_all", "accept", "reject", "edit"])
-      .describe("Review action."),
-    entryId: recordId
-      .optional()
-      .describe("Required for accept, reject, or edit of a single entry."),
-    text: z
-      .string()
-      .trim()
-      .min(1)
-      .max(1500)
-      .optional()
-      .describe("Edited text when decision is edit."),
+    importId: recordId,
+    doc: slug,
+    decision: z.enum(["accept_all", "reject_all", "accept", "reject", "edit"]),
+    entryId: recordId.optional(),
+    text: z.string().trim().min(1).max(1500).optional(),
   }),
   async handler(ctx, { importId, doc: docSlug, decision, entryId, text }) {
     human(ctx);
-    const [batch] = await ctx.db
-      .select()
-      .from(s.memoryImport)
-      .where(eq(s.memoryImport.id, importId))
-      .limit(1);
-    const foundBatch = found(batch, "Import batch");
-    if (foundBatch.revertedAt)
-      conflict("This import batch has already been reverted.");
+    await getBatch(ctx, importId);
     const doc = await getDoc(ctx, docSlug);
     const now = stamp(ctx);
-
+    const review = { reviewedBy: ctx.actor.id, reviewedAt: now };
     if (decision === "accept_all" || decision === "reject_all") {
-      const pending = await ctx.db
-        .select()
-        .from(s.docEntry)
-        .where(
-          and(
-            eq(s.docEntry.importId, importId),
-            eq(s.docEntry.docId, doc.id),
-            eq(s.docEntry.reviewState, "pending"),
+      const accept = decision === "accept_all";
+      const [pending, suggestions] = await Promise.all([
+        ctx.db
+          .select()
+          .from(s.docEntry)
+          .where(
+            and(
+              eq(s.docEntry.importId, importId),
+              eq(s.docEntry.docId, doc.id),
+              eq(s.docEntry.reviewState, "pending"),
+            ),
           ),
-        );
-      const nextState = decision === "accept_all" ? "accepted" : "rejected";
-      for (const entry of pending) {
+        ctx.db
+          .select()
+          .from(s.docSuggestion)
+          .where(
+            and(
+              eq(s.docSuggestion.importId, importId),
+              eq(s.docSuggestion.docId, doc.id),
+              isNull(s.docSuggestion.resolvedAt),
+            ),
+          ),
+      ]);
+      const ownDraft = doc.draft && doc.importId === importId;
+      if (!pending.length && !suggestions.length && !(ownDraft && accept))
+        conflict("Nothing from this batch is waiting on this page.");
+      for (const entry of pending)
         await ctx.audit.update("doc_entry", entry, {
-          reviewState: nextState,
-          reviewedBy: ctx.actor.id,
-          reviewedAt: now,
+          reviewState: accept ? "accepted" : "rejected",
+          ...review,
         });
-      }
-      if (decision === "accept_all" && doc.draft) {
-        await ctx.audit.update("doc", doc, {
-          draft: false,
-          verifiedAt: now,
-          verifiedBy: ctx.actor.id,
-          ownerId: doc.ownerId ?? ctx.actor.id,
-        });
-      } else if (
-        decision === "reject_all" &&
-        doc.draft &&
-        doc.importId === importId
-      ) {
-        await ctx.audit.update("doc", doc, { archivedAt: now });
-      }
+      // A Stand suggestion is decided by the person whose inbox it is in.
+      const mine = suggestions.filter((sg) => sg.recipientId === ctx.actor.id);
+      for (const suggestion of mine)
+        await resolveDocSuggestion(ctx, suggestion, accept);
+      if (ownDraft)
+        await ctx.audit.update(
+          "doc",
+          doc,
+          accept
+            ? {
+                draft: false,
+                verifiedAt: now,
+                verifiedBy: ctx.actor.id,
+                ownerId: doc.ownerId ?? ctx.actor.id,
+              }
+            : { archivedAt: now },
+        );
       await syncDocLinks(ctx, doc.id);
       return {
         importId,
         doc: doc.slug,
         decision,
-        updated: pending.length,
+        updated: pending.length + mine.length,
+        leftForOwner: suggestions.length - mine.length,
       };
     }
-
-    if (!entryId)
-      validation("Pass entryId for single-entry accept, reject, or edit.");
+    if (!entryId) validation("Pass entryId for accept, reject or edit.");
+    if (decision === "edit" && !text) validation("Pass text to edit a fact.");
     const [entry] = await ctx.db
       .select()
       .from(s.docEntry)
@@ -2430,125 +1842,128 @@ const docImportReview = defineOp({
           eq(s.docEntry.id, entryId),
           eq(s.docEntry.importId, importId),
           eq(s.docEntry.docId, doc.id),
+          eq(s.docEntry.reviewState, "pending"),
         ),
-      )
-      .limit(1);
-    const foundEntry = found(entry, "Imported entry");
-    if (decision === "edit" && !text)
-      validation("Pass text when decision is edit.");
-
-    const nextState = decision === "reject" ? "rejected" : "accepted";
-    await ctx.audit.update("doc_entry", foundEntry, {
-      reviewState: nextState,
-      reviewedBy: ctx.actor.id,
-      reviewedAt: now,
+      );
+    await ctx.audit.update("doc_entry", found(entry, "Pending imported fact"), {
+      reviewState: decision === "reject" ? "rejected" : "accepted",
+      ...review,
       ...(decision === "edit" && text ? { text } : {}),
     });
-    if (nextState === "accepted" && doc.draft) {
-      await ctx.audit.update("doc", doc, {
-        draft: false,
-        verifiedAt: now,
-        verifiedBy: ctx.actor.id,
-        ownerId: doc.ownerId ?? ctx.actor.id,
-      });
-    }
     await syncDocLinks(ctx, doc.id);
-    return { importId, doc: doc.slug, decision, entryId: foundEntry.id };
+    return { importId, doc: doc.slug, decision, entryId };
   },
 });
 
-const docImportRevert = defineOp({
-  name: "doc.import_revert",
-  summary: "Revert an entire knowledge import batch in one audited step.",
-  kind: "destructive",
-  positional: ["importId"],
-  input: z.strictObject({
-    importId: recordId.describe("Import batch UUID to revert."),
-  }),
-  async handler(ctx, { importId }) {
-    human(ctx);
-    const [batch] = await ctx.db
-      .select()
-      .from(s.memoryImport)
-      .where(eq(s.memoryImport.id, importId))
-      .limit(1);
-    const foundBatch = found(batch, "Import batch");
-    if (foundBatch.revertedAt)
-      conflict("This import batch has already been reverted.");
-    if (ctx.actor.role !== "owner" && foundBatch.actorId !== ctx.actor.id) {
-      forbidden("Only the importer or workspace owner can revert an import.");
+/**
+ * Reverts a batch without deleting anything: its facts are marked reverted,
+ * open suggestions closed, applied Stand changes unwound unless someone
+ * edited the field since, its draft pages archived and its draft tasks trashed.
+ */
+export async function revertImportBatch(ctx: RunContext, importId: string) {
+  const batch = await getBatch(ctx, importId);
+  if (ctx.actor.kind !== "human") forbidden("A human must revert an import.");
+  if (ctx.actor.role !== "owner" && batch.actorId !== ctx.actor.id)
+    forbidden("Only the importer or the workspace owner can revert an import.");
+  const now = stamp(ctx);
+  const touched = new Set<string>();
+  const entries = await ctx.db
+    .select()
+    .from(s.docEntry)
+    .where(
+      and(
+        eq(s.docEntry.importId, importId),
+        ne(s.docEntry.reviewState, "reverted"),
+      ),
+    );
+  for (const entry of entries) {
+    touched.add(entry.docId);
+    await ctx.audit.update("doc_entry", entry, { reviewState: "reverted" });
+  }
+  const suggestions = await ctx.db
+    .select()
+    .from(s.docSuggestion)
+    .where(eq(s.docSuggestion.importId, importId));
+  const keptLaterEdits: string[] = [];
+  for (const suggestion of suggestions) {
+    if (!suggestion.resolvedAt) {
+      await ctx.audit.update("doc_suggestion", suggestion, {
+        resolvedAt: now,
+        resolvedBy: ctx.actor.id,
+        resolution: "reverted",
+      });
+      continue;
     }
-
-    const now = stamp(ctx);
-    const entries = await ctx.db
-      .select()
-      .from(s.docEntry)
-      .where(eq(s.docEntry.importId, importId));
-    const affectedDocIds = new Set<string>();
-    for (const entry of entries) {
-      affectedDocIds.add(entry.docId);
-      await ctx.audit.remove("doc_entry", entry);
-    }
-
-    const suggestions = await ctx.db
-      .select()
-      .from(s.docSuggestion)
-      .where(eq(s.docSuggestion.importId, importId));
-    let dismissedSuggestions = 0;
-    for (const sg of suggestions) {
-      if (!sg.resolvedAt) {
-        await ctx.audit.update("doc_suggestion", sg, {
-          resolvedAt: now,
-          resolvedBy: ctx.actor.id,
-          resolution: "dismissed",
-        });
-        dismissedSuggestions++;
-      }
-    }
-
-    const batchTasks = await ctx.db
-      .select()
-      .from(s.task)
-      .where(eq(s.task.importId, importId));
-    let trashedTasks = 0;
-    for (const t of batchTasks) {
-      if (t.status !== "trash") {
-        await ctx.audit.update("task", t, {
-          status: "trash",
-          trashedAt: now,
-          updatedAt: now,
-        });
-        trashedTasks++;
-      }
-    }
-
-    const createdDocs = await ctx.db
+    if (suggestion.resolution !== "applied") continue;
+    const [doc] = await ctx.db
       .select()
       .from(s.doc)
-      .where(eq(s.doc.importId, importId));
-    let archivedDocs = 0;
-    for (const doc of createdDocs) {
-      affectedDocIds.delete(doc.id);
-      if (!doc.archivedAt) {
-        await ctx.audit.update("doc", doc, { archivedAt: now });
-        archivedDocs++;
-      }
+      .where(eq(s.doc.id, suggestion.docId));
+    if (!doc) continue;
+    const undo: Partial<typeof s.doc.$inferInsert> = {};
+    for (const key of Object.keys(suggestion.base) as (keyof DocPatch)[]) {
+      const applied =
+        key === "standSources"
+          ? (suggestion.standSources ?? [])
+          : suggestion[key];
+      if (JSON.stringify(doc[key] ?? null) === JSON.stringify(applied ?? null))
+        Object.assign(undo, { [key]: suggestion.base[key] ?? null });
+      else keptLaterEdits.push(`${doc.slug}.${key}`);
     }
-
-    await ctx.audit.update("memory_import", foundBatch, {
-      revertedAt: now,
-      revertedBy: ctx.actor.id,
+    if (Object.keys(undo).length) {
+      const updated = await ctx.audit.update("doc", doc, {
+        ...undo,
+        updatedBy: ctx.actor.id,
+        updatedAt: new Date(
+          Math.max(ctx.now.getTime(), Date.parse(doc.updatedAt) + 1),
+        ).toISOString(),
+      });
+      await versionDoc(ctx, updated);
+      touched.add(doc.id);
+    }
+  }
+  let trashedTasks = 0;
+  for (const task of await ctx.db
+    .select()
+    .from(s.task)
+    .where(and(eq(s.task.importId, importId), ne(s.task.status, "trash")))) {
+    await ctx.audit.update("task", task, {
+      status: "trash",
+      trashedAt: now,
+      updatedAt: now,
     });
-    for (const docId of affectedDocIds) await syncDocLinks(ctx, docId);
+    trashedTasks++;
+  }
+  let archivedDocs = 0;
+  for (const doc of await ctx.db
+    .select()
+    .from(s.doc)
+    .where(and(eq(s.doc.importId, importId), isNull(s.doc.archivedAt)))) {
+    await ctx.audit.update("doc", doc, { archivedAt: now });
+    archivedDocs++;
+  }
+  await ctx.audit.update("memory_import", batch, {
+    revertedAt: now,
+    revertedBy: ctx.actor.id,
+  });
+  for (const docId of touched) await syncDocLinks(ctx, docId);
+  return {
+    importId,
+    revertedEntries: entries.length,
+    archivedDocs,
+    closedSuggestions: suggestions.length,
+    trashedTasks,
+    keptLaterEdits,
+  };
+}
 
-    return {
-      importId,
-      removedEntries: entries.length,
-      archivedDocs,
-      dismissedSuggestions,
-      trashedTasks,
-    };
-  },
+const docImportRevert = defineOp({
+  name: "doc.import_revert",
+  summary: "Revert an import batch.",
+  kind: "destructive",
+  positional: ["importId"],
+  input: z.strictObject({ importId: recordId }),
+  handler: (ctx, { importId }) => revertImportBatch(ctx, importId),
 });
 
 export const memoryOps = [
