@@ -46,6 +46,7 @@ import { CommentComposer, Comments, Suggestions } from "./panel/Comments";
 import { InlineText } from "./panel/Editors";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
+import { TaskTags } from "./panel/Tags";
 import {
   type FieldKind,
   fieldLabel,
@@ -522,6 +523,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             <IconCalendar size={14} />,
           )}
         </div>
+        <TaskTags task={task} readOnly={draft} />
 
         {draft && (
           <Banner tone="draft">
