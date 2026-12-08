@@ -1,4 +1,4 @@
-import { type Db, schema } from "@zack/core";
+import { type Db, isAreaOn, schema } from "@zack/core";
 import { eq } from "drizzle-orm";
 import type { Block, SlackClient } from "./client";
 
@@ -6,6 +6,10 @@ export class RetryLater extends Error {
   constructor(readonly seconds = 3) {
     super("Retry later.");
   }
+}
+
+export async function requireSlackDelivery(db: Db) {
+  if (!(await isAreaOn(db, "slack"))) throw new RetryLater();
 }
 
 /**
@@ -24,6 +28,7 @@ export async function postOnce(
     blocks?: Block[];
   },
 ) {
+  await requireSlackDelivery(db);
   const [existing] = await db
     .select()
     .from(schema.slackPost)
@@ -46,6 +51,7 @@ export async function postOnce(
       .returning();
     if (!claimed.length) throw new RetryLater();
   }
+  await requireSlackDelivery(db);
   const ts = await client.post({
     ...message,
     metadata: { event_type: "zack_post", event_payload: { key } },
@@ -79,6 +85,7 @@ export async function once(
   channel: string,
   effect: () => Promise<unknown>,
 ) {
+  await requireSlackDelivery(db);
   const [existing] = await db
     .select()
     .from(schema.slackPost)
@@ -89,6 +96,7 @@ export async function once(
       .insert(schema.slackPost)
       .values({ key, channel })
       .onConflictDoNothing();
+  await requireSlackDelivery(db);
   const result = await effect();
   const ts = typeof result === "string" && result ? result : "done";
   await db

@@ -6,8 +6,8 @@ import { toast, undoToast } from "../ui/Toast";
 import { defaultZone } from "./model";
 
 export const timerKey = opKey("time.status", {});
-export function useTimeSettings() {
-  const config = useQuery(opQuery("time.settings", {})).data;
+export function useTimeSettings(enabled = true) {
+  const config = useQuery({ ...opQuery("time.settings", {}), enabled }).data;
   return { config, zone: config?.timezone ?? defaultZone };
 }
 const timeScopes = [

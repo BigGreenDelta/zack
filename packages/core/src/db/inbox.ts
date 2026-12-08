@@ -1,5 +1,11 @@
 import { and, eq, inArray, isNull, ne, notInArray, or } from "drizzle-orm";
+import type { AreaState } from "../area-definitions.ts";
+import { visibleInboxRecord } from "./record-areas.ts";
 import * as s from "./schema.ts";
+
+export function visibleInboxAreas(areas: AreaState) {
+  return visibleInboxRecord(areas, (field) => s.inboxItem[field]);
+}
 
 // A revert can reopen the inbox row without changing its task or suggestion.
 export function visibleInboxItems(includeIdeas = false) {

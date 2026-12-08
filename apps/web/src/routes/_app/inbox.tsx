@@ -37,6 +37,7 @@ function Inbox() {
   const all = useQuery(shellQueries.inbox).data ?? [];
   // Records are noted, not counted: only what waits for you counts.
   const items = all.filter((item) => !isTimeRecord(item));
+  const review = items.find((item) => item.reviewAreas);
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
       <PageHeader
@@ -51,7 +52,7 @@ function Inbox() {
         <PushHint unread={items.length} />
         <InboxTime items={all} />
         <RequestCards items={items} selected={r} />
-        {((!r && !items.some((item) => item.requestId)) ||
+        {((!review && !r && !items.some((item) => item.requestId)) ||
           buildCards(items).length > 0) && <CardStack items={items} />}
       </div>
     </PageColumn>

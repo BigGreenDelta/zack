@@ -94,6 +94,7 @@ const Entry = memo(function Entry({
   // by one instead). No button that can only fail.
   const canRevert =
     !reverted &&
+    (event.entity !== "workspace_area" || me.role === "owner") &&
     event.op !== "actor.provision" &&
     event.entity !== "push_subscription" &&
     event.entity !== "agent_run" &&

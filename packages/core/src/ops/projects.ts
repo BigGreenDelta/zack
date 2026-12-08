@@ -12,6 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
@@ -48,12 +49,27 @@ function publicProject<T extends Project>(project: T, money: boolean) {
   const { hourlyRateCents, budgetCents, ...values } = project;
   return { ...values, ...(money ? { hourlyRateCents, budgetCents } : {}) };
 }
-async function projectView(ctx: RunContext, project: Project) {
-  const client = project.clientId
-    ? await getClient(ctx, project.clientId)
-    : null;
+function withoutProjectTime<T extends Project>(project: T) {
   return {
-    ...publicProject(project, await isTimeOwner(ctx)),
+    ...project,
+    clientId: null,
+    billable: false,
+    hourlyRateCents: null,
+    budgetMinutes: null,
+    budgetCents: null,
+    budgetMonthly: false,
+  };
+}
+
+async function projectView(ctx: RunContext, project: Project) {
+  const time = await isAreaOn(ctx.db, "time");
+  const client =
+    time && project.clientId ? await getClient(ctx, project.clientId) : null;
+  return {
+    ...publicProject(
+      time ? project : withoutProjectTime(project),
+      time && (await isTimeOwner(ctx)),
+    ),
     url: workspaceUrl(ctx, `/projekte/${project.slug}`),
     client: client && { id: client.id, name: client.name },
   };
@@ -153,8 +169,14 @@ const list = defineOp({
         s.project.name,
       )
       .limit(limit ?? 100);
-    const money = await isTimeOwner(ctx);
-    return rows.map((row) => publicProject(row, money));
+    const time = await isAreaOn(ctx.db, "time");
+    const money = time && (await isTimeOwner(ctx));
+    return rows.map((row) =>
+      publicProject(
+        time ? row : { ...withoutProjectTime(row), client: null },
+        money,
+      ),
+    );
   },
 });
 const get = defineOp({
@@ -289,6 +311,17 @@ const create = defineOp({
   }),
   async handler(ctx, { parent, client, slug: given, color, ...values }) {
     if (
+      [
+        client,
+        values.billable,
+        values.budgetMinutes,
+        values.hourlyRateCents,
+        values.budgetCents,
+        values.budgetMonthly,
+      ].some((value) => value !== undefined)
+    )
+      requireEnabled(await readAreas(ctx.db), "time");
+    if (
       values.hourlyRateCents !== undefined ||
       values.budgetCents !== undefined
     )
@@ -334,6 +367,17 @@ const update = defineOp({
     newSlug: slug.optional().describe("New project slug."),
   }),
   async handler(ctx, { slug, newSlug, parent, client, ...values }) {
+    if (
+      [
+        client,
+        values.billable,
+        values.budgetMinutes,
+        values.hourlyRateCents,
+        values.budgetCents,
+        values.budgetMonthly,
+      ].some((value) => value !== undefined)
+    )
+      requireEnabled(await readAreas(ctx.db), "time");
     if (
       values.hourlyRateCents !== undefined ||
       values.budgetCents !== undefined
