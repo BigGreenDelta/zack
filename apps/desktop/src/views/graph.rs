@@ -77,6 +77,10 @@ impl State {
         tx.focus("graph-link-search", true);
     }
 
+    pub fn graph_picker_open(&self) -> bool {
+        self.graph.editor.is_some()
+    }
+
     pub fn close_graph_editor(&mut self, tx: &mut Tx) -> bool {
         if self.graph.editor.take().is_none() {
             return false;

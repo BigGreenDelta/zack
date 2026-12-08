@@ -258,11 +258,26 @@ impl State {
 
     pub fn project_column(&mut self, side: &'static str, tx: &mut Tx) {
         let tasks = self.model.tasks();
-        if let Some(index) = tasks.iter().position(|t| t.side.as_deref() == Some(side)) {
+        if let Some(index) = tasks.iter().position(|t| t.side.as_deref().unwrap_or("produkt") == side) {
             let key = tasks[index].row_key();
             self.model.selected = index;
-            tx.focus(key, true);
+            tx.blur();
+            tx.scroll_into_view(key);
         }
+    }
+
+    pub fn select_project_task(&mut self, delta: isize, tx: &mut Tx) {
+        let tasks = self.model.tasks();
+        let Some(current) = tasks.get(self.model.selected) else { return };
+        let side = current.side.as_deref().unwrap_or("produkt");
+        let indices: Vec<_> = tasks.iter().enumerate()
+            .filter(|(_, t)| t.side.as_deref().unwrap_or("produkt") == side)
+            .map(|(index, _)| index).collect();
+        let index = indices.iter().position(|i| *i == self.model.selected).unwrap_or(0);
+        let next = indices[index.saturating_add_signed(delta).min(indices.len() - 1)];
+        let key = tasks[next].row_key();
+        self.model.selected = next;
+        tx.scroll_into_view(key);
     }
 
     pub fn move_project_row(&mut self, delta: isize, tx: &mut Tx) {
@@ -283,7 +298,9 @@ impl State {
             |index| index.saturating_add_signed(delta).min(rows.len() - 1),
         );
         self.projects.selected = Some(rows[index].slug.clone());
-        tx.focus(format!("project-open-{}", rows[index].slug), true);
+        let key = format!("project-open-{}", rows[index].slug);
+        tx.focus(&key, true);
+        tx.scroll_into_view(key);
     }
 }
 
