@@ -85,6 +85,7 @@ export function permits(
 export const browserOnly: ReadonlySet<string> = new Set([
   "connection.request",
   "connection.decide",
+  "connection.pair",
 ]);
 
 /**

@@ -26,6 +26,7 @@ type Connection = {
   lastUsedAt: string | null;
   expiresAt: string | null;
   capabilities: string[];
+  workFrom: "owner" | "anyone";
 };
 
 /** Fits three segments at 390 px; the full wording is the tooltip. */
@@ -98,6 +99,26 @@ export function Connections() {
                   run(op("connection.update", { id: row.id, capabilities }))
                 }
               />
+              {/* Shared work is a choice of the agent's person, never a default. */}
+              <label className="mt-2 flex min-h-10 cursor-pointer items-center gap-2 text-meta text-text-2">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-[var(--color-strom)]"
+                  checked={row.workFrom === "anyone"}
+                  onChange={(event) =>
+                    void run(
+                      op("connection.update", {
+                        id: row.id,
+                        workFrom: event.target.checked ? "anyone" : "owner",
+                      }),
+                      event.target.checked
+                        ? `@${row.agent} startet auch Aufgaben von anderen`
+                        : `@${row.agent} startet nur deine Aufgaben`,
+                    )
+                  }
+                />
+                Startet auch Aufgaben, die andere ihm zuweisen
+              </label>
             </div>
             <div className="flex w-full items-center gap-2 sm:w-auto">
               <fieldset className="contents">

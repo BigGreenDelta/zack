@@ -247,7 +247,7 @@ type Actor = {
 export class PairingRefused extends Error {}
 
 /**
- * Exchanges a copied prompt's pairing code (`/a/zp_…`) for this
+ * Exchanges a copied prompt's pairing code for this
  * installation's connection: one request, no browser, nothing to type.
  * Never retried: a second use of a code ends the first connection.
  */
@@ -307,6 +307,22 @@ export async function login(options: {
   const url = normalizeUrl(
     options.url ?? process.env.ZACK_URL ?? saved.url ?? "",
   );
+  // Only a live agent connection counts as connected. A person's own
+  // sign-in (a token) stays untouched: the agent gets its own profile, which
+  // the MCP bridge and the runner then use.
+  let existing = await currentConnection(url);
+  const personal =
+    !!process.env.ZACK_TOKEN || !!process.env.ZACK_TOKEN_FILE || !!saved.token;
+  if (personal || (existing && !existing.actor.connection?.id)) {
+    if (profile() === "default") {
+      process.env.ZACK_PROFILE = "agent";
+      delete process.env.ZACK_TOKEN;
+      delete process.env.ZACK_TOKEN_FILE;
+      saved = await readProfile();
+      existing = await currentConnection(url);
+    }
+    if (!existing?.actor.connection?.id) existing = null;
+  }
   if (options.start || options.can?.length) {
     const same = saved.url === url;
     saved = {
@@ -319,10 +335,7 @@ export async function login(options: {
     };
     await writeProfile(saved);
   }
-  if (!options.restart) {
-    const existing = await currentConnection(url);
-    if (existing) return { ...existing, already: true };
-  }
+  if (existing && !options.restart) return { ...existing, already: true };
   const installed = runningHarness()
     ? []
     : await detectHarnesses().catch(() => []);
@@ -784,7 +797,8 @@ export async function finishConnect(
   try {
     const result = await update(url);
     cli.version = result.version;
-    if (result.command) cli.note = `Update with: ${result.command}`;
+    if (result.note) cli.note = result.note;
+    else if (result.command) cli.note = `Update with: ${result.command}`;
     else if (result.updated) cli.note = `Updated to ${result.version}.`;
   } catch (error) {
     cli.note =
@@ -871,15 +885,25 @@ export const connectFlags = (args: string[]) => {
         throw new Usage("--start takes a task (Z-12), an idea (I-3) or next.");
       options.start = start;
     } else if (flag === "--can") options.can.push(value().trim().slice(0, 80));
-    else if (flag === "--code") {
-      const code = value().trim();
-      // The whole link works too: the agent may pass what it was given.
-      const found = /zp_[A-Za-z0-9_-]{32}/.exec(code)?.[0] ?? code;
-      if (!isPairingCode(found))
-        throw new Usage("--code takes the code from the copied prompt (zp_…).");
-      options.code = found;
-    } else if (flag === "--new") options.restart = true;
+    else if (flag === "--code")
+      throw new Usage(
+        "Pass the code as ZACK_PAIRING_CODE=zp_… before the command, so it stays out of process arguments.",
+      );
+    else if (flag === "--new") options.restart = true;
     else throw new Usage(`Unknown option ${flag}.`);
+  }
+  // The pairing code comes from the environment of this one command, never
+  // from arguments (other users can list those); nothing started later
+  // inherits it.
+  const pasted = process.env.ZACK_PAIRING_CODE?.trim();
+  delete process.env.ZACK_PAIRING_CODE;
+  if (pasted) {
+    const found = /zp_[A-Za-z0-9_-]{32}/.exec(pasted)?.[0] ?? pasted;
+    if (!isPairingCode(found))
+      throw new Usage(
+        "ZACK_PAIRING_CODE takes the code from the copied prompt (zp_…).",
+      );
+    options.code = found;
   }
   return options;
 };

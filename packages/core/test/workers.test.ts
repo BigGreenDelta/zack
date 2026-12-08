@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import {
@@ -608,4 +609,60 @@ it("binds a managed claim to the exact approved repository and commit", async ()
       mode: "self",
     });
   }
+});
+
+it("runs only work its own person assigned, unless they share it", async () => {
+  const [member] = await database.db
+    .insert(schema.actor)
+    .values({ kind: "human", name: "Member", handle: "member" })
+    .returning();
+  const [personal] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      name: "Personal",
+      handle: "personal",
+      ownerId: owner.id,
+      workFrom: "owner",
+    })
+    .returning();
+  const pulse = {
+    workerId: randomUUID(),
+    machine: "laptop",
+    platform: "linux",
+    version: "fixture",
+    harnesses: ["fixture"],
+    dailyCap: 20,
+    concurrency: 1,
+    allowedDirectories: 0,
+  };
+  await callOp(ctx(personal), "worker.pulse", pulse);
+  const theirs = await callOp(ctx(member), "task.create", {
+    title: "Assigned by another member",
+    assignee: personal.handle,
+  });
+  const mine = await callOp(ctx(owner), "task.create", {
+    title: "Assigned by its person",
+    assignee: personal.handle,
+  });
+  const queued = async () =>
+    (
+      await callOp(ctx(personal, 1), "worker.queue", {
+        workerId: pulse.workerId,
+      })
+    ).tasks.map((task) => task.num);
+  expect(await queued()).toEqual([mine.num]);
+  await expect(
+    callOp(ctx(personal, 1), "run.start", {
+      task: theirs.num,
+      executor: "fixture",
+      runner: pulse.workerId,
+      workerId: pulse.workerId,
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await database.db
+    .update(schema.actor)
+    .set({ workFrom: "anyone" })
+    .where(eq(schema.actor.id, personal.id));
+  expect((await queued()).sort()).toEqual([mine.num, theirs.num].sort());
 });

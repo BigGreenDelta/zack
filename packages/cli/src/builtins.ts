@@ -1,7 +1,7 @@
 export const builtins = {
   connect: {
     usage:
-      "connect [--url <origin>] [--code zp_…] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--new] [--no-runner]",
+      "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--new] [--no-runner]",
     summary:
       "Connect this agent after one browser approval, then set up skill and MCP and print prime.",
     example: "zack connect --url https://zack.example.com",

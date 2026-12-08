@@ -51,6 +51,21 @@ export function humanAssignment(taskId: string | SQLWrapper) {
   )`;
 }
 
+/**
+ * An agent that takes only its person's work runs a task only when that
+ * person made the latest assignment; anyone's work is an explicit choice.
+ */
+export function ownerAllows(
+  taskId: string | SQLWrapper,
+  agentId: string | SQLWrapper,
+) {
+  return sql<boolean>`not exists (
+    select 1 from ${s.actor} ag
+    where ag.id = (${agentId})::uuid and ag.work_from = 'owner'
+      and ag.owner_id is distinct from ${latestChange(taskId, ["assigneeId", "runPreference"], sql`case when ${notInferred} then e.actor_id end`)}
+  )`;
+}
+
 export const assignmentEvent = (taskId: string | SQLWrapper) =>
   latestChange(taskId, ["assigneeId", "projectId", "runPreference"], sql`e.id`);
 
@@ -58,6 +73,7 @@ export async function assignmentScope(ctx: Pick<OpContext, "db">, task: Task) {
   const [record] = await ctx.db
     .select({
       human: humanAssignment(task.id),
+      owner: ownerAllows(task.id, s.task.assigneeId),
       scope: sql<string | null>`${assignmentEvent(task.id)}`,
     })
     .from(s.task)
@@ -168,7 +184,11 @@ export function readyTask(agentId: string | SQLWrapper) {
 }
 
 export function dispatchableTask(agentId: string | SQLWrapper) {
-  return and(readyTask(agentId), humanAssignment(s.task.id));
+  return and(
+    readyTask(agentId),
+    humanAssignment(s.task.id),
+    ownerAllows(s.task.id, agentId),
+  );
 }
 
 export async function instructionsForDispatch(
@@ -178,6 +198,7 @@ export async function instructionsForDispatch(
   const assignment = await assignmentScope(ctx, task);
   if (!assignment.human || !assignment.scope)
     return { rejected: "assignment" as const };
+  if (!assignment.owner) return { rejected: "owner" as const };
   const instructions = await runInstructions(ctx, task);
   if (
     !instructions.title &&

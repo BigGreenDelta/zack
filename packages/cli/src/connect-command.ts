@@ -1,4 +1,5 @@
 import { formatResult } from "@zack/core/output";
+import { profile } from "./client.ts";
 import {
   type connectFlags,
   finishConnect,
@@ -151,7 +152,11 @@ Never ask your human for a password, API key or code.`);
     return;
   }
   const lines = [
-    `Connected to ${report.url} as @${report.agent.handle}${access ? ` (${access})` : ""}.`,
+    `Connected to ${report.url} as @${report.agent.handle}${access ? ` (${access})` : ""}.${
+      profile() === "default"
+        ? ""
+        : ` Profile ${profile()}: the MCP server and runner use it; the sign-in already on this machine is unchanged.`
+    }`,
     `CLI ${report.cli.version}${report.cli.note ? ` · ${report.cli.note}` : ""}`,
     ...(report.skills.length
       ? report.skills.map(

@@ -45,7 +45,7 @@ type Row = {
 async function freshPrompt() {
   const made = await op("connection.pair", {});
   const prompt =
-    made.prompt ?? pairingPrompt(`${window.location.origin}/a/${made.code}`);
+    made.prompt ?? pairingPrompt(window.location.origin, made.code);
   return { prompt, paired: { id: made.id, expiresAt: made.expiresAt } };
 }
 

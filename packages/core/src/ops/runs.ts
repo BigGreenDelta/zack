@@ -333,6 +333,10 @@ async function prepareDispatch(
     conflict("A human must assign this task to the agent before it can run.");
   if (dispatch.rejected === "instructions")
     conflict("A human must write instructions before this task can run.");
+  if (dispatch.rejected === "owner")
+    conflict(
+      "This agent only runs work its own person assigned; they can allow other members' work under Agents.",
+    );
   const { instructions, scope } = dispatch;
   const instructionFields = [
     { name: "instruction-title", value: instructions.title ?? "" },
