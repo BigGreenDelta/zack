@@ -52,6 +52,7 @@ const tables = {
   file: s.file,
   push_subscription: s.pushSubscription,
   agent_run: s.agentRun,
+  worker: s.worker,
   client: s.client,
   time_settings: s.timeSettings,
   time_entry: s.timeEntry,
@@ -110,6 +111,15 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     return rest;
   }
   if (entity === "push_subscription") return { id: row.id };
+  if (entity === "agent_run") {
+    const {
+      resumeAnswer: _answer,
+      outputTail: _output,
+      turnLeaseId: _lease,
+      ...rest
+    } = row;
+    return rest;
+  }
   if (entity === "request_secret") {
     const { sealed: _sealed, ...rest } = row;
     return rest;
