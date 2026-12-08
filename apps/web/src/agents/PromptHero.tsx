@@ -26,10 +26,13 @@ export function PromptHero() {
   return (
     <section
       aria-labelledby="connect"
-      className="flex flex-col items-center gap-5 rounded-panel border border-line bg-[radial-gradient(120%_90%_at_50%_0%,rgb(255_255_255/0.045),transparent_70%)] px-6 pt-10 pb-6 text-center max-sm:px-4 max-sm:pt-8"
+      className="schimmer-ring relative flex flex-col items-center gap-5 rounded-[24px] bg-[radial-gradient(90%_70%_at_50%_0%,rgb(167_139_250/0.22),rgb(111_157_255/0.08)_55%,transparent_80%),linear-gradient(180deg,rgb(255_255_255/0.06),rgb(255_255_255/0.03))] px-6 pt-10 pb-6 text-center [--schimmer-width:1px] max-sm:px-4 max-sm:pt-8"
     >
-      <div className="flex flex-col gap-2">
-        <h2 id="connect" className="text-panel font-medium text-text">
+      <div className="relative flex flex-col gap-2">
+        <h2
+          id="connect"
+          className="text-[26px] leading-[31px] font-semibold tracking-[-0.02em] text-text"
+        >
           Einen Agent verbinden
         </h2>
         <p className="mx-auto max-w-[460px] text-body text-text-2">
@@ -46,11 +49,11 @@ export function PromptHero() {
         onClick={async () => {
           if (prompt && (await copy(prompt))) copyTick();
         }}
-        className="min-w-[200px]"
+        className="relative min-w-[200px]"
       >
         <span aria-live="polite">{copied ? "Kopiert" : "Prompt kopieren"}</span>
       </Button>
-      <pre className="w-full max-w-[620px] overflow-x-auto rounded-card border border-line bg-[#0d1015] px-4 py-3.5 text-left font-mono text-[12.5px] leading-6 whitespace-pre-wrap text-text-2 select-all">
+      <pre className="well relative w-full max-w-[620px] overflow-x-auto rounded-[16px] px-4 py-3.5 text-left font-mono text-[12.5px] leading-6 whitespace-pre-wrap text-text-2 select-all">
         {prompt ?? "\n\n"}
       </pre>
     </section>

@@ -18,7 +18,7 @@ import {
 export type NewEntry = { title: string; kind: Kind; level: Level; at: string };
 
 const field =
-  "h-9 rounded-control border border-line bg-raised px-2.5 text-meta text-text outline-none transition-[border-color,box-shadow] duration-150 hover-fine:border-line-strong focus:border-white/25 focus:ring-2 focus:ring-chrome/15";
+  "well h-9 rounded-full px-3.5 text-meta font-medium text-text outline-none focus-visible:outline-solid pointer-coarse:h-11";
 
 /**
  * Inline form for a timeline entry: title first, then kind, date and level.
@@ -68,10 +68,7 @@ export function AddEntry({
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Enter/Esc from any field of the form
-    <div
-      onKeyDown={keys}
-      className="mb-6 rounded-card border border-line-strong bg-surface p-3"
-    >
+    <div onKeyDown={keys} className="glass-tile mb-6 rounded-[18px] p-3">
       <input
         // biome-ignore lint/a11y/noAutofocus: opened on purpose to type a title
         autoFocus
@@ -81,7 +78,7 @@ export function AddEntry({
         placeholder="Was ist passiert?"
         maxLength={120}
         onChange={(event) => setTitle(event.target.value)}
-        className="h-9 w-full bg-transparent px-1 text-body text-text outline-none placeholder:text-text-3"
+        className="h-10 w-full bg-transparent px-1.5 text-title font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
       />
       <FieldMessage>{error}</FieldMessage>
       <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -95,10 +92,10 @@ export function AddEntry({
                 aria-pressed={kind === value}
                 onClick={() => setKind(value)}
                 className={cx(
-                  "press flex size-8 items-center justify-center rounded-control outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50",
+                  "press flex size-8 items-center justify-center rounded-full outline-none transition-colors duration-150 focus-visible:outline-solid pointer-coarse:size-10",
                   kind === value
-                    ? "bg-white/[0.09] text-text"
-                    : "text-text-3 hover-fine:bg-white/[0.05] hover-fine:text-text-2",
+                    ? "bg-[rgb(111_157_255/0.22)] text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]"
+                    : "text-text-3 hover-fine:bg-fill-2 hover-fine:text-text-2",
                 )}
               >
                 <KindIcon kind={value} />
@@ -118,7 +115,7 @@ export function AddEntry({
           value={level ?? defaultLevel[kind]}
           aria-label="Ebene"
           onChange={(event) => setLevel(Number(event.target.value) as Level)}
-          className={field}
+          className={cx(field, "select-field")}
         >
           {([1, 2, 3] as const).map((value) => (
             <option key={value} value={value}>

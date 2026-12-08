@@ -123,15 +123,15 @@ const Entry = memo(function Entry({
   return (
     <li
       className={cx(
-        "group relative flex items-start gap-3 rounded-card py-2.5 pr-2 pl-3.5 hover-fine:bg-white/[0.025]",
+        "group relative flex items-start gap-3 rounded-[14px] py-2.5 pr-2 pl-3.5 transition-colors duration-150 hover-fine:bg-fill-1",
         agent &&
-          "before:absolute before:top-3 before:bottom-3 before:left-0 before:w-px before:bg-chrome/30",
-        reverted && "opacity-70",
+          "before:absolute before:top-3 before:bottom-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]",
+        reverted && "opacity-[0.85]",
       )}
     >
       <span className="mt-0.5 shrink-0">
         {automatic || !actor ? (
-          <span className="flex size-6 items-center justify-center rounded-full border border-line-strong text-text-3">
+          <span className="flex size-[26px] items-center justify-center rounded-full bg-fill-2 text-text-2">
             <IconHistory size={13} />
           </span>
         ) : (
@@ -143,7 +143,7 @@ const Entry = memo(function Entry({
           <button
             type="button"
             onClick={() => onOpen(target)}
-            className="w-full text-left text-body outline-none after:absolute after:inset-0 after:rounded-card focus-visible:after:ring-2 focus-visible:after:ring-chrome/50"
+            className="w-full text-left text-body outline-none after:absolute after:inset-0 after:rounded-card focus-visible:after:outline-2 focus-visible:after:outline-strom"
           >
             {line}
           </button>
@@ -159,7 +159,7 @@ const Entry = memo(function Entry({
           aria-label={open ? "Änderung ausblenden" : "Änderung zeigen"}
           title={open ? "Änderung ausblenden" : "Änderung zeigen"}
           onClick={() => setOpen(!open)}
-          className="press relative z-10 -my-0.5 flex size-7 shrink-0 items-center justify-center rounded-control text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.06] hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+          className="press relative z-10 -my-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-9"
         >
           <IconChevron
             size={12}
@@ -345,7 +345,7 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
             aria-label={dayLabel(day, now)}
             className="[content-visibility:auto] [contain-intrinsic-size:auto_400px]"
           >
-            <h2 className="px-3.5 pb-1.5 text-eyebrow font-medium uppercase text-text-3">
+            <h2 className="px-3.5 pb-1.5 text-eyebrow font-semibold text-text-2">
               {dayLabel(day, now)}
             </h2>
             <ul className="flex flex-col gap-0.5">
@@ -399,7 +399,7 @@ export function HistoryFilter({
     (a) => !agentsOnly || a.kind === "agent",
   );
   const chip =
-    "press flex h-8 items-center gap-1.5 rounded-full border px-3 text-meta outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50";
+    "press flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-meta font-medium outline-none transition-colors duration-150 focus-visible:outline-solid pointer-coarse:h-[38px]";
   return (
     <div className="mb-6 flex flex-wrap items-center gap-2 px-3.5 max-sm:px-0">
       <button
@@ -409,8 +409,8 @@ export function HistoryFilter({
         className={cx(
           chip,
           !actor && !agentsOnly
-            ? "border-white/25 bg-white/[0.07] text-text"
-            : "border-line-strong text-text-2 hover-fine:text-text",
+            ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
+            : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:text-text",
         )}
       >
         Alle
@@ -430,11 +430,11 @@ export function HistoryFilter({
         className={cx(
           chip,
           agentsOnly
-            ? "border-white/25 bg-white/[0.07] text-text"
-            : "border-line-strong text-text-2 hover-fine:text-text",
+            ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
+            : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:text-text",
         )}
       >
-        <IconSpark size={12} className="text-chrome" />
+        <IconSpark size={12} className="text-[#b9a8ff]" />
         Nur Agents
       </button>
       <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
@@ -452,12 +452,12 @@ export function HistoryFilter({
                 onChange({ actor: on ? undefined : person.handle, agentsOnly })
               }
               className={cx(
-                "press flex size-8 items-center justify-center rounded-full outline-none transition-[opacity,background-color] duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50",
+                "press flex size-[34px] items-center justify-center rounded-full outline-none transition-[opacity,background-color,box-shadow] duration-150 focus-visible:outline-solid pointer-coarse:size-[38px]",
                 on
-                  ? "bg-white/[0.1]"
+                  ? "bg-strom/20 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
                   : actor
                     ? "opacity-45 hover-fine:opacity-100"
-                    : "hover-fine:bg-white/[0.06]",
+                    : "hover-fine:bg-fill-2",
               )}
             >
               <Avatar actor={person} size="sm" me={person.id === me.id} />

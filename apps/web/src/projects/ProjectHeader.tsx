@@ -1,15 +1,14 @@
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { type CSSProperties, useState } from "react";
 import { errorText } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
-import { useShell } from "../shell/shell-state";
 import { type Project, type Side, sideLabel, tierLabel } from "../tasks/model";
 import { ActorName, Avatar } from "../ui/Avatar";
+import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { FieldMessage, Textarea } from "../ui/Input";
-import { IconChevron, IconPlus } from "../ui/icons";
-import { MetalFill } from "../ui/Metal";
+import { IconChevron } from "../ui/icons";
 import { useProjectActions } from "./data";
 import { fade } from "./Stand";
 import { ageDays, ago, freshness, sinceLabel } from "./time";
@@ -22,8 +21,8 @@ function FocusToggle({ project }: { project: Project }) {
   return (
     <fieldset className="flex items-center gap-2">
       <legend className="sr-only">Fokus</legend>
-      <span className="text-meta text-text-3">Fokus</span>
-      <div className="flex items-center rounded-full border border-line-strong p-0.5">
+      <span className="text-meta text-text-2">Fokus</span>
+      <div className="segmented h-8 pointer-coarse:h-[38px]">
         {(["sales", "produkt"] as Side[]).map((side) => {
           const on = project.focus === side;
           return (
@@ -33,20 +32,8 @@ function FocusToggle({ project }: { project: Project }) {
               aria-pressed={on}
               title={on ? "Fokus aufheben" : `Fokus auf ${sideLabel[side]}`}
               onClick={() => void actions.setFocus(project, on ? null : side)}
-              className={cx(
-                "press flex h-6 items-center gap-1.5 rounded-full px-2.5 text-meta outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50",
-                on
-                  ? "bg-white/[0.08] text-text"
-                  : "text-text-3 hover-fine:text-text-2",
-              )}
+              className="segment px-3 outline-none focus-visible:outline-solid"
             >
-              <MetalFill
-                kind={side === "sales" ? "rose" : "gunmetal"}
-                className={cx(
-                  "size-1.5 rounded-full transition-opacity duration-150",
-                  !on && "opacity-40",
-                )}
-              />
               {sideLabel[side]}
             </button>
           );
@@ -60,7 +47,13 @@ function FocusToggle({ project }: { project: Project }) {
  * "Stand": the short, current state every agent reads before working.
  * Shows who set it and when; old text fades and says how old it is.
  */
-export function StandCard({ project }: { project: Project }) {
+export function StandCard({
+  project,
+  hue,
+}: {
+  project: Project;
+  hue?: string;
+}) {
   const actions = useProjectActions();
   const actors = useActors();
   const me = useMe();
@@ -87,12 +80,17 @@ export function StandCard({ project }: { project: Project }) {
   return (
     <section
       aria-labelledby="stand-heading"
-      className="rounded-card border border-line px-4 pt-3 pb-3.5"
+      style={{ "--h": hue } as CSSProperties}
+      className="glass-tile relative overflow-hidden rounded-[18px] px-5 pt-3.5 pb-4"
     >
-      <div className="flex h-7 items-center gap-2">
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_120%_at_0%_0%,color-mix(in_oklab,var(--h)_22%,transparent),transparent_70%)]"
+      />
+      <div className="relative flex h-7 items-center gap-2">
         <h2
           id="stand-heading"
-          className="text-eyebrow font-medium uppercase text-text-3"
+          className="text-eyebrow font-semibold text-text-2"
         >
           Stand
         </h2>
@@ -108,7 +106,7 @@ export function StandCard({ project }: { project: Project }) {
         )}
       </div>
       {editing ? (
-        <div className="mt-1">
+        <div className="relative mt-1">
           <Textarea
             autoFocus
             value={draft}
@@ -160,7 +158,7 @@ export function StandCard({ project }: { project: Project }) {
             >
               Abbrechen
             </Button>
-            <Button size="sm" onClick={save}>
+            <Button size="sm" variant="primary" onClick={save}>
               Speichern
             </Button>
           </div>
@@ -169,13 +167,13 @@ export function StandCard({ project }: { project: Project }) {
         <>
           <p
             className={cx(
-              "mt-1 max-w-[68ch] text-body whitespace-pre-line",
+              "relative mt-1 max-w-[68ch] text-lede whitespace-pre-line",
               state === "fresh" ? "text-text" : fade[state],
             )}
           >
             {project.statusText}
           </p>
-          <p className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-text-3">
+          <p className="relative mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-text-3">
             {author && (
               <Avatar actor={author} size="xs" me={author.id === me.id} />
             )}
@@ -193,7 +191,7 @@ export function StandCard({ project }: { project: Project }) {
           </p>
         </>
       ) : (
-        <p className="mt-1 text-body text-text-3">
+        <p className="relative mt-1 text-body text-text-2">
           Noch kein Stand. Ein, zwei Sätze, was gerade läuft, helfen jedem
           Agent.
         </p>
@@ -207,57 +205,48 @@ export function ProjectHeader({
   project,
   parent,
   open,
+  hue,
 }: {
   project: Project;
   parent?: Project;
   open: number;
+  /** The project's bead hue. */
+  hue?: string;
 }) {
-  const { openComposer } = useShell();
   return (
-    <header className="pt-8 pb-5 max-sm:pt-5">
+    <header className="pt-[30px] pb-5 max-md:pt-5">
       <nav
         aria-label="Pfad"
-        className="flex min-w-0 items-center gap-1 text-meta text-text-3"
+        className="flex min-w-0 items-center gap-1 text-meta font-medium text-text-2"
       >
         <Link
           to="/projekte"
-          className="rounded-[4px] outline-none hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+          className="rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
         >
           {tierLabel[project.tier]}
         </Link>
         {parent && (
           <>
-            <IconChevron size={12} className="-rotate-90" />
+            <IconChevron size={12} className="text-text-3" />
             <Link
               to="/projekte/$slug"
               params={{ slug: parent.slug }}
-              className="truncate rounded-[4px] outline-none hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+              className="truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
             >
               {parent.name}
             </Link>
           </>
         )}
       </nav>
-      <div className="mt-1 flex items-end gap-4">
-        <h1 className="min-w-0 flex-1 text-page font-medium break-words">
-          {project.name}
-        </h1>
-        <Button
-          icon={<IconPlus size={14} />}
-          shortcut="newTask"
-          onClick={() =>
-            openComposer({ project: project.slug, side: project.focus })
-          }
-          className="max-sm:hidden"
-        >
-          Neue Aufgabe
-        </Button>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-        {project.tier === "produkt" && <FocusToggle project={project} />}
-        <span className="text-meta text-text-2 tabular">
+      <h1 className="text-lit mt-1 min-w-0 pb-1 text-page font-semibold break-words max-md:text-[38px] max-md:leading-[42px]">
+        {project.name}
+      </h1>
+      <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-3">
+        <span className="flex items-center gap-2 text-body text-text-2 tabular max-md:text-lede">
+          <Bead hue={hue} size={10} />
           {open === 0 ? "Nichts offen" : `${open} offen`}
         </span>
+        {project.tier === "produkt" && <FocusToggle project={project} />}
       </div>
     </header>
   );

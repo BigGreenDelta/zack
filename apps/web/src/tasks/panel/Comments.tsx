@@ -5,10 +5,10 @@ import { useMac } from "../../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors } from "../../shell/data";
 import { ActorName, Avatar } from "../../ui/Avatar";
-import { Button } from "../../ui/Button";
+import { Button, Orb } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { FieldMessage, Textarea } from "../../ui/Input";
-import { Kbd } from "../../ui/Kbd";
+import { IconArrowUp } from "../../ui/icons";
 import { toast } from "../../ui/Toast";
 import { type TaskDetail, timeAgo } from "../model";
 
@@ -50,7 +50,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
         return (
           <div
             key={suggestion.id}
-            className="rounded-card border border-line-strong bg-white/[0.02] p-3"
+            className="relative rounded-[16px] bg-[linear-gradient(180deg,rgb(167_139_250/0.12),rgb(111_157_255/0.05))] py-3.5 pr-3.5 pl-[18px] before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]"
           >
             <p className="flex items-center gap-1.5 text-meta text-text-2">
               {author ? (
@@ -73,7 +73,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
             <div className="mt-3 flex gap-2">
               <Button
                 size="sm"
-                variant="secondary"
+                variant="primary"
                 disabled={resolve.isPending}
                 onClick={() =>
                   resolve.mutate({ id: suggestion.id, apply: true })
@@ -114,7 +114,7 @@ export function Comments({ task }: { task: TaskDetail }) {
       <div className="flex items-center gap-2">
         <h3
           id="comments-heading"
-          className="text-eyebrow font-medium uppercase text-text-3"
+          className="text-meta font-semibold text-text-2"
         >
           Kommentare
         </h3>
@@ -132,9 +132,9 @@ export function Comments({ task }: { task: TaskDetail }) {
                   title={`Nur ${actor.kind === "agent" ? actor.handle : actor.name}`}
                   onClick={() => setOnly(active ? null : handle)}
                   className={cx(
-                    "press rounded-full p-0.5 outline-none transition-opacity duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50",
+                    "press rounded-full p-0.5 outline-none transition-opacity duration-150 focus-visible:outline-solid",
                     only && !active ? "opacity-35" : "opacity-100",
-                    active && "ring-1 ring-text-2",
+                    active && "shadow-[0_0_0_1.5px_var(--color-strom)]",
                   )}
                 >
                   <Avatar actor={actor} size="xs" />
@@ -152,22 +152,16 @@ export function Comments({ task }: { task: TaskDetail }) {
             const author = actors.byHandle.get(comment.author);
             const agent = comment.actorKind === "agent";
             return (
-              <li
-                key={comment.id}
-                className={cx(
-                  "flex gap-3",
-                  agent && "border-l border-chrome/30 pl-3",
-                )}
-              >
+              <li key={comment.id} className="flex gap-3">
                 {author && (
-                  <Avatar actor={author} size="sm" className="mt-0.5" />
+                  <Avatar actor={author} size="md" className="mt-0.5" />
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="flex items-baseline gap-2 text-meta">
                     {author ? (
                       <ActorName
                         actor={author}
-                        className="font-medium text-text"
+                        className="font-semibold text-text"
                       />
                     ) : (
                       <span>{comment.author}</span>
@@ -190,7 +184,13 @@ export function Comments({ task }: { task: TaskDetail }) {
                       {timeAgo(comment.createdAt)}
                     </time>
                   </p>
-                  <p className="mt-0.5 text-body break-words whitespace-pre-wrap text-text">
+                  <p
+                    className={cx(
+                      "mt-0.5 text-body break-words whitespace-pre-wrap text-text",
+                      agent &&
+                        "relative mt-1.5 rounded-[12px] bg-fill-1 py-2.5 pr-3.5 pl-4 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]",
+                    )}
+                  >
                     {comment.body}
                   </p>
                 </div>
@@ -225,13 +225,13 @@ export function CommentComposer({ num }: { num: number }) {
   };
   return (
     <form
-      className="border-t border-line bg-[rgb(16_19_25/0.6)] px-5 py-3"
+      className="relative shrink-0 px-4 pt-2 pb-[max(14px,var(--safe-bottom))]"
       onSubmit={(event) => {
         event.preventDefault();
         submit();
       }}
     >
-      <div className="flex items-end gap-2 rounded-card border border-line bg-raised px-3 py-2 focus-within:border-white/20">
+      <div className="well flex items-end gap-2 rounded-[24px] py-[5px] pr-[5px] pl-[18px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]">
         <Textarea
           bare
           aria-label="Kommentar"
@@ -248,18 +248,17 @@ export function CommentComposer({ num }: { num: number }) {
               submit();
             }
           }}
-          className="max-h-40 min-h-6 overflow-y-auto text-body"
+          className="max-h-40 min-h-6 overflow-y-auto py-[7px] text-body"
         />
-        <Button
+        <Orb
           type="submit"
           size="sm"
-          variant={text.trim() ? "secondary" : "ghost"}
+          aria-label="Senden"
+          title={`Senden (${mac ? "⌘" : "Strg"} ↵)`}
           disabled={!text.trim() || send.isPending}
-          className="shrink-0"
         >
-          Senden
-          <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} className="max-sm:hidden" />
-        </Button>
+          <IconArrowUp size={16} />
+        </Orb>
       </div>
       <FieldMessage>{error}</FieldMessage>
     </form>

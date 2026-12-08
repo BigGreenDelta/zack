@@ -8,7 +8,6 @@ import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
 import { Timeline } from "../../timeline/Timeline";
-import { cx } from "../../ui/cx";
 import { EmptyState } from "../../ui/EmptyState";
 
 const tabs = [
@@ -43,7 +42,7 @@ function ProjectPage() {
   const { slug } = Route.useParams();
   const { tab = "aufgaben" } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
-  const { list, bySlug, byId } = useProjects();
+  const { list, bySlug, byId, hue } = useProjects();
   const { openComposer } = useShell();
   const project = bySlug.get(slug);
   const children = useMemo(
@@ -99,12 +98,13 @@ function ProjectPage() {
           project.open.total +
           children.reduce((n, child) => n + child.open.total, 0)
         }
+        hue={hue(project.slug)}
       />
-      <StandCard project={project} />
+      <StandCard project={project} hue={hue(project.slug)} />
       <div
         role="tablist"
         aria-label="Ansicht"
-        className="mt-8 mb-4 flex items-center gap-1 border-b border-line"
+        className="segmented mt-7 mb-5"
         onKeyDown={(event) => {
           const step =
             event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
@@ -127,12 +127,7 @@ function ProjectPage() {
             tabIndex={t.id === tab ? 0 : -1}
             title={`${t.label} (${i + 1})`}
             onClick={() => show(t.id)}
-            className={cx(
-              "relative -mb-px flex h-10 items-center px-3 text-body outline-none transition-colors duration-150 focus-visible:text-text after:absolute after:inset-x-3 after:bottom-0 after:h-px focus-visible:after:h-0.5 focus-visible:after:bg-chrome/60",
-              t.id === tab
-                ? "font-medium text-text after:bg-text"
-                : "text-text-3 hover-fine:text-text-2",
-            )}
+            className="segment outline-none focus-visible:outline-solid"
           >
             {t.label}
           </button>

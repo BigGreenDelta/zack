@@ -34,7 +34,7 @@ export function Trash() {
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen(!open)}
-        className="press flex h-9 items-center gap-2 rounded-control px-3.5 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+        className="press flex h-9 items-center gap-2 rounded-control px-3.5 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:text-text-2 focus-visible:outline-solid"
       >
         <IconChevron
           size={14}

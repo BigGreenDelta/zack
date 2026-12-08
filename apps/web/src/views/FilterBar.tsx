@@ -16,7 +16,7 @@ import {
 import { Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
 import { IconCheck, IconChevron, WeightGlyph } from "../ui/icons";
-import { Popover } from "../ui/Menu";
+import { listHeading, listItem, Popover } from "../ui/Menu";
 import { type AlleSearch, NOBODY, type StatusFilter } from "./filters";
 
 type Option = {
@@ -54,20 +54,20 @@ function FilterChip({
     <Popover
       open={open}
       onOpenChange={setOpen}
-      className="w-64 overflow-hidden"
+      className="w-[272px] overflow-hidden"
       trigger={
         <button
           type="button"
           className={cx(
-            "press inline-flex h-7 max-w-56 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-meta whitespace-nowrap outline-none transition-[background-color,border-color,color] duration-150 hover-fine:bg-white/[0.05] focus-visible:ring-2 focus-visible:ring-chrome/40 data-[popup-open]:bg-white/[0.06]",
+            "press inline-flex h-8 max-w-56 shrink-0 items-center gap-1.5 rounded-full pr-2.5 pl-3 text-meta font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-solid pointer-coarse:h-10 pointer-coarse:pr-3 pointer-coarse:pl-3.5 pointer-coarse:text-body",
             current
-              ? "border-line-strong bg-white/[0.04] text-text"
-              : "border-line text-text-3 hover-fine:text-text-2",
+              ? "bg-[rgb(111_157_255/0.2)] text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55),inset_0_1px_0_rgb(255_255_255/0.14)]"
+              : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text data-[popup-open]:bg-fill-2 data-[popup-open]:text-text",
           )}
         >
           {current?.icon ?? icon}
           <span className="truncate">{current?.label ?? label}</span>
-          <IconChevron size={12} className="shrink-0 rotate-90 text-text-3" />
+          <IconChevron size={12} className="shrink-0 rotate-90 opacity-60" />
         </button>
       }
     >
@@ -76,10 +76,10 @@ function FilterChip({
           <Command.Input
             autoFocus
             placeholder={`${label} …`}
-            className="h-10 w-full border-b border-line bg-transparent px-3 text-meta text-text outline-none placeholder:text-text-3"
+            className="h-11 w-full border-b border-line bg-transparent px-3.5 text-[14.5px] text-text outline-none placeholder:text-text-3"
           />
         )}
-        <Command.List className="max-h-[min(320px,50vh)] overflow-y-auto p-1">
+        <Command.List className="max-h-[min(320px,50vh)] overflow-y-auto p-1.5">
           <Command.Empty className="px-3 py-5 text-center text-meta text-text-2">
             Nichts gefunden.
           </Command.Empty>
@@ -93,7 +93,7 @@ function FilterChip({
             <Command.Group
               key={group ?? "none"}
               heading={group}
-              className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:text-text-3"
+              className={listHeading}
             >
               {options
                 .filter((option) => option.group === group)
@@ -135,7 +135,7 @@ function Item({
     <Command.Item
       value={`${id} ${label}`}
       onSelect={onSelect}
-      className="flex h-8 items-center gap-2.5 rounded-control px-2.5 text-meta text-text outline-none select-none data-[selected=true]:bg-white/[0.07]"
+      className={listItem}
     >
       {icon && (
         <span className="flex w-5 shrink-0 items-center justify-center">
@@ -144,7 +144,7 @@ function Item({
       )}
       <span className="flex-1 truncate">{label}</span>
       {hint && <span className="shrink-0 text-[12px] text-text-3">{hint}</span>}
-      {selected && <IconCheck size={13} className="shrink-0 text-text-2" />}
+      {selected && <IconCheck size={14} className="shrink-0 text-strom" />}
     </Command.Item>
   );
 }
@@ -215,7 +215,7 @@ export function FilterBar({
   const active = Object.keys(search).length > 0;
 
   return (
-    <div className="-mx-4 flex items-center gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
+    <div className="no-scrollbar -mx-[22px] flex items-center gap-2 overflow-x-auto px-[22px] py-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
       <FilterChip
         label="Person"
         value={search.wer}
@@ -293,7 +293,7 @@ export function FilterBar({
               tag: undefined,
             })
           }
-          className="h-7 shrink-0 rounded-full px-2.5 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/40"
+          className="h-8 shrink-0 rounded-full px-2.5 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-10"
         >
           Zurücksetzen
         </button>

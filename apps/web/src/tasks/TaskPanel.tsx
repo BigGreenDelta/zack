@@ -1,10 +1,11 @@
 import { useSearch } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { ActorName, Avatar } from "../ui/Avatar";
+import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { FieldChip } from "../ui/Chip";
 import { cx } from "../ui/cx";
@@ -15,6 +16,7 @@ import {
   IconBlock,
   IconCalendar,
   IconClose,
+  IconFlag,
   IconFolder,
   IconMore,
   IconPause,
@@ -27,6 +29,7 @@ import {
 import { Kbd } from "../ui/Kbd";
 import { Menu, Popover } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
+import { ringState } from "../ui/StateRing";
 import { TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import {
@@ -98,13 +101,13 @@ function PanelHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-5">
+    <div className="relative flex h-[60px] shrink-0 items-center gap-2.5 pr-5 pl-[18px] max-sm:h-14">
       {children ?? (
-        <span className="shrink-0 font-mono whitespace-nowrap text-meta text-text-3">
+        <span className="shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-2">
           {taskId(num)}
         </span>
       )}
-      <div className="ml-auto flex items-center gap-1">
+      <div className="ml-auto flex items-center gap-0.5">
         {actions}
         <SheetClose
           render={
@@ -133,12 +136,13 @@ function Banner({
   return (
     <div
       className={cx(
-        "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border px-3.5 py-3 text-meta",
-        tone === "draft" && "border-dashed border-text-3/60 text-text-2",
-        tone === "gold" && "metal-ring border-transparent text-text",
-        tone === "warn" && "border-warn/30 bg-warn/[0.06] text-text",
+        "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] py-3 pr-3 pl-4 text-body",
+        tone === "draft" && "border border-dashed border-white/35 text-text-2",
+        tone === "gold" &&
+          "bg-[linear-gradient(180deg,rgb(255_111_74/0.14),rgb(255_111_74/0.05))] text-text shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
+        tone === "warn" &&
+          "items-start bg-[linear-gradient(180deg,rgb(255_196_90/0.13),rgb(255_196_90/0.04))] text-text shadow-[inset_0_0_0_1px_rgb(255_196_90/0.38)]",
       )}
-      data-metal={tone === "gold" ? "gold" : undefined}
     >
       {children}
     </div>
@@ -219,13 +223,25 @@ function PanelContent({ task }: { task: TaskDetail }) {
     on,
   );
 
-  const chip = (kind: FieldKind, value: ReactNode, icon: ReactNode) => (
+  const chip = (
+    kind: FieldKind,
+    value: ReactNode,
+    icon: ReactNode,
+    className?: string,
+  ) => (
     <Popover
       key={kind}
       open={field === kind}
       onOpenChange={(open) => setField(open ? kind : null)}
       className="w-72 overflow-hidden"
-      trigger={<FieldChip label={fieldLabel[kind]} value={value} icon={icon} />}
+      trigger={
+        <FieldChip
+          label={fieldLabel[kind]}
+          value={value}
+          icon={icon}
+          className={className}
+        />
+      }
     >
       <PickerCommand
         kind={kind}
@@ -240,6 +256,16 @@ function PanelContent({ task }: { task: TaskDetail }) {
 
   return (
     <>
+      {/* The project's light falls in from the top corner. */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(80%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_30%,transparent),transparent_72%)]"
+        style={
+          {
+            "--h": project ? projects.hue(project.slug) : "#6f9dff",
+          } as CSSProperties
+        }
+      />
       <PanelHeader
         num={task.num}
         actions={
@@ -308,30 +334,40 @@ function PanelContent({ task }: { task: TaskDetail }) {
           />
         }
       >
-        <TaskCheck
-          status={task.status}
-          done={task.status === "done"}
-          label={
-            task.status === "done" ? "Wieder öffnen" : "Als erledigt markieren"
-          }
-          onClick={() =>
-            draft
-              ? undefined
-              : task.status === "done"
-                ? actions.setStatus(task, "todo", "Wieder geöffnet")
-                : actions.complete(task)
-          }
-        />
-        <span className="ml-1 shrink-0 font-mono whitespace-nowrap text-meta text-text-3">
-          {taskId(task.num)}
+        <span
+          className={cx(
+            "flex h-8 shrink-0 items-center gap-1 rounded-full bg-fill-2 pr-3.5 pl-[13px] text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] [--ring:18px] max-sm:[&>button]:[--ring:18px]",
+            task.blocker && !closed && "text-bernstein",
+          )}
+        >
+          <TaskCheck
+            status={task.status}
+            state={ringState(task)}
+            done={task.status === "done"}
+            label={
+              task.status === "done"
+                ? "Wieder öffnen"
+                : "Als erledigt markieren"
+            }
+            onClick={() =>
+              draft
+                ? undefined
+                : task.status === "done"
+                  ? actions.setStatus(task, "todo", "Wieder geöffnet")
+                  : actions.complete(task)
+            }
+          />
+          <span className="pl-1.5">
+            {task.blocker && !closed ? "Blockiert" : statusLabel[task.status]}
+          </span>
         </span>
-        <span className="text-meta text-text-2">
-          {statusLabel[task.status]}
+        <span className="shrink-0 font-mono whitespace-nowrap text-meta text-text-2">
+          {taskId(task.num)}
         </span>
       </PanelHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-5 pt-5 pb-8">
-        <div className="flex flex-col gap-1">
+      <div className="relative flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-6 pt-2 pb-8 max-sm:px-5">
+        <div className="flex flex-col gap-1.5">
           <InlineText
             label="Titel"
             value={task.title}
@@ -339,7 +375,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             onSave={(title) =>
               actions.update(task, { title }, { inline: true })
             }
-            className="text-panel font-medium"
+            className="text-panel font-semibold tracking-[-0.018em] text-balance"
           />
           <InlineText
             label="Beschreibung"
@@ -351,11 +387,6 @@ function PanelContent({ task }: { task: TaskDetail }) {
             }
             className="text-body text-text-2 focus:text-text"
           />
-          {creator && (
-            <p className="mt-1 flex items-center gap-1.5 text-[12px] text-text-3">
-              von <ActorName actor={creator} className="text-text-2" />
-            </p>
-          )}
         </div>
         {task.voiceFileId && task.sourceId && (
           <VoiceMemo
@@ -365,18 +396,85 @@ function PanelContent({ task }: { task: TaskDetail }) {
           />
         )}
 
-        <div className="flex flex-wrap gap-1.5">
-          {chip(
-            "assignee",
-            assignee && (
-              <span className="flex items-center gap-1.5">
-                <Avatar actor={assignee} size="xs" className="-ml-1" />
-                {assignee.kind === "agent" ? assignee.handle : assignee.name}
+        <div className="flex flex-wrap gap-x-5 gap-y-3">
+          <Popover
+            open={field === "assignee"}
+            onOpenChange={(open) => setField(open ? "assignee" : null)}
+            className="w-72 overflow-hidden"
+            trigger={
+              <button
+                type="button"
+                aria-label={
+                  assignee
+                    ? `${fieldLabel.assignee}: ${assignee.kind === "agent" ? assignee.handle : assignee.name}`
+                    : fieldLabel.assignee
+                }
+                className="press -m-1.5 flex min-w-0 items-center gap-2.5 rounded-[14px] p-1.5 pr-3 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid data-[popup-open]:bg-strom/15"
+              >
+                {assignee ? (
+                  <Avatar
+                    actor={assignee}
+                    size="lg"
+                    me={assignee.handle === me.handle}
+                  />
+                ) : (
+                  <span className="grid size-[38px] shrink-0 place-items-center rounded-full border border-dashed border-white/35 text-text-2">
+                    <IconUser size={16} />
+                  </span>
+                )}
+                <span className="min-w-0">
+                  <span className="block truncate text-[14.5px] leading-[18px] font-semibold">
+                    {assignee ? <ActorName actor={assignee} /> : "Noch niemand"}
+                  </span>
+                  <span className="block text-[12.5px] leading-[17px] text-text-2">
+                    {assignee
+                      ? closed
+                        ? "hat es gemacht"
+                        : "macht es"
+                      : "liegt an der Pinnwand"}
+                  </span>
+                </span>
+              </button>
+            }
+          >
+            <PickerCommand
+              kind="assignee"
+              values={task}
+              onSelect={(value) => {
+                apply("assignee", task, value);
+                setField(null);
+              }}
+            />
+          </Popover>
+          {creator && creator.handle !== assignee?.handle && (
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Avatar
+                actor={creator}
+                size="lg"
+                me={creator.handle === me.handle}
+              />
+              <span className="min-w-0">
+                <span className="block truncate text-[14.5px] leading-[18px] font-semibold">
+                  <ActorName actor={creator} />
+                </span>
+                <span className="block text-[12.5px] leading-[17px] text-text-2">
+                  hat es angelegt
+                </span>
               </span>
-            ),
-            assignee ? null : <IconUser size={14} />,
+            </div>
           )}
-          {chip("project", project?.name, <IconFolder size={14} />)}
+        </div>
+
+        <div className="-mt-1 flex flex-wrap gap-1.5">
+          {chip(
+            "project",
+            project?.name,
+            project ? (
+              <Bead hue={projects.hue(project.slug)} />
+            ) : (
+              <IconFolder size={14} />
+            ),
+          )}
           {project?.tier === "produkt" &&
             chip(
               "side",
@@ -396,12 +494,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
           {chip(
             "priority",
             priorityLabel[task.priority],
-            task.priority === "high" ? (
-              <MetalFill
-                kind="gold"
-                className="block h-3 w-[3px] rounded-full"
-              />
-            ) : null,
+            <IconFlag size={14} />,
+            task.priority === "high"
+              ? "bg-glut/15 text-[#ffd9cd] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.45)] [&>span:first-child]:text-glut"
+              : undefined,
           )}
           {chip(
             "due",
@@ -423,10 +519,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
             </span>
             <Button
               size="sm"
-              variant="secondary"
+              variant="primary"
+              shortcut="task.assign"
               onClick={() => actions.approve(task)}
             >
-              Freigeben <Kbd shortcut="task.assign" />
+              Freigeben
             </Button>
             <Button
               size="sm"
@@ -439,12 +536,14 @@ function PanelContent({ task }: { task: TaskDetail }) {
         )}
         {review && (
           <Banner tone="gold">
-            <span className="flex-1 text-gold">Wartet auf Freigabe</span>
+            <span className="flex-1 font-semibold text-[#ffd9cd]">
+              Wartet auf Freigabe
+            </span>
             {canApprove && (
               <>
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant="primary"
                   onClick={() => actions.approve(task)}
                 >
                   Freigeben
@@ -463,17 +562,19 @@ function PanelContent({ task }: { task: TaskDetail }) {
 
         {task.blocker && !blocking && (
           <Banner tone="warn">
-            <IconBlock size={14} className="shrink-0 text-warn" />
+            <IconBlock size={17} className="mt-[3px] shrink-0 text-bernstein" />
             <span className="min-w-0 flex-1 break-words">
-              <span className="sr-only">Blockiert: </span>
+              <b className="block text-[14px] font-semibold text-bernstein">
+                Blockiert
+              </b>
               {task.blocker}
             </span>
             <Button
               size="sm"
-              variant="ghost"
+              variant="secondary"
               onClick={() => actions.unblock(task)}
             >
-              Aufheben
+              Gelöst
             </Button>
           </Banner>
         )}
@@ -508,7 +609,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           >
             <h3
               id="answer-heading"
-              className="text-eyebrow font-medium uppercase text-text-3"
+              className="text-meta font-semibold text-text-2"
             >
               {task.answer ? "Antwort" : "Antwort wählen"}
             </h3>
@@ -523,10 +624,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
                     aria-pressed={chosen}
                     onClick={() => actions.answer(task, option)}
                     className={cx(
-                      "press flex min-h-12 items-center gap-3 rounded-card border px-4 py-2.5 text-left text-body outline-none transition-[background-color,border-color] duration-150 focus-visible:ring-2 focus-visible:ring-chrome/50 disabled:cursor-not-allowed",
+                      "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
                       chosen
-                        ? "border-white/30 bg-white/[0.08] text-text"
-                        : "border-line-strong bg-white/[0.02] text-text hover-fine:border-white/25 hover-fine:bg-white/[0.05] disabled:opacity-60",
+                        ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
+                        : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
                     )}
                   >
                     <Kbd keys={[String(index + 1)]} />
@@ -640,9 +741,7 @@ function OptionsForm({
         }
       }}
     >
-      <h3 className="text-eyebrow font-medium uppercase text-text-3">
-        Antwortoptionen
-      </h3>
+      <h3 className="text-meta font-semibold text-text-2">Antwortoptionen</h3>
       {options.map((option, index) => (
         <Input
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed slots

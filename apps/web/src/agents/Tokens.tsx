@@ -39,10 +39,10 @@ export function Tokens({ actor }: { actor?: string }) {
         {tokens?.map((token) => (
           <li
             key={token.id}
-            className="group flex min-h-10 items-center gap-3 rounded-control px-2 py-1 transition-colors duration-150 hover-fine:bg-white/[0.025]"
+            className="group flex min-h-10 items-center gap-3 rounded-[10px] px-2 py-1 transition-colors duration-150 hover-fine:bg-fill-1"
           >
-            <IconKey size={14} className="shrink-0 text-text-3" />
-            <span className="min-w-0 flex-1 truncate text-meta text-text">
+            <IconKey size={14} className="shrink-0 text-text-2" />
+            <span className="min-w-0 flex-1 truncate text-meta font-medium text-text">
               {token.name}
             </span>
             <code className="font-mono text-[12px] text-text-3 max-sm:hidden">
@@ -89,7 +89,7 @@ export function Tokens({ actor }: { actor?: string }) {
         <button
           type="button"
           onClick={() => setAdding(true)}
-          className="press flex h-9 items-center gap-2.5 self-start rounded-control px-2 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.04] hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+          className="press flex h-9 items-center gap-2.5 self-start rounded-full px-2 pr-3 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid"
         >
           <IconPlus size={14} />
           Token anlegen
@@ -197,13 +197,13 @@ function NewToken({
 function SecretOnce({ token, onDone }: { token: string; onDone: () => void }) {
   const { copied, copy } = useCopy();
   return (
-    <div className="mb-2 flex flex-col gap-2.5 rounded-card border border-line-strong bg-white/[0.03] p-3.5">
+    <div className="mb-2 flex flex-col gap-2.5 rounded-[14px] bg-strom/10 p-3.5 shadow-[inset_0_0_0_1px_rgb(111_157_255/0.4)]">
       <p className="text-meta text-text">
         Der Token wird nur jetzt angezeigt. Gib ihn dem Agent über{" "}
         <code className="font-mono text-[12px]">ZACK_TOKEN</code>, nie im Chat.
       </p>
       <div className="flex items-center gap-2">
-        <code className="min-w-0 flex-1 overflow-x-auto rounded-control border border-line bg-[#0d1015] px-3 py-2 font-mono text-[12.5px] whitespace-nowrap text-text select-all">
+        <code className="well min-w-0 flex-1 overflow-x-auto rounded-[10px] px-3 py-2 font-mono text-[12.5px] whitespace-nowrap text-text select-all">
           {token}
         </code>
         <Button

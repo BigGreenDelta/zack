@@ -2,13 +2,11 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { opQuery } from "../../lib/api";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-import { useShell } from "../../shell/shell-state";
 import { TranscriptButton } from "../../sources/TranscriptDrop";
+import { DayBar } from "../../tasks/DayBar";
 import { isoDate, type TaskCard, type TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
-import { IconPlus } from "../../ui/icons";
-import { Kbd } from "../../ui/Kbd";
 
 const heute: TaskFilter = {
   mine: true,
@@ -41,7 +39,7 @@ function heuteSections(tasks: TaskCard[], today: string): TaskSection[] {
     { id: "high", tasks: [...high].sort(started) },
     { id: "today", tasks: [...now].sort(started) },
     { id: "carry", label: "Von gestern", tasks: [...carry].sort(started) },
-    { id: "drafts", label: "Entwürfe", tasks: drafts },
+    { id: "drafts", label: "Entwürfe, warten auf dich", tasks: drafts },
   ];
 }
 
@@ -53,48 +51,24 @@ const longDate = new Intl.DateTimeFormat("de-DE", {
 
 function Heute() {
   const { tasks } = useTasks(heute);
-  const { openComposer } = useShell();
   const today = isoDate(new Date());
   const sections = useMemo(() => heuteSections(tasks, today), [tasks, today]);
-  const open = tasks.filter((t) => t.status !== "draft").length;
+  const open = useMemo(
+    () => tasks.filter((t) => t.status !== "draft"),
+    [tasks],
+  );
   return (
     <PageColumn>
       <PageHeader
         title="Heute"
         actions={<TranscriptButton />}
         meta={
-          <>
-            {/* Server and browser may sit in different time zones around midnight. */}
-            <time suppressHydrationWarning>{longDate.format(new Date())}</time>
-            {open > 0 && (
-              <>
-                <span className="px-1.5 text-text-3">·</span>
-                <span className="tabular">{open} offen</span>
-              </>
-            )}
-          </>
+          // Server and browser may sit in different time zones around midnight.
+          <time suppressHydrationWarning>{longDate.format(new Date())}</time>
         }
+        aside={<DayBar open={open} />}
       />
-      <TaskList
-        sections={sections}
-        hideAssignee
-        footer={
-          <button
-            type="button"
-            onClick={() => openComposer()}
-            className="press group mt-1 flex h-11 items-center gap-3 rounded-card px-3.5 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.025] hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
-          >
-            <span className="flex size-[18px] items-center justify-center">
-              <IconPlus size={14} />
-            </span>
-            <span className="flex-1 text-left">Aufgabe hinzufügen</span>
-            <Kbd
-              shortcut="newTask"
-              className="opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-            />
-          </button>
-        }
-      />
+      <TaskList sections={sections} hideAssignee />
     </PageColumn>
   );
 }

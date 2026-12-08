@@ -71,6 +71,7 @@ export function InlineText({
     <div>
       <Textarea
         bare
+        data-own-size={multiline ? undefined : ""}
         aria-label={label}
         aria-invalid={!!error}
         aria-describedby={error ? id : undefined}
@@ -87,7 +88,7 @@ export function InlineText({
         onBlur={save}
         onKeyDown={onKeyDown}
         className={cx(
-          "-mx-2 w-[calc(100%+16px)] rounded-control px-2 py-1 transition-colors duration-150 hover-fine:bg-white/[0.03] focus:bg-white/[0.04]",
+          "-mx-2 w-[calc(100%+16px)] rounded-control px-2 py-1 transition-colors duration-150 hover-fine:bg-fill-1 focus:bg-fill-1",
           className,
         )}
       />

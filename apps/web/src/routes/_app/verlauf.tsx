@@ -50,7 +50,7 @@ function Verlauf() {
         <select
           aria-label="Nach Projekt filtern"
           value={projekt ?? ""}
-          className="h-8 max-w-full rounded-control border border-line-strong bg-surface px-2 text-meta text-text-2"
+          className="select-capsule max-w-full"
           onChange={(event) => {
             const value = event.currentTarget.value;
             void navigate({
