@@ -28,6 +28,7 @@ export async function noticeOwners(db: Db, text: string, at: Date) {
         eq(s.actor.role, "owner"),
         eq(s.actor.kind, "human"),
         isNull(s.actor.disabledAt),
+        isNull(s.actor.removedAt),
       ),
     );
   const audit = systemAudit(db, at, "ai.notice");
