@@ -14,6 +14,7 @@ import { Button } from "../ui/Button";
 import { FieldChip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { Sheet, SheetClose } from "../ui/Dialog";
+import { DictateButton } from "../ui/Dictate";
 import { FieldMessage, Input } from "../ui/Input";
 import {
   IconBacklog,
@@ -54,11 +55,16 @@ import {
   taskId,
   weightLabel,
 } from "./model";
-import { CommentComposer, Comments, Suggestions } from "./panel/Comments";
+import {
+  CommentComposer,
+  Comments,
+  composerId,
+  Suggestions,
+} from "./panel/Comments";
 import { InlineText } from "./panel/Editors";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
-import { TaskStand } from "./panel/Stand";
+import { hasStand, TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
 import {
   type FieldKind,
@@ -189,6 +195,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const [blocking, setBlocking] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [editingOptions, setEditingOptions] = useState(false);
+  const [answeringFreely, setAnsweringFreely] = useState(false);
   useEffect(() => {
     const check = () => {
       if (blockerRequest !== task.num) return;
@@ -277,14 +284,6 @@ function PanelContent({ task }: { task: TaskDetail }) {
   useShortcut("task.priority", () => setField("priority"), on);
   useShortcut("task.project", () => setField("project"), on);
   useShortcut("task.plan", () => !draft && !closed && setField("plan"), on);
-  useShortcut(
-    "task.answer",
-    (event) => {
-      const option = task.options?.[Number(event.key) - 1];
-      if (option && canAnswer && !closed) actions.answer(task, option);
-    },
-    on,
-  );
 
   const chip = (
     kind: FieldKind,
@@ -649,7 +648,33 @@ function PanelContent({ task }: { task: TaskDetail }) {
             className="text-body text-text-2 focus:text-text"
           />
         </div>
-        <TaskStand task={task} />
+        {editingOptions ? (
+          <OptionsForm
+            initial={task.options ?? []}
+            onCancel={() => setEditingOptions(false)}
+            onSave={async (options) => {
+              // Unchanged choices are not a new question; an answer given
+              // meanwhile stays.
+              if (JSON.stringify(options) !== JSON.stringify(task.options))
+                await actions.update(
+                  task,
+                  { options },
+                  { undoLabel: "Antwortoptionen geändert", inline: true },
+                );
+              setEditingOptions(false);
+            }}
+          />
+        ) : task.options?.length ? (
+          <Choice
+            task={task}
+            canAnswer={canAnswer && !closed}
+            onOther={() => {
+              setAnsweringFreely(true);
+              document.getElementById(composerId)?.focus();
+            }}
+          />
+        ) : null}
+        {hasStand(task) && <TaskStand task={task} />}
         {task.voiceFileId && task.sourceId && (
           <VoiceMemo
             fileId={task.voiceFileId}
@@ -786,59 +811,6 @@ function PanelContent({ task }: { task: TaskDetail }) {
             }}
           />
         )}
-
-        {editingOptions ? (
-          <OptionsForm
-            initial={task.options ?? []}
-            onCancel={() => setEditingOptions(false)}
-            onSave={async (options) => {
-              await actions.update(
-                task,
-                { options },
-                { undoLabel: "Antwortoptionen geändert", inline: true },
-              );
-              setEditingOptions(false);
-            }}
-          />
-        ) : task.options?.length ? (
-          <section
-            aria-labelledby="answer-heading"
-            className="flex flex-col gap-2"
-          >
-            <h3
-              id="answer-heading"
-              className="text-meta font-semibold text-text-2"
-            >
-              {task.answer ? "Antwort" : "Antwort wählen"}
-            </h3>
-            <div className="grid gap-2">
-              {task.options.map((option, index) => {
-                const chosen = task.answer === option;
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    disabled={!canAnswer || closed}
-                    aria-pressed={chosen}
-                    onClick={() => actions.answer(task, option)}
-                    className={cx(
-                      "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
-                      chosen
-                        ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
-                        : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
-                    )}
-                  >
-                    <Kbd keys={[String(index + 1)]} />
-                    <span className="flex-1">{option}</span>
-                    {chosen && (
-                      <span className="text-meta text-text-2">gewählt</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
 
         {/* One calm metadata bar: only what is set, plus a single "+" for everything else. */}
         <div className="flex flex-col gap-2">
@@ -1090,9 +1062,15 @@ function PanelContent({ task }: { task: TaskDetail }) {
           onAddingChange={setAddingLink}
           hideEmptyButton
         />
+        {!hasStand(task) && !draft && !trash && <TaskStand task={task} />}
         <History num={task.num} />
       </div>
-      <CommentComposer num={task.num} />
+      <CommentComposer
+        num={task.num}
+        placeholder={
+          answeringFreely ? "Deine Antwort, in eigenen Worten" : undefined
+        }
+      />
     </>
   );
 }
@@ -1176,24 +1154,37 @@ function RestoreBanner({
         void submit("backlog");
       }}
     >
-      <Input
-        autoFocus
-        aria-label="Warum soll die Aufgabe zurück?"
-        placeholder="Warum soll sie zurück?"
-        value={reason}
-        maxLength={1500}
-        aria-invalid={!!error}
-        onChange={(event) => {
-          setReason(event.target.value);
-          setError(null);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onCancel();
-          }
-        }}
-      />
+      <span className="relative">
+        <Input
+          autoFocus
+          aria-label="Warum soll die Aufgabe zurück?"
+          className="pr-12 max-sm:pr-14"
+          placeholder="Warum soll sie zurück?"
+          value={reason}
+          maxLength={1500}
+          aria-invalid={!!error}
+          onChange={(event) => {
+            setReason(event.target.value);
+            setError(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              onCancel();
+            }
+          }}
+        />
+        <span className="absolute top-1/2 right-1 -translate-y-1/2">
+          <DictateButton
+            onText={(spoken) => {
+              setReason((current) =>
+                current.trim() ? `${current.trimEnd()} ${spoken}` : spoken,
+              );
+              setError(null);
+            }}
+          />
+        </span>
+      </span>
       <FieldMessage>{error}</FieldMessage>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -1252,23 +1243,36 @@ function BlockerForm({
         }
       }}
     >
-      <Input
-        autoFocus
-        aria-label="Was blockiert?"
-        placeholder="Was blockiert?"
-        value={text}
-        aria-invalid={!!error}
-        onChange={(event) => {
-          setText(event.target.value);
-          setError(null);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onCancel();
-          }
-        }}
-      />
+      <span className="relative">
+        <Input
+          autoFocus
+          aria-label="Was blockiert?"
+          className="pr-12 max-sm:pr-14"
+          placeholder="Was blockiert?"
+          value={text}
+          aria-invalid={!!error}
+          onChange={(event) => {
+            setText(event.target.value);
+            setError(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              onCancel();
+            }
+          }}
+        />
+        <span className="absolute top-1/2 right-1 -translate-y-1/2">
+          <DictateButton
+            onText={(spoken) => {
+              setText((current) =>
+                current.trim() ? `${current.trimEnd()} ${spoken}` : spoken,
+              );
+              setError(null);
+            }}
+          />
+        </span>
+      </span>
       <FieldMessage>{error}</FieldMessage>
       <div className="flex gap-2">
         <Button
@@ -1377,5 +1381,112 @@ function OptionsForm({
         </Button>
       </div>
     </form>
+  );
+}
+
+/**
+ * A decision someone asked for: the choices come first and are clicked, not
+ * read. One click answers, says where the answer went, and closes the sheet;
+ * the task goes back to an agent that asked. "Etwas anderes" opens the
+ * composer (with the microphone) for an answer in one's own words.
+ */
+function Choice({
+  task,
+  canAnswer,
+  onOther,
+}: {
+  task: TaskDetail;
+  canAnswer: boolean;
+  onOther: () => void;
+}) {
+  const actions = useTaskActions();
+  const actors = useActors();
+  const openTask = useOpenTask();
+  const [sent, setSent] = useState<string | null>(null);
+  const asker = actors.byId.get(task.askedBy ?? task.creatorId);
+  const askerName = asker
+    ? asker.kind === "agent"
+      ? asker.handle
+      : asker.name.split(" ")[0]
+    : null;
+  const answered = sent ?? task.answer;
+  useEffect(() => {
+    if (!sent) return;
+    const close = setTimeout(() => openTask(undefined), 1400);
+    return () => clearTimeout(close);
+  }, [sent, openTask]);
+
+  useShortcut(
+    "task.answer",
+    (event) => {
+      const option = task.options?.[Number(event.key) - 1];
+      if (option && !sent) choose(option);
+    },
+    { scope: "panel" },
+  );
+  const me = useMe();
+  const choose = (option: string) => {
+    if (!canAnswer || option === task.answer) return;
+    const first = !task.answer;
+    void actions.answer(task, option).then(() => {
+      if (first) setSent(option);
+    });
+  };
+
+  return (
+    <section aria-labelledby="choice-heading" className="flex flex-col gap-2">
+      <h3 id="choice-heading" className="text-meta font-semibold text-text-2">
+        {answered
+          ? "Deine Antwort"
+          : canAnswer
+            ? askerName
+              ? `${askerName} wartet auf deine Entscheidung`
+              : "Deine Entscheidung"
+            : "Offene Frage"}
+      </h3>
+      <div className="grid gap-2">
+        {task.options?.map((option, index) => {
+          const chosen = answered === option;
+          return (
+            <button
+              key={option}
+              type="button"
+              disabled={!canAnswer || !!sent}
+              aria-pressed={chosen}
+              onClick={() => choose(option)}
+              className={cx(
+                "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow,opacity] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
+                chosen
+                  ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
+                  : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
+                sent && !chosen && "opacity-40",
+              )}
+            >
+              <Kbd keys={[String(index + 1)]} />
+              <span className="flex-1">{option}</span>
+              {chosen && <IconCheck size={16} className="text-strom" />}
+            </button>
+          );
+        })}
+        {canAnswer && !sent && (
+          <button
+            type="button"
+            onClick={onOther}
+            className="press flex min-h-11 items-center gap-3 rounded-[16px] px-4 text-left text-body text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid"
+          >
+            <span className="grid w-[18px] place-items-center">
+              <IconPlus size={14} />
+            </span>
+            Etwas anderes …
+          </button>
+        )}
+      </div>
+      {answered && askerName && asker && asker.id !== me.id && (
+        <p role="status" className="text-meta text-text-2">
+          Antwort ist bei <span className="text-text">{askerName}</span>
+          {asker.kind === "agent" && " · arbeitet damit weiter"}
+        </p>
+      )}
+    </section>
   );
 }

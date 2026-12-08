@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
 import { useState } from "react";
-import { useMac } from "../../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors } from "../../shell/data";
 import { ActorName, Avatar } from "../../ui/Avatar";
 import { Button, Orb } from "../../ui/Button";
 import { cx } from "../../ui/cx";
+import { DictateButton } from "../../ui/Dictate";
 import { FieldMessage, Textarea } from "../../ui/Input";
 import { IconArrowUp } from "../../ui/icons";
 import { toast } from "../../ui/Toast";
@@ -211,59 +211,86 @@ export function Comments({ task }: { task: TaskDetail }) {
 }
 
 /** The comment field at the bottom of the panel. Ctrl/⌘+Enter sends. */
-export function CommentComposer({ num }: { num: number }) {
+/** The panel's composer; "Etwas anderes" on a choice focuses it. */
+export const composerId = "task-composer";
+
+/**
+ * One line at the foot of the panel. Enter sends, Shift+Enter breaks the
+ * line, the microphone dictates into it. The text clears on send and comes
+ * back if sending fails, so typing on during a slow send loses nothing.
+ */
+export function CommentComposer({
+  num,
+  placeholder = "Kommentar schreiben",
+}: {
+  num: number;
+  placeholder?: string;
+}) {
   const client = useQueryClient();
-  const mac = useMac();
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const send = useMutation({
     mutationFn: (body: string) => op("comment.add", { id: num, text: body }),
-    onSuccess: () => {
-      setText("");
-      setError(null);
+    onError: (failure, body) => {
+      setText((current) => (current.trim() ? `${body}\n${current}` : body));
+      setError(errorText(failure));
     },
-    onError: (failure) => setError(errorText(failure)),
     onSettled: () =>
       client.invalidateQueries({ queryKey: opKey("comment.list") }),
   });
   const submit = () => {
     const body = text.trim();
-    if (body && !send.isPending) send.mutate(body);
+    if (!body) return;
+    setText("");
+    setError(null);
+    send.mutate(body);
   };
   return (
     <form
-      className="relative shrink-0 px-4 pt-2 pb-[max(14px,var(--safe-bottom))]"
+      className="relative shrink-0 px-6 pt-2 pb-[max(14px,var(--safe-bottom))] max-sm:px-5"
       onSubmit={(event) => {
         event.preventDefault();
         submit();
       }}
     >
-      <div className="well flex items-end gap-2 rounded-[24px] py-[5px] pr-[5px] pl-[18px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]">
+      <div className="well flex items-end gap-1.5 rounded-[24px] py-[5px] pr-[5px] pl-[18px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]">
         <Textarea
           bare
+          id={composerId}
           aria-label="Kommentar"
           aria-invalid={!!error}
-          placeholder="Kommentar schreiben"
+          placeholder={placeholder}
           value={text}
           onChange={(event) => {
             setText(event.target.value);
             setError(null);
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing
+            ) {
               event.preventDefault();
               submit();
             }
           }}
-          className="max-h-40 min-h-6 overflow-y-auto py-[7px] text-body"
+          className="max-h-40 min-h-6 self-center overflow-y-auto py-[7px] text-body"
+        />
+        <DictateButton
+          onText={(spoken) =>
+            setText((current) =>
+              current.trim() ? `${current.trimEnd()} ${spoken}` : spoken,
+            )
+          }
         />
         {text.trim().length > 0 && (
           <Orb
             type="submit"
             size="sm"
             aria-label="Senden"
-            title={`Senden (${mac ? "⌘" : "Strg"} ↵)`}
-            disabled={send.isPending}
+            title="Senden (Enter) · neue Zeile mit Shift+Enter"
+            className="max-sm:size-11 pointer-coarse:size-11"
           >
             <IconArrowUp size={16} />
           </Orb>
