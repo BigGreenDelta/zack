@@ -28,7 +28,7 @@ pub enum Response {
     Detail(String, api::Result<(Task, Vec<Comment>)>),
     Edited(api::Result<Outcome>, api::Result<Snapshot>),
     Loaded(Page, api::Result<Loaded>),
-    OpenNotification(Option<u32>, Option<String>),
+    OpenNotification(crate::desktop::Target, Option<String>),
 }
 
 pub struct Worker {
@@ -48,9 +48,9 @@ impl Worker {
         let notification_session = session.clone();
         rune_notify::on_click(move |click| {
             if click.get("session") != Some(session.as_str()) { return; }
-            let task = click.get("task").and_then(|num| num.parse::<u32>().ok());
+            let target = crate::desktop::notification_target(click.get("target"), click.get("task"));
             let token = click.activation_token().map(str::to_string);
-            let _ = clicks.send(Response::OpenNotification(task, token));
+            let _ = clicks.send(Response::OpenNotification(target, token));
             click_wake();
         });
         let _ = rune::task::spawn("zack-notifications", move || {

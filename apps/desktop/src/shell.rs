@@ -9,7 +9,9 @@ pub const NAVIGATION: &[(char, Screen)] = &[
     ('n', Screen::Pinnwand),
     ('i', Screen::Inbox),
     ('b', Screen::Backlog),
-    ('p', Screen::Project),
+    ('p', Screen::Projects),
+    ('u', Screen::Project),
+    ('m', Screen::Agents),
     ('a', Screen::Alle),
     ('t', Screen::Team),
     ('w', Screen::Wiki),
@@ -35,10 +37,20 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         "Navigation",
         &[
             ("G H · G N · G I · G B", "Heute, Pinnwand, Inbox, Backlog"),
-            ("G P · G A · G T", "Projekt, Alle, Team"),
-            ("G V · G W", "Verlauf, Wiki"),
-            ("G L · G O · G E", "Liste, Board, Tabelle"),
-            ("Mod+1–8", "Über die Seitenleiste springen"),
+            ("G P · G U · G A · G T", "Projekte, aktuelles Projekt, Alle, Team"),
+            ("G V · G W · G M", "Verlauf, Wiki, Agents"),
+            ("G L · G O · G E · G R", "Liste, Board, Tabelle, Graph"),
+            ("Mod+1–9", "Über die Seitenleiste springen"),
+        ],
+    ),
+    (
+        "Administration",
+        &[
+            ("G S", "Einstellungen öffnen"),
+            ("N", "Neuer Agent unter Agents"),
+            ("Umschalt+N", "Neues Projekt unter Projekte"),
+            ("1–3", "Projektaufgaben, Timeline und Graph"),
+            ("+ / −", "Timeline-Zeitraum ändern"),
         ],
     ),
     (
@@ -76,6 +88,12 @@ pub struct Shell {
     pub compact: bool,
     navigate_until: Option<f64>,
     pub clock: f64,
+}
+
+impl Shell {
+    pub fn cancel_navigation(&mut self) {
+        self.navigate_until = None;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -160,6 +178,7 @@ impl State {
     }
 
     pub fn alle_view(&mut self, key: char, tx: &mut Tx) {
+        self.model.graph = key == 'r';
         self.model.board = key == 'o';
         self.model.table = key == 'e';
         self.show(Screen::Alle, tx);
@@ -190,8 +209,12 @@ impl State {
                 }
                 return true;
             }
-            if matches!(key, 'l' | 'o' | 'e') {
+            if matches!(key, 'l' | 'o' | 'e' | 'r') {
                 self.alle_view(key, tx);
+                return true;
+            }
+            if key == 's' {
+                self.open_settings(tx);
                 return true;
             }
         }

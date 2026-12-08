@@ -147,7 +147,7 @@ impl State {
                 events.retain(|event| event != id);
                 !events.is_empty() || inverse.is_some()
             }
-            Undo::Mock => true,
+            Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) => true,
         });
         self.undo = self.activity.undo.last().cloned();
     }

@@ -5,7 +5,7 @@ pub fn help_scene(state: &mut State) {
     state.open_help(&mut Tx::default());
 }
 
-pub fn help(state: &State, look: Look) -> El {
+pub fn help(look: Look, (width, height): (f32, f32)) -> El {
     let modifier = if cfg!(target_os = "macos") {
         "⌘"
     } else {
@@ -35,8 +35,8 @@ pub fn help(state: &State, look: Look) -> El {
             .key("keyboard-help")
             .role("dialog")
             .label("Tastenkürzel")
-            .w(576.0)
-            .max_h(520.0)
+            .w((width - 24.0).clamp(0.0, 576.0))
+            .max_h((height - 40.0).clamp(0.0, 650.0))
             .min_h(0.0)
             .padding(20.0)
             .gap(12.0)
@@ -70,7 +70,6 @@ pub fn help(state: &State, look: Look) -> El {
             })
             .child(groups),
     );
-    let _ = state;
     sheets::scrim("help-overlay", look).child(
         col()
             .pin(Some(12.0), Some(20.0), Some(12.0), Some(20.0))
@@ -164,6 +163,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
     )
     .child(top)
     .child(projects)
+    .child(round("settings-open", "Einstellungen", &icons::SETTINGS, State::open_settings))
     .children(
         state
             .config

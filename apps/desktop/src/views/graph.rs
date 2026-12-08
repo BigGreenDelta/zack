@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Submitted,
-    api::{Edit, Link, Loaded, Page, Result, Snapshot, Status, Task, Undo, graph::GraphEdit},
+    api::{Edit, Link, Loaded, Page, Result, Snapshot, Status, Task, graph::GraphEdit},
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -36,11 +36,7 @@ impl State {
     }
 
     pub fn show_alle_graph(&mut self, tx: &mut Tx) {
-        if self.model.screen != Screen::Alle {
-            self.show(Screen::Alle, tx);
-        }
-        self.model.graph = true;
-        self.load_graph();
+        self.alle_view('r', tx);
     }
 
     pub fn load_graph(&mut self) {
@@ -104,11 +100,6 @@ impl State {
             Submitted::Graph(message),
             tx,
         );
-    }
-
-    pub fn graph_written(&mut self, message: String, undo: Option<Undo>, tx: &mut Tx) {
-        self.close_graph_editor(tx);
-        self.offer_admin_undo(message, undo, tx);
     }
 
     pub fn graph_write_failed(&mut self, message: String) {
