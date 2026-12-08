@@ -26,18 +26,27 @@ export const isApiToken = (token: string) => token.startsWith("zk_");
  * A token works only for the approval it was minted for (`zcn`), never for a
  * later one of the same client, and only while its refresh family lives.
  */
-export async function oauthActor(
-  request: Request,
-  now = new Date(),
-  touch = true,
-) {
+type Claims = Awaited<ReturnType<typeof verifyAccessTokenRequest>>;
+// A DPoP proof is single-use: one HTTP request verifies it once, and every
+// later check of that request reuses the claims (live state is re-read).
+const verified = new WeakMap<Request, Promise<Claims | null>>();
+
+function verifiedClaims(request: Request) {
+  let claims = verified.get(request);
+  if (!claims) {
+    claims = verifyRequest(request);
+    verified.set(request, claims);
+  }
+  return claims;
+}
+
+async function verifyRequest(request: Request): Promise<Claims | null> {
   const auth = await getAuth();
   const context = await auth.$context;
   const baseURL = context.baseURL;
   const origin = new URL(baseURL).origin;
-  let claims: Awaited<ReturnType<typeof verifyAccessTokenRequest>>;
   try {
-    claims = await verifyAccessTokenRequest(requestToResourceInput(request), {
+    return await verifyAccessTokenRequest(requestToResourceInput(request), {
       ...getLocalJwksSource(
         context as unknown as Parameters<typeof getLocalJwksSource>[0],
         request,
@@ -52,6 +61,18 @@ export async function oauthActor(
   } catch {
     return null;
   }
+}
+
+export async function oauthActor(
+  request: Request,
+  now = new Date(),
+  touch = true,
+) {
+  const claims = await verifiedClaims(request);
+  if (!claims) return null;
+  // Claims are reused for the whole request; a long stream outlives them.
+  if (typeof claims.exp !== "number" || claims.exp * 1000 <= now.getTime())
+    return null;
   const userId = typeof claims.sub === "string" ? claims.sub : null;
   const clientId = typeof claims.azp === "string" ? claims.azp : null;
   const connectionId = claims[connectionClaim];
