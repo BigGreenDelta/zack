@@ -80,8 +80,17 @@ export function useProjectActions() {
 
   return useMemo(() => {
     const snapshot = () => client.getQueryData<Project[]>(projectsKey) ?? [];
-    const settle = () => {
+    /**
+     * Refetches what a project write can change. `tasks`: the write moved
+     * tasks between lists (area change: tasks take a new side; archive,
+     * restore and their undo: a child's tasks leave or rejoin its parent).
+     */
+    const settle = (tasks = false) => {
       void client.invalidateQueries({ queryKey: projectsKey });
+      if (tasks) {
+        void client.invalidateQueries({ queryKey: opKey("task.list") });
+        void client.invalidateQueries({ queryKey: opKey("task.get") });
+      }
       void client.invalidateQueries({
         queryKey: archivedProjectsQuery.queryKey,
       });
@@ -91,6 +100,7 @@ export function useProjectActions() {
     async function optimistic<T>(
       change: (list: Project[]) => Project[],
       write: () => Promise<T>,
+      tasks = false,
     ) {
       await client.cancelQueries({ queryKey: projectsKey });
       const before = snapshot();
@@ -101,7 +111,7 @@ export function useProjectActions() {
         client.setQueryData(projectsKey, before);
         throw error;
       } finally {
-        settle();
+        settle(tasks);
       }
     }
     const patch =
@@ -155,8 +165,10 @@ export function useProjectActions() {
         project: Project,
         values: Partial<Pick<Project, "name" | "tier" | "color" | "focus">>,
       ) =>
-        optimistic(patch(project.slug, values), () =>
-          op("project.update", { slug: project.slug, ...values }),
+        optimistic(
+          patch(project.slug, values),
+          () => op("project.update", { slug: project.slug, ...values }),
+          values.tier !== undefined && values.tier !== project.tier,
         ),
       setFocus: (project: Project, focus: Side | null) =>
         optimistic(patch(project.slug, { focus }), () =>
@@ -184,12 +196,13 @@ export function useProjectActions() {
             { ...project, archivedAt: null },
           ],
           () => opWithEvents("project.restore", { slug: project.slug }),
+          true,
         ).then(
           ({ events }) => {
             if (events.length)
               offerUndo(`${project.name} wiederhergestellt`, async () => {
                 await revertEvents(events);
-                settle();
+                settle(true);
               });
           },
           (error) => {
@@ -201,12 +214,13 @@ export function useProjectActions() {
         optimistic(
           (list) => list.filter((p) => p.id !== project.id),
           () => opWithEvents("project.archive", { slug: project.slug }),
+          true,
         ).then(
           ({ events }) => {
             if (events.length)
               offerUndo(`${project.name} liegt jetzt im Archiv`, async () => {
                 await revertEvents(events);
-                settle();
+                settle(true);
               });
           },
           (error) => toast.error(errorText(error)),
