@@ -16,8 +16,6 @@ export const experimentsListQuery = (input: OpInput<"experiment.list"> = {}) =>
 export const playbooksListQuery = (input: OpInput<"playbook.list"> = {}) =>
   opQuery("playbook.list", input);
 
-export const roundStatusQuery = opQuery("idea.round.status", {});
-
 export function useIdeas(input: OpInput<"idea.list"> = {}, enabled = true) {
   return useQuery({ ...ideasListQuery(input), enabled });
 }

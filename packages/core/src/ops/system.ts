@@ -664,7 +664,10 @@ const historyList = defineOp({
   kind: "read",
   input: z.strictObject({
     query: z.string().trim().max(160).optional(),
-    lastWeek: z.boolean().optional(),
+    lastWeek: z
+      .boolean()
+      .optional()
+      .describe("Previous calendar week in the workspace timezone."),
     actor: actorRef.optional(),
     agentsOnly: z.boolean().optional(),
     project: projectRef.optional(),

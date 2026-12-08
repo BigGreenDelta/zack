@@ -105,7 +105,7 @@ const listInput = z.strictObject({
     .describe("Only my ready easy tasks in active projects."),
   mine: z.boolean().optional().describe("Only tasks assigned to me."),
   project: projectRef.optional(),
-  subprojects: z.boolean().optional().describe("With subprojects."),
+  subprojects: z.boolean().optional().describe("Include active subprojects."),
   tier: z.enum(s.tier.enumValues).optional(),
   status: status.optional(),
   statuses: z.array(status).optional(),
@@ -114,9 +114,17 @@ const listInput = z.strictObject({
   tag: z.string().optional(),
   idea: ideaRef.optional(),
   experiment: recordId.optional(),
-  blocked: z.boolean().optional(),
+  blocked: z
+    .boolean()
+    .optional()
+    .describe("Only tasks with a blocker (true) or without one (false)."),
   creatorKind: z.enum(["human", "agent"]).optional(),
-  sort: z.enum(["priority", "due", "changed"]).optional(),
+  sort: z
+    .enum(["priority", "due", "changed"])
+    .optional()
+    .describe(
+      "Order: priority (default), due date (undated last) or last change.",
+    ),
   limit,
   offset,
 });
