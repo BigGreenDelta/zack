@@ -38,3 +38,17 @@ export async function writeTransaction<T>(db: Db, run: (tx: Db) => Promise<T>) {
     return run(tx);
   });
 }
+
+/**
+ * A write transaction whose nested operations defer their live events and
+ * background jobs until this transaction has committed. On rollback, none run.
+ */
+export async function deferredTransaction<T>(
+  db: Db,
+  run: (tx: Db, deferred: ((db: Db) => void)[]) => Promise<T>,
+) {
+  const deferred: ((db: Db) => void)[] = [];
+  const result = await writeTransaction(db, (tx) => run(tx, deferred));
+  for (const settle of deferred) settle(db);
+  return result;
+}

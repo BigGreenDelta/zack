@@ -16,12 +16,23 @@ export type OpContext = {
   now: Date;
   clock?: () => Date;
   readonly?: boolean;
+  /**
+   * Set when a person approves a change an agent prepared. The event records
+   * it, so the content never counts as the person's own words.
+   */
+  proposed?: boolean;
   tz?: string;
   bus?: EventBus;
   extractor?: Extractor;
   push?: PushService;
   transcriber?: Transcriber | null;
   background?: (job: Promise<void>) => void;
+  /**
+   * Set when the operation runs inside a caller's transaction: live events and
+   * background jobs are handed to the caller, which runs them after its own
+   * commit (with its own database handle) and drops them on rollback.
+   */
+  deferred?: ((db: Db) => void)[];
 };
 
 export type RunContext = OpContext & {

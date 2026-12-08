@@ -104,6 +104,7 @@ export async function invokeOpWithEvents(
       actorId: ctx.via === "system" ? null : ctx.actor.id,
       via: ctx.via,
       op: name,
+      proposed: !!ctx.proposed,
       at,
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
@@ -133,8 +134,13 @@ export async function invokeOpWithEvents(
       await audit.flush(operation.summary);
       return { data, events: audit.eventIds, liveEvents: audit.events };
     });
-    ctx.bus?.publish(result.liveEvents);
-    startJobs(afterCommit, ctx);
+    const settle = (db: OpContext["db"]) => {
+      ctx.bus?.publish(result.liveEvents);
+      startJobs(afterCommit, { ...ctx, db });
+    };
+    // Inside a caller's transaction nothing is visible yet: publish on its commit.
+    if (ctx.deferred) ctx.deferred.push(settle);
+    else settle(ctx.db);
     return { data: result.data, events: result.events };
   } catch (error) {
     const normalized = normalizeOpError(error);

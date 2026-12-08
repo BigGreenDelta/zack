@@ -39,6 +39,7 @@ import { Route as AppWikiSlugRouteImport } from './routes/_app/wiki.$slug'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiSlackCommandsRouteImport } from './routes/api/slack/commands'
 import { Route as ApiSlackEventsRouteImport } from './routes/api/slack/events'
+import { Route as ApiSlackInteractionsRouteImport } from './routes/api/slack/interactions'
 import { Route as ApiV1FilesRouteImport } from './routes/api/v1/files'
 import { Route as ApiV1OnboardingDotpromptRouteImport } from './routes/api.v1.onboarding[.]prompt'
 import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
@@ -195,6 +196,11 @@ const ApiSlackEventsRoute = ApiSlackEventsRouteImport.update({
   path: '/api/slack/events',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiSlackInteractionsRoute = ApiSlackInteractionsRouteImport.update({
+  id: '/api/slack/interactions',
+  path: '/api/slack/interactions',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1FilesRoute = ApiV1FilesRouteImport.update({
   id: '/api/v1/files',
   path: '/api/v1/files',
@@ -255,6 +261,7 @@ export interface FileRoutesByFullPath {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/slack/commands': typeof ApiSlackCommandsRoute
   '/api/slack/events': typeof ApiSlackEventsRoute
+  '/api/slack/interactions': typeof ApiSlackInteractionsRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
@@ -292,6 +299,7 @@ export interface FileRoutesByTo {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/slack/commands': typeof ApiSlackCommandsRoute
   '/api/slack/events': typeof ApiSlackEventsRoute
+  '/api/slack/interactions': typeof ApiSlackInteractionsRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
@@ -331,6 +339,7 @@ export interface FileRoutesById {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/slack/commands': typeof ApiSlackCommandsRoute
   '/api/slack/events': typeof ApiSlackEventsRoute
+  '/api/slack/interactions': typeof ApiSlackInteractionsRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
@@ -370,6 +379,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/slack/commands'
     | '/api/slack/events'
+    | '/api/slack/interactions'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
@@ -407,6 +417,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/slack/commands'
     | '/api/slack/events'
+    | '/api/slack/interactions'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
@@ -445,6 +456,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/slack/commands'
     | '/api/slack/events'
+    | '/api/slack/interactions'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
     | '/api/v1/ops'
@@ -471,6 +483,7 @@ export interface RootRouteChildren {
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
+  ApiSlackInteractionsRoute: typeof ApiSlackInteractionsRoute
   ApiV1FilesRoute: typeof ApiV1FilesRouteWithChildren
   ApiV1OnboardingDotpromptRoute: typeof ApiV1OnboardingDotpromptRoute
   ApiV1OpsRoute: typeof ApiV1OpsRoute
@@ -690,6 +703,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSlackEventsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/slack/interactions': {
+      id: '/api/slack/interactions'
+      path: '/api/slack/interactions'
+      fullPath: '/api/slack/interactions'
+      preLoaderRoute: typeof ApiSlackInteractionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/files': {
       id: '/api/v1/files'
       path: '/api/v1/files'
@@ -809,6 +829,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiSlackCommandsRoute: ApiSlackCommandsRoute,
   ApiSlackEventsRoute: ApiSlackEventsRoute,
+  ApiSlackInteractionsRoute: ApiSlackInteractionsRoute,
   ApiV1FilesRoute: ApiV1FilesRouteWithChildren,
   ApiV1OnboardingDotpromptRoute: ApiV1OnboardingDotpromptRoute,
   ApiV1OpsRoute: ApiV1OpsRoute,
