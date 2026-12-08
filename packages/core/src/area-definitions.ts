@@ -10,7 +10,7 @@ export const areaIds = [
   "hub",
   "profile",
 ] as const;
-export const defaultAreaIds = ["wiki"] as const;
+export const defaultAreaIds = ["wiki", "runner"] as const;
 export const areaReviewAction = "review-areas";
 
 export type Area = (typeof areaIds)[number];

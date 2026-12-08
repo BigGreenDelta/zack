@@ -60,8 +60,8 @@ it("classifies every namespace", () => {
   expect(manifest.filter(({ name }) => !namespaceArea(name))).toEqual([]);
 });
 
-it("starts with Wiki unless the host supplies a default", () => {
-  expect(defaultAreas(undefined)).toEqual(["wiki"]);
+it("starts with Wiki and agent execution unless the host supplies a default", () => {
+  expect(defaultAreas(undefined)).toEqual(["wiki", "runner"]);
   expect(defaultAreas("")).toEqual([]);
   expect(defaultAreas("time, ideas")).toEqual(["time", "ideas"]);
 });
