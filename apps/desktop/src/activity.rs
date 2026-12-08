@@ -134,7 +134,9 @@ impl State {
         if self.pending.is_some() {
             return;
         }
-        if let Some(undo) = self.undo.clone() {
+        if let Some(Undo::Wiki(action)) = self.undo.clone() {
+            self.wiki_undo(action, tx);
+        } else if let Some(undo) = self.undo.clone() {
             self.submit(Edit::Undo(undo), Submitted::Undo, tx);
         } else {
             self.notice("Nichts zum Rückgängigmachen.", false);
@@ -147,6 +149,7 @@ impl State {
                 events.retain(|event| event != id);
                 !events.is_empty() || inverse.is_some()
             }
+            Undo::Wiki(action) => action.forget_event(id),
             Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) => true,
         });
         self.undo = self.activity.undo.last().cloned();

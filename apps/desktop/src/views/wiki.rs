@@ -1250,42 +1250,8 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
     )
 }
 
-fn undo_toast(state: &State, look: Look) -> Option<El> {
-    let undo = state.wiki.undo.as_ref()?;
-    let mut toast = float(row().key("wiki-undo").role("status").min_h(44.0).max_w(560.0).pl(16.0).pr(8.0).py(6.0).gap(12.0).center_y().radius(999.0), look.blur)
-        .child(label(&undo.message, META, text_1()).wrap().shrink().min_w(0.0));
-    if let Some(action) = &undo.action {
-        let open = matches!(action, crate::wiki::UndoAction::Open(_));
-        let caption = if open { "Öffnen" } else { "Rückgängig" };
-        toast = toast.child(
-            row()
-                .key("wiki-undo-button")
-                .role("button")
-                .label(caption)
-                .focusable(true)
-                .press_on_return()
-                .h(32.0)
-                .pl(12.0)
-                .pr(6.0)
-                .gap(8.0)
-                .center_y()
-                .radius(999.0)
-                .hover_fill(fill_2())
-                .on_press_tx(|s: &mut State, tx| {
-                    s.wiki_undo(tx);
-                })
-                .child(label(caption, META_STRONG, text_1()))
-                .children((!open).then(|| keycap("Z"))),
-        );
-    }
-    if !look.reduced {
-        toast = toast.transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()));
-    }
-    Some(row().pin(Some(0.0), None, Some(0.0), Some(24.0)).justify_center().child(toast))
-}
-
-/// The wiki's layers over the window: drawer, menus, the slash menu, versions and the undo
-/// toast.
+/// The wiki's layers over the window: drawer, menus, the slash menu and versions (undo uses
+/// the shell's toast).
 pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
     let mut out = Vec::new();
     if !wide(cx) && state.wiki.drawer {
@@ -1397,7 +1363,6 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             out.push(versions(state, page, look, cx));
         }
     }
-    out.extend(undo_toast(state, look));
     out
 }
 

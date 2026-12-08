@@ -71,6 +71,7 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             ("Mod+Enter", "Weitere Aufgabe / Kommentar senden"),
         ],
     ),
+    ("Wiki", crate::wiki::SHORTCUTS),
     (
         "Inbox",
         &[

@@ -230,16 +230,18 @@ impl State {
                 Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
             });
         }
+        if self.sign_in.job.is_none() {
+            self.wiki_unlock();
+        }
     }
 
     pub fn finish_device_revocation(&mut self) {
+        // The token is gone: wiki text the server can no longer take is kept on disk first.
+        self.wiki_settle();
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
                 Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
             });
-        }
-        if self.sign_in.job.is_none() {
-            self.wiki_unlock();
         }
     }
 
