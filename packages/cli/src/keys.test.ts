@@ -58,16 +58,20 @@ it("streams a prompt, stdin and more than 8 MiB while masking split UTF-8 on bot
   }
 }, 30000);
 
-it("forwards a termination signal to the running program", async () => {
-  const child = fixture(
-    "process.on('SIGTERM', () => process.exit(42)); process.stdout.write('ready'); setInterval(() => {}, 1000).unref(); setTimeout(() => process.exit(1), 15000);",
-  );
-  const closed = once(child, "close");
-  try {
-    await once(child.stdout, "data");
-    child.kill("SIGTERM");
-    expect(await closed).toEqual([42, null]);
-  } finally {
-    child.kill();
-  }
-}, 30000);
+it.skipIf(process.platform === "win32")(
+  "forwards a termination signal to the running program",
+  async () => {
+    const child = fixture(
+      "process.on('SIGTERM', () => process.exit(42)); process.stdout.write('ready'); setInterval(() => {}, 1000).unref(); setTimeout(() => process.exit(1), 15000);",
+    );
+    const closed = once(child, "close");
+    try {
+      await once(child.stdout, "data");
+      child.kill("SIGTERM");
+      expect(await closed).toEqual([42, null]);
+    } finally {
+      child.kill();
+    }
+  },
+  30000,
+);

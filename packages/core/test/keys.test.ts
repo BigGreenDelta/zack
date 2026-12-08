@@ -395,6 +395,7 @@ it("binds encrypted versions to their workspace and name, rewraps without rewrit
       name: "legacy-tools",
       ownerId: owner.id,
       purpose: "Old project",
+      machines: [],
       variables: ["RUBYOPT"],
     })
     .returning();
