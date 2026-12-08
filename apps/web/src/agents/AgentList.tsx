@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   type FormEvent,
@@ -9,24 +9,50 @@ import {
   useState,
 } from "react";
 import { useShortcut } from "../keyboard/registry";
-import { errorText, op, opKey } from "../lib/api";
+import { errorText, op, opKey, opQuery } from "../lib/api";
 import { slugify } from "../projects/data";
 import { handlePattern, handleRule } from "../settings/Settings";
 import { useActors, useMe } from "../shell/data";
+import { InlineText } from "../tasks/panel/Editors";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
 import { FieldMessage, Input } from "../ui/Input";
-import { IconPlus } from "../ui/icons";
+import { IconMore, IconPlus } from "../ui/icons";
+import { Menu } from "../ui/Menu";
+import { toast } from "../ui/Toast";
 import { Tokens } from "./Tokens";
 
 /**
  * My agents (the owner sees every agent), each with its tokens, plus an
  * inline form to create one.
  */
+/** Every agent, the switched-off ones too: they can be switched back on. */
+export const allAgentsQuery = opQuery("actor.list", {
+  kind: "agent",
+  disabled: true,
+});
+
 export function AgentList({ requested }: { requested: boolean }) {
   const me = useMe();
-  const { agents, byId } = useActors();
+  const { byId } = useActors();
+  const agents = useQuery(allAgentsQuery).data ?? [];
+  const client = useQueryClient();
+  const update = async (
+    handle: string,
+    change: { name?: string; disabled?: boolean },
+    done?: string,
+  ) => {
+    try {
+      await op("actor.update", { handle, ...change });
+      await client.invalidateQueries({ queryKey: opKey("actor.list") });
+      if (done) toast(done);
+    } catch (error) {
+      toast.error(errorText(error));
+      throw error;
+    }
+  };
   const [adding, setAdding] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
   /** The form is gone: keep the keyboard on the page, not on <body>. */
@@ -76,21 +102,62 @@ export function AgentList({ requested }: { requested: boolean }) {
             key={agent.id}
             className="glass-tile rounded-[18px] px-3 pt-3.5 pb-2"
           >
-            <header className="flex items-center gap-3 px-2 pb-2">
+            <header
+              className={cx(
+                "flex items-center gap-3 px-2 pb-2",
+                agent.disabledAt && "opacity-60",
+              )}
+            >
               <Avatar actor={agent} size="md" />
               <div className="min-w-0 flex-1">
-                <p className="truncate font-mono text-[14.5px] font-medium text-text">
-                  {agent.handle}
+                <p className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="max-w-[70%] shrink-0 truncate font-mono text-[14.5px] font-medium text-text">
+                    {agent.handle}
+                  </span>
+                  <span className="min-w-0 truncate text-meta text-text-2">
+                    ·{" "}
+                    {agent.disabledAt
+                      ? "ausgeschaltet"
+                      : owner && owner.id !== me.id
+                        ? `gehört ${owner.name}`
+                        : owner
+                          ? "gehört dir"
+                          : "ohne Besitzer"}
+                  </span>
                 </p>
-                <p className="truncate text-meta text-text-2">
-                  {agent.name !== agent.handle && <>{agent.name} · </>}
-                  {owner && owner.id !== me.id
-                    ? `gehört ${owner.name}`
-                    : owner
-                      ? "gehört dir"
-                      : "ohne Besitzer"}
-                </p>
+                <InlineText
+                  label={`Name von ${agent.handle}`}
+                  value={agent.name}
+                  placeholder="Name"
+                  onSave={(name) => update(agent.handle, { name })}
+                  className="text-meta text-text-2"
+                />
               </div>
+              <Menu
+                label={`${agent.handle}: mehr`}
+                trigger={<Button variant="ghost" square icon={<IconMore />} />}
+                items={[
+                  agent.disabledAt
+                    ? {
+                        label: "Wieder einschalten",
+                        onSelect: () =>
+                          void update(
+                            agent.handle,
+                            { disabled: false },
+                            `${agent.handle} ist wieder an`,
+                          ),
+                      }
+                    : {
+                        label: "Ausschalten",
+                        onSelect: () =>
+                          void update(
+                            agent.handle,
+                            { disabled: true },
+                            `${agent.handle} ist aus`,
+                          ),
+                      },
+                ]}
+              />
             </header>
             <Tokens actor={agent.handle} />
           </article>
