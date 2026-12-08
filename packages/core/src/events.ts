@@ -54,6 +54,16 @@ const tables = {
   time_settings: s.timeSettings,
   time_entry: s.timeEntry,
   time_week: s.timeWeek,
+  idea: s.idea,
+  assumption: s.assumption,
+  experiment: s.experiment,
+  evidence: s.evidence,
+  playbook: s.playbook,
+  idea_vote: s.ideaVote,
+  idea_rating: s.ideaRating,
+  idea_round: s.ideaRound,
+  idea_round_vote: s.ideaRoundVote,
+  idea_comment: s.ideaComment,
 };
 type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -63,6 +73,17 @@ type Identifiable = AnyPgTable & { id: AnyPgColumn };
 const revertibleFields = {
   task: new Set(["title", "body", "priority", "tags"]),
   doc: new Set(["title", "bodyMd"]),
+  idea: new Set([
+    "title",
+    "summary",
+    "briefForWhom",
+    "briefProblem",
+    "briefToday",
+    "briefSolution",
+    "briefWhyNow",
+    "notesMd",
+    "tags",
+  ]),
 };
 const bookkeepingFields = new Set(["updatedAt", "updatedBy"]);
 
@@ -198,7 +219,8 @@ export class Audit {
       );
     if (before && after && actual) {
       const allowed =
-        actorKind === "human" && (entity === "task" || entity === "doc")
+        actorKind === "human" &&
+        (entity === "task" || entity === "doc" || entity === "idea")
           ? revertibleFields[entity]
           : undefined;
       const fields = Object.keys({ ...before, ...after }).filter(

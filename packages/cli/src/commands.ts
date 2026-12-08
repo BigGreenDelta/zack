@@ -23,6 +23,7 @@ const shortcuts: Record<
   trash: { name: "task.status", defaults: { status: "trash" } },
   comment: { name: "comment.add" },
   inbox: { name: "inbox.list" },
+  "idea add": { name: "idea.create" },
 };
 
 export function commandTree(manifest: ManifestEntry[]): Command[] {
@@ -32,7 +33,7 @@ export function commandTree(manifest: ManifestEntry[]): Command[] {
   }));
   for (const [command, { name, defaults }] of Object.entries(shortcuts)) {
     const op = manifest.find((entry) => entry.name === name);
-    if (op) commands.push({ path: [command], op, defaults });
+    if (op) commands.push({ path: command.split(" "), op, defaults });
   }
   return commands.sort(
     (a, b) =>

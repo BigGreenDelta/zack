@@ -17,6 +17,7 @@ import { collaborationOps } from "./collaboration.ts";
 import type { OpContext } from "./define.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
+import { ideaOps } from "./ideas.ts";
 import { peopleOps } from "./people.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
@@ -44,6 +45,7 @@ export const operations = [
   timeExport,
   ...importOps,
   ...docsOps((): ManifestEntry[] => manifest),
+  ...ideaOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

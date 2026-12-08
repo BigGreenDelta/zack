@@ -17,14 +17,17 @@ import {
   date,
   daysAfter,
   getActor,
+  getIdea,
   getProject,
   getTask,
   human,
+  ideaRef,
   limit,
   notify,
   options,
   owner,
   projectRef,
+  recordId,
   reviewers,
   stamp,
   type Task,
@@ -63,6 +66,11 @@ export const taskPlacement = {
     .max(30)
     .optional()
     .describe("Free tags."),
+  idea: ideaRef.nullable().optional().describe("Linked idea, e.g. I-12."),
+  experiment: recordId
+    .nullable()
+    .optional()
+    .describe("Linked experiment UUID."),
 };
 const details = { title, body: body.nullable().optional(), ...taskPlacement };
 const status = z.enum(s.status.enumValues).describe("Task status.");
@@ -87,6 +95,10 @@ const listInput = z.strictObject({
   weight: details.weight,
   priority: details.priority,
   tag: z.string().optional().describe("Only tasks with this tag."),
+  idea: ideaRef.optional().describe("Only tasks linked to this idea."),
+  experiment: recordId
+    .optional()
+    .describe("Only tasks linked to this experiment."),
   limit,
 });
 type Details = z.output<z.ZodObject<typeof details>>;
@@ -120,12 +132,32 @@ export async function createTask(
     z.output<z.ZodObject<typeof taskAssignment>> & {
       status?: "draft" | "todo" | "backlog";
       confirmed?: boolean;
+      ideaId?: string | null;
+      experimentId?: string | null;
     },
   source?: { id: string; draft: boolean; extractorId?: string },
 ) {
   checkText(ctx, "title", input.title, !!source?.draft);
   checkText(ctx, "body", input.body, !!source?.draft);
   const project = input.project ? await getProject(ctx, input.project) : null;
+  let ideaId = input.ideaId ?? null;
+  let experimentId = input.experimentId ?? null;
+  if (input.idea !== undefined) {
+    ideaId = input.idea === null ? null : (await getIdea(ctx, input.idea)).id;
+  }
+  if (input.experiment !== undefined) {
+    if (input.experiment === null) {
+      experimentId = null;
+    } else {
+      const [exp] = await ctx.db
+        .select({ id: s.experiment.id, ideaId: s.experiment.ideaId })
+        .from(s.experiment)
+        .where(eq(s.experiment.id, input.experiment));
+      const foundExp = found(exp, "Experiment");
+      experimentId = foundExp.id;
+      if (!ideaId) ideaId = foundExp.ideaId;
+    }
+  }
   const assignee =
     input.assignee === undefined
       ? ctx.actor
@@ -150,6 +182,8 @@ export async function createTask(
     askedBy: input.options ? ctx.actor.id : null,
     tags: input.tags,
     sourceId: source?.id,
+    ideaId,
+    experimentId,
     status: initial,
     assigneeId: assignee?.id,
     creatorId: ctx.actor.id,
@@ -208,6 +242,8 @@ const taskCardFields = {
   blocker: s.task.blocker,
   updatedAt: s.task.updatedAt,
   voiceFileId: s.source.voiceFileId,
+  idea: s.idea.num,
+  experimentId: s.task.experimentId,
 };
 export async function listTasks(
   ctx: OpContext,
@@ -229,6 +265,7 @@ export async function listTasks(
   const project = input.project
     ? await getProject(ctx, input.project)
     : undefined;
+  const ideaRow = input.idea ? await getIdea(ctx, input.idea) : undefined;
   const cards = await ctx.db
     .select(taskCardFields)
     .from(s.task)
@@ -236,6 +273,7 @@ export async function listTasks(
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
     .leftJoin(s.project, eq(s.project.id, s.task.projectId))
     .leftJoin(s.source, eq(s.source.id, s.task.sourceId))
+    .leftJoin(s.idea, eq(s.idea.id, s.task.ideaId))
     .where(
       and(
         inArray(s.task.status, [...statuses]),
@@ -254,6 +292,10 @@ export async function listTasks(
                   )
                 : undefined,
             )
+          : undefined,
+        ideaRow ? eq(s.task.ideaId, ideaRow.id) : undefined,
+        input.experiment
+          ? eq(s.task.experimentId, input.experiment)
           : undefined,
         input.tier ? eq(s.project.tier, input.tier) : undefined,
         input.weight ? eq(s.task.weight, input.weight) : undefined,
@@ -446,6 +488,7 @@ const get = defineOp({
       .innerJoin(creator, eq(creator.id, s.task.creatorId))
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
       .leftJoin(s.source, eq(s.source.id, s.task.sourceId))
+      .leftJoin(s.idea, eq(s.idea.id, s.task.ideaId))
       .where(eq(s.task.id, task.id));
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
@@ -507,7 +550,10 @@ const update = defineOp({
   kind: "write",
   positional: ["id"],
   input: z.strictObject({ ...details, title: title.optional(), id }),
-  async handler(ctx, { id, title, body, project, side, options, ...fields }) {
+  async handler(
+    ctx,
+    { id, title, body, project, side, options, idea, experiment, ...fields },
+  ) {
     const task = await getTask(ctx, id);
     checkText(ctx, "title", title);
     checkText(ctx, "body", body);
@@ -582,6 +628,22 @@ const update = defineOp({
             : null
           : side,
       );
+    }
+    if (idea !== undefined) {
+      change.ideaId = idea === null ? null : (await getIdea(ctx, idea)).id;
+    }
+    if (experiment !== undefined) {
+      if (experiment === null) {
+        change.experimentId = null;
+      } else {
+        const [exp] = await ctx.db
+          .select({ id: s.experiment.id, ideaId: s.experiment.ideaId })
+          .from(s.experiment)
+          .where(eq(s.experiment.id, experiment));
+        const foundExp = found(exp, "Experiment");
+        change.experimentId = foundExp.id;
+        if (idea === undefined && !task.ideaId) change.ideaId = foundExp.ideaId;
+      }
     }
     if (fields.weight === "hard" && task.assigneeId) {
       const [person] = await ctx.db

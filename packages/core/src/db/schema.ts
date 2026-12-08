@@ -134,6 +134,10 @@ export const inboxKind = pgEnum("inbox_kind", [
   "mention",
   "time_submitted",
   "time_rejected",
+  "experiment_due",
+  "idea_revisit",
+  "idea_draft",
+  "idea_suggestion",
 ]);
 export const via = pgEnum("event_via", [
   "ui",
@@ -161,6 +165,16 @@ export const entity = pgEnum("event_entity", [
   "time_settings",
   "time_week",
   "time_entry",
+  "idea",
+  "assumption",
+  "experiment",
+  "evidence",
+  "playbook",
+  "idea_vote",
+  "idea_rating",
+  "idea_round",
+  "idea_round_vote",
+  "idea_comment",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -395,6 +409,10 @@ export const task = pgTable(
     blocker: text("blocker"),
     tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
     sourceId: uuid("source_id").references(() => source.id),
+    ideaId: uuid("idea_id").references((): AnyPgColumn => idea.id),
+    experimentId: uuid("experiment_id").references(
+      (): AnyPgColumn => experiment.id,
+    ),
     approvedBy: uuid("approved_by").references(() => actor.id),
     approvedAt: time("approved_at"),
     doneAt: time("done_at"),
@@ -408,6 +426,8 @@ export const task = pgTable(
     index().on(t.status, t.dueOn),
     index().on(t.status, t.expiresAt),
     index().on(t.sourceId),
+    index().on(t.ideaId),
+    index().on(t.experimentId),
     check(
       "task_text_length",
       sql`length(${t.title}) <= 120 and length(${t.body}) <= 800`,
@@ -600,6 +620,13 @@ export const inboxItem = pgTable(
     kind: inboxKind("kind").notNull(),
     taskId: uuid("task_id").references(() => task.id),
     commentId: uuid("comment_id").references(() => comment.id),
+    ideaId: uuid("idea_id").references((): AnyPgColumn => idea.id),
+    experimentId: uuid("experiment_id").references(
+      (): AnyPgColumn => experiment.id,
+    ),
+    ideaCommentId: uuid("idea_comment_id").references(
+      (): AnyPgColumn => ideaComment.id,
+    ),
     clearedAt: time("cleared_at"),
     action: text("action"),
     timeWeekId: uuid("time_week_id").references(() => timeWeek.id),
@@ -608,6 +635,8 @@ export const inboxItem = pgTable(
   (t) => [
     index().on(t.actorId, t.clearedAt),
     index().on(t.taskId, t.kind, t.clearedAt),
+    index().on(t.ideaId, t.kind, t.clearedAt),
+    index().on(t.experimentId, t.kind, t.clearedAt),
   ],
 );
 // Web Push browser registrations belong to one human actor.
@@ -872,3 +901,358 @@ export const slackMember = pgTable("slack_member", {
   digest: boolean("digest").notNull().default(false),
   updatedAt: time("updated_at").notNull().defaultNow(),
 });
+
+// ---- Ideen (Ideenbörse) ----
+
+export const ideaStage = pgEnum("idea_stage", [
+  "funke",
+  "auswahl",
+  "validierung",
+  "bauen",
+  "geparkt",
+  "verworfen",
+]);
+export const ideaDecisionReason = pgEnum("idea_decision_reason", [
+  "kein_akutes_problem",
+  "zahlt_keiner",
+  "vertrieb_zu_schwer",
+  "technisch_nicht_machbar",
+  "rechtliche_huerde",
+  "platzhirsch_zu_stark",
+  "passt_nicht_zu_uns",
+  "anderes",
+]);
+export const assumptionKind = pgEnum("assumption_kind", [
+  "wollen",
+  "zahlen",
+  "bauen",
+]);
+export const assumptionLevel = pgEnum("assumption_level", ["hoch", "niedrig"]);
+export const assumptionState = pgEnum("assumption_state", [
+  "offen",
+  "wird_geprueft",
+  "bestaetigt",
+  "widerlegt",
+]);
+export const experimentState = pgEnum("experiment_state", [
+  "entwurf",
+  "laeuft",
+  "beendet",
+]);
+export const experimentOutcome = pgEnum("experiment_outcome", [
+  "bestanden",
+  "durchgefallen",
+  "unklar",
+]);
+export const evidenceKind = pgEnum("evidence_kind", [
+  "gespraech",
+  "zahl",
+  "zusage",
+  "wettbewerber",
+  "demo",
+  "sonstiges",
+]);
+export const evidenceVerdict = pgEnum("evidence_verdict", [
+  "stuetzt",
+  "widerspricht",
+  "neutral",
+]);
+export const evidenceStrength = pgEnum("evidence_strength", [
+  "meinung",
+  "einsatz",
+]);
+
+export type PlaybookStep = {
+  title: string;
+  body?: string | null;
+  weight: "big" | "hard" | "easy";
+  defaultAssignee: "owner" | "agent" | "nobody";
+  dayOffset: number;
+};
+
+export type IdeaPatch = {
+  title?: string;
+  summary?: string | null;
+  briefForWhom?: string | null;
+  briefProblem?: string | null;
+  briefToday?: string | null;
+  briefSolution?: string | null;
+  briefWhyNow?: string | null;
+  notesMd?: string | null;
+  base?: {
+    title?: string;
+    summary?: string | null;
+    briefForWhom?: string | null;
+    briefProblem?: string | null;
+    briefToday?: string | null;
+    briefSolution?: string | null;
+    briefWhyNow?: string | null;
+    notesMd?: string | null;
+  };
+};
+
+export const idea = pgTable(
+  "idea",
+  {
+    id: id(),
+    createdAt: created(),
+    num: integer("num").generatedByDefaultAsIdentity().unique().notNull(),
+    title: text("title").notNull(),
+    summary: text("summary"),
+    briefForWhom: text("brief_for_whom"),
+    briefProblem: text("brief_problem"),
+    briefToday: text("brief_today"),
+    briefSolution: text("brief_solution"),
+    briefWhyNow: text("brief_why_now"),
+    notesMd: text("notes_md"),
+    stage: ideaStage("stage").notNull().default("funke"),
+    draft: boolean("draft").notNull().default(false),
+    ownerId: uuid("owner_id").references(() => actor.id),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => actor.id),
+    projectId: uuid("project_id").references(() => project.id),
+    sourceId: uuid("source_id").references(() => source.id),
+    sourceQuote: text("source_quote"),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    decisionReason: ideaDecisionReason("decision_reason"),
+    decisionFailedAssumption: text("decision_failed_assumption"),
+    decisionLearning: text("decision_learning"),
+    revisitTrigger: text("revisit_trigger"),
+    revisitOn: date("revisit_on"),
+    decidedAt: time("decided_at"),
+    decidedBy: uuid("decided_by").references(() => actor.id),
+    archivedAt: time("archived_at"),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index().on(t.stage),
+    index().on(t.ownerId),
+    index().on(t.projectId),
+    index().on(t.revisitOn),
+    index().on(t.sourceId),
+    check("idea_title_length", sql`length(${t.title}) <= 140`),
+  ],
+);
+
+export const ideaVote = pgTable(
+  "idea_vote",
+  {
+    id: id(),
+    createdAt: created(),
+    ideaId: uuid("idea_id")
+      .notNull()
+      .references(() => idea.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [uniqueIndex().on(t.ideaId, t.actorId), index().on(t.actorId)],
+);
+
+export const ideaRating = pgTable(
+  "idea_rating",
+  {
+    id: id(),
+    createdAt: created(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    ideaId: uuid("idea_id")
+      .notNull()
+      .references(() => idea.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    wert: integer("wert").notNull(),
+    aufwand: integer("aufwand").notNull(),
+    sicherheit: integer("sicherheit").notNull(),
+  },
+  (t) => [
+    uniqueIndex().on(t.ideaId, t.actorId),
+    index().on(t.ideaId),
+    check(
+      "idea_rating_bounds",
+      sql`${t.wert} between 1 and 5 and ${t.aufwand} between 1 and 5 and ${t.sicherheit} between 1 and 5`,
+    ),
+  ],
+);
+
+export const ideaRound = pgTable(
+  "idea_round",
+  {
+    id: id(),
+    createdAt: created(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => actor.id),
+    minutes: integer("minutes").notNull(),
+    votesEach: integer("votes_each").notNull(),
+    endsAt: time("ends_at").notNull(),
+    closedAt: time("closed_at"),
+    closedBy: uuid("closed_by").references(() => actor.id),
+  },
+  (t) => [index().on(t.closedAt)],
+);
+
+export const ideaRoundVote = pgTable(
+  "idea_round_vote",
+  {
+    id: id(),
+    createdAt: created(),
+    roundId: uuid("round_id")
+      .notNull()
+      .references(() => ideaRound.id, { onDelete: "cascade" }),
+    ideaId: uuid("idea_id")
+      .notNull()
+      .references(() => idea.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    uniqueIndex().on(t.roundId, t.ideaId, t.actorId),
+    index().on(t.roundId, t.actorId),
+  ],
+);
+
+export const assumption = pgTable(
+  "assumption",
+  {
+    id: id(),
+    createdAt: created(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    ideaId: uuid("idea_id")
+      .notNull()
+      .references(() => idea.id, { onDelete: "cascade" }),
+    statement: text("statement").notNull(),
+    kind: assumptionKind("kind").notNull(),
+    importance: assumptionLevel("importance").notNull().default("hoch"),
+    uncertainty: assumptionLevel("uncertainty").notNull().default("hoch"),
+    state: assumptionState("state").notNull().default("offen"),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    index().on(t.ideaId),
+    check("assumption_statement_length", sql`length(${t.statement}) <= 400`),
+  ],
+);
+
+export const playbook = pgTable(
+  "playbook",
+  {
+    id: id(),
+    createdAt: created(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    whenToUse: text("when_to_use").notNull(),
+    hypothesisTemplate: text("hypothesis_template").notNull(),
+    metric: text("metric").notNull(),
+    defaultThreshold: text("default_threshold").notNull(),
+    typicalDurationDays: integer("typical_duration_days").notNull(),
+    durationLabel: text("duration_label").notNull(),
+    steps: jsonb("steps").$type<PlaybookStep[]>().notNull(),
+    notice: text("notice"),
+    builtIn: boolean("built_in").notNull().default(false),
+    creatorId: uuid("creator_id").references(() => actor.id),
+    archivedAt: time("archived_at"),
+  },
+  (t) => [index().on(t.archivedAt)],
+);
+
+export const experiment = pgTable(
+  "experiment",
+  {
+    id: id(),
+    createdAt: created(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    ideaId: uuid("idea_id")
+      .notNull()
+      .references(() => idea.id, { onDelete: "cascade" }),
+    playbookId: uuid("playbook_id").references(() => playbook.id),
+    playbookSlug: text("playbook_slug"),
+    title: text("title").notNull(),
+    hypothesis: text("hypothesis").notNull(),
+    metric: text("metric").notNull(),
+    threshold: text("threshold").notNull(),
+    initialThreshold: text("initial_threshold"),
+    thresholdChangedAt: time("threshold_changed_at"),
+    thresholdChangedBy: uuid("threshold_changed_by").references(() => actor.id),
+    thresholdChangeReason: text("threshold_change_reason"),
+    assumptionIds: uuid("assumption_ids")
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    state: experimentState("state").notNull().default("entwurf"),
+    startedAt: time("started_at"),
+    dueOn: date("due_on"),
+    concludedAt: time("concluded_at"),
+    result: text("result"),
+    outcome: experimentOutcome("outcome"),
+    learning: text("learning"),
+    ownerId: uuid("owner_id").references(() => actor.id),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [index().on(t.ideaId), index().on(t.state, t.dueOn)],
+);
+
+export const evidence = pgTable(
+  "evidence",
+  {
+    id: id(),
+    createdAt: created(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    ideaId: uuid("idea_id")
+      .notNull()
+      .references(() => idea.id, { onDelete: "cascade" }),
+    experimentId: uuid("experiment_id").references(() => experiment.id, {
+      onDelete: "set null",
+    }),
+    assumptionId: uuid("assumption_id").references(() => assumption.id, {
+      onDelete: "set null",
+    }),
+    kind: evidenceKind("kind").notNull(),
+    text: text("text").notNull(),
+    value: text("value"),
+    link: text("link"),
+    fileId: uuid("file_id").references(() => file.id),
+    occurredOn: date("occurred_on").notNull(),
+    sourceLabel: text("source_label"),
+    verdict: evidenceVerdict("verdict").notNull(),
+    strength: evidenceStrength("strength").notNull(),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    index().on(t.ideaId),
+    index().on(t.experimentId),
+    index().on(t.assumptionId),
+  ],
+);
+
+export const ideaComment = pgTable(
+  "idea_comment",
+  {
+    id: id(),
+    createdAt: created(),
+    ideaId: uuid("idea_id")
+      .notNull()
+      .references(() => idea.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id")
+      .notNull()
+      .references(() => actor.id),
+    kind: commentKind("kind").notNull().default("comment"),
+    body: text("body").notNull(),
+    patch: jsonb("patch").$type<IdeaPatch>(),
+    resolvedAt: time("resolved_at"),
+    resolvedBy: uuid("resolved_by").references(() => actor.id),
+  },
+  (t) => [
+    index().on(t.ideaId, t.createdAt),
+    check("idea_comment_length", sql`length(${t.body}) <= 1500`),
+  ],
+);

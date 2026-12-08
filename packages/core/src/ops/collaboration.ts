@@ -130,6 +130,8 @@ const creator = alias(s.actor, "creator");
 const author = alias(s.actor, "author");
 const assignee = alias(s.actor, "assignee");
 const weekPerson = alias(s.actor, "week_person");
+const ideaCreator = alias(s.actor, "idea_creator");
+const ideaCommentAuthor = alias(s.actor, "idea_comment_author");
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
@@ -147,17 +149,19 @@ const inboxList = defineOp({
         task: s.task.num,
         title: sql<
           string | null
-        >`coalesce(${s.inboxItem.title}, ${s.task.title})`,
+        >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
         timeWeekId: s.inboxItem.timeWeekId,
         week: s.timeWeek.week,
         weekNote: s.timeWeek.note,
         weekActor: weekPerson.handle,
-        body: s.task.body,
+        body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
         status: s.task.status,
-        from: sql<string | null>`coalesce(${author.handle}, ${creator.handle})`,
+        from: sql<
+          string | null
+        >`coalesce(${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
         fromKind: sql<
           "human" | "agent" | null
-        >`coalesce(${author.kind}, ${creator.kind})`,
+        >`coalesce(${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`,
         project: s.project.slug,
         weight: s.task.weight,
         priority: s.task.priority,
@@ -166,10 +170,26 @@ const inboxList = defineOp({
         options: s.task.options,
         answer: s.task.answer,
         assignee: assignee.handle,
-        sourceId: s.task.sourceId,
+        sourceId: sql<
+          string | null
+        >`coalesce(${s.task.sourceId}, ${s.idea.sourceId})`,
         commentId: s.inboxItem.commentId,
         comment: s.comment.body,
         patch: s.comment.patch,
+        ideaId: s.inboxItem.ideaId,
+        idea: s.idea.num,
+        ideaStage: s.idea.stage,
+        ideaQuote: s.idea.sourceQuote,
+        revisitTrigger: s.idea.revisitTrigger,
+        revisitOn: s.idea.revisitOn,
+        experimentId: s.inboxItem.experimentId,
+        experimentTitle: s.experiment.title,
+        experimentHypothesis: s.experiment.hypothesis,
+        experimentThreshold: s.experiment.threshold,
+        experimentDueOn: s.experiment.dueOn,
+        ideaCommentId: s.inboxItem.ideaCommentId,
+        ideaComment: s.ideaComment.body,
+        ideaPatch: s.ideaComment.patch,
         createdAt: s.inboxItem.createdAt,
         clearedAt: s.inboxItem.clearedAt,
         action: s.inboxItem.action,
@@ -183,10 +203,18 @@ const inboxList = defineOp({
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
       .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
       .leftJoin(author, eq(author.id, s.comment.authorId))
+      .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
+      .leftJoin(ideaCreator, eq(ideaCreator.id, s.idea.creatorId))
+      .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
+      .leftJoin(s.ideaComment, eq(s.ideaComment.id, s.inboxItem.ideaCommentId))
+      .leftJoin(
+        ideaCommentAuthor,
+        eq(ideaCommentAuthor.id, s.ideaComment.authorId),
+      )
       .where(
         and(
           eq(s.inboxItem.actorId, ctx.actor.id),
-          visibleInboxItems(),
+          visibleInboxItems(true),
           cleared ? undefined : isNull(s.inboxItem.clearedAt),
         ),
       )

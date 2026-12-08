@@ -23,14 +23,21 @@ const groups = {
   client: "Time tracking clients",
   time: "Timers, timesheets, reports and billing",
   docs: "Zack guides and operation reference",
+  idea: "Ideas, assumptions, voting rounds and comments",
+  experiment: "Validation experiments and evidence",
+  playbook: "Validation experiment playbooks",
 };
 
 function address(name: string) {
-  const [namespace, action] = name.split(".");
+  const parts = name.split(".");
+  const [namespace, action] = parts;
   if (namespace === "suggestion") return ["comment", name];
   if (["actor", "agent", "token"].includes(namespace)) return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];
+  if (namespace === "assumption") return ["idea", name];
+  if (namespace === "idea" && parts.length > 2) return ["idea", name];
+  if (namespace === "evidence") return ["experiment", name];
   return [namespace, action ?? name];
 }
 
@@ -57,7 +64,7 @@ export function resultText(data: unknown, summary: string) {
   if (data && typeof data === "object") {
     const item = data as Record<string, unknown>;
     if (typeof item.num === "number")
-      return `Z-${item.num} · ${item.status ?? ""} · ${item.title ?? ""}`;
+      return `${"stage" in item ? "I" : "Z"}-${item.num} · ${item.stage ?? item.status ?? ""} · ${item.title ?? ""}`;
     if (typeof item.slug === "string")
       return `${item.slug} · ${item.title ?? item.name ?? ""}`;
     if (

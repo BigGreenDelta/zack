@@ -22,9 +22,13 @@ export type InboxCard = {
 
 const rank: Record<InboxKind, number> = {
   draft: 0,
+  idea_draft: 0,
   approval: 1,
+  experiment_due: 1,
   expiry: 2,
+  idea_revisit: 2,
   suggestion: 3,
+  idea_suggestion: 3,
   answer: 4,
   assigned: 5,
   mention: 6,
@@ -73,6 +77,10 @@ export const eyebrow: Record<InboxKind, string> = {
   mention: "Erwähnung",
   time_submitted: "Woche freigeben",
   time_rejected: "Woche abgelehnt",
+  experiment_due: "Experiment",
+  idea_revisit: "Geparkte Idee",
+  idea_draft: "Ideen-Vorschlag",
+  idea_suggestion: "Ideen-Vorschlag",
 };
 
 export type DirectionLabel = { label: string; hint?: string } | null;
@@ -125,6 +133,30 @@ export const directionLabels: Record<
     accept: { label: "Öffnen" },
     pass: null,
     drop: { label: "Gelesen" },
+  },
+  experiment_due: {
+    later: { label: "Später", hint: "Überspringen" },
+    accept: { label: "Öffnen", hint: "Auswerten" },
+    pass: null,
+    drop: { label: "Erledigt" },
+  },
+  idea_revisit: {
+    later: { label: "Später", hint: "Überspringen" },
+    accept: { label: "Wieder öffnen", hint: "Auswahl" },
+    pass: null,
+    drop: { label: "Weiter parken" },
+  },
+  idea_draft: {
+    later: { label: "Später", hint: "Überspringen" },
+    accept: { label: "Übernehmen", hint: "Funke" },
+    pass: null,
+    drop: { label: "Verwerfen" },
+  },
+  idea_suggestion: {
+    later: { label: "Später", hint: "Überspringen" },
+    accept: { label: "Übernehmen" },
+    pass: null,
+    drop: { label: "Verwerfen" },
   },
 };
 
