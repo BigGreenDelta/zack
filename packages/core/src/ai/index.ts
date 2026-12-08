@@ -73,6 +73,32 @@ export const extractionResultSchema = z.strictObject({
       evidence: z.string().min(1).max(500).optional(),
     }),
   ),
+  wins: z
+    .array(
+      z.strictObject({
+        sentence: z
+          .string()
+          .trim()
+          .min(1)
+          .max(400)
+          .regex(/^[^\r\n]+$/)
+          .describe("One concrete proof point."),
+        kind: z.enum(s.winKind.enumValues),
+        evidence: z
+          .string()
+          .trim()
+          .min(1)
+          .max(500)
+          .describe("Verbatim quote confirming the proof point."),
+        project: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("Known project slug, if clear."),
+      }),
+    )
+    .max(5)
+    .optional(),
   projectStatuses: z
     .array(
       z.strictObject({

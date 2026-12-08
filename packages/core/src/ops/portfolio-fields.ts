@@ -97,10 +97,11 @@ export async function proposePortfolio(
     "op" | "input" | "base" | "title" | "preview" | "sourceId" | "evidence"
   >,
   recipientId = ctx.actor.ownerId ?? ctx.actor.id,
+  authorId = ctx.actor.id,
 ) {
   const proposal = await ctx.audit.insert("portfolio_suggestion", {
     ...args,
-    authorId: ctx.actor.id,
+    authorId,
     recipientId,
   });
   await ctx.audit.insert("inbox_item", {

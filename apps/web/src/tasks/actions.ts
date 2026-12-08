@@ -12,7 +12,7 @@ type TaskRef = Pick<TaskCard, "num" | "title"> &
   Partial<Pick<TaskCard, "status" | "weight">>;
 
 type UndoEntry = {
-  num: number;
+  num?: number;
   /** The ops of one action, in the order they ran; undone newest first. */
   events: string[];
   toastId?: string | number;
@@ -26,7 +26,7 @@ export type ChainStep = {
 }[OpName];
 
 type Run = <N extends OpName>(args: {
-  task: TaskRef;
+  task?: TaskRef;
   name: N;
   input: OpInput<N>;
   patch?: TaskPatch;
@@ -52,7 +52,11 @@ export function useTaskActions() {
   const { mutateAsync } = mutation;
 
   return useMemo(() => {
-    const refresh = (num: number) => {
+    const refresh = (num?: number) => {
+      if (num === undefined) {
+        void client.invalidateQueries({ queryKey: ["op"] });
+        return;
+      }
       void client.invalidateQueries({ queryKey: opKey("task.list") });
       void client.invalidateQueries({
         predicate: (query) =>
@@ -93,9 +97,10 @@ export function useTaskActions() {
       chain = [],
     }) => {
       await client.cancelQueries({ queryKey: opKey("task.list") });
-      const restore = patch
-        ? patchTaskCache(client, task.num, patch, me.handle)
-        : () => {};
+      const restore =
+        patch && task
+          ? patchTaskCache(client, task.num, patch, me.handle)
+          : () => {};
       const events: string[] = [];
       let failed = false;
       try {
@@ -113,15 +118,15 @@ export function useTaskActions() {
         throw error;
       } finally {
         if (undoLabel && events.length) {
-          const entry: UndoEntry = { num: task.num, events };
+          const entry: UndoEntry = { num: task?.num, events };
           undoStack.push(entry);
           // A later step failed: the earlier writes stand and can be undone.
           entry.toastId = undoToast(
-            `${failed ? "Nur teilweise · " : ""}${undoLabel} · ${taskId(task.num)}`,
+            `${failed ? "Nur teilweise · " : ""}${undoLabel}${task ? ` · ${taskId(task.num)}` : ""}`,
             () => void undoEntry(entry),
           );
         }
-        refresh(task.num);
+        refresh(task?.num);
       }
     };
     const quiet = (promise: Promise<unknown>) => promise.catch(() => undefined);

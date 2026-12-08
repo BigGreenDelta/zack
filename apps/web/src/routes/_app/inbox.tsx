@@ -16,7 +16,9 @@ export const Route = createFileRoute("/_app/inbox")({
       buildCards(items)
         .slice(0, 3)
         .map((card) =>
-          queryClient.query(taskQuery(card.num)).catch(() => null),
+          card.num == null
+            ? null
+            : queryClient.query(taskQuery(card.num)).catch(() => null),
         ),
     );
   },

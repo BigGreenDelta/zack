@@ -13,7 +13,7 @@ export type InboxCard = {
   key: string;
   kind: InboxKind;
   isIdea: boolean;
-  num: number;
+  num: number | null;
   title: string;
   row: InboxItem;
   options: string[] | null;
@@ -41,9 +41,10 @@ const rank: Record<InboxKind, number> = {
 export function buildCards(items: InboxItem[]): InboxCard[] {
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
-    if (item.task == null && item.idea == null) continue;
-    const key =
-      item.kind === "suggestion" || item.kind === "mention"
+    if (item.task == null && item.idea == null && !item.portfolioSuggestionId) continue;
+    const key = item.portfolioSuggestionId
+      ? `portfolio:${item.portfolioSuggestionId}`
+      : item.kind === "suggestion" || item.kind === "mention"
         ? `${item.kind}:${item.commentId}`
         : item.kind === "experiment_due"
           ? `experiment_due:${item.experimentId}`
@@ -64,8 +65,8 @@ export function buildCards(items: InboxItem[]): InboxCard[] {
       key,
       kind: lead.kind,
       isIdea,
-      num: (isIdea ? lead.idea : lead.task) as number,
-      title: lead.title ?? "",
+      num: isIdea ? lead.idea : lead.task,
+      title: lead.portfolioTitle ?? lead.title ?? "",
       row: lead,
       options:
         (lead.kind === "answer" || lead.kind === "assigned") && !lead.answer

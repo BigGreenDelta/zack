@@ -19,7 +19,7 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
-import { getWin, winUpdate } from "./portfolio-evidence.ts";
+import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
 import { closePortfolioSuggestion, getAsset } from "./portfolio-fields.ts";
 
 import { getRoutine, routineUpdate } from "./routines.ts";
@@ -97,7 +97,9 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
           forbidden("This proposal belongs to another inbox.");
         if (portfolio.resolvedAt)
           conflict("This suggestion has already been resolved.");
-        if (apply) {
+        if (apply && portfolio.op === "win.add")
+          await approveWin(ctx, portfolio);
+        else if (apply) {
           const targetId = recordId.parse(portfolio.input.id);
           const operation =
             portfolio.op === "asset.update"
@@ -174,6 +176,7 @@ const assignee = alias(s.actor, "assignee");
 const weekPerson = alias(s.actor, "week_person");
 const ideaCreator = alias(s.actor, "idea_creator");
 const ideaCommentAuthor = alias(s.actor, "idea_comment_author");
+const portfolioAuthor = alias(s.actor, "portfolio_author");
 const inboxList = defineOp({
   name: "inbox.list",
   summary: "List my unread inbox items.",
@@ -200,10 +203,10 @@ const inboxList = defineOp({
         status: s.task.status,
         from: sql<
           string | null
-        >`coalesce(${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
+        >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
         fromKind: sql<
           "human" | "agent" | null
-        >`coalesce(${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`,
+        >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`,
         project: s.project.slug,
         weight: s.task.weight,
         priority: s.task.priority,
@@ -214,7 +217,7 @@ const inboxList = defineOp({
         assignee: assignee.handle,
         sourceId: sql<
           string | null
-        >`coalesce(${s.task.sourceId}, ${s.idea.sourceId})`,
+        >`coalesce(${s.task.sourceId}, ${s.idea.sourceId}, ${s.portfolioSuggestion.sourceId})`,
         commentId: s.inboxItem.commentId,
         portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
         portfolioTitle: s.portfolioSuggestion.title,
@@ -248,6 +251,10 @@ const inboxList = defineOp({
       .leftJoin(
         s.portfolioSuggestion,
         eq(s.portfolioSuggestion.id, s.inboxItem.portfolioSuggestionId),
+      )
+      .leftJoin(
+        portfolioAuthor,
+        eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
       )
       .leftJoin(creator, eq(creator.id, s.task.creatorId))
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))

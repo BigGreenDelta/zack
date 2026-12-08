@@ -3,7 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { found, validation } from "../errors.ts";
-import { defineOp, type OpContext } from "./define.ts";
+import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { date, recordId, searchLike, stamp, today } from "./fields.ts";
 import {
   agentWritten,
@@ -106,24 +106,39 @@ async function checkWin(
     validation("Choose a contact.");
   if (input.of) await validateRef(ctx, input.of);
 }
-export const winAdd = defineOp({
+const winAddInput = z.strictObject({
+  ...winFields,
+  kind: winFields.kind.default("meilenstein"),
+});
+export async function addWin(
+  ctx: RunContext,
+  input: z.output<typeof winAddInput>,
+  proof?: Pick<typeof s.win.$inferInsert, "sourceId" | "evidence">,
+) {
+  await checkWin(ctx, input);
+  return ctx.audit.insert("win", {
+    ...input,
+    ...proof,
+    at: input.at ?? today(ctx),
+    ...authorship(ctx),
+  });
+}
+const winAdd = defineOp({
   name: "win.add",
   summary: "Record a concrete proof point.",
   kind: "write",
   positional: ["sentence"],
-  input: z.strictObject({
-    ...winFields,
-    kind: winFields.kind.default("meilenstein"),
-  }),
-  async handler(ctx, input) {
-    await checkWin(ctx, input);
-    return ctx.audit.insert("win", {
-      ...input,
-      at: input.at ?? today(ctx),
-      ...authorship(ctx),
-    });
-  },
+  input: winAddInput,
+  handler: addWin,
 });
+export const approveWin = (
+  ctx: RunContext,
+  suggestion: typeof s.portfolioSuggestion.$inferSelect,
+) =>
+  addWin({ ...ctx, proposed: true }, winAddInput.parse(suggestion.input), {
+    sourceId: suggestion.sourceId,
+    evidence: suggestion.evidence,
+  });
 export async function getWin(ctx: OpContext, id: string) {
   const [row] = await ctx.db
     .select()

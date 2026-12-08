@@ -42,8 +42,25 @@ export function useResolveCard() {
 
   return useCallback(
     async (card: InboxCard, dir: Direction | "answer", extra: ResolveExtra) => {
-      const task = { num: card.num, title: card.title };
       const id = card.num;
+      if (id === null) {
+        const proposal = card.row.portfolioSuggestionId;
+        if (!proposal || (dir !== "accept" && dir !== "drop")) return false;
+        cache(card.items, "hide");
+        try {
+          await actions.run({
+            name: dir === "accept" ? "suggestion.apply" : "suggestion.dismiss",
+            input: { id: proposal },
+            undoLabel:
+              dir === "accept" ? "Vorschlag übernommen" : "Vorschlag verworfen",
+          });
+          return true;
+        } catch {
+          cache(card.items, "show");
+          return false;
+        }
+      }
+      const task = { num: id, title: card.title };
       const clears = (kinds: InboxKind[], action: string): ClearStep[] =>
         card.items
           .filter((item) => kinds.includes(item.kind))
@@ -157,7 +174,7 @@ export function useResolveCard() {
               dir === "accept" ? "Vorschlag übernommen" : "Vorschlag verworfen",
           });
         } else if (card.kind === "mention") {
-          if (dir === "accept") openTask(card.num);
+          if (dir === "accept") openTask(id);
           await clearOnly(
             clears(["mention"], dir === "accept" ? "opened" : "read"),
             "Gelesen",

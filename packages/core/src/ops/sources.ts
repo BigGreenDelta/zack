@@ -38,8 +38,10 @@ import {
   stamp,
   taskNo,
   title,
+  today,
 } from "./fields.ts";
 import { notifyIdeaInbox } from "./ideas.ts";
+import { proposePortfolio } from "./portfolio-fields.ts";
 import { createTask, taskAssignment, taskPlacement } from "./tasks.ts";
 import {
   processVoice,
@@ -249,8 +251,21 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
 
         const linkedProjects = new Set<string>();
         const duplicates: Record<string, number> = {};
+        const suggestedWins = new Map<
+          string,
+          NonNullable<ExtractionResult["wins"]>[number]
+        >();
+        if (source.kind === "transcript")
+          for (const win of result.wins ?? []) {
+            const key = normalizeEvidence(win.evidence);
+            if (
+              !suggestedWins.has(key) &&
+              hasEvidence(normalizedSource, win.evidence)
+            )
+              suggestedWins.set(key, win);
+          }
         let aiActor: { id: string } | undefined;
-        if (drafts.length || ideaDrafts.length) {
+        if (drafts.length || ideaDrafts.length || suggestedWins.size) {
           [aiActor] = await db
             .select({ id: s.actor.id })
             .from(s.actor)
@@ -270,6 +285,31 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             });
           }
           await audit.flush("KI-Autor eingerichtet.");
+        }
+        for (const win of suggestedWins.values()) {
+          const project =
+            (win.project ? projectBySlug.get(win.project) : undefined) ??
+            defaultProject;
+          await proposePortfolio(
+            run,
+            {
+              op: "win.add",
+              sourceId: source.id,
+              evidence: win.evidence,
+              input: {
+                sentence: win.sentence,
+                kind: win.kind,
+                at: today({ ...run, now: new Date(source.occurredAt) }),
+                ...(project ? { of: `project:${project.slug}` } : {}),
+              },
+              base: {},
+              title: win.sentence,
+              preview: "",
+            },
+            ctx.actor.ownerId ?? ctx.actor.id,
+            aiActor?.id,
+          );
+          await audit.flush("Erfolg aus Transkript vorgeschlagen.");
         }
         for (const draft of drafts.slice(0, 7)) {
           const project =
