@@ -36,13 +36,13 @@ import {
   title,
   workspaceUrl,
 } from "./fields.ts";
-import { docPlaybookSchema } from "./memory.ts";
 import {
   checkAgentDailyLimit,
   checkAgentMemorySafety,
   checkAgentNotesText,
   checkStandText,
   createDocSuggestion,
+  docPlaybookSchema,
   findDuplicateDoc,
   getMemorySettings,
   isDocStale,

@@ -11,6 +11,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -20,10 +21,50 @@ import {
   getTask,
   searchLike,
   stamp,
+  title,
   today,
 } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import { berlinDay } from "./routine-schedule.ts";
+
+export const docPlaybookStepSchema = z.strictObject({
+  title: title.max(120),
+  body: z.string().max(400).nullable().optional(),
+  weight: z.enum(s.weight.enumValues).optional(),
+  defaultAssignee: z.enum(["owner", "agent", "nobody"]).optional(),
+  dayOffset: z.number().int().min(0).max(90).optional(),
+  requiresApproval: z
+    .boolean()
+    .optional()
+    .describe(
+      "Marks irreversible step as needing human approval (braucht Freigabe).",
+    ),
+});
+
+export const docPlaybookSchema = z.strictObject({
+  purpose: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .describe("What the playbook is for."),
+  whenToUse: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .describe("When to run this playbook."),
+  requires: z
+    .array(z.string().trim().min(1).max(120))
+    .max(20)
+    .default([])
+    .describe("Capabilities or tools the runner must be able to reach."),
+  steps: z
+    .array(docPlaybookStepSchema)
+    .min(1)
+    .max(20)
+    .describe("Ordered steps turned into tasks on a run."),
+});
 
 export type MemoryConfig = {
   projectDormantDays: number;
