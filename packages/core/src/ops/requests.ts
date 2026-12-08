@@ -319,7 +319,19 @@ const list = defineOp({
           requestTaskVisibility(ctx, request.taskId),
           input.id ? eq(request.id, input.id) : undefined,
           taskId ? eq(request.taskId, taskId) : undefined,
-          input.open ? isNull(request.answeredAt) : undefined,
+          input.open
+            ? and(
+                isNull(request.answeredAt),
+                or(
+                  gt(request.deadline, ctx.now.toISOString()),
+                  and(
+                    isNull(request.approval),
+                    isNull(request.prompt),
+                    isNull(request.targetId),
+                  ),
+                ),
+              )
+            : undefined,
           input.before
             ? sql`(${request.createdAt}, ${request.id}) < (${ctx.db
                 .select({
@@ -703,7 +715,16 @@ const handoff = defineOp({
           sql`exists (select 1 from ${apiToken} where ${apiToken.actorId} = ${actor.id} and ${apiToken.revokedAt} is null)`,
         ),
       )
-      .orderBy(actor.handle)
+      .orderBy(
+        ...(tag
+          ? [
+              desc(
+                sql`coalesce(${actor.capabilityProfile}->'allowed' ? ${tag}, false)`,
+              ),
+            ]
+          : []),
+        actor.handle,
+      )
       .limit(1);
     const allowed = !!(tag && target?.capabilityProfile?.allowed.includes(tag));
     await limitRequests(ctx);
