@@ -594,11 +594,14 @@ async function handToAgent(run: RunContext, source: Source, reason: string) {
         .from(s.project)
         .where(eq(s.project.id, source.projectId))
     : [];
+  // Agents' task bodies allow two sentences: the cause and the instruction.
+  // The full sentence stays on the source.
+  const cause = reason.split(/(?<=[.!?])\s+/u)[0];
   await createTask(
     run,
     {
       title,
-      body: `${reason} Lies sie mit source.get und lege belegte Entwürfe an.`,
+      body: `${cause} Lies sie mit source.get und lege belegte Entwürfe an.`,
       project: project?.slug,
       assignee: null,
       weight: "easy",
