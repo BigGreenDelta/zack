@@ -238,7 +238,7 @@ async function install() {
           $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $args
           $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
           $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
-          $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+          $settings = New-ScheduledTaskSettingsSet -RestartCount 255 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
           Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
         }
         if ($current.State -ne 'Running' -or $current.Actions.Arguments -ne $args) { Start-ScheduledTask -TaskName $name }
