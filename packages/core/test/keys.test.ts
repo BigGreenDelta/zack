@@ -245,6 +245,11 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
     ];
     expect(await runKey(b, names.slice(0, 4), cmd)).toBe(0);
     expect(JSON.stringify(stdout.mock.calls)).toContain("[hidden]");
+    await a("key.set", { name: "SPEECH_KEY", credential: canary + "\0" });
+    await expect(runKey(b, ["sprache"], cmd)).rejects.toThrow(
+      /^A value contains a NUL byte/,
+    );
+    await a("key.set", { name: "SPEECH_KEY", credential: values[0] });
     await expect(b("key.fetch", { names: ["LEDGER_KEY"] })).rejects.toThrow(
       "active grant",
     );
