@@ -88,7 +88,10 @@ const suspendedT3 = (run: Run) =>
   managedT3(run) &&
   !run.endedAt &&
   (run.state === "needs_input" ||
-    (run.state === "running" && !run.launchedAt && !!run.providerRunId));
+    (run.state === "running" &&
+      !run.launchedAt &&
+      !!run.externalRef &&
+      !!run.resumeAnswer));
 const clean = (task: Task, agentId: string) =>
   task.assigneeId === agentId &&
   task.weight === "easy" &&

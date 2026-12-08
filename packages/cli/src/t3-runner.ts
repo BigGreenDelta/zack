@@ -213,6 +213,15 @@ export async function runT3Turn(
         { threadId, runId, timeoutMs: 2000, untilOutput: true },
         signal,
       );
+      if (reply.threadId && reply.threadId !== threadId) break;
+      // A restarted thread can report a replacement for the originally sent turn.
+      runId = reply.runId || runId;
+      if (reply.status === "waiting" && !reply.runId)
+        return {
+          result: blocked("T3 hat keine ID für den wartenden Lauf gemeldet."),
+          externalRef: threadId,
+          unknown: true,
+        };
       if (reply.status === "waiting")
         return {
           result: {
@@ -239,9 +248,10 @@ export async function runT3Turn(
   } catch {
     // A lost send response can still have submitted the turn.
   }
-  if (threadId && (sent || input.previousRunId)) {
+  if (threadId && (sent || input.previous)) {
     if (
-      await stopT3Turn(
+      (sent || input.previousRunId) &&
+      (await stopT3Turn(
         call,
         {
           threadId,
@@ -250,7 +260,7 @@ export async function runT3Turn(
           suspended: !sent,
         },
         new AbortController().signal,
-      )
+      ))
     )
       return {
         result: blocked("T3 hat den Stopp bestätigt."),

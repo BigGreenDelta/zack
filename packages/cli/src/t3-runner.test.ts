@@ -59,3 +59,53 @@ it("returns the exact provider turn ID when T3 suspends", async () => {
     result: { outcome: "needs_input" },
   });
 });
+
+it.each(["replacement-1", undefined])(
+  "uses the waiting turn after a restart on a resumed session (%s)",
+  async (waitingRunId) => {
+    const reply = await runT3Turn(
+      async (name, args) => {
+        if (name === "t3_thread_send") {
+          expect(args.threadId).toBe("thread-1");
+          return { runId: "sent-turn" };
+        }
+        expect(name).toBe("t3_thread_wait");
+        expect(args.runId).toBe("sent-turn");
+        return { status: "waiting", runId: waitingRunId };
+      },
+      {
+        projectId: "project",
+        task: 1,
+        prompt: "Answer",
+        lease: "new-lease",
+        previous: "thread-1",
+        previousRunId: "old-turn",
+      },
+      async () => {},
+      AbortSignal.timeout(1000),
+    );
+    expect(reply).toMatchObject(
+      waitingRunId ? { providerRunId: waitingRunId } : { unknown: true },
+    );
+  },
+);
+
+it("does not confirm a stop before sending an answer to a legacy session", async () => {
+  const reply = await runT3Turn(
+    async () => {
+      throw new Error("No provider call expected.");
+    },
+    {
+      projectId: "project",
+      task: 1,
+      prompt: "Answer",
+      lease: "lease-1",
+      previous: "legacy-thread",
+    },
+    async () => {
+      throw new Error("No launch authorization.");
+    },
+    AbortSignal.timeout(1000),
+  );
+  expect(reply).toMatchObject({ unknown: true });
+});
