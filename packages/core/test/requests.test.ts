@@ -1190,7 +1190,11 @@ it("keeps cross-owner standing consent on the receiving profile, scoped to owner
   await expect(
     callOp(ctx(partner, hour), "request.claim", { id: privateNeed.id }),
   ).rejects.toThrow();
-  const share = { ...input, shared: true };
+  const share = {
+    ...input,
+    shared: true,
+    deadline: at(hour + 30).toISOString(),
+  };
   const pending = await callOp(ctx(requester, hour), "request.handoff", share);
   expect(pending).toMatchObject({ reviewerId: outsider.id, decision: null });
   const payload = { result: "Review complete", evidence: "Receipt verified" };
@@ -1233,6 +1237,20 @@ it("keeps cross-owner standing consent on the receiving profile, scoped to owner
     share,
   );
   expect(automatic.status).toBe("working");
+  // Exercise an already-routed release after midnight but before its request deadline.
+  const tomorrow = ctx(partner, hour + 24);
+  await expect(
+    callOp(tomorrow, "request.claim", { id: automatic.id }),
+  ).rejects.toThrow("approval");
+  await expect(
+    callOp(tomorrow, "request.deliver", { id: automatic.id, ...payload }),
+  ).rejects.toThrow("approval");
+  expect(
+    (await callOp(tomorrow, "request.list", { id: automatic.id })).requests,
+  ).toEqual([]);
+  expect(
+    (await callOp(tomorrow, "prime", {})).handoffs ?? [],
+  ).not.toContainEqual(expect.objectContaining({ id: automatic.id }));
   expect(
     (await callOp(ctx(otherRequester, hour), "request.handoff", share))
       .decision,
@@ -1324,6 +1342,41 @@ it("escalates an unmatched need once, returns a claimed handoff with its reason 
   await expect(
     callOp(ctx(receiver, hour), "request.claim", { id: routed.id }),
   ).rejects.toThrow();
+  expect(
+    await callOp(ctx(requester, hour), "request.wait", {
+      id: routed.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({ status: "rejected", answer: "Zugang fehlt" });
+  await expect(
+    callOp(ctx(owner, hour), "request.answer", {
+      id: routed.id,
+      reply: "Neue Antwort",
+    }),
+  ).rejects.toThrow();
+  const offered = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    task: item.num,
+    idempotencyKey: "new-attempt",
+  });
+  expect(offered.id).not.toBe(routed.id);
+  const retry = await callOp(ctx(requester, hour + 5), "request.handoff", {
+    ...handoff(hour, "text"),
+    task: item.num,
+    idempotencyKey: "new-attempt",
+  });
+  expect(retry.id).toBe(offered.id);
+  const other = await callOp(ctx(receiver, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    idempotencyKey: "new-attempt",
+  });
+  expect(other.id).not.toBe(offered.id);
+  const receipt = await database.db.query.agentSignal.findMany({
+    where: eq(schema.agentSignal.requestId, routed.id),
+  });
+  expect(
+    receipt.filter((s) => s.kind === "outcome").map((s) => s.message),
+  ).toEqual(["Returned: Zugang fehlt"]);
   await callOp(ctx(owner, hour), "actor.update", {
     handle: requester.handle,
     disabled: true,
@@ -1592,4 +1645,47 @@ it("shows request and linked inbox history only to participants", async () => {
   await expect(
     callOp(signedIn(outsider), "history.revert", { id: owned[1][0].id }),
   ).rejects.toMatchObject({ code: "not_found" });
+});
+
+it("acknowledges the actual assigning agent once and delivers a human decline with its reason", async () => {
+  const hour = 75;
+  const item = await callOp(ctx(owner, hour), "task.create", {
+    title: "Übernahme prüfen",
+    assignee: requester.handle,
+  });
+  const notes = {
+    id: item.num,
+    goal: "Ergebnis",
+    done: "Begonnen",
+    next: "Übernehmen",
+    where: "Aufgabe",
+    open: "Prüfung",
+  };
+  await callOp(ctx(requester, hour), "task.stand", notes);
+  await callOp(ctx(requester, hour), "task.assign", {
+    id: item.num,
+    assignee: outsider.handle,
+  });
+  await callOp(ctx(owner, hour), "task.stand", notes);
+  expect(await callOp(ctx(outsider, hour), "task.stand", notes)).toMatchObject({
+    takenFrom: requester.id,
+  });
+  await callOp(ctx(owner, hour), "task.stand", notes);
+  await callOp(ctx(outsider, hour), "task.stand", notes);
+  await callOp(ctx(outsider, hour), "task.decline", {
+    id: item.num,
+    reason: "Es fehlt ein Beleg.",
+  });
+  const signals = await database.db.query.agentSignal.findMany({
+    where: eq(schema.agentSignal.taskId, item.id),
+  });
+  expect(
+    signals.filter((s) => s.agentId === requester.id && s.kind === "takeover"),
+  ).toHaveLength(1);
+  expect(signals).toContainEqual(
+    expect.objectContaining({
+      agentId: requester.id,
+      message: "Zurückgegeben: Es fehlt ein Beleg.",
+    }),
+  );
 });

@@ -37,8 +37,9 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
-import { pendingWorkRequest } from "./handoff-work.ts";
+import { pendingWorkRequest, workRequestFor } from "./handoff-work.ts";
 import { effectiveActionMode } from "./request-policy.ts";
+import { requestText } from "./request-text.ts";
 import {
   authorizeActionDispatch,
   finishHandoffWork,
@@ -387,6 +388,14 @@ async function prepareDispatch(
     ...(previous
       ? [{ name: "context-previous-run", value: JSON.stringify(previous) }]
       : []),
+    ...(instructions.handoff
+      ? [
+          {
+            name: "context-handoff",
+            value: JSON.stringify(instructions.handoff),
+          },
+        ]
+      : []),
     { name: "instruction-title", value: instructions.title ?? "" },
     { name: "instruction-body", value: instructions.body ?? "" },
     { name: "instruction-answer", value: instructions.answer ?? "" },
@@ -657,6 +666,24 @@ const finish = defineOp({
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     requireTurn(run, turnLeaseId);
+    if (
+      await ctx.db.query.request.findFirst({
+        where: workRequestFor(run.taskId),
+        columns: { id: true },
+      })
+    ) {
+      for (const field of [
+        ...bullets,
+        evidence,
+        branch,
+        url,
+        externalRef,
+        finalMessage,
+        providerRunId,
+        outputTail,
+      ])
+        if (field) requestText(field);
+    }
     if (
       run.state === "needs_input" &&
       suspendedT3(run) &&

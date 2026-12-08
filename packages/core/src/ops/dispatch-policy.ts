@@ -12,9 +12,15 @@ import {
 import * as s from "../db/schema.ts";
 import type { OpContext } from "./define.ts";
 import type { Task } from "./fields.ts";
-import { selfHandoff, workRequestFor } from "./handoff-work.ts";
+import { releasedHandoff, workRequestFor } from "./handoff-work.ts";
 
-type Field = "assigneeId" | "projectId" | "title" | "body" | "runPreference";
+type Field =
+  | "uncertainRunId"
+  | "assigneeId"
+  | "projectId"
+  | "title"
+  | "body"
+  | "runPreference";
 
 // The audit trail also covers existing tasks, draft suggestions and compound writes.
 function latestChange(
@@ -46,7 +52,7 @@ const notInferred = sql`e.op not in ('request.handoff','request.claim','request.
 const ownWords = sql`e.op not in ('suggestion.apply', 'history.revert') and not e.proposed and ${notInferred}`;
 
 export function humanAssignment(taskId: string | SQLWrapper) {
-  return sql<boolean>`exists (
+  return sql<boolean>`not exists(select 1 from ${s.request} where ${workRequestFor(taskId)}) and exists (
     select 1 from ${s.actor} a
     where a.kind = 'human' and a.id = ${latestChange(taskId, ["assigneeId", "runPreference"], sql`case when ${notInferred} then e.actor_id end`)}
   )`;
@@ -54,11 +60,20 @@ export function humanAssignment(taskId: string | SQLWrapper) {
 
 function originalHandoff(now: Date) {
   return and(
-    selfHandoff(now),
+    releasedHandoff(now),
     latestChange(
       s.task.id,
-      ["assigneeId", "projectId", "runPreference"],
-      sql`c.change->'before'->>'id' is null and e.op in ('request.handoff','request.claim','request.decide','worker.pulse','agent.autonomy')`,
+      ["assigneeId", "projectId", "runPreference", "uncertainRunId"],
+      sql`(c.change->'before'->>'id' is null and e.op in ('request.handoff','request.claim','request.decide','worker.pulse','agent.autonomy'))
+          or (e.op='request.answer' and exists (
+            select 1 from ${s.request} recovery join ${s.request} original
+              on original.handoff->>'workTaskId'=recovery.task_id::text
+              and original.handoff->>'recoveredRunId'=recovery.recovery_run_id::text
+            where recovery.task_id=${s.task.id} and recovery.recovery_run_id::text=${s.task.previousRun}->>'id'
+              and recovery.owner_id=e.actor_id and recovery.answered_at=e.at
+              and original.target_id=${s.task.assigneeId}
+              and exists (select 1 from jsonb_array_elements(e.changes) rc where rc->>'entity'='request' and rc->>'id'=recovery.id::text)
+          ))`,
     ),
   );
 }
@@ -166,6 +181,7 @@ export async function runInstructions(ctx: Pick<OpContext, "db">, task: Task) {
     ...(task.clarifications?.length
       ? { clarifications: task.clarifications }
       : {}),
+    handoff: undefined,
     title: fields.title ? task.title : null,
     body: fields.body ? task.body : null,
     answer: fields.answer ? task.answer : null,
@@ -205,19 +221,20 @@ export async function instructionsForDispatch(
       return {
         scope: assignment.scope,
         instructions: {
-          title: row.question.question,
-          body: [
-            row.question.activity,
-            row.handoff.evidenceNeeded,
-            `Request ${row.id}`,
-            row.handoff.form === "credential"
-              ? "Use the private handoff destination. Keep the credential out of all reports and transcripts."
-              : "Report the result and supporting evidence on completion.",
-          ].join("\n"),
+          title: null,
+          body: null,
+          handoff: {
+            fromAgentId: row.requesterId,
+            requestId: row.id,
+            need: row.question.question,
+            why: row.question.activity,
+            done: row.handoff.evidenceNeeded,
+            form: row.handoff.form,
+          },
           answer: null,
           comments: [] as string[],
-          stand: undefined,
-          clarifications: undefined,
+          stand: task.stand ?? undefined,
+          clarifications: task.clarifications ?? undefined,
         },
       };
   }

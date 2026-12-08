@@ -1,6 +1,9 @@
 import { and, eq, gt, isNull, type SQLWrapper, sql } from "drizzle-orm";
+import { isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import type { OpContext, RunContext } from "./define.ts";
+import { authorizedRelease } from "./handoff-consent.ts";
+import { canSeeRequestTask } from "./request-access.ts";
 
 type Request = typeof s.request.$inferSelect;
 export const workerTtl = 40_000;
@@ -15,24 +18,51 @@ export async function deliverWorkTask(ctx: RunContext, row: Request) {
     !row.targetId ||
     !row.decision ||
     row.decision === "denied" ||
-    row.handoff.workTaskId
+    row.handoff.workTaskId ||
+    row.answeredAt ||
+    row.stoppedAt ||
+    row.closedAt ||
+    row.fallbackAt ||
+    Date.parse(row.deadline) <= +ctx.now ||
+    !(await isAreaOn(ctx.db, "runner"))
   )
     return row;
   const [recipient] = await ctx.db
-    .select({ id: s.actor.id })
+    .select()
     .from(s.actor)
     .where(
       and(
         eq(s.actor.id, row.targetId),
         isNull(s.actor.disabledAt),
         readyWorker(ctx, s.actor.id),
+        authorizedRelease(ctx.now, row.id),
       ),
     );
-  if (!recipient) return row;
+  if (
+    !recipient ||
+    !(await canSeeRequestTask({ ...ctx, actor: recipient }, row.taskId))
+  )
+    return row;
   const origin = row.taskId
     ? await ctx.db.query.task.findFirst({ where: eq(s.task.id, row.taskId) })
     : null;
-  if (origin?.status === "trash") return row;
+  if ((row.taskId && !origin) || origin?.status === "trash") return row;
+  // Private-space installations number tasks independently for each owner.
+  const privateTo =
+    origin && "privateTo" in origin && typeof origin.privateTo === "string"
+      ? origin.privateTo
+      : null;
+  let placement = {};
+  if (privateTo) {
+    await ctx.db.execute(
+      sql`select pg_advisory_xact_lock(hashtext('zack.private_num'), hashtext(${privateTo}))`,
+    );
+    const [existing] = await ctx.db
+      .select({ min: sql<number | null>`min(${s.task.num})` })
+      .from(s.task)
+      .where(sql`private_to=${privateTo}`);
+    placement = { privateTo, num: Math.min(0, existing?.min ?? 0) - 1 };
+  }
   const child = await ctx.audit.insert("task", {
     creatorId: row.requesterId,
     assigneeId: row.targetId,
@@ -40,6 +70,8 @@ export async function deliverWorkTask(ctx: RunContext, row: Request) {
     weight: "easy",
     title: Array.from(row.question.question).slice(0, 120).join(""),
     projectId: origin?.projectId,
+    side: origin?.side,
+    ...placement,
     body: [
       row.question.activity,
       row.handoff.evidenceNeeded,
@@ -60,18 +92,15 @@ export const workRequestFor = (id: string | SQLWrapper) =>
 
 /** Only the server-created assignment can use the requesting agent's frozen
  * instructions. Recheck both identities, consent, tag, project and deadline. */
-export function selfHandoff(now: Date) {
+export function releasedHandoff(now: Date) {
   return sql`exists(
     select 1 from ${s.request} r
-    join ${s.actor} sender on sender.id=r.requester_id and sender.kind='agent' and sender.disabled_at is null
-    join ${s.actor} recipient on recipient.id=r.target_id and recipient.kind='agent' and recipient.disabled_at is null
-    join ${s.actor} owner on owner.id=recipient.owner_id and owner.id=sender.owner_id and owner.id=r.owner_id
+    join ${s.actor} recipient on recipient.id=r.target_id
+    join ${s.actor} owner on owner.id=recipient.owner_id
     left join ${s.task} origin on origin.id=r.task_id
     where r.handoff->>'workTaskId'=${s.task.id}::text and r.target_id=${s.task.assigneeId}
-      and r.requester_id=${s.task.creatorId} and owner.disabled_at is null and owner.kind='human'
-      and coalesce(owner.autonomy_preset,'safe') in ('safe','self') and r.decision in ('preset','standing','once')
-      and (r.handoff->>'capability' is null or recipient.capability_profile->'tags' ? (r.handoff->>'capability'))
-      and (r.decision <> 'standing' or recipient.capability_profile->'allowed' ? (r.handoff->>'capability'))
+      and r.requester_id=${s.task.creatorId} and ${authorizedRelease(now, sql`r.id`)}
+      and (owner.id<>r.owner_id or coalesce(owner.autonomy_preset,'safe')<>'approval')
       and r.answered_at is null and r.stopped_at is null and r.closed_at is null and r.fallback_at is null and r.deadline > ${now.toISOString()}
       and origin.status is distinct from 'trash' and origin.project_id is not distinct from ${s.task.projectId}
   )`;

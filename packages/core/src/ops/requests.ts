@@ -50,7 +50,12 @@ import {
   slug,
   taskRef,
 } from "./fields.ts";
-import { deliverWorkTask, readyWorker } from "./handoff-work.ts";
+import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
+import {
+  deliverWorkTask,
+  readyWorker,
+  workRequestFor,
+} from "./handoff-work.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -108,11 +113,11 @@ function requestStatus(
   | "rejected"
   | "canceled"
   | "failed" {
+  if (row.handoff?.returnedAt && !row.targetId) return "rejected";
   if (row.stoppedAt || row.closedAt) return "canceled";
   if (row.decision === "denied" || row.verdict === "no") return "rejected";
   if (row.answeredAt) return "completed";
   if (state(row, now) === "fallback") return "failed";
-  if (row.handoff?.returnedAt && !row.targetId) return "rejected";
   if (
     !row.handoff ||
     (row.reviewerId && !row.decision) ||
@@ -256,6 +261,9 @@ export async function offerRecovery(
   });
   if (!owner || !(await canSeeRequestTask({ ...ctx, actor: owner }, linked.id)))
     return;
+  const original = await ctx.db.query.request.findFirst({
+    where: workRequestFor(linked.id),
+  });
   const agents = await ctx.db
     .select({ handle: actor.handle })
     .from(actor)
@@ -263,6 +271,9 @@ export async function offerRecovery(
       and(
         eq(actor.kind, "agent"),
         eq(actor.ownerId, owner.id),
+        original?.handoff?.capability
+          ? sql`${actor.capabilityProfile}->'tags' ? ${original.handoff.capability}`
+          : undefined,
         isNull(actor.disabledAt),
         recentlyConnected(ctx, actor.id),
       ),
@@ -314,7 +325,7 @@ async function applyRecovery(
     reply === "Selbst übernehmen" ? ctx.actor.handle : reply.slice(1);
   if (assignee !== ctx.actor.handle) {
     const [active] = await ctx.db
-      .select({ id: actor.id })
+      .select()
       .from(actor)
       .where(
         and(
@@ -327,6 +338,38 @@ async function applyRecovery(
       .limit(1);
     if (!active)
       conflict("The selected agent is offline. Choose another recipient.");
+    const original = await ctx.db.query.request.findFirst({
+      where: workRequestFor(linked.id),
+    });
+    if (original?.handoff) {
+      if (
+        original.targetId !== row.requesterId ||
+        original.stoppedAt ||
+        original.closedAt ||
+        state(original, ctx.now) !== "pending" ||
+        !original.decision ||
+        original.decision === "denied" ||
+        active.id === original.requesterId ||
+        (original.handoff.capability &&
+          !active.capabilityProfile?.tags.includes(
+            original.handoff.capability,
+          )) ||
+        !(await canSeeRequestTask({ ...ctx, actor: active }, original.taskId))
+      )
+        conflict(
+          "The replacement needs access and the exact capability for this open handoff.",
+        );
+      await ctx.audit.update("request", original, {
+        targetId: active.id,
+        reviewerId: ctx.actor.id,
+        decision: "once",
+        decidedAt: ctx.now.toISOString(),
+        handoff: {
+          ...original.handoff,
+          recoveredRunId: row.recoveryRunId ?? undefined,
+        },
+      });
+    }
   }
   await ctx.audit.update("task", linked, {
     uncertainRunId: null,
@@ -691,6 +734,8 @@ const answer = defineOp({
     const row = await requestById(ctx, id, true);
     if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
       forbidden("Only the addressed person can answer this question.");
+    if (row.handoff?.returnedAt && !row.targetId)
+      conflict("This handoff was returned. Reoffer it as a new request.");
     if (row.handoff && row.targetId)
       conflict("Use request.decide to review an agent handoff.");
     if (row.approval) {
@@ -1187,11 +1232,19 @@ async function handoffRoute(
     cross &&
     sharedText &&
     target.capabilityProfile?.shared?.some(
-      (entry) => entry.ownerId === owner.id && entry.tag === tag,
+      (entry) =>
+        entry.ownerId === owner.id &&
+        entry.tag === tag &&
+        !!entry.expiresAt &&
+        entry.expiresAt > ctx.now.toISOString(),
     );
   const automatic = ownerPreset(recipient) !== "approval" && (!cross || grant);
   const decision: Request["decision"] = automatic
-    ? grant || (tag && target.capabilityProfile?.allowed.includes(tag))
+    ? grant ||
+      (tag &&
+        target.capabilityProfile?.allowed.includes(tag) &&
+        (target.capabilityProfile.allowedUntil?.[tag] ?? "") >
+          ctx.now.toISOString())
       ? "standing"
       : "preset"
     : null;
@@ -1210,6 +1263,13 @@ const handoff = defineOp({
   kind: "write",
   summary: "File a need; an exact capability can match an agent later.",
   input: z.strictObject({
+    idempotencyKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Reuse on retry to return the same handoff."),
     need: line(300, "What you need, in plain German."),
     why: line(300, "Why it is needed."),
     done: line(300, "What shows that it is done."),
@@ -1228,6 +1288,15 @@ const handoff = defineOp({
   }),
   async handler(ctx, input) {
     const owner = await requestOwner(ctx);
+    if (input.idempotencyKey) {
+      const existing = await ctx.db.query.request.findFirst({
+        where: and(
+          eq(request.requesterId, ctx.actor.id),
+          eq(request.handoffKey, input.idempotencyKey),
+        ),
+      });
+      if (existing) return presentation(existing, ctx.now);
+    }
     if (!input.target && !input.capability)
       validation("Provide a target agent or a capability tag.");
     if (input.shared && !input.capability)
@@ -1283,6 +1352,7 @@ const handoff = defineOp({
       ownerId: owner.id,
       requesterId: ctx.actor.id,
       ...route,
+      handoffKey: input.idempotencyKey,
       taskId,
       createdAt: ctx.now.toISOString(),
       handoff: {
@@ -1326,6 +1396,7 @@ const claim = defineOp({
       row.handoff &&
       state(row, ctx.now) === "pending"
     ) {
+      if (row.decision) await assertHandoffRelease(ctx, row);
       if (!row.decision && row.ownerId !== owner.id)
         forbidden("This handoff is waiting for its owner’s approval.");
       const [requester] = await ctx.db
@@ -1439,28 +1510,38 @@ const decide = defineOp({
             )
           )
             validation("Remove an unused grant before adding another.");
-          if (
-            !shared.some(
-              (entry) => entry.ownerId === row.ownerId && entry.tag === tag,
-            )
-          )
-            await ctx.audit.update("actor", target, {
-              capabilityProfile: {
-                ...profile,
-                shared: [...shared, { ownerId: row.ownerId, tag }],
-              },
-            });
-        } else if (!profile.allowed.includes(tag))
           await ctx.audit.update("actor", target, {
             capabilityProfile: {
               ...profile,
-              allowed: [...profile.allowed, tag],
+              shared: [
+                ...shared.filter(
+                  (entry) => entry.ownerId !== row.ownerId || entry.tag !== tag,
+                ),
+                { ownerId: row.ownerId, tag, expiresAt: grantExpiry(ctx) },
+              ],
             },
           });
+        } else {
+          await ctx.audit.update("actor", target, {
+            capabilityProfile: {
+              ...profile,
+              allowed: [...new Set([...profile.allowed, tag])],
+              allowedUntil: {
+                ...profile.allowedUntil,
+                [tag]: grantExpiry(ctx),
+              },
+            },
+          });
+        }
       }
     }
     const result = await ctx.audit.update("request", row, {
-      decision: decision === "deny" ? "denied" : "once",
+      decision:
+        decision === "deny"
+          ? "denied"
+          : decision === "always"
+            ? "standing"
+            : "once",
       decidedAt: ctx.now.toISOString(),
       ...(decision === "deny"
         ? { answer: "Übergabe abgelehnt.", answeredAt: ctx.now.toISOString() }
@@ -1480,6 +1561,7 @@ export async function routeWorkerNeeds(ctx: RunContext) {
       and(
         eq(request.targetId, ctx.actor.id),
         inArray(request.decision, releasedRequestDecisions),
+        authorizedRelease(ctx.now, request.id),
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
         sql`${request.handoff}->>'workTaskId' is null`,
@@ -1513,8 +1595,10 @@ const returnHandoff = defineOp({
     )
       forbidden("Only the released recipient can return this handoff.");
     if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
-    const blocker = `Zurückgegeben · ${requestText(reason)}. Du kannst direkt antworten.`;
+    const blocker = `Zurückgegeben · ${requestText(reason)}. Bei Bedarf neu anfragen.`;
     const returned = await ctx.audit.update("request", row, {
+      answer: reason,
+      answeredAt: ctx.now.toISOString(),
       handoff: {
         ...row.handoff,
         returnedAt: ctx.now.toISOString(),
@@ -1529,6 +1613,7 @@ const returnHandoff = defineOp({
       autonomy: null,
       question: { ...row.question, blocker },
     });
+    await queueRequestOutcome(ctx, returned);
     await taskReceipt(ctx, row, blocker);
     await notifyOwner(ctx, returned, true);
     return presentation(returned, ctx.now);
@@ -1612,34 +1697,17 @@ export async function finishHandoffWork(
 }
 
 async function assertHandoffRelease(ctx: RunContext, row: Request) {
-  if (
-    row.decision === "standing" &&
-    row.ownerId === ctx.actor.ownerId &&
-    !ctx.actor.capabilityProfile?.allowed.includes(
-      row.handoff?.capability ?? "",
-    )
-  )
-    forbidden("This capability is no longer authorized.");
-  if (
-    row.handoff?.capability &&
-    !ctx.actor.capabilityProfile?.tags.includes(row.handoff.capability)
-  )
-    forbidden("This capability is no longer on your profile.");
-  if (row.decision === "standing" || row.decision === "preset") {
-    const owner = await requestOwner(ctx);
-    const permitted =
-      row.ownerId === owner.id ||
-      (row.decision === "standing" &&
-        row.handoff?.shared &&
-        row.handoff.form === "text" &&
-        ctx.actor.capabilityProfile?.shared?.some(
-          (entry) =>
-            entry.ownerId === row.ownerId &&
-            entry.tag === row.handoff?.capability,
-        ));
-    if (!permitted || ownerPreset(owner) === "approval")
-      forbidden("This handoff now needs owner approval.");
-  }
+  const [allowed] = await ctx.db
+    .select({ id: request.id })
+    .from(request)
+    .where(
+      and(
+        eq(request.id, row.id),
+        eq(request.targetId, ctx.actor.id),
+        authorizedRelease(ctx.now, request.id),
+      ),
+    );
+  if (!allowed) forbidden("This handoff now needs owner approval.");
 }
 
 async function deliverCredential(ctx: RunContext, row: Request, value: string) {
@@ -1671,7 +1739,8 @@ const stop = defineOp({
       ![row.ownerId, row.reviewerId].includes(ctx.actor.id)
     )
       forbidden("Only the involved owners can stop a handoff.");
-    if (row.stoppedAt) return presentation(row, ctx.now);
+    if (row.stoppedAt || (row.handoff.returnedAt && !row.targetId))
+      return presentation(row, ctx.now);
     if (row.secretRef)
       await revokeSecret.handler(ctx, { ref: `secret://${row.secretRef}` });
     if (
@@ -1855,7 +1924,24 @@ export const capabilityProfile = defineOp({
         );
     }
     const profile = {
-      ...(shared ? { shared } : {}),
+      ...(shared
+        ? {
+            shared: input.shared
+              ? shared.map((entry) => ({
+                  ...entry,
+                  expiresAt: grantExpiry(ctx),
+                }))
+              : shared,
+          }
+        : {}),
+      allowedUntil: Object.fromEntries(
+        allowed.map((tag) => [
+          tag,
+          input.allowed
+            ? grantExpiry(ctx)
+            : (current.capabilityProfile?.allowedUntil?.[tag] ?? ""),
+        ]),
+      ),
       description: requestText(input.description),
       tags,
       allowed,
@@ -1906,6 +1992,7 @@ export async function assignedHandoffs(ctx: OpContext) {
         recentlyConnected(ctx, request.targetId),
         requestTaskVisibility(ctx, request.taskId),
         requestTaskAvailable(request.taskId),
+        authorizedRelease(ctx.now, request.id),
         inArray(request.decision, releasedRequestDecisions),
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),

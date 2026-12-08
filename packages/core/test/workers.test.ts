@@ -708,7 +708,19 @@ it.each([true, false])(
       waitingRequestId: ask.id,
       evidence: "Freigabe fehlt",
     });
-    if (!early) await answer();
+    if (!early) {
+      await callOp(ctx(owner, 7), "comment.add", {
+        id: item.num,
+        text: "Bitte später lesen.",
+      });
+      await expect(
+        callOp(ctx(agent, 7), "run.continue", {
+          id: run.id,
+          runner: run.runner,
+        }),
+      ).rejects.toThrow();
+      await answer();
+    }
     const resume = await callOp(ctx(agent, 8), "run.continue", {
       id: run.id,
       runner: run.runner,
@@ -810,15 +822,30 @@ it("dispatches only the released same-owner handoff with its frozen instructions
     body: "Nachträglich bearbeitet.",
   });
   const run = await start();
-  expect(run.instructions.body).not.toContain("Nachträglich bearbeitet.");
-  expect(run.instructions.title).toBe(input.need);
-  expect(run.instructions.body).toContain(input.done);
+  expect(run.instructions.title).toBeNull();
+  expect(run.instructions.body).toBeNull();
+  expect(run.instructions.handoff).toMatchObject({
+    fromAgentId: other.id,
+    need: input.need,
+    done: input.done,
+  });
   const turn = {
     id: run.id,
     runner: run.runner,
     turnLeaseId: run.turnLeaseId ?? undefined,
   };
   await callOp(ctx(agent, 4), "run.heartbeat", { ...turn, launch: true });
+  await expect(
+    callOp(ctx(agent, 5), "run.finish", {
+      ...turn,
+      outcome: "done",
+      evidence: "token=fixture-only-value",
+      bullets: ["Geprüft."],
+    }),
+  ).rejects.toThrow("private credential");
+  expect(
+    JSON.stringify(await callOp(ctx(owner, 5), "comment.list", { id: child })),
+  ).not.toContain("fixture-only-value");
   await callOp(ctx(agent, 5), "run.finish", {
     ...turn,
     outcome: "done",
@@ -866,4 +893,149 @@ it("dispatches only the released same-owner handoff with its frozen instructions
     once.handoff?.workTaskNumber,
   );
   await callOp(ctx(owner, 14), "agent.autonomy", { preset: "safe" });
+});
+
+it("dispatches a released cross-owner handoff, recovers it to an authorized replacement and rejects yesterday's grant", async () => {
+  const pulse = await machine();
+  const next = { ...pulse, workerId: randomUUID() };
+  const [outside] = await database.db
+    .insert(schema.actor)
+    .values({ kind: "human", name: "Sender owner", handle: "sender-owner" })
+    .returning();
+  const [sender] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      name: "Sender",
+      handle: "sender",
+      ownerId: outside.id,
+    })
+    .returning();
+  const input = {
+    target: agent.handle,
+    capability: "checks",
+    shared: true,
+    need: "Prüfe den Beleg.",
+    why: "Die Prüfung fehlt.",
+    done: "Prüfung protokolliert.",
+    form: "text" as const,
+    deadline: at(90000).toISOString(),
+  };
+  const profile = { description: "Prüfung", tags: ["checks"] };
+  await callOp(ctx(owner), "agent.profile", {
+    agent: agent.handle,
+    ...profile,
+  });
+  await callOp(ctx(owner), "agent.profile", {
+    agent: other.handle,
+    ...profile,
+  });
+  const held = await callOp(ctx(sender, 1), "request.handoff", input);
+  expect(held.handoff?.workTaskNumber).toBeUndefined();
+  const once = await callOp(ctx(owner, 2), "request.decide", {
+    id: held.id,
+    decision: "once",
+  });
+  const child = once.handoff?.workTaskNumber;
+  if (!child) throw Error("missing released worker task");
+  const start = {
+    task: child,
+    workerId: pulse.workerId,
+    runner: pulse.workerId,
+    executor: "fixture",
+    repo: "/fixture",
+    baseCommit: "a".repeat(40),
+  };
+  const run = await callOp(ctx(agent, 3), "run.start", start);
+  expect(run.instructions.handoff?.fromAgentId).toBe(sender.id);
+  await callOp(ctx(agent, 4), "run.heartbeat", {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+    launch: true,
+  });
+  await callOp(ctx(agent, 5), "task.stand", {
+    id: child,
+    goal: "Prüfen",
+    done: "Begonnen",
+    next: "Fertig prüfen",
+    where: "Branch",
+    open: "Test",
+  });
+  await callOp(ctx(other, 44), "worker.pulse", next);
+  await callOp(ctx(owner, 46), "sweep", {});
+  const card = (
+    await callOp(ctx(owner, 46), "request.list", { task: child })
+  ).requests.find((r) => r.recoveryRunId === run.id);
+  if (!card) throw Error("missing recovery card");
+  await callOp(ctx(owner, 46), "agent.profile", {
+    agent: other.handle,
+    ...profile,
+    tags: [],
+  });
+  await expect(
+    callOp(ctx(owner, 47), "request.answer", {
+      id: card.id,
+      reply: `@${other.handle}`,
+    }),
+  ).rejects.toThrow("capability");
+  await callOp(ctx(owner, 47), "agent.profile", {
+    agent: other.handle,
+    ...profile,
+  });
+  await callOp(ctx(owner, 48), "request.answer", {
+    id: card.id,
+    reply: `@${other.handle}`,
+  });
+  const resumed = await callOp(ctx(other, 49), "run.start", {
+    ...start,
+    workerId: next.workerId,
+    runner: next.workerId,
+    previousRunId: run.id,
+  });
+  expect(resumed.instructions).toMatchObject({
+    previousRun: { id: run.id },
+    stand: { next: "Fertig prüfen" },
+    handoff: { fromAgentId: sender.id, need: input.need },
+  });
+  const turn = {
+    id: resumed.id,
+    runner: resumed.runner,
+    turnLeaseId: resumed.turnLeaseId ?? undefined,
+  };
+  await callOp(ctx(other, 50), "run.heartbeat", { ...turn, launch: true });
+  await callOp(ctx(other, 51), "run.finish", {
+    ...turn,
+    outcome: "done",
+    bullets: ["Geprüft."],
+    evidence: "Beleg abgelegt.",
+  });
+  expect(
+    await callOp(ctx(sender, 52), "request.wait", { id: held.id, seconds: 0 }),
+  ).toMatchObject({ answer: "Geprüft." });
+
+  await callOp(ctx(agent, 53), "worker.pulse", pulse);
+  await callOp(ctx(owner, 53), "agent.profile", {
+    ...profile,
+    agent: agent.handle,
+    shared: [{ ownerId: outside.id, tag: "checks" }],
+  });
+  const standing = await callOp(ctx(sender, 54), "request.handoff", input);
+  expect(standing.decision).toBe("standing");
+  const queued = standing.handoff?.workTaskNumber;
+  if (!queued) throw Error("missing standing worker task");
+  expect(
+    (await callOp(ctx(agent, 55), "worker.queue", workerId(pulse))).tasks.map(
+      (t) => t.num,
+    ),
+  ).toContain(queued);
+  await callOp(ctx(agent, 50400), "worker.pulse", pulse);
+  expect(
+    (
+      await callOp(ctx(agent, 50400), "worker.queue", workerId(pulse))
+    ).tasks.map((t) => t.num),
+  ).not.toContain(queued);
+  await expect(
+    callOp(ctx(agent, 50400), "run.start", { ...start, task: queued }),
+  ).rejects.toThrow();
 });
