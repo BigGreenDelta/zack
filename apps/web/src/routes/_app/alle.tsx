@@ -15,6 +15,7 @@ import {
   toTaskFilter,
 } from "../../views/filters";
 import { viewById, views } from "../../views/registry";
+import { readFilters, writeFilters } from "../../views/remember";
 
 export const Route = createFileRoute("/_app/alle")({
   validateSearch: (
@@ -94,15 +95,30 @@ function Alle() {
   const count = view.id === "graph" ? graphed : listed;
   const filtered = Object.keys(search).length > 0;
 
-  const update = (patch: Partial<AlleSearch>) =>
+  const update = (patch: Partial<AlleSearch>) => {
+    const next = parseAlleSearch({ ...search, ...patch });
+    writeFilters(me.id, "alle", next);
     void navigate({
       search: (previous) => ({
         ...parseAlleSearch({ ...previous, ...patch }),
-        ansicht,
+        ansicht: previous.ansicht ?? ansicht,
       }),
       replace: true,
       resetScroll: false,
     });
+  };
+  // Coming in with no filters in the address: the ones this person chose last.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, on arrival
+  useEffect(() => {
+    if (Object.keys(search).length) return;
+    const remembered = readFilters(me.id, "alle");
+    if (!Object.keys(remembered).length) return;
+    void navigate({
+      search: (previous) => ({ ...previous, ...remembered }),
+      replace: true,
+      resetScroll: false,
+    });
+  }, []);
 
   const View = view.component;
   return (
@@ -143,6 +159,7 @@ function Alle() {
           search={search}
           onChange={update}
           showStatus={!view.ownsStatus}
+          showSort={view.id !== "table"}
         />
       </div>
       <View

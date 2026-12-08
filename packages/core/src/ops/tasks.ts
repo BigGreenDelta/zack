@@ -115,6 +115,20 @@ const listInput = z.strictObject({
   experiment: recordId
     .optional()
     .describe("Only tasks linked to this experiment."),
+  blocked: z
+    .boolean()
+    .optional()
+    .describe("Only tasks with a blocker (true) or without one (false)."),
+  creatorKind: z
+    .enum(["human", "agent"])
+    .optional()
+    .describe("Only tasks made by a person or noted by an agent."),
+  sort: z
+    .enum(["priority", "due", "changed"])
+    .optional()
+    .describe(
+      "Order: priority (default), due date (undated last) or last change.",
+    ),
   limit,
   offset,
 });
@@ -350,7 +364,12 @@ export async function listTasks(
         input.weight ? eq(s.task.weight, input.weight) : undefined,
         input.priority ? eq(s.task.priority, input.priority) : undefined,
         input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
-        next || input.dispatchable ? isNull(s.task.blocker) : undefined,
+        next || input.dispatchable || input.blocked === false
+          ? isNull(s.task.blocker)
+          : input.blocked
+            ? isNotNull(s.task.blocker)
+            : undefined,
+        input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
           ? and(
               dispatchableTask(ctx.actor.id),
@@ -361,6 +380,11 @@ export async function listTasks(
       ),
     )
     .orderBy(
+      ...(input.sort === "due"
+        ? [sql`${s.task.dueOn} asc nulls last`]
+        : input.sort === "changed"
+          ? [desc(s.task.updatedAt)]
+          : []),
       desc(s.task.priority),
       ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
       s.task.num,
