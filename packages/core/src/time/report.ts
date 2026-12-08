@@ -254,7 +254,7 @@ async function addAgentRuns(
     filters.billable !== undefined ||
     filters.invoiced !== undefined
   )
-    return [];
+    return { byTask: [], byProject: [] };
   const zone = timezone(ctx);
   const matches =
     filters.clients &&
@@ -348,7 +348,18 @@ async function addAgentRuns(
         },
       );
   }
-  return [...summaries.values()];
+  const byTask = [...summaries.values()];
+  const byProject = new Map<
+    string | null,
+    { project: (typeof runs)[number]["project"]; agentSeconds: number }
+  >();
+  for (const { project, agentSeconds } of byTask) {
+    const key = project?.id ?? null;
+    const total = byProject.get(key) ?? { project, agentSeconds: 0 };
+    total.agentSeconds += agentSeconds;
+    byProject.set(key, total);
+  }
+  return { byTask, byProject: [...byProject.values()] };
 }
 export const report = defineOp({
   name: "time.report",

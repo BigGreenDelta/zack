@@ -1,7 +1,7 @@
-import { eq, isNull, or, sql } from "drizzle-orm";
+import { eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
-import { found } from "../errors.ts";
+import { conflict, found } from "../errors.ts";
 import { defineOp, type OpContext } from "../ops/define.ts";
 import { date, recordId, stamp } from "../ops/fields.ts";
 import {
@@ -127,6 +127,25 @@ const settingsRead = defineOp({
     };
   },
 });
+export async function assertCurrencyChangeSafe(
+  ctx: OpContext,
+  currency: string,
+) {
+  const config = await settings(ctx);
+  if (config.currency === currency) return;
+  const entry = await ctx.db.query.timeEntry.findFirst({
+    where: or(
+      gt(s.timeEntry.rateCents, 0),
+      gt(s.timeEntry.costRateCents, 0),
+      isNotNull(s.timeEntry.invoicedAt),
+    ),
+    columns: { id: true },
+  });
+  if (entry)
+    conflict(
+      "The workspace currency cannot change while time has a frozen rate or invoice.",
+    );
+}
 const settingsUpdate = defineOp({
   name: "time.settings_update",
   kind: "write",
@@ -178,6 +197,7 @@ const settingsUpdate = defineOp({
   }),
   async handler(ctx, input): Promise<Settings> {
     await timeOwner(ctx);
+    if (input.currency) await assertCurrencyChangeSafe(ctx, input.currency);
     if (input.workdays) input.workdays = [...new Set(input.workdays)].sort();
     const row = await settings(ctx);
     return Object.keys(input).length

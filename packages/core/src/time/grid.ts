@@ -156,8 +156,6 @@ async function setCell(
   const candidates = entries.filter(
     (entry) => entry.projectId === projectId && entry.taskId === taskId,
   );
-  // A set can replace whole manual records for this cell. Timers, imports and
-  // entries crossing a day boundary retain their original intervals.
   const manual = candidates.filter(
     (entry) =>
       entry.endedAt &&
@@ -166,23 +164,12 @@ async function setCell(
       Date.parse(entry.startedAt) >= localStart &&
       Date.parse(entry.endedAt) <= localEnd,
   );
-  const replaced = new Set(manual.map((entry) => entry.id));
-  const fixed = candidates
-    .filter((entry) => !replaced.has(entry.id))
-    .reduce(
-      (sum, entry) =>
-        sum +
-        elapsed(
-          Math.max(localStart, Date.parse(entry.startedAt)),
-          Math.min(end, spanEnd(entry, ctx.now)),
-        ),
-      0,
+  const seconds = (entry: (typeof entries)[number]) =>
+    elapsed(
+      Math.max(localStart, Date.parse(entry.startedAt)),
+      Math.min(end, spanEnd(entry, ctx.now)),
     );
-  if (desired > 0 && fixed > desired)
-    conflict(
-      "This cell already has more recorded time. Edit those entries individually.",
-    );
-  const remaining = desired === 0 ? 0 : desired - fixed;
+  const current = candidates.reduce((sum, entry) => sum + seconds(entry), 0);
   await checkEditable(
     ctx,
     {
@@ -193,24 +180,64 @@ async function setCell(
     },
     config,
   );
-  for (const entry of manual) await checkEditable(ctx, entry, config);
-  if (!remaining) {
-    for (const entry of manual) await ctx.audit.remove("time_entry", entry);
-    return fixed;
+  if (!desired) {
+    for (const entry of manual) {
+      await checkEditable(ctx, entry, config);
+      await ctx.audit.remove("time_entry", entry);
+    }
+    return current - manual.reduce((sum, entry) => sum + seconds(entry), 0);
   }
-  const length = remaining * 1000;
-  let start = localStart;
-  for (const entry of entries
-    .filter((entry) => !replaced.has(entry.id))
-    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))) {
-    if (Date.parse(entry.startedAt) >= start + length) break;
-    start = Math.max(start, spanEnd(entry, ctx.now));
+  const delta = desired - current;
+  if (!delta && (text === undefined || !manual.length)) return current;
+  const previous =
+    manual.find(
+      (entry) => entry.cellDate === day && seconds(entry) + delta >= 0,
+    ) ??
+    (delta <= 0
+      ? manual.find((entry) => seconds(entry) + delta >= 0)
+      : undefined);
+  if (delta < 0 && !previous)
+    conflict(
+      "Reducing this cell would change multiple entries or fixed time. Edit the entries individually.",
+    );
+  const length = (delta + (previous ? seconds(previous) : 0)) * 1000;
+  if (previous) {
+    await checkEditable(ctx, previous, config);
+    if (!length) {
+      if (delta < 0) await ctx.audit.remove("time_entry", previous);
+      else if (text !== undefined)
+        await ctx.audit.update("time_entry", previous, {
+          description: text,
+          updatedAt: stamp(ctx),
+        });
+      return desired;
+    }
+  }
+  const other = entries
+    .filter((entry) => entry.id !== previous?.id)
+    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  let start = previous ? Date.parse(previous.startedAt) : localStart;
+  // Shortening an existing interval preserves its start even if it overlaps other time.
+  if (!previous || delta > 0) {
+    const fits =
+      start + length <= end &&
+      other.every(
+        (entry) =>
+          Date.parse(entry.startedAt) >= start + length ||
+          spanEnd(entry, ctx.now) <= start,
+      );
+    if (!fits) {
+      start = localStart;
+      for (const entry of other) {
+        if (Date.parse(entry.startedAt) >= start + length) break;
+        start = Math.max(start, spanEnd(entry, ctx.now));
+      }
+    }
   }
   if (start + length > end)
     conflict(
       "There is no free interval long enough on this date. Edit the entries individually.",
     );
-  const previous = manual[0];
   const values = {
     startedAt: iso(start),
     endedAt: iso(start + length),
@@ -224,8 +251,6 @@ async function setCell(
       ...values,
       updatedAt: stamp(ctx),
     });
-    for (const entry of manual.slice(1))
-      await ctx.audit.remove("time_entry", entry);
   } else {
     await createEntry(ctx, config, person, target.project, {
       ...values,

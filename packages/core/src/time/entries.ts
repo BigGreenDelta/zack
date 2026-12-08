@@ -44,6 +44,7 @@ export type Filters = z.infer<z.ZodObject<typeof filterFields>> & {
   onlyFinished?: boolean;
   taskIds?: string[];
   actorIds?: string[];
+  entryIds?: string[];
   onlyRunning?: boolean;
 };
 
@@ -116,6 +117,7 @@ export async function queryEntries(ctx: OpContext, f: Filters = {}) {
     .where(
       and(
         actors ? inArray(s.timeEntry.actorId, actors) : undefined,
+        f.entryIds ? inArray(s.timeEntry.id, f.entryIds) : undefined,
         projects ? inArray(s.timeEntry.projectId, projects) : undefined,
         clients ? inArray(s.project.clientId, clients) : undefined,
         tasks ? inArray(s.timeEntry.taskId, tasks) : undefined,
@@ -170,20 +172,27 @@ export function calculations(
         ? Math.ceil(actual / step)
         : Math.round(actual / step))
     : actual;
+  const roundedRatio = (x: number, y: number, denominator: number) =>
+    Number(
+      (BigInt(x) * BigInt(y) + BigInt(Math.floor(denominator / 2))) /
+        BigInt(denominator),
+    );
   const totalAmount = row.entry.billable
-    ? Math.round((totalRounded * (row.entry.rateCents ?? 0)) / 3600)
+    ? roundedRatio(totalRounded, row.entry.rateCents ?? 0, 3600)
     : 0;
-  const totalCost = Math.round(
-    (actual * (row.entry.costRateCents ?? 0)) / 3600,
-  );
+  const totalCost = roundedRatio(actual, row.entry.costRateCents ?? 0, 3600);
   // Allocate whole-entry cents and billed seconds over clipped ranges, conserving totals.
   const allocate = (total: number) =>
     actual && seconds
-      ? Math.round(
-          (total * elapsed(fullStart, Math.min(end, fullEnd))) / actual,
+      ? roundedRatio(
+          total,
+          elapsed(fullStart, Math.min(end, fullEnd)),
+          actual,
         ) -
-        Math.round(
-          (total * elapsed(fullStart, Math.max(start, fullStart))) / actual,
+        roundedRatio(
+          total,
+          elapsed(fullStart, Math.max(start, fullStart)),
+          actual,
         )
       : 0;
   return {
@@ -242,7 +251,7 @@ export async function viewEntries(
 ) {
   if (!entries.length) return [];
   const rows = await queryEntries(ctx, {
-    actorIds: [...new Set(entries.map((e) => e.actorId))],
+    entryIds: entries.map((entry) => entry.id),
   });
   const byId = new Map(rows.map((row) => [row.entry.id, row]));
   return entries.map((entry) =>

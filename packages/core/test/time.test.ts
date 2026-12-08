@@ -485,3 +485,172 @@ it("previews, imports, updates and atomically reverses Clockify batches", async 
     userId: signup.id,
   });
 });
+
+it("audits owner exceptions, agent authorship, long running time and task state", async () => {
+  const project = "audit-project";
+  await callOp(ctx(), "project.create", {
+    slug: project,
+    name: "Audit project",
+    tier: "firma",
+    billable: true,
+  });
+  const task = await callOp(ctx(), "task.create", {
+    title: "Short task audit",
+    project,
+    weight: "easy",
+    assignee: member.handle,
+  });
+  const recorded = await callOp(
+    ctx(memberAgent, "2026-03-16T19:00:00Z"),
+    "time.add",
+    {
+      task: task.num,
+      start: "2026-03-16T09:00:00+01:00",
+      duration: "5h",
+      description: "Agent-recorded review",
+    },
+  );
+  await callOp(ctx(member, "2026-03-16T20:00:00Z"), "task.status", {
+    id: task.num,
+    status: "done",
+  });
+  await callOp(ctx(member, "2026-03-18T18:00:00Z"), "time.add", {
+    task: task.num,
+    start: "2026-03-17T09:00:00+01:00",
+    duration: "90m",
+    description: "Follow-up work",
+  });
+  await callOp(ctx(member, "2026-03-21T18:00:00Z"), "time.submit", {
+    week: "2026-03-16",
+  });
+  await callOp(ctx(owner, "2026-03-22T18:00:00Z"), "time.approve", {
+    actor: member.handle,
+    week: "2026-03-16",
+  });
+  await callOp(ctx(owner, "2026-03-23T18:00:00Z"), "time.invoice", {
+    ref: "AUDIT-42",
+    ids: [recorded.id],
+  });
+  await callOp(ctx(ownerAgent, "2026-03-24T18:00:00Z"), "time.update", {
+    id: recorded.id,
+    description: "Corrected billing description",
+  });
+  const whileDone = await callOp(ctx(), "time.audit", {
+    from: "2026-03-16",
+    to: "2026-03-18",
+    actor: member.handle,
+  });
+  expect(whileDone.findings).toContainEqual(
+    expect.objectContaining({
+      kind: "after_done",
+      tasks: [task.num],
+      numbers: expect.objectContaining({ seconds: 5400 }),
+    }),
+  );
+  await callOp(ctx(), "task.status", { id: task.num, status: "trash" });
+  await callOp(ctx(), "project.archive", { slug: project });
+  const timer = await callOp(ctx(member), "time.start", {
+    project: "time-test",
+    at: "2026-04-15T17:00:00Z",
+  });
+  const { findings } = await callOp(ctx(ownerAgent), "time.audit", {
+    from: "2026-03-16",
+    to: "2026-04-20",
+    actor: member.handle,
+  });
+  expect(findings).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "changed_after_approval",
+        entries: [recorded.id],
+      }),
+      expect.objectContaining({
+        kind: "changed_after_invoice",
+        entries: [recorded.id],
+      }),
+      expect.objectContaining({
+        kind: "agent_written",
+        entries: [recorded.id],
+      }),
+      expect.objectContaining({ kind: "trashed_task", tasks: [task.num] }),
+      expect.objectContaining({ kind: "archived_project", tasks: [task.num] }),
+      expect.objectContaining({
+        kind: "task_over_weight",
+        tasks: [task.num],
+        numbers: { seconds: 23400, thresholdSeconds: 14400 },
+      }),
+      expect.objectContaining({ kind: "low_capacity", date: "2026-03-17" }),
+      expect.objectContaining({
+        kind: "long_timer",
+        entries: [timer.entry.id],
+      }),
+    ]),
+  );
+  await callOp(ctx(), "time.delete", { id: timer.entry.id });
+});
+
+it("preserves descriptive manual entries when increasing a grid cell", async () => {
+  const input = { actor: member.handle, project: "time-test" };
+  const entry = await callOp(ctx(), "time.add", {
+    ...input,
+    start: "2026-04-09T08:00:00Z",
+    duration: 60,
+    description: "Original work",
+    tags: ["keep"],
+  });
+  expect(
+    await callOp(ctx(member), "time.set", {
+      date: "2026-04-09",
+      project: input.project,
+      duration: 90,
+    }),
+  ).toMatchObject({ seconds: 5400 });
+  const { entries } = await callOp(ctx(), "time.list", {
+    ...input,
+    from: "2026-04-09",
+    to: "2026-04-09",
+  });
+  expect(entries).toHaveLength(2);
+  expect(entries).toContainEqual(
+    expect.objectContaining({
+      id: entry.id,
+      seconds: 3600,
+      description: "Original work",
+      tags: ["keep"],
+    }),
+  );
+});
+
+it("reports agent run wall time separately and keeps the billing currency attached to rates", async () => {
+  const task = await callOp(ctx(), "task.create", {
+    title: "Agent report",
+    project: "time-test",
+  });
+  await database.db.insert(schema.agentRun).values({
+    taskId: task.id,
+    agentId: ownerAgent.id,
+    executor: "claude",
+    runner: "test",
+    createdAt: "2026-03-20T08:00:00Z",
+    endedAt: "2026-03-20T10:00:00Z",
+    state: "succeeded",
+    leaseUntil: "2026-03-20T10:00:00Z",
+    deadline: "2026-03-20T10:00:00Z",
+  });
+  const result = await callOp(ctx(), "time.report", {
+    from: "2026-03-20",
+    to: "2026-03-20",
+    groupBy: ["project", "task"],
+    includeAgentRuns: true,
+  });
+  expect(result).toMatchObject({
+    totals: { agentSeconds: 7200, seconds: 0, amountCents: 0, entryCount: 0 },
+    agentRuns: {
+      byTask: [{ task: { num: task.num }, agentSeconds: 7200 }],
+      byProject: [{ project: { slug: "time-test" }, agentSeconds: 7200 }],
+    },
+  });
+  await expect(
+    callOp(ctx(), "time.settings_update", { currency: "USD" }),
+  ).rejects.toThrow("frozen rate or invoice");
+});

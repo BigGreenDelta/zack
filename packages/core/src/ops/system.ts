@@ -24,6 +24,7 @@ import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { checkEditable, isTimeOwner, settings } from "../time/access.ts";
+import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { defineOp } from "./define.ts";
 import {
   actorRef,
@@ -165,7 +166,7 @@ const prime = defineOp({
         });
       }
       return {
-        actor: publicActor(ctx.actor, await isTimeOwner(ctx)),
+        actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
         tasks: tasks
           .slice(0, 20)
           .map(({ num, title, status, project, priority, blocker }) => ({
@@ -514,6 +515,12 @@ const revert = defineOp({
         (change.before?.ownerOnly || change.after?.ownerOnly)
       )
         forbidden("Ask the workspace owner to reverse this export.");
+      if (
+        change.entity === "time_settings" &&
+        typeof change.before?.currency === "string" &&
+        change.before.currency !== change.after?.currency
+      )
+        await assertCurrencyChangeSafe(ctx, change.before.currency);
       if (change.entity === "file" && !change.before) {
         const [memo] = await ctx.db
           .select({ id: s.source.id })

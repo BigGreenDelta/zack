@@ -3,7 +3,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Actor, OpContext } from "../ops/define.ts";
 import { getActor } from "../ops/fields.ts";
-import { dayAt, midnight, monday, plusDays, timezone } from "./calendar.ts";
+import { dayAt, monday, timezone } from "./calendar.ts";
 
 export type Entry = typeof s.timeEntry.$inferSelect;
 export type Settings = typeof s.timeSettings.$inferSelect;
@@ -108,17 +108,5 @@ export async function linkedWeek(
           and(eq(w.actorId, actorId), eq(w.week, date)),
       })
     )?.id ?? null
-  );
-}
-export function overlapsWeek(
-  entry: Entry,
-  week: string,
-  zone: string,
-  now: Date,
-) {
-  const start = Date.parse(entry.startedAt);
-  const end = entry.endedAt ? Date.parse(entry.endedAt) : now.getTime();
-  return (
-    start < midnight(plusDays(week, 7), zone) && end > midnight(week, zone)
   );
 }
