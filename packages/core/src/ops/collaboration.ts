@@ -307,16 +307,19 @@ const inboxList = defineOp({
     return rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
       ...row,
       portfolioPreview:
-        portfolioInput &&
-        portfolioBase &&
-        row.portfolioOp &&
-        row.portfolioOp !== "win.add"
+        portfolioInput && portfolioBase && row.portfolioOp
           ? portfolioChangePreview(
-              portfolioProposalInput({
-                op: row.portfolioOp,
-                input: portfolioInput,
-                base: portfolioBase,
-              }),
+              row.portfolioOp === "win.add"
+                ? {
+                    kind: portfolioInput.kind,
+                    at: portfolioInput.at,
+                    of: portfolioInput.of,
+                  }
+                : portfolioProposalInput({
+                    op: row.portfolioOp,
+                    input: portfolioInput,
+                    base: portfolioBase,
+                  }),
             )
           : null,
     }));
