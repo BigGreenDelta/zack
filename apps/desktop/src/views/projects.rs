@@ -341,14 +341,17 @@ fn tier_caption(tier: &str) -> &'static str {
     }
 }
 
+pub(super) fn is_root(data: &Snapshot, project: &Project) -> bool {
+    !data
+        .projects
+        .iter()
+        .any(|parent| Some(&parent.id) == project.parent_id.as_ref())
+}
+
 fn roots<'a>(data: &'a Snapshot, tier: &'a str) -> impl Iterator<Item = &'a Project> {
-    data.projects.iter().filter(move |p| {
-        project_tier(p) == tier
-            && !data
-                .projects
-                .iter()
-                .any(|root| Some(&root.id) == p.parent_id.as_ref())
-    })
+    data.projects
+        .iter()
+        .filter(move |p| project_tier(p) == tier && is_root(data, p))
 }
 
 pub fn children<'a>(data: &'a Snapshot, project: &'a Project) -> impl Iterator<Item = &'a Project> {
