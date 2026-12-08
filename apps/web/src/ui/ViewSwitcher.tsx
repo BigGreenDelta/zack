@@ -67,7 +67,11 @@ export function ViewSwitcher<Id extends string>({
     if (fromMore && step > 0) return;
     event.preventDefault();
     event.stopPropagation();
-    const at = fromMore ? primary.length : index;
+    // Where the key was pressed, which is not always the selected view.
+    const target = primary.findIndex(
+      (tab) => document.getElementById(`${base}-${tab.id}`) === event.target,
+    );
+    const at = fromMore ? primary.length : target >= 0 ? target : index;
     const next = at + step;
     if (next >= primary.length) {
       if (hasMenu) more.current?.focus();

@@ -1,5 +1,6 @@
+import { useRef } from "react";
 import { errorText } from "../lib/api";
-import { useInlineDraft } from "../lib/draft";
+import { useFocusBack, useInlineDraft } from "../lib/draft";
 import { useActors, useMe } from "../shell/data";
 import type { Project } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
@@ -93,9 +94,13 @@ export function StandInline({
     describe: (failure) => `${errorText(failure)} Versuche es noch einmal.`,
   });
 
+  const trigger = useRef<HTMLButtonElement>(null);
+  useFocusBack(stand.draft !== null, trigger);
+
   if (stand.draft === null)
     return (
       <button
+        ref={trigger}
         type="button"
         data-own-enter
         aria-label={`Stand von ${project.name} schreiben`}

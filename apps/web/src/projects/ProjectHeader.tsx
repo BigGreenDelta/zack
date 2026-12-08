@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type CSSProperties, useState } from "react";
+import { type CSSProperties, useRef, useState } from "react";
 import { errorText } from "../lib/api";
-import { useInlineDraft } from "../lib/draft";
+import { useFocusBack, useInlineDraft } from "../lib/draft";
 import { useActors, useMe } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
 import { tierHint } from "../shell/terms";
@@ -51,6 +51,8 @@ export function StandCard({
     : undefined;
   const state = project.statusAt ? freshness(project.statusAt) : null;
   const editing = stand.draft !== null;
+  const trigger = useRef<HTMLButtonElement>(null);
+  useFocusBack(editing, trigger);
 
   return (
     <section
@@ -97,6 +99,7 @@ export function StandCard({
         </div>
       ) : (
         <button
+          ref={trigger}
           type="button"
           onClick={() => stand.open(project.statusText ?? "")}
           data-own-enter

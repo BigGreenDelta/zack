@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 /**
  * Small pieces for fields that save what a person types while they keep
@@ -126,6 +133,25 @@ export function useInlineDraft(options: InlineDraftOptions) {
     submit: controller.submit,
     cancel: controller.cancel,
   };
+}
+
+/**
+ * Puts focus back on the control that opened an editor once the editor is
+ * gone, so keyboard users land where they were. Only when the focus was lost
+ * with the editor; a person who tabbed or clicked elsewhere keeps their place.
+ */
+export function useFocusBack(
+  editing: boolean,
+  trigger: RefObject<HTMLElement | null>,
+) {
+  const was = useRef(false);
+  useLayoutEffect(() => {
+    if (was.current && !editing) {
+      const active = document.activeElement;
+      if (!active || active === document.body) trigger.current?.focus();
+    }
+    was.current = editing;
+  }, [editing, trigger]);
 }
 
 /**
