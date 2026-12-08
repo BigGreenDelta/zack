@@ -36,8 +36,8 @@ export async function sendWorkNotices(
         eq(s.actor.kind, "agent"),
         isNull(s.actor.disabledAt),
         sql`${s.actor.workerDelivery} is not null`,
-        dispatchableTask(s.actor.id),
-        hasRunInstructions({ db }),
+        dispatchableTask(s.actor.id, now),
+        hasRunInstructions({ db, now }),
         or(
           isNull(s.workerDelivery.id),
           and(
@@ -60,12 +60,12 @@ export async function sendWorkNotices(
         .where(
           and(
             eq(s.task.id, candidate.task.id),
-            dispatchableTask(s.actor.id),
+            dispatchableTask(s.actor.id, now),
             isNull(s.actor.disabledAt),
           ),
         );
       if (!row?.delivery) return;
-      const dispatch = await instructionsForDispatch({ db: tx }, row.task);
+      const dispatch = await instructionsForDispatch({ db: tx, now }, row.task);
       if (dispatch.rejected) return;
       const [receipt] = await tx
         .select()

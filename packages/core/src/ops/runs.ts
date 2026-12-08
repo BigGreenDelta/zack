@@ -37,9 +37,11 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { pendingWorkRequest } from "./handoff-work.ts";
 import { effectiveActionMode } from "./request-policy.ts";
 import {
   authorizeActionDispatch,
+  finishHandoffWork,
   offerRecovery,
   queueRequestOutcome,
 } from "./requests.ts";
@@ -109,10 +111,11 @@ const clean = (task: Task, agentId: string) =>
 const stillAssigned = (task: Task, run: Run) =>
   task.status === "doing" && clean(task, run.agentId);
 async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
+  if (!run.scopeEventId || task.assigneeId !== run.agentId) return true;
+  const assignment = await assignmentScope(ctx, task);
   return (
-    !run.scopeEventId ||
-    task.assigneeId !== run.agentId ||
-    (await assignmentScope(ctx, task)).scope !== run.scopeEventId
+    (!assignment.human && !assignment.handoff) ||
+    assignment.scope !== run.scopeEventId
   );
 }
 
@@ -856,6 +859,8 @@ const finish = defineOp({
     checkText(ctx, "comment", body);
     await addComment(ctx, task, { body });
     if (state === "succeeded") {
+      const work = await pendingWorkRequest(ctx, task.id);
+      if (work) await finishHandoffWork(ctx, work, bullets, evidence);
       const review = await transition(ctx, task, "review");
       if (task.previousRun)
         await ctx.audit.update("task", review, { previousRun: null });

@@ -74,6 +74,7 @@ export const agentWait = defineOp({
             task: task.num,
             requestId: agentSignal.requestId,
             outcome: {
+              id: request.id,
               answer: request.answer,
               evidence: request.evidence,
               verdict: request.verdict,

@@ -1418,14 +1418,18 @@ it("replays addressed decisions, assignments, human comments and task answers by
     events.push(...page.events);
   }
   expect(events).toContainEqual(
-    expect.objectContaining({ kind: "outcome", requestId: ask.id }),
+    expect.objectContaining({
+      kind: "outcome",
+      requestId: ask.id,
+      outcome: expect.objectContaining({ selections: expect.any(Array) }),
+    }),
   );
   expect(events).toContainEqual(
     expect.objectContaining({ kind: "assignment", task: item.num }),
   );
   expect(events).toContainEqual(
     expect.objectContaining({
-      message: "comment.add · read comment.list",
+      message: expect.stringContaining("Bitte beide Formate prüfen."),
       task: item.num,
     }),
   );

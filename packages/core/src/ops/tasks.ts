@@ -363,7 +363,7 @@ export async function listTasks(
         next || input.dispatchable ? isNull(s.task.blocker) : undefined,
         input.dispatchable
           ? and(
-              dispatchableTask(ctx.actor.id),
+              dispatchableTask(ctx.actor.id, ctx.now),
               sql`${s.project.id} is not null`,
               isNull(s.task.runPreference),
             )

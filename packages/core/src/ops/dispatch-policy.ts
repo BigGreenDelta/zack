@@ -12,6 +12,7 @@ import {
 import * as s from "../db/schema.ts";
 import type { OpContext } from "./define.ts";
 import type { Task } from "./fields.ts";
+import { selfHandoff, workRequestFor } from "./handoff-work.ts";
 
 type Field = "assigneeId" | "projectId" | "title" | "body" | "runPreference";
 
@@ -39,7 +40,7 @@ function latestChange(
   )`;
 }
 
-const notInferred = sql`(c.change->'before'->>'id' is not null or c.change->'after'->>'sourceId' is null)`;
+const notInferred = sql`e.op not in ('request.handoff','request.claim','request.decide','agent.autonomy','worker.pulse') and (c.change->'before'->>'id' is not null or c.change->'after'->>'sourceId' is null)`;
 // Text counts as a person's own unless they only approved it: an applied
 // suggestion, a revert, a click on an agent's proposal.
 const ownWords = sql`e.op not in ('suggestion.apply', 'history.revert') and not e.proposed and ${notInferred}`;
@@ -51,13 +52,28 @@ export function humanAssignment(taskId: string | SQLWrapper) {
   )`;
 }
 
+function originalHandoff(now: Date) {
+  return and(
+    selfHandoff(now),
+    latestChange(
+      s.task.id,
+      ["assigneeId", "projectId", "runPreference"],
+      sql`c.change->'before'->>'id' is null and e.op in ('request.handoff','request.claim','worker.pulse','agent.autonomy')`,
+    ),
+  );
+}
+
 export const assignmentEvent = (taskId: string | SQLWrapper) =>
   latestChange(taskId, ["assigneeId", "projectId", "runPreference"], sql`e.id`);
 
-export async function assignmentScope(ctx: Pick<OpContext, "db">, task: Task) {
+export async function assignmentScope(
+  ctx: Pick<OpContext, "db" | "now">,
+  task: Task,
+) {
   const [record] = await ctx.db
     .select({
       human: humanAssignment(task.id),
+      handoff: sql<boolean>`${originalHandoff(ctx.now)}`,
       scope: sql<string | null>`${assignmentEvent(task.id)}`,
     })
     .from(s.task)
@@ -122,8 +138,9 @@ function humanComments(
     );
 }
 
-export function hasRunInstructions(ctx: Pick<OpContext, "db">) {
+export function hasRunInstructions(ctx: Pick<OpContext, "db" | "now">) {
   return or(
+    originalHandoff(ctx.now),
     humanText(s.task.id, "title"),
     and(isNotNull(s.task.body), humanText(s.task.id, "body")),
     and(isNotNull(s.task.answer), humanAnswer(s.task.id)),
@@ -168,15 +185,42 @@ export function readyTask(agentId: string | SQLWrapper) {
   );
 }
 
-export function dispatchableTask(agentId: string | SQLWrapper) {
-  return and(readyTask(agentId), humanAssignment(s.task.id));
+export function dispatchableTask(agentId: string | SQLWrapper, now: Date) {
+  return and(
+    readyTask(agentId),
+    or(humanAssignment(s.task.id), originalHandoff(now)),
+  );
 }
 
 export async function instructionsForDispatch(
-  ctx: Pick<OpContext, "db">,
+  ctx: Pick<OpContext, "db" | "now">,
   task: Task,
 ) {
   const assignment = await assignmentScope(ctx, task);
+  if (assignment.handoff && assignment.scope) {
+    const row = await ctx.db.query.request.findFirst({
+      where: workRequestFor(task.id),
+    });
+    if (row?.handoff)
+      return {
+        scope: assignment.scope,
+        instructions: {
+          title: row.question.question,
+          body: [
+            row.question.activity,
+            row.handoff.evidenceNeeded,
+            `Request ${row.id}`,
+            row.handoff.form === "credential"
+              ? "Use the private handoff destination. Keep the credential out of all reports and transcripts."
+              : "Report the result and supporting evidence on completion.",
+          ].join("\n"),
+          answer: null,
+          comments: [] as string[],
+          stand: undefined,
+          clarifications: undefined,
+        },
+      };
+  }
   if (!assignment.human || !assignment.scope)
     return { rejected: "assignment" as const };
   const instructions = await runInstructions(ctx, task);

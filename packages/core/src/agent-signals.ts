@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNotNull, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "./db/index.ts";
 import {
   actor,
@@ -8,6 +8,33 @@ import {
   request,
   task,
 } from "./db/schema.ts";
+
+export function outcomeData(
+  row: Pick<
+    typeof request.$inferSelect,
+    | "answer"
+    | "question"
+    | "selections"
+    | "evidence"
+    | "verdict"
+    | "fallbackAt"
+    | "decision"
+    | "handoff"
+    | "secretRef"
+  >,
+) {
+  return {
+    answer:
+      row.selections ??
+      row.answer ??
+      (row.fallbackAt ? row.question.fallback : null),
+    evidence: row.evidence,
+    verdict: row.verdict,
+    decision: row.decision,
+    returned: row.handoff?.returnedAt ? row.question.blocker : undefined,
+    privateDelivery: !!row.secretRef,
+  };
+}
 
 export async function latestSignal(db: Db, agentId: string) {
   const [last] = await db
@@ -33,7 +60,11 @@ export async function wakeTaskSession(
   )
     return;
   const [signal] = await db
-    .select({ message: agentSignal.message, requestId: agentSignal.requestId })
+    .select({
+      message: agentSignal.message,
+      requestId: agentSignal.requestId,
+      request,
+    })
     .from(agentSignal)
     .leftJoin(request, eq(request.id, agentSignal.requestId))
     .where(
@@ -52,7 +83,10 @@ export async function wakeTaskSession(
             or(
               isNotNull(request.answeredAt),
               isNotNull(request.fallbackAt),
-              isNotNull(request.handoff),
+              and(
+                isNull(request.targetId),
+                sql`${request.handoff}->>'returnedAt' is not null`,
+              ),
             ),
           ),
         ),
@@ -64,7 +98,7 @@ export async function wakeTaskSession(
     await db
       .update(agentRun)
       .set({
-        resumeAnswer: `Task update (reference data): ${signal.message} ${signal.requestId ?? ""}. Read the current task before continuing.`,
+        resumeAnswer: `Task update (reference data): ${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}. Read the current task before continuing.`,
       })
       .where(and(eq(agentRun.id, run.id), isNull(agentRun.resumeAnswer)));
 }
@@ -155,7 +189,7 @@ export async function addressAgentChanges(
             JSON.stringify(before[field]) !== JSON.stringify(row[field]),
         )
       ) {
-        const message = `${entry.op} · ${row.status} · read task.get`;
+        const message = `${entry.op} · ${JSON.stringify({ status: row.status, blocker: row.blocker, answer: row.selections ?? row.answer, assigneeId: row.assigneeId })} · read task.get`;
         for (const recipient of [
           before.assigneeId,
           row.assigneeId,
@@ -179,7 +213,7 @@ export async function addressAgentChanges(
         row.taskId,
         null,
         "task",
-        `${entry.op} · read comment.list`,
+        `${entry.op} · ${String(row.body).slice(0, 500)} · read comment.list`,
       );
     }
   }

@@ -712,6 +712,7 @@ it.each([true, false])(
       runner: run.runner,
     });
     expect(resume.answer).toContain(ask.id);
+    expect(resume.answer).toContain("Erledigt");
     expect(resume.externalRef).toBe("this-session");
     await expect(
       callOp(ctx(agent, 9), "run.continue", { id: run.id, runner: run.runner }),
@@ -748,6 +749,88 @@ it("resumes a suspended session on its assignee's human comment", async () => {
     id: run.id,
     runner: run.runner,
   });
-  expect(resumed.answer).toContain("comment.add");
+  expect(resumed.answer).toContain("Nimm die vorhandene Vorlage.");
   expect(resumed.externalRef).toBe("comment-session");
+});
+
+it("dispatches only the released same-owner handoff with its frozen instructions", async () => {
+  const pulse = await machine();
+  const origin = await task("Ausgangsaufgabe", other.handle);
+  const input = {
+    target: agent.handle,
+    need: "Prüfe den Ablauf.",
+    why: "Die Antwort fehlt.",
+    done: "Ein belegtes Ergebnis.",
+    form: "text" as const,
+    task: origin.num,
+    deadline: at(300).toISOString(),
+  };
+  const handover = await callOp(ctx(other, 1), "request.handoff", input);
+  const child = handover.handoff?.workTaskNumber;
+  expect(child).toBeTypeOf("number");
+  if (!child) throw Error("missing handoff task");
+  const queue = () => callOp(ctx(agent, 2), "worker.queue", workerId(pulse));
+  expect((await queue()).tasks.map((item) => item.num)).toContain(child);
+  const start = () =>
+    callOp(ctx(agent, 3), "run.start", {
+      task: child,
+      workerId: pulse.workerId,
+      runner: pulse.workerId,
+      executor: "fixture",
+    });
+  await callOp(ctx(owner, 2), "agent.action-policy", {
+    agent: agent.handle,
+    actionKind: "run-task",
+    mode: "never",
+  });
+  await expect(start()).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(owner, 2), "agent.action-policy", {
+    agent: agent.handle,
+    actionKind: "run-task",
+    mode: "self",
+  });
+  const run = await start();
+  expect(run.instructions.title).toBe(input.need);
+  expect(run.instructions.body).toContain(input.done);
+  const turn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+  };
+  await callOp(ctx(agent, 4), "run.heartbeat", { ...turn, launch: true });
+  await callOp(ctx(agent, 5), "run.finish", {
+    ...turn,
+    outcome: "done",
+    bullets: ["Ergebnis geprüft."],
+    evidence: "Prüfprotokoll gespeichert.",
+  });
+  expect(
+    await callOp(ctx(other, 6), "request.wait", {
+      id: handover.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({
+    answer: "Ergebnis geprüft.",
+    evidence: "Prüfprotokoll gespeichert.",
+  });
+  expect(
+    await callOp(ctx(owner, 6), "comment.list", { id: origin.num }),
+  ).toContainEqual(
+    expect.objectContaining({ body: expect.stringContaining("Prüfprotokoll") }),
+  );
+  const stopped = await callOp(ctx(other, 7), "request.handoff", input);
+  await callOp(ctx(owner, 8), "request.stop", { id: stopped.id });
+  expect((await queue()).tasks.map((item) => item.num)).not.toContain(
+    stopped.handoff?.workTaskNumber,
+  );
+  const fake = await callOp(ctx(other, 9), "task.create", {
+    title: input.need,
+    body: handover.id,
+    assignee: agent.handle,
+  });
+  expect((await queue()).tasks.map((item) => item.num)).not.toContain(fake.num);
+  await callOp(ctx(owner, 10), "agent.autonomy", { preset: "approval" });
+  const held = await callOp(ctx(other, 11), "request.handoff", input);
+  expect(held.handoff?.workTaskNumber).toBeUndefined();
+  await callOp(ctx(owner, 12), "agent.autonomy", { preset: "safe" });
 });

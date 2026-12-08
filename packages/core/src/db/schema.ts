@@ -819,6 +819,8 @@ export const request = pgTable(
       capability: string | null;
       evidenceNeeded: string;
       shared?: boolean;
+      workTaskId?: string;
+      workTaskNumber?: number;
       returnedBy?: string[];
       returnedAt?: string;
       ownerNotifiedAt?: string;
