@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "@tanstack/react-router";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -9,6 +10,7 @@ import {
 } from "react";
 import { useMac } from "../keyboard/registry";
 import { errorText, op, opKey } from "../lib/api";
+import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
@@ -35,6 +37,8 @@ import {
   extractTokens,
   type TokenField,
 } from "./tokens";
+
+import { VoiceRecorder } from "./VoiceRecorder";
 
 type Fields = Required<
   Pick<PickerValues, "project" | "side" | "weight" | "priority">
@@ -132,6 +136,9 @@ function OptionList({
  */
 export function Composer() {
   const { composer, closeComposer } = useShell();
+  const onBoard = useLocation({
+    select: (location) => location.pathname === "/pinnwand",
+  });
   return (
     <Dialog
       open={!!composer}
@@ -141,7 +148,12 @@ export function Composer() {
       placement="top"
       metal
     >
-      {composer && <ComposerForm seed={composer} onClose={closeComposer} />}
+      {composer && (
+        <ComposerForm
+          seed={{ pinnwand: onBoard, ...composer }}
+          onClose={closeComposer}
+        />
+      )}
     </Dialog>
   );
 }
@@ -150,7 +162,12 @@ function ComposerForm({
   seed,
   onClose,
 }: {
-  seed: { project?: string; side?: Fields["side"] };
+  seed: {
+    project?: string;
+    side?: Fields["side"];
+    pinnwand?: boolean;
+    audio?: File;
+  };
   onClose: () => void;
 }) {
   const me = useMe();
@@ -163,8 +180,23 @@ function ComposerForm({
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [audio, setAudio] = useState<File | null>(seed.audio ?? null);
+  const [recording, setRecording] = useState(false);
+  const [incomingAudio, setIncomingAudio] = useState({
+    file: seed.audio,
+    revision: 0,
+  });
+  if (seed.audio && seed.audio !== incomingAudio.file) {
+    setIncomingAudio({
+      file: seed.audio,
+      revision: incomingAudio.revision + 1,
+    });
+    setAudio(seed.audio);
+    setRecording(false);
+  }
+  const upload = useRef<{ audio: File; id: string } | null>(null);
   const [fields, setFields] = useState<Fields>({
-    assignee: undefined,
+    assignee: seed.pinnwand ? null : undefined,
     project: seed.project ?? null,
     side: seed.side ?? null,
     weight: "easy",
@@ -223,12 +255,18 @@ function ComposerForm({
     : false;
   const values: PickerValues = {
     ...effective,
-    assignee: effective.assignee ?? me.handle,
+    assignee: effective.assignee === undefined ? me.handle : effective.assignee,
   };
 
   const token = active ? null : activeToken(title, caret);
   const listField: FieldKind | null = token?.field ?? active;
-  const allOptions = usePickerOptions(listField ?? "priority", values);
+  const pickerOptions = usePickerOptions(listField ?? "priority", values);
+  const allOptions =
+    listField === "assignee"
+      ? pickerOptions.map((option) =>
+          option.value === NONE ? { ...option, label: "Pinnwand" } : option,
+        )
+      : pickerOptions;
   const options = listField
     ? filterOptions(allOptions, token ? token.query : query).filter(
         (o) => !(token && o.value === NONE),
@@ -267,8 +305,27 @@ function ComposerForm({
   };
 
   const create = useMutation({
-    mutationFn: (input: Parameters<typeof op<"task.create">>[1]) =>
-      op("task.create", input),
+    mutationFn: async ({
+      input,
+      audio,
+    }: {
+      input: Omit<Parameters<typeof op<"task.create">>[1], "title"> & {
+        title: string;
+      };
+      audio: File | null;
+    }) => {
+      if (!audio) return op("task.create", input);
+      if (upload.current?.audio !== audio) {
+        const { id } = await uploadFile(audio);
+        upload.current = { audio, id };
+      }
+      return op("source.voice", {
+        ...input,
+        title: input.title || undefined,
+        body: input.body ?? undefined,
+        fileId: upload.current.id,
+      });
+    },
     onSuccess: (task) => {
       void client.invalidateQueries({ queryKey: opKey("task.list") });
       toast(`Angelegt · ${taskId(task.num)}`, {
@@ -280,7 +337,7 @@ function ComposerForm({
 
   const submit = async (stay: boolean) => {
     const final = effective;
-    if (!parsed.title || create.isPending) return;
+    if ((!parsed.title && !audio) || create.isPending || recording) return;
     const tier = final.project
       ? projects.bySlug.get(final.project)?.tier
       : undefined;
@@ -291,19 +348,25 @@ function ComposerForm({
     }
     try {
       await create.mutateAsync({
-        title: parsed.title,
-        body: body.trim() || undefined,
-        assignee: final.assignee,
-        project: final.project ?? undefined,
-        side: tier === "produkt" ? (final.side ?? undefined) : undefined,
-        weight: final.weight,
-        priority: final.priority,
-        options: withOptions && optionList.length >= 2 ? optionList : undefined,
+        audio,
+        input: {
+          title: parsed.title,
+          body: body.trim() || undefined,
+          assignee: final.assignee,
+          project: final.project ?? undefined,
+          side: tier === "produkt" ? (final.side ?? undefined) : undefined,
+          weight: final.weight,
+          priority: final.priority,
+          options:
+            withOptions && optionList.length >= 2 ? optionList : undefined,
+        },
       });
       setError(null);
       if (!stay) return onClose();
       setTitle("");
       setBody("");
+      setAudio(null);
+      upload.current = null;
       setAnswers(["", ""]);
       setWithOptions(false);
       titleRef.current?.focus();
@@ -357,7 +420,7 @@ function ComposerForm({
   const fieldDisplay: Record<TabField, ReactNode> = {
     assignee:
       effective.assignee === null
-        ? null
+        ? "Pinnwand"
         : (() => {
             const who = actors.byHandle.get(effective.assignee ?? me.handle);
             return who ? (
@@ -400,7 +463,7 @@ function ComposerForm({
     ),
   };
 
-  const ready = parsed.title.length > 0;
+  const ready = !recording && (parsed.title.length > 0 || audio !== null);
 
   return (
     <div className="flex flex-col">
@@ -621,6 +684,15 @@ function ComposerForm({
         </div>
       )}
 
+      <div className="px-5 pt-3">
+        <VoiceRecorder
+          key={incomingAudio.revision}
+          file={audio}
+          onFile={setAudio}
+          onActive={setRecording}
+          busy={create.isPending}
+        />
+      </div>
       <div className="mt-4 flex items-center gap-3 border-t border-line px-5 py-3 text-[12px] text-text-3">
         <span className="hidden items-center gap-1.5 sm:flex">
           <Kbd keys={["Tab"]} /> Felder
@@ -638,7 +710,7 @@ function ComposerForm({
           disabled={!ready || create.isPending}
           onClick={() => void submit(false)}
         >
-          Anlegen{" "}
+          {audio ? "Speichern" : "Anlegen"}{" "}
           <Kbd
             keys={["↵"]}
             className="[&_kbd]:border-black/15 [&_kbd]:bg-black/[0.06] [&_kbd]:text-[#2a2e35] [&_kbd]:shadow-none"
