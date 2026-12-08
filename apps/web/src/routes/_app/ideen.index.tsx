@@ -16,7 +16,6 @@ import {
   experimentsListQuery,
   ideasListQuery,
   playbooksListQuery,
-  roundStatusQuery,
   useExperiments,
   useIdeas,
   usePlaybooks,
@@ -25,7 +24,8 @@ import { WandView } from "../../ideas/WandView";
 import { useShortcut } from "../../keyboard/registry";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { ideaViewHint } from "../../shell/terms";
-import { PageTabs } from "../../ui/PageTabs";
+import { areaViews } from "../../shell/views";
+import { ViewSwitcher } from "../../ui/ViewSwitcher";
 
 type IdeenSearch = { ansicht?: IdeaView };
 
@@ -39,7 +39,6 @@ export const Route = createFileRoute("/_app/ideen/")({
       queryClient.query(ideasListQuery({ archived: true, limit: 200 })),
       queryClient.query(experimentsListQuery({ limit: 100 })),
       queryClient.query(playbooksListQuery({})),
-      queryClient.query(roundStatusQuery),
     ]);
   },
   head: () => ({ meta: [{ title: "Ideen · Zack" }] }),
@@ -97,13 +96,14 @@ function IdeenPage() {
           </span>
         }
         tabs={
-          <PageTabs
+          <ViewSwitcher
+            views={areaViews.ideen}
             label="Ansicht"
-            tabs={ideaViews.map((view) => ({
-              id: view,
-              label: ideaViewLabel[view],
+            describe={(view) => ({
+              // The page is called Ideen; its first view is the wall of them.
+              label: view === "wand" ? "Ideen" : ideaViewLabel[view],
               hint: ideaViewHint[view],
-            }))}
+            })}
             value={ansicht}
             onChange={setView}
           />

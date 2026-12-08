@@ -542,6 +542,7 @@ export async function addTimeline(
 }
 const timelineAdd = defineOp({
   name: "timeline.add",
+  mcp: "code-only",
   summary: "Add an entry to a project timeline.",
   kind: "write",
   positional: ["project", "title"],
@@ -550,6 +551,7 @@ const timelineAdd = defineOp({
 });
 const timelineList = defineOp({
   name: "timeline.list",
+  mcp: "code-only",
   summary: "List timeline entries by project or zoom level.",
   kind: "read",
   positional: ["project"],
@@ -589,6 +591,7 @@ const timelineList = defineOp({
 });
 const timelineRemove = defineOp({
   name: "timeline.remove",
+  mcp: "code-only",
   summary: "Remove a timeline entry.",
   kind: "destructive",
   positional: ["id"],
@@ -627,9 +630,12 @@ async function docPlacement(
   child?: Doc,
 ) {
   const parentDoc = parent ? await getDoc(ctx, parent) : undefined;
+  // A parent decides the project, also when it is in no project (Allgemein).
   const projectId =
     project === undefined
-      ? (parentDoc?.projectId ?? child?.projectId ?? null)
+      ? parentDoc
+        ? parentDoc.projectId
+        : (child?.projectId ?? null)
       : project
         ? (await getProject(ctx, project)).id
         : null;
@@ -680,16 +686,36 @@ export async function validateDocPlacement(
       validation("Move child documents before changing the project.");
   }
 }
-async function docView(ctx: Pick<RunContext, "db" | "origin">, doc: Doc) {
-  const project = doc.projectId
-    ? await ctx.db.query.project.findFirst({
-        columns: { slug: true },
-        where: eq(s.project.id, doc.projectId),
-      })
-    : undefined;
+async function docView(
+  ctx: Pick<RunContext, "db" | "origin" | "actor">,
+  doc: Doc,
+) {
+  const [project, editor, pin] = await Promise.all([
+    doc.projectId
+      ? ctx.db.query.project.findFirst({
+          columns: { slug: true },
+          where: eq(s.project.id, doc.projectId),
+        })
+      : undefined,
+    ctx.db.query.actor.findFirst({
+      columns: { handle: true },
+      where: eq(s.actor.id, doc.updatedBy),
+    }),
+    ctx.db.query.docPin.findFirst({
+      columns: { createdAt: true },
+      where: and(
+        eq(s.docPin.docId, doc.id),
+        eq(s.docPin.actorId, ctx.actor.id),
+      ),
+    }),
+  ]);
   return {
     ...doc,
     project: project?.slug ?? null,
+    /** Handle of whoever changed the page last. */
+    editor: editor?.handle ?? null,
+    /** When the caller pinned the page, or null. */
+    pinnedAt: pin?.createdAt ?? null,
     url: workspaceUrl(ctx, `/wiki/${doc.slug}`),
   };
 }
@@ -699,7 +725,8 @@ async function version(ctx: RunContext, doc: Doc) {
     title: doc.title,
     bodyMd: doc.bodyMd,
     actorId: ctx.actor.id,
-    at: stamp(ctx),
+    // The page's own time, which only moves forward: versions sort like it.
+    at: doc.updatedAt,
   });
   return docView(ctx, doc);
 }
@@ -727,10 +754,11 @@ const docList = defineOp({
   input: z.strictObject({
     project: projectRef.optional(),
     archived: z.boolean().optional().describe("Include archived documents."),
+    pinned: z.boolean().optional().describe("Only your pins, in pin order."),
     limit,
     offset,
   }),
-  async handler(ctx, { project, archived, limit, offset }) {
+  async handler(ctx, { project, archived, pinned, limit, offset }) {
     const parent = project ? await getProject(ctx, project) : undefined;
     return ctx.db
       .select({
@@ -741,17 +769,30 @@ const docList = defineOp({
         project: s.project.slug,
         sort: s.doc.sort,
         updatedAt: s.doc.updatedAt,
+        editor: s.actor.handle,
+        pinnedAt: s.docPin.createdAt,
         archivedAt: s.doc.archivedAt,
       })
       .from(s.doc)
       .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
+      .leftJoin(s.actor, eq(s.actor.id, s.doc.updatedBy))
+      .leftJoin(
+        s.docPin,
+        and(eq(s.docPin.docId, s.doc.id), eq(s.docPin.actorId, ctx.actor.id)),
+      )
       .where(
         and(
           parent ? eq(s.doc.projectId, parent.id) : undefined,
           archived ? undefined : isNull(s.doc.archivedAt),
+          pinned ? isNotNull(s.docPin.id) : undefined,
         ),
       )
-      .orderBy(s.doc.sort, s.doc.title, s.doc.slug)
+      .orderBy(
+        ...(pinned ? [s.docPin.createdAt] : []),
+        s.doc.sort,
+        s.doc.title,
+        s.doc.slug,
+      )
       .limit(limit ?? 100)
       .offset(offset ?? 0);
   },
@@ -850,6 +891,29 @@ const docEdit = defineOp({
     );
   },
 });
+/** Pages under one parent (or at the top of one project), in tree order. */
+function siblingDocs(
+  ctx: RunContext,
+  parentId: string | null,
+  projectId: string | null,
+) {
+  return ctx.db
+    .select()
+    .from(s.doc)
+    .where(
+      and(
+        parentId
+          ? eq(s.doc.parentId, parentId)
+          : and(
+              isNull(s.doc.parentId),
+              sql`${s.doc.projectId} is not distinct from ${projectId}`,
+            ),
+        isNull(s.doc.archivedAt),
+      ),
+    )
+    .orderBy(s.doc.sort, s.doc.title, s.doc.slug);
+}
+
 const docMove = defineOp({
   name: "doc.move",
   summary: "Move or reorder a wiki document.",
@@ -860,26 +924,117 @@ const docMove = defineOp({
     parent: docFields.parent,
     project: docFields.project,
     sort: docFields.sort,
+    before: slug.optional().describe("Place before this sibling."),
+    after: slug.optional().describe("Place after this sibling."),
   }),
-  async handler(ctx, { slug, project, parent, sort }) {
+  async handler(ctx, { slug, project, parent, sort, before, after }) {
     const doc = await getDoc(ctx, slug);
-    return updateDoc(ctx, doc, {
-      ...(await docPlacement(ctx, project, parent, doc)),
-      sort,
+    const anchorSlug = before ?? after;
+    if (before && after) validation("Use before or after, not both.");
+    if (anchorSlug && sort !== undefined)
+      validation("Use sort or before/after, not both.");
+    let placement: { parentId: string | null; projectId: string | null };
+    let order: Doc[] | undefined;
+    if (anchorSlug) {
+      const anchor = await getDoc(ctx, anchorSlug);
+      if (anchor.id === doc.id)
+        validation("A page cannot be placed next to itself.");
+      placement = { parentId: anchor.parentId, projectId: anchor.projectId };
+      const asked = await docPlacement(ctx, project, parent, doc);
+      if (
+        (parent !== undefined && asked.parentId !== placement.parentId) ||
+        (project !== undefined && asked.projectId !== placement.projectId)
+      )
+        validation(
+          "before/after: The page you place next to has a different parent or project.",
+        );
+      await validateDocPlacement(
+        ctx.db,
+        { id: doc.id, ...placement },
+        doc.projectId !== placement.projectId,
+      );
+      const siblings = (
+        await siblingDocs(ctx, placement.parentId, placement.projectId)
+      ).filter((row) => row.id !== doc.id);
+      const index = siblings.findIndex((row) => row.id === anchor.id);
+      siblings.splice(before ? index : index + 1, 0, doc);
+      order = siblings;
+    } else {
+      placement = await docPlacement(ctx, project, parent, doc);
+      const moved =
+        placement.parentId !== doc.parentId ||
+        placement.projectId !== doc.projectId;
+      if (sort === undefined && moved) {
+        // A page moved into a new parent goes to the end of its siblings.
+        const siblings = await siblingDocs(
+          ctx,
+          placement.parentId,
+          placement.projectId,
+        );
+        const last = siblings.filter((row) => row.id !== doc.id).at(-1);
+        sort = last ? last.sort + 10 : 0;
+      }
+    }
+    // Moving changes no text: no version, and an open editor keeps its base.
+    const changed = await ctx.audit.update("doc", doc, {
+      ...placement,
+      sort: order ? order.indexOf(doc) * 10 + 10 : (sort ?? doc.sort),
     });
+    for (const [index, sibling] of (order ?? []).entries())
+      if (sibling !== doc && sibling.sort !== index * 10 + 10)
+        await ctx.audit.update("doc", sibling, { sort: index * 10 + 10 });
+    return docView(ctx, changed);
   },
 });
+/** Every page below `root`, parents first. */
+async function docDescendants(ctx: RunContext, root: Doc) {
+  const found: Doc[] = [];
+  const seen = new Set([root.id]);
+  let parents = [root.id];
+  while (parents.length) {
+    const children = await ctx.db
+      .select()
+      .from(s.doc)
+      .where(inArray(s.doc.parentId, parents))
+      .orderBy(s.doc.sort, s.doc.title);
+    parents = [];
+    for (const child of children) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      found.push(child);
+      parents.push(child.id);
+    }
+  }
+  return found;
+}
 const docArchive = defineOp({
   name: "doc.archive",
-  summary: "Archive a wiki document.",
+  summary: "Archive a wiki document (children: its subpages too).",
   kind: "destructive",
   positional: ["slug"],
-  input: z.strictObject({ slug }),
-  async handler(ctx, { slug }) {
+  input: z.strictObject({
+    slug,
+    children: z.boolean().optional().describe("Archive its subpages too."),
+  }),
+  async handler(ctx, { slug, children }) {
     const doc = await getDoc(ctx, slug);
-    return doc.archivedAt
-      ? docView(ctx, doc)
-      : updateDoc(ctx, doc, { archivedAt: stamp(ctx) });
+    if (doc.archivedAt) return docView(ctx, doc);
+    // The archive time says which pages were archived together (restore and
+    // the Archiv list group by it), so it is never one another archive used.
+    let at = stamp(ctx);
+    while (
+      await ctx.db.query.doc.findFirst({
+        columns: { id: true },
+        where: eq(s.doc.archivedAt, at),
+      })
+    )
+      at = new Date(Date.parse(at) + 1).toISOString();
+    const archived = await updateDoc(ctx, doc, { archivedAt: at });
+    if (children)
+      for (const child of await docDescendants(ctx, doc))
+        if (!child.archivedAt)
+          await ctx.audit.update("doc", child, { archivedAt: at });
+    return archived;
   },
 });
 const docHistory = defineOp({
@@ -900,7 +1055,11 @@ const docHistory = defineOp({
       .from(s.docVersion)
       .innerJoin(s.actor, eq(s.actor.id, s.docVersion.actorId))
       .where(eq(s.docVersion.docId, doc.id))
-      .orderBy(desc(s.docVersion.at), desc(s.docVersion.createdAt))
+      .orderBy(
+        desc(s.docVersion.at),
+        desc(s.docVersion.createdAt),
+        desc(s.docVersion.id),
+      )
       .limit(limit ?? 100);
   },
 });
@@ -915,10 +1074,28 @@ const docRestore = defineOp({
   }),
   async handler(ctx, { slug, version }) {
     const doc = await getDoc(ctx, slug);
-    if (!version)
-      return doc.archivedAt
-        ? updateDoc(ctx, doc, { archivedAt: null })
-        : docView(ctx, doc);
+    if (!version) {
+      if (!doc.archivedAt) return docView(ctx, doc);
+      // Back under its parent, or to the top of its project when the
+      // parent is gone or still archived.
+      const parent = doc.parentId
+        ? await ctx.db.query.doc.findFirst({
+            columns: { archivedAt: true },
+            where: eq(s.doc.id, doc.parentId),
+          })
+        : undefined;
+      const restored = await updateDoc(ctx, doc, {
+        archivedAt: null,
+        ...(doc.parentId && (!parent || parent.archivedAt)
+          ? { parentId: null }
+          : {}),
+      });
+      // Subpages archived together with it come back with it.
+      for (const child of await docDescendants(ctx, doc))
+        if (child.archivedAt === doc.archivedAt)
+          await ctx.audit.update("doc", child, { archivedAt: null });
+      return restored;
+    }
     const [row] = await ctx.db
       .select()
       .from(s.docVersion)

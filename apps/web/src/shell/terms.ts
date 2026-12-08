@@ -67,5 +67,4 @@ export const asseTabHint = {
     "Menschen und Firmen: woher ihr euch kennt und wobei sie helfen können.",
   hebel: "Wege zu Reichweite oder Umsatz, nach Wert und Aufwand.",
   erfolge: "Belege, dass etwas funktioniert: Kunden, Zusagen, Zahlen, Lob.",
-  karte: "Wie Produkte, Kontakte, Hebel, Projekte und Ideen verbunden sind.",
 } as const;
