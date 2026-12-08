@@ -2,7 +2,9 @@ import { Dialog as Base } from "@base-ui/react/dialog";
 import { Drawer } from "@base-ui/react/drawer";
 import type { ReactNode, RefObject } from "react";
 import { type Scope, useScope } from "../keyboard/registry";
+import { Button } from "./Button";
 import { cx } from "./cx";
+import { IconClose } from "./icons";
 import { usePhone } from "./media";
 
 type DialogProps = {
@@ -74,7 +76,9 @@ export function Dialog({
         <Base.Popup
           initialFocus={initialFocus}
           className={cx(
-            "glass-sheet rim fixed left-1/2 z-50 w-[min(640px,calc(100vw-32px))] -translate-x-1/2 rounded-window text-text outline-none",
+            // Never taller than the visible area (short windows, the phone
+            // keyboard); the body below the title scrolls.
+            "glass-sheet rim fixed left-1/2 z-50 flex max-h-[calc(100dvh-32px-var(--keyboard,0px)-var(--safe-top,0px))] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col rounded-window text-text outline-none",
             placements[placement],
             animated &&
               cx(
@@ -88,17 +92,35 @@ export function Dialog({
             className={
               hideTitle
                 ? "sr-only"
-                : "px-6 pt-6 text-panel font-semibold text-balance"
+                : "shrink-0 px-6 pt-6 pr-16 text-panel font-semibold text-balance"
             }
           >
             {title}
           </Base.Title>
+          {/* A titled dialog closes by pointer and touch too, not only Esc. */}
+          {!hideTitle && (
+            <div className="absolute top-4 right-4 z-10">
+              <Base.Close
+                render={
+                  <Button
+                    variant="ghost"
+                    square
+                    aria-label="Schließen"
+                    title="Schließen (Esc)"
+                    icon={<IconClose />}
+                  />
+                }
+              />
+            </div>
+          )}
           {description && (
-            <Base.Description className="px-6 pt-1.5 text-body text-text-2">
+            <Base.Description className="shrink-0 px-6 pt-1.5 text-body text-text-2">
               {description}
             </Base.Description>
           )}
-          {children}
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+            {children}
+          </div>
         </Base.Popup>
       </Base.Portal>
     </Base.Root>

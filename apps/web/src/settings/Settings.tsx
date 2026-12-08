@@ -46,7 +46,7 @@ export function SettingsDialog() {
       open={isOpen}
       onOpenChange={setOpen}
       title="Einstellungen"
-      className="max-h-[calc(100dvh-var(--safe-top)-24px)] w-[min(460px,calc(100vw-32px))] overflow-y-auto overscroll-contain"
+      className="w-[min(460px,calc(100vw-32px))]"
     >
       {isOpen && <SettingsForm close={() => setOpen(false)} />}
     </Dialog>

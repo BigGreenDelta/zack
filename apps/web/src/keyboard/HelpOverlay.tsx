@@ -22,7 +22,7 @@ export function HelpOverlay() {
       onOpenChange={setHelpOpen}
       title="Tastenkürzel"
       animated={false}
-      className="max-h-[min(80vh,calc(100dvh-var(--safe-top)-24px))] w-[min(760px,calc(100vw-32px))] overflow-y-auto overscroll-contain pb-6"
+      className="max-h-[min(80vh,calc(100dvh-var(--safe-top)-24px))] w-[min(760px,calc(100vw-32px))] pb-6"
     >
       <div className="grid gap-x-10 gap-y-6 px-6 pt-5 sm:grid-cols-2">
         {groups.map((group) => (
