@@ -6,11 +6,16 @@ import {
   date,
   daysAfter,
   getTask,
+  notify,
   stamp,
   taskRef,
 } from "./fields.ts";
 
-/** Plans a task on a day (status todo, keeping doing) or clears the day (backlog). */
+/**
+ * Plans a task on a day (status todo, keeping doing) or clears the day
+ * (backlog). Same name, field and rules as the to-do planning on the
+ * private-list branch, so the two merge into one operation.
+ */
 const plan = defineOp({
   name: "todo.plan",
   summary: "Plan a task on a day; on null clears the day.",
@@ -22,8 +27,12 @@ const plan = defineOp({
   }),
   async handler(ctx, { id, on }) {
     const task = await getTask(ctx, id);
-    if (["done", "trash", "draft"].includes(task.status))
-      conflict(`Z-${task.num} is ${task.status}; reopen it first.`);
+    if (["done", "trash", "draft", "review"].includes(task.status))
+      conflict(
+        task.status === "review"
+          ? `Z-${task.num} is waiting for approval; approve or send it back first.`
+          : `Z-${task.num} is ${task.status}; reopen it first.`,
+      );
     const holder =
       ctx.actor.kind === "agent" && ctx.actor.ownerId
         ? ctx.actor.ownerId
@@ -36,10 +45,18 @@ const plan = defineOp({
         : task.dueOn
           ? null
           : daysAfter(ctx.now, 7).toISOString(),
-      assigneeId: task.assigneeId ?? holder,
+      // Planning a day takes unassigned work; clearing the day takes nothing.
+      assigneeId: task.assigneeId ?? (on ? holder : null),
       updatedAt: stamp(ctx),
     });
     await clearTaskInbox(ctx, task, "expiry", "rescheduled");
+    if (
+      !task.assigneeId &&
+      changed.assigneeId &&
+      changed.options?.length &&
+      !changed.answer
+    )
+      await notify(ctx, changed, "answer", changed.assigneeId);
     return changed;
   },
 });

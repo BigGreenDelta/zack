@@ -68,6 +68,8 @@ export function describeOp(name: string, input: Record<string, unknown>) {
       return `${id} blockiert: ${clip(input.text, 40)}`;
     case "task.unblock":
       return `${id} Blocker lösen`;
+    case "file.transcribe":
+      return "Aufnahme in Text umwandeln";
     case "task.answer":
       return `${id} beantworten: ${clip(input.answer, 40)}`;
     case "task.approve":

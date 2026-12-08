@@ -19,6 +19,7 @@ import type { OpContext } from "./define.ts";
 import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
+import { dictationOps } from "./dictation.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
@@ -66,6 +67,7 @@ export const operations = [
   ...portfolioEvidenceOps,
   ...routineOps,
   ...planOps,
+  ...dictationOps,
   ...requestOps,
   getSecret,
   revokeSecret,
