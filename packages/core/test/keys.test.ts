@@ -15,6 +15,10 @@ import {
   schema,
 } from "../src/index.ts";
 
+/** Every way a fetch without a usable grant explains itself. */
+const noGrant =
+  /No grant|still waits|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
+
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor, member: Actor, agent: Actor;
 let dir: string;
@@ -201,7 +205,7 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
       a("request.answer", { id: first.id, verdict: "yes" }),
     ).rejects.toThrow("addressed");
     await expect(b("key.fetch", { names: ["sprache"] })).rejects.toThrow(
-      "active grant",
+      noGrant,
     );
     await m("request.answer", { id: first.id, verdict: "yes" });
     expect(await cards(basic.id)).toHaveLength(1);
@@ -255,13 +259,13 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
     expect(
       stdout.mock.calls.map(([chunk]) => chunk.toString()).join(""),
     ).toContain("[hidden]");
-    await a("key.set", { name: "SPEECH_KEY", credential: canary + "\0" });
+    await a("key.set", { name: "SPEECH_KEY", credential: `${canary}\0` });
     await expect(runKey(b, ["sprache"], cmd)).rejects.toThrow(
       /^A value contains a NUL byte/,
     );
     await a("key.set", { name: "SPEECH_KEY", credential: values[0] });
     await expect(b("key.fetch", { names: ["LEDGER_KEY"] })).rejects.toThrow(
-      "active grant",
+      noGrant,
     );
     await expect(
       b("key.reveal", { name: "SPEECH_KEY", intent: "reveal" }),
@@ -294,12 +298,12 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
     if (!used) throw new Error("Missing grant for finance.");
     expect((await a("key.end", { id: used.id })).rotate).toEqual(["PAY_KEY"]);
     await expect(b("key.fetch", { names: ["PAY_KEY"] })).rejects.toThrow(
-      "active grant",
+      noGrant,
     );
     now = new Date(+now + 6 * 60000);
     await a("sweep", {});
     await expect(b("key.fetch", { names: ["SPEECH_KEY"] })).rejects.toThrow(
-      "active grant",
+      noGrant,
     );
     await expect(
       b("key.rule", { bundle: "staging", maxMinutes: 5 }),
@@ -334,7 +338,7 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
       ).rotate.sort(),
     ).toEqual(names.slice(0, 3).sort());
     await expect(b("key.fetch", { names: ["sprache"] })).rejects.toThrow(
-      "active grant",
+      noGrant,
     );
     await a("key.list", {});
     await a("key.get", { name: "sprache" });
@@ -493,7 +497,7 @@ it("counts denied private attempts across calls and rolls back a partially inval
         { name: "NEW_AGENT_KEY", credential: "demo-denied" },
       ],
     }),
-  ).rejects.toThrow("owning person");
+  ).rejects.toThrow("archived");
   expect(
     await database.db.query.keyVersion.findFirst({
       where: eq(schema.keyVersion.name, "UNSAVED_KEY"),
@@ -501,14 +505,14 @@ it("counts denied private attempts across calls and rolls back a partially inval
   ).toBeUndefined();
   for (let i = 0; i < 30; i++)
     await expect(b("key.fetch", { names: ["MISSING_KEY"] })).rejects.toThrow(
-      "active grant",
+      noGrant,
     );
   await expect(b("key.fetch", { names: ["MISSING_KEY"] })).rejects.toThrow(
     "Too many",
   );
   now = new Date(+now + 61000);
   await expect(b("key.fetch", { names: ["MISSING_KEY"] })).rejects.toThrow(
-    "active grant",
+    noGrant,
   );
 });
 
@@ -553,7 +557,7 @@ it("vouches once when the agent's person owns one part and limits a second owner
   await t("request.answer", { id: second, verdict: "yes" });
   await expect(
     b("key.fetch", { names: ["SHARED_SERVICE"], machine: "another" }),
-  ).rejects.toThrow("active grant");
+  ).rejects.toThrow(noGrant);
   const received = await b("key.fetch", {
     names: ["SHARED_SERVICE", "PERSONAL_SERVICE"],
     machine: "bench",
@@ -574,5 +578,98 @@ it("vouches once when the agent's person owns one part and limits a second owner
   });
   await expect(
     b("key.fetch", { names: ["SHARED_SERVICE"], machine: "bench" }),
-  ).rejects.toThrow("active grant");
+  ).rejects.toThrow(noGrant);
+});
+
+it("shows a key screen its access and grants, keeps names unique and personal bundles private", async () => {
+  now = new Date(+now + 3600000);
+  const [user] = await database.db
+    .insert(schema.user)
+    .values({ id: "fourth", name: "fourth", email: "fourth@example.test" })
+    .returning();
+  const a = client(await provisionActor(database.db, user)),
+    m = client(member),
+    b = client(agent);
+  await m("key.create", {
+    bundle: "screen-tools",
+    purpose: "Screen tests",
+    variables: ["SCREEN_KEY"],
+  });
+  await m("key.set", { name: "SCREEN_KEY", credential: "demo-screen-value" });
+  await a("key.set", { name: "OWNER_ONLY_KEY", credential: "demo-owner-only" });
+  await expect(
+    m("key.set", {
+      name: "SCREEN_KEY",
+      bundle: "personal",
+      credential: "demo-duplicate",
+    }),
+  ).rejects.toThrow("already exists in bundle screen-tools");
+  const seen = await m("key.overview", {});
+  const names = seen.bundles.flatMap((x) => x.keys.map((k) => k.name));
+  expect(names).toContain("SCREEN_KEY");
+  expect(names).not.toContain("OWNER_ONLY_KEY");
+  expect(JSON.stringify(seen)).not.toContain("demo-");
+  await expect(
+    b("key.request", { name: "OWNER_ONLY_KEY", reason: "Peek", minutes: 1 }),
+  ).rejects.toThrow("Unknown key name OWNER_ONLY_KEY");
+
+  const refused = await b("key.request", {
+    name: "SCREEN_KEY",
+    reason: "Screen test",
+    minutes: 5,
+  });
+  const card = refused.items[0].reviewId;
+  if (!card) throw new Error("Missing card");
+  await m("request.answer", {
+    id: card,
+    verdict: "no",
+    reply: "Use the staging key",
+  });
+  expect(JSON.stringify(await b("key.status", { id: refused.id }))).toContain(
+    "Use the staging key",
+  );
+  await expect(b("key.fetch", { names: ["SCREEN_KEY"] })).rejects.toThrow(
+    "with this note: Use the staging key",
+  );
+
+  const order = await b("key.request", {
+    name: "SCREEN_KEY",
+    reason: "Screen test",
+    minutes: 5,
+  });
+  const approve = order.items[0].reviewId;
+  if (!approve) throw new Error("Missing card");
+  await m("request.answer", { id: approve, verdict: "yes" });
+  const live = (await m("key.overview", {})).bundles.find(
+    (x) => x.name === "screen-tools",
+  );
+  expect(live?.grants.map((g) => g.names)).toEqual([["SCREEN_KEY"]]);
+  expect(live?.grants[0].until).toBeTruthy();
+
+  const history = await m("history.list", { entity: "key_lease" });
+  const entry = history.find((e) => e.keys && e.undoable === false);
+  expect(entry?.keys?.names).toContain("SCREEN_KEY");
+  if (!entry) throw new Error("Missing key history");
+  await expect(m("history.revert", { id: entry.id })).rejects.toThrow(
+    "cannot be undone",
+  );
+
+  await m("key.create", {
+    bundle: "screen-moved",
+    purpose: "Moved screen tests",
+    variables: ["SCREEN_SPARE"],
+  });
+  await m("key.move", { name: "SCREEN_KEY", to: "screen-moved" });
+  await expect(b("key.fetch", { names: ["SCREEN_KEY"] })).rejects.toThrow(
+    noGrant,
+  );
+  const moved = await m("key.overview", {});
+  expect(
+    moved.bundles
+      .find((x) => x.name === "screen-moved")
+      ?.keys.map((k) => k.name),
+  ).toContain("SCREEN_KEY");
+  expect(
+    await m("key.reveal", { name: "SCREEN_KEY", intent: "reveal" }),
+  ).toMatchObject({ value: "demo-screen-value" });
 });

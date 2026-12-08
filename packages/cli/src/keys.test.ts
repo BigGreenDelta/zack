@@ -7,7 +7,7 @@ const keyModule = fileURLToPath(new URL("./keys.ts", import.meta.url));
 
 function fixture(program: string) {
   const wrapper = [
-    "import { runKey } from " + JSON.stringify(keyModule),
+    `import { runKey } from ${JSON.stringify(keyModule)}`,
     "const value = process.env.FIXTURE_VALUE; delete process.env.FIXTURE_VALUE;",
     "const result = await runKey(async () => ({values: {APP_KEY: value}}), ['APP_KEY'], [process.argv[1], '-e', process.argv[2]]);",
     "if (typeof result === 'string') process.kill(process.pid, result); else process.exitCode = result;",

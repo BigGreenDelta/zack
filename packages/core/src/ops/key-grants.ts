@@ -128,8 +128,7 @@ async function explainMissing(
   }
   const { lease, bundle } = hit;
   const name = bundle.aliases[inputName] ?? inputName;
-  if (lease.revokedAt)
-    conflict(`The grant for ${name} was ended. ${ask}`);
+  if (lease.revokedAt) conflict(`The grant for ${name} was ended. ${ask}`);
   if (lease.stage === "person" || lease.stage === "owner")
     conflict(
       `${name} still waits for approval. Check key.status ${lease.batchId}.`,
@@ -140,6 +139,10 @@ async function explainMissing(
     );
   if (lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now)
     conflict(`The grant for ${name} expired at ${lease.expiresAt}. ${ask}`);
+  if (lease.revision !== bundle.revision)
+    conflict(
+      `The grant for ${name} ended because its access or values changed. ${ask}`,
+    );
   if (lease.machine && lease.machine !== machine)
     conflict(
       `${name} was approved for machine ${lease.machine}. Run it there, or request it again from this machine.`,

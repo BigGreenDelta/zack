@@ -20,14 +20,21 @@ const known: Known[] = [
   ],
   [
     /^([A-Z][A-Z0-9_]*) already exists in bundle (\S+?)\./,
-    (m) => `${m[1]} gibt es schon in ${m[2].startsWith("personal-") ? "deinen eigenen Schlüsseln" : m[2]}.`,
+    (m) =>
+      `${m[1]} gibt es schon in ${m[2].startsWith("personal-") ? "deinen eigenen Schlüsseln" : m[2]}.`,
   ],
-  [/^(\S+) already holds ([A-Z][A-Z0-9_]*)\./, (m) => `In ${m[1]} liegt schon ein ${m[2]}.`],
+  [
+    /^(\S+) already holds ([A-Z][A-Z0-9_]*)\./,
+    (m) => `In ${m[1]} liegt schon ein ${m[2]}.`,
+  ],
   [
     /^You have no access to ([A-Z][A-Z0-9_]*)\. Ask @(\S+?) /,
     (m) => `Du hast keinen Zugriff auf ${m[1]}. Frag @${m[2]}.`,
   ],
-  [/^Bundle (\S+) not found/, (m) => `Die Sammlung ${m[1]} gibt es nicht mehr.`],
+  [
+    /^Bundle (\S+) not found/,
+    (m) => `Die Sammlung ${m[1]} gibt es nicht mehr.`,
+  ],
   [
     /^Key name: This name is reserved/,
     "Diesen Namen braucht das System (wie PATH oder ZACK_…). Nimm einen anderen.",
@@ -40,7 +47,10 @@ const known: Known[] = [
     /^(Supply a value of 1 to 8192|Limit a value to 8192)/,
     "Ein Wert darf höchstens 8192 Bytes lang sein.",
   ],
-  [/^A bundle holds up to 100 names/, "Eine Sammlung fasst höchstens 100 Schlüssel."],
+  [
+    /^A bundle holds up to 100 names/,
+    "Eine Sammlung fasst höchstens 100 Schlüssel.",
+  ],
   [
     /^Too many key access attempts/,
     "Zu viele Abrufe in kurzer Zeit. Warte eine Minute.",
@@ -49,7 +59,10 @@ const known: Known[] = [
     /^Only the (human )?bundle owner/,
     "Das kann nur die Person, der die Sammlung gehört.",
   ],
-  [/^Use HTTPS for private key transfers/, "Schlüsselwerte gehen nur über HTTPS."],
+  [
+    /^Use HTTPS for private key transfers/,
+    "Schlüsselwerte gehen nur über HTTPS.",
+  ],
   [
     /^Erase a removed key with key\.erase first/,
     "Lösch den Schlüssel zuerst, dann kannst du ihn aus der Sammlung nehmen.",

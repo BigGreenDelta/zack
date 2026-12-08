@@ -696,11 +696,15 @@ function describeKey(
     case "key.request":
       return { text: `hat ${keys} angefragt` };
     case "key.end":
-      return { text: `hat die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} beendet` };
+      return {
+        text: `hat die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} beendet`,
+      };
     case "key.reveal":
       return {
         text:
-          facts.action === "copy" ? `hat ${keys} kopiert` : `hat ${keys} angezeigt`,
+          facts.action === "copy"
+            ? `hat ${keys} kopiert`
+            : `hat ${keys} angezeigt`,
       };
     case "key.fetch":
       return { text: `hat ${keys} abgerufen` };

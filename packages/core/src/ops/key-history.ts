@@ -18,7 +18,9 @@ export function touchesKeys(changes: Change[]) {
       keyEntities.has(c.entity) ||
       (c.entity === "request" &&
         [c.before, c.after].some((row) =>
-          Boolean((row?.approval as { resource?: string } | undefined)?.resource),
+          Boolean(
+            (row?.approval as { resource?: string } | undefined)?.resource,
+          ),
         )),
   );
 }

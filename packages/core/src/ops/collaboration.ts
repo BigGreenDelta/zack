@@ -251,6 +251,9 @@ const inboxList = defineOp({
           string | null
         >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
         timeWeekId: s.inboxItem.timeWeekId,
+        timeEntryId: s.inboxItem.timeEntryId,
+        projectId: s.inboxItem.projectId,
+        meta: s.inboxItem.meta,
         week: s.timeWeek.week,
         weekNote: s.timeWeek.note,
         weekActor: weekPerson.handle,

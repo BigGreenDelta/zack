@@ -37,6 +37,9 @@ const rank: Record<InboxKind, number> = {
   time_submitted: 7,
   time_rejected: 8,
   notice: 9,
+  time_reminder: 10,
+  time_runaway: 11,
+  time_budget: 12,
 };
 
 /** Cards in the order things arrived, oldest first. */
@@ -102,6 +105,9 @@ export const eyebrow: Record<InboxKind, string> = {
   mention: "Erwähnung",
   time_submitted: "Woche freigeben",
   time_rejected: "Woche abgelehnt",
+  time_reminder: "Timer-Erinnerung",
+  time_runaway: "Laufender Timer",
+  time_budget: "Projektbudget",
   experiment_due: "Experiment",
   idea_revisit: "Geparkte Idee",
   idea_draft: "Ideen-Vorschlag",
@@ -125,6 +131,9 @@ export const directionLabels: Record<
     pass: null,
     drop: { label: "Gelesen" },
   },
+  time_reminder: { later: null, accept: null, pass: null, drop: null },
+  time_runaway: { later: null, accept: null, pass: null, drop: null },
+  time_budget: { later: null, accept: null, pass: null, drop: null },
   assigned: {
     later: { label: "Backlog", hint: "für später" },
     accept: { label: "Annehmen", hint: "Heute" },

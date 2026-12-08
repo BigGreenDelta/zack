@@ -6,13 +6,13 @@ import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog, Sheet, SheetClose } from "../ui/Dialog";
+import { FieldMessage, field, Input } from "../ui/Input";
 import { IconClose, IconPlus } from "../ui/icons";
-import { field, FieldMessage, Input } from "../ui/Input";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import {
-  ago,
   accessWords,
+  ago,
   type Bundle,
   bundleLabel,
   grantee,
@@ -309,7 +309,9 @@ function Grants({
           ))}
         </ul>
       ) : (
-        <p className="text-body text-text-3">Gerade hat niemand eine Freigabe.</p>
+        <p className="text-body text-text-3">
+          Gerade hat niemand eine Freigabe.
+        </p>
       )}
     </Section>
   );
@@ -355,38 +357,42 @@ function Access({
       await op("key.grant", { bundle: bundle.name, ...who });
       return `${label} darf ${bundle.name} jetzt nutzen.`;
     });
-  const rows: { key: string; label: string; note?: string; remove?: () => void }[] =
-    [
-      {
-        key: "owner",
-        label: personName(bundle.owner, me),
-        note: "verantwortlich",
-      },
-      ...bundle.access.people
-        .filter((p) => p.id !== bundle.owner.id)
-        .map((p) => ({
-          key: p.id,
-          label: personName(p, me),
-          remove: () => revoke(p.name || `@${p.handle}`, { person: p.handle }),
-        })),
-      ...bundle.access.roles.map((role) => ({
-        key: `role:${role}`,
-        label: roleLabel[role] ?? role,
-        remove: () =>
-          revoke(roleLabel[role] ?? role, {
-            role: role as "member" | "owner",
-          }),
+  const rows: {
+    key: string;
+    label: string;
+    note?: string;
+    remove?: () => void;
+  }[] = [
+    {
+      key: "owner",
+      label: personName(bundle.owner, me),
+      note: "verantwortlich",
+    },
+    ...bundle.access.people
+      .filter((p) => p.id !== bundle.owner.id)
+      .map((p) => ({
+        key: p.id,
+        label: personName(p, me),
+        remove: () => revoke(p.name || `@${p.handle}`, { person: p.handle }),
       })),
-      ...bundle.access.groups.map((group) => ({
-        key: `group:${group}`,
-        label: `Gruppe ${group}`,
-        note: overview.groups
-          .find((g) => g.name === group)
-          ?.members.map((h) => `@${h}`)
-          .join(", "),
-        remove: () => revoke(`Gruppe ${group}`, { group }),
-      })),
-    ];
+    ...bundle.access.roles.map((role) => ({
+      key: `role:${role}`,
+      label: roleLabel[role] ?? role,
+      remove: () =>
+        revoke(roleLabel[role] ?? role, {
+          role: role as "member" | "owner",
+        }),
+    })),
+    ...bundle.access.groups.map((group) => ({
+      key: `group:${group}`,
+      label: `Gruppe ${group}`,
+      note: overview.groups
+        .find((g) => g.name === group)
+        ?.members.map((h) => `@${h}`)
+        .join(", "),
+      remove: () => revoke(`Gruppe ${group}`, { group }),
+    })),
+  ];
   const options: MenuEntry[] = [
     ...overview.people
       .filter(
@@ -396,7 +402,8 @@ function Access({
       )
       .map((p) => ({
         label: p.name || `@${p.handle}`,
-        onSelect: () => void grant(p.name || `@${p.handle}`, { person: p.handle }),
+        onSelect: () =>
+          void grant(p.name || `@${p.handle}`, { person: p.handle }),
       })),
     ...(["member", "owner"] as const)
       .filter((role) => !bundle.access.roles.includes(role))
@@ -477,7 +484,10 @@ function Versions({ bundle, entry }: { bundle: Bundle; entry: KeyRow }) {
     >
       <ul className="flex flex-col">
         {older.map((version) => (
-          <li key={version.version} className="flex min-h-10 items-center gap-3">
+          <li
+            key={version.version}
+            className="flex min-h-10 items-center gap-3"
+          >
             <span
               className="min-w-0 flex-1 text-body text-text-2"
               suppressHydrationWarning
@@ -530,7 +540,10 @@ function Manage({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const targets = overview.bundles.filter(
-    (b) => b.mine && b.name !== bundle.name && !b.keys.some((k) => k.name === entry.name),
+    (b) =>
+      b.mine &&
+      b.name !== bundle.name &&
+      !b.keys.some((k) => k.name === entry.name),
   );
   const versions = entry.version ? Math.min(entry.version, 3) : 0;
   const grants = bundle.grants.filter((g) => g.names.includes(entry.name));
@@ -540,7 +553,10 @@ function Manage({
         <label className="flex min-w-0 flex-1 items-center gap-2 text-meta text-text-2 max-sm:basis-full">
           Verschieben nach
           <select
-            className={cx(field, "select-field h-9 min-w-0 flex-1 rounded-[12px] text-meta")}
+            className={cx(
+              field,
+              "select-field h-9 min-w-0 flex-1 rounded-[12px] text-meta",
+            )}
             value=""
             disabled={busy}
             onChange={async (event) => {
@@ -553,7 +569,9 @@ function Manage({
                   bundle: bundle.name,
                   to,
                 });
-                toast(`${entry.name} liegt jetzt in ${bundleLabel(overview.bundles.find((b) => b.name === to) ?? { name: to, personal: false })}.`);
+                toast(
+                  `${entry.name} liegt jetzt in ${bundleLabel(overview.bundles.find((b) => b.name === to) ?? { name: to, personal: false })}.`,
+                );
                 await refresh();
                 onMoved(entry.name, to);
               } catch (error) {
@@ -587,12 +605,18 @@ function Manage({
         <div className="flex flex-col gap-4 px-6 pt-3 pb-6">
           <ul className="list-disc pl-5 text-body text-text-2 marker:text-text-3">
             <li>
-              Der Wert und {versions === 1 ? "seine gespeicherte Version" : `alle ${versions} gespeicherten Versionen`}{" "}
+              Der Wert und{" "}
+              {versions === 1
+                ? "seine gespeicherte Version"
+                : `alle ${versions} gespeicherten Versionen`}{" "}
               werden endgültig gelöscht. Zurückholen geht nicht.
             </li>
             <li>
               Agents können {entry.name} danach nicht mehr abrufen
-              {grants.length ? `, auch nicht mit laufender Freigabe (${grants.map((g) => `@${g.to.handle}`).join(", ")})` : ""}.
+              {grants.length
+                ? `, auch nicht mit laufender Freigabe (${grants.map((g) => `@${g.to.handle}`).join(", ")})`
+                : ""}
+              .
             </li>
             <li>
               Wer den Wert schon gelesen hat, kann ihn weiter benutzen, bis du
@@ -681,9 +705,7 @@ export function BundleSheet({
                 <Access bundle={bundle} overview={overview} me={me.id} />
               </Section>
             )}
-            {!bundle.personal && bundle.mine && (
-              <AlwaysAsk bundle={bundle} />
-            )}
+            {!bundle.personal && bundle.mine && <AlwaysAsk bundle={bundle} />}
             <Section title="Schlüssel">
               {bundle.keys.length ? (
                 <ul className="flex flex-col">

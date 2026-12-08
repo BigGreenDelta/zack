@@ -50,7 +50,8 @@ async function rotationReminder(
       blocker: "",
       options: [],
       recommended: "",
-      reason: "Diese Werte wurden abgerufen und funktionieren weiter, bis du sie beim Anbieter änderst.",
+      reason:
+        "Diese Werte wurden abgerufen und funktionieren weiter, bis du sie beim Anbieter änderst.",
       fallback: "Die Namen stehen im Verlauf.",
     },
     deadline: new Date(+ctx.now + 7 * 86400000).toISOString(),
@@ -118,8 +119,7 @@ const end = defineOp({
         revokedAt: ctx.now.toISOString(),
         remindedAt: ctx.now.toISOString(),
       });
-      if (ctx.actor.id !== b.ownerId)
-        await rotationReminder(ctx, b, row);
+      if (ctx.actor.id !== b.ownerId) await rotationReminder(ctx, b, row);
     }
     return { rotate: row.fetched, rotationUrl: b.rotationUrl };
   },

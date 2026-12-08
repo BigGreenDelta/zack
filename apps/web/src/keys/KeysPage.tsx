@@ -44,9 +44,9 @@ export function KeysPage() {
     );
   const count = bundles.reduce((sum, b) => sum + b.keys.length, 0);
   const live = bundles.reduce((sum, b) => sum + b.grants.length, 0);
-  const openBundle = bundles.find(
-    (b) => open && b.name === open.bundle,
-  ) as Bundle | undefined;
+  const openBundle = bundles.find((b) => open && b.name === open.bundle) as
+    | Bundle
+    | undefined;
   const openKey =
     open?.kind === "key"
       ? openBundle?.keys.find((k) => k.name === open.name)
@@ -96,7 +96,9 @@ export function KeysPage() {
             onOpenKey={(name) =>
               setOpen({ kind: "key", bundle: bundle.name, name })
             }
-            onOpenBundle={() => setOpen({ kind: "bundle", bundle: bundle.name })}
+            onOpenBundle={() =>
+              setOpen({ kind: "bundle", bundle: bundle.name })
+            }
           />
         ))}
       </div>

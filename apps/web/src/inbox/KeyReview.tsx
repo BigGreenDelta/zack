@@ -37,7 +37,9 @@ export function keySentence(card: Card, stage: Review["stage"], me: string) {
 async function outcome(batch: string, agent: string) {
   const status = await op("key.status", { id: batch }).catch(() => null);
   if (!status) return "Gespeichert.";
-  const ready = status.items.filter((i) => i.state === "ready" && i.selected.length);
+  const ready = status.items.filter(
+    (i) => i.state === "ready" && i.selected.length,
+  );
   const waiting = status.items.filter(
     (i) => i.state === "owner" || i.state === "person",
   );
@@ -116,7 +118,9 @@ export function KeyReviewCard({
         document.querySelector("[role=dialog]") ||
         (target &&
           target !== document.body &&
-          target.matches("input, textarea, select, button, a, [contenteditable]"))
+          target.matches(
+            "input, textarea, select, button, a, [contenteditable]",
+          ))
       )
         return;
       event.preventDefault();

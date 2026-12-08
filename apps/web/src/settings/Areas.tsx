@@ -4,15 +4,16 @@ import type { Area } from "@zack/core/area-definitions";
 import { useId, useState } from "react";
 import { errorText, opWithEvents } from "../lib/api";
 import { areasQuery, placeArea, useAreas } from "../shell/areas";
-import { allNav } from "../shell/nav";
 import { useMe } from "../shell/data";
+import { allNav } from "../shell/nav";
 import { Button } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
 import { toast, undoToast } from "../ui/Toast";
 import { Toggle } from "./Toggle";
 
 /** The page an area adds, if it adds one, so switching it on shows the way in. */
-const placeOf = (area: Area) => allNav.find((item) => placeArea(item.to) === area);
+const placeOf = (area: Area) =>
+  allNav.find((item) => placeArea(item.to) === area);
 
 export function Areas({
   done,
@@ -64,34 +65,38 @@ export function Areas({
           : "Die Workspace-Leitung kann die Bereiche ändern."}
       </p>
       <div className="divide-y divide-line">
-        {list.map((area) => (
-          <Toggle
-            key={area.id}
-            label={area.name}
-            hint={area.description}
-            detail={done ? undefined : area.hides}
-            checked={area.enabled}
-            disabled={!owner}
-            busy={update.isPending}
-            onChange={(enabled) => {
-              if (!update.isPending) update.mutate({ area: area.id, enabled });
-            }}
-            after={
-              area.enabled && fresh.includes(area.id) && placeOf(area.id) ? (
-                <p className="-mt-1 mb-2 text-meta text-text-2">
-                  Steht jetzt in der Seitenleiste.{" "}
-                  <Link
-                    to={placeOf(area.id)?.to}
-                    onClick={onNavigate}
-                    className="rounded-[6px] font-medium text-strom underline-offset-4 outline-none hover-fine:underline focus-visible:outline-solid"
-                  >
-                    {area.name} öffnen
-                  </Link>
-                </p>
-              ) : undefined
-            }
-          />
-        ))}
+        {list.map((area) => {
+          const place = fresh.includes(area.id) ? placeOf(area.id) : undefined;
+          return (
+            <Toggle
+              key={area.id}
+              label={area.name}
+              hint={area.description}
+              detail={done ? undefined : area.hides}
+              checked={area.enabled}
+              disabled={!owner}
+              busy={update.isPending}
+              onChange={(enabled) => {
+                if (!update.isPending)
+                  update.mutate({ area: area.id, enabled });
+              }}
+              after={
+                area.enabled && place ? (
+                  <p className="-mt-1 mb-2 text-meta text-text-2">
+                    Steht jetzt in der Seitenleiste.{" "}
+                    <Link
+                      to={place.to}
+                      onClick={onNavigate}
+                      className="rounded-[6px] font-medium text-strom underline-offset-4 outline-none hover-fine:underline focus-visible:outline-solid"
+                    >
+                      {area.name} öffnen
+                    </Link>
+                  </p>
+                ) : undefined
+              }
+            />
+          );
+        })}
       </div>
       <FieldMessage>
         {update.error ? errorText(update.error) : null}

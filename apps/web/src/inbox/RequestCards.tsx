@@ -394,7 +394,11 @@ function RequestCard({ row, first }: { row: Request; first: boolean }) {
   const review = row.approval?.review;
   if (review?.card)
     return (
-      <KeyReviewCard row={row} review={{ ...review, card: review.card }} first={first} />
+      <KeyReviewCard
+        row={row}
+        review={{ ...review, card: review.card }}
+        first={first}
+      />
     );
   return (
     <article className="glass-tile my-3 grid gap-3 rounded-[22px] p-4 wrap-anywhere">

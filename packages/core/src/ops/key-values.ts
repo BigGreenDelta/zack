@@ -145,29 +145,33 @@ async function setValue(
     validation("Limit a value to 8192 UTF-8 bytes.");
   const person = personOf(ctx.actor);
   if (!person) forbidden("An active human owner is required.");
-  let bundle = await resolve(ctx, item.name, specified);
+  const own = personalName(person);
+  // The personal bundle may not exist yet; it is created below.
+  const personal = specified === "personal" || specified === own;
+  let bundle = personal ? undefined : await resolve(ctx, item.name, specified);
   // One name, one place: a second copy elsewhere makes every later get ambiguous.
   const elsewhere = (await holders(ctx, item.name)).find(
-    (b) => b.id !== bundle?.id,
+    (b) => b.id !== bundle?.id && !(personal && b.name === own),
   );
   if (specified && elsewhere)
     conflict(
       `${item.name} already exists in bundle ${elsewhere.name}. Set it there, or move it with key.move.`,
     );
   if (!bundle) {
-    const name = personalName(person);
     bundle = await ctx.db.query.keyBundle.findFirst({
-      where: eq(keyBundle.name, name),
+      where: eq(keyBundle.name, own),
     });
     bundle ??= await ctx.audit.insert("key_bundle", {
       ownerId: person,
-      name,
+      name: own,
       purpose: "Persönliche technische Schlüssel",
       variables: [],
       machines: [],
     });
   }
-  if (bundle.archivedAt || bundle.ownerId !== person)
+  if (bundle.archivedAt)
+    conflict(`Bundle ${bundle.name} is archived. Choose another bundle.`);
+  if (bundle.ownerId !== person)
     forbidden("Only the owning person or their agent can add a key.");
   const old = await versionsOf(ctx, bundle, item.name);
   if (

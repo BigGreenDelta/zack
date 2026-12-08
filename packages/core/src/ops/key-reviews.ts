@@ -15,12 +15,7 @@ import { forbidden, found, validation } from "../errors.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
-import {
-  isPersonal,
-  minutes,
-  standing,
-  visibleBundle,
-} from "./key-bundles.ts";
+import { isPersonal, minutes, standing, visibleBundle } from "./key-bundles.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -102,17 +97,17 @@ async function card(
   const values: Record<string, string | number> = {
     agent: `@${recipient.handle}`,
     person: `@${person.handle}`,
-    reason: first.context.reason,
-    minutes: first.minutes,
-    starts: "at final approval",
+    grund: first.context.reason,
+    minuten: first.minutes,
+    beginn: "ab der letzten Zustimmung",
   };
-  if (first.machine) values.machine = first.machine;
-  if (task) values.task = `Z-${task.num}`;
-  if (first.context.runId) values.run = first.context.runId;
+  if (first.machine) values.maschine = first.machine;
+  if (task) values.aufgabe = `Z-${task.num}`;
+  if (first.context.runId) values.lauf = first.context.runId;
   for (const [i, part] of parts.entries())
-    values[`keys-${i + 1}`] =
-      `${part.bundle}: ${part.keys.join(", ")}${part.next ? ` (then @${part.next.handle})` : ""}`;
-  if (removed.length) values.removed = removed.join(", ");
+    values[`schluessel-${i + 1}`] =
+      `${part.bundle}: ${part.keys.join(", ")}${part.next ? `. Geht danach an @${part.next.handle}` : ""}`;
+  if (removed.length) values.entfernt = removed.join(", ");
   const approval = freezeApproval({
     kind: "other",
     target,

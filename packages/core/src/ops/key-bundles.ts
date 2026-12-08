@@ -7,13 +7,7 @@ import {
   keyGroup,
   keyLease,
 } from "../db/schema.ts";
-import {
-  conflict,
-  forbidden,
-  found,
-  OpError,
-  validation,
-} from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, slug } from "./fields.ts";
 import { requestLine, requestText } from "./request-text.ts";
@@ -201,9 +195,9 @@ function standingPaths(
   const paths: string[] = [];
   if (person.id === bundle.ownerId) paths.push("bundle owner");
   if (bundle.standing.includes(person.id)) paths.push("person");
-  if (bundle.roles.includes(person.role)) paths.push("role " + person.role);
+  if (bundle.roles.includes(person.role)) paths.push(`role ${person.role}`);
   for (const group of groups)
-    if (group.members.includes(person.id)) paths.push("group " + group.name);
+    if (group.members.includes(person.id)) paths.push(`group ${group.name}`);
   return paths;
 }
 export async function standing(

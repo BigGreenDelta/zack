@@ -3,6 +3,7 @@ import {
   type ClipboardEvent,
   type FormEvent,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -10,7 +11,7 @@ import { errorText, op } from "../lib/api";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
-import { field, FieldMessage, Input } from "../ui/Input";
+import { FieldMessage, field, Input } from "../ui/Input";
 import { toast } from "../ui/Toast";
 import {
   bundleSlug,
@@ -79,6 +80,7 @@ function Form({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const value = useRef<HTMLInputElement>(null);
+  const ids = useId();
   // Values of a pasted block wait here for the one save; never in state.
   const pasted = useRef<Map<string, string>>(new Map());
   useEffect(() => () => pasted.current.clear(), []);
@@ -88,7 +90,10 @@ function Form({
     overview.bundles.find((b) => b.keys.some((k) => k.name === key));
   const holderOf = holder(name);
 
-  const onPaste = (event: ClipboardEvent<HTMLInputElement>, from: "name" | "value") => {
+  const onPaste = (
+    event: ClipboardEvent<HTMLInputElement>,
+    from: "name" | "value",
+  ) => {
     const text = event.clipboardData.getData("text");
     const multi = /\n/.test(text.trim());
     if (!(multi || (from === "name" && isEnvBlock(text)))) return;
@@ -255,9 +260,15 @@ function Form({
         </div>
       ) : (
         <>
-          <label className="flex flex-col gap-1.5">
-            <span className="text-meta font-medium text-text-2">Name</span>
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor={`${ids}-name`}
+              className="text-meta font-medium text-text-2"
+            >
+              Name
+            </label>
             <Input
+              id={`${ids}-name`}
               autoFocus
               value={name}
               maxLength={80}
@@ -278,10 +289,16 @@ function Form({
                 {normalizeName(name)} gibt es schon in {bundleLabel(holderOf)}.
               </span>
             )}
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className="text-meta font-medium text-text-2">Wert</span>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor={`${ids}-value`}
+              className="text-meta font-medium text-text-2"
+            >
+              Wert
+            </label>
             <Input
+              id={`${ids}-value`}
               ref={value}
               type="password"
               autoComplete="new-password"
@@ -295,7 +312,7 @@ function Form({
               }}
               className="font-mono text-[14px] pointer-coarse:text-base"
             />
-          </label>
+          </div>
         </>
       )}
       <label className="flex flex-col gap-1.5">
