@@ -37,12 +37,13 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(config: Config, waker: rune::Waker) -> Self {
+    pub fn start(config: Config, waker: rune::Waker, enabled: Arc<AtomicBool>) -> Self {
         let (commands, requests) = mpsc::channel();
         let (responses, replies) = mpsc::channel();
         let (notifications, notify_rx) = mpsc::channel::<(String, String)>();
         let _ = rune::task::spawn("zack-notifications", move || {
             for (id, title) in notify_rx {
+                if !enabled.load(Ordering::Relaxed) { continue; }
                 let _ = rune_notify::post(
                     &rune_notify::Notification::new(id, "Zack")
                         .body(format!("Neu in deiner Inbox · {title}")),

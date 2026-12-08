@@ -159,15 +159,17 @@ pub fn menus(app: App<State>) -> App<State> {
         Screen::Team,
         Screen::Verlauf,
         Screen::Wiki,
+        Screen::Agents,
+        Screen::Projects,
     ];
     for (index, screen) in screens.into_iter().enumerate() {
-        let shortcut = format!("mod+{}", index + 1);
+        let shortcut = (index < 9).then(|| format!("mod+{}", index + 1));
         let entry = MenuItem::with_action(screen.label(), move |s: &mut State, tx: &mut Tx| {
             s.show(screen, tx)
         })
         .id(format!("go-{}", screen.key()))
         .menu("Gehe zu");
-        app = app.menu_item(match key(&shortcut) {
+        app = app.menu_item(match shortcut.as_deref().and_then(key) {
             Some(shortcut) => entry.key_equivalent(shortcut),
             None => entry,
         });
@@ -185,6 +187,8 @@ mod tests {
         assert_eq!(parse_link("zack://task/12/"), Some(Target::Task(12)));
         assert_eq!(parse_link("zack://inbox"), Some(Target::Screen(Screen::Inbox)));
         assert_eq!(parse_link("zack://heute"), Some(Target::Screen(Screen::Today)));
+        assert_eq!(parse_link("zack://agents"), Some(Target::Screen(Screen::Agents)));
+        assert_eq!(parse_link("zack://projekte"), Some(Target::Screen(Screen::Projects)));
         assert_eq!(
             parse_link("zack://wiki/onboarding"),
             Some(Target::Doc("onboarding".into()))
