@@ -1,0 +1,70 @@
+use super::*;
+
+pub const PAGE_SIZE: usize = 100;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryFilter {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub agents_only: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryQuery {
+    pub filter: HistoryFilter,
+    pub before: Option<String>,
+}
+
+impl Http {
+    pub(super) fn load_history(&self, query: &HistoryQuery) -> Result<Vec<HistoryEvent>> {
+        let mut body = json!(query.filter);
+        body["limit"] = json!(PAGE_SIZE);
+        if let Some(cursor) = &query.before {
+            body["before"] = json!(cursor);
+        }
+        self.call("history.list", body)
+    }
+
+    pub(super) fn load_history_index(&self) -> Result<Vec<Task>> {
+        self.call(
+            "task.list",
+            json!({
+                "statuses": ["draft", "backlog", "todo", "doing", "review", "done", "trash"],
+                "limit": 500
+            }),
+        )
+    }
+
+    pub(super) fn revert_history(&self, id: &str) -> Result<Outcome> {
+        self.write("history.revert", json!({ "id": id }))
+            .map_err(revert_error)?;
+        Ok(Outcome::default())
+    }
+}
+
+pub(super) fn revert_error(mut error: ApiError) -> ApiError {
+    for (prefix, translation) in [
+        (
+            "This record changed after the event",
+            "Das wurde danach noch einmal geändert. Erst die neueren Änderungen rückgängig machen.",
+        ),
+        (
+            "This event has already been reverted",
+            "Das ist schon rückgängig gemacht.",
+        ),
+        (
+            "Agents may only revert",
+            "Agents dürfen nur Änderungen von Agents rückgängig machen.",
+        ),
+    ] {
+        if error.message.starts_with(prefix) {
+            error.message = translation.into();
+            error.hint = None;
+            break;
+        }
+    }
+    error
+}

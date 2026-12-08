@@ -293,7 +293,7 @@ impl State {
                 self.flight = None;
                 self.palette = None;
                 self.picker = None;
-                self.history = None;
+                self.history = crate::views::history::History::default();
                 self.docs = None;
                 self.doc = None;
                 self.agents = crate::views::agents::Agents::default();
