@@ -33,6 +33,8 @@ type SlackEvent = {
   message_ts?: unknown;
   event_ts?: unknown;
   source?: unknown;
+  room?: unknown;
+  message?: unknown;
 };
 type SlackEnvelope = {
   type?: unknown;
@@ -140,6 +142,69 @@ async function identify(config: SlackConfig, team: string, user: string) {
   return (await lookup(user).catch(() => ({ actor: undefined }))).actor;
 }
 
+/**
+ * Huddles: the huddle_thread message (started), its message_changed update
+ * (ended, with everyone who took part), a canvas posted into a huddle
+ * thread (the AI notes), and a canvas shared with Zack in a DM.
+ */
+function huddlePlan(
+  team: string,
+  eventKey: string,
+  event: SlackEvent,
+): Job | Response | undefined {
+  const changed =
+    event.subtype === "message_changed" &&
+    event.message &&
+    typeof event.message === "object"
+      ? (event.message as SlackEvent)
+      : undefined;
+  const message = changed ?? event;
+  if (message.subtype === "huddle_thread") {
+    const room = (message.room ?? {}) as { id?: unknown; has_ended?: unknown };
+    if (!slackId(event.channel) || !timestamp(message.ts) || !slackId(room.id))
+      return ack();
+    return {
+      id: `${team}:huddle:${event.channel}:${room.id}:${room.has_ended ? "end" : "start"}`,
+      payload: {
+        kind: "huddle",
+        team,
+        channel: event.channel,
+        root: message.ts,
+        room: message.room,
+      },
+    };
+  }
+  if (changed) return ack();
+  const canvases = (fileSummary(event.files) ?? []).filter(
+    (file) => file.filetype === "canvas" || file.filetype === "quip",
+  );
+  if (!canvases.length || !slackId(event.channel)) return;
+  if (event.channel_type === "im" && slackId(event.user) && timestamp(event.ts))
+    return {
+      id: `${eventKey}:share`,
+      payload: {
+        kind: "huddle_share",
+        team,
+        channel: event.channel,
+        user: event.user,
+        ts: event.ts,
+        files: canvases.map((file) => file.id),
+      },
+    };
+  // AI notes posted into a huddle thread: look again at that huddle.
+  if (timestamp(event.thread_ts) && event.thread_ts !== event.ts)
+    return {
+      id: `${eventKey}:notes`,
+      payload: {
+        kind: "huddle",
+        team,
+        channel: event.channel,
+        root: event.thread_ts,
+      },
+    };
+  return;
+}
+
 function eventPlan(
   config: SlackConfig,
   envelope: SlackEnvelope,
@@ -206,8 +271,12 @@ function eventPlan(
         },
       };
     }
+    case "message": {
+      const huddle = huddlePlan(team, eventKey, event);
+      if (huddle) return huddle;
+      break;
+    }
     case "app_mention":
-    case "message":
       break;
     default:
       return ack();

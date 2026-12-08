@@ -20,6 +20,7 @@ import { checkText, daysAfter, today } from "../ops/fields.ts";
 import { catalog, startJobs, zackAi } from "../ops/sources.ts";
 import { createTask } from "../ops/tasks.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { devExtractor } from "./rehearsal.ts";
 
 type Source = typeof s.source.$inferSelect;
 type Meeting = typeof s.meeting.$inferSelect;
@@ -123,8 +124,9 @@ export async function extractMeeting(
 ) {
   const meeting = await loadMeeting(ctx.db, source);
   const usage: UsageRecord[] = [];
+  const given = ctx.extractor ?? devExtractor();
   let reason = meeting
-    ? await aiUnavailable(ctx.db, ctx.now, process.env, !!ctx.extractor)
+    ? await aiUnavailable(ctx.db, ctx.now, process.env, !!given)
     : "Meeting nicht gefunden.";
   let result: ExtractionResult | undefined;
   if (!reason && meeting) {
@@ -138,7 +140,7 @@ export async function extractMeeting(
             .from(s.actor)
         ).map((actor) => [actor.id, actor.handle]),
       );
-      const extractor = ctx.extractor ?? createExtractor(process.env);
+      const extractor = given ?? createExtractor(process.env);
       result = await extractBatches(extractor, {
         source,
         ...work,

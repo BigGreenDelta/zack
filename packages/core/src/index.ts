@@ -34,6 +34,7 @@ export {
   type GoogleApi,
   registerGoogleApi,
 } from "./meetings/google.ts";
+export { rehearsalExtractor } from "./meetings/rehearsal.ts";
 export { meetingTick } from "./meetings/tick.ts";
 export type { Actor, OpContext } from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";

@@ -63,6 +63,7 @@ const readMethods = new Set([
   "users.lookupByEmail",
   "conversations.replies",
   "conversations.history",
+  "conversations.info",
   "auth.test",
 ]);
 
