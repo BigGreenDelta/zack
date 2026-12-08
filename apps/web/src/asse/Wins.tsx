@@ -270,7 +270,7 @@ export function WinWall({
       </div>
       {isError && (
         <p role="alert" className="asse-notice">
-          Die Erfolge konnten nicht geladen werden.
+          Die Erfolge konnten nicht geladen werden. Lade die Seite neu.
         </p>
       )}
       {!wins && !isError && (

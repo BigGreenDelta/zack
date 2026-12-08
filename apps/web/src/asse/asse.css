@@ -17,36 +17,7 @@
 .asse-content {
   margin-top: clamp(24px, 3.2vw, 38px);
 }
-.asse-tabs {
-  display: flex;
-  gap: 3px;
-  padding: 4px;
-  width: fit-content;
-  max-width: 100%;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-ink) 44%, transparent);
-  box-shadow: inset 0 0 0 1px var(--color-line);
-}
-.asse-tabs a {
-  display: grid;
-  place-items: center;
-  min-height: 36px;
-  padding: 0 20px;
-  border-radius: 999px;
-  color: var(--color-text-2);
-  font-size: 14.5px;
-  font-weight: 550;
-}
-.asse-tabs a:hover {
-  background: var(--color-fill-1);
-}
-.asse-tabs a[data-selected] {
-  background: var(--color-fill-2);
-  color: var(--color-text);
-  box-shadow:
-    inset 0 1px 0 var(--color-line-strong),
-    inset 0 0 0 1px var(--color-line);
-}
+
 .asse-heading {
   display: flex;
   align-items: center;
@@ -1142,17 +1113,7 @@
   .asse-content {
     margin-top: 23px;
   }
-  .asse-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    width: 100%;
-    border-radius: 19px;
-  }
-  .asse-tabs a {
-    min-height: 41px;
-    padding: 0 7px;
-    border-radius: 15px;
-  }
+
   .asse-heading {
     gap: 6px 8px;
   }

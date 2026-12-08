@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
 import { useState } from "react";
 import { useUndo } from "../history/undo";
-import { ApiError, errorText, op, opWithEvents } from "../lib/api";
+import { errorText, op, opWithEvents } from "../lib/api";
 import { toast } from "../ui/Toast";
 
 export type Asset = OpOutput<"asset.list">[number];
@@ -71,18 +71,6 @@ export function formString(data: FormData, key: string) {
   return String(data.get(key) ?? "").trim();
 }
 
-function writeError(error: unknown) {
-  if (error instanceof ApiError) {
-    if (error.code === "conflict")
-      return "Das hat sich geändert oder ist schon vorhanden.";
-    if (error.code === "not_found") return "Diesen Eintrag gibt es nicht mehr.";
-    if (error.code === "forbidden") return "Dafür fehlt dir die Berechtigung.";
-    if (error.code === "validation" && !error.message.startsWith("Too long"))
-      return "Prüf bitte die eingegebenen Werte.";
-  }
-  return errorText(error);
-}
-
 export function usePortfolioWrite() {
   const client = useQueryClient();
   const offerUndo = useUndo();
@@ -108,7 +96,7 @@ export function usePortfolioWrite() {
       }
       return data;
     } catch (error) {
-      toast.error(writeError(error));
+      toast.error(errorText(error));
       return null;
     } finally {
       setBusy(false);

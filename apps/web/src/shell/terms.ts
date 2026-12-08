@@ -20,6 +20,7 @@ export const terms = {
   zeit: "Deine Arbeitszeit: Timer, Tag, Woche und Auswertung.",
   ideen:
     "Ideen festhalten, die riskanteste Annahme mit einem Experiment prüfen, dann bauen, parken oder verwerfen.",
+  asse: "Was ihr schon habt: Produkte, Kontakte, Hebel und Erfolge, und wie sie zusammenhängen.",
   agents: "Agents verbinden: Prompt kopieren, Tokens, was sie zuletzt taten.",
   fokus: "Woran ein Produkt gerade vor allem arbeitet: Sales oder Produkt.",
   stand:
@@ -55,3 +56,16 @@ export const sideHint: Record<Side, string> = {
   sales: "Verkauf und Marketing",
   produkt: "Entwicklung des Produkts",
 };
+
+/** Tooltip for each Asse tab: what that view shows. */
+export const asseTabHint = {
+  ueberblick:
+    "Fortschritt der Produkte, neue Erfolge, starke Kontakte und laufende Routinen.",
+  produkte:
+    "Produkte und wiederverwendbare Bausteine mit Stand und letzter Messung.",
+  kontakte:
+    "Menschen und Firmen: woher ihr euch kennt und wobei sie helfen können.",
+  hebel: "Wege zu Reichweite oder Umsatz, nach Wert und Aufwand.",
+  erfolge: "Belege, dass etwas funktioniert: Kunden, Zusagen, Zahlen, Lob.",
+  karte: "Wie Produkte, Kontakte, Hebel, Projekte und Ideen verbunden sind.",
+} as const;
