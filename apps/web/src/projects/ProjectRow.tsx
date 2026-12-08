@@ -5,7 +5,7 @@ import { type Project, sideLabel } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
-import { IconMore, IconPlus, IconTrash } from "../ui/icons";
+import { IconArchive, IconMore, IconPencil, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { StandSnippet } from "./Stand";
 
@@ -56,6 +56,7 @@ export type ProjectRowProps = {
   onSelect: (project: Project) => void;
   onAddChild: (project: Project) => void;
   onArchive: (project: Project) => void;
+  onEdit: (project: Project) => void;
 };
 
 /**
@@ -70,6 +71,7 @@ export const ProjectRow = memo(function ProjectRow({
   onSelect,
   onAddChild,
   onArchive,
+  onEdit,
 }: ProjectRowProps) {
   const count = project.open;
   const product = project.tier === "produkt";
@@ -132,10 +134,15 @@ export const ProjectRow = memo(function ProjectRow({
               disabled={pending}
               aria-label={`Aktionen für ${project.name}`}
               icon={<IconMore size={14} />}
-              className="relative z-10 ml-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[popup-open]:opacity-100 max-sm:opacity-100"
+              className="relative z-10 ml-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
             />
           }
           items={[
+            {
+              label: "Bearbeiten",
+              icon: <IconPencil size={14} />,
+              onSelect: () => onEdit(project),
+            },
             ...(canNest
               ? [
                   {
@@ -147,8 +154,7 @@ export const ProjectRow = memo(function ProjectRow({
               : []),
             {
               label: "Archivieren",
-              icon: <IconTrash size={14} />,
-              tone: "danger" as const,
+              icon: <IconArchive size={14} />,
               onSelect: () => onArchive(project),
             },
           ]}

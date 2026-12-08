@@ -44,7 +44,7 @@ function Verlauf() {
     <PageColumn>
       <PageHeader
         title="Verlauf"
-        meta="Wer hat was geändert. Jede Änderung lässt sich rückgängig machen."
+        meta="Wer hat was geändert. Der Pfeil zurück nimmt eine Änderung zurück."
       />
       <div className="mb-3 px-3.5 max-sm:px-0">
         <select

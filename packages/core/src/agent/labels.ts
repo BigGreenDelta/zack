@@ -104,6 +104,8 @@ export function describeOp(name: string, input: Record<string, unknown>) {
       return `Wiki-Seite ${input.slug ?? ""} archivieren`.trim();
     case "project.archive":
       return `Projekt ${input.slug ?? ""} archivieren`.trim();
+    case "project.restore":
+      return `Projekt ${input.slug ?? ""} wiederherstellen`.trim();
   }
   if (reading[name]) {
     const detail =

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName } from "@zack/core";
 import { useCallback, useRef, useState } from "react";
-import { opKey, opQuery, opWithEvents } from "../lib/api";
+import { errorText, opKey, opQuery, opWithEvents } from "../lib/api";
 import { toast, undoToast } from "../ui/Toast";
 import { defaultZone } from "./model";
 
@@ -69,11 +69,7 @@ export function useTimeWrite() {
                   await opWithEvents("history.revert", { id });
                 toast("Rückgängig gemacht.");
               } catch (error) {
-                toast.error(
-                  error instanceof Error
-                    ? error.message
-                    : "Rückgängig machen fehlgeschlagen.",
-                );
+                toast.error(errorText(error));
               } finally {
                 refresh();
               }

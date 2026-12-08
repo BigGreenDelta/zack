@@ -3,8 +3,7 @@ import type { OpOutput } from "@zack/core";
 import { useState } from "react";
 import { ChangeDetail } from "../../history/ChangeDetail";
 import { fieldChange } from "../../history/describe";
-import { revertError } from "../../history/undo";
-import { op, opQuery } from "../../lib/api";
+import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useProjects } from "../../shell/data";
 import { ActorName } from "../../ui/Avatar";
 import { Button } from "../../ui/Button";
@@ -133,7 +132,7 @@ export function History({ num }: { num: number }) {
   const revert = useMutation({
     mutationFn: (id: string) => op("history.revert", { id }),
     onSuccess: () => toast("Rückgängig gemacht."),
-    onError: (error) => toast.error(revertError(error)),
+    onError: (error) => toast.error(errorText(error)),
     onSettled: () => client.invalidateQueries({ queryKey: ["op"] }),
   });
   const events = data ?? [];
@@ -217,7 +216,7 @@ export function History({ num }: { num: number }) {
                       title="Rückgängig machen"
                       disabled={revert.isPending}
                       onClick={() => revert.mutate(event.id)}
-                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
+                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
                       icon={<IconUndo size={14} />}
                     />
                   )}

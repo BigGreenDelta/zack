@@ -1,15 +1,22 @@
-import { Link } from "@tanstack/react-router";
-import { type CSSProperties, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { type CSSProperties, type ReactNode, useState } from "react";
 import { errorText } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
+import { PageHeader } from "../shell/PageHeader";
+import { terms, tierHint } from "../shell/terms";
 import { type Project, type Side, sideLabel, tierLabel } from "../tasks/model";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { FieldMessage, Textarea } from "../ui/Input";
-import { IconChevron } from "../ui/icons";
+import { IconChevron, IconPencil } from "../ui/icons";
+import { Menu } from "../ui/Menu";
+import { Tooltip } from "../ui/Tooltip";
+import { docsQuery } from "../wiki/actions";
 import { useProjectActions } from "./data";
+import { ProjectSettings } from "./ProjectSettings";
 import { fade } from "./Stand";
 import { ageDays, ago, freshness, sinceLabel } from "./time";
 
@@ -21,7 +28,9 @@ function FocusToggle({ project }: { project: Project }) {
   return (
     <fieldset className="flex items-center gap-2">
       <legend className="sr-only">Fokus</legend>
-      <span className="text-meta text-text-2">Fokus</span>
+      <Tooltip content={terms.fokus}>
+        <span className="text-meta text-text-2 max-sm:sr-only">Fokus</span>
+      </Tooltip>
       <div className="segmented h-8 pointer-coarse:h-[38px]">
         {(["sales", "produkt"] as Side[]).map((side) => {
           const on = project.focus === side;
@@ -88,12 +97,14 @@ export function StandCard({
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_120%_at_0%_0%,color-mix(in_oklab,var(--h)_22%,transparent),transparent_70%)]"
       />
       <div className="relative flex h-7 items-center gap-2">
-        <h2
-          id="stand-heading"
-          className="text-eyebrow font-semibold text-text-2"
-        >
-          Stand
-        </h2>
+        <Tooltip content={terms.stand}>
+          <h2
+            id="stand-heading"
+            className="text-eyebrow font-semibold text-text-2"
+          >
+            Stand
+          </h2>
+        </Tooltip>
         {!editing && (
           <Button
             variant="ghost"
@@ -113,7 +124,10 @@ export function StandCard({
             aria-label="Stand des Projekts"
             aria-invalid={error ? true : undefined}
             placeholder="Was ist gerade der Stand? Kurz, für Menschen und Agents."
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setError(null);
+            }}
             onFocus={(event) =>
               event.currentTarget.setSelectionRange(
                 event.currentTarget.value.length,
@@ -200,54 +214,117 @@ export function StandCard({
   );
 }
 
-/** Breadcrumb, name, focus and the new-task action of a project page. */
+/**
+ * The project page's header: the same PageHeader as every destination, so
+ * the title never moves. The path and the open count sit in the meta line;
+ * focus and settings at the top right.
+ */
 export function ProjectHeader({
   project,
   parent,
   open,
   hue,
+  tabs,
 }: {
   project: Project;
   parent?: Project;
   open: number;
   /** The project's bead hue. */
   hue?: string;
+  tabs?: ReactNode;
 }) {
+  const [editing, setEditing] = useState(false);
   return (
-    <header className="pt-[30px] pb-5 max-md:pt-5">
-      <nav
-        aria-label="Pfad"
-        className="flex min-w-0 items-center gap-1 text-meta font-medium text-text-2"
-      >
-        <Link
-          to="/projekte"
-          className="rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
-        >
-          {tierLabel[project.tier]}
-        </Link>
-        {parent && (
+    <>
+      <PageHeader
+        title={project.name}
+        meta={
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+            <Bead hue={hue} size={10} className="mr-1" />
+            <Tooltip content={tierHint[project.tier]}>
+              <Link
+                to="/projekte"
+                className="rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
+              >
+                {tierLabel[project.tier]}
+              </Link>
+            </Tooltip>
+            {parent && (
+              <>
+                <IconChevron size={12} className="text-text-3" />
+                <Link
+                  to="/projekte/$slug"
+                  params={{ slug: parent.slug }}
+                  className="truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
+                >
+                  {parent.name}
+                </Link>
+              </>
+            )}
+            <span className="px-1 text-text-3">·</span>
+            <span className="tabular">
+              {open === 0 ? "Nichts offen" : `${open} offen`}
+            </span>
+            <ProjectDocs project={project} />
+          </span>
+        }
+        actions={
           <>
-            <IconChevron size={12} className="text-text-3" />
-            <Link
-              to="/projekte/$slug"
-              params={{ slug: parent.slug }}
-              className="truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
+            {project.tier === "produkt" && <FocusToggle project={project} />}
+            <Button
+              icon={<IconPencil size={14} />}
+              onClick={() => setEditing(true)}
+              aria-label={`${project.name} bearbeiten`}
+              className="max-sm:aspect-square max-sm:px-0 max-sm:[&>span]:sr-only"
             >
-              {parent.name}
-            </Link>
+              <span>Bearbeiten</span>
+            </Button>
           </>
-        )}
-      </nav>
-      <h1 className="text-lit mt-1 min-w-0 pb-1 text-page font-semibold break-words max-md:text-[38px] max-md:leading-[42px]">
-        {project.name}
-      </h1>
-      <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-3">
-        <span className="flex items-center gap-2 text-body text-text-2 tabular max-md:text-lede">
-          <Bead hue={hue} size={10} />
-          {open === 0 ? "Nichts offen" : `${open} offen`}
-        </span>
-        {project.tier === "produkt" && <FocusToggle project={project} />}
-      </div>
-    </header>
+        }
+        tabs={tabs}
+      />
+      <ProjectSettings
+        project={project}
+        open={editing}
+        onOpenChange={setEditing}
+      />
+    </>
+  );
+}
+
+/** The project's wiki documents, one click from its page. */
+function ProjectDocs({ project }: { project: Project }) {
+  const navigate = useNavigate();
+  const docs = (useQuery(docsQuery).data ?? []).filter(
+    (doc) => doc.project === project.slug && !doc.archivedAt,
+  );
+  if (docs.length === 0) return null;
+  const link =
+    "rounded-[4px] outline-none hover-fine:text-text hover-fine:underline underline-offset-4 focus-visible:outline-solid";
+  const [first] = docs;
+  return (
+    <>
+      <span className="px-1 text-text-3">·</span>
+      {docs.length === 1 && first ? (
+        <Link to="/wiki/$slug" params={{ slug: first.slug }} className={link}>
+          Dokument: {first.title}
+        </Link>
+      ) : (
+        <Menu
+          align="start"
+          label={`Dokumente zu ${project.name}`}
+          trigger={
+            <button type="button" className={cx("tabular", link)}>
+              {docs.length} Dokumente
+            </button>
+          }
+          items={docs.map((doc) => ({
+            label: doc.title,
+            onSelect: () =>
+              void navigate({ to: "/wiki/$slug", params: { slug: doc.slug } }),
+          }))}
+        />
+      )}
+    </>
   );
 }

@@ -1,6 +1,7 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { terms } from "../../shell/terms";
 import { useTimeSettings } from "../../time/actions";
 import { BillingView } from "../../time/Billing";
 import { CalendarView } from "../../time/Calendar";
@@ -13,6 +14,7 @@ import { TimeSettingsButton } from "../../time/TimeSettings";
 import { WeekView } from "../../time/Week";
 import { Button } from "../../ui/Button";
 import { IconClock } from "../../ui/icons";
+import { PageTabs } from "../../ui/PageTabs";
 
 const tabs = [
   { id: "tag", label: "Tag" },
@@ -77,23 +79,22 @@ function Zeit() {
             <TimeSettingsButton />
           </>
         }
+        meta={terms.zeit}
+        tabs={
+          <PageTabs
+            label="Zeitansicht"
+            tabs={visible.map(({ id, label }) => ({ id, label }))}
+            value={tab}
+            onChange={(id) =>
+              void navigate({
+                // A team review link's person stays behind: Woche is yours.
+                search: (previous) => ({ week: previous.week, tab: id }),
+                resetScroll: false,
+              })
+            }
+          />
+        }
       />
-      <nav
-        aria-label="Zeitansichten"
-        className="mb-5 flex gap-1 overflow-x-auto border-b border-line max-sm:justify-between max-sm:gap-0"
-      >
-        {visible.map(({ id, label }) => (
-          <Link
-            key={id}
-            to="/zeit"
-            search={{ tab: id, week: search.week }}
-            aria-current={tab === id ? "page" : undefined}
-            className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-[15px] font-medium max-sm:px-[3px] max-sm:text-[12.5px] ${tab === id ? "border-strom text-text" : "border-transparent text-text-2"}`}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
       {tab === "kalender" && (
         <CalendarView week={week} setWeek={setWeek} today={today} />
       )}

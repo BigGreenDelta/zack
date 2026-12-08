@@ -490,34 +490,31 @@ function Palette({ close }: { close: () => void }) {
             Erfolg festhalten
           </Item>
           <Item
-            value={shortcuts["project.new"].label}
+            value="Neues Projekt"
             icon={<IconFolder size={14} />}
-            shortcut="project.new"
             onSelect={run(
               () => void navigate({ to: "/projekte", search: { neu: true } }),
             )}
           >
-            {shortcuts["project.new"].label}
+            Neues Projekt
           </Item>
           <Item
-            value={shortcuts["wiki.new"].label}
+            value="Neues Dokument"
             icon={<IconWiki size={14} />}
-            shortcut="wiki.new"
             onSelect={run(
               () => void navigate({ to: "/wiki", search: { neu: true } }),
             )}
           >
-            {shortcuts["wiki.new"].label}
+            Neues Dokument
           </Item>
           <Item
-            value={shortcuts["agent.new"].label}
+            value="Neuer Agent"
             icon={<IconUser size={14} />}
-            shortcut="agent.new"
             onSelect={run(
               () => void navigate({ to: "/agents", search: { neu: true } }),
             )}
           >
-            {shortcuts["agent.new"].label}
+            Neuer Agent
           </Item>
           <Item
             value="Transkript hier ablegen"
