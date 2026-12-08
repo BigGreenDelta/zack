@@ -18,6 +18,7 @@ import { Route as InstallDotshRouteImport } from './routes/install[.]sh'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as MeetingsSetupDotmdRouteImport } from './routes/meetings-setup[.]md'
 import { Route as SetupDotmdRouteImport } from './routes/setup[.]md'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppSplatRouteImport } from './routes/_app/$'
@@ -101,6 +102,11 @@ const LoginRoute = LoginRouteImport.update({
 const McpRoute = McpRouteImport.update({
   id: '/mcp',
   path: '/mcp',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MeetingsSetupDotmdRoute = MeetingsSetupDotmdRouteImport.update({
+  id: '/meetings-setup.md',
+  path: '/meetings-setup.md',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupDotmdRoute = SetupDotmdRouteImport.update({
@@ -315,6 +321,7 @@ export interface FileRoutesByFullPath {
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
+  '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
@@ -364,6 +371,7 @@ export interface FileRoutesByTo {
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
+  '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
@@ -416,6 +424,7 @@ export interface FileRoutesById {
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
+  '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
   '/_app/$': typeof AppSplatRoute
   '/_app/agents': typeof AppAgentsRoute
@@ -469,6 +478,7 @@ export interface FileRouteTypes {
     | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/meetings-setup.md'
     | '/setup.md'
     | '/$'
     | '/agents'
@@ -518,6 +528,7 @@ export interface FileRouteTypes {
     | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/meetings-setup.md'
     | '/setup.md'
     | '/$'
     | '/agents'
@@ -569,6 +580,7 @@ export interface FileRouteTypes {
     | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/meetings-setup.md'
     | '/setup.md'
     | '/_app/$'
     | '/_app/agents'
@@ -621,6 +633,7 @@ export interface RootRouteChildren {
   LlmsDottxtRoute: typeof LlmsDottxtRoute
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRouteWithChildren
+  MeetingsSetupDotmdRoute: typeof MeetingsSetupDotmdRoute
   SetupDotmdRoute: typeof SetupDotmdRoute
   ApiHealthRoute: typeof ApiHealthRoute
   CliArtifactRoute: typeof CliArtifactRoute
@@ -702,6 +715,13 @@ declare module '@tanstack/react-router' {
       path: '/mcp'
       fullPath: '/mcp'
       preLoaderRoute: typeof McpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/meetings-setup.md': {
+      id: '/meetings-setup.md'
+      path: '/meetings-setup.md'
+      fullPath: '/meetings-setup.md'
+      preLoaderRoute: typeof MeetingsSetupDotmdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup.md': {
@@ -1071,6 +1091,7 @@ const rootRouteChildren: RootRouteChildren = {
   LlmsDottxtRoute: LlmsDottxtRoute,
   LoginRoute: LoginRoute,
   McpRoute: McpRouteWithChildren,
+  MeetingsSetupDotmdRoute: MeetingsSetupDotmdRoute,
   SetupDotmdRoute: SetupDotmdRoute,
   ApiHealthRoute: ApiHealthRoute,
   CliArtifactRoute: CliArtifactRoute,

@@ -4,6 +4,7 @@ import type { OpInput, OpOutput } from "@zack/core";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { errorText, op, opQuery } from "../../lib/api";
 import { providerName, Section, Tile, when } from "../../meetings/parts";
+import { setupSteps } from "../../meetings/setup";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { Button } from "../../ui/Button";
@@ -223,21 +224,20 @@ function GoogleTile({
       {open && (
         <form onSubmit={connect} className="flex flex-col gap-3">
           <ol className="list-decimal pl-5 text-meta text-text-2">
-            <li>
-              Projekt in der Google Cloud Console, APIs einschalten: Meet,
-              Drive, Kalender, Admin SDK.
-            </li>
-            <li>Dienstkonto anlegen, JSON-Schlüssel herunterladen.</li>
-            <li>
-              Admin-Konsole: Domainweite Delegation für die Client-ID mit fünf
-              Bereichen.
-            </li>
-            <li>
-              Admin-Konsole → Apps → Google Workspace → Google Meet →
-              Meet-Videoeinstellungen: Transkription und Notizen automatisch an.
-            </li>
-            <li>Hier die Admin-E-Mail und den Schlüssel eintragen.</li>
+            {setupSteps("Google Workspace").map((step) => (
+              <li key={step}>{step}</li>
+            ))}
           </ol>
+          <p className="text-meta text-text-2">
+            Ein Agent mit Browser kann das übernehmen: gib ihm den Leitfaden{" "}
+            <a
+              className="underline decoration-text-3 underline-offset-2"
+              href="/meetings-setup.md"
+            >
+              Meetings einrichten
+            </a>
+            .
+          </p>
           <div className="flex flex-col gap-1.5">
             <label
               htmlFor={adminId}
