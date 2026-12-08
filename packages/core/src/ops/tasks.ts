@@ -24,6 +24,7 @@ import {
   ideaRef,
   limit,
   notify,
+  offset,
   options,
   owner,
   projectRef,
@@ -100,6 +101,7 @@ const listInput = z.strictObject({
     .optional()
     .describe("Only tasks linked to this experiment."),
   limit,
+  offset,
 });
 type Details = z.output<z.ZodObject<typeof details>>;
 
@@ -348,7 +350,8 @@ export async function listTasks(
       ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
       s.task.num,
     )
-    .limit(input.limit ?? 100);
+    .limit(input.limit ?? 100)
+    .offset(input.offset ?? 0);
   const entries = await queryEntries(ctx, {
     taskIds: cards.map((card) => card.id),
   });

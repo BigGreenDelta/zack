@@ -24,6 +24,7 @@ import {
   getProject,
   getTask,
   limit,
+  offset,
   projectRef,
   recordId,
   slug,
@@ -491,8 +492,9 @@ const docList = defineOp({
     project: projectRef.optional(),
     archived: z.boolean().optional().describe("Include archived documents."),
     limit,
+    offset,
   }),
-  async handler(ctx, { project, archived, limit }) {
+  async handler(ctx, { project, archived, limit, offset }) {
     const parent = project ? await getProject(ctx, project) : undefined;
     return ctx.db
       .select({
@@ -513,8 +515,9 @@ const docList = defineOp({
           archived ? undefined : isNull(s.doc.archivedAt),
         ),
       )
-      .orderBy(s.doc.sort, s.doc.title)
-      .limit(limit ?? 100);
+      .orderBy(s.doc.sort, s.doc.title, s.doc.slug)
+      .limit(limit ?? 100)
+      .offset(offset ?? 0);
   },
 });
 const docGet = defineOp({

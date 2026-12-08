@@ -41,6 +41,13 @@ export const limit = z
   .max(500)
   .optional()
   .describe("Maximum items to return (default 100).");
+export const offset = z
+  .number()
+  .int()
+  .min(0)
+  .max(2147483647)
+  .optional()
+  .describe("Skip this many matching records when paging (default 0).");
 export const options = z
   .array(z.string().trim().min(1).max(120))
   .min(2)
