@@ -33,6 +33,7 @@ import { Route as AppVerlaufRouteImport } from './routes/_app/verlauf'
 import { Route as AppZeitRouteImport } from './routes/_app/zeit'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
+import { Route as McpCodeRouteImport } from './routes/mcp.code'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
 import { Route as AppIdeenRefRouteImport } from './routes/_app/ideen.$ref'
@@ -44,10 +45,13 @@ import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiSlackCommandsRouteImport } from './routes/api/slack/commands'
 import { Route as ApiSlackEventsRouteImport } from './routes/api/slack/events'
 import { Route as ApiSlackInteractionsRouteImport } from './routes/api/slack/interactions'
+import { Route as ApiV1CodeRouteImport } from './routes/api/v1/code'
 import { Route as ApiV1FilesRouteImport } from './routes/api/v1/files'
 import { Route as ApiV1OnboardingDotpromptRouteImport } from './routes/api.v1.onboarding[.]prompt'
+import { Route as ApiV1OpenapiDotjsonRouteImport } from './routes/api/v1/openapi[.]json'
 import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
 import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
+import { Route as ApiV1TypesDotdDottsRouteImport } from './routes/api/v1/types[.]d[.]ts'
 import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
 import { Route as ApiV1FilesIdRouteImport } from './routes/api/v1/files/$id'
 import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
@@ -171,6 +175,11 @@ const CliArtifactRoute = CliArtifactRouteImport.update({
   path: '/cli/$artifact',
   getParentRoute: () => rootRouteImport,
 } as any)
+const McpCodeRoute = McpCodeRouteImport.update({
+  id: '/code',
+  path: '/code',
+  getParentRoute: () => McpRoute,
+} as any)
 const McpReadonlyRoute = McpReadonlyRouteImport.update({
   id: '/readonly',
   path: '/readonly',
@@ -226,6 +235,11 @@ const ApiSlackInteractionsRoute = ApiSlackInteractionsRouteImport.update({
   path: '/api/slack/interactions',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1CodeRoute = ApiV1CodeRouteImport.update({
+  id: '/api/v1/code',
+  path: '/api/v1/code',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1FilesRoute = ApiV1FilesRouteImport.update({
   id: '/api/v1/files',
   path: '/api/v1/files',
@@ -237,6 +251,11 @@ const ApiV1OnboardingDotpromptRoute =
     path: '/api/v1/onboarding.prompt',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiV1OpenapiDotjsonRoute = ApiV1OpenapiDotjsonRouteImport.update({
+  id: '/api/v1/openapi.json',
+  path: '/api/v1/openapi.json',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1OpsRoute = ApiV1OpsRouteImport.update({
   id: '/api/v1/ops',
   path: '/api/v1/ops',
@@ -245,6 +264,11 @@ const ApiV1OpsRoute = ApiV1OpsRouteImport.update({
 const ApiV1StreamRoute = ApiV1StreamRouteImport.update({
   id: '/api/v1/stream',
   path: '/api/v1/stream',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1TypesDotdDottsRoute = ApiV1TypesDotdDottsRouteImport.update({
+  id: '/api/v1/types.d.ts',
+  path: '/api/v1/types.d.ts',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SkillsZackSplatRoute = SkillsZackSplatRouteImport.update({
@@ -287,6 +311,7 @@ export interface FileRoutesByFullPath {
   '/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
@@ -295,10 +320,13 @@ export interface FileRoutesByFullPath {
   '/api/slack/commands': typeof ApiSlackCommandsRoute
   '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/slack/interactions': typeof ApiSlackInteractionsRoute
+  '/api/v1/code': typeof ApiV1CodeRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
+  '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen/': typeof AppIdeenIndexRoute
   '/projekte/': typeof AppProjekteIndexRoute
@@ -329,6 +357,7 @@ export interface FileRoutesByTo {
   '/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/': typeof AppIndexRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
@@ -338,10 +367,13 @@ export interface FileRoutesByTo {
   '/api/slack/commands': typeof ApiSlackCommandsRoute
   '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/slack/interactions': typeof ApiSlackInteractionsRoute
+  '/api/v1/code': typeof ApiV1CodeRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
+  '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen': typeof AppIdeenIndexRoute
   '/projekte': typeof AppProjekteIndexRoute
@@ -374,6 +406,7 @@ export interface FileRoutesById {
   '/_app/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/_app/': typeof AppIndexRoute
   '/_app/ideen/$ref': typeof AppIdeenRefRoute
@@ -383,10 +416,13 @@ export interface FileRoutesById {
   '/api/slack/commands': typeof ApiSlackCommandsRoute
   '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/slack/interactions': typeof ApiSlackInteractionsRoute
+  '/api/v1/code': typeof ApiV1CodeRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
+  '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/_app/ideen/': typeof AppIdeenIndexRoute
   '/_app/projekte/': typeof AppProjekteIndexRoute
@@ -420,6 +456,7 @@ export interface FileRouteTypes {
     | '/zeit'
     | '/api/health'
     | '/cli/$artifact'
+    | '/mcp/code'
     | '/mcp/readonly'
     | '/ideen/$ref'
     | '/projekte/$slug'
@@ -428,10 +465,13 @@ export interface FileRouteTypes {
     | '/api/slack/commands'
     | '/api/slack/events'
     | '/api/slack/interactions'
+    | '/api/v1/code'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
+    | '/api/v1/openapi.json'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/ideen/'
     | '/projekte/'
@@ -462,6 +502,7 @@ export interface FileRouteTypes {
     | '/zeit'
     | '/api/health'
     | '/cli/$artifact'
+    | '/mcp/code'
     | '/mcp/readonly'
     | '/'
     | '/ideen/$ref'
@@ -471,10 +512,13 @@ export interface FileRouteTypes {
     | '/api/slack/commands'
     | '/api/slack/events'
     | '/api/slack/interactions'
+    | '/api/v1/code'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
+    | '/api/v1/openapi.json'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/ideen'
     | '/projekte'
@@ -506,6 +550,7 @@ export interface FileRouteTypes {
     | '/_app/zeit'
     | '/api/health'
     | '/cli/$artifact'
+    | '/mcp/code'
     | '/mcp/readonly'
     | '/_app/'
     | '/_app/ideen/$ref'
@@ -515,10 +560,13 @@ export interface FileRouteTypes {
     | '/api/slack/commands'
     | '/api/slack/events'
     | '/api/slack/interactions'
+    | '/api/v1/code'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
+    | '/api/v1/openapi.json'
     | '/api/v1/ops'
     | '/api/v1/stream'
+    | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/_app/ideen/'
     | '/_app/projekte/'
@@ -544,10 +592,13 @@ export interface RootRouteChildren {
   ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
   ApiSlackInteractionsRoute: typeof ApiSlackInteractionsRoute
+  ApiV1CodeRoute: typeof ApiV1CodeRoute
   ApiV1FilesRoute: typeof ApiV1FilesRouteWithChildren
   ApiV1OnboardingDotpromptRoute: typeof ApiV1OnboardingDotpromptRoute
+  ApiV1OpenapiDotjsonRoute: typeof ApiV1OpenapiDotjsonRoute
   ApiV1OpsRoute: typeof ApiV1OpsRoute
   ApiV1StreamRoute: typeof ApiV1StreamRoute
+  ApiV1TypesDotdDottsRoute: typeof ApiV1TypesDotdDottsRoute
   SkillsZackSplatRoute: typeof SkillsZackSplatRoute
   ApiV1OpNameRoute: typeof ApiV1OpNameRoute
 }
@@ -722,6 +773,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CliArtifactRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/mcp/code': {
+      id: '/mcp/code'
+      path: '/code'
+      fullPath: '/mcp/code'
+      preLoaderRoute: typeof McpCodeRouteImport
+      parentRoute: typeof McpRoute
+    }
     '/mcp/readonly': {
       id: '/mcp/readonly'
       path: '/readonly'
@@ -799,6 +857,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSlackInteractionsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/code': {
+      id: '/api/v1/code'
+      path: '/api/v1/code'
+      fullPath: '/api/v1/code'
+      preLoaderRoute: typeof ApiV1CodeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/files': {
       id: '/api/v1/files'
       path: '/api/v1/files'
@@ -813,6 +878,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1OnboardingDotpromptRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/openapi.json': {
+      id: '/api/v1/openapi.json'
+      path: '/api/v1/openapi.json'
+      fullPath: '/api/v1/openapi.json'
+      preLoaderRoute: typeof ApiV1OpenapiDotjsonRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/ops': {
       id: '/api/v1/ops'
       path: '/api/v1/ops'
@@ -825,6 +897,13 @@ declare module '@tanstack/react-router' {
       path: '/api/v1/stream'
       fullPath: '/api/v1/stream'
       preLoaderRoute: typeof ApiV1StreamRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/types.d.ts': {
+      id: '/api/v1/types.d.ts'
+      path: '/api/v1/types.d.ts'
+      fullPath: '/api/v1/types.d.ts'
+      preLoaderRoute: typeof ApiV1TypesDotdDottsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/skills/zack/$': {
@@ -896,10 +975,12 @@ const AppRouteChildren: AppRouteChildren = {
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
 interface McpRouteChildren {
+  McpCodeRoute: typeof McpCodeRoute
   McpReadonlyRoute: typeof McpReadonlyRoute
 }
 
 const McpRouteChildren: McpRouteChildren = {
+  McpCodeRoute: McpCodeRoute,
   McpReadonlyRoute: McpReadonlyRoute,
 }
 
@@ -934,10 +1015,13 @@ const rootRouteChildren: RootRouteChildren = {
   ApiSlackCommandsRoute: ApiSlackCommandsRoute,
   ApiSlackEventsRoute: ApiSlackEventsRoute,
   ApiSlackInteractionsRoute: ApiSlackInteractionsRoute,
+  ApiV1CodeRoute: ApiV1CodeRoute,
   ApiV1FilesRoute: ApiV1FilesRouteWithChildren,
   ApiV1OnboardingDotpromptRoute: ApiV1OnboardingDotpromptRoute,
+  ApiV1OpenapiDotjsonRoute: ApiV1OpenapiDotjsonRoute,
   ApiV1OpsRoute: ApiV1OpsRoute,
   ApiV1StreamRoute: ApiV1StreamRoute,
+  ApiV1TypesDotdDottsRoute: ApiV1TypesDotdDottsRoute,
   SkillsZackSplatRoute: SkillsZackSplatRoute,
   ApiV1OpNameRoute: ApiV1OpNameRoute,
 }

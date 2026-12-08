@@ -4,6 +4,7 @@ import type { Transcriber } from "../ai/transcribe.ts";
 import type { OpKind } from "../contract.ts";
 import type { Db } from "../db/index.ts";
 import type { actor, via } from "../db/schema.ts";
+import type { DispatchDeadline } from "../deadline.ts";
 import type { Audit, EventBus } from "../events.ts";
 
 import type { PushService } from "../push.ts";
@@ -18,6 +19,9 @@ export type OpContext = {
   signal?: AbortSignal;
   revalidate?: () => Promise<void>;
   readonly?: boolean;
+  deadline?: DispatchDeadline;
+  /** Check credential validity using the transaction that holds the write lock. */
+  revalidateCredential?: (db: Db) => Promise<Actor | null>;
   origin?: string;
   /**
    * Set when a person approves a change an agent prepared. The event records

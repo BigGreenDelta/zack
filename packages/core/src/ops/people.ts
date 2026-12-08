@@ -3,11 +3,16 @@ import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
-import { type Actor, defineOp, type RunContext } from "./define.ts";
+import {
+  type Actor,
+  defineOp,
+  type OpContext,
+  type RunContext,
+} from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
@@ -44,7 +49,18 @@ export async function loginRemoved(db: Db, email: string) {
   }));
 }
 
-async function actorForUser(db: Db, userId: string) {
+export async function currentWriteActor(ctx: OpContext, db: Db) {
+  const current = ctx.revalidateCredential
+    ? await ctx.revalidateCredential(db)
+    : (await db.select().from(s.actor).where(eq(s.actor.id, ctx.actor.id)))[0];
+  if (ctx.revalidateCredential && (!current || current.id !== ctx.actor.id))
+    throw new OpError("unauthorized", "Sign in or supply a valid Zack token.");
+  if (!current || current.disabledAt)
+    forbidden("This actor is disabled or no longer exists.");
+  return current;
+}
+
+export async function actorForUser(db: Db, userId: string) {
   const [actor] = await db
     .select()
     .from(s.actor)
@@ -167,7 +183,7 @@ const sha256 = (token: string) => createHash("sha256").update(token).digest();
 export async function authenticateToken(
   db: Db,
   token: string,
-  now = new Date(),
+  now: Date | null = new Date(),
 ) {
   if (!/^zk_[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [record] = await db
@@ -185,10 +201,11 @@ export async function authenticateToken(
     ? Buffer.from(record.token.tokenHash, "hex")
     : Buffer.alloc(32);
   if (!timingSafeEqual(sha256(token), hash) || !record) return null;
-  await db
-    .update(s.apiToken)
-    .set({ lastUsedAt: now.toISOString() })
-    .where(eq(s.apiToken.id, record.token.id));
+  if (now)
+    await db
+      .update(s.apiToken)
+      .set({ lastUsedAt: now.toISOString() })
+      .where(eq(s.apiToken.id, record.token.id));
   return record.actor;
 }
 

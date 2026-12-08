@@ -20,6 +20,7 @@ import { z } from "zod";
 import { visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
@@ -46,7 +47,7 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
-import { publicActor } from "./people.ts";
+import { currentWriteActor, publicActor } from "./people.ts";
 import {
   listLinks,
   listWins,
@@ -91,12 +92,7 @@ const prime = defineOp({
       .describe("Last briefing or ISO timestamp."),
   }),
   async handler(ctx, { since }) {
-    return writeTransaction(ctx.db, async (db) => {
-      const current = await db.query.actor.findFirst({
-        where: eq(s.actor.id, ctx.actor.id),
-      });
-      if (!current || current.disabledAt)
-        forbidden("This actor is disabled or no longer exists.");
+    const snapshot = async (db: RunContext["db"]) => {
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
       const [checkpoint] = await db
@@ -110,6 +106,18 @@ const prime = defineOp({
           ),
         )
         .limit(1);
+      const persists =
+        !ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now);
+      // A removed person has no valid credential left: say so before saying the actor is disabled.
+      if (persists && ctx.revalidateCredential)
+        await currentWriteActor(ctx, db);
+      else {
+        const current = await db.query.actor.findFirst({
+          where: eq(s.actor.id, ctx.actor.id),
+        });
+        if (!current || current.disabledAt)
+          forbidden("This actor is disabled or no longer exists.");
+      }
       const from = since === "last" ? checkpoint?.at : since;
       const seen = checkpoint?.after?.seen;
       const recent =
@@ -218,23 +226,28 @@ const prime = defineOp({
       ]);
       // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
       const after = { seen: atBoundary.map(({ id }) => id) };
-      if (!ctx.readonly && checkpoint) {
-        if (new Date(checkpoint.at) <= now)
+      if (persists) {
+        if (ctx.deadline) {
+          remainingTime(ctx.deadline);
+          ctx.deadline.onWriteStart?.();
+        }
+        if (checkpoint) {
           await db
             .update(s.event)
             .set({ at, after })
             .where(eq(s.event.id, checkpoint.id));
-      } else if (!ctx.readonly) {
-        await db.insert(s.event).values({
-          at,
-          op: primeCheckpoint,
-          via: ctx.via,
-          entity: "actor",
-          entityId: ctx.actor.id,
-          changes: [],
-          after,
-          summary: "",
-        });
+        } else {
+          await db.insert(s.event).values({
+            at,
+            op: primeCheckpoint,
+            via: ctx.via,
+            entity: "actor",
+            entityId: ctx.actor.id,
+            changes: [],
+            after,
+            summary: "",
+          });
+        }
       }
       const [requests, handoffs, availableNeeds, actionPolicy] =
         ctx.actor.kind === "agent"
@@ -307,7 +320,8 @@ const prime = defineOp({
         portfolio: "Portfolio operations: asset.overview and asset.map.",
         skill: { name: "skill", path: "/skills/zack/SKILL.md" },
       };
-    });
+    };
+    return writeTransaction(ctx.db, snapshot, ctx.deadline);
   },
 });
 
