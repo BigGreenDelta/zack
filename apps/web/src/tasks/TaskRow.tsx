@@ -51,6 +51,13 @@ export function TaskCheck({
   );
 }
 
+/** What the weight glyph means, on hover. */
+const weightMeaning: Record<TaskCard["weight"], string> = {
+  easy: "kann ein Agent erledigen",
+  hard: "braucht einen Menschen",
+  big: "braucht die Freigabe des Inhabers",
+};
+
 export type TaskRowProps = {
   task: TaskCard;
   selected?: boolean;
@@ -270,7 +277,7 @@ export const TaskRow = memo(function TaskRow({
               />
             ))}
           <span
-            title={weightLabel[task.weight]}
+            title={`${weightLabel[task.weight]}: ${weightMeaning[task.weight]}`}
             className="text-text-3 max-sm:hidden"
           >
             <WeightGlyph weight={task.weight} />

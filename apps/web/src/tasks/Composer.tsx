@@ -575,102 +575,103 @@ function ComposerForm({
           <FieldMessage>{error}</FieldMessage>
         </div>
 
-        <div className="no-scrollbar flex items-center gap-1.5 px-6 pt-3.5 max-sm:overflow-x-auto max-sm:px-5 sm:flex-wrap">
-          {tabFields.map((field) => {
-            const disabled = field === "side" && !product;
-            const focused = active === field;
-            return (
-              <div key={field} className="relative shrink-0">
-                <input
-                  aria-label={fieldLabel[field]}
-                  role="combobox"
-                  aria-expanded={focused}
-                  aria-controls={focused ? listId : undefined}
-                  aria-activedescendant={
-                    focused && options.length
-                      ? `${listId}-${highlight}`
-                      : undefined
-                  }
-                  disabled={disabled}
-                  value={focused ? query : ""}
-                  onFocus={() => {
-                    setActive(field);
-                    setQuery("");
-                  }}
-                  onBlur={() =>
-                    setActive((current) => (current === field ? null : current))
-                  }
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key === "Enter" &&
-                      (event.metaKey || event.ctrlKey)
-                    ) {
-                      event.preventDefault();
-                      void submit(true);
-                      return;
+        <div className="flex flex-wrap items-center gap-1.5 px-6 pt-3.5 max-sm:px-5">
+          {/* "Seite" (Sales or Produkt) exists only for a product. */}
+          {tabFields
+            .filter((field) => field !== "side" || product)
+            .map((field) => {
+              const focused = active === field;
+              return (
+                <div key={field} className="relative shrink-0">
+                  <input
+                    aria-label={fieldLabel[field]}
+                    role="combobox"
+                    aria-expanded={focused}
+                    aria-controls={focused ? listId : undefined}
+                    aria-activedescendant={
+                      focused && options.length
+                        ? `${listId}-${highlight}`
+                        : undefined
                     }
-                    const advance = () => {
-                      const order = [...tabFields].filter(
-                        (f) => f !== "side" || product,
-                      );
-                      const next = order[order.indexOf(field) + 1];
-                      if (next)
-                        document
-                          .querySelector<HTMLInputElement>(
-                            `[data-composer-field="${next}"]`,
-                          )
-                          ?.focus();
-                      else titleRef.current?.focus();
-                    };
-                    if (
-                      listKeys(event, (option) => {
-                        pick(
-                          field,
-                          option.value === NONE ? null : option.value,
-                        );
-                        setQuery("");
-                        advance();
-                      })
-                    )
-                      return;
-                    if (
-                      event.key === "Backspace" &&
-                      !query &&
-                      field === "project"
-                    ) {
-                      pick("project", null);
-                    }
-                    if (event.key === "Escape" && query) {
-                      event.stopPropagation();
+                    value={focused ? query : ""}
+                    onFocus={() => {
+                      setActive(field);
                       setQuery("");
+                    }}
+                    onBlur={() =>
+                      setActive((current) =>
+                        current === field ? null : current,
+                      )
                     }
-                  }}
-                  data-composer-field={field}
-                  placeholder={focused ? "Suchen …" : undefined}
-                  className={cx(
-                    "peer h-[30px] rounded-full px-3 text-meta outline-none pointer-coarse:h-[38px]",
-                    focused
-                      ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)] placeholder:text-text-2"
-                      : "absolute inset-0 w-full cursor-pointer text-transparent caret-transparent opacity-0",
-                    disabled && "cursor-not-allowed",
-                  )}
-                />
-                {!focused && (
-                  <span
-                    aria-hidden="true"
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        (event.metaKey || event.ctrlKey)
+                      ) {
+                        event.preventDefault();
+                        void submit(true);
+                        return;
+                      }
+                      const advance = () => {
+                        const order = [...tabFields].filter(
+                          (f) => f !== "side" || product,
+                        );
+                        const next = order[order.indexOf(field) + 1];
+                        if (next)
+                          document
+                            .querySelector<HTMLInputElement>(
+                              `[data-composer-field="${next}"]`,
+                            )
+                            ?.focus();
+                        else titleRef.current?.focus();
+                      };
+                      if (
+                        listKeys(event, (option) => {
+                          pick(
+                            field,
+                            option.value === NONE ? null : option.value,
+                          );
+                          setQuery("");
+                          advance();
+                        })
+                      )
+                        return;
+                      if (
+                        event.key === "Backspace" &&
+                        !query &&
+                        field === "project"
+                      ) {
+                        pick("project", null);
+                      }
+                      if (event.key === "Escape" && query) {
+                        event.stopPropagation();
+                        setQuery("");
+                      }
+                    }}
+                    data-composer-field={field}
+                    placeholder={focused ? "Suchen …" : undefined}
                     className={cx(
-                      "pointer-events-none flex h-[30px] items-center gap-1.5 rounded-full bg-fill-1 px-3 text-meta font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] transition-colors duration-150 peer-hover:bg-fill-3 pointer-coarse:h-[38px] pointer-coarse:px-4 pointer-coarse:text-body",
-                      disabled && "opacity-40",
-                      fieldDisplay[field] ? "text-text" : "text-text-2",
+                      "peer h-[30px] rounded-full px-3 text-meta outline-none pointer-coarse:h-[38px]",
+                      focused
+                        ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)] placeholder:text-text-2"
+                        : "absolute inset-0 w-full cursor-pointer text-transparent caret-transparent opacity-0",
                     )}
-                  >
-                    {fieldDisplay[field] ?? fieldLabel[field]}
-                  </span>
-                )}
-              </div>
-            );
-          })}
+                  />
+                  {!focused && (
+                    <span
+                      aria-hidden="true"
+                      className={cx(
+                        "pointer-events-none flex h-[30px] items-center gap-1.5 rounded-full bg-fill-1 px-3 text-meta font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] transition-colors duration-150 peer-hover:bg-fill-3 pointer-coarse:h-[38px] pointer-coarse:px-4 pointer-coarse:text-body",
+                        fieldDisplay[field] ? "text-text" : "text-text-2",
+                      )}
+                    >
+                      {fieldDisplay[field] ?? fieldLabel[field]}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           <button
             type="button"
             onClick={() => setWithOptions(!withOptions)}
@@ -771,7 +772,13 @@ function ComposerForm({
         />
         <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-[12.5px] text-text-3 lg:flex">
           <Kbd keys={["Tab"]} /> Felder
-          <span className="ml-2 font-mono text-text-2">@ # ! /</span> Kürzel
+          <span
+            className="ml-2 font-mono text-text-2"
+            title="Im Titel: @ Person, # Projekt, ! Prio (!hoch), / Seite (/sales)"
+          >
+            @ # ! /
+          </span>{" "}
+          Kürzel
           <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} className="ml-2" /> und weiter
         </span>
         <Button
