@@ -1,8 +1,13 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
+import type { OpOutput } from "@zack/core";
 import type { Area } from "@zack/core/area-definitions";
 import { useId } from "react";
 import { errorText, opWithEvents } from "../lib/api";
-import { areasQuery, useAreas } from "../shell/areas";
+import { areasQuery } from "../shell/areas";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
@@ -10,7 +15,10 @@ import { toast, undoToast } from "../ui/Toast";
 import { Toggle } from "./Toggle";
 
 export function Areas({ done }: { done?: () => void }) {
-  const list = useAreas();
+  const { data: list } = useSuspenseQuery({
+    ...areasQuery,
+    refetchOnMount: done ? true : "always",
+  });
   const me = useMe();
   const owner = me.kind === "human" && me.role === "owner";
   const title = useId();
@@ -50,18 +58,23 @@ export function Areas({ done }: { done?: () => void }) {
       </p>
       <div className="divide-y divide-line">
         {list.map((area) => (
-          <Toggle
-            key={area.id}
-            label={area.name}
-            hint={area.description}
-            detail={done ? undefined : area.hides}
-            checked={area.enabled}
-            disabled={!owner}
-            busy={update.isPending}
-            onChange={(enabled) => {
-              if (!update.isPending) update.mutate({ area: area.id, enabled });
-            }}
-          />
+          <div key={area.id}>
+            <Toggle
+              label={area.name}
+              hint={area.description}
+              detail={done ? undefined : area.hides}
+              checked={area.enabled}
+              disabled={!owner}
+              busy={update.isPending}
+              onChange={(enabled) => {
+                if (!update.isPending)
+                  update.mutate({ area: area.id, enabled });
+              }}
+            />
+            {owner && !done && area.slack && (
+              <SlackStatus health={area.slack} />
+            )}
+          </div>
         ))}
       </div>
       <FieldMessage>
@@ -75,5 +88,53 @@ export function Areas({ done }: { done?: () => void }) {
         </div>
       )}
     </section>
+  );
+}
+
+const slackDateTime = new Intl.DateTimeFormat("de-DE", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
+
+function SlackTime({ value }: { value: string | null }) {
+  return value ? (
+    <time dateTime={value}>{slackDateTime.format(new Date(value))}</time>
+  ) : (
+    "Noch nie"
+  );
+}
+
+function SlackStatus({
+  health,
+}: {
+  health: NonNullable<OpOutput<"area.list">[number]["slack"]>;
+}) {
+  const { configured, workspace, lastEventAt, lastReplyAt, lastProblem } =
+    health;
+  return (
+    <dl className="mb-3 grid gap-x-3 gap-y-1 text-meta text-text-2 grid-cols-[auto_1fr]">
+      <dt>Workspace</dt>
+      <dd>
+        {!configured ? "Nicht verbunden" : (workspace ?? "Noch nicht erkannt")}
+      </dd>
+      <dt>Letztes Ereignis</dt>
+      <dd>
+        <SlackTime value={lastEventAt} />
+      </dd>
+      <dt>Letzte Antwort</dt>
+      <dd>
+        <SlackTime value={lastReplyAt} />
+      </dd>
+      <dt>Letztes Problem</dt>
+      <dd>
+        {lastProblem ? (
+          <>
+            <SlackTime value={lastProblem.at} /> · {lastProblem.message}
+          </>
+        ) : (
+          "Keines erfasst"
+        )}
+      </dd>
+    </dl>
   );
 }

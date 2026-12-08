@@ -13,6 +13,9 @@ export class OpError extends Error {
 export function validation(message: string, hint?: string): never {
   throw new OpError("validation", message, hint);
 }
+export function maxLengthMessage(limit: number, length: number) {
+  return `Use at most ${limit} characters (received ${length})`;
+}
 export function forbidden(message: string, hint?: string): never {
   throw new OpError("forbidden", message, hint);
 }

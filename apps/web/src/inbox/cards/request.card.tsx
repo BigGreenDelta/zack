@@ -124,7 +124,7 @@ const date = new Intl.DateTimeFormat("de-DE", {
 const fullDate = (at: string) => date.format(new Date(at));
 
 function groupKey(item: InboxItem) {
-  return item.requestId ? `request:${item.requestId}` : null;
+  return item.requestId ? item.card : null;
 }
 
 function handoffLines(row: Request) {
@@ -150,7 +150,11 @@ function promptLines(row: Request) {
 function settledLines(row: Request) {
   return [
     row.closedAt ? text.settled.closed : "",
-    row.stoppedAt ? text.settled.stopped : "",
+    row.question.withdrawal
+      ? `Zurückgezogen von @${row.question.withdrawal.by} · ${row.question.withdrawal.reason}`
+      : row.stoppedAt
+        ? text.settled.stopped
+        : "",
     row.verdict ? text.verdicts[row.verdict] : "",
     row.question.multiple
       ? row.selections?.join(" · ")
@@ -289,7 +293,21 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   for (const item of rows) {
     if (!item.requestId) continue;
     const row = byId.get(item.requestId);
-    const key = `request:${item.requestId}`;
+    const key = item.card;
+    if (item.action === "withdrawn" || row?.question.withdrawal) {
+      cards.push({
+        key,
+        type: "request",
+        at: item.createdAt,
+        eyebrow: "Zurückgezogen",
+        title: row?.question.withdrawal
+          ? `Zurückgezogen · ${row.question.question} · @${row.question.withdrawal.by}: ${row.question.withdrawal.reason}`
+          : (item.title ?? "Zurückgezogen"),
+        options: [dismiss(item)],
+        items: [item],
+      });
+      continue;
+    }
     if (!row) {
       // Not loaded yet: the card is there, waiting for its text. Only a
       // request the server confirms is gone becomes a plain "Gesehen".
@@ -322,7 +340,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           key,
           type: "request",
           at: item.createdAt,
-          group: "noted",
           eyebrow: "Zurückgegeben",
           from: sender && { handle: sender.handle, kind: sender.kind },
           title: `Zurückgegeben · ${row.question.question} · ${row.answer ?? row.question.blocker}`,
@@ -675,16 +692,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     }
   }
 
-  // A card whose only option is to take note of it is a record, not a blocker.
-  for (const card of cards)
-    if (
-      card.options.length === 1 &&
-      !card.replies?.length &&
-      !card.facts &&
-      card.options[0].label === text.seen
-    )
-      card.group = "noted";
-
   // A request opened from a link that is no longer in the inbox: shown as it ended.
   const settled = focusId && !focusInStack ? byId.get(focusId) : undefined;
   if (settled)
@@ -694,7 +701,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: settled.createdAt,
       eyebrow: text.eyebrow.settled,
       from: { handle: settled.from, kind: "agent" },
-      title: settled.question.question,
+      group: settled.question.withdrawal ? "noted" : undefined,
+      title: settled.question.withdrawal
+        ? `Zurückgezogen · ${settled.question.question} · @${settled.question.withdrawal.by}: ${settled.question.withdrawal.reason}`
+        : settled.question.question,
       body: settledLines(settled).join("\n") || undefined,
       options: [
         {

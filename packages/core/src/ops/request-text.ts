@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { validation } from "../errors.ts";
+import { maxLengthMessage, validation } from "../errors.ts";
 
 // Reject obvious copied credentials before they reach any audited field.
 const credential =
@@ -20,12 +20,22 @@ export function requestText(value: string) {
   return value;
 }
 
+/** The same guard for agent-written task, comment and timeline text. */
+export function rejectCredential(value: string, field: string) {
+  if (credential.test(value))
+    validation(
+      `Possible credential in ${field}. Remove it; store it with the private credential field or secret.get and refer to it by name.`,
+    );
+}
+
 export function requestLine(max: number, description?: string) {
   const shape = z
     .string()
     .trim()
     .min(1)
-    .max(max)
+    .max(max, {
+      error: ({ input }) => `${maxLengthMessage(max, String(input).length)}.`,
+    })
     .regex(/^[^\r\n]+$/, "Use one line without line breaks.");
   return description ? shape.describe(description) : shape;
 }
