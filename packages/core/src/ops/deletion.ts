@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { readAreas } from "../areas.ts";
 import type { Blocker, NextCall } from "../contract.ts";
+import { requireRecordChange } from "../db/record-areas.ts";
 import { OpError } from "../errors.ts";
 import type { Entity, Row } from "../events.ts";
 import type { approvalPayload } from "./approval-action.ts";
@@ -56,6 +58,7 @@ export function blocked(
 export class Deletion {
   private removesRecords = false;
   private removalPrimary?: AuditPrimary;
+  private previewChecks: (() => Promise<void>)[] = [];
   private steps: (() => Promise<unknown>)[] = [];
   private result: DeletionResult;
 
@@ -97,6 +100,18 @@ export class Deletion {
     irreversible = false,
   ) {
     if (rows.length) this.removesRecords = true;
+    if (this.result.dryRun && rows.length)
+      this.previewChecks.push(async () => {
+        const areas = await readAreas(this.ctx.db);
+        for (const row of rows)
+          await requireRecordChange(
+            this.ctx.db,
+            async () => areas,
+            entity,
+            row,
+            null,
+          );
+      });
     const target = rows.find((row) => row.id === this.result.id);
     const first = target ?? rows[0];
     if (entity !== "doc_version" && first && (!this.removalPrimary || target))
@@ -112,6 +127,7 @@ export class Deletion {
   }
 
   async finish(summary: string, primary?: AuditPrimary) {
+    for (const check of this.previewChecks) await check();
     if (this.removesRecords && this.ctx.deletion) {
       const { operation, parameters } = this.ctx.deletion;
       const payload = {

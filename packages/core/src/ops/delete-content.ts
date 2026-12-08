@@ -388,7 +388,7 @@ const projectDelete = defineOp({
       counted("timeline entries", ids(timeline)),
       counted("time entries", ids(time)),
       counted("timesheet template rows", templateRefs),
-      ...projectDependencyCounts(portfolio),
+      ...(await projectDependencyCounts(ctx, portfolio)),
     ].filter(({ count }) => count > 0);
     if (!input.content && blockers.length)
       blocked("Choose what to do with the project's content.", blockers, [
@@ -757,7 +757,7 @@ const clientDelete = defineOp({
       },
     );
     plan.add("kept", "time_entry", ids(time));
-    for (const group of projectDependencyCounts(portfolio))
+    for (const group of await projectDependencyCounts(ctx, portfolio))
       plan.include("kept", group);
     plan.remove("client", [client], ({ name }) => name);
     return plan.finish(`Deleted client ${client.name}.`, {

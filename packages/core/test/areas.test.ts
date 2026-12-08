@@ -555,6 +555,14 @@ it.each([
           expect(
             await callOp(ctx(), "task.get", { id: task.num }),
           ).toMatchObject({ status: task.status });
+          // A task can already be in the trash when a workspace upgrades.
+          await database.db
+            .update(schema.task)
+            .set({ status: "trash" })
+            .where(eq(schema.task.id, task.id));
+          await expect(
+            callOp(ctx(), "task.delete", { id: task.num, dryRun: true }),
+          ).rejects.toMatchObject(disabledArea);
         },
       };
     },
