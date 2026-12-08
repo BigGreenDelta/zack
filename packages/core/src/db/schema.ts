@@ -165,6 +165,7 @@ export const entity = pgEnum("event_entity", [
   "file",
   "push_subscription",
   "agent_run",
+  "worker",
   "client",
   "time_settings",
   "time_week",
@@ -305,6 +306,13 @@ export const actor = pgTable(
   "actor",
   {
     id: id(),
+    workerDelivery: jsonb("worker_delivery").$type<{
+      mode: "webhook" | "slack";
+      destination: string;
+      slackUser?: string;
+    }>(),
+    runDefault: jsonb("run_default").$type<RunPreference>(),
+    workspaceRunDefault: jsonb("workspace_run_default").$type<RunPreference>(),
     createdAt: created(),
     kind: actorKind("kind").notNull(),
     handle: text("handle").notNull().unique(),
@@ -423,6 +431,14 @@ export const source = pgTable(
   },
   (t) => [index().on(t.projectId)],
 );
+export type RunPreference = {
+  agentId: string;
+  workerId?: string;
+  harness: string;
+  model?: string;
+  effort?: string;
+};
+
 export type Stand = {
   goal: string;
   done: string;
@@ -460,6 +476,8 @@ export const task = pgTable(
     creatorId: uuid("creator_id")
       .notNull()
       .references(() => actor.id),
+    uncertainRunId: uuid("uncertain_run_id"),
+    runPreference: jsonb("run_preference").$type<RunPreference>(),
     plannedOn: date("planned_on"),
     dueOn: date("due_on"),
     expiresAt: time("expires_at"),
@@ -497,6 +515,50 @@ export const task = pgTable(
     ),
   ],
 );
+export const worker = pgTable(
+  "worker",
+  {
+    id: id(),
+    createdAt: created(),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id),
+    machine: text("machine").notNull(),
+    platform: text("platform").notNull(),
+    harnesses: text("harnesses").array().notNull(),
+    capabilities: jsonb("capabilities")
+      .$type<Record<string, string[]>>()
+      .notNull()
+      .default({}),
+    updateProblems: text("update_problems")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
+    version: text("version").notNull(),
+    concurrency: integer("concurrency").notNull(),
+    dailyCap: integer("daily_cap").notNull(),
+    allowedDirectories: integer("allowed_directories").notNull(),
+    onlineSince: time("online_since").notNull(),
+    lastSeen: time("last_seen").notNull(),
+    state: text("state", { enum: ["ready", "paused", "disconnected"] })
+      .notNull()
+      .default("ready"),
+  },
+  (t) => [index().on(t.agentId)],
+);
+
+export const workerDelivery = pgTable("worker_delivery", {
+  id: id(),
+  scope: uuid("scope").notNull().unique(),
+  createdAt: created(),
+  taskId: uuid("task_id")
+    .notNull()
+    .references(() => task.id, { onDelete: "cascade" }),
+  attempt: integer("attempt").notNull().default(0),
+  nextAt: time("next_at").notNull(),
+  deliveredAt: time("delivered_at"),
+});
+
 // Leased execution owned by an agent actor and performed by a local runner.
 export const runExecutor = pgEnum("run_executor", ["t3", "claude", "codex"]);
 export const runState = pgEnum("run_state", [
@@ -521,7 +583,16 @@ export const agentRun = pgTable(
     scopeEventId: uuid("scope_event_id"),
     runner: text("runner").notNull(),
     executor: runExecutor("executor").notNull(),
+    workerId: uuid("worker_id").references(() => worker.id),
+    harness: text("harness"),
+    resumeAnswer: text("resume_answer"),
+    turnLeaseId: uuid("turn_lease_id"),
+    launchedAt: time("launched_at"),
+    finalMessage: text("final_message"),
+    outputTail: text("output_tail"),
     state: runState("state").notNull().default("running"),
+    providerRunId: text("provider_run_id"),
+    checkout: jsonb("checkout").$type<{ repo: string; baseCommit: string }>(),
     externalRef: text("external_ref"),
     leaseUntil: time("lease_until").notNull(),
     deadline: time("deadline").notNull(),
@@ -535,6 +606,7 @@ export const agentRun = pgTable(
   (t) => [
     index().on(t.taskId, t.createdAt),
     index().on(t.state, t.leaseUntil),
+    index().on(t.workerId, t.createdAt),
     uniqueIndex("agent_run_one_running_per_task")
       .on(t.taskId)
       .where(sql`${t.state} = 'running'`),
