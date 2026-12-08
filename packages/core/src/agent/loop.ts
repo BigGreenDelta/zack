@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/problem.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
@@ -993,6 +994,14 @@ export async function runAgentTurn(options: {
       );
     } catch (error) {
       if (options.signal?.aborted) continue;
+      // No key, credit or budget: the turn ends here as a finished turn with
+      // one plain sentence, keeping the cards and pending sources it has, so
+      // a delivery retry replays the answer instead of calling the model.
+      if (error instanceof AiUnavailable && error.persistent) {
+        repairMessages(messages);
+        messages.push({ role: "assistant", content: error.message });
+        return finish(error.message, false);
+      }
       throw error;
     }
     state.steps = steps + 1;

@@ -1,10 +1,10 @@
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { AiJob, AiTier } from "./jobs.ts";
 import { workspaceSettings } from "./models.ts";
 import { noticeOwners } from "./notice.ts";
-import { costMicros, priceOf, type TokenUsage } from "./prices.ts";
+import { costMicros, type TokenUsage } from "./prices.ts";
 
 /** Share of the budget after which the owner is told once per month. */
 export const softShare = 0.8;
@@ -43,13 +43,15 @@ export function budgetExhausted(spent: number, budgetCents: number) {
   return `Das KI-Budget für diesen Monat ist aufgebraucht (${dollars(spent)} von ${dollars(budgetCents * 10_000)}). Der Inhaber kann es in den Einstellungen erhöhen.`;
 }
 
-export type Reservation = { id: string; micros: number };
+/** A reserved call. `at` fixes its month for settlement and notices. */
+export type Reservation = { id: string; micros: number; at: Date };
 
 /**
  * Reserves the upper-bound cost of one call. Reservations are taken one at a
  * time under a lock, and a running call counts with its upper bound, so jobs
- * in parallel can never spend more than the budget together. Returns the
- * German reason when the budget does not cover the call.
+ * in parallel can never spend more than the budget together. The month is
+ * chosen once, under the lock (from the database clock unless a test passes
+ * `now`). Returns the German reason when the budget does not cover the call.
  */
 export async function reserve(
   db: Db,
@@ -66,80 +68,110 @@ export async function reserve(
     model: string;
     micros: number;
     sourceId?: string;
-    now: Date;
+    now?: Date;
   },
-): Promise<Reservation | { refused: string }> {
+): Promise<Reservation | { refused: string; at: Date }> {
   const outcome = await db.transaction(
-    async (tx): Promise<Reservation | { refused: string }> => {
+    async (tx): Promise<Reservation | { refused: string; at: Date }> => {
       await tx.execute(sql`select pg_advisory_xact_lock(60217010)`);
       const { aiBudgetCents } = await workspaceSettings(tx);
-      const spent = await spentThisMonth(tx, now);
+      const at = now ?? (await databaseNow(tx));
+      const spent = await spentThisMonth(tx, at);
       if (spent + micros > aiBudgetCents * 10_000)
-        return { refused: budgetExhausted(spent, aiBudgetCents) };
+        return { refused: budgetExhausted(spent, aiBudgetCents), at };
       const [row] = await tx
         .insert(s.aiUsage)
         .values({
-          at: now.toISOString(),
+          at: at.toISOString(),
           job,
           tier,
           model,
           costMicros: micros,
-          priceKnown: priceOf(model).known,
           sourceId,
         })
         .returning({ id: s.aiUsage.id });
-      return { id: row.id, micros };
+      return { id: row.id, micros, at };
     },
   );
-  if ("refused" in outcome) {
-    await tellOnce(db, now, "hard", outcome.refused);
-    return { refused: outcome.refused };
-  }
+  if ("refused" in outcome)
+    await tellOnce(db, outcome.at, "hard", outcome.refused);
   return outcome;
 }
 
-/** Replaces a reservation with what the call really cost. */
+/** The database clock; the settings row exists by now. */
+async function databaseNow(db: Db) {
+  const [row] = await db
+    .select({ now: sql<string>`now()::text` })
+    .from(s.workspaceSetting)
+    .limit(1);
+  return new Date(row?.now ?? Date.now());
+}
+
+/**
+ * Books a finished call. With a reply, its real cost. `released` when
+ * Anthropic answered with an error (nothing billed). `estimated` when the
+ * outcome is unknown (timeout, lost connection, cancellation): the upper
+ * bound stays booked, because the request may have been processed.
+ */
 export async function settle(
   db: Db,
   reservation: Reservation,
-  {
-    model,
-    usage,
-    batch = false,
-    failed = false,
-    now,
-  }: {
-    model: string;
-    usage?: TokenUsage;
-    batch?: boolean;
-    failed?: boolean;
-    now: Date;
-  },
+  outcome:
+    | { model: string; usage: TokenUsage }
+    | { status: "released" | "estimated" },
 ) {
-  const cost = usage ? costMicros(model, usage, batch) : 0;
+  const cost =
+    "usage" in outcome
+      ? costMicros(outcome.model, outcome.usage)
+      : outcome.status === "released"
+        ? 0
+        : reservation.micros;
   await db
     .update(s.aiUsage)
-    .set({
-      model,
-      status: failed ? "failed" : "done",
-      inputTokens: usage?.input_tokens ?? 0,
-      cacheReadTokens: usage?.cache_read_input_tokens ?? 0,
-      cacheWriteTokens: usage?.cache_creation_input_tokens ?? 0,
-      outputTokens: usage?.output_tokens ?? 0,
-      costMicros: cost,
-      priceKnown: priceOf(model).known,
-    })
+    .set(
+      "usage" in outcome
+        ? {
+            model: outcome.model,
+            status: "done",
+            inputTokens: outcome.usage.input_tokens,
+            cacheReadTokens: outcome.usage.cache_read_input_tokens ?? 0,
+            cacheWriteTokens: outcome.usage.cache_creation_input_tokens ?? 0,
+            outputTokens: outcome.usage.output_tokens,
+            costMicros: cost,
+          }
+        : { status: outcome.status, costMicros: cost },
+    )
     .where(eq(s.aiUsage.id, reservation.id));
   const { aiBudgetCents } = await workspaceSettings(db);
-  const spent = await spentThisMonth(db, now);
+  const spent = await spentThisMonth(db, reservation.at);
   if (aiBudgetCents > 0 && spent >= aiBudgetCents * 10_000 * softShare)
     await tellOnce(
       db,
-      now,
+      reservation.at,
       "soft",
       `Zack hat diesen Monat ${dollars(spent)} von ${dollars(aiBudgetCents * 10_000)} KI-Budget verbraucht. Danach laufen Auswertungen ohne KI weiter.`,
     );
   return cost;
+}
+
+/** Longer than any call can run (two-minute timeout, no SDK retries). */
+export const staleAfter = 60 * 60_000;
+
+/**
+ * Reservations a crashed process never settled: their outcome is unknown,
+ * so they stay booked at the upper bound. Runs on start and every minute
+ * with the source resume.
+ */
+export async function settleStale(db: Db, now = new Date()) {
+  await db
+    .update(s.aiUsage)
+    .set({ status: "estimated" })
+    .where(
+      and(
+        eq(s.aiUsage.status, "reserved"),
+        lt(s.aiUsage.at, new Date(now.getTime() - staleAfter).toISOString()),
+      ),
+    );
 }
 
 /** One notice per kind and month. */
@@ -176,12 +208,11 @@ export async function spendByJob(db: Db, now: Date) {
           Number,
         ),
       failed:
-        sql<number>`count(*) filter (where ${s.aiUsage.status} = 'failed')`.mapWith(
+        sql<number>`count(*) filter (where ${s.aiUsage.status} in ('released', 'estimated'))`.mapWith(
           Number,
         ),
       micros: sql<number>`sum(${s.aiUsage.costMicros})`.mapWith(Number),
       models: sql<string[]>`array_agg(distinct ${s.aiUsage.model})`,
-      unknownPrice: sql<boolean>`bool_or(not ${s.aiUsage.priceKnown})`,
     })
     .from(s.aiUsage)
     .where(gte(s.aiUsage.at, monthStart(now)))

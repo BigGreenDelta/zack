@@ -4,10 +4,11 @@ import {
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
+import { handToAgent } from "../ai/handoff.ts";
 import { createExtractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { createTranscriber } from "../ai/transcribe.ts";
-import { writeTransaction } from "../db/index.ts";
+import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import { getFile } from "../files.ts";
@@ -31,7 +32,9 @@ export async function processVoice(ctx: OpContext, source: Source) {
     patch: Partial<Source>,
     summary: string,
     generated?: { title: string; body: string | null },
+    handoff?: string,
   ) {
+    const afterCommit: ((db: Db) => Promise<void>)[] = [];
     const events = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
         .select()
@@ -73,6 +76,18 @@ export async function processVoice(ctx: OpContext, source: Source) {
           }
         }
       }
+      if (handoff) {
+        const [task] = await db
+          .select({ num: s.task.num })
+          .from(s.task)
+          .where(eq(s.task.sourceId, source.id));
+        await handToAgent(
+          { ...ctx, db, now, audit, afterCommit },
+          current,
+          handoff,
+          task,
+        );
+      }
       const meta = { ...current.meta };
       if (patch.status && patch.status !== "processing")
         delete meta.processingStartedAt;
@@ -81,6 +96,10 @@ export async function processVoice(ctx: OpContext, source: Source) {
       return audit.events;
     });
     if (events) ctx.bus?.publish(events);
+    for (const job of afterCommit)
+      void job(ctx.db).catch(() =>
+        console.error("Zack background job failed."),
+      );
     return events !== null;
   }
 
@@ -150,7 +169,12 @@ export async function processVoice(ctx: OpContext, source: Source) {
   } catch (error) {
     const message =
       error instanceof AiUnavailable ? error.message : summaryFailed;
-    await save({ status: "failed", error: message }, message);
+    await save(
+      { status: "failed", error: message },
+      message,
+      undefined,
+      error instanceof AiUnavailable && error.persistent ? message : undefined,
+    );
     return;
   }
   await save(

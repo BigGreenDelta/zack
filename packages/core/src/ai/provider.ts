@@ -7,14 +7,16 @@ export type ModelInfo = Pick<
   Partial<
     Pick<
       Anthropic.ModelInfo,
-      "line" | "lifecycle" | "deprecated_at" | "retires_at" | "capabilities"
+      | "line"
+      | "lifecycle"
+      | "deprecated_at"
+      | "retires_at"
+      | "capabilities"
+      | "max_input_tokens"
+      | "max_tokens"
     >
   >;
 export type CreateParams = Anthropic.MessageCreateParamsNonStreaming;
-export type BatchRequest = { custom_id: string; params: CreateParams };
-export type BatchResult =
-  | { custom_id: string; type: "succeeded"; message: Anthropic.Message }
-  | { custom_id: string; type: "errored" | "canceled" | "expired" };
 
 /**
  * The provider behind every model call. Tests use FakeAiProvider; nothing in
@@ -26,29 +28,24 @@ export interface AiProvider {
     params: CreateParams,
     signal?: AbortSignal,
   ): Promise<Anthropic.Message>;
-  /** Submits a batch and resolves when it has ended (Batch API, half price). */
-  batch?(
-    requests: BatchRequest[],
-    signal?: AbortSignal,
-  ): Promise<BatchResult[]>;
 }
 
 export class AnthropicProvider implements AiProvider {
   private client: Anthropic;
   constructor(
     apiKey: string,
-    options: { timeout?: number; maxRetries?: number } = {},
+    options: { timeout?: number } = {},
     fetch?: typeof globalThis.fetch,
   ) {
     this.client = new Anthropic({
       apiKey,
       timeout: options.timeout ?? 120_000,
-      maxRetries: options.maxRetries ?? 2,
       logLevel: "off",
       fetch,
     });
   }
 
+  /** Free to call, so the SDK may retry it. */
   async listModels() {
     const models: ModelInfo[] = [];
     for await (const model of this.client.models.list({ limit: 100 }))
@@ -56,35 +53,12 @@ export class AnthropicProvider implements AiProvider {
     return models;
   }
 
+  /**
+   * Billable: never retried by the SDK, so one reservation covers exactly one
+   * request. callModel decides about a second attempt.
+   */
   create(params: CreateParams, signal?: AbortSignal) {
-    return this.client.messages.create(params, { signal });
-  }
-
-  async batch(requests: BatchRequest[], signal?: AbortSignal) {
-    let batch = await this.client.messages.batches.create(
-      { requests },
-      { signal },
-    );
-    for (let wait = 5_000; batch.processing_status !== "ended"; ) {
-      await new Promise((resolve) => setTimeout(resolve, wait));
-      signal?.throwIfAborted();
-      wait = Math.min(wait * 2, 60_000);
-      batch = await this.client.messages.batches.retrieve(batch.id);
-    }
-    const results: BatchResult[] = [];
-    for await (const entry of await this.client.messages.batches.results(
-      batch.id,
-    ))
-      results.push(
-        entry.result.type === "succeeded"
-          ? {
-              custom_id: entry.custom_id,
-              type: "succeeded",
-              message: entry.result.message,
-            }
-          : { custom_id: entry.custom_id, type: entry.result.type },
-      );
-    return results;
+    return this.client.messages.create(params, { signal, maxRetries: 0 });
   }
 }
 

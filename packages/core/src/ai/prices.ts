@@ -3,9 +3,9 @@
  * report prices, so they live here, in one place.
  *
  * Source: https://platform.claude.com/docs/en/about-claude/pricing, read
- * 2026-12-08. Batch requests cost half of every rate. A model that is not in
- * this table is billed against the budget at `unknownPrice`, the most
- * expensive generally available rate, so a new model can never overspend.
+ * 2026-12-08. A model that is not in this table is never used: without a
+ * price the budget cannot bound a call. Requests may only use the 5-minute
+ * cache; the 1-hour cache costs more and is refused before the call.
  */
 export type Price = {
   input: number;
@@ -39,17 +39,8 @@ export const prices: Record<string, Price> = {
   "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
 };
 
-/** Claude Fable 5.1 rates: the most expensive generally available model. */
-export const unknownPrice: Price = {
-  input: 10,
-  output: 50,
-  cacheRead: 1,
-  cacheWrite: 12.5,
-};
-
-export function priceOf(model: string) {
-  const known = prices[model] ?? prices[model.replace(/-\d{8}$/u, "")];
-  return { price: known ?? unknownPrice, known: !!known };
+export function priceOf(model: string): Price | undefined {
+  return prices[model] ?? prices[model.replace(/-\d{8}$/u, "")];
 }
 
 export type TokenUsage = {
@@ -59,9 +50,15 @@ export type TokenUsage = {
   cache_creation_input_tokens?: number | null;
 };
 
+function known(model: string) {
+  const price = priceOf(model);
+  if (!price) throw new Error(`No price for ${model}.`);
+  return price;
+}
+
 /** Cost of one call in millionths of a dollar, rounded up. */
-export function costMicros(model: string, usage: TokenUsage, batch = false) {
-  const { price } = priceOf(model);
+export function costMicros(model: string, usage: TokenUsage) {
+  const price = known(model);
   const read = usage.cache_read_input_tokens ?? 0;
   const write = usage.cache_creation_input_tokens ?? 0;
   const prompt = usage.input_tokens + read + write;
@@ -74,25 +71,33 @@ export function costMicros(model: string, usage: TokenUsage, batch = false) {
     usage.output_tokens * rate.output +
     read * rate.cacheRead +
     write * rate.cacheWrite;
-  return Math.ceil(batch ? micros / 2 : micros);
+  return Math.ceil(micros);
 }
 
 /**
- * Upper bound for a call before it runs: every input byte counted as a token
- * written to the cache, and the whole output cap used.
+ * Tokens the API adds to a request on its own: the tool-use system prompt and
+ * the structured-output grammar. Generous on purpose.
+ */
+export const requestOverheadTokens = 4_000;
+
+/**
+ * Upper bound for a call before it runs: every byte of the serialised request
+ * (system, messages, tools, output schema) counted as one token written to
+ * the cache, plus the overhead, and the whole output cap used. A token is
+ * never shorter than one byte, so this never undercounts.
  */
 export function maxCostMicros(
   model: string,
-  inputBytes: number,
+  requestBytes: number,
   maxTokens: number,
 ) {
-  const { price } = priceOf(model);
+  const price = known(model);
+  const input = requestBytes + requestOverheadTokens;
   const rate =
-    price.long && price.longAbove && inputBytes > price.longAbove
+    price.long && price.longAbove && input > price.longAbove
       ? price.long
       : price;
   return Math.ceil(
-    inputBytes * Math.max(rate.input, rate.cacheWrite) +
-      maxTokens * rate.output,
+    input * Math.max(rate.input, rate.cacheWrite) + maxTokens * rate.output,
   );
 }

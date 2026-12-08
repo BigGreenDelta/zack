@@ -12,12 +12,14 @@ export function modelEntry(
     effort = true,
     lifecycle = "active",
     retiresAt = null,
+    maxInput = 1_000_000,
   }: {
     displayName?: string;
     thinking?: Thinking[];
     effort?: boolean;
     lifecycle?: "active" | "deprecated" | "retired";
     retiresAt?: string | null;
+    maxInput?: number;
   } = {},
 ): ModelInfo {
   const flag = (type: Thinking) => ({ supported: thinking.includes(type) });
@@ -29,6 +31,8 @@ export function modelEntry(
     lifecycle,
     deprecated_at: lifecycle === "active" ? null : createdAt,
     retires_at: retiresAt,
+    max_input_tokens: maxInput,
+    max_tokens: 128_000,
     capabilities: {
       structured_outputs: { supported: true },
       effort: { supported: effort, low: { supported: effort } },

@@ -10,10 +10,11 @@ import {
   allTiers,
   displayName,
   pinnedModels,
-  resolveTier,
+  refreshTiers,
   tierLabels,
   workspaceSettings,
 } from "../ai/models.ts";
+import { priceOf } from "../ai/prices.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { problemText } from "../ai/run.ts";
 import * as s from "../db/schema.ts";
@@ -70,7 +71,6 @@ async function usage(ctx: RunContext) {
         failed: spend?.failed ?? 0,
         spentUsd: usd(spend?.micros ?? 0),
         models: spend?.models ?? [],
-        unknownPrice: spend?.unknownPrice ?? false,
       };
     }),
   };
@@ -79,10 +79,13 @@ async function usage(ctx: RunContext) {
 const aiUsage = defineOp({
   name: "ai.usage",
   summary:
-    "Show background model use: this month's budget and spend per job, the model each tier uses, when models were last resolved, and any provider problem.",
+    "Owner only. Show background model use: this month's budget and spend per job, the model each tier uses, when models were last resolved, and any provider problem.",
   kind: "read",
   input: z.strictObject({}),
-  handler: (ctx) => usage(ctx),
+  handler: (ctx) => {
+    owner(ctx);
+    return usage(ctx);
+  },
 });
 
 // A function, not a shared schema: a reused schema becomes a $defs
@@ -122,34 +125,23 @@ const aiConfigure = defineOp({
     refresh: z
       .boolean()
       .optional()
-      .describe("Ask the Models API for the newest models now."),
+      .describe("Ask the Models API again on the next call."),
   }),
+  // No network here: the handler runs inside the workspace write lock. Pins
+  // must be in the price table; `refresh` only marks the tiers stale.
   async handler(ctx, { budgetUsd, tiers, refresh }) {
     owner(ctx);
     const settings = await workspaceSettings(ctx.db);
-    const provider = aiProvider();
     const pins = { ...settings.aiTierModels };
-    if (tiers) {
-      const wanted = Object.values(tiers).filter(
-        (id): id is string => typeof id === "string",
-      );
-      if (wanted.length && provider) {
-        const known = await provider.listModels().catch(() => undefined);
-        for (const id of wanted)
-          if (
-            known &&
-            !known.some(
-              (model) => model.id === id && model.lifecycle !== "retired",
-            )
-          )
-            validation(
-              `Das Modell ${id} kennt Anthropic für diesen Schlüssel nicht.`,
-            );
-      }
-      for (const tier of allTiers) {
-        const value = tiers[tier];
-        if (value === null) delete pins[tier];
-        else if (value !== undefined) pins[tier] = value;
+    for (const tier of allTiers) {
+      const value = tiers?.[tier];
+      if (value === null) delete pins[tier];
+      else if (value !== undefined) {
+        if (!priceOf(value))
+          validation(
+            `Für ${value} kennt Zack keinen Preis. Wähle ein Modell aus der Preistabelle, zum Beispiel ${pinnedModels[tier]}.`,
+          );
+        pins[tier] = value;
       }
     }
     if (budgetUsd !== undefined || tiers) {
@@ -165,9 +157,7 @@ const aiConfigure = defineOp({
       });
       await ctx.audit.flush("KI-Einstellungen geändert.");
     }
-    if (refresh)
-      for (const tier of allTiers)
-        await resolveTier(ctx.db, provider, tier, ctx.now, { force: true });
+    if (refresh) await refreshTiers(ctx.db);
     return usage(ctx);
   },
 });

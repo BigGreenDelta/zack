@@ -1,7 +1,14 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { callOp, createDb, EventBus, resumeSources, schema } from "@zack/core";
+import {
+  callOp,
+  createDb,
+  EventBus,
+  resumeSources,
+  schema,
+  settleStale,
+} from "@zack/core";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { slackConfig } from "./slack/config";
@@ -29,6 +36,10 @@ function createRuntime() {
   let slackTimer: ReturnType<typeof setInterval> | undefined;
   const ready = connection.migrate(folder).then(() => {
     const resume = () => {
+      // Reservations a crashed process left open stay booked (unknown outcome).
+      void settleStale(db).catch(() =>
+        console.error("Could not settle open AI reservations."),
+      );
       void resumeSources({ db, bus }).catch(() =>
         console.error("Could not resume Zack source extraction."),
       );

@@ -16,8 +16,6 @@ export type AiJobSpec = {
   effort: Effort;
   /** Output cap per call. */
   maxTokens: number;
-  /** Nobody waits for the result: the job may go through the Batch API. */
-  batch?: boolean;
   /** Why the job is not on the fast tier, when it is not. */
   why?: string;
 };
@@ -54,28 +52,24 @@ export const aiJobs = {
     label: "Wiki: Stand einer Seite auffrischen",
     effort: "low",
     maxTokens: 3_000,
-    batch: true,
   },
   "memory.merge": {
     tier: "fast",
     label: "Wiki: Zusammenlegen vorschlagen",
     effort: "low",
     maxTokens: 3_000,
-    batch: true,
   },
   "memory.playbook": {
     tier: "fast",
     label: "Wiki: Playbook übernehmen",
     effort: "low",
     maxTokens: 3_000,
-    batch: true,
   },
   "memory.intake": {
     tier: "fast",
     label: "Wiki: Altwissen einsortieren",
     effort: "low",
     maxTokens: 4_000,
-    batch: true,
   },
   "meeting.summary": {
     tier: "fast",
@@ -101,7 +95,6 @@ export const aiJobs = {
     label: "Meetings: Briefing vorab",
     effort: "low",
     maxTokens: 2_000,
-    batch: true,
   },
 } as const satisfies Record<string, AiJobSpec>;
 

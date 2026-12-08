@@ -35,8 +35,13 @@ const groups = {
   link: "Portfolio connections",
   win: "Portfolio proof points",
   routine: "Recurring tasks and run evidence",
-  ai: "Background AI: budget, spend per job, model per tier",
 };
+
+/**
+ * Namespaces only the owner uses, through REST or the CLI. They never become
+ * an MCP or chat-agent tool, so they cost agents no context.
+ */
+const ownerSurfaces = new Set(["ai"]);
 
 function address(name: string) {
   const [namespace, ...parts] = name.split(".");
@@ -270,7 +275,8 @@ export function groupedTools(
   const descriptions = new Map<string, string>(Object.entries(groups));
   for (const op of manifest) {
     const [group] = address(op.name);
-    if (!descriptions.has(group)) descriptions.set(group, group);
+    if (!descriptions.has(group) && !ownerSurfaces.has(group))
+      descriptions.set(group, group);
   }
   for (const [group, description] of descriptions) {
     const actions = new Map(

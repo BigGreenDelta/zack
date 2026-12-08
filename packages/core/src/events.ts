@@ -466,6 +466,11 @@ export function publicSnapshot(value: s.Snapshot | null, money = false) {
     importRateCents: _importRate,
     importCostRateCents: _importCost,
     invoiceAmountCents: _invoiceAmount,
+    aiBudgetCents: _aiBudget,
+    aiTierModels: _aiPins,
+    aiNotices: _aiNotices,
+    aiProblem: _aiProblem,
+    aiProblemAt: _aiProblemAt,
     ...visible
   } = data;
   return visible;

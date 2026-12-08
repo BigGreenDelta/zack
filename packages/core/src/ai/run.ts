@@ -4,16 +4,14 @@ import { eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { type Reservation, reserve, settle } from "./budget.ts";
+import { reserve, settle } from "./budget.ts";
 import { type AiJob, aiJobs } from "./jobs.ts";
-import { pinnedModels, rejectModel, resolveTier } from "./models.ts";
-import { maxCostMicros } from "./prices.ts";
-import {
-  type AiProvider,
-  aiProvider,
-  type BatchRequest,
-  type CreateParams,
-} from "./provider.ts";
+import { resolveTier } from "./models.ts";
+import { maxCostMicros, priceOf } from "./prices.ts";
+import { AiUnavailable, problemText } from "./problem.ts";
+import { type AiProvider, aiProvider, type CreateParams } from "./provider.ts";
+
+export { type AiProblem, AiUnavailable, problemText } from "./problem.ts";
 
 export type AiContext = {
   db: Db;
@@ -23,45 +21,6 @@ export type AiContext = {
   signal?: AbortSignal;
   /** The source the call works on, for the ledger. */
   sourceId?: string;
-};
-
-/**
- * Why a job ran without a model. `persistent` problems (no key, invalid key,
- * no credit, budget spent) will not go away by retrying soon: callers degrade
- * to what they do without a model.
- */
-export type AiProblem =
-  | "no_key"
-  | "invalid_key"
-  | "no_credit"
-  | "budget"
-  | "outage"
-  | "refused"
-  | "invalid_output";
-export class AiUnavailable extends Error {
-  constructor(
-    readonly problem: AiProblem,
-    message: string,
-  ) {
-    super(message);
-  }
-  get persistent() {
-    return ["no_key", "invalid_key", "no_credit", "budget"].includes(
-      this.problem,
-    );
-  }
-}
-export const problemText: Record<Exclude<AiProblem, "budget">, string> = {
-  no_key:
-    "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
-  invalid_key:
-    "Der KI-Schlüssel wird von Anthropic abgelehnt. Hinterlege einen gültigen ANTHROPIC_API_KEY.",
-  no_credit:
-    "Das Anthropic-Guthaben ist aufgebraucht. Lade es in der Anthropic Console auf.",
-  outage:
-    "Anthropic ist gerade nicht erreichbar. Versuch es später noch einmal.",
-  refused: "Die KI hat diese Auswertung abgelehnt.",
-  invalid_output: "Die KI hat kein gültiges Ergebnis geliefert.",
 };
 
 /**
@@ -77,32 +36,46 @@ const bytes = (value: unknown) =>
     "utf8",
   );
 
-function classify(error: unknown): AiUnavailable | "not_drop_in" | undefined {
-  if (error instanceof Anthropic.APIUserAbortError) return undefined;
-  if (
-    error instanceof Anthropic.AuthenticationError ||
-    error instanceof Anthropic.PermissionDeniedError
-  )
-    return new AiUnavailable("invalid_key", problemText.invalid_key);
-  if (
-    error instanceof Anthropic.PaymentRequiredError ||
-    (error instanceof Anthropic.BadRequestError &&
-      (error.type === "billing_error" || /credit balance/i.test(error.message)))
-  )
-    return new AiUnavailable("no_credit", problemText.no_credit);
-  if (
-    error instanceof Anthropic.NotFoundError ||
-    error instanceof Anthropic.BadRequestError
-  )
-    return "not_drop_in";
-  if (
-    error instanceof Anthropic.RateLimitError ||
-    error instanceof Anthropic.InternalServerError ||
-    error instanceof Anthropic.APIConnectionError ||
-    (error instanceof Anthropic.APIError && (error.status ?? 500) >= 500)
-  )
-    return new AiUnavailable("outage", problemText.outage);
-  return undefined;
+/**
+ * What a failed call means. Anthropic answering with an error status is a
+ * definite outcome: nothing was billed, the reservation is released. No
+ * answer at all (timeout, lost connection, cancellation, anything else) is
+ * unknown: the request may have been processed, so its upper bound stays
+ * booked. Every path ends in one German sentence; raw provider errors never
+ * reach a caller.
+ */
+function classify(error: unknown): {
+  outcome: "released" | "estimated";
+  problem: AiUnavailable;
+  retry: boolean;
+} {
+  if (error instanceof Anthropic.APIError && typeof error.status === "number") {
+    const status = error.status;
+    const problem =
+      status === 401 || status === 403
+        ? new AiUnavailable("invalid_key", problemText.invalid_key)
+        : status === 402 ||
+            error.type === "billing_error" ||
+            /credit balance/i.test(error.message)
+          ? new AiUnavailable("no_credit", problemText.no_credit)
+          : status === 429 || status >= 500
+            ? new AiUnavailable("outage", problemText.outage)
+            : new AiUnavailable("failed", problemText.failed);
+    return {
+      outcome: "released",
+      problem,
+      retry: problem.problem === "outage",
+    };
+  }
+  return {
+    outcome: "estimated",
+    problem:
+      error instanceof Anthropic.APIConnectionError &&
+      !(error instanceof Anthropic.APIUserAbortError)
+        ? new AiUnavailable("outage", problemText.outage)
+        : new AiUnavailable("failed", problemText.failed),
+    retry: false,
+  };
 }
 
 async function setProblem(db: Db, text: string | null, at: Date) {
@@ -121,10 +94,28 @@ export type CallParams = Omit<CreateParams, "model" | "max_tokens"> & {
 };
 
 /**
+ * Only requests the estimator can bound: custom tools (no server tools,
+ * which bill on their own), the 5-minute cache only. A violation is a bug in
+ * Zack, not a provider problem.
+ */
+function checkBounded(request: CreateParams) {
+  for (const tool of request.tools ?? [])
+    if (!("input_schema" in tool))
+      throw new Error("Server tools cannot be budgeted.");
+  if (/"ttl":"1h"/u.test(JSON.stringify(request)))
+    throw new Error("The 1-hour cache cannot be budgeted.");
+}
+
+/** The pause before the one retry of an overloaded call; tests shorten it. */
+export const retryPause = { ms: 2_000 };
+const pause = () =>
+  new Promise((resolve) => setTimeout(resolve, retryPause.ms));
+
+/**
  * One model call for a job: resolves the tier's model, reserves the budget,
- * calls, books the real cost and turns provider failures into one German
- * sentence. A model the API refuses as not drop-in is set aside for its tier
- * and the call runs once more on the pinned model.
+ * calls once (the SDK never retries a billable request), books the outcome
+ * and turns every failure into one German sentence. An overloaded or
+ * rate-limited answer is tried once more under a new reservation.
  */
 export async function callModel(
   ai: AiContext,
@@ -133,16 +124,24 @@ export async function callModel(
 ): Promise<{ reply: Anthropic.Message; model: string; micros: number }> {
   const spec = aiJobs[job];
   const provider = ai.provider === undefined ? aiProvider() : ai.provider;
-  if (!provider) {
-    await setProblem(ai.db, problemText.no_key, now(ai));
-    throw new AiUnavailable("no_key", problemText.no_key);
+  const fail = async (problem: AiUnavailable) => {
+    await setProblem(ai.db, problem.message, now(ai));
+    return problem;
+  };
+  if (!provider)
+    throw await fail(new AiUnavailable("no_key", problemText.no_key));
+  let model: string;
+  try {
+    ({ model } = await resolveTier(ai.db, provider, spec.tier, now(ai)));
+  } catch (error) {
+    throw await fail(
+      error instanceof AiUnavailable
+        ? error
+        : new AiUnavailable("failed", problemText.failed),
+    );
   }
-  let { model, origin } = await resolveTier(
-    ai.db,
-    provider,
-    spec.tier,
-    now(ai),
-  );
+  if (!priceOf(model))
+    throw await fail(new AiUnavailable("no_model", problemText.no_model));
   for (let attempt = 0; ; attempt++) {
     const params = build(model);
     const request: CreateParams = {
@@ -151,62 +150,45 @@ export async function callModel(
       max_tokens: params.max_tokens ?? spec.maxTokens,
       output_config: { effort: spec.effort, ...params.output_config },
     };
-    const reservation: Reservation | { refused: string } = await reserve(
-      ai.db,
-      {
-        job,
-        tier: spec.tier,
-        model,
-        micros: maxCostMicros(
-          model,
-          bytes(request.system ?? "") +
-            bytes(request.messages) +
-            bytes(request.tools ?? []),
-          request.max_tokens,
-        ),
-        sourceId: ai.sourceId,
-        now: now(ai),
-      },
-    );
-    if ("refused" in reservation) {
-      await setProblem(ai.db, reservation.refused, now(ai));
-      throw new AiUnavailable("budget", reservation.refused);
-    }
+    checkBounded(request);
+    const reservation = await reserve(ai.db, {
+      job,
+      tier: spec.tier,
+      model,
+      micros: maxCostMicros(model, bytes(request), request.max_tokens),
+      sourceId: ai.sourceId,
+      now: ai.now?.(),
+    });
+    if ("refused" in reservation)
+      throw await fail(new AiUnavailable("budget", reservation.refused));
     let reply: Anthropic.Message;
     try {
       reply = await provider.create(request, ai.signal);
     } catch (error) {
-      await settle(ai.db, reservation, { model, failed: true, now: now(ai) });
-      const kind = classify(error);
-      if (
-        kind === "not_drop_in" &&
-        attempt === 0 &&
-        origin === "api" &&
-        model !== pinnedModels[spec.tier]
-      ) {
-        await rejectModel(ai.db, spec.tier, model);
-        model = pinnedModels[spec.tier];
-        origin = "pinned";
+      const { outcome, problem, retry } = classify(error);
+      await settle(ai.db, reservation, { status: outcome });
+      if (retry && attempt === 0 && !ai.signal?.aborted) {
+        await pause();
         continue;
       }
-      if (kind instanceof AiUnavailable) {
-        await setProblem(ai.db, kind.message, now(ai));
-        throw kind;
-      }
-      throw error;
+      throw await fail(problem);
     }
     const micros = await settle(ai.db, reservation, {
       model,
       usage: reply.usage,
-      now: now(ai),
     });
     await setProblem(ai.db, null, now(ai));
     return { reply, model, micros };
   }
 }
 
-function wrap(data: unknown) {
-  return `<data>\n${typeof data === "string" ? data : JSON.stringify(data)}\n</data>`;
+/**
+ * Wraps material in <data>. Text that contains the delimiter itself cannot
+ * close or reopen the block: its "<" becomes "‹".
+ */
+export function wrap(data: unknown) {
+  const text = typeof data === "string" ? data : JSON.stringify(data);
+  return `<data>\n${text.replace(/<(\s*\/?\s*data\b)/giu, "‹$1")}\n</data>`;
 }
 
 /**
@@ -263,9 +245,9 @@ export async function runJob<S extends z.ZodType>(
 }
 
 /**
- * Runs many items of a job nobody waits for through the Batch API at half
- * price, when the provider offers it; otherwise one call after another.
- * Each result is validated like `runJob`; an item that fails is undefined.
+ * Runs a job over many items, one after another, each validated like
+ * `runJob`; an item that fails is undefined. A problem that will not go away
+ * by retrying (no key, credit or budget) stops the whole run.
  */
 export async function runJobBatch<S extends z.ZodType>(
   ai: AiContext,
@@ -276,102 +258,16 @@ export async function runJobBatch<S extends z.ZodType>(
     schema,
   }: { instructions: string; items: unknown[]; schema: S },
 ): Promise<(z.output<S> | undefined)[]> {
-  const spec = aiJobs[job];
-  const provider = ai.provider === undefined ? aiProvider() : ai.provider;
-  if (!("batch" in spec) || !spec.batch || !provider?.batch || items.length < 2)
-    return Promise.all(
-      items.map((data) =>
-        runJob(ai, job, { instructions, data, schema }).then(
-          ({ value }) => value,
-          (error) => {
-            if (error instanceof AiUnavailable && error.persistent) throw error;
-            return undefined;
-          },
-        ),
+  const values: (z.output<S> | undefined)[] = [];
+  for (const data of items)
+    values.push(
+      await runJob(ai, job, { instructions, data, schema }).then(
+        ({ value }) => value,
+        (error) => {
+          if (error instanceof AiUnavailable && error.persistent) throw error;
+          return undefined;
+        },
       ),
     );
-  const { model } = await resolveTier(ai.db, provider, spec.tier, now(ai));
-  const format = zodOutputFormat(schema);
-  const system: CreateParams["system"] = [
-    {
-      type: "text",
-      text: `${instructions}\n\n${dataRule}`,
-      cache_control: { type: "ephemeral" },
-    },
-  ];
-  const requests: BatchRequest[] = items.map((data, index) => ({
-    custom_id: `item-${index}`,
-    params: {
-      model,
-      max_tokens: spec.maxTokens,
-      system,
-      output_config: { effort: spec.effort, format },
-      messages: [{ role: "user", content: wrap(data) }],
-    },
-  }));
-  const reservations: Reservation[] = [];
-  for (const request of requests) {
-    const reservation = await reserve(ai.db, {
-      job,
-      tier: spec.tier,
-      model,
-      micros: Math.ceil(
-        maxCostMicros(
-          model,
-          bytes(system) + bytes(request.params.messages),
-          spec.maxTokens,
-        ) / 2,
-      ),
-      sourceId: ai.sourceId,
-      now: now(ai),
-    });
-    if ("refused" in reservation) {
-      for (const taken of reservations)
-        await settle(ai.db, taken, { model, failed: true, now: now(ai) });
-      throw new AiUnavailable("budget", reservation.refused);
-    }
-    reservations.push(reservation);
-  }
-  let results: Awaited<ReturnType<NonNullable<AiProvider["batch"]>>>;
-  try {
-    results = await provider.batch(requests, ai.signal);
-  } catch (error) {
-    for (const taken of reservations)
-      await settle(ai.db, taken, { model, failed: true, now: now(ai) });
-    const kind = classify(error);
-    if (kind instanceof AiUnavailable) {
-      await setProblem(ai.db, kind.message, now(ai));
-      throw kind;
-    }
-    throw error;
-  }
-  const byId = new Map(results.map((result) => [result.custom_id, result]));
-  const values: (z.output<S> | undefined)[] = [];
-  for (const [index, reservation] of reservations.entries()) {
-    const result = byId.get(`item-${index}`);
-    if (result?.type !== "succeeded") {
-      await settle(ai.db, reservation, { model, failed: true, now: now(ai) });
-      values.push(undefined);
-      continue;
-    }
-    await settle(ai.db, reservation, {
-      model,
-      usage: result.message.usage,
-      batch: true,
-      now: now(ai),
-    });
-    const text = result.message.content
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("");
-    const parsed = (() => {
-      try {
-        return schema.safeParse(JSON.parse(text));
-      } catch {
-        return undefined;
-      }
-    })();
-    values.push(parsed?.success ? parsed.data : undefined);
-  }
-  await setProblem(ai.db, null, now(ai));
   return values;
 }

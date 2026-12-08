@@ -1541,8 +1541,6 @@ export const aiTier = pgTable("ai_tier", {
   origin: text("origin").$type<"api" | "pinned" | "override">().notNull(),
   resolvedAt: time("resolved_at").notNull(),
   checkedAt: time("checked_at").notNull(),
-  // Models the API rejected as not drop-in; never chosen again for this tier.
-  rejected: text("rejected").array().notNull().default(sql`ARRAY[]::text[]`),
 });
 export const aiUsage = pgTable(
   "ai_usage",
@@ -1552,9 +1550,11 @@ export const aiUsage = pgTable(
     job: text("job").notNull(),
     tier: text("tier").$type<AiTierName>().notNull(),
     model: text("model").notNull(),
-    // reserved: the call is running and its upper-bound cost counts against the budget.
+    // reserved: running, its upper bound counts. done: the real cost.
+    // released: Anthropic answered with an error, nothing billed.
+    // estimated: the outcome is unknown (no answer, crash), the upper bound stays booked.
     status: text("status")
-      .$type<"reserved" | "done" | "failed">()
+      .$type<"reserved" | "done" | "released" | "estimated">()
       .notNull()
       .default("reserved"),
     inputTokens: integer("input_tokens").notNull().default(0),
@@ -1563,11 +1563,9 @@ export const aiUsage = pgTable(
     outputTokens: integer("output_tokens").notNull().default(0),
     // Millionths of a US dollar.
     costMicros: bigint("cost_micros", { mode: "number" }).notNull(),
-    // The price came from the conservative fallback, not the price table.
-    priceKnown: boolean("price_known").notNull().default(true),
     sourceId: uuid("source_id").references(() => source.id, {
       onDelete: "set null",
     }),
   },
-  (t) => [index().on(t.at), index().on(t.job, t.at)],
+  (t) => [index().on(t.at), index().on(t.job, t.at), index().on(t.status)],
 );

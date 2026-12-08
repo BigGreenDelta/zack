@@ -1,3 +1,4 @@
+export { settleStale } from "./ai/budget.ts";
 export type {
   ExtractionInput,
   ExtractionResult,

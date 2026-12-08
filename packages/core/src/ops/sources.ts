@@ -19,6 +19,7 @@ import {
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
+import { handToAgent } from "../ai/handoff.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { audioFormat } from "../audio.ts";
@@ -567,48 +568,6 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
       );
   }
-}
-
-/**
- * Without a model (no key, no credit, budget spent) the source stays stored
- * and a connected agent gets one task to read it and propose the drafts
- * itself. Its drafts pass the same guards as any agent's.
- */
-async function handToAgent(run: RunContext, source: Source, reason: string) {
-  const title = `Quelle „${Array.from(source.title).slice(0, 50).join("")}“ auswerten`;
-  const [existing] = await run.db
-    .select({ id: s.task.id })
-    .from(s.task)
-    .where(
-      and(
-        eq(s.task.sourceId, source.id),
-        eq(s.task.title, title),
-        sql`${s.task.status} not in ('done', 'trash')`,
-      ),
-    )
-    .limit(1);
-  if (existing) return;
-  const [project] = source.projectId
-    ? await run.db
-        .select({ slug: s.project.slug })
-        .from(s.project)
-        .where(eq(s.project.id, source.projectId))
-    : [];
-  // Agents' task bodies allow two sentences: the cause and the instruction.
-  // The full sentence stays on the source.
-  const cause = reason.split(/(?<=[.!?])\s+/u)[0];
-  await createTask(
-    run,
-    {
-      title,
-      body: `${cause} Lies sie mit source.get und lege belegte Entwürfe an.`,
-      project: project?.slug,
-      assignee: null,
-      weight: "easy",
-    },
-    { id: source.id, draft: false },
-  );
-  await run.audit.flush("Auswertung an einen Agenten übergeben.");
 }
 
 function enqueue(ctx: RunContext, source: Source, actor = ctx.actor) {
