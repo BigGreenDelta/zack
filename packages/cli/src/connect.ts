@@ -281,6 +281,10 @@ async function pairWithCode(url: string, code: string, name: string) {
   return connected;
 }
 
+/** The profile an agent connects in when \`name\` holds a person's sign-in. */
+export const agentProfile = (name: string) =>
+  name === "default" ? "agent" : `${name.slice(0, 58)}-agent`;
+
 export const humanLine = (link: string) =>
   `Bitte bestätige mich in Zack: ${link}`;
 
@@ -315,13 +319,17 @@ export async function login(options: {
   const personal =
     !!process.env.ZACK_TOKEN || !!process.env.ZACK_TOKEN_FILE || !!saved.token;
   if (personal || (existing && !existing.actor.connection?.id)) {
-    if (profile() === "default") {
-      process.env.ZACK_PROFILE = "agent";
-      delete process.env.ZACK_TOKEN;
-      delete process.env.ZACK_TOKEN_FILE;
-      saved = await readProfile();
-      existing = await currentConnection(url);
-    }
+    // Never overwrite a person's sign-in, in a named profile either: the agent
+    // gets its own profile beside it.
+    process.env.ZACK_PROFILE = agentProfile(profile());
+    delete process.env.ZACK_TOKEN;
+    delete process.env.ZACK_TOKEN_FILE;
+    saved = await readProfile();
+    if (saved.token)
+      throw new Error(
+        `Profile ${profile()} holds a personal sign-in. Connect with --profile <another name>.`,
+      );
+    existing = await currentConnection(url);
     if (!existing?.actor.connection?.id) existing = null;
   }
   if (options.start || options.can?.length) {
