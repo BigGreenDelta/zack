@@ -45,6 +45,9 @@ export function DayView({
   const client = useQueryClient();
   const { config, zone } = useTimeSettings();
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<
+    Map<string, { day: string; entry: Entry }>
+  >(() => new Map());
   const end = plusDays(week, 6);
   const query = opQuery("time.list", {
     actor: me.handle,
@@ -58,26 +61,29 @@ export function DayView({
     opQuery("time.audit", { from: week, to: end, actor: me.handle }),
   ).data;
   const byDay = new Map<string, Entry[]>();
-  for (const entry of result.data?.entries ?? []) {
+  const entries = new Map(
+    (result.data?.entries ?? []).map((entry) => [entry.id, entry]),
+  );
+  for (const { entry } of editing.values())
+    if (!entries.has(entry.id)) entries.set(entry.id, entry);
+  for (const entry of entries.values()) {
     const day = localDate(entry.startedAt, zone);
-    const key = day < week ? week : day;
-    const entries = byDay.get(key) ?? [];
-    entries.push(entry);
-    byDay.set(key, entries);
+    const key = editing.get(entry.id)?.day ?? (day < week ? week : day);
+    const group = byDay.get(key) ?? [];
+    group.push(entry);
+    byDay.set(key, group);
   }
   if (today >= week && today <= end && !byDay.has(today)) byDay.set(today, []);
   const capacity =
     grid?.capacitySeconds.reduce((sum, day) => sum + day, 0) ?? 0;
-  const optimistic = (id: string, patch: Partial<Entry> | null) => {
+  const optimisticDelete = (id: string) => {
     const prior = client.getQueryData(query.queryKey);
     client.setQueryData(
       query.queryKey,
       (current: OpOutput<"time.list"> | undefined) =>
         current && {
           ...current,
-          entries: current.entries.flatMap((entry) =>
-            entry.id === id ? (patch ? [{ ...entry, ...patch }] : []) : [entry],
-          ),
+          entries: current.entries.filter((entry) => entry.id !== id),
         },
     );
     return () => {
@@ -159,7 +165,15 @@ export function DayView({
                       zone,
                       grid?.state === "approved" ? [week] : [],
                     )}
-                    onOptimistic={(patch) => optimistic(entry.id, patch)}
+                    onOptimisticDelete={() => optimisticDelete(entry.id)}
+                    onEditChange={(open) => {
+                      setEditing((current) => {
+                        const next = new Map(current);
+                        if (open) next.set(entry.id, { day, entry });
+                        else next.delete(entry.id);
+                        return next;
+                      });
+                    }}
                   />
                 ))}
               </div>
@@ -181,16 +195,22 @@ export function EntryLine({
   entry,
   findings = [],
   lock,
-  onOptimistic,
+  onOptimisticDelete,
+  onEditChange,
   canEdit = true,
 }: {
   entry: Entry;
   findings?: Finding[];
   lock?: { label: string | null; frozen: boolean };
-  onOptimistic?: (patch: Partial<Entry> | null) => () => void;
+  onOptimisticDelete?: () => () => void;
+  onEditChange?: (open: boolean) => void;
   canEdit?: boolean;
 }) {
   const [edit, setEdit] = useState(false);
+  const changeEdit = (open: boolean) => {
+    setEdit(open);
+    onEditChange?.(open);
+  };
   const [split, setSplit] = useState(false);
   const timer = useTimer();
   const openTask = useOpenTask();
@@ -207,11 +227,8 @@ export function EntryLine({
       {edit ? (
         <EntryForm
           entry={entry}
-          onDone={() => setEdit(false)}
-          onCancel={() => setEdit(false)}
-          onOptimistic={
-            onOptimistic ? (values) => onOptimistic(values) : undefined
-          }
+          onDone={() => changeEdit(false)}
+          onCancel={() => changeEdit(false)}
         />
       ) : (
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1">
@@ -221,7 +238,7 @@ export function EntryLine({
                 type="button"
                 className="block max-w-full truncate text-left text-title font-medium hover-fine:text-strom"
                 title="Eintrag bearbeiten"
-                onClick={() => setEdit(true)}
+                onClick={() => changeEdit(true)}
               >
                 {label}
               </button>
@@ -278,7 +295,7 @@ export function EntryLine({
                 {
                   label: "Bearbeiten",
                   disabled: !editable,
-                  onSelect: () => setEdit(true),
+                  onSelect: () => changeEdit(true),
                 },
                 {
                   label: "Teilen",
@@ -307,7 +324,7 @@ export function EntryLine({
                       "time.delete",
                       { id: entry.id },
                       "Zeit gelöscht",
-                      onOptimistic ? () => onOptimistic(null) : undefined,
+                      onOptimisticDelete,
                     ).catch((error) => toast.error(errorText(error)));
                   },
                 },

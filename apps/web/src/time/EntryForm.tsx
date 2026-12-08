@@ -22,6 +22,8 @@ export type EntrySeed = {
   date?: string;
   start?: string;
   end?: string;
+  startInstant?: string;
+  endInstant?: string;
   description?: string;
   actor?: string;
   billable?: boolean;
@@ -33,13 +35,11 @@ export function EntryForm({
   entry,
   onDone,
   onCancel,
-  onOptimistic,
 }: {
   seed?: EntrySeed;
   entry?: Entry;
   onDone: () => void;
   onCancel?: () => void;
-  onOptimistic?: (values: Partial<Entry>) => () => void;
 }) {
   const { config, zone } = useTimeSettings();
   const projects = useProjects();
@@ -81,6 +81,16 @@ export function EntryForm({
   const [billable, setBillable] = useState<boolean | undefined>(
     entry?.billable ?? seed?.billable,
   );
+  const [initial] = useState(() => ({
+    start,
+    end,
+    project,
+    task: task?.task ?? null,
+    description,
+    billable,
+    startInstant: entry?.startedAt ?? seed?.startInstant,
+    endInstant: entry?.endedAt ?? seed?.endInstant,
+  }));
   const [message, setMessage] = useState("");
   const { write, busy } = useTimeWrite();
   const effectiveBillable =
@@ -97,25 +107,19 @@ export function EntryForm({
       > = mode === "interval"
         ? {
             start:
-              entry && start === localInput(entry.startedAt, zone)
-                ? entry.startedAt
+              start === initial.start && initial.startInstant
+                ? initial.startInstant
                 : dateTime(start, zone),
             ...(!running
               ? {
                   end:
-                    entry?.endedAt && end === localInput(entry.endedAt, zone)
-                      ? entry.endedAt
+                    end === initial.end && initial.endInstant
+                      ? initial.endInstant
                       : dateTime(end, zone),
                 }
               : {}),
           }
         : { date: day, duration: durationInput(length) };
-      if (
-        timing.start &&
-        timing.end &&
-        Date.parse(timing.end) <= Date.parse(timing.start)
-      )
-        throw new Error("Das Ende muss nach dem Start liegen.");
       const fields = {
         project: project || null,
         task: task?.task ?? null,
@@ -123,41 +127,35 @@ export function EntryForm({
         billable: effectiveBillable,
       };
       if (entry) {
-        const { start, end } = timing;
-        const patch = onOptimistic
-          ? () =>
-              onOptimistic({
-                description,
-                billable: effectiveBillable,
-                ...(start ? { startedAt: start } : {}),
-                ...(end ? { endedAt: end } : {}),
-                ...(start && end
-                  ? {
-                      seconds: Math.floor(
-                        (Date.parse(end) - Date.parse(start)) / 1000,
-                      ),
-                    }
-                  : {}),
-              })
-          : undefined;
-        await write(
-          "time.update",
-          {
-            id: entry.id,
-            ...fields,
-            ...(start !== entry.startedAt ? { start } : {}),
-            ...(end && end !== entry.endedAt ? { end } : {}),
-          },
-          "Zeit geändert",
-          patch,
-        );
+        const patch: OpInput<"time.update"> = { id: entry.id };
+        if (project !== initial.project) patch.project = fields.project;
+        if (fields.task !== initial.task || project !== initial.project)
+          patch.task = fields.task;
+        if (description !== initial.description)
+          patch.description = description;
+        if (billable !== initial.billable && billable !== undefined)
+          patch.billable = billable;
+        if (start !== initial.start) patch.start = timing.start;
+        if (end !== initial.end && timing.end) patch.end = timing.end;
+        // The server checks the interval against the other current endpoint.
+        if (Object.keys(patch).length > 1)
+          await write("time.update", patch, "Zeit geändert");
       } else {
-        const input: OpInput<"time.add"> = {
-          ...fields,
-          ...timing,
-          actor: seed?.actor,
-        };
-        await write("time.add", input, "Zeit erfasst");
+        if (
+          timing.start &&
+          timing.end &&
+          Date.parse(timing.end) <= Date.parse(timing.start)
+        )
+          throw new Error("Das Ende muss nach dem Start liegen.");
+        await write(
+          "time.add",
+          {
+            ...fields,
+            ...timing,
+            actor: seed?.actor,
+          },
+          "Zeit erfasst",
+        );
       }
       onDone();
     } catch (error) {
