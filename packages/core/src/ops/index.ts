@@ -165,10 +165,13 @@ export async function invokeOpWithEvents(
     const result = await writeTransaction(
       ctx.db,
       async (db) => {
-        const [current] = await db
-          .select()
-          .from(actor)
-          .where(eq(actor.id, ctx.actor.id));
+        const current = ctx.revalidateBearer
+          ? await ctx.revalidateBearer(db)
+          : (
+              await db.select().from(actor).where(eq(actor.id, ctx.actor.id))
+            )[0];
+        if (ctx.revalidateBearer && (!current || current.id !== ctx.actor.id))
+          throw new OpError("unauthorized", "Supply a valid Zack token.");
         if (!current || current.disabledAt)
           throw new OpError(
             "forbidden",
