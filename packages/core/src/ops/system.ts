@@ -444,7 +444,8 @@ const prime = defineOp({
 
 const search = defineOp({
   name: "search",
-  summary: "Search workspace records in enabled areas.",
+  summary:
+    "Search tasks, projects, pages, people and timeline entries (meetings, calls, decisions) in enabled areas.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
@@ -480,8 +481,9 @@ const search = defineOp({
       .orderBy(desc(s.event.at))
       .limit(1);
     const areas = await readAreas(ctx.db);
-    const [tasks, projects, docs, ideas, portfolio, actors] = await Promise.all(
-      [
+    const timelineTitle = searchLike(s.timelineEntry.title, query);
+    const [tasks, projects, docs, ideas, portfolio, actors, timeline] =
+      await Promise.all([
         ctx.db
           .select({
             num: s.task.num,
@@ -635,8 +637,31 @@ const search = defineOp({
           )
           .orderBy(s.actor.handle)
           .limit(max),
-      ],
-    );
+        // Meetings, calls, decisions and notes on project timelines.
+        ctx.db
+          .select({
+            id: s.timelineEntry.id,
+            at: s.timelineEntry.at,
+            kind: s.timelineEntry.kind,
+            title: s.timelineEntry.title,
+            body: s.timelineEntry.body,
+            project: s.project.slug,
+          })
+          .from(s.timelineEntry)
+          .innerJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
+          .where(
+            and(
+              ne(s.timelineEntry.kind, "done"),
+              or(timelineTitle, searchLike(s.timelineEntry.body, query)),
+            ),
+          )
+          .orderBy(
+            sql`case when ${searchLike(s.timelineEntry.title, query, true)} then 0
+                   when ${timelineTitle} then 1 else 2 end`,
+            desc(s.timelineEntry.at),
+          )
+          .limit(max),
+      ]);
     const actorIds = actors.map((a) => a.id);
     const openByActor = new Map<
       string,
@@ -716,6 +741,7 @@ const search = defineOp({
       ideas,
       ...portfolio,
       actors: enrichedActors,
+      timeline,
     };
   },
 });
