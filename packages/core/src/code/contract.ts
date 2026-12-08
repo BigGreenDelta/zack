@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ErrorCode, OpKind } from "../contract.ts";
+import type { DispatchDeadline } from "../deadline.ts";
 
 export const codeLimits = {
   source: 16 * 1024,
@@ -37,7 +38,7 @@ export type CodeMethod = {
   kind: OpKind;
   invoke: (
     input: unknown,
-    signal: AbortSignal,
+    deadline: DispatchDeadline,
   ) => Promise<{ data: unknown; events?: string[] }>;
 };
 

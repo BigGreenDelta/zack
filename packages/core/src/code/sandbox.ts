@@ -256,7 +256,14 @@ export async function executeCode(
       const timeout = Symbol();
       const controller = new AbortController();
       try {
-        const flight = method.invoke(input, controller.signal);
+        let writeStarted = false;
+        const flight = method.invoke(input, {
+          signal: controller.signal,
+          expiresAt: deadline,
+          onWriteStart: () => {
+            writeStarted = true;
+          },
+        });
         unfinished = flight.catch(() => undefined);
         const outcome = await Promise.race([
           flight,
@@ -275,7 +282,7 @@ export async function executeCode(
             "unsettled",
             "An operation exceeded the program deadline. Check Zack before retrying.",
             operation,
-            method.kind === "read" ? undefined : true,
+            writeStarted ? true : undefined,
           );
         unfinished = undefined;
         completed.push({ operation, events: outcome.events });

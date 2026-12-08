@@ -1,3 +1,4 @@
+import { remainingTime } from "../deadline.ts";
 import { OpError } from "../errors.ts";
 import type { OpContext } from "../ops/define.ts";
 import {
@@ -17,14 +18,15 @@ export function zackProvider(
     methods: manifest.map(({ name, kind }) => ({
       name,
       kind,
-      async invoke(input, signal) {
+      async invoke(input, deadline) {
         try {
+          remainingTime(deadline);
           const ctx = await currentContext();
           if (ctx.actor.id !== actorId)
             throw new OpError("forbidden", "Caller identity changed.");
-          signal.throwIfAborted();
+          remainingTime(deadline);
           return await invokeOpWithEvents(
-            { ...ctx, readonly: ctx.readonly || dryRun },
+            { ...ctx, deadline, readonly: ctx.readonly || dryRun },
             name,
             input,
           );

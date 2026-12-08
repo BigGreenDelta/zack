@@ -41,6 +41,7 @@ export async function executeInWorker(
       return { name: method.name, kind: method.kind };
     }),
   }));
+  const expiresAt = performance.now() + codeLimits.wall;
   const worker = new Worker(workerSource, {
     eval: true,
     workerData: { code, dryRun, catalog },
@@ -57,6 +58,7 @@ export async function executeInWorker(
   const completed: NonNullable<CodeResult["completed"]> = [];
   let inFlight: Promise<void> | undefined;
   let operationInFlight: string | undefined;
+  let writeStarted = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const failure = (message: string): CodeResult => ({
     output: [],
@@ -65,25 +67,25 @@ export async function executeInWorker(
   });
   try {
     return await new Promise<CodeResult>((resolve) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        const operation = operationInFlight;
-        resolve({
-          output: [],
-          completed: [...completed],
-          error: {
-            code: operation ? "unsettled" : "limit",
-            message: operation
-              ? "An operation exceeded the program deadline. Check Zack before retrying."
-              : "Code execution timed out.",
-            operation,
-            mayCommit:
-              operation && operations.get(operation)?.kind !== "read"
-                ? true
-                : undefined,
-          },
-        });
-      }, codeLimits.wall);
+      timer = setTimeout(
+        () => {
+          controller.abort();
+          const operation = operationInFlight;
+          resolve({
+            output: [],
+            completed: [...completed],
+            error: {
+              code: writeStarted ? "unsettled" : "limit",
+              message: writeStarted
+                ? "An operation exceeded the program deadline. Check Zack before retrying."
+                : "Code execution timed out.",
+              operation,
+              mayCommit: writeStarted ? true : undefined,
+            },
+          });
+        },
+        Math.max(0, expiresAt - performance.now()),
+      );
       worker.once("error", () => resolve(failure("Code sandbox failed.")));
       worker.once("exit", () => resolve(failure("Code sandbox exited early.")));
       worker.on(
@@ -115,7 +117,13 @@ export async function executeInWorker(
           const dispatch = async (): Promise<CodeCallReply> => {
             try {
               controller.signal.throwIfAborted();
-              const outcome = await method.invoke(input, controller.signal);
+              const outcome = await method.invoke(input, {
+                signal: controller.signal,
+                expiresAt,
+                onWriteStart: () => {
+                  writeStarted = true;
+                },
+              });
               completed.push({ operation, events: outcome.events });
               // Constrain the payload before copying it into the worker.
               const data = JSON.stringify(outcome.data ?? null);
@@ -135,6 +143,7 @@ export async function executeInWorker(
           inFlight = dispatch().then((reply) => {
             inFlight = undefined;
             operationInFlight = undefined;
+            writeStarted = false;
             if (!controller.signal.aborted) worker.postMessage(reply);
           });
         },
@@ -143,9 +152,11 @@ export async function executeInWorker(
   } finally {
     controller.abort();
     clearTimeout(timer);
-    // Keep the slot while committed or running work settles, without delaying the response.
-    void Promise.allSettled([worker.terminate(), inFlight]).then(
-      () => active--,
-    );
+    // A canceled lock waiter cannot enter a handler. Only retain a slot for
+    // an already-started write whose effects may still be settling.
+    const unsettledWrite = writeStarted ? inFlight : undefined;
+    await Promise.allSettled([worker.terminate()]);
+    if (unsettledWrite) void unsettledWrite.finally(() => active--);
+    else active--;
   }
 }
