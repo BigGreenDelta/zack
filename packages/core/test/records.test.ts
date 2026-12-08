@@ -1,0 +1,258 @@
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestDb } from "../src/db/testing.ts";
+import {
+  type Actor,
+  callOp,
+  type OpContext,
+  provisionActor,
+  schema,
+} from "../src/index.ts";
+
+const start = new Date("2026-12-08T09:00:00Z");
+let database: Awaited<ReturnType<typeof createTestDb>>;
+let owner: Actor;
+let colleague: Actor;
+let helper: Actor;
+let builder: Actor;
+let stranger: Actor;
+const context = (actor = owner, now = start): OpContext => ({
+  db: database.db,
+  actor,
+  via: "api",
+  now,
+  tz: "Europe/Berlin",
+});
+const days = (count: number) => new Date(start.getTime() + count * 86_400_000);
+const agent = async (handle: string, by: Actor) => {
+  await callOp(context(by), "agent.create", { handle });
+  const [row] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, handle));
+  return row;
+};
+const inbox = async (actor = owner) => callOp(context(actor), "inbox.list", {});
+
+beforeAll(async () => {
+  database = await createTestDb();
+  const [first, second] = await database.db
+    .insert(schema.user)
+    .values([
+      { id: "owner", name: "Owner", email: "owner@example.test" },
+      { id: "colleague", name: "Colleague", email: "colleague@example.test" },
+    ])
+    .returning();
+  owner = await provisionActor(database.db, first);
+  colleague = await provisionActor(database.db, second);
+  helper = await agent("helper", owner);
+  builder = await agent("builder", owner);
+  stranger = await agent("stranger", colleague);
+  await callOp(context(), "project.create", { name: "Notes", tier: "firma" });
+}, 30_000);
+afterAll(async () => {
+  await database?.close();
+});
+
+describe("blockers and records", () => {
+  it("makes an agent's note for its own work a record and everything else a blocker", async () => {
+    const own = await callOp(context(helper), "task.create", {
+      title: "Check the export after the import",
+      project: "notes",
+    });
+    const sibling = await callOp(context(helper), "task.create", {
+      title: "Rebuild the search index",
+      assignee: builder.handle,
+    });
+    const forPerson = await callOp(context(helper), "task.create", {
+      title: "Decide on the invoice layout",
+      assignee: owner.handle,
+    });
+    const forStranger = await callOp(context(helper), "task.create", {
+      title: "Review the migration plan",
+      assignee: stranger.handle,
+    });
+    const forBoard = await callOp(context(helper), "task.create", {
+      title: "Update the onboarding page",
+      assignee: null,
+    });
+    for (const task of [own, sibling, forPerson, forStranger, forBoard])
+      expect(task.status).toBe("draft");
+    expect(Date.parse(own.expiresAt ?? "")).toBe(+days(7));
+
+    const items = await inbox();
+    const role = (num: number) => items.find((item) => item.task === num)?.role;
+    expect(role(own.num)).toBe("record");
+    expect(role(sibling.num)).toBe("record");
+    expect(role(forPerson.num)).toBe("blocker");
+    expect(role(forBoard.num)).toBe("blocker");
+    // Another owner's agent: the card goes to the person the author works for.
+    expect(role(forStranger.num)).toBe("blocker");
+
+    // Records never count as waiting.
+    const { inbox: counts } = await callOp(context(), "prime", {});
+    expect(counts.draft).toBe(3);
+    const cards = await callOp(context(), "task.list", { status: "draft" });
+    expect(cards.find((card) => card.num === own.num)?.record).toBe(true);
+    expect(cards.find((card) => card.num === forPerson.num)?.record).toBe(
+      false,
+    );
+  });
+
+  it("lets the agent close its own record with proof and keeps it marked as never confirmed", async () => {
+    const note = await callOp(context(helper), "task.create", {
+      title: "Clear the stale preview builds",
+    });
+    await expect(
+      callOp(context(helper), "task.status", { id: note.num, status: "done" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      callOp(context(helper), "task.status", { id: note.num, status: "doing" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      callOp(context(builder), "task.status", {
+        id: note.num,
+        status: "done",
+        note: "Done.",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      callOp(context(helper), "task.status", {
+        id: note.num,
+        status: "done",
+        note: "Removed 14 builds; the preview list is empty.",
+      }),
+    ).resolves.toMatchObject({
+      status: "done",
+      unconfirmed: true,
+      approvedBy: null,
+    });
+    expect((await inbox()).some((item) => item.task === note.num)).toBe(false);
+
+    // A draft that asks a person for their time stays theirs to decide.
+    const ask = await callOp(context(helper), "task.create", {
+      title: "Sign the supplier contract",
+      assignee: owner.handle,
+    });
+    await expect(
+      callOp(context(helper), "task.status", {
+        id: ask.num,
+        status: "done",
+        note: "Signed.",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      callOp(context(), "task.approve", { id: ask.num }),
+    ).resolves.toMatchObject({
+      status: "todo",
+      unconfirmed: false,
+      approvedBy: owner.id,
+    });
+  });
+
+  it("expires an abandoned record after a week and keeps blockers for two", async () => {
+    const record = await callOp(context(helper), "task.create", {
+      title: "Compare the two cache settings",
+    });
+    const blocker = await callOp(context(helper), "task.create", {
+      title: "Approve the new cache setting",
+      assignee: owner.handle,
+    });
+    await callOp(context(owner, days(8)), "sweep", {});
+    await expect(
+      callOp(context(), "task.get", { id: record.num }),
+    ).resolves.toMatchObject({ status: "trash" });
+    await expect(
+      callOp(context(), "task.get", { id: blocker.num }),
+    ).resolves.toMatchObject({ status: "draft" });
+  });
+
+  it("lists blockers from people before those from agents", async () => {
+    const fromAgent = await callOp(context(helper), "task.create", {
+      title: "Pick a date for the review",
+      assignee: owner.handle,
+    });
+    const fromPerson = await callOp(
+      context(colleague, days(-1)),
+      "task.create",
+      {
+        title: "Look at the offer draft",
+        assignee: owner.handle,
+      },
+    );
+    const order = (await inbox())
+      .filter((item) => item.role === "blocker")
+      .map((item) => item.task);
+    expect(order.indexOf(fromPerson.num)).toBeLessThan(
+      order.indexOf(fromAgent.num),
+    );
+  });
+});
+
+describe("writing for a person outside the session", () => {
+  const texts = [
+    "Warum: Du willst, dass jedes Gespräch von selbst in Zack landet. Dafür muss Slack bei Huddles Notizen und Transkript schreiben. Was fehlt: ein Schalter in der Slack-Verwaltung, etwa 2 Minuten. Du musst das nicht selbst tun: Weitergeben, deinen Agent wählen.",
+    "Warum: Du willst Besprechungen ohne Mitschreiben in Zack haben. Dafür muss das Meeting-Tool nach jedem Termin das Transkript an Zack schicken. Was fehlt: ein Zugangsschlüssel aus den Einstellungen des Meeting-Tools, etwa 5 Minuten. Du musst das nicht selbst tun: Weitergeben, deinen Agent wählen.",
+    "Warum: Die KI-Kosten liegen im Dezember schon bei 80 % des Budgets. Was fehlt: deine Wahl, wie es weitergeht.\n- A: Budget um 200 € erhöhen, alles läuft weiter.\n- B: Nachtläufe pausieren, spart etwa die Hälfte.\n- C: Auf das kleinere Modell wechseln, Antworten werden etwas knapper.\nOhne Antwort pausiere ich am Freitag die Nachtläufe.",
+    "Warum: Die Umstellung der Rechnungsvorlagen ist zu zwei Dritteln fertig, ich gebe sie ab.\nErledigt: Beratung und Produkt sind umgestellt und geprüft.\nWas fehlt: die Vorlage für Wartungsverträge, etwa eine Stunde.\nWo: im Wiki unter Rechnungen, Abschnitt Vorlagen.\nNächster Schritt: die Wartungsvorlage umstellen und einmal als Test verschicken.",
+  ];
+
+  it("accepts the shape an agent needs to explain itself, as a task and as a comment", async () => {
+    for (const [index, body] of texts.entries()) {
+      const task = await callOp(context(helper), "task.create", {
+        title: `Explained task ${index + 1}`,
+        body,
+        assignee: owner.handle,
+      });
+      expect(task.body).toBe(body);
+      await expect(
+        callOp(context(helper), "comment.add", { id: task.num, text: body }),
+      ).resolves.toMatchObject({ body });
+    }
+  });
+
+  it("turns a task that is only a choice into a question", async () => {
+    for (const input of [
+      { title: "Weg 1/2/3 für den Export?" },
+      {
+        title: "Wie machen wir den Export?",
+        body: "Welchen Weg nehmen wir?\n- Weg 1: CSV\n- Weg 2: Excel\n- Weg 3: beides",
+      },
+      {
+        title: "Cache entscheiden",
+        body: "A: Redis\nB: im Speicher",
+      },
+    ])
+      await expect(
+        callOp(context(helper), "task.create", input),
+      ).rejects.toMatchObject({
+        code: "validation",
+        message: "Stell das als Frage: request.ask mit options.",
+      });
+    // A task that explains itself and lists ways is still a task, and
+    // people are never asked to rephrase.
+    await expect(
+      callOp(context(helper), "task.create", {
+        title: "Option A testen",
+      }),
+    ).resolves.toMatchObject({ status: "draft" });
+    await expect(
+      callOp(context(), "task.create", { title: "Weg 1/2/3 für den Export?" }),
+    ).resolves.toMatchObject({ status: "todo" });
+  });
+
+  it("still stops essays", async () => {
+    await expect(
+      callOp(context(helper), "task.create", {
+        title: "Essay",
+        body: "Eins. Zwei. Drei. Vier. Fünf. Sechs.",
+      }),
+    ).rejects.toMatchObject({ message: expect.stringContaining("limit 5") });
+    await expect(
+      callOp(context(helper), "task.create", {
+        title: "Essay",
+        body: `${"Langer Satz ohne Ende ".repeat(30)}.`,
+      }),
+    ).rejects.toMatchObject({ message: expect.stringContaining("/600") });
+  });
+});

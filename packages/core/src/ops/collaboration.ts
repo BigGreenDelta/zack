@@ -6,7 +6,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
-import { defineOp } from "./define.ts";
+import { defineOp, idempotencyKey } from "./define.ts";
 import {
   actorRef,
   addComment,
@@ -26,6 +26,7 @@ import {
   getAsset,
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
+import { recordSql } from "./records.ts";
 
 import {
   getRoutine,
@@ -39,6 +40,7 @@ const commentAdd = defineOp({
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     id: taskRef,
     text: z.string().trim().min(1).describe(agentCommentRule),
   }),
@@ -231,6 +233,9 @@ const inboxList = defineOp({
     limit,
   }),
   async handler(ctx, { cleared, includeAllKinds, limit }) {
+    const fromKind = sql<
+      "human" | "agent" | null
+    >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
     const rows = await ctx.db
       .select({
         id: s.inboxItem.id,
@@ -251,9 +256,7 @@ const inboxList = defineOp({
         from: sql<
           string | null
         >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
-        fromKind: sql<
-          "human" | "agent" | null
-        >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`,
+        fromKind,
         project: s.project.slug,
         weight: s.task.weight,
         priority: s.task.priority,
@@ -291,6 +294,11 @@ const inboxList = defineOp({
         createdAt: s.inboxItem.createdAt,
         clearedAt: s.inboxItem.clearedAt,
         action: s.inboxItem.action,
+        // Blocker: someone waits for this person. Record: an agent noted its
+        // own work; nobody waits, it is listed apart and never counted.
+        role: sql<
+          "blocker" | "record"
+        >`case when ${s.inboxItem.kind} = 'draft' and ${recordSql(s.task, creator, assignee)} then 'record' else 'blocker' end`,
       })
       .from(s.inboxItem)
       .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
@@ -327,7 +335,11 @@ const inboxList = defineOp({
           cleared ? undefined : isNull(s.inboxItem.clearedAt),
         ),
       )
-      .orderBy(desc(s.inboxItem.createdAt))
+      // What people put on this person's plate comes before agents' items.
+      .orderBy(
+        sql`${fromKind} = 'agent' nulls first`,
+        desc(s.inboxItem.createdAt),
+      )
       .limit(limit ?? 100);
     return rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
       ...row,

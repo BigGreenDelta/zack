@@ -55,6 +55,7 @@ import {
 } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { recordSql } from "./records.ts";
 import { visibleRequestEvent } from "./request-access.ts";
 import { effectiveActionPolicy } from "./request-policy.ts";
 import { expireCredentials } from "./request-secrets.ts";
@@ -72,6 +73,8 @@ import {
   transition,
 } from "./tasks.ts";
 
+const recordCreator = alias(s.actor, "record_creator");
+const recordAssignee = alias(s.actor, "record_assignee");
 const primeCheckpoint = "prime.checkpoint";
 const visibleBallotEvent = sql`(
   ${s.event.entity} <> 'idea_round_vote'
@@ -171,6 +174,8 @@ const prime = defineOp({
           .select({ kind: s.inboxItem.kind, count: count() })
           .from(s.inboxItem)
           .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+          .leftJoin(recordCreator, eq(recordCreator.id, s.task.creatorId))
+          .leftJoin(recordAssignee, eq(recordAssignee.id, s.task.assigneeId))
           .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
           .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
           .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
@@ -183,6 +188,8 @@ const prime = defineOp({
               eq(s.inboxItem.actorId, ctx.actor.id),
               isNull(s.inboxItem.clearedAt),
               visibleInboxItems(true),
+              // Records wait for nobody and never count as waiting.
+              sql`not ${recordSql(s.task, recordCreator, recordAssignee)}`,
             ),
           )
           .groupBy(s.inboxItem.kind),
@@ -1155,7 +1162,11 @@ const sweep = defineOp({
       .where(
         and(
           eq(s.task.status, "draft"),
-          lt(s.task.createdAt, daysAfter(ctx.now, -14).toISOString()),
+          or(
+            lt(s.task.createdAt, daysAfter(ctx.now, -14).toISOString()),
+            // Abandoned records expire sooner (recordDays).
+            lt(s.task.expiresAt, stamp(ctx)),
+          ),
         ),
       );
     for (const task of drafts) {

@@ -16,7 +16,12 @@ import { agentCommentRule } from "../rules.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
-import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import {
+  defineOp,
+  idempotencyKey,
+  type OpContext,
+  type RunContext,
+} from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import { dispatchableTask } from "./dispatch-policy.ts";
 import {
@@ -48,7 +53,7 @@ import {
   today,
   workspaceUrl,
 } from "./fields.ts";
-
+import { isRecord, recordDays, recordSql } from "./records.ts";
 import { closeTaskRequests } from "./requests.ts";
 import { inheritedStand, requireStand, taskStand } from "./task-stand.ts";
 
@@ -217,6 +222,15 @@ export async function createTask(
     source?.draft || (ctx.actor.kind === "agent" && !input.confirmed)
       ? "draft"
       : (input.status ?? "todo");
+  // An agent's note for its own work (or its owner's other agents) is a
+  // record: nobody waits for it and it expires when abandoned.
+  const record =
+    initial === "draft" &&
+    isRecord(
+      { status: initial, sourceId: source?.id ?? null },
+      ctx.actor,
+      assignee,
+    );
   const task = await ctx.audit.insert("task", {
     title: input.title,
     body: input.body,
@@ -236,26 +250,49 @@ export async function createTask(
     creatorId: ctx.actor.id,
     updatedAt: stamp(ctx),
     plannedOn: initial === "todo" && assignee ? today(ctx) : null,
-    expiresAt: initial === "backlog" ? expiry(ctx, input.dueOn) : null,
+    expiresAt: record
+      ? daysAfter(ctx.now, recordDays).toISOString()
+      : initial === "backlog"
+        ? expiry(ctx, input.dueOn)
+        : null,
   });
   if (initial === "draft") {
+    const recipient = source?.draft
+      ? // An agent's extraction is reviewed by the person it works for.
+        ctx.actor.kind === "agent" && ctx.actor.ownerId
+        ? ctx.actor.ownerId
+        : ctx.actor.id
+      : await reviewers(ctx, task);
     await notify(
       ctx,
       task,
       "draft",
-      source?.draft
-        ? // An agent's extraction is reviewed by the person it works for.
-          ctx.actor.kind === "agent" && ctx.actor.ownerId
-          ? ctx.actor.ownerId
-          : ctx.actor.id
-        : await reviewers(ctx, task),
+      recipient,
       undefined,
-      source?.extractorId,
+      // A record is listed for its person, never pushed: nobody waits for it.
+      record ? (recipient ?? undefined) : source?.extractorId,
     );
   } else {
     await notifyAssignment(ctx, task);
   }
   return task;
+}
+
+/** The acting agent created or holds this record. */
+async function ownsRecord(ctx: RunContext, task: Task) {
+  if (task.creatorId !== ctx.actor.id && task.assigneeId !== ctx.actor.id)
+    return false;
+  const people = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(
+      inArray(
+        s.actor.id,
+        [task.creatorId, task.assigneeId].filter((id) => id !== null),
+      ),
+    );
+  const byId = (id: string | null) => people.find((row) => row.id === id);
+  return isRecord(task, byId(task.creatorId), byId(task.assigneeId));
 }
 
 async function notifyAssignment(ctx: RunContext, task: Task) {
@@ -293,6 +330,10 @@ const taskCardFields = {
   voiceFileId: s.source.voiceFileId,
   idea: s.idea.num,
   experimentId: s.task.experimentId,
+  // Live record: an agent's own note, unconfirmed (see records.ts).
+  record: recordSql(s.task, creator, assignee),
+  // Finished record: an agent closed it without a person's confirmation.
+  unconfirmed: s.task.unconfirmed,
 };
 export async function listTasks(
   ctx: OpContext,
@@ -407,8 +448,21 @@ export async function transition(
     return task;
   if (task.status === "trash" && action !== "restore")
     conflict("Use task.restore with a reason to restore a trashed task.");
-  if (task.status === "draft" && !action)
-    conflict("Use task.approve or task.reject to resolve the draft.");
+  // An agent closes or discards its own record without a person; it stays
+  // marked as never confirmed.
+  const closingRecord =
+    task.status === "draft" &&
+    !action &&
+    ctx.actor.kind === "agent" &&
+    (next === "done" || next === "trash") &&
+    (await ownsRecord(ctx, task));
+  if (task.status === "draft" && !action && !closingRecord)
+    conflict(
+      "Use task.approve or task.reject to resolve the draft.",
+      ctx.actor.kind === "agent"
+        ? "A record you noted for your own work you can close with task.status done and a line of proof."
+        : undefined,
+    );
   if (next === "draft") validation("Draft status is set when creating a task.");
   if (task.status === "review" && next === "done" && action !== "approve")
     conflict("Use task.approve to finish work in review.");
@@ -461,6 +515,7 @@ export async function transition(
     trashedAt: next === "trash" ? stamp(ctx) : null,
     approvedAt: action === "approve" ? stamp(ctx) : null,
     approvedBy: action === "approve" ? ctx.actor.id : null,
+    unconfirmed: closingRecord && next === "done" ? true : undefined,
   });
   if (next === "trash" || task.status === "trash")
     await closeTaskRequests(ctx, task.id);
@@ -527,6 +582,7 @@ const create = defineOp({
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     ...details,
     ...taskAssignment,
     confirmed: z
@@ -537,12 +593,103 @@ const create = defineOp({
       .enum(["draft", "todo", "backlog"])
       .optional()
       .describe("Initial status (default todo)."),
+    allowDuplicate: z
+      .boolean()
+      .optional()
+      .describe(
+        "Agents: create even when an open task with the same title exists in the same project (or for the same assignee without a project).",
+      ),
   }),
-  async handler(ctx, input) {
+  async handler(ctx, { allowDuplicate, ...input }) {
+    if (ctx.actor.kind === "agent" && onlyAChoice(input.title, input.body))
+      validation(
+        "Stell das als Frage: request.ask mit options.",
+        "A task whose text is only a choice between ways is a question: use request.ask with options, the recommended one and the task id.",
+      );
+    // Agents retry; people are never stopped by this.
+    const twin =
+      ctx.actor.kind === "agent" && !allowDuplicate
+        ? await openTwin(ctx, input)
+        : undefined;
+    if (twin)
+      return {
+        ...twin,
+        url: workspaceUrl(ctx, `/?t=${twin.num}`),
+        duplicate: true as const,
+        notice: `Nothing created: Z-${twin.num} is open with the same title. Work on it, or pass allowDuplicate: true to create another.`,
+      };
     const task = await createTask(ctx, input);
     return { ...task, url: workspaceUrl(ctx, `/?t=${task.num}`) };
   },
 });
+
+const choiceLine =
+  /^\s*(?:[-*•]\s*)?(?:(?:weg|option|variante|möglichkeit|way)\s*[1-9a-d]\b|[A-D]\s*[:)])/i;
+const choiceTitle =
+  /\b(?:weg|option|variante|möglichkeit|way)\s*[1-9a-d]\s*(?:\/|,|oder|or)\s*(?:(?:weg|option|variante|möglichkeit|way)\s*)?[1-9a-d]\b/i;
+
+/**
+ * The text is a choice between ways and little else: at least two option
+ * lines (or a title like "Weg 1/2/3") and at most one sentence around them.
+ * That is a question for request.ask, not a task.
+ */
+export function onlyAChoice(title: string, body?: string | null) {
+  const lines = (body ?? "").split(/\r?\n/).filter((line) => line.trim());
+  const choices = lines.filter((line) => choiceLine.test(line)).length;
+  if (choices < 2 && !choiceTitle.test(title)) return false;
+  const rest = lines
+    .filter((line) => !choiceLine.test(line))
+    .join(" ")
+    .split(/[.!?]+(?:\s+|$)/)
+    .filter((part) => part.trim()).length;
+  return rest <= 1;
+}
+
+/** Case, accents' composition, punctuation and spacing do not make a new title. */
+export function sameTitle(title: string) {
+  return title
+    .normalize("NFKC")
+    .toLocaleLowerCase("de")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/** An open task with the same normalised title in the same place. */
+async function openTwin(
+  ctx: RunContext,
+  input: {
+    title: string;
+    project?: string | null;
+    assignee?: string | null;
+  },
+) {
+  const project = input.project ? await getProject(ctx, input.project) : null;
+  const assigneeId =
+    input.assignee === undefined
+      ? ctx.actor.id
+      : input.assignee === null
+        ? null
+        : (await getActor(ctx, input.assignee)).id;
+  const candidates = await ctx.db
+    .select()
+    .from(s.task)
+    .where(
+      and(
+        inArray(s.task.status, ["draft", "backlog", "todo", "doing", "review"]),
+        project
+          ? eq(s.task.projectId, project.id)
+          : and(
+              isNull(s.task.projectId),
+              assigneeId
+                ? eq(s.task.assigneeId, assigneeId)
+                : isNull(s.task.assigneeId),
+            ),
+      ),
+    )
+    .orderBy(s.task.num);
+  const wanted = sameTitle(input.title);
+  return candidates.find((task) => sameTitle(task.title) === wanted);
+}
 const get = defineOp({
   name: "task.get",
   summary: "Get task details, links and five latest comments.",
@@ -805,10 +952,12 @@ const setStatus = defineOp({
         validation("note: Keep the proof on one line.");
       checkText(ctx, "comment", note);
     }
+    // A record has no hand-over; its proof line is enough.
     if (
-      closing ||
-      (status === "review" && task.status !== "review") ||
-      (task.status === "doing" && status !== "doing")
+      task.status !== "draft" &&
+      (closing ||
+        (status === "review" && task.status !== "review") ||
+        (task.status === "doing" && status !== "doing"))
     )
       requireStand(ctx, task);
     const result = await transition(ctx, task, status);
