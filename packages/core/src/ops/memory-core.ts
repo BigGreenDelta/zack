@@ -1539,8 +1539,11 @@ export async function buildPrimeBrief(
     tryAdd(brief.pages, page(doc, 600, 500), `doc.get ${doc.slug}`) ||
     tryAdd(brief.pages, page(doc, 200, 0), `doc.get ${doc.slug}`);
 
-  // Leave room for the budget numbers written at the end.
+  // Leave room for the numbers written at the end: the budget, and the count of
+  // older Verlauf, which can only fall from the total as entries get shown.
   brief.budget.estimatedTokens = maxTokens;
+  const verlaufTotal = entryTotal[0]?.total ?? 0;
+  brief.olderVerlaufCount = verlaufTotal;
   for (const doc of candidates.slice(0, 2)) addPage(doc);
   for (const t of decisions)
     tryAdd(
@@ -1588,7 +1591,7 @@ export async function buildPrimeBrief(
 
   brief.olderVerlaufCount = Math.max(
     0,
-    (entryTotal[0]?.total ?? 0) - brief.recentVerlauf.length,
+    verlaufTotal - brief.recentVerlauf.length,
   );
   const pointers = [
     ...(brief.olderVerlaufCount && brief.pages[0]
@@ -1608,6 +1611,9 @@ export async function buildPrimeBrief(
   }
   // The fixed parts are clipped above; a tiny budget drops them in this order.
   const shrink = [
+    () => {
+      brief.olderVerlaufCount = 0;
+    },
     () => delete (brief as { taskStand?: unknown }).taskStand,
     () => {
       if (brief.scope.project) brief.scope.project.statusText = null;
