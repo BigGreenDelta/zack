@@ -155,6 +155,31 @@ export function commandExample(command: Command) {
   return ["zack", ...command.path, ...positionValues, ...flagValues].join(" ");
 }
 
+export function commandUsage(command: Command) {
+  const name = command.path.join(" ");
+  const positionals = new Set(command.op.cli.positional);
+  const fields = flags(command.op).filter(
+    ({ key }) => !Object.hasOwn(command.defaults ?? {}, key),
+  );
+  const parts = [
+    ...[...positionals].flatMap((key) =>
+      fields.filter((field) => field.key === key),
+    ),
+    ...fields.filter(({ key }) => !positionals.has(key)),
+  ].map(({ key, flag, schema }) => {
+    const arg = positionals.has(key)
+      ? `<${key}>`
+      : `--${flag}${hasType(schema, "boolean") ? "" : ` <${key}>`}`;
+    return command.op.input.required?.includes(key) ? arg : `[${arg}]`;
+  });
+  return [
+    name,
+    ...parts,
+    ...(command.op.name === "time.export" ? ["[--out <file|->]"] : []),
+    "[--json]",
+  ].join(" ");
+}
+
 export function printHelp(commands: Command[], prefix: string[] = []) {
   const listing = commands.filter((cmd) =>
     prefix.every((part, index) => part === cmd.path[index]),

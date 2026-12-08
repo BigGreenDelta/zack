@@ -100,7 +100,7 @@ async function checkRoutine(
 }
 const create = defineOp({
   name: "routine.create",
-  summary: "Schedule a recurring task in Europe/Berlin.",
+  summary: "Schedule in Berlin time. Agent-written templates create drafts.",
   kind: "write",
   positional: ["title"],
   input: fields,
@@ -140,7 +140,8 @@ export function routineSuggestionInput(input: s.Snapshot, changed: string[]) {
 
 export const routineUpdate = defineOp({
   name: "routine.update",
-  summary: "Edit a routine or its schedule.",
+  summary:
+    "Edit a routine. Agent edits to another actor’s routine need review.",
   kind: "write",
   positional: ["id"],
   input: fields.partial().extend({ id: recordId }),
@@ -422,7 +423,7 @@ const runs = defineOp({
 });
 const run = defineOp({
   name: "routine.run",
-  summary: "Run a routine now, including while paused.",
+  summary: "Run now even if paused. Skip while its last task remains open.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({ id: recordId }),

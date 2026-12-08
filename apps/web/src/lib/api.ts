@@ -101,13 +101,14 @@ export const opQuery = <N extends OpName>(name: N, input: OpInput<N>) =>
  */
 export function errorText(error: unknown) {
   if (!(error instanceof ApiError)) return "Etwas ist schiefgelaufen.";
-  const long = /^Too long: (\d+)\/(\d+)\./.exec(error.message);
-  if (long)
-    return error.hint?.startsWith("Rewrite")
-      ? `Zu lang: ${long[1]}/${long[2]} Zeichen. Als höchstens 4 Stichpunkte schreiben.`
-      : `Zu lang: ${long[1]}/${long[2]} Zeichen. Bitte kürzen.`;
-  if (error.message.startsWith("Too much prose"))
-    return "Zu viel Fließtext. Als höchstens 4 Stichpunkte schreiben.";
+  const long = /^Too long: (\d+)\/(\d+)\b/.exec(error.message);
+  if (long) return `Zu lang: ${long[1]}/${long[2]} Zeichen. Bitte kürzen.`;
+  const prose =
+    /^Too many prose (paragraphs|sentences): (\d+) \(limit (\d+)\)/.exec(
+      error.message,
+    );
+  if (prose)
+    return `Zu viel Fließtext: ${prose[2]}/${prose[3]} ${prose[1] === "paragraphs" ? "Absätze" : "Sätze"}.`;
   if (error.code === "unauthorized") return "Bitte neu anmelden.";
   return error.message;
 }

@@ -24,12 +24,14 @@ import {
   getProject,
   getTask,
   limit,
+  offset,
   projectRef,
   recordId,
   slug,
   stamp,
   taskRef,
   title,
+  workspaceUrl,
 } from "./fields.ts";
 
 type Project = typeof s.project.$inferSelect;
@@ -43,6 +45,7 @@ async function projectView(ctx: RunContext, project: Project) {
     : null;
   return {
     ...publicProject(project, await isTimeOwner(ctx)),
+    url: workspaceUrl(ctx, `/projekte/${project.slug}`),
     client: client && { id: client.id, name: client.name },
   };
 }
@@ -456,6 +459,19 @@ export async function validateDocPlacement(
       validation("Move child documents before changing the project.");
   }
 }
+async function docView(ctx: Pick<RunContext, "db" | "origin">, doc: Doc) {
+  const project = doc.projectId
+    ? await ctx.db.query.project.findFirst({
+        columns: { slug: true },
+        where: eq(s.project.id, doc.projectId),
+      })
+    : undefined;
+  return {
+    ...doc,
+    project: project?.slug ?? null,
+    url: workspaceUrl(ctx, `/wiki/${doc.slug}`),
+  };
+}
 async function version(ctx: RunContext, doc: Doc) {
   await ctx.audit.insert("doc_version", {
     docId: doc.id,
@@ -464,7 +480,7 @@ async function version(ctx: RunContext, doc: Doc) {
     actorId: ctx.actor.id,
     at: stamp(ctx),
   });
-  return doc;
+  return docView(ctx, doc);
 }
 async function updateDoc(
   ctx: RunContext,
@@ -491,8 +507,9 @@ const docList = defineOp({
     project: projectRef.optional(),
     archived: z.boolean().optional().describe("Include archived documents."),
     limit,
+    offset,
   }),
-  async handler(ctx, { project, archived, limit }) {
+  async handler(ctx, { project, archived, limit, offset }) {
     const parent = project ? await getProject(ctx, project) : undefined;
     return ctx.db
       .select({
@@ -513,8 +530,9 @@ const docList = defineOp({
           archived ? undefined : isNull(s.doc.archivedAt),
         ),
       )
-      .orderBy(s.doc.sort, s.doc.title)
-      .limit(limit ?? 100);
+      .orderBy(s.doc.sort, s.doc.title, s.doc.slug)
+      .limit(limit ?? 100)
+      .offset(offset ?? 0);
   },
 });
 const docGet = defineOp({
@@ -524,7 +542,8 @@ const docGet = defineOp({
   positional: ["slug"],
   input: z.strictObject({ slug }),
   async handler(ctx, { slug }) {
-    return getDoc(ctx, slug);
+    const doc = await getDoc(ctx, slug);
+    return docView(ctx, doc);
   },
 });
 const docCreate = defineOp({
@@ -638,7 +657,7 @@ const docArchive = defineOp({
   async handler(ctx, { slug }) {
     const doc = await getDoc(ctx, slug);
     return doc.archivedAt
-      ? doc
+      ? docView(ctx, doc)
       : updateDoc(ctx, doc, { archivedAt: stamp(ctx) });
   },
 });
@@ -676,7 +695,9 @@ const docRestore = defineOp({
   async handler(ctx, { slug, version }) {
     const doc = await getDoc(ctx, slug);
     if (!version)
-      return doc.archivedAt ? updateDoc(ctx, doc, { archivedAt: null }) : doc;
+      return doc.archivedAt
+        ? updateDoc(ctx, doc, { archivedAt: null })
+        : docView(ctx, doc);
     const [row] = await ctx.db
       .select()
       .from(s.docVersion)

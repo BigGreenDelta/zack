@@ -26,7 +26,7 @@ import { type Choice, TaskChoice } from "./TaskChoice";
 import { Quiet, TimeSection } from "./ui";
 
 type ReportInput = OpInput<"time.report">;
-type Dimension = ReportInput["groupBy"][number];
+type Dimension = Extract<ReportInput["groupBy"], string>;
 type ReportRow = OpOutput<"time.report">["rows"][number];
 const dimensions: Record<Dimension, string> = {
   client: "Kunde",
@@ -631,7 +631,8 @@ function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
   const actor = key("person") ?? input.actors?.[0];
   const project = key("project") ?? input.projects?.[0];
   const client = key("client") ?? input.clients?.[0];
-  const task = key("task") ?? input.tasks?.[0];
+  const task =
+    key("task") ?? (Array.isArray(input.tasks) ? input.tasks[0] : input.tasks);
   const day = key("day");
   const week = key("week");
   const month = key("month");
@@ -657,7 +658,7 @@ function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
     ...opQuery("time.list", {
       from,
       to,
-      actor,
+      actor: actor ?? "*",
       project,
       client,
       task,

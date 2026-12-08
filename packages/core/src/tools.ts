@@ -3,6 +3,8 @@ import {
   type JsonSchemaType,
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
+import { OpError, operationHint } from "./errors.ts";
+import { agentBodyRule, agentCommentRule } from "./rules.ts";
 
 // The grouped tool surface shared by MCP and the agent loop: one tool per
 // namespace with an `action` enum, generated from the operation registry.
@@ -33,16 +35,15 @@ const groups = {
 };
 
 function address(name: string) {
-  const parts = name.split(".");
-  const [namespace, action] = parts;
+  const [namespace, ...parts] = name.split(".");
   if (namespace === "suggestion") return ["comment", name];
   if (["actor", "agent", "token"].includes(namespace)) return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];
-  if (namespace === "assumption") return ["idea", name];
-  if (namespace === "idea" && parts.length > 2) return ["idea", name];
+  if (namespace === "assumption" || (namespace === "idea" && parts.length > 1))
+    return ["idea", name];
   if (namespace === "evidence") return ["experiment", name];
-  return [namespace, action ?? name];
+  return [namespace, parts.join(".") || name];
 }
 
 type Field = {
@@ -99,6 +100,15 @@ function properties(op: ManifestEntry) {
 }
 
 function publicField(field: Field): Field {
+  const variants = field.anyOf?.filter(({ type }) => type !== "null");
+  if (
+    variants &&
+    variants.length > 1 &&
+    (variants.some(({ type }) => type === "array") ||
+      (variants.some(({ type }) => type === "integer") &&
+        variants.some(({ type }) => type === "string")))
+  )
+    return { description: field.description, anyOf: variants.map(publicField) };
   const variant =
     field.anyOf?.find((item) => item.type === "string") ??
     field.anyOf?.find((item) => item.type !== "null") ??
@@ -123,6 +133,28 @@ function publicField(field: Field): Field {
 }
 
 function mergeFields(previous: Field, next: Field): Field {
+  if (previous.anyOf || next.anyOf) {
+    const variants: Field[] = [];
+    for (const field of [
+      ...(previous.anyOf ?? [previous]),
+      ...(next.anyOf ?? [next]),
+    ]) {
+      const arrayIndex =
+        field.type === "array"
+          ? variants.findIndex((item) => item.type === "array")
+          : -1;
+      if (arrayIndex >= 0)
+        variants[arrayIndex] = mergeFields(variants[arrayIndex], field);
+      else if (
+        !variants.some((item) => JSON.stringify(item) === JSON.stringify(field))
+      )
+        variants.push(field);
+    }
+    return {
+      description: previous.description ?? next.description,
+      anyOf: variants,
+    };
+  }
   if (
     previous.type === "array" &&
     next.type === "array" &&
@@ -164,6 +196,45 @@ function mergeFields(previous: Field, next: Field): Field {
   };
 }
 
+// Keep field guidance at the tool level. The operation guide has the full
+// nested descriptions; preserve their types, enum values and constraints here.
+function withoutDescriptions(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutDescriptions);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(
+        ([key, item]) => key !== "description" || typeof item !== "string",
+      )
+      .map(([key, item]) => [key, withoutDescriptions(item)]),
+  );
+}
+const sharedFieldHelp = [
+  "Maximum items to return (default 100).",
+  "Nullable fields to reset.",
+  "Short, actionable title. Agents: at most 100 characters and no emoji.",
+  agentBodyRule,
+  agentCommentRule,
+] as const;
+const sharedDescriptions = new Set<string>(sharedFieldHelp);
+
+export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule}`;
+
+function advertisedFields(fields: Fields) {
+  return Object.fromEntries(
+    Object.entries(fields).map(([key, field]) => [
+      key,
+      {
+        ...(withoutDescriptions(field) as Field),
+        description:
+          field.description && !sharedDescriptions.has(field.description)
+            ? field.description
+            : undefined,
+      },
+    ]),
+  );
+}
+
 export type GroupedTool = {
   name: string;
   description: string;
@@ -182,7 +253,12 @@ export function groupedTools(
   include: (op: ManifestEntry) => boolean = () => true,
 ): GroupedTool[] {
   const tools: GroupedTool[] = [];
-  for (const [group, description] of Object.entries(groups)) {
+  const descriptions = new Map<string, string>(Object.entries(groups));
+  for (const op of manifest) {
+    const [group] = address(op.name);
+    if (!descriptions.has(group)) descriptions.set(group, group);
+  }
+  for (const [group, description] of descriptions) {
     const actions = new Map(
       manifest.flatMap((op) => {
         const [family, action] = address(op.name);
@@ -196,7 +272,7 @@ export function groupedTools(
     const usage = [];
     for (const [action, op] of actions) {
       const required = op.input.required?.map(wireKey).join(", ");
-      if (required) usage.push(`${action}(${required})`);
+      usage.push(`${action}${required ? `(${required})` : ""}: ${op.summary}`);
       for (const [key, schema] of Object.entries(properties(op))) {
         nullable ||= !!schema.anyOf?.some((variant) => variant.type === "null");
         const field = publicField(schema);
@@ -216,11 +292,11 @@ export function groupedTools(
     tools.push({
       name: `zack_${group}`,
       description: usage.length
-        ? `${description}. Required: ${usage.join("; ")}.`
+        ? `${description}.\n${usage.join("\n")}`
         : `${description}.`,
       inputSchema: {
         type: "object",
-        properties: fields,
+        properties: advertisedFields(fields),
         required: ["action"],
       } as JsonSchemaType,
       readOnly: [...actions.values()].every((op) => op.kind === "read"),
@@ -230,7 +306,11 @@ export function groupedTools(
       async resolve(args) {
         const { action, clear, ...input } = args;
         const op = typeof action === "string" ? actions.get(action) : undefined;
-        if (!op) throw new Error(`action: Choose ${valid.join(", ")}.`);
+        if (!op)
+          throw new OpError(
+            "validation",
+            `action: Choose ${valid.join(", ")}.`,
+          );
         const allowed = properties(op);
         if (clear !== undefined) {
           if (
@@ -238,15 +318,22 @@ export function groupedTools(
             !Array.isArray(clear) ||
             clear.some((key) => typeof key !== "string")
           )
-            throw new Error("clear: Pass an array of nullable field names.");
+            throw new OpError(
+              "validation",
+              "clear: Pass an array of nullable field names.",
+            );
           for (const key of clear) {
             if (
               !Object.hasOwn(allowed, key) ||
               !allowed[key].anyOf?.some((item) => item.type === "null")
             )
-              throw new Error(`clear: ${key} cannot be reset for ${action}.`);
+              throw new OpError(
+                "validation",
+                `clear: ${key} cannot be reset for ${action}.`,
+              );
             if (Object.hasOwn(input, key))
-              throw new Error(
+              throw new OpError(
+                "validation",
                 `${key}: Remove the value when resetting this field.`,
               );
             Object.defineProperty(input, key, {
@@ -289,7 +376,12 @@ export function groupedTools(
             : "",
           invalid.length ? `Invalid: ${invalid.join("; ")}.` : "",
         ].filter(Boolean);
-        if (errors.length) throw new Error(errors.join(" "));
+        if (errors.length)
+          throw new OpError(
+            "validation",
+            errors.join(" "),
+            operationHint(op.name),
+          );
         return {
           op,
           input: Object.fromEntries(

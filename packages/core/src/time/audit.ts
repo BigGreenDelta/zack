@@ -27,6 +27,7 @@ import {
   calculations,
   type EntryRow,
   entryView,
+  filterFields,
   queryEntries,
 } from "./entries.ts";
 import { period, periodFields } from "./workflow.ts";
@@ -455,8 +456,13 @@ export const audit = defineOp({
   name: "time.audit",
   kind: "read",
   summary: "Find recording anomalies, policy exceptions and gaps.",
-  input: z.strictObject({ ...periodFields, actor: actorRef.optional() }),
-  async handler(ctx, { from, to, actor }) {
+  input: z.strictObject({
+    ...periodFields,
+    actor: actorRef.optional(),
+    tasks: filterFields.tasks,
+    projects: filterFields.projects,
+  }),
+  async handler(ctx, { from, to, actor, tasks, projects }) {
     const me = await humanActor(ctx);
     const selected = actor
       ? await subject(ctx, actor)
@@ -471,17 +477,35 @@ export const audit = defineOp({
       ...bounds,
       actorIds: people.map(({ id }) => id),
     });
+    const findings = await inspect(
+      ctx,
+      await settings(ctx),
+      bounds,
+      people,
+      entries,
+    );
+    const matching =
+      tasks || projects
+        ? new Set(
+            (
+              await queryEntries(ctx, {
+                ...bounds,
+                actorIds: people.map(({ id }) => id),
+                tasks,
+                projects,
+              })
+            ).map(({ entry }) => entry.id),
+          )
+        : undefined;
     return {
       from,
       to,
       timezone: timezone(ctx),
-      findings: await inspect(
-        ctx,
-        await settings(ctx),
-        bounds,
-        people,
-        entries,
-      ),
+      findings: matching
+        ? findings.filter(({ entries }) =>
+            entries.some((id) => matching.has(id)),
+          )
+        : findings,
     };
   },
 });

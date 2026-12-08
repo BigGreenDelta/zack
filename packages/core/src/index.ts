@@ -23,12 +23,12 @@ export {
   writeTransaction,
 } from "./db/index.ts";
 export * as schema from "./db/schema.ts";
+export { readBundledDoc, skillBundle } from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
 export type { Actor, OpContext } from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";
-export { readBundledDoc } from "./ops/docs.ts";
 export type { OpInput, OpName, OpOutput } from "./ops/index.ts";
 export {
   callOp,

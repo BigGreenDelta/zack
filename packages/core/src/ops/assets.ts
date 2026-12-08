@@ -146,7 +146,7 @@ const create = defineOp({
 });
 export const assetUpdate = defineOp({
   name: "asset.update",
-  summary: "Edit an asset.",
+  summary: "Edit an asset. Agent edits to protected text become suggestions.",
   kind: "write",
   positional: ["id"],
   input: assetDetails.partial().extend({ id: recordId }),

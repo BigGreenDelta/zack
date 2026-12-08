@@ -1,0 +1,75 @@
+export const builtins = {
+  login: {
+    usage: "login --url <origin>",
+    summary: "Save a Zack token privately.",
+    example: "zack login --url https://zack.example.com",
+  },
+  doctor: {
+    usage: "doctor [--json]",
+    summary: "Check config, token, manifest and versions.",
+    example: "zack doctor --json",
+  },
+  skills: {
+    usage: "skills install|update|remove [--client claude-code|codex|cursor]",
+    summary:
+      "Manage Zack's agent skill in supported clients' home directories.",
+    example: "zack skills install",
+  },
+  commands: {
+    usage: "commands [--json]",
+    summary: "List CLI commands and their inputs.",
+    example: "zack commands --json",
+  },
+  mcp: {
+    usage: "mcp [--readonly]",
+    summary: "Serve grouped MCP tools over stdio.",
+    example: "zack mcp --readonly",
+  },
+  logout: {
+    usage: "logout",
+    summary: "Remove the saved token for this profile.",
+    example: "zack --profile staging logout",
+  },
+  auth: {
+    usage: "auth status",
+    summary: "Check the selected profile and its identity.",
+    example: "zack auth status --json",
+  },
+  file: {
+    usage: "file upload <path> | file get <id> [--output <path|->]",
+    summary: "Upload an attachment or download it by ID.",
+    example: "zack file upload notes.md",
+  },
+  open: {
+    usage: "open [Z-12] [--url]",
+    summary: "Open the Zack workspace or a task in your browser.",
+    example: "zack open Z-12 --url",
+  },
+  watch: {
+    usage: "watch [--task Z-12] [--json]",
+    summary: "Stream live events as NDJSON.",
+    example: "zack watch --task Z-12 --json",
+  },
+  completions: {
+    usage: "completions bash|zsh|fish|pwsh",
+    summary: "Generate shell completions from the operation catalog.",
+    example: "zack completions bash",
+  },
+  update: {
+    usage: "update",
+    summary: "Update the CLI from the configured Zack server.",
+    example: "zack update",
+  },
+  work: {
+    usage:
+      "work [--executor t3|claude|codex] [--once] [--dry-run] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
+    summary: "Run ready easy tasks assigned to this agent.",
+    example: "zack work --executor claude --once",
+  },
+  import: {
+    usage:
+      "import outline <export.zip|dir> [--project-map file] [--dry-run] [--json] | import clockify <dir> [--map file] [--dry-run] [--json] | import clockify --fetch-to <dir>",
+    summary: "Import Outline documents or Clockify time.",
+    example: "zack import outline export.zip --dry-run",
+  },
+};

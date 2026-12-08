@@ -12,8 +12,8 @@ export function TaskTime({ task }: { task: TaskDetail }) {
   const actors = useActors();
   const { zone } = useTimeSettings();
   const entries =
-    useQuery(opQuery("time.list", { task: task.num, limit: 25 })).data
-      ?.entries ?? [];
+    useQuery(opQuery("time.list", { actor: "*", task: task.num, limit: 25 }))
+      .data?.entries ?? [];
   if (task.status === "draft" || task.status === "trash") return null;
   return (
     <section

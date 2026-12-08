@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -8,7 +8,16 @@ import type { EventBus } from "../events.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
-import { actorRef, getActor, human, owner, recordId, stamp } from "./fields.ts";
+import {
+  actorRef,
+  getActor,
+  human,
+  limit,
+  owner,
+  recordId,
+  searchLike,
+  stamp,
+} from "./fields.ts";
 
 export function publicActor(actor: Actor, money: boolean) {
   const { userId, hourlyRateCents, costRateCents, inviteEmail, ...profile } =
@@ -28,16 +37,26 @@ async function actorForUser(db: Db, userId: string) {
   return actor;
 }
 
+export function handleBase(value: string) {
+  return value
+    .toLowerCase()
+    .normalize("NFC")
+    .replaceAll("ä", "ae")
+    .replaceAll("ö", "oe")
+    .replaceAll("ü", "ue")
+    .replaceAll("ß", "ss")
+    .normalize("NFD")
+    .replace(/\p{Mark}/gu, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 68);
+}
+
 export async function availableHandle(
   value: string,
   exists: (handle: string) => Promise<boolean>,
 ) {
-  const base =
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 68) || "user";
+  const base = handleBase(value) || "user";
   let handle = base;
   let suffix = 2;
   while (await exists(handle)) handle = `${base}-${suffix++}`;
@@ -173,23 +192,38 @@ const me = defineOp({
 });
 const list = defineOp({
   name: "actor.list",
-  summary: "List people and agents.",
+  summary: "Find mention handles by name or handle.",
   kind: "read",
   input: z.strictObject({
     kind: z.enum(s.actorKind.enumValues).optional().describe("Human or agent."),
     disabled: z.boolean().optional().describe("Include disabled actors."),
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Find a name or handle."),
+    limit,
   }),
-  async handler(ctx, { kind, disabled }) {
-    const actors = await ctx.db
+  async handler(ctx, { kind, disabled, query, limit }) {
+    const rows = ctx.db
       .select()
       .from(s.actor)
       .where(
         and(
           kind ? eq(s.actor.kind, kind) : undefined,
           disabled ? undefined : isNull(s.actor.disabledAt),
+          query
+            ? or(
+                searchLike(s.actor.handle, query.replace(/^@/, "")),
+                searchLike(s.actor.name, query),
+              )
+            : undefined,
         ),
       )
       .orderBy(s.actor.handle);
+    const actors = await (limit === undefined ? rows : rows.limit(limit));
     const money = await isTimeOwner(ctx);
     return actors.map((actor) => publicActor(actor, money));
   },
