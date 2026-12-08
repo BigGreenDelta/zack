@@ -180,6 +180,7 @@ function countAbsenceWorkdays(
 
 const holidaysOp = defineOp({
   name: "time.holidays",
+  mcp: "code-only",
   kind: "read",
   summary: "List German public holidays for a year and federal state.",
   input: z.strictObject({
@@ -221,6 +222,7 @@ const holidaysOp = defineOp({
 
 const absenceList = defineOp({
   name: "time.absence_list",
+  mcp: "code-only",
   kind: "read",
   summary: "List vacation, sick days and other absences.",
   input: z.strictObject({
@@ -306,6 +308,7 @@ const absenceList = defineOp({
 
 const absenceAdd = defineOp({
   name: "time.absence_add",
+  mcp: "code-only",
   kind: "write",
   summary: "Record vacation, sick days or another absence.",
   positional: ["kind", "from", "to"],
@@ -386,6 +389,7 @@ const absenceAdd = defineOp({
 
 const absenceDelete = defineOp({
   name: "time.absence_delete",
+  mcp: "code-only",
   kind: "destructive",
   summary: "Remove an absence entry.",
   positional: ["id"],
@@ -406,6 +410,7 @@ const absenceDelete = defineOp({
 
 const balance = defineOp({
   name: "time.balance",
+  mcp: "code-only",
   kind: "read",
   summary:
     "Compute working-time target, tracked hours, holidays, absences and balance per person.",

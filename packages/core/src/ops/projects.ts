@@ -82,11 +82,8 @@ const fields = {
   budgetCents: cents
     .nullable()
     .optional()
-    .describe("Project monetary budget in cents (owner only)."),
-  budgetMonthly: z
-    .boolean()
-    .optional()
-    .describe("Reset project budget every calendar month."),
+    .describe("Money budget in cents, owner only."),
+  budgetMonthly: z.boolean().optional().describe("Reset budgets monthly."),
   note: z.string().max(2000).nullable().optional().describe("Project note."),
   name: z.string().trim().min(1).max(120).describe("Project name."),
   tier: z.enum(s.tier.enumValues).describe("Project tier."),

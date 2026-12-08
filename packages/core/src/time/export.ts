@@ -85,6 +85,7 @@ const mimeByFormat = {
 
 export const timeExport = defineOp({
   name: "time.export",
+  mcp: "code-only",
   kind: "write",
   summary: "Generate a downloadable time report or invoice attachment.",
   input: z.strictObject({

@@ -54,6 +54,7 @@ const clientFields = {
 };
 const clientList = defineOp({
   name: "client.list",
+  mcp: "code-only",
   kind: "read",
   summary: "List workspace clients.",
   input: z.strictObject({
@@ -71,6 +72,7 @@ const clientList = defineOp({
 });
 const clientCreate = defineOp({
   name: "client.create",
+  mcp: "code-only",
   kind: "write",
   summary: "Create a client.",
   positional: ["name"],
@@ -82,6 +84,7 @@ const clientCreate = defineOp({
 });
 const clientUpdate = defineOp({
   name: "client.update",
+  mcp: "code-only",
   kind: "write",
   summary: "Change a client's billing details.",
   positional: ["client"],
@@ -100,6 +103,7 @@ const clientUpdate = defineOp({
 });
 const clientArchive = defineOp({
   name: "client.archive",
+  mcp: "code-only",
   kind: "destructive",
   summary: "Archive or restore a client.",
   positional: ["client"],
@@ -151,6 +155,7 @@ export async function assertCurrencyChangeSafe(
 }
 const settingsUpdate = defineOp({
   name: "time.settings_update",
+  mcp: "code-only",
   kind: "write",
   summary: "Change workspace time settings.",
   input: z.strictObject({

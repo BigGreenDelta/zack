@@ -1,5 +1,7 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { TaskDispatch } from "../agents/Workers";
+import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -31,7 +33,7 @@ import { Kbd } from "../ui/Kbd";
 import { Menu, Popover } from "../ui/Menu";
 import { MetalFill } from "../ui/Metal";
 import { ringState, StateRing } from "../ui/StateRing";
-import { TaskRunHistory } from "./AgentRuns";
+import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import {
   dueLabel,
@@ -46,6 +48,7 @@ import { CommentComposer, Comments, Suggestions } from "./panel/Comments";
 import { InlineText } from "./panel/Editors";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
+import { TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
 import {
   type FieldKind,
@@ -407,6 +410,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             className="text-body text-text-2 focus:text-text"
           />
         </div>
+        <TaskStand task={task} />
         {task.voiceFileId && task.sourceId && (
           <VoiceMemo
             fileId={task.voiceFileId}
@@ -674,7 +678,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
 
         <Suggestions task={task} />
         <Links task={task} />
+        <TaskDispatch task={task} />
+        <RunAcknowledgement task={task.num} uncertain={task.uncertainRunId} />
         <TaskRunHistory task={task.num} />
+        <RequestLog task={task.num} />
         <Comments task={task} />
         <History num={task.num} />
       </div>

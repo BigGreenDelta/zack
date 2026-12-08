@@ -73,6 +73,7 @@ async function projectViews(ctx: OpContext, ids: string[]) {
 
 const listFavourites = defineOp({
   name: "time.favourites",
+  mcp: "code-only",
   kind: "read",
   summary:
     "List pinned favourites and recent task/description presets for one-click timer starts.",
@@ -244,6 +245,7 @@ const listFavourites = defineOp({
 
 const saveFavourite = defineOp({
   name: "time.favourite_save",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Pin or update a task, project and description as a timer favourite.",
@@ -360,6 +362,7 @@ const saveFavourite = defineOp({
 
 const deleteFavourite = defineOp({
   name: "time.favourite_delete",
+  mcp: "code-only",
   kind: "destructive",
   summary: "Remove a pinned timer favourite.",
   positional: ["id"],

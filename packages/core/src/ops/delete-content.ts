@@ -40,7 +40,7 @@ async function taskDependencies(
   sources: string[] = [],
 ) {
   const taskIds = ids(tasks);
-  const [comments, links, runs, timeline, templates, routineRuns] =
+  const [comments, links, runs, timeline, templates, routineRuns, requests] =
     await Promise.all([
       ctx.db.query.comment.findMany({
         where: inArray(s.comment.taskId, taskIds),
@@ -66,6 +66,9 @@ async function taskDependencies(
       ctx.db.query.routineRun.findMany({
         where: inArray(s.routineRun.taskId, taskIds),
       }),
+      ctx.db.query.request.findMany({
+        where: inArray(s.request.taskId, taskIds),
+      }),
     ]);
   const inbox = await ctx.db.query.inboxItem.findMany({
     where: or(
@@ -73,7 +76,20 @@ async function taskDependencies(
       inArray(s.inboxItem.commentId, ids(comments)),
     ),
   });
-  return { comments, links, runs, timeline, inbox, templates, routineRuns };
+  const secrets = await ctx.db.query.requestSecret.findMany({
+    where: inArray(s.requestSecret.requestId, ids(requests)),
+  });
+  return {
+    comments,
+    links,
+    runs,
+    timeline,
+    inbox,
+    templates,
+    routineRuns,
+    requests,
+    secrets,
+  };
 }
 
 function checkSources(sources: (typeof s.source.$inferSelect)[]) {
@@ -89,7 +105,10 @@ function checkSources(sources: (typeof s.source.$inferSelect)[]) {
 }
 
 function checkRuns(runs: (typeof s.agentRun.$inferSelect)[]) {
-  const active = runs.filter(({ state }) => state === "running");
+  const active = runs.filter(
+    ({ state, workerId, endedAt }) =>
+      state === "running" || (workerId && state === "needs_input" && !endedAt),
+  );
   if (active.length)
     blocked(
       "Cancel or finish active runs before changing their tasks.",
@@ -158,7 +177,22 @@ function taskGraphPlan(
   deps: Awaited<ReturnType<typeof taskDependencies>>,
   timeline: (typeof s.timelineEntry.$inferSelect)[],
 ) {
-  plan.remove("inbox_item", deps.inbox);
+  plan.remove(
+    "inbox_item",
+    deps.inbox.filter((item) => item.requestId),
+    undefined,
+    true,
+  );
+  plan.remove(
+    "inbox_item",
+    deps.inbox.filter((item) => !item.requestId),
+  );
+  if (deps.requests.length)
+    plan.irreversible(
+      "Linked requests and private deliveries cannot be restored.",
+    );
+  plan.remove("request_secret", deps.secrets, undefined, true);
+  plan.remove("request", deps.requests, undefined, true);
   plan.remove("comment", deps.comments);
   plan.remove("task_link", deps.links);
   plan.remove("agent_run", deps.runs);
@@ -239,6 +273,7 @@ async function descendantDocs(ctx: RunContext, root: Doc) {
 
 const projectDelete = defineOp({
   name: "project.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete an empty project, move content to target, or delete content and subprojects. Preview with dryRun.",
   kind: "destructive",
@@ -547,6 +582,7 @@ const taskDelete = defineOp({
       if (
         task.creatorId !== ctx.actor.id ||
         task.status !== "draft" ||
+        deps.requests.length > 0 ||
         deps.comments.some(
           ({ authorId, resolvedBy }) =>
             authorId !== ctx.actor.id ||
@@ -622,6 +658,7 @@ const taskDelete = defineOp({
 
 const docDelete = defineOp({
   name: "doc.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete an archived wiki document and its versions. For collections pass children=true to delete the subtree. Preview with dryRun.",
   kind: "destructive",
@@ -673,6 +710,7 @@ const docDelete = defineOp({
 
 const clientDelete = defineOp({
   name: "client.delete",
+  mcp: "code-only",
   summary:
     "Owner only. Delete a client. Pass detachProjects=true to keep its projects without a client. Preview with dryRun.",
   kind: "destructive",
@@ -768,6 +806,7 @@ const commentDelete = defineOp({
 
 const sourceDelete = defineOp({
   name: "source.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete a source and its timeline entries. Pass detachTasks=true to retain linked tasks. Preview with dryRun.",
   kind: "destructive",
@@ -830,6 +869,7 @@ const sourceDelete = defineOp({
 
 const fileDelete = defineOp({
   name: "file.delete",
+  mcp: "code-only",
   summary:
     "Human only. Remove an unused attachment you uploaded, or any unused attachment as owner. Preview with dryRun.",
   kind: "destructive",
@@ -904,6 +944,7 @@ const fileDelete = defineOp({
 
 const tagDelete = defineOp({
   name: "tag.delete",
+  mcp: "code-only",
   summary:
     "Human only. Remove an exact tag from tasks, time entries, ideas and Asse entries. Protected time blocks the change. Preview with dryRun.",
   kind: "destructive",
@@ -964,6 +1005,7 @@ const tagDelete = defineOp({
 
 const runDelete = defineOp({
   name: "run.delete",
+  mcp: "code-only",
   summary:
     "Human only. Delete a finished execution record. Cancel a running lease first. Preview with dryRun.",
   kind: "destructive",
@@ -979,6 +1021,13 @@ const runDelete = defineOp({
     );
     checkRuns([run]);
     const plan = new Deletion(ctx, run.id, input.dryRun);
+    const requests = await ctx.db.query.request.findMany({
+      where: eq(s.request.runId, run.id),
+    });
+    plan.add("moved", "requests detached from run", ids(requests), async () => {
+      for (const row of requests)
+        await ctx.audit.update("request", row, { runId: null }, true);
+    });
     plan.remove("agent_run", [run]);
     return plan.finish("Deleted completed run.");
   },

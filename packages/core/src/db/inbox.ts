@@ -5,6 +5,7 @@ import * as s from "./schema.ts";
 export function visibleInboxItems(includeIdeas = false) {
   return and(
     or(
+      eq(s.inboxItem.kind, "request"),
       isNull(s.task.id),
       inArray(s.inboxItem.kind, [
         "time_reminder",

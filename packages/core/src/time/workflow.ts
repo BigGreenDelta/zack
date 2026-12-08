@@ -166,6 +166,7 @@ async function decide(
 }
 const approve = defineOp({
   name: "time.approve",
+  mcp: "code-only",
   kind: "write",
   summary: "Approve and freeze a submitted week.",
   positional: ["actor", "week"],
@@ -184,6 +185,7 @@ const approve = defineOp({
 });
 const reject = defineOp({
   name: "time.reject",
+  mcp: "code-only",
   kind: "write",
   summary: "Reject a submitted week with a note.",
   positional: ["actor", "week"],
@@ -196,6 +198,7 @@ const reject = defineOp({
 });
 const reopen = defineOp({
   name: "time.reopen",
+  mcp: "code-only",
   kind: "write",
   summary: "Reopen a timesheet week.",
   positional: ["actor", "week"],
@@ -225,6 +228,7 @@ const claim = taskRef.describe(
 );
 const invoice = defineOp({
   name: "time.invoice",
+  mcp: "code-only",
   kind: "write",
   summary: "Mark finished billable entries as invoiced.",
   positional: ["ref"],
@@ -341,6 +345,7 @@ const released = {
 } as const;
 const uninvoice = defineOp({
   name: "time.uninvoice",
+  mcp: "code-only",
   kind: "destructive",
   summary:
     "Remove an invoice reference from recorded time, or release entries a hand-off holds.",
@@ -391,6 +396,7 @@ const uninvoice = defineOp({
 });
 const invoices = defineOp({
   name: "time.invoices",
+  mcp: "code-only",
   kind: "read",
   summary: "List complete frozen totals by invoice reference.",
   input: z.strictObject({}),
@@ -416,6 +422,7 @@ const invoices = defineOp({
 });
 const rerate = defineOp({
   name: "time.rerate",
+  mcp: "code-only",
   kind: "write",
   summary: "Apply current rates to completed uninvoiced entries.",
   input: z.strictObject({
@@ -474,6 +481,7 @@ const rerate = defineOp({
 });
 const deleteWeek = defineOp({
   name: "time.week_delete",
+  mcp: "code-only",
   kind: "destructive",
   summary:
     "Owner only. Delete open or rejected timesheet metadata and retain recorded hours. Preview with dryRun.",

@@ -267,6 +267,7 @@ export async function notify(
         | "time_reminder"
         | "time_runaway"
         | "time_budget"
+        | "request"
       >
     | "declined"
     | "unblocked"

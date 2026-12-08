@@ -1,4 +1,4 @@
-import { type Actor, invokeOp, schema } from "@zack/core";
+import { type Actor, canSeeRequestTask, invokeOp, schema } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
 import { eq, sql } from "drizzle-orm";
 import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
@@ -9,12 +9,22 @@ import { createUserLookup, slackUserFor, unmappedHint } from "./identity";
 import { once, postOnce } from "./outbox";
 
 const tz = () => process.env.ZACK_TZ ?? "Europe/Berlin";
+const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
+  dateStyle: "short",
+  timeStyle: "short",
+  timeZone: tz(),
+});
 
 /** Queues one DM job per new inbox item or resolved blocker; the job id dedupes. */
 export async function scanNotifications(runtime: Runtime) {
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
-    select 'notify:' || i.id, jsonb_build_object('kind', 'notify', 'item', i.id)
+    select case
+             when i.action like 'request-rerouted:%' then 'notify:' || i.id || ':' || i.action
+             when i.action = 'request-rerouted' then 'notify:reroute:' || i.id
+             else 'notify:' || i.id
+           end,
+           jsonb_build_object('kind', 'notify', 'item', i.id, 'revision', i.action)
     from ${schema.inboxItem} i
     join ${schema.actor} a on a.id = i.actor_id
     where i.cleared_at is null
@@ -64,6 +74,8 @@ export async function runNotify(
   let options: string[] = [];
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
+  let requestId: string | undefined;
+  let handoffDecisions: ("once" | "deny")[] = [];
 
   if (typeof payload.event === "string") {
     const [event] = await db
@@ -99,169 +111,244 @@ export async function runNotify(
       .from(schema.inboxItem)
       .where(eq(schema.inboxItem.id, String(payload.item)));
     if (!item || item.clearedAt) return true;
-    itemId = item.id;
-    recipient = await actorById(runtime, item.actorId);
-    [task] = item.taskId
-      ? await db
-          .select()
-          .from(schema.task)
-          .where(eq(schema.task.id, item.taskId))
-      : [];
-    if (!recipient || !task || ["done", "trash"].includes(task.status))
-      return true;
-    // Who caused it, and was it the recipient themself (directly or via their Slack session)?
-    const [cause] = await db
-      .select()
-      .from(schema.event)
-      .where(
-        sql`${schema.event.changes} @> ${JSON.stringify([{ entity: "inbox_item", id: item.id }])}::jsonb`,
-      )
-      .limit(1);
-    const by = await actorById(runtime, cause?.actorId);
     if (
-      by &&
-      (by.id === recipient.id ||
-        (by.ownerId === recipient.id && cause?.via === "slack"))
+      item.requestId &&
+      (payload.revision !== undefined ||
+        item.action?.startsWith("request-rerouted:")) &&
+      payload.revision !== item.action
     )
       return true;
-    if (task.sourceId) {
-      const [source] = await db
+    itemId = item.id;
+    recipient = await actorById(runtime, item.actorId);
+    if (item.requestId && recipient) {
+      const [row] = await db
         .select()
-        .from(schema.source)
-        .where(eq(schema.source.id, task.sourceId));
-      // Extracted in the recipient's own Slack turn (by them or their agent):
-      // the drafts are already in that thread.
-      const author = source?.meta?.slackJobId
-        ? await actorById(runtime, source.createdBy)
-        : undefined;
+        .from(schema.request)
+        .where(eq(schema.request.id, item.requestId));
       if (
-        author &&
-        (author.id === recipient.id || author.ownerId === recipient.id)
+        !row ||
+        row.answeredAt ||
+        ((row.prompt || row.targetId) && Date.parse(row.deadline) <= Date.now())
       )
         return true;
-    }
-    const from = by ? ` von @${by.handle}` : "";
-    const ref = mrkdwnTask(config, task);
-    const id = task.num;
-    switch (item.kind) {
-      case "assigned":
+      if (
+        !(await canSeeRequestTask(
+          {
+            ...runtime,
+            actor: recipient,
+            via: "slack",
+            now: new Date(),
+          },
+          row.taskId,
+        ))
+      )
+        return true;
+      requestId = row.id;
+      const [author, target] = await Promise.all([
+        actorById(runtime, row.requesterId),
+        actorById(runtime, row.targetId),
+      ]);
+      const q = row.question;
+      const deadline = requestDeadlineFormat.format(new Date(row.deadline));
+      lines = [
+        `*${row.handoff ? "Übergabe" : "Frage"} von @${escapeSlack(author?.handle ?? "agent")}${target ? ` an @${escapeSlack(target.handle)}` : ""}* · <${config.appUrl}/inbox?r=${row.id}|In Zack öffnen>`,
+        escapeSlack(q.activity),
+        escapeSlack(q.blocker),
+        `*${escapeSlack(q.question)}*`,
+        ...(row.prompt
+          ? [
+              escapeSlack(row.prompt.cwd),
+              `Sitzung ${escapeSlack(row.prompt.session)}`,
+            ]
+          : row.approval || row.action || row.clarify
+            ? []
+            : row.handoff
+              ? [`Fertig, wenn: ${escapeSlack(row.handoff.evidenceNeeded)}`]
+              : [
+                  `Empfohlen: ${escapeSlack(q.recommended)} · ${escapeSlack(q.reason)}`,
+                ]),
+        `Ohne Antwort bis ${deadline}: ${escapeSlack(q.fallback)}`,
+      ];
+      if (row.approval) {
+        if (!row.approval.payload) return true;
         lines = [
-          cause?.op === "task.decline"
-            ? `*Zurückgegeben*${from}: ${ref}`
-            : `*Neu für dich*${from}: ${ref}`,
+          `*Freigabe von @${escapeSlack(author?.handle ?? "agent")}* · <${config.appUrl}/inbox?r=${row.id}|Exakte Aktion in Zack prüfen>`,
+          escapeSlack(row.approval.payload.target),
         ];
-        buttons = [
-          {
-            yes: "Starten",
-            op: "task.status",
-            input: { id, status: "doing" },
-            no: "Zurückgeben",
-            declineOp: "task.decline",
-            declineInput: { id },
-            label: `Z-${id}`,
-            style: "primary",
-          },
-        ];
-        break;
-      case "approval":
-        lines = [`*Wartet auf deine Freigabe*${from}: ${ref}`];
-        buttons = [
-          {
-            yes: "Abschließen",
-            op: "task.approve",
-            input: { id },
-            no: "Zurückschicken",
-            declineOp: "task.reject",
-            declineInput: { id },
-            label: `Z-${id} abgeschlossen`,
-            style: "primary",
-          },
-        ];
-        break;
-      case "draft":
-        lines = [`*Entwurf*${from}: ${ref}`];
-        buttons = [
-          {
-            yes: "Übernehmen",
-            op: "task.approve",
-            input: { id },
-            no: "Verwerfen",
-            declineOp: "task.reject",
-            declineInput: { id },
-            label: `Z-${id} übernommen`,
-            style: "primary",
-          },
-        ];
-        break;
-      case "suggestion": {
-        const [comment] = item.commentId
-          ? await db
-              .select()
-              .from(schema.comment)
-              .where(eq(schema.comment.id, item.commentId))
-          : [];
-        if (!comment || comment.resolvedAt) return true;
-        const patch = comment.patch ?? {};
-        lines = [
-          `*Änderungsvorschlag*${from} für ${ref}`,
-          ...(patch.title ? [`Titel → ${escapeSlack(patch.title)}`] : []),
-          ...(patch.body
-            ? [`Text → ${escapeSlack(patch.body.slice(0, 300))}`]
-            : []),
-        ];
-        buttons = [
-          {
-            yes: "Übernehmen",
-            op: "suggestion.apply",
-            input: { id: comment.id },
-            no: "Verwerfen",
-            declineOp: "suggestion.dismiss",
-            declineInput: { id: comment.id },
-            label: `Vorschlag für Z-${id}`,
-            style: "primary",
-          },
-        ];
-        break;
+      } else if (row.action) options = ["Erledigt"];
+      else if (row.handoff && target) {
+        handoffDecisions = ["once", "deny"];
+        const labels = {
+          once: "Einmal erlauben",
+          deny: "Ablehnen",
+        };
+        options = handoffDecisions.map((decision) => labels[decision]);
+      } else options = q.options;
+    } else {
+      [task] = item.taskId
+        ? await db
+            .select()
+            .from(schema.task)
+            .where(eq(schema.task.id, item.taskId))
+        : [];
+      if (!recipient || !task || ["done", "trash"].includes(task.status))
+        return true;
+      // Who caused it, and was it the recipient themself (directly or via their Slack session)?
+      const [cause] = await db
+        .select()
+        .from(schema.event)
+        .where(
+          sql`${schema.event.changes} @> ${JSON.stringify([{ entity: "inbox_item", id: item.id }])}::jsonb`,
+        )
+        .limit(1);
+      const by = await actorById(runtime, cause?.actorId);
+      if (
+        by &&
+        (by.id === recipient.id ||
+          (by.ownerId === recipient.id && cause?.via === "slack"))
+      )
+        return true;
+      if (task.sourceId) {
+        const [source] = await db
+          .select()
+          .from(schema.source)
+          .where(eq(schema.source.id, task.sourceId));
+        // Extracted in the recipient's own Slack turn (by them or their agent):
+        // the drafts are already in that thread.
+        const author = source?.meta?.slackJobId
+          ? await actorById(runtime, source.createdBy)
+          : undefined;
+        if (
+          author &&
+          (author.id === recipient.id || author.ownerId === recipient.id)
+        )
+          return true;
       }
-      case "answer":
-        if (task.answer || !task.options?.length) return true;
-        lines = [`*Frage an dich*${from}: ${ref}`];
-        options = task.options.slice(0, 4);
-        break;
-      case "expiry":
-        lines = [`*Läuft ab*: ${ref} liegt seit einer Woche im Backlog.`];
-        buttons = [
-          {
-            yes: "Verlängern",
-            op: "task.extend",
-            input: { id },
-            no: "Wegwerfen",
-            declineOp: "task.status",
-            declineInput: { id, status: "trash" },
-            label: `Z-${id} verlängert`,
-          },
-        ];
-        break;
-      case "mention": {
-        const [comment] = item.commentId
-          ? await db
-              .select()
-              .from(schema.comment)
-              .where(eq(schema.comment.id, item.commentId))
-          : [];
-        lines = [
-          `*Erwähnt*${from} in ${ref}`,
-          ...(comment ? [`> ${escapeSlack(comment.body.slice(0, 300))}`] : []),
-        ];
-        buttons = [
-          {
-            yes: "Gelesen",
-            op: "inbox.clear",
-            input: { id: item.id, action: "slack" },
-            label: "Gelesen",
-          },
-        ];
-        break;
+      const from = by ? ` von @${by.handle}` : "";
+      const ref = mrkdwnTask(config, task);
+      const id = task.num;
+      switch (item.kind) {
+        case "assigned":
+          lines = [
+            cause?.op === "task.decline"
+              ? `*Zurückgegeben*${from}: ${ref}`
+              : `*Neu für dich*${from}: ${ref}`,
+          ];
+          buttons = [
+            {
+              yes: "Starten",
+              op: "task.status",
+              input: { id, status: "doing" },
+              no: "Zurückgeben",
+              declineOp: "task.decline",
+              declineInput: { id },
+              label: `Z-${id}`,
+              style: "primary",
+            },
+          ];
+          break;
+        case "approval":
+          lines = [`*Wartet auf deine Freigabe*${from}: ${ref}`];
+          buttons = [
+            {
+              yes: "Abschließen",
+              op: "task.approve",
+              input: { id },
+              no: "Zurückschicken",
+              declineOp: "task.reject",
+              declineInput: { id },
+              label: `Z-${id} abgeschlossen`,
+              style: "primary",
+            },
+          ];
+          break;
+        case "draft":
+          lines = [`*Entwurf*${from}: ${ref}`];
+          buttons = [
+            {
+              yes: "Übernehmen",
+              op: "task.approve",
+              input: { id },
+              no: "Verwerfen",
+              declineOp: "task.reject",
+              declineInput: { id },
+              label: `Z-${id} übernommen`,
+              style: "primary",
+            },
+          ];
+          break;
+        case "suggestion": {
+          const [comment] = item.commentId
+            ? await db
+                .select()
+                .from(schema.comment)
+                .where(eq(schema.comment.id, item.commentId))
+            : [];
+          if (!comment || comment.resolvedAt) return true;
+          const patch = comment.patch ?? {};
+          lines = [
+            `*Änderungsvorschlag*${from} für ${ref}`,
+            ...(patch.title ? [`Titel → ${escapeSlack(patch.title)}`] : []),
+            ...(patch.body
+              ? [`Text → ${escapeSlack(patch.body.slice(0, 300))}`]
+              : []),
+          ];
+          buttons = [
+            {
+              yes: "Übernehmen",
+              op: "suggestion.apply",
+              input: { id: comment.id },
+              no: "Verwerfen",
+              declineOp: "suggestion.dismiss",
+              declineInput: { id: comment.id },
+              label: `Vorschlag für Z-${id}`,
+              style: "primary",
+            },
+          ];
+          break;
+        }
+        case "answer":
+          if (task.answer || !task.options?.length) return true;
+          lines = [`*Frage an dich*${from}: ${ref}`];
+          options = task.options.slice(0, 4);
+          break;
+        case "expiry":
+          lines = [`*Läuft ab*: ${ref} liegt seit einer Woche im Backlog.`];
+          buttons = [
+            {
+              yes: "Verlängern",
+              op: "task.extend",
+              input: { id },
+              no: "Wegwerfen",
+              declineOp: "task.status",
+              declineInput: { id, status: "trash" },
+              label: `Z-${id} verlängert`,
+            },
+          ];
+          break;
+        case "mention": {
+          const [comment] = item.commentId
+            ? await db
+                .select()
+                .from(schema.comment)
+                .where(eq(schema.comment.id, item.commentId))
+            : [];
+          lines = [
+            `*Erwähnt*${from} in ${ref}`,
+            ...(comment
+              ? [`> ${escapeSlack(comment.body.slice(0, 300))}`]
+              : []),
+          ];
+          buttons = [
+            {
+              yes: "Gelesen",
+              op: "inbox.clear",
+              input: { id: item.id, action: "slack" },
+              label: "Gelesen",
+            },
+          ];
+          break;
+        }
       }
     }
   }
@@ -270,12 +357,12 @@ export async function runNotify(
   // Post and recover in the DM channel itself; history does not take a user id.
   const channel = await client.openDm(slackUser);
 
-  const key = `notify:${payload.item ?? `event:${payload.event}`}`;
+  const key = job.id;
   // Buttons are created once per job, so a retried job reuses them.
   let state = job.state as { actions?: string[]; group?: string } | null;
   if (!state?.actions) {
     const actions: string[] = [];
-    const meta = itemId ? { inboxItem: itemId } : null;
+    const meta = itemId && !requestId ? { inboxItem: itemId } : null;
     for (const button of buttons)
       actions.push(
         (
@@ -292,15 +379,23 @@ export async function runNotify(
         ).id,
       );
     const group = crypto.randomUUID();
-    for (const option of options)
+    for (const [index, option] of options.entries())
       actions.push(
         (
           await createAction(db, {
             kind: "inbox",
             actorId: recipient.id,
-            op: "task.answer",
-            input: { id: task?.num, answer: option },
-            label: `Antwort: ${option}`,
+            op: handoffDecisions.length
+              ? "request.decide"
+              : requestId
+                ? "request.answer"
+                : "task.answer",
+            input: handoffDecisions.length
+              ? { id: requestId, decision: handoffDecisions[index] }
+              : requestId
+                ? { id: requestId, reply: option }
+                : { id: task?.num, answer: option },
+            label: handoffDecisions.length ? option : `Antwort: ${option}`,
             meta: { ...meta, group },
           })
         ).id,
@@ -417,7 +512,10 @@ async function today(runtime: Runtime, actor: Actor) {
       statuses: ["doing", "todo"],
       limit: 15,
     }) as Promise<TaskCard[]>,
-    invokeOp(ctx, "inbox.list", { limit: 50 }) as Promise<InboxCard[]>,
+    invokeOp(ctx, "inbox.list", {
+      limit: 50,
+      includeAllKinds: true,
+    }) as Promise<InboxCard[]>,
   ]);
   return { tasks, inbox };
 }

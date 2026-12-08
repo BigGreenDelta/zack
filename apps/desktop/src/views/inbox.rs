@@ -27,10 +27,12 @@ pub fn view(state: &State, look: Look) -> El {
                 .border(1.0, Color::WHITE.alpha(0.12)),
         );
     }
-    let lede = match waiting {
-        0 => "Nichts wartet auf dich.".to_string(),
-        1 => "1 wartet auf dich".into(),
-        n => format!("{n} warten auf dich"),
+    let newer = state.model.data.as_ref().map_or(0, |data| data.newer_inbox_items);
+    let lede = match (waiting, newer) {
+        (0, 0) => "Nichts wartet auf dich.".to_string(),
+        (0, _) => "Keine Karten in dieser Version sichtbar.".into(),
+        (1, _) => "1 wartet auf dich".into(),
+        (n, _) => format!("{n} warten auf dich"),
     };
     let head = header("Inbox", Some(lede), Some(squares));
     let mut column = col()
@@ -40,7 +42,18 @@ pub fn view(state: &State, look: Look) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(head);
+    if newer > 0 {
+        let notice = if newer == 1 {
+            "1 Karte braucht eine neuere Version.".into()
+        } else {
+            format!("{newer} Karten brauchen eine neuere Version.")
+        };
+        column = column.child(row().px(16.0).pb(8.0).child(label(notice, META, text_2())));
+    }
     let Some(item) = cards.first().copied() else {
+        if newer > 0 && state.flight.is_none() && state.undo.is_none() {
+            return wrap(column);
+        }
         let mut empty = super::empty("Alles erledigt.", "inbox-empty");
         if let Some(flight) = &state.flight {
             empty = col()
@@ -77,7 +90,11 @@ pub fn view(state: &State, look: Look) -> El {
                 .springs(SpringPair::new(Spring::new(0.34, 0.18), Spring::NONE)),
         );
     }
-    stack = stack.child(card);
+    let id = item.id.clone();
+    stack = stack.child(super::context::with_menu(
+        card.focusable(true).role("group").label("Inbox-Eintrag"),
+        move |state| context_items(state, &id),
+    ));
     if let Some(flight) = &state.flight {
         stack = stack.child(outgoing(state, flight));
     }
@@ -107,6 +124,66 @@ pub fn view(state: &State, look: Look) -> El {
     }
     column = column.child(stack).child(actions).child(hints);
     wrap(column)
+}
+
+pub(super) fn context_items(state: &State, id: &str) -> Vec<super::context::Item> {
+    use super::context::{Item, references};
+    let Some(item) = state.card().filter(|item| item.id == id) else {
+        return vec![];
+    };
+    let mut items = Vec::new();
+    if let Some(task) = &item.task {
+        let num = task.num;
+        items.push(Item::new("Aufgabe öffnen", move |s, tx| {
+            s.open_task(num, tx)
+        }));
+    }
+    if state.pending.is_none() {
+        let actions = [
+            InboxAction::Accept,
+            InboxAction::Later,
+            InboxAction::Pass(None),
+        ];
+        for action in actions {
+            if let Some(label) = inbox_label(item, &action) {
+                items.push(menu_action(id, label, action));
+            }
+        }
+        if item.kind == InboxKind::Answer
+            && let Some(options) = item.task.as_ref().and_then(|task| task.options.as_ref())
+        {
+            for (index, option) in options.iter().take(4).enumerate() {
+                let (id, option) = (id.to_owned(), option.clone());
+                items.push(Item::new(format!("Antwort: {option}"), move |s, tx| {
+                    if s.card()
+                        .filter(|item| item.id == id)
+                        .and_then(|item| item.task.as_ref())
+                        .and_then(|task| task.options.as_ref())
+                        .and_then(|options| options.get(index))
+                        == Some(&option)
+                    {
+                        s.inbox_action_for(Some(&id), InboxAction::Answer(index), tx);
+                    }
+                }));
+            }
+        }
+    }
+    let path = item
+        .task
+        .as_ref()
+        .map_or_else(|| "/inbox".into(), |task| format!("/inbox?t={}", task.num));
+    items.extend(references(id.to_owned(), path));
+    if let Some(label) = inbox_label(item, &InboxAction::Drop).filter(|_| state.pending.is_none()) {
+        items.push(menu_action(id, label, InboxAction::Drop).danger());
+    }
+    items
+}
+
+fn menu_action(id: &str, label: impl Into<String>, action: InboxAction) -> super::context::Item {
+    let id = id.to_owned();
+    super::context::Item::new(label, move |s, tx| {
+        s.inbox_action_for(Some(&id), action.clone(), tx);
+    })
 }
 
 fn wrap(column: El) -> El {

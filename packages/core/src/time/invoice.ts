@@ -129,6 +129,7 @@ const range = (from: string, to: string) => `${deDate(from)} – ${deDate(to)}`;
  */
 const draft = defineOp({
   name: "time.invoice_draft",
+  mcp: "code-only",
   kind: "read",
   summary:
     "Gather everything an invoice for one client needs: billing address, period, positions by project with hours, rate and amount as an invoice computes them, totals, the entries it bills, the proof-of-work export and what to call afterwards.",
@@ -215,6 +216,7 @@ const draft = defineOp({
  */
 const handoff = defineOp({
   name: "time.invoice_handoff",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Hand one client's open time to an owner's agent as an invoice task. Holds the entries at their draft figures until time.invoice or time.uninvoice; a repeat returns the same task.",

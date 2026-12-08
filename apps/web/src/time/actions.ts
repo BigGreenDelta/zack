@@ -38,9 +38,11 @@ const timeScopes = [
   "project.list",
   "actor.list",
 ] as const;
+/** The writes the time pages batch: copied or suggested entries and approvals. */
+type StepName = "time.add" | "time.approve";
 export type Step = {
-  [N in OpName]: { name: N; input: OpInput<N> };
-}[OpName];
+  [N in StepName]: { name: N; input: OpInput<N> };
+}[StepName];
 
 async function revert(events: string[], refresh: () => void) {
   try {
@@ -111,10 +113,7 @@ export function useTimeWrite() {
       try {
         for (const step of steps) {
           try {
-            const result = await opWithEvents(
-              step.name as OpName,
-              step.input as never,
-            );
+            const result = await opWithEvents(step.name, step.input as never);
             events.push(...result.events);
           } catch (error) {
             failed.push(errorText(error));

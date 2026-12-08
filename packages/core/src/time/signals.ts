@@ -563,6 +563,7 @@ function overlapSeconds(
 
 const suggestDay = defineOp({
   name: "time.suggest_day",
+  mcp: "code-only",
   kind: "read",
   summary:
     "Propose time entries for a day from tasks moved, comments written, supervised agent runs and meetings without writing them.",
@@ -713,6 +714,7 @@ const suggestDay = defineOp({
 
 const suggestionDismiss = defineOp({
   name: "time.suggestion_dismiss",
+  mcp: "code-only",
   kind: "write",
   summary: "Dismiss or restore a day time suggestion.",
   positional: ["date", "fingerprint"],

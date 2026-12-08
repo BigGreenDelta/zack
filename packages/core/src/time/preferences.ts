@@ -493,6 +493,7 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
 
 const preferencesRead = defineOp({
   name: "time.preferences",
+  mcp: "code-only",
   kind: "read",
   summary:
     "Read a person's working hours, reminder, cut-off, long-run and holiday-state settings.",
@@ -519,6 +520,7 @@ const preferencesRead = defineOp({
 
 const preferencesUpdate = defineOp({
   name: "time.preferences_update",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Update working hours, no-timer reminders, daily cut-off, long-run alert or federal state.",
@@ -626,6 +628,7 @@ const preferencesUpdate = defineOp({
 
 const resolveRunaway = defineOp({
   name: "time.resolve_runaway",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Resolve a timer that ran past cut-off or long-run limit: keep running, cut at a time, or discard.",

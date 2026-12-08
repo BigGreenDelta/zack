@@ -1,15 +1,19 @@
 import { fromJsonSchema } from "@modelcontextprotocol/server";
 import { manifest, operations } from "@zack/core";
+import { groupedMcpManifest } from "@zack/core/mcp";
 import { describe, expect, it } from "vitest";
 import { bundledDocs } from "../../core/src/docs.ts";
 import { groupedTools } from "../../core/src/tools.ts";
 import { builtins, isBuiltin } from "./builtins.ts";
 import { commandTree, parseInput } from "./commands.ts";
+import { upcomingSkillOperations } from "./skill-set-allowlist.ts";
 
 const docs = bundledDocs();
 const commands = commandTree(manifest);
 const ops = new Map(operations.map((op) => [op.name as string, op]));
-const tools = new Map(groupedTools(manifest).map((tool) => [tool.name, tool]));
+const tools = new Map(
+  groupedTools(groupedMcpManifest(manifest)).map((tool) => [tool.name, tool]),
+);
 const words = (value: string) =>
   [...value.matchAll(/"([^"]*)"|'([^']*)'|([^\s]+)/g)].map(
     ([, double, single, plain]) => double ?? single ?? plain,
@@ -140,7 +144,13 @@ describe.each([...docs.values()])(
       )) {
         const parts = words(example);
         if (parts[0] === "--help" || parts[0] === "--version") continue;
-        if (isBuiltin(parts[0], parts[1])) {
+        if (
+          isBuiltin(parts[0], parts[1]) &&
+          !commands.some(
+            ({ path }) =>
+              path.length > 1 && path.every((part, i) => parts[i] === part),
+          )
+        ) {
           const { usage } = builtins[parts[0]];
           const flags = new Set(usage.match(/--[a-z][a-z-]*/g));
           for (const flag of parts.filter((part) => part.startsWith("--")))
@@ -148,7 +158,7 @@ describe.each([...docs.values()])(
               flags.has(flag),
               `${name}: Unknown CLI flag in zack ${example}.`,
             ).toBe(true);
-          if (parts[0] === "skills")
+          if (parts[0] === "skills" && parts[1] !== "--list")
             expect(
               usage.split(" ")[1].split("|"),
               `${name}: Unknown skills subcommand.`,
@@ -200,9 +210,11 @@ describe.each([...docs.values()])(
         !["slack", "extraction", "setup"].includes(name)
       ) {
         for (const [, opName] of markdown.matchAll(/`([a-z]+\.[a-z_]+)`/g))
-          expect(ops.has(opName), `${name}: Unknown operation ${opName}.`).toBe(
-            true,
-          );
+          expect(
+            ops.has(opName) ||
+              (name === "skill" && upcomingSkillOperations.has(opName)),
+            `${name}: Unknown operation ${opName}.`,
+          ).toBe(true);
       }
     });
   },

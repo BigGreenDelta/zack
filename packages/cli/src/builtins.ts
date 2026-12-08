@@ -1,4 +1,9 @@
 export const builtins = {
+  hook: {
+    usage: "hook install | hook remove",
+    summary: "Install or remove local prompt notifications.",
+    example: "zack hook install",
+  },
   login: {
     usage: "login --url <origin>",
     summary: "Save a Zack token privately.",
@@ -10,9 +15,10 @@ export const builtins = {
     example: "zack doctor --json",
   },
   skills: {
-    usage: "skills install|update|remove [--client claude-code|codex|cursor]",
+    usage:
+      "skills install|update|uninstall|remove|list|doctor [--client claude-code|codex|cursor|gemini] [--all] [--only <names>] [--list] [--hooks] [--dry-run]",
     summary:
-      "Manage Zack's agent skill in supported clients' home directories.",
+      "Manage Zack's bundled agent skills and optional session-start hooks.",
     example: "zack skills install",
   },
   commands: {
@@ -60,9 +66,25 @@ export const builtins = {
     summary: "Update the CLI from the configured Zack server.",
     example: "zack update",
   },
+  runner: {
+    usage:
+      "runner install | status | remove | start [--once] | desktop-stop | desktop-resume",
+    summary: "Run an agent worker as a per-user background service.",
+    example: "zack runner install",
+  },
+  run: {
+    usage: "run [<file>|-] [--dry-run] [--json]",
+    summary: "Execute a JavaScript or TypeScript program on Zack.",
+    example: "zack run report.ts --json",
+  },
+  types: {
+    usage: "types [--json]",
+    summary: "Print the configured Zack server's TypeScript declarations.",
+    example: "zack types",
+  },
   work: {
     usage:
-      "work [--executor t3|claude|codex] [--once] [--dry-run] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
+      "work [--executor t3|claude|codex] [--once] [--dry-run] [--json] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
     summary: "Run ready easy tasks assigned to this agent.",
     example: "zack work --executor claude --once",
   },

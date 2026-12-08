@@ -1,3 +1,4 @@
+import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
   fetchApi,
@@ -7,9 +8,11 @@ import {
   RemoteError,
   refreshManifest,
 } from "./client.ts";
+import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
-
-import { inspectSkills } from "./skills.ts";
+import { inspectRunner } from "./runner-service.ts";
+import { inspectSkillSet } from "./skill-set.ts";
+import { runnerConfig, workerHome } from "./worker-config.ts";
 
 export async function doctor() {
   const checks: {
@@ -25,6 +28,48 @@ export async function doctor() {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
+  const runner = await inspectRunner();
+  if (runner) {
+    const local = runner.local;
+    checks.push({
+      name: "runner",
+      advisory: true,
+      ok: runner.running && local?.state === "ready",
+      detail: [
+        runner.manager,
+        local &&
+          `${local.user} · ${local.agent ?? "agent pending"} · ${local.state} since process start ${local.since}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      fix: runner.running
+        ? undefined
+        : "Check the service manager and run zack runner install to start it.",
+    });
+    for (const problem of local?.updateProblems ?? []) {
+      checks.push({
+        name: "runner update",
+        advisory: true,
+        ok: false,
+        detail: {
+          insecure: "Automatische Updates brauchen HTTPS.",
+          skill: "Zack-Skill konnte nicht aktualisiert werden.",
+          cli: "Zack-CLI konnte nicht automatisch aktualisiert werden.",
+        }[problem],
+      });
+    }
+  } else {
+    checks.push({
+      name: "runner",
+      advisory: true,
+      ok: true,
+      detail: "No background runner installed for this profile.",
+    });
+  }
+  const setup = await runnerConfig().catch(() => undefined);
+  if (setup?.desktop)
+    for (const check of await desktopChecks(setup.desktop, workerHome()))
+      checks.push({ ...check, name: "macOS desktop", advisory: true });
   const config = await getConfig();
   let url: string | undefined;
   try {
@@ -57,24 +102,23 @@ export async function doctor() {
   }
   if (reachable && url) {
     try {
-      const states = await inspectSkills(url);
+      const states = await inspectSkillSet(url);
+      const advisory = states.find((row) => row.advisory)?.advisory;
       const issues = states.filter(
-        ({ state }) =>
-          state === "outdated" ||
-          state === "unmanaged" ||
-          state === "other host",
+        ({ state }) => state === "outdated" || state === "unmanaged",
       );
-      const current = states.some(({ state }) => state === "current");
+      const current = states.some(
+        ({ state }) => state === "current" || state === "modified",
+      );
       checks.push({
         name: "skills",
         advisory: true,
         ok: current && !issues.length,
-        detail: states
-          .map(({ client, state }) => `${client}: ${state}`)
-          .join(", "),
-        fix: issues.some(
-          ({ state }) => state === "unmanaged" || state === "other host",
-        )
+        detail: [
+          states.map(({ client, state }) => `${client}: ${state}`).join(", "),
+          ...(advisory ? [advisory] : []),
+        ].join(" · "),
+        fix: issues.some(({ state }) => state === "unmanaged")
           ? "Move conflicting skills or select a client with zack skills install --client <client>."
           : issues.length
             ? "Run zack skills update."
@@ -129,7 +173,11 @@ export async function doctor() {
     const match = version === zackVersion;
     add(
       "version",
-      `CLI ${zackVersion}, server ${version ?? "unknown"}.`,
+      match
+        ? `CLI and server are both on ${versionLabel(zackVersion)}.`
+        : version
+          ? `CLI ${versionLabel(zackVersion)}, server ${versionLabel(version)}. They differ.`
+          : `CLI ${versionLabel(zackVersion)}. The server did not supply a version.`,
       match ? 0 : 5,
       match
         ? undefined

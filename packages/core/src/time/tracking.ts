@@ -87,9 +87,7 @@ const startTimer = defineOp({
     actor: actorField,
     at,
     from: id.optional().describe("Copy fields from this earlier entry."),
-    favourite: id
-      .optional()
-      .describe("Start from a pinned timer favourite UUID."),
+    favourite: id.optional().describe("Pinned favourite UUID."),
     stopDescription: description
       .optional()
       .describe("Description for the previous timer."),

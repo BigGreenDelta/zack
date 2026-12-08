@@ -328,11 +328,6 @@ function Now({
   const [switching, setSwitching] = useState(false);
   const entry = timer?.entry ?? null;
   const reminder = useReminder();
-  // `e` is the line: focus it, or open it to switch while a timer runs.
-  useShortcut("time.line", () => {
-    if (timer?.entry && !switching) setSwitching(true);
-    else line.current?.focus();
-  });
   if (!timer) return null;
   if (!entry)
     return (
@@ -740,6 +735,31 @@ function DayList({
   function focusRow(index: number) {
     list.current?.querySelectorAll<HTMLElement>("[data-row]")[index]?.focus();
   }
+  // j, k and s come through the shortcut registry and act on the focused row.
+  function focusedRow() {
+    const rows = [
+      ...(list.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []),
+    ];
+    const index = rows.indexOf(document.activeElement as HTMLElement);
+    return index < 0
+      ? undefined
+      : {
+          index,
+          entry: entries.find(({ id }) => id === rows[index].dataset.entry),
+        };
+  }
+  useShortcut("list.down", () => {
+    const row = focusedRow();
+    if (row) focusRow(row.index + 1);
+  });
+  useShortcut("list.up", () => {
+    const row = focusedRow();
+    if (row) focusRow(row.index - 1);
+  });
+  useShortcut("task.start", () => {
+    const entry = focusedRow()?.entry;
+    if (entry?.endedAt) timer?.continueEntry(entry.id);
+  });
   function rowKeys(
     event: KeyboardEvent<HTMLElement>,
     entry: Entry,
@@ -747,11 +767,10 @@ function DayList({
   ) {
     if (event.target !== event.currentTarget) return;
     const key = event.key;
-    if (key === "ArrowDown" || key === "j") focusRow(index + 1);
-    else if (key === "ArrowUp" || key === "k") focusRow(index - 1);
+    if (key === "ArrowDown") focusRow(index + 1);
+    else if (key === "ArrowUp") focusRow(index - 1);
     else if (key === "Enter" && !lock(entry).frozen) setEditing(entry.id);
-    else if (key === "s" && entry.endedAt) timer?.continueEntry(entry.id);
-    else if (key === "x") toggle(entry.id);
+    else if (key === " ") toggle(entry.id);
     else if ((key === "Backspace" || key === "Delete") && !lock(entry).frozen)
       void write("time.delete", { id: entry.id }, "Zeit gelöscht").catch(
         (error) => toast.error(errorText(error)),
@@ -1061,9 +1080,11 @@ function EntryRow({
   return (
     <article
       data-row
+      data-entry={entry.id}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: rows are walked with j/k like every list here.
       tabIndex={0}
-      onKeyDown={onKeyDown}
+      // The row keys are checked where DayList passes them in.
+      onKeyDown={(event) => onKeyDown(event)}
       aria-label={`${time}, ${label}, ${duration(entry.seconds)}`}
       className={cx(
         "group flex min-h-12 items-center gap-3 rounded-card px-3 py-2 outline-none focus-visible:glass-lit",

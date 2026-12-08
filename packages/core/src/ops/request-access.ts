@@ -1,0 +1,120 @@
+import { eq, type SQLWrapper, sql } from "drizzle-orm";
+import { event, request, task } from "../db/schema.ts";
+import { conflict, forbidden } from "../errors.ts";
+import type { OpContext } from "./define.ts";
+
+/** Central seam for private-task scope. Every request audience also needs task access. */
+export function requestTaskVisibility(
+  _ctx: Pick<OpContext, "actor">,
+  taskId: SQLWrapper,
+) {
+  return sql`(${taskId} is null or exists (
+    select 1 from ${task} where ${task.id} = ${taskId}
+  ))`;
+}
+
+export async function canSeeRequestTask(ctx: OpContext, taskId: string | null) {
+  if (!taskId) return true;
+  const [row] = await ctx.db
+    .select({ id: task.id })
+    .from(task)
+    .where(
+      sql`${task.id} = ${taskId} and ${requestTaskVisibility(ctx, sql`${taskId}::uuid`)}`,
+    )
+    .limit(1);
+  return !!row;
+}
+
+export async function assertRequestTaskVisible(
+  ctx: OpContext,
+  taskId: string | null,
+) {
+  if (!(await canSeeRequestTask(ctx, taskId)))
+    forbidden("This request’s task is not available.");
+}
+
+export function requestTaskAvailable(taskId: SQLWrapper) {
+  return sql`not exists (select 1 from ${task} where ${task.id} = ${taskId} and ${task.status} = 'trash')`;
+}
+
+export async function assertRequestTaskAvailable(
+  ctx: OpContext,
+  taskId: string | null,
+) {
+  if (!taskId) return;
+  const [linked] = await ctx.db
+    .select({ status: task.status })
+    .from(task)
+    .where(eq(task.id, taskId));
+  if (linked?.status === "trash")
+    conflict("This request’s task is in the trash.");
+}
+
+export const releasedRequestDecisions = ["once", "standing", "preset"] as const;
+
+type RequestAudience = Record<
+  "requesterId" | "ownerId" | "reviewerId" | "targetId" | "decision",
+  SQLWrapper
+>;
+
+export function requestParticipant(
+  ctx: OpContext,
+  audience: RequestAudience = request,
+) {
+  const id = ctx.actor.id;
+  return sql<boolean>`coalesce((
+    ${audience.requesterId} = ${id}
+    or ${audience.ownerId} = ${id}
+    or ${audience.reviewerId} = ${id}
+    or (${audience.targetId} = ${id} and ${audience.decision} in
+      (${sql.join(
+        releasedRequestDecisions.map((value) => sql`${value}`),
+        sql`, `,
+      )}))
+  ), false)`;
+}
+
+function snapshotParticipant(ctx: OpContext, snapshot: SQLWrapper) {
+  const field = (key: keyof RequestAudience) => sql`(${snapshot}->>${key})`;
+  return requestParticipant(ctx, {
+    requesterId: field("requesterId"),
+    ownerId: field("ownerId"),
+    reviewerId: field("reviewerId"),
+    targetId: field("targetId"),
+    decision: field("decision"),
+  });
+}
+
+/** Keep all request changes in an event within the request's audience. */
+export function visibleRequestEvent(
+  ctx: OpContext,
+  changes: SQLWrapper = event.changes,
+) {
+  return sql<boolean>`not exists (
+      select 1
+      from jsonb_array_elements(${changes}) as change
+      cross join lateral (
+        select coalesce(nullif(change->'after', 'null'), change->'before') as row
+      ) as snapshot
+      left join ${request} on ${request.id} = (
+        case when change->>'entity' = 'request' then change->>'id'
+          else coalesce(change->'after'->>'requestId', change->'before'->>'requestId') end
+      )::uuid
+      where case change->>'entity'
+        when 'request' then not (
+          -- An irreversible removal stores only the ID. It has no snapshot to protect.
+          (change->>'after' is null and change->'before' = jsonb_build_object('id', change->>'id'))
+          or (${snapshotParticipant(ctx, sql`row`)}
+            and (${request.id} is null or ${requestParticipant(ctx)})
+            and ${requestTaskVisibility(ctx, sql`coalesce(${request.taskId}, (row->>'taskId')::uuid)`)})
+        )
+        when 'request_secret' then row->>'requestId' is not null and not (
+          ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
+        )
+        when 'inbox_item' then coalesce(change->'after'->>'requestId', change->'before'->>'requestId') is not null and not (
+          ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
+        )
+        else false
+      end
+    )`;
+}

@@ -1,8 +1,7 @@
-import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
-import { actor } from "../db/schema.ts";
+import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { absenceOps } from "../time/absences.ts";
@@ -31,16 +30,19 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
-import { peopleOps } from "./people.ts";
+import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
 import { removeActorOps } from "./remove-actors.ts";
+import { getSecret, revokeSecret } from "./request-secrets.ts";
+import { requestOps } from "./requests.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { workerOps } from "./workers.ts";
 
 export const operations = [
   ...taskOps,
@@ -55,6 +57,7 @@ export const operations = [
   ...pushOps,
   ...systemOps,
   ...runOps,
+  ...workerOps,
   ...masterOps,
   ...trackingOps,
   ...parseOps,
@@ -77,6 +80,9 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...requestOps,
+  getSecret,
+  revokeSecret,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
@@ -91,6 +97,7 @@ export const manifest: ManifestEntry[] = operations.map((op) => ({
   name: op.name,
   summary: op.summary,
   kind: op.kind,
+  ...(op.mcp && { mcp: op.mcp }),
   input: z.toJSONSchema(op.input, { io: "input" }),
   cli: { positional: op.positional },
 }));
@@ -161,6 +168,7 @@ export async function invokeOpWithEvents(
   if (ctx.readonly && operation.kind !== "read")
     throw new OpError("forbidden", "Only read operations are available.");
   try {
+    if (ctx.deadline) remainingTime(ctx.deadline);
     const identity = (at: string) => ({
       actorId: ctx.via === "system" ? null : ctx.actor.id,
       via: ctx.via,
@@ -176,25 +184,51 @@ export async function invokeOpWithEvents(
       );
       return { data };
     }
-    const result = await writeTransaction(ctx.db, async (db) => {
-      const [current] = await db
-        .select()
-        .from(actor)
-        .where(eq(actor.id, ctx.actor.id));
-      if (!current || current.disabledAt)
-        throw new OpError(
-          "forbidden",
-          "This actor is disabled or no longer exists.",
+    const result = await writeTransaction(
+      ctx.db,
+      async (db) => {
+        const current = await currentWriteActor(ctx, db);
+        const now = ctx.clock?.() ?? ctx.now;
+        const opContext = { ...ctx, actor: current, now, db, afterCommit };
+        if (ctx.deadline) {
+          remainingTime(ctx.deadline);
+          ctx.deadline.onWriteStart?.();
+        }
+        const prepared = new Audit(db, identity(now.toISOString()));
+        await operation.prepareWrite?.(
+          { ...opContext, audit: prepared },
+          input,
         );
-      const now = ctx.clock?.() ?? ctx.now;
-      const audit = new Audit(db, identity(now.toISOString()));
-      const data = await operation.run(
-        { ...ctx, actor: current, now, db, audit, afterCommit },
-        input,
-      );
-      await audit.flush(operation.summary);
-      return { data, events: audit.eventIds, liveEvents: audit.events };
-    });
+        const run = async (tx: OpContext["db"]) => {
+          const audit = new Audit(tx, identity(now.toISOString()));
+          const data = await operation.run(
+            { ...opContext, db: tx, audit },
+            input,
+          );
+          await audit.flush(operation.summary);
+          return { data, events: audit.eventIds, liveEvents: audit.events };
+        };
+        if (!prepared.eventIds.length) return run(db);
+        // A rejected claim rolls back its own writes but preserves expiry receipts.
+        try {
+          const handled = await db.transaction(run);
+          return {
+            data: handled.data,
+            events: [...prepared.eventIds, ...handled.events],
+            liveEvents: [...prepared.events, ...handled.liveEvents],
+          };
+        } catch (error) {
+          if (!(error instanceof OpError)) throw error;
+          afterCommit.length = 0;
+          return {
+            rejection: error,
+            events: prepared.eventIds,
+            liveEvents: prepared.events,
+          };
+        }
+      },
+      ctx.deadline,
+    );
     const settle = (db: OpContext["db"]) => {
       ctx.bus?.publish(result.liveEvents);
       startJobs(afterCommit, { ...ctx, db });
@@ -202,6 +236,7 @@ export async function invokeOpWithEvents(
     // Inside a caller's transaction nothing is visible yet: publish on its commit.
     if (ctx.deferred) ctx.deferred.push(settle);
     else settle(ctx.db);
+    if ("rejection" in result) throw result.rejection;
     return { data: result.data, events: result.events };
   } catch (error) {
     const normalized =

@@ -5,6 +5,7 @@ export type ManifestEntry = {
   name: string;
   summary: string;
   kind: OpKind;
+  mcp?: "default" | "code-only";
   input: z.core.JSONSchema.JSONSchema;
   cli: { positional?: string[] };
 };
@@ -31,4 +32,5 @@ export type LiveEvent = {
   actorId: string | null;
   taskId?: string;
   accessChanged?: boolean;
+  runId?: string;
 };

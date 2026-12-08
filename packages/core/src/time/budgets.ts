@@ -276,6 +276,7 @@ export async function checkProjectBudgets(
 
 const budgetsOp = defineOp({
   name: "time.budgets",
+  mcp: "code-only",
   kind: "read",
   summary:
     "List project budgets (hours and money, total or monthly), current usage and threshold warnings.",

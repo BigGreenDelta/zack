@@ -2,14 +2,17 @@ import { z } from "zod";
 import type { Blocker, NextCall } from "../contract.ts";
 import { OpError } from "../errors.ts";
 import type { Entity, Row } from "../events.ts";
+import type { approvalPayload } from "./approval-action.ts";
 import type { RunContext } from "./define.ts";
+import { authorizeActionDispatch } from "./requests.ts";
 
 export const dryRun = z
   .boolean()
   .optional()
-  .describe("Preview counts and examples without writing or creating history.");
+  .describe("Preview counts and examples. No writes or history.");
 
 type Effect = "deleted" | "moved" | "kept";
+type AuditPrimary = NonNullable<Parameters<RunContext["audit"]["flush"]>[2]>;
 export type DeletionResult = {
   id: string;
   dryRun: boolean;
@@ -18,6 +21,7 @@ export type DeletionResult = {
   kept: Blocker[];
   irreversible: string[];
   eventId: string | null;
+  approvalPayload?: z.output<typeof approvalPayload>;
 };
 
 export function counted(kind: string, refs: readonly string[]): Blocker {
@@ -50,6 +54,8 @@ export function blocked(
 }
 
 export class Deletion {
+  private removesRecords = false;
+  private removalPrimary?: AuditPrimary;
   private steps: (() => Promise<unknown>)[] = [];
   private result: DeletionResult;
 
@@ -90,6 +96,11 @@ export class Deletion {
     ref: (row: Row<E>) => string = (row) => String(row.id),
     irreversible = false,
   ) {
+    if (rows.length) this.removesRecords = true;
+    const target = rows.find((row) => row.id === this.result.id);
+    const first = target ?? rows[0];
+    if (entity !== "doc_version" && first && (!this.removalPrimary || target))
+      this.removalPrimary = { entity, id: String(first.id) };
     this.add("deleted", entity, rows.map(ref), async () => {
       for (const row of rows)
         await this.ctx.audit.remove(entity, row, irreversible);
@@ -100,10 +111,23 @@ export class Deletion {
     this.result.irreversible.push(message);
   }
 
-  async finish(
-    summary: string,
-    primary?: Parameters<RunContext["audit"]["flush"]>[2],
-  ) {
+  async finish(summary: string, primary?: AuditPrimary) {
+    if (this.removesRecords && this.ctx.deletion) {
+      const { operation, parameters } = this.ctx.deletion;
+      const payload = {
+        kind: "delete" as const,
+        target: operation,
+        values: [
+          { name: "record-id", value: this.result.id },
+          { name: "parameters", value: JSON.stringify(parameters) },
+        ],
+      };
+      if (this.result.dryRun) this.result.approvalPayload = payload;
+      else {
+        await authorizeActionDispatch(this.ctx, payload, { taskId: null });
+        primary ??= this.removalPrimary;
+      }
+    }
     if (!this.result.dryRun) {
       for (const step of this.steps) await step();
       const event = await this.ctx.audit.flush(summary, undefined, primary);

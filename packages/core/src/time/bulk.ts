@@ -30,6 +30,7 @@ const tagsField = z
 
 const bulkUpdate = defineOp({
   name: "time.bulk_update",
+  mcp: "code-only",
   kind: "write",
   summary:
     "Update project, task, billable status or description on several time entries as one undoable step.",
@@ -157,6 +158,7 @@ const bulkUpdate = defineOp({
 
 const bulkDelete = defineOp({
   name: "time.bulk_delete",
+  mcp: "code-only",
   kind: "destructive",
   summary:
     "Delete several time entries as one undoable step, respecting all locks. Preview with dryRun.",

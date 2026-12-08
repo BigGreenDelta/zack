@@ -47,11 +47,6 @@ export const shortcuts = {
     label: "Timer starten oder stoppen",
     group: "Allgemein",
   },
-  "time.line": {
-    keys: ["e"],
-    label: "Zeit erfassen",
-    group: "Allgemein",
-  },
   "nav.zeit": { keys: ["g z"], label: "Zeit", group: "Navigation" },
   "nav.heute": { keys: ["g h"], label: "Heute", group: "Navigation" },
   "nav.inbox": { keys: ["g i"], label: "Inbox", group: "Navigation" },
