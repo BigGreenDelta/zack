@@ -3,6 +3,7 @@ import { useLocation } from "@tanstack/react-router";
 import {
   type KeyboardEvent,
   type ReactNode,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -13,17 +14,19 @@ import { errorText, op, opKey } from "../lib/api";
 import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
+import { terms } from "../shell/terms";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button, kbdOnChrome } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, field as fieldStyle, Textarea } from "../ui/Input";
-import { IconFlag, IconPlus, WeightGlyph } from "../ui/icons";
+import { IconBacklog, IconFlag, IconPlus, WeightGlyph } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { MetalFill } from "../ui/Metal";
 import { usePhone } from "../ui/media";
-import { toast } from "../ui/Toast";
+import { takeBottom, toast } from "../ui/Toast";
+import { Tooltip } from "../ui/Tooltip";
 import { priorityLabel, sideLabel, taskId, weightLabel } from "./model";
 import {
   type FieldKind,
@@ -142,9 +145,7 @@ const reveal = (element: HTMLElement | null) =>
  */
 export function Composer() {
   const { composer, closeComposer } = useShell();
-  const onBoard = useLocation({
-    select: (location) => location.pathname === "/pinnwand",
-  });
+  const path = useLocation({ select: (location) => location.pathname });
   return (
     <Dialog
       open={!!composer}
@@ -158,7 +159,11 @@ export function Composer() {
     >
       {composer && (
         <ComposerForm
-          seed={{ pinnwand: onBoard, ...composer }}
+          seed={{
+            pinnwand: path === "/pinnwand",
+            backlog: path === "/backlog",
+            ...composer,
+          }}
           onClose={closeComposer}
         />
       )}
@@ -174,6 +179,8 @@ function ComposerForm({
     project?: string;
     side?: Fields["side"];
     pinnwand?: boolean;
+    /** Opened on the Backlog: the task starts there, not on Heute. */
+    backlog?: boolean;
     audio?: File;
   };
   onClose: () => void;
@@ -181,6 +188,7 @@ function ComposerForm({
   const me = useMe();
   const actors = useActors();
   const projects = useProjects();
+  useEffect(takeBottom, []);
   const client = useQueryClient();
   const openTask = useOpenTask();
   const mac = useMac();
@@ -214,6 +222,7 @@ function ComposerForm({
   /** Fields set through their chip picker; a typed token does not override them. */
   const [picked, setPicked] = useState<ReadonlySet<TabField>>(new Set());
   const [withOptions, setWithOptions] = useState(false);
+  const [later, setLater] = useState(!!seed.backlog);
   const [answers, setAnswers] = useState(["", ""]);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState<TabField | null>(null);
@@ -323,21 +332,26 @@ function ComposerForm({
       };
       audio: File | null;
     }) => {
+      const { status, ...placement } = input;
       if (!audio) return op("task.create", input);
       if (upload.current?.audio !== audio) {
         const { id } = await uploadFile(audio);
         upload.current = { audio, id };
       }
-      return op("source.voice", {
-        ...input,
+      const task = await op("source.voice", {
+        ...placement,
         title: input.title || undefined,
         body: input.body ?? undefined,
         fileId: upload.current.id,
       });
+      // A voice memo is created open; on request it moves on to the Backlog.
+      if (status === "backlog")
+        await op("task.status", { id: task.num, status: "backlog" });
+      return task;
     },
     onSuccess: (task) => {
       void client.invalidateQueries({ queryKey: opKey("task.list") });
-      toast(`Angelegt · ${taskId(task.num)}`, {
+      toast(`Angelegt · ${taskId(task.num)}${later ? " im Backlog" : ""}`, {
         description: task.title,
         action: { label: "Öffnen", onClick: () => openTask(task.num) },
       });
@@ -366,6 +380,7 @@ function ComposerForm({
           side: tier === "produkt" ? (final.side ?? undefined) : undefined,
           weight: final.weight,
           priority: final.priority,
+          status: later ? "backlog" : undefined,
           options:
             withOptions && optionList.length >= 2 ? optionList : undefined,
         },
@@ -482,7 +497,22 @@ function ComposerForm({
 
   const optionBox = "well mx-4 mt-2 rounded-[16px]";
   return (
-    <div className="flex min-h-0 flex-col">
+    // Ctrl/⌘+Enter creates and stays open from any field; fields that handle
+    // it themselves mark the event as handled.
+    // biome-ignore lint/a11y/noStaticElementInteractions: a shortcut for the whole form, not a control
+    <div
+      className="flex min-h-0 flex-col"
+      onKeyDown={(event) => {
+        if (
+          event.key === "Enter" &&
+          (event.metaKey || event.ctrlKey) &&
+          !event.defaultPrevented
+        ) {
+          event.preventDefault();
+          void submit(true);
+        }
+      }}
+    >
       <span
         aria-hidden="true"
         className="mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-white/30 sm:hidden"
@@ -540,7 +570,6 @@ function ComposerForm({
               }
             }}
             onFocus={() => setActive(null)}
-            tabIndex={-1}
             className="mt-1 max-h-40 overflow-y-auto text-body text-text-2"
           />
           <FieldMessage>{error}</FieldMessage>
@@ -654,6 +683,24 @@ function ComposerForm({
             <IconPlus size={12} />
             Antwortoptionen
           </button>
+          <Tooltip
+            content={`Statt nach Heute in den Backlog. ${terms.backlog}`}
+          >
+            <button
+              type="button"
+              onClick={() => setLater(!later)}
+              aria-pressed={later}
+              className={cx(
+                "press flex h-[30px] shrink-0 items-center gap-1.5 rounded-full px-2.5 text-meta font-medium whitespace-nowrap outline-none focus-visible:outline-solid pointer-coarse:h-[38px]",
+                later
+                  ? "bg-fill-2 text-text shadow-[inset_0_0_0_1px_var(--color-line)]"
+                  : "text-text-2 hover-fine:text-text",
+              )}
+            >
+              <IconBacklog size={13} />
+              Für später
+            </button>
+          </Tooltip>
         </div>
 
         {active && (
@@ -672,6 +719,9 @@ function ComposerForm({
               onPick={(option) => {
                 pick(active, option.value === NONE ? null : option.value);
                 setQuery("");
+                // A pick closes the picker, so the next click lands where it
+                // points instead of only closing the list.
+                setActive(null);
               }}
             />
           </div>
