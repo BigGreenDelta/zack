@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { validation } from "../errors.ts";
+import { maxLengthMessage, validation } from "../errors.ts";
 
 // Reject obvious copied credentials before they reach any audited field.
 const credential =
@@ -33,7 +33,9 @@ export function requestLine(max: number, description?: string) {
     .string()
     .trim()
     .min(1)
-    .max(max)
+    .max(max, {
+      error: ({ input }) => `${maxLengthMessage(max, String(input).length)}.`,
+    })
     .regex(/^[^\r\n]+$/, "Use one line without line breaks.");
   return description ? shape.describe(description) : shape;
 }

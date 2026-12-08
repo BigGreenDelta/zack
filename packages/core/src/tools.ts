@@ -4,7 +4,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
-import { OpError, operationHint } from "./errors.ts";
+import { maxLengthMessage, OpError, operationHint } from "./errors.ts";
 import { formatDeletion } from "./output.ts";
 import { agentBodyRule, agentCommentRule } from "./rules.ts";
 
@@ -57,6 +57,7 @@ export function groupedAddress(name: string) {
 type Field = {
   type?: string;
   description?: string;
+  maxLength?: number;
   enum?: unknown[];
   items?: Field;
   properties?: Fields;
@@ -383,6 +384,16 @@ export function groupedTools(
           }
           const result = await schema["~standard"].validate(value);
           if (result.issues) {
+            if (
+              typeof value === "string" &&
+              field.maxLength !== undefined &&
+              value.length > field.maxLength
+            ) {
+              invalid.push(
+                `${key}: ${maxLengthMessage(field.maxLength, value.length)}`,
+              );
+              continue;
+            }
             const descriptor = publicField(field);
             const expected =
               descriptor.enum?.join(" | ") ??
