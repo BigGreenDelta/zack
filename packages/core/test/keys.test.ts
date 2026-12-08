@@ -389,6 +389,26 @@ it("binds encrypted versions to their workspace and name, rewraps without rewrit
       a("key.set", { name, credential: "fixture" }),
     ).rejects.toMatchObject({ code: "validation" });
   }
+  const legacy = await database.db
+    .insert(schema.keyBundle)
+    .values({
+      name: "legacy-tools",
+      ownerId: owner.id,
+      purpose: "Old project",
+      variables: ["RUBYOPT"],
+    })
+    .returning();
+  await database.db.insert(schema.keyVersion).values({
+    bundleId: legacy[0].id,
+    name: "RUBYOPT",
+    version: 1,
+    ciphertext: "fixture",
+    wrapped: "fixture",
+  });
+  expect(await a("key.erase", { name: "RUBYOPT" })).toEqual({
+    erased: "RUBYOPT",
+    versions: 1,
+  });
   const k = "ROTATION_KEY";
   const value = `unit-${randomBytes(24).toString("hex")}`;
   await b("key.set", { name: "NEW_AGENT_KEY", credential: "fixture-only" });

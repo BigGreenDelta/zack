@@ -26,16 +26,14 @@ export async function bundleByName(
   return row;
 }
 export const minutes = z.number().int().min(1).max(10080);
-export const variable = z
-  .string()
-  .regex(/^[A-Z][A-Z0-9_]{0,79}$/)
-  .refine(
-    (v) =>
-      !/^(?:OP_|ZACK_|LD_|DYLD_|NODE_|BUN_|PYTHON|BASH|GIT_|SSH_|NPM_CONFIG_|PERL5OPT$|RUBYOPT$|JAVA_TOOL_OPTIONS$|GLIBC_TUNABLES$|GCONV_PATH$|PROMPT_COMMAND$|PATH$|HOME$|ENV$|SHELL$)/.test(
-        v,
-      ),
-    "Choose an application variable name.",
-  );
+export const storedVariable = z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/);
+export const variable = storedVariable.refine(
+  (v) =>
+    !/^(?:OP_|ZACK_|LD_|DYLD_|NODE_|BUN_|PYTHON|BASH|GIT_|SSH_|NPM_CONFIG_|PERL5OPT$|RUBYOPT$|JAVA_TOOL_OPTIONS$|GLIBC_TUNABLES$|GCONV_PATH$|PROMPT_COMMAND$|PATH$|HOME$|ENV$|SHELL$)/.test(
+      v,
+    ),
+  "Choose an application variable name.",
+);
 const metadata = {
   purpose: requestLine(160),
   variables: z.array(variable).min(1).max(100),

@@ -11,7 +11,12 @@ import { conflict, forbidden, found, validation } from "../errors.ts";
 import { openServer, seal, serverKey, unseal } from "../sealed.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { slug } from "./fields.ts";
-import { bundleByName, standing, variable } from "./key-bundles.ts";
+import {
+  bundleByName,
+  standing,
+  storedVariable,
+  variable,
+} from "./key-bundles.ts";
 import { activeGrants, approvedKey } from "./key-grants.ts";
 import {
   assertPrivateCredentialInput,
@@ -274,7 +279,8 @@ const erase = defineOp({
   kind: "write",
   summary: "Permanently erase all encrypted versions of one named key.",
   positional: ["name"],
-  input: ref,
+  // Owners can erase keys whose variable names are now reserved.
+  input: ref.extend({ name: storedVariable }),
   async handler(ctx, i) {
     const b = found(await resolve(ctx, i.name, i.bundle), "Bundle");
     owner(ctx, b);
