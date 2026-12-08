@@ -1,9 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useMediaQuery } from "./media";
 
 /**
- * At most three metal surfaces animate at once (docs/DESIGN.md). Surfaces ask
+ * At most three chrome surfaces animate at once (docs/DESIGN.md). Surfaces ask
  * for a slot; the highest priority wins, ties go to whoever asked first.
- * Everything else renders the static gradient.
+ * Everything else stays still.
  */
 const LIMIT = 3;
 let sequence = 0;
@@ -22,18 +23,6 @@ function recompute() {
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => listeners.delete(listener);
-}
-
-function useMediaQuery(query: string) {
-  return useSyncExternalStore(
-    (onChange) => {
-      const list = window.matchMedia(query);
-      list.addEventListener("change", onChange);
-      return () => list.removeEventListener("change", onChange);
-    },
-    () => window.matchMedia(query).matches,
-    () => false,
-  );
 }
 
 export function useReducedMotion() {

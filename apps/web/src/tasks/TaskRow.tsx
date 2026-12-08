@@ -1,9 +1,10 @@
 import { memo, type ReactNode } from "react";
 import { ActorName, Avatar } from "../ui/Avatar";
+import { Bead } from "../ui/Bead";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
-import { IconCheck, IconMic, WeightGlyph } from "../ui/icons";
-import { MetalFill } from "../ui/Metal";
+import { IconMic, WeightGlyph } from "../ui/icons";
+import { type RingState, ringState, StateRing } from "../ui/StateRing";
 import { TaskRunStatus } from "./AgentRuns";
 import {
   type Actor,
@@ -15,19 +16,23 @@ import {
   weightLabel,
 } from "./model";
 
-/** The round check. Fills on done, half-fills while in progress. */
+/**
+ * The ring: it carries the state and is the button that completes the task.
+ * `state` overrides what the status alone would say (blocked, agent at work).
+ */
 export function TaskCheck({
   status,
   done = false,
+  state,
   onClick,
   label,
 }: {
   status: TaskCard["status"];
   done?: boolean;
+  state?: RingState;
   onClick?: () => void;
   label: string;
 }) {
-  const draft = status === "draft";
   return (
     <button
       type="button"
@@ -37,32 +42,9 @@ export function TaskCheck({
         event.stopPropagation();
         onClick?.();
       }}
-      className="group/check relative z-10 -m-1.5 flex size-[30px] shrink-0 items-center justify-center rounded-full outline-none"
+      className="relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full outline-none focus-visible:outline-solid max-sm:-m-2.5 max-sm:size-12 max-sm:[--ring:28px]"
     >
-      <span
-        className={cx(
-          "flex size-[18px] items-center justify-center rounded-full border-[1.5px] transition-[background-color,border-color] duration-150",
-          done
-            ? "border-ok bg-ok text-bg"
-            : draft
-              ? "border-dashed border-text-3"
-              : status === "review"
-                ? "border-gold/70"
-                : "border-text-3 group-hover/check:border-text-2",
-        )}
-      >
-        {done ? (
-          <IconCheck size={12} strokeWidth={2.2} />
-        ) : status === "doing" ? (
-          <span className="size-2 rounded-full bg-[conic-gradient(var(--color-chrome)_0_50%,transparent_50%)]" />
-        ) : !draft ? (
-          <IconCheck
-            size={11}
-            strokeWidth={2}
-            className="text-text-3 opacity-0 transition-opacity duration-150 group-hover/check:opacity-100"
-          />
-        ) : null}
-      </span>
+      <StateRing state={done ? "done" : (state ?? ringState({ status }))} />
     </button>
   );
 }
@@ -79,6 +61,8 @@ export type TaskRowProps = {
   assignee?: Actor;
   creator?: Actor;
   project?: Project;
+  /** The project's bead hue (see ui/hue.ts). */
+  hue?: string;
   meHandle?: string;
   onOpen: (task: TaskCard) => void;
   onCheck: (task: TaskCard) => void;
@@ -88,8 +72,9 @@ export type TaskRowProps = {
 };
 
 /**
- * One task, one row: check, title, an optional quiet second line, and at most
- * three quiet things at the right (side dot, assignee, weight).
+ * One task, one row: a headline and a ring. The ring carries the state, the
+ * second line names the project (with its bead) and what holds the task up,
+ * and the right edge keeps at most the date, the assignee and the weight.
  */
 export const TaskRow = memo(function TaskRow({
   task,
@@ -100,6 +85,7 @@ export const TaskRow = memo(function TaskRow({
   assignee,
   creator,
   project,
+  hue,
   meHandle,
   onOpen,
   onCheck,
@@ -110,101 +96,135 @@ export const TaskRow = memo(function TaskRow({
   const high = task.priority === "high" && !draft;
   const agentMade = creator?.kind === "agent";
   const showProject = !hideProject && project;
-  const second = showProject || agentMade;
+  const done = leaving || task.status === "done";
+  const ring = ringState(task);
+  const working = ring === "agent" && assignee;
+  const sales = task.side === "sales";
+  const second =
+    showProject || agentMade || task.blocker || working || task.side;
   const expiring =
     task.status === "backlog" && task.expiresAt
       ? daysLeft(task.expiresAt)
       : null;
+  const due = task.dueOn && expiring === null ? dueLabel(task.dueOn) : null;
   return (
     <div className={leaving ? "row-leaving" : undefined}>
       <div
         data-task={task.num}
         onPointerEnter={onHover ? () => onHover(task) : undefined}
         className={cx(
-          "group relative flex min-h-[52px] items-center gap-3 rounded-card border py-2 pr-3 pl-3.5 select-none",
-          draft
-            ? "border-dashed border-text-3/45 opacity-70"
-            : "border-transparent",
-          selected
-            ? "border-line-strong bg-surface"
-            : "hover-fine:bg-white/[0.025]",
-          draft && selected && "border-text-3/80 opacity-100",
+          "group relative grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3.5 pl-4 transition-[background-color] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-3 max-sm:pl-3.5",
+          // Urgency lights the row from its edge.
+          high &&
+            !selected &&
+            "bg-[linear-gradient(90deg,rgb(255_111_74/0.13),transparent_34%)]",
+          selected ? "glass-lit" : "hover-fine:bg-fill-1 active:bg-fill-1",
+          // A draft is not real yet: dashed and a little quieter.
+          draft &&
+            "before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-0.5 before:rounded-[inherit] before:border before:border-dashed before:border-[rgb(190_200_255/0.4)]",
         )}
       >
-        {high && !task.blocker && (
-          <MetalFill
-            kind="gold"
-            label="Hohe Priorität"
-            className="absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
-          />
-        )}
-        {task.blocker && (
+        {high && (
           <span
-            aria-hidden="true"
-            className="absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full bg-warn"
+            role="img"
+            aria-label="Hohe Priorität"
+            className="edge-glut absolute top-1/2 left-0 h-[26px] w-[3px] -translate-y-1/2 rounded-full max-sm:top-4 max-sm:h-[30px] max-sm:translate-y-0"
           />
         )}
         <TaskCheck
           status={task.status}
-          done={leaving || task.status === "done"}
+          state={ring}
+          done={done}
           label={draft ? "Entwurf öffnen" : "Als erledigt markieren"}
           onClick={() => (draft ? onOpen(task) : onCheck(task))}
         />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0">
           <button
             type="button"
             tabIndex={selected ? 0 : -1}
             aria-current={selected || undefined}
+            data-row-open
             onClick={() => onOpen(task)}
             className={cx(
-              "block w-full truncate text-left text-body font-medium outline-none max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:break-words after:absolute after:inset-0 after:rounded-card focus-visible:after:ring-2 focus-visible:after:ring-chrome/50",
-              leaving ? "text-text-2" : "text-text",
+              "block max-w-full truncate text-left text-title outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17.5px] max-sm:leading-[22px] max-sm:break-words max-sm:whitespace-normal max-sm:text-pretty",
+              done
+                ? "strike w-fit text-text-3"
+                : draft
+                  ? "w-full font-normal text-white/85"
+                  : "w-full font-medium text-text",
             )}
           >
             {task.voiceFileId && (
               <span
-                className="mr-1.5 inline-flex align-middle text-text-3"
+                className="mr-1.5 inline-flex align-[-1px] text-text-2"
                 title="Sprachnotiz"
               >
-                <IconMic size={13} />
+                <IconMic size={14} />
                 <span className="sr-only">Sprachnotiz: </span>
               </span>
             )}
             {task.title}
           </button>
-          {task.blocker ? (
-            <p className="truncate text-meta text-warn">
-              <span className="sr-only">Blockiert: </span>
-              {task.blocker}
-            </p>
-          ) : second ? (
-            <p className="flex min-w-0 items-center gap-1.5 truncate text-meta text-text-2">
-              {showProject && <span className="truncate">{project.name}</span>}
-              {showProject && agentMade && (
-                <span aria-hidden="true" className="text-text-3">
-                  ·
+          {second ? (
+            <p className="mt-[3px] flex min-w-0 items-center gap-x-[7px] text-[13px] leading-[17px] text-text-2 max-sm:mt-1 max-sm:flex-wrap max-sm:gap-y-0.5 max-sm:text-[14px] max-sm:leading-[18px]">
+              {showProject && (
+                <span className="flex min-w-0 shrink items-center gap-[7px]">
+                  <Bead hue={hue} />
+                  <span className="truncate">{project.name}</span>
                 </span>
               )}
-              {agentMade && (
-                <ActorName actor={creator} className="shrink-0 text-text-2" />
+              {task.side && (
+                <span
+                  className={
+                    sales
+                      ? "shrink-0 text-[11.5px] font-semibold text-text-2"
+                      : "sr-only"
+                  }
+                >
+                  {sideLabel[task.side]}
+                </span>
+              )}
+              {task.blocker && (
+                <span className="min-w-0 truncate text-bernstein max-sm:whitespace-normal">
+                  <span className="sr-only">Blockiert: </span>
+                  {task.blocker}
+                </span>
+              )}
+              {working && !task.blocker && (
+                <span className="flex shrink-0 items-center gap-[7px] text-[#cfe0ff]">
+                  <span className="font-mono text-[0.9em]">
+                    {assignee.handle}
+                  </span>
+                  arbeitet daran
+                  <span className="livebar" aria-hidden="true" />
+                </span>
+              )}
+              {agentMade && !working && !task.blocker && (
+                <ActorName actor={creator} className="shrink-0" />
               )}
             </p>
           ) : null}
           {task.status === "doing" && <TaskRunStatus task={task.num} />}
         </div>
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2.5 text-meta text-text-2 max-sm:pt-0.5 max-sm:text-[14px]">
           {draft && <Chip tone="draft">Entwurf</Chip>}
           {task.status === "review" && <Chip tone="gold">Freigabe</Chip>}
-          {task.dueOn && expiring === null && (
-            <span className="tabular text-meta whitespace-nowrap text-text-2">
-              {dueLabel(task.dueOn)}
+          {due && (
+            <span
+              className={cx(
+                "tabular whitespace-nowrap",
+                due === "Heute" &&
+                  "rounded-full bg-fill-3 px-[9px] py-[3px] font-semibold text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.14)]",
+              )}
+            >
+              {due}
             </span>
           )}
           {expiring !== null && (
             <span
               className={cx(
-                "tabular text-meta whitespace-nowrap",
-                expiring <= 1 ? "text-danger" : "text-text-2",
+                "tabular whitespace-nowrap",
+                expiring <= 1 && "font-medium text-glut",
               )}
             >
               {expiring === 0 ? (
@@ -217,13 +237,6 @@ export const TaskRow = memo(function TaskRow({
               )}
             </span>
           )}
-          {task.side && (
-            <MetalFill
-              kind={task.side === "sales" ? "rose" : "gunmetal"}
-              label={sideLabel[task.side]}
-              className="size-1.5 rounded-full"
-            />
-          )}
           {!hideAssignee &&
             (assignee ? (
               <Avatar
@@ -233,11 +246,14 @@ export const TaskRow = memo(function TaskRow({
               />
             ) : (
               <span
-                className="size-5 rounded-full border border-dashed border-text-3/60"
+                className="size-5 rounded-full border border-dashed border-white/30"
                 title="Niemand zugewiesen"
               />
             ))}
-          <span title={weightLabel[task.weight]} className="text-text-3">
+          <span
+            title={weightLabel[task.weight]}
+            className="text-text-3 max-sm:hidden"
+          >
             <WeightGlyph weight={task.weight} />
             <span className="sr-only">Gewicht {weightLabel[task.weight]}</span>
           </span>

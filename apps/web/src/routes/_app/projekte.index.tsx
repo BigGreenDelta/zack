@@ -130,6 +130,7 @@ function Projects() {
           <Button
             icon={<IconPlus size={14} />}
             shortcut="project.new"
+            className="max-sm:[&_kbd]:hidden"
             onClick={() => setCreating(createTier)}
           >
             Neues Projekt
@@ -144,13 +145,11 @@ function Projects() {
             <section key={tier} aria-labelledby={`tier-${tier}`}>
               <h2
                 id={`tier-${tier}`}
-                className="flex items-baseline gap-2 px-3.5 pb-2 text-eyebrow font-medium uppercase text-text-3"
+                className="flex items-baseline gap-2 px-4 pb-1.5 text-eyebrow font-semibold text-text-2"
               >
                 {tierLabel[tier]}
                 {all > 0 && (
-                  <span className="tabular normal-case tracking-normal">
-                    {all}
-                  </span>
+                  <span className="tabular font-normal text-text-3">{all}</span>
                 )}
               </h2>
               <div className="flex flex-col gap-0.5">
@@ -166,7 +165,7 @@ function Projects() {
                     />
                     {(project.children.length > 0 ||
                       creating === project.id) && (
-                      <div className="relative ml-[17px] flex flex-col gap-0.5 border-l border-line pl-3">
+                      <div className="relative ml-[21px] flex flex-col gap-0.5 border-l border-line pl-3">
                         {project.children.map((child) => (
                           <ProjectRow
                             key={child.id}

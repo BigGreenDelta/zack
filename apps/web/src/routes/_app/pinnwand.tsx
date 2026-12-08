@@ -1,13 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { opQuery } from "../../lib/api";
+import { useActors, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-import { useOpenTask, useShell } from "../../shell/shell-state";
+import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
 import { type TaskFilter, taskId, weightLabel } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { AudioPlayer } from "../../tasks/VoiceMemo";
+import { Avatar } from "../../ui/Avatar";
+import { Bead } from "../../ui/Bead";
 import { Button } from "../../ui/Button";
-import { IconPlus } from "../../ui/icons";
+import { EmptyState } from "../../ui/EmptyState";
 
 const filter: TaskFilter = {
   assignee: null,
@@ -24,57 +27,87 @@ export const Route = createFileRoute("/_app/pinnwand")({
 
 function Pinnwand() {
   const { tasks } = useTasks(filter);
-  const { openComposer } = useShell();
+  const projects = useProjects();
+  const actors = useActors();
   const openTask = useOpenTask();
   const actions = useTaskActions();
   return (
     <PageColumn>
       <PageHeader
         title="Pinnwand"
-        actions={
-          <Button
-            size="sm"
-            icon={<IconPlus />}
-            onClick={() => openComposer({ pinnwand: true })}
-          >
-            Aufgabe anlegen
-          </Button>
+        meta={
+          tasks.length === 0
+            ? "Aufgaben, die noch niemandem gehören"
+            : `${tasks.length} ${tasks.length === 1 ? "Aufgabe sucht" : "Aufgaben suchen"} jemanden`
         }
       />
       {tasks.length === 0 && (
-        <p className="text-body text-text-2">Die Pinnwand ist leer.</p>
+        <EmptyState>
+          Die Pinnwand ist leer. Was du hier anlegst, kann sich jede und jeder
+          nehmen.
+        </EmptyState>
       )}
       <ul className="grid gap-3 sm:grid-cols-2">
-        {tasks.map((task) => (
-          <li
-            key={task.id}
-            className="flex min-w-0 flex-col gap-2 rounded-card border border-line bg-surface p-3.5"
-          >
-            <p className="text-meta text-text-3">
-              {taskId(task.num)} · {weightLabel[task.weight]}
-            </p>
-            <button
-              type="button"
-              onClick={() => openTask(task.num)}
-              className="self-start break-words text-left text-body font-medium outline-none hover-fine:underline focus-visible:underline"
+        {tasks.map((task) => {
+          const project = task.project
+            ? projects.bySlug.get(task.project)
+            : undefined;
+          const creator = actors.byHandle.get(task.creator);
+          return (
+            <li
+              key={task.id}
+              className="glass-tile relative flex min-w-0 flex-col gap-2.5 rounded-[20px] p-[18px] pt-4"
             >
-              {task.title}
-            </button>
-            {task.preview && (
-              <p className="break-words text-meta text-text-2">
-                {task.preview}
+              {task.priority === "high" && (
+                <span
+                  role="img"
+                  aria-label="Hohe Priorität"
+                  className="edge-glut absolute top-5 bottom-5 left-0 w-[3px] rounded-full"
+                />
+              )}
+              <p className="flex min-w-0 items-center gap-[7px] text-meta text-text-2">
+                {project && (
+                  <>
+                    <Bead hue={projects.hue(project.slug)} />
+                    <span className="truncate">{project.name}</span>
+                  </>
+                )}
+                <span className="ml-auto shrink-0 font-mono text-[12px] text-text-3">
+                  {taskId(task.num)}
+                </span>
               </p>
-            )}
-            {task.voiceFileId && <AudioPlayer fileId={task.voiceFileId} />}
-            <Button
-              className="mt-auto self-start"
-              size="sm"
-              onClick={() => void actions.claim(task)}
-            >
-              Nehme ich
-            </Button>
-          </li>
-        ))}
+              <button
+                type="button"
+                onClick={() => openTask(task.num)}
+                className="self-start rounded-[6px] text-left text-[17.5px] leading-[23px] font-semibold tracking-[-0.01em] break-words text-balance outline-none hover-fine:underline focus-visible:outline-solid"
+              >
+                {task.title}
+              </button>
+              {task.preview && (
+                <p className="line-clamp-3 break-words text-body text-text-2">
+                  {task.preview}
+                </p>
+              )}
+              {task.voiceFileId && <AudioPlayer fileId={task.voiceFileId} />}
+              <div className="mt-auto flex items-center gap-2.5 pt-2">
+                {creator && <Avatar actor={creator} size="sm" />}
+                <span className="min-w-0 flex-1 truncate text-meta text-text-2">
+                  {creator &&
+                    `von ${creator.kind === "agent" ? creator.handle : creator.name.split(" ")[0]} · `}
+                  {weightLabel[task.weight]}
+                </span>
+                <Button
+                  variant="primary"
+                  size="md"
+                  className="pointer-coarse:h-11 pointer-coarse:px-5"
+                  onClick={() => void actions.claim(task)}
+                >
+                  Nehme ich
+                </Button>
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </PageColumn>
   );

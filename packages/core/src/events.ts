@@ -83,7 +83,7 @@ export class Audit {
     private db: Db,
     private identity: Pick<
       typeof s.event.$inferInsert,
-      "actorId" | "via" | "at" | "op"
+      "actorId" | "via" | "at" | "op" | "proposed"
     >,
   ) {}
 

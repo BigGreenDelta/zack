@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { callOp, createDb, EventBus, resumeSources, schema } from "@zack/core";
 
 import { slackConfig } from "./slack/config";
-import { runSlackJobs } from "./slack/worker";
+import { scanSlack } from "./slack/worker";
 
 type Runtime = ReturnType<typeof createRuntime>;
 const shared = globalThis as typeof globalThis & { zackRuntime?: Runtime };
@@ -38,7 +38,7 @@ function createRuntime() {
     const config = slackConfig();
     if (config) {
       const drainSlack = () => {
-        void runSlackJobs({ db, bus }, config).catch(() =>
+        void scanSlack({ db, bus }, config).catch(() =>
           console.error("Zack konnte Slack-Aufträge nicht verarbeiten."),
         );
       };

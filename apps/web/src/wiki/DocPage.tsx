@@ -54,7 +54,7 @@ function SaveStatus({
         <button
           type="button"
           onClick={onRetry}
-          className="press rounded-[6px] px-1.5 text-text underline-offset-2 outline-none hover-fine:underline focus-visible:ring-2 focus-visible:ring-chrome/50"
+          className="press rounded-[6px] px-1.5 text-text underline-offset-2 outline-none hover-fine:underline focus-visible:outline-solid"
         >
           Nochmal
         </button>
@@ -67,7 +67,7 @@ function SaveStatus({
     <span
       aria-live="polite"
       className={cx(
-        "text-meta text-text-3 transition-opacity duration-300",
+        "text-meta text-text-2 transition-opacity duration-300",
         visible ? "opacity-100" : "opacity-0",
       )}
     >
@@ -340,12 +340,12 @@ function DocView({
   const previewAuthor = preview ? byHandle.get(preview.actor) : undefined;
 
   return (
-    <article className="mx-auto w-full max-w-[760px] px-4 pb-32 sm:px-10">
+    <article className="mx-auto w-full max-w-[780px] px-[22px] pb-36 sm:px-10">
       <div className="flex h-14 items-center gap-2 pt-2 max-sm:h-12">
         {treeButton}
         <nav
           aria-label="Pfad"
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-meta text-text-3"
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-meta font-medium text-text-2"
         >
           <Menu
             label="Projekt wählen"
@@ -353,7 +353,7 @@ function DocView({
             trigger={
               <button
                 type="button"
-                className="press flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-control px-2 -ml-2 text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.05] hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+                className="press -ml-2.5 flex h-8 min-w-0 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
               >
                 <IconFolder size={14} />
                 <span className="truncate">{project?.name ?? "Allgemein"}</span>
@@ -379,7 +379,7 @@ function DocView({
               <Link
                 to="/wiki/$slug"
                 params={{ slug: parent.slug }}
-                className="truncate rounded-[4px] outline-none hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+                className="truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
               >
                 {parent.title}
               </Link>
@@ -447,7 +447,7 @@ function DocView({
       {conflict && (
         <div
           role="alert"
-          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-warn/25 bg-warn/[0.06] px-3.5 py-2.5 text-meta"
+          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_196_90/0.38)]"
         >
           <span className="min-w-0 flex-1 text-text">
             {conflictAuthor ? <ActorName actor={conflictAuthor} /> : "Jemand"}{" "}
@@ -484,7 +484,7 @@ function DocView({
       {preview && (
         <div
           role="status"
-          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line-strong bg-white/[0.02] px-3.5 py-2.5 text-meta"
+          className="glass-tile mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] px-4 py-3 text-meta"
         >
           <span className="min-w-0 flex-1 text-text-2">
             Fassung vom{" "}
@@ -522,7 +522,7 @@ function DocView({
         </div>
       )}
 
-      <header className={cx("pt-6 pb-5 max-sm:pt-3", preview && "hidden")}>
+      <header className={cx("pt-5 pb-5 max-sm:pt-2", preview && "hidden")}>
         <Textarea
           ref={titleRef}
           bare
@@ -551,14 +551,15 @@ function DocView({
             }
           }}
           onBlur={() => void save()}
-          className="text-page font-medium text-text"
+          data-own-size
+          className="text-page font-semibold text-text max-sm:text-[34px] max-sm:leading-[39px]"
         />
-        <p className="mt-2 flex flex-wrap items-center gap-x-1 text-meta text-text-3">
+        <p className="mt-2 flex flex-wrap items-center gap-x-1 text-meta text-text-2">
           Zuletzt geändert
           {author && (
             <>
               {" "}
-              von <ActorName actor={author} className="text-text-2" />
+              von <ActorName actor={author} className="font-medium text-text" />
             </>
           )}{" "}
           am <time suppressHydrationWarning>{editedAt(doc.updatedAt)}</time>
@@ -567,7 +568,7 @@ function DocView({
 
       {preview && (
         <section aria-label="Ältere Fassung" className="min-h-[50vh]">
-          <h1 className="pt-6 pb-5 text-page font-medium break-words text-text max-sm:pt-3">
+          <h1 className="pt-5 pb-5 text-page font-semibold break-words text-text max-sm:pt-2 max-sm:text-[34px] max-sm:leading-[39px]">
             {preview.title || "Ohne Titel"}
           </h1>
           <StaticDoc markdown={preview.bodyMd} />

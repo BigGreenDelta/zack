@@ -21,7 +21,7 @@ const MAX_HEIGHT = 1200;
 // from this exact frame window.
 const reporter = `<script>(()=>{const post=()=>parent.postMessage({type:"zack-h",h:Math.ceil(document.documentElement.getBoundingClientRect().height)},"*");new ResizeObserver(post).observe(document.documentElement);addEventListener("load",post);post();})()</script>`;
 
-const base = `<style>:root{color-scheme:dark}html,body{margin:0;background:transparent}body{padding:16px;font:15px/1.5 "Inter Variable",ui-sans-serif,system-ui,sans-serif;color:#f2f4f7}</style>`;
+const base = `<style>:root{color-scheme:dark}html,body{margin:0;background:transparent}body{padding:16px;font:15px/1.5 ui-sans-serif,system-ui,sans-serif;color:#f6f8fc}</style>`;
 
 /** The artifact as a complete document, CSP first in `<head>`. */
 export function artifactDocument(source: string) {

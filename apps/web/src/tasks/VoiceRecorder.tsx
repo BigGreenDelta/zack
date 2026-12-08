@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "../ui/Button";
+import { Button, Orb } from "../ui/Button";
+import { cx } from "../ui/cx";
 import { FieldMessage } from "../ui/Input";
 import { IconMic } from "../ui/icons";
+import { usePhone } from "../ui/media";
 import { AudioPlayer } from "./VoiceMemo";
 
 const maxDuration = 300_000;
@@ -22,6 +24,7 @@ export function VoiceRecorder({
   busy: boolean;
   onActive: (recording: boolean) => void;
 }) {
+  const phone = usePhone();
   const [stage, setStage] = useState<
     "idle" | "requesting" | "recording" | "stopping"
   >("idle");
@@ -185,9 +188,11 @@ export function VoiceRecorder({
     }
   };
 
+  // On a phone the preview takes a row of its own (the composer's footer
+  // wraps); "Verwerfen" then shares the next one with the primary action.
   if (file)
     return (
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:contents">
         {preview && (
           <AudioPlayer src={preview} label="Vorschau der Sprachnotiz" />
         )}
@@ -203,40 +208,65 @@ export function VoiceRecorder({
     );
 
   const seconds = Math.floor(elapsed / 1_000);
+  const live = stage === "recording" || stage === "stopping";
   return (
-    <div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<IconMic />}
+    <div className="flex min-w-0 flex-1 items-center gap-3">
+      <span className="relative grid shrink-0 place-items-center max-sm:order-2">
+        {/* The halo breathes with the microphone level; with reduced motion
+            it holds still, and the timer shows that the recording runs. */}
+        {live && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 scale-(--halo) rounded-full bg-glut/35 transition-[scale] duration-100 ease-out motion-reduce:scale-[1.12] motion-reduce:transition-none"
+            style={{ ["--halo" as string]: 1.12 + level * 0.5 }}
+          />
+        )}
+        <Orb
+          glass
+          size={phone ? "lg" : "sm"}
+          aria-label={live ? "Aufnahme stoppen" : "Sprachnotiz aufnehmen"}
+          aria-pressed={live}
           disabled={busy || stage === "requesting" || stage === "stopping"}
           onClick={stage === "recording" ? stop : () => void start()}
+          className={cx(
+            live &&
+              "bg-[rgb(60_24_22/0.7)] shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_2px_var(--color-glut),0_0_22px_rgb(255_111_74/0.6)]",
+          )}
         >
-          {stage === "recording" || stage === "stopping"
-            ? "Aufnahme stoppen"
-            : "Sprachnotiz aufnehmen"}
-        </Button>
-        {stage === "requesting" && (
-          <span className="text-meta text-text-2">Warte auf Mikrofon …</span>
-        )}
-        {stage === "recording" && (
-          <>
-            <span className="tabular text-meta text-text-2">
+          {live ? (
+            <span className="size-[30%] rounded-[3px] bg-glut" />
+          ) : (
+            <IconMic size={phone ? 24 : 16} />
+          )}
+        </Orb>
+      </span>
+      <div className="min-w-0 text-meta leading-[18px] max-sm:flex-1">
+        <p className="font-semibold text-text max-sm:text-[15px]">
+          {live ? "Aufnahme läuft" : "Sprachnotiz"}
+        </p>
+        <p className="text-text-2">
+          {stage === "requesting" ? (
+            "Warte auf Mikrofon …"
+          ) : live ? (
+            <span className="tabular">
               {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}{" "}
               / 5:00
             </span>
-            <meter
-              min={0}
-              max={1}
-              value={level}
-              aria-label="Mikrofonpegel"
-              className="w-16 accent-warn"
-            />
-          </>
+          ) : (
+            <span className="sm:hidden">statt tippen</span>
+          )}
+        </p>
+        {live && (
+          <meter
+            min={0}
+            max={1}
+            value={level}
+            aria-label="Mikrofonpegel"
+            className="sr-only"
+          />
         )}
+        <FieldMessage>{error}</FieldMessage>
       </div>
-      <FieldMessage>{error}</FieldMessage>
     </div>
   );
 }

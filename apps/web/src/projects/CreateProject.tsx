@@ -37,7 +37,7 @@ export function CreateProject({
         ref={opener}
         type="button"
         onClick={() => onOpenChange(true)}
-        className="press group flex h-11 w-full items-center gap-3 rounded-card px-3.5 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.025] hover-fine:text-text-2 focus-visible:ring-2 focus-visible:ring-chrome/50"
+        className="press group flex h-11 w-full items-center gap-3 rounded-card px-3.5 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.025] hover-fine:text-text-2 focus-visible:outline-solid"
       >
         <span className="flex size-1.5 items-center justify-center">
           <IconPlus size={14} className="shrink-0" />
@@ -74,7 +74,7 @@ export function CreateProject({
 
   return (
     <div className="py-1.5">
-      <div className="flex h-11 items-center gap-3 rounded-card border border-line-strong bg-raised px-3.5 focus-within:border-white/25 focus-within:ring-2 focus-within:ring-chrome/15">
+      <div className="flex h-11 items-center gap-3 rounded-card border border-line-strong bg-raised px-3.5 focus-within:border-strom focus-within:ring-2 focus-within:ring-strom/25">
         <span
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full border border-text-3"

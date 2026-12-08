@@ -1,0 +1,647 @@
+import { type Actor, invokeOp, schema } from "@zack/core";
+import { createAction, statusName } from "@zack/core/agent";
+import { eq, sql } from "drizzle-orm";
+import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
+import { type Block, escapeSlack, slackClient } from "./client";
+import type { SlackConfig } from "./config";
+import type { Job, Runtime } from "./conversation";
+import { createUserLookup, slackUserFor, unmappedHint } from "./identity";
+import { once, postOnce } from "./outbox";
+
+const tz = () => process.env.ZACK_TZ ?? "Europe/Berlin";
+
+/** Queues one DM job per new inbox item or resolved blocker; the job id dedupes. */
+export async function scanNotifications(runtime: Runtime) {
+  await runtime.db.execute(sql`
+    insert into ${schema.slackJob} (id, payload)
+    select 'notify:' || i.id, jsonb_build_object('kind', 'notify', 'item', i.id)
+    from ${schema.inboxItem} i
+    join ${schema.actor} a on a.id = i.actor_id
+    where i.cleared_at is null
+      and i.created_at > now() - interval '2 hours'
+      and a.kind = 'human' and a.disabled_at is null
+    on conflict do nothing`);
+  await runtime.db.execute(sql`
+    insert into ${schema.slackJob} (id, payload)
+    select 'notify:event:' || e.id, jsonb_build_object('kind', 'notify', 'event', e.id)
+    from ${schema.event} e
+    where e.op = 'task.unblock' and e.reverts_id is null
+      and e.at > now() - interval '2 hours'
+    on conflict do nothing`);
+}
+
+type Button = {
+  yes: string;
+  no?: string;
+  op: string;
+  input: Record<string, unknown>;
+  declineOp?: string;
+  declineInput?: Record<string, unknown>;
+  label: string;
+  style?: "primary" | "danger";
+};
+
+async function actorById(runtime: Runtime, id: string | null | undefined) {
+  if (!id) return undefined;
+  const [row] = await runtime.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.id, id));
+  return row;
+}
+
+export async function runNotify(
+  runtime: Runtime,
+  config: SlackConfig,
+  job: Job,
+  payload: Record<string, unknown>,
+) {
+  const { db } = runtime;
+  const client = slackClient(config);
+  let recipient: Actor | undefined;
+  let lines: string[] = [];
+  let buttons: Button[] = [];
+  let options: string[] = [];
+  let itemId: string | undefined;
+  let task: typeof schema.task.$inferSelect | undefined;
+
+  if (typeof payload.event === "string") {
+    const [event] = await db
+      .select()
+      .from(schema.event)
+      .where(eq(schema.event.id, payload.event));
+    [task] = event
+      ? await db
+          .select()
+          .from(schema.task)
+          .where(eq(schema.task.id, event.entityId))
+      : [];
+    recipient = await actorById(runtime, task?.assigneeId);
+    if (!task || !recipient || recipient.id === event.actorId) return true;
+    if (["done", "trash", "draft"].includes(task.status)) return true;
+    const by = await actorById(runtime, event.actorId);
+    lines = [
+      `*Blocker gelöst*${by ? ` von @${by.handle}` : ""}: ${mrkdwnTask(config, task)}`,
+    ];
+    if (task.status !== "doing")
+      buttons = [
+        {
+          yes: "Starten",
+          op: "task.status",
+          input: { id: task.num, status: "doing" },
+          label: `Z-${task.num} gestartet`,
+          style: "primary",
+        },
+      ];
+  } else {
+    const [item] = await db
+      .select()
+      .from(schema.inboxItem)
+      .where(eq(schema.inboxItem.id, String(payload.item)));
+    if (!item || item.clearedAt) return true;
+    itemId = item.id;
+    recipient = await actorById(runtime, item.actorId);
+    [task] = item.taskId
+      ? await db
+          .select()
+          .from(schema.task)
+          .where(eq(schema.task.id, item.taskId))
+      : [];
+    if (!recipient || !task || ["done", "trash"].includes(task.status))
+      return true;
+    // Who caused it, and was it the recipient themself (directly or via their Slack session)?
+    const [cause] = await db
+      .select()
+      .from(schema.event)
+      .where(
+        sql`${schema.event.changes} @> ${JSON.stringify([{ entity: "inbox_item", id: item.id }])}::jsonb`,
+      )
+      .limit(1);
+    const by = await actorById(runtime, cause?.actorId);
+    if (
+      by &&
+      (by.id === recipient.id ||
+        (by.ownerId === recipient.id && cause?.via === "slack"))
+    )
+      return true;
+    if (task.sourceId) {
+      const [source] = await db
+        .select()
+        .from(schema.source)
+        .where(eq(schema.source.id, task.sourceId));
+      // Extracted in the recipient's own Slack turn (by them or their agent):
+      // the drafts are already in that thread.
+      const author = source?.meta?.slackJobId
+        ? await actorById(runtime, source.createdBy)
+        : undefined;
+      if (
+        author &&
+        (author.id === recipient.id || author.ownerId === recipient.id)
+      )
+        return true;
+    }
+    const from = by ? ` von @${by.handle}` : "";
+    const ref = mrkdwnTask(config, task);
+    const id = task.num;
+    switch (item.kind) {
+      case "assigned":
+        lines = [
+          cause?.op === "task.decline"
+            ? `*Zurückgegeben*${from}: ${ref}`
+            : `*Neu für dich*${from}: ${ref}`,
+        ];
+        buttons = [
+          {
+            yes: "Starten",
+            op: "task.status",
+            input: { id, status: "doing" },
+            no: "Zurückgeben",
+            declineOp: "task.decline",
+            declineInput: { id },
+            label: `Z-${id}`,
+            style: "primary",
+          },
+        ];
+        break;
+      case "approval":
+        lines = [`*Wartet auf deine Freigabe*${from}: ${ref}`];
+        buttons = [
+          {
+            yes: "Abschließen",
+            op: "task.approve",
+            input: { id },
+            no: "Zurückschicken",
+            declineOp: "task.reject",
+            declineInput: { id },
+            label: `Z-${id} abgeschlossen`,
+            style: "primary",
+          },
+        ];
+        break;
+      case "draft":
+        lines = [`*Entwurf*${from}: ${ref}`];
+        buttons = [
+          {
+            yes: "Übernehmen",
+            op: "task.approve",
+            input: { id },
+            no: "Verwerfen",
+            declineOp: "task.reject",
+            declineInput: { id },
+            label: `Z-${id} übernommen`,
+            style: "primary",
+          },
+        ];
+        break;
+      case "suggestion": {
+        const [comment] = item.commentId
+          ? await db
+              .select()
+              .from(schema.comment)
+              .where(eq(schema.comment.id, item.commentId))
+          : [];
+        if (!comment || comment.resolvedAt) return true;
+        const patch = comment.patch ?? {};
+        lines = [
+          `*Änderungsvorschlag*${from} für ${ref}`,
+          ...(patch.title ? [`Titel → ${escapeSlack(patch.title)}`] : []),
+          ...(patch.body
+            ? [`Text → ${escapeSlack(patch.body.slice(0, 300))}`]
+            : []),
+        ];
+        buttons = [
+          {
+            yes: "Übernehmen",
+            op: "suggestion.apply",
+            input: { id: comment.id },
+            no: "Verwerfen",
+            declineOp: "suggestion.dismiss",
+            declineInput: { id: comment.id },
+            label: `Vorschlag für Z-${id}`,
+            style: "primary",
+          },
+        ];
+        break;
+      }
+      case "answer":
+        if (task.answer || !task.options?.length) return true;
+        lines = [`*Frage an dich*${from}: ${ref}`];
+        options = task.options.slice(0, 4);
+        break;
+      case "expiry":
+        lines = [`*Läuft ab*: ${ref} liegt seit einer Woche im Backlog.`];
+        buttons = [
+          {
+            yes: "Verlängern",
+            op: "task.extend",
+            input: { id },
+            no: "Wegwerfen",
+            declineOp: "task.status",
+            declineInput: { id, status: "trash" },
+            label: `Z-${id} verlängert`,
+          },
+        ];
+        break;
+      case "mention": {
+        const [comment] = item.commentId
+          ? await db
+              .select()
+              .from(schema.comment)
+              .where(eq(schema.comment.id, item.commentId))
+          : [];
+        lines = [
+          `*Erwähnt*${from} in ${ref}`,
+          ...(comment ? [`> ${escapeSlack(comment.body.slice(0, 300))}`] : []),
+        ];
+        buttons = [
+          {
+            yes: "Gelesen",
+            op: "inbox.clear",
+            input: { id: item.id, action: "slack" },
+            label: "Gelesen",
+          },
+        ];
+        break;
+      }
+    }
+  }
+  const slackUser = await slackUserFor(db, client, config, recipient);
+  if (!slackUser) return true;
+  // Post and recover in the DM channel itself; history does not take a user id.
+  const channel = await client.openDm(slackUser);
+
+  const key = `notify:${payload.item ?? `event:${payload.event}`}`;
+  // Buttons are created once per job, so a retried job reuses them.
+  let state = job.state as { actions?: string[]; group?: string } | null;
+  if (!state?.actions) {
+    const actions: string[] = [];
+    const meta = itemId ? { inboxItem: itemId } : null;
+    for (const button of buttons)
+      actions.push(
+        (
+          await createAction(db, {
+            kind: "inbox",
+            actorId: recipient.id,
+            op: button.op,
+            input: button.input,
+            declineOp: button.declineOp,
+            declineInput: button.declineInput,
+            label: button.label,
+            meta,
+          })
+        ).id,
+      );
+    const group = crypto.randomUUID();
+    for (const option of options)
+      actions.push(
+        (
+          await createAction(db, {
+            kind: "inbox",
+            actorId: recipient.id,
+            op: "task.answer",
+            input: { id: task?.num, answer: option },
+            label: `Antwort: ${option}`,
+            meta: { ...meta, group },
+          })
+        ).id,
+      );
+    state = { actions, group };
+    await db
+      .update(schema.slackJob)
+      .set({ state })
+      .where(eq(schema.slackJob.id, job.id));
+  }
+  const ids = state.actions ?? [];
+  const blocks: Block[] = [];
+  if (buttons.length) {
+    const button = buttons[0];
+    blocks.push(
+      ...actionRow(
+        ids[0],
+        lines.join("\n"),
+        button.yes,
+        button.no,
+        button.style,
+      ),
+    );
+  } else {
+    blocks.push({
+      type: "section",
+      text: { type: "mrkdwn", text: lines.join("\n") },
+    });
+    if (options.length)
+      blocks.push({
+        type: "actions",
+        block_id: `act:${state.group}`,
+        elements: options.map((option, index) => ({
+          type: "button",
+          text: { type: "plain_text", text: option.slice(0, 75) },
+          action_id: index ? `zack:yes:${index}` : "zack:yes",
+          value: ids[index],
+        })),
+      });
+  }
+  if (task?.body)
+    blocks.splice(1, 0, context(escapeSlack(task.body.slice(0, 200))));
+  await postOnce(db, client, key, {
+    channel,
+    text: lines[0].replace(/\*/g, ""),
+    blocks,
+  });
+  return true;
+}
+
+function localParts(now: Date) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz(),
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+      weekday: "short",
+    })
+      .formatToParts(now)
+      .map((part) => [part.type, part.value]),
+  );
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    hour: Number(parts.hour),
+    weekend: parts.weekday === "Sat" || parts.weekday === "Sun",
+  };
+}
+
+/** Morning digest: queued once per person and day, weekdays from 8 to 11. */
+export async function scanDigests(runtime: Runtime, now = new Date()) {
+  const local = localParts(now);
+  if (local.weekend || local.hour < 8 || local.hour > 11) return;
+  await runtime.db.execute(sql`
+    insert into ${schema.slackJob} (id, payload)
+    select 'digest:' || m.actor_id || ':' || ${local.date},
+           jsonb_build_object('kind', 'digest', 'actor', m.actor_id, 'date', ${local.date}::text)
+    from ${schema.slackMember} m
+    where m.digest
+    on conflict do nothing`);
+}
+
+type TaskCard = {
+  num: number;
+  title: string;
+  status: string;
+  priority: string;
+  blocker?: string | null;
+};
+type InboxCard = { kind: string; task: number | null; title: string | null };
+const inboxLabel: Record<string, string> = {
+  assigned: "neu",
+  draft: "Entwurf",
+  expiry: "läuft ab",
+  answer: "Frage",
+  approval: "Freigabe",
+  suggestion: "Vorschlag",
+  mention: "erwähnt",
+};
+
+async function today(runtime: Runtime, actor: Actor) {
+  const ctx = {
+    ...runtime,
+    actor,
+    via: "slack" as const,
+    now: new Date(),
+    readonly: true,
+  };
+  const [tasks, inbox] = await Promise.all([
+    invokeOp(ctx, "task.list", {
+      mine: true,
+      statuses: ["doing", "todo"],
+      limit: 15,
+    }) as Promise<TaskCard[]>,
+    invokeOp(ctx, "inbox.list", { limit: 50 }) as Promise<InboxCard[]>,
+  ]);
+  return { tasks, inbox };
+}
+
+function todayBlocks(
+  config: SlackConfig,
+  { tasks, inbox }: Awaited<ReturnType<typeof today>>,
+) {
+  const blocks: Block[] = [];
+  const taskLines = tasks.map(
+    (task) =>
+      `• ${mrkdwnTask(config, task)}${task.status === "doing" ? " · in Arbeit" : ""}${task.priority === "high" ? " · hoch" : ""}${task.blocker ? " · blockiert" : ""}`,
+  );
+  blocks.push({
+    type: "section",
+    text: {
+      type: "mrkdwn",
+      text: tasks.length
+        ? `*Heute (${tasks.length})*\n${taskLines.join("\n")}`
+        : "*Heute*\nNichts auf deiner Liste.",
+    },
+  });
+  const waiting = inbox.filter((item) => item.task);
+  blocks.push({
+    type: "section",
+    text: {
+      type: "mrkdwn",
+      text: waiting.length
+        ? `*Wartet auf dich (${waiting.length})*\n${waiting
+            .slice(0, 8)
+            .map(
+              (item) =>
+                `• ${inboxLabel[item.kind] ?? item.kind}: ${mrkdwnTask(config, { num: item.task as number, title: item.title ?? "" })}`,
+            )
+            .join("\n")}`
+        : "*Posteingang*\nLeer.",
+    },
+  });
+  return blocks;
+}
+
+export async function runDigest(
+  runtime: Runtime,
+  config: SlackConfig,
+  job: Job,
+  payload: Record<string, unknown>,
+) {
+  const actor = await actorById(runtime, String(payload.actor));
+  if (actor?.kind !== "human" || actor.disabledAt) return true;
+  const client = slackClient(config);
+  const slackUser = await slackUserFor(runtime.db, client, config, actor);
+  if (!slackUser) return true;
+  const channel = await client.openDm(slackUser);
+  const data = await today(runtime, actor);
+  await postOnce(runtime.db, client, job.id, {
+    channel,
+    text: `Heute ${data.tasks.length} Aufgaben, ${data.inbox.length} im Posteingang.`,
+    blocks: [
+      ...todayBlocks(config, data),
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Zack öffnen" },
+            url: config.appUrl,
+            action_id: "zack:open",
+          },
+        ],
+      },
+    ],
+  });
+  return true;
+}
+
+export async function publishHome(
+  runtime: Runtime,
+  config: SlackConfig,
+  team: string,
+  user: string,
+) {
+  const client = slackClient(config);
+  const lookup = createUserLookup(runtime.db, client, config, team);
+  const { actor } = await lookup(user);
+  if (!actor) {
+    await client.publishHome(user, [
+      { type: "section", text: { type: "mrkdwn", text: unmappedHint } },
+    ]);
+    return true;
+  }
+  const [member] = await runtime.db
+    .select()
+    .from(schema.slackMember)
+    .where(eq(schema.slackMember.actorId, actor.id));
+  const data = await today(runtime, actor);
+  await client.publishHome(user, [
+    ...todayBlocks(config, data),
+    {
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          text: { type: "plain_text", text: "Zack öffnen" },
+          url: config.appUrl,
+          action_id: "zack:open",
+        },
+        {
+          type: "button",
+          text: {
+            type: "plain_text",
+            text: member?.digest
+              ? "Morgen-Übersicht aus"
+              : "Morgen-Übersicht an",
+          },
+          action_id: "zack:digest",
+          value: "toggle",
+        },
+        {
+          type: "button",
+          text: { type: "plain_text", text: "Aktualisieren" },
+          action_id: "zack:home",
+          value: "refresh",
+        },
+      ],
+    },
+    context(
+      "Schreib mir eine Direktnachricht oder erwähne @Zack in einem Thread. Was ich selbst ableite, kommt als Entwurf mit Buttons.",
+    ),
+  ]);
+  return true;
+}
+
+/** Compact cards for shared Zack links, only for people mapped to Zack. */
+export async function runUnfurl(
+  runtime: Runtime,
+  config: SlackConfig,
+  payload: Record<string, unknown>,
+) {
+  const client = slackClient(config);
+  const lookup = createUserLookup(
+    runtime.db,
+    client,
+    config,
+    String(payload.team),
+  );
+  const { actor } = await lookup(String(payload.user));
+  if (!actor) return true;
+  const ctx = {
+    ...runtime,
+    actor,
+    via: "slack" as const,
+    now: new Date(),
+    readonly: true,
+  };
+  const host = new URL(config.appUrl).host;
+  const unfurls: Record<string, { blocks: Block[] }> = {};
+  for (const link of (payload.links as string[]).slice(0, 5)) {
+    const url = URL.parse(link);
+    if (!url || url.host !== host) continue;
+    const num = Number(url.searchParams.get("t"));
+    const wiki = /^\/wiki\/([^/]+)$/.exec(url.pathname)?.[1];
+    try {
+      if (Number.isInteger(num) && num > 0) {
+        const task = (await invokeOp(ctx, "task.get", { id: num })) as {
+          num: number;
+          title: string;
+          status: string;
+          assignee: string | null;
+          project: string | null;
+          priority: string;
+          weight: string;
+          blocker: string | null;
+          body: string | null;
+        };
+        const facts = [
+          statusName[task.status] ?? task.status,
+          task.assignee ? `@${task.assignee}` : "offen",
+          task.project,
+          task.priority === "high" ? "hoch" : null,
+          task.weight === "big" ? "groß" : null,
+        ].filter(Boolean);
+        unfurls[link] = {
+          blocks: [
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: `*<${taskUrl(config, task.num)}|Z-${task.num}> ${escapeSlack(task.title)}*\n${facts.join(" · ")}${task.blocker ? `\nBlockiert: ${escapeSlack(task.blocker)}` : ""}`,
+              },
+            },
+          ],
+        };
+      } else if (wiki) {
+        const doc = (await invokeOp(ctx, "doc.get", {
+          slug: decodeURIComponent(wiki),
+        })) as { slug: string; title: string; bodyMd: string };
+        const preview = doc.bodyMd
+          .replace(/```[\s\S]*?```/g, "")
+          .replace(/[#>*_`[\]]/g, "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 200);
+        unfurls[link] = {
+          blocks: [
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: `*<${docUrl(config, doc.slug)}|${escapeSlack(doc.title)}>*\n${escapeSlack(preview)}`,
+              },
+            },
+          ],
+        };
+      }
+    } catch {
+      // Unknown task or page: leave the link as it is.
+    }
+  }
+  if (!Object.keys(unfurls).length) return true;
+  await once(
+    runtime.db,
+    `unfurl:${payload.channel}:${payload.ts}`,
+    String(payload.channel),
+    () => client.unfurl(String(payload.channel), String(payload.ts), unfurls),
+  );
+  return true;
+}

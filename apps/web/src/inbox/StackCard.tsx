@@ -7,7 +7,6 @@ import {
 } from "motion/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { cx } from "../ui/cx";
-import { useMetalRing } from "../ui/Metal";
 import type { Direction, DirectionLabel } from "./model";
 
 export type Velocity = { x: number; y: number };
@@ -25,10 +24,10 @@ const FLICK = 600;
 
 const stampPlace: Record<Direction, string> = {
   // On the trailing edge, which stays on screen while the card moves.
-  accept: "top-[45%] left-6 -rotate-6",
-  later: "top-[45%] right-6 rotate-6",
-  pass: "inset-x-0 top-[38%] mx-auto w-fit",
-  drop: "inset-x-0 top-[52%] mx-auto w-fit",
+  accept: "top-6 left-5 -rotate-[7deg] bg-minze text-[#06231a]",
+  later: "top-6 right-5 rotate-[7deg] bg-silber text-[#0a0f24]",
+  pass: "inset-x-0 top-[30%] mx-auto w-fit bg-strom text-[#061233]",
+  drop: "inset-x-0 top-[42%] mx-auto w-fit bg-glut text-[#2a0b03]",
 };
 
 function Stamp({
@@ -45,8 +44,7 @@ function Stamp({
       aria-hidden="true"
       style={{ opacity }}
       className={cx(
-        "glass pointer-events-none absolute z-20 rounded-full px-3 py-1 text-meta font-medium",
-        dir === "drop" ? "text-danger" : "text-text",
+        "pointer-events-none absolute z-20 rounded-control px-3.5 py-[7px] text-[17px] leading-none font-bold shadow-[0_8px_20px_-8px_rgb(0_0_10/0.7)]",
         stampPlace[dir],
       )}
     >
@@ -97,9 +95,6 @@ export function StackCard({
     pass: useTransform(y, [-24, -COMMIT_Y], [0, 1]),
     drop: useTransform(y, [24, COMMIT_Y], [0, 1]),
   };
-  // The active card's chrome edge; drafts keep their dashed outline instead.
-  const metal = depth === 0 && !draft;
-  const ring = useMetalRing({ kind: "chrome", animate: metal && !leave });
   const drag = useRef<{
     id: number;
     sx: number;
@@ -198,14 +193,14 @@ export function StackCard({
       style={{ zIndex: leave ? 30 : 20 - depth * 10 }}
       initial={first || reduced ? false : { scale: 0.87, y: 42, opacity: 0 }}
       animate={{
-        scale: 1 - depth * 0.045,
-        y: depth * 14,
-        opacity: depth > 1 ? 0.55 : 1,
+        scale: 1 - depth * 0.055,
+        y: depth * 20,
+        opacity: depth > 1 ? 0.7 : 1,
       }}
       transition={reduced ? { duration: 0 } : settle}
     >
       <motion.div
-        style={{ x, y, rotate, opacity, ...(metal ? ring.props.style : {}) }}
+        style={{ x, y, rotate, opacity }}
         aria-hidden={depth > 0 || !!leave || undefined}
         inert={depth > 0 || !!leave || undefined}
         onPointerDown={(event) => {
@@ -239,14 +234,14 @@ export function StackCard({
           animate(x, 0, snapBack);
           animate(y, 0, snapBack);
         }}
-        data-metal={metal ? ring.props["data-metal"] : undefined}
-        data-animated={metal ? ring.props["data-animated"] : undefined}
         className={cx(
-          "relative h-full touch-none rounded-card bg-surface shadow-float select-none",
-          metal && ring.className,
-          draft
-            ? "border border-dashed border-text-3/55"
-            : depth > 0 && "border border-line-strong",
+          // No backdrop blur: the card moves under the finger every frame.
+          "rim relative h-full touch-none overflow-hidden rounded-stack bg-[linear-gradient(180deg,rgb(33_38_66/0.97),rgb(16_19_35/0.98))] shadow-[0_30px_60px_-20px_rgb(0_0_10/0.85),0_4px_12px_rgb(0_0_10/0.3)] transition-[filter] duration-300 select-none",
+          depth === 1 && "brightness-[0.8]",
+          depth > 1 && "brightness-[0.62]",
+          // A draft is not real yet: a dashed line runs inside its edge.
+          draft &&
+            "after:pointer-events-none after:absolute after:inset-[7px] after:rounded-[20px] after:border-[1.2px] after:border-dashed after:border-[rgb(200_210_255/0.42)]",
           interactive && "cursor-grab active:cursor-grabbing",
         )}
       >

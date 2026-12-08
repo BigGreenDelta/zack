@@ -159,7 +159,12 @@ export async function createTask(
       ctx,
       task,
       "draft",
-      source?.draft ? ctx.actor.id : await reviewers(ctx, task),
+      source?.draft
+        ? // An agent's extraction is reviewed by the person it works for.
+          ctx.actor.kind === "agent" && ctx.actor.ownerId
+          ? ctx.actor.ownerId
+          : ctx.actor.id
+        : await reviewers(ctx, task),
       undefined,
       source?.extractorId,
     );

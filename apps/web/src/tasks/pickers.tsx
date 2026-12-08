@@ -3,10 +3,11 @@ import { type ReactNode, useMemo } from "react";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useShell } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
+import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
-import { IconCheck, IconClose, WeightGlyph } from "../ui/icons";
-import { MetalFill } from "../ui/Metal";
+import { IconCheck, IconClose, IconFlag, WeightGlyph } from "../ui/icons";
+import { listHeading, listItem } from "../ui/Menu";
 import { useTaskActions } from "./actions";
 import {
   addDays,
@@ -74,9 +75,9 @@ export type PickerValues = {
 };
 
 const priorityIcon: Record<Priority, ReactNode> = {
-  high: <MetalFill kind="gold" className="h-3 w-[3px] rounded-full" />,
-  mid: <span className="h-2 w-[3px] rounded-full bg-text-2" />,
-  low: <span className="h-1 w-[3px] rounded-full bg-text-3" />,
+  high: <IconFlag size={15} className="text-glut" />,
+  mid: <IconFlag size={15} className="text-text-2" />,
+  low: <IconFlag size={15} className="text-text-3 opacity-60" />,
 };
 
 /** Options for one field, built from cached actors and projects. */
@@ -85,7 +86,7 @@ export function usePickerOptions(
   values: PickerValues,
 ): PickerOption[] {
   const actors = useActors();
-  const { tree, bySlug } = useProjects();
+  const { tree, bySlug, hue } = useProjects();
   const me = useMe();
   return useMemo(() => {
     switch (kind) {
@@ -121,6 +122,7 @@ export function usePickerOptions(
                 label: project.name,
                 group: tierLabel[tier],
                 keywords: [project.slug],
+                icon: <Bead hue={hue(project.slug)} size={9} />,
               },
               ...project.children.map((child) => ({
                 value: child.slug,
@@ -140,9 +142,11 @@ export function usePickerOptions(
           value: side,
           label: sideLabel[side],
           icon: (
-            <MetalFill
-              kind={side === "sales" ? "rose" : "gunmetal"}
-              className="size-2 rounded-full"
+            <Bead
+              hue={
+                side === "sales" ? "var(--color-rose)" : "var(--color-gunmetal)"
+              }
+              size={9}
             />
           ),
           disabled: !product,
@@ -160,11 +164,7 @@ export function usePickerOptions(
         return (["high", "mid", "low"] as const).map((priority) => ({
           value: priority,
           label: priorityLabel[priority],
-          icon: (
-            <span className="flex w-3 justify-center">
-              {priorityIcon[priority]}
-            </span>
-          ),
+          icon: priorityIcon[priority],
         }));
       case "due": {
         const now = new Date();
@@ -190,7 +190,16 @@ export function usePickerOptions(
         ];
       }
     }
-  }, [kind, values.weight, values.project, actors, tree, bySlug, me.handle]);
+  }, [
+    kind,
+    values.weight,
+    values.project,
+    actors,
+    tree,
+    bySlug,
+    hue,
+    me.handle,
+  ]);
 }
 
 export function currentValue(kind: FieldKind, values: PickerValues): string {
@@ -250,9 +259,10 @@ export function PickerCommand({
       <Command.Input
         autoFocus
         placeholder={`${pickerTitle[kind]} …`}
-        className="h-11 w-full border-b border-line bg-transparent px-4 text-body text-text outline-none placeholder:text-text-3"
+        data-own-size=""
+        className="h-[52px] w-full border-b border-line bg-transparent px-[18px] text-[17px] font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
       />
-      <Command.List className="max-h-[min(360px,50vh)] scroll-py-1 overflow-y-auto p-1">
+      <Command.List className="max-h-[min(360px,50vh)] scroll-py-1.5 overflow-y-auto p-1.5">
         <Command.Empty className="px-3 py-6 text-center text-meta text-text-2">
           Nichts gefunden.
         </Command.Empty>
@@ -260,7 +270,7 @@ export function PickerCommand({
           <Command.Group
             key={group ?? "none"}
             heading={group}
-            className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:text-text-3"
+            className={listHeading}
           >
             {options
               .filter((o) => o.group === group)
@@ -273,10 +283,7 @@ export function PickerCommand({
                   onSelect={() =>
                     onSelect(option.value === NONE ? null : option.value)
                   }
-                  className={cx(
-                    "flex h-9 items-center gap-2.5 rounded-control px-3 text-meta text-text outline-none select-none data-[disabled=true]:opacity-40 data-[selected=true]:bg-white/[0.07]",
-                    option.indent && "pl-7",
-                  )}
+                  className={cx(listItem, option.indent && "pl-7")}
                 >
                   {option.icon && (
                     <span className="flex w-5 shrink-0 items-center justify-center">
@@ -290,7 +297,7 @@ export function PickerCommand({
                     </span>
                   )}
                   {option.value === current && (
-                    <IconCheck size={14} className="shrink-0 text-text-2" />
+                    <IconCheck size={15} className="shrink-0 text-strom" />
                   )}
                 </Command.Item>
               ))}
@@ -306,7 +313,7 @@ export function PickerCommand({
             onChange={(event) =>
               event.target.value && onSelect(event.target.value)
             }
-            className="ml-auto rounded-control border border-line bg-raised px-2 py-1 text-meta text-text outline-none [color-scheme:dark] focus:border-white/25"
+            className="well ml-auto h-8 rounded-[10px] px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
           />
         </label>
       )}
@@ -387,11 +394,11 @@ export function QuickPicker() {
       hideTitle
       animated={false}
       placement="top"
-      className="w-[min(480px,calc(100vw-32px))] overflow-hidden"
+      className="w-[min(480px,calc(100vw-32px))] overflow-hidden rounded-[24px]"
     >
       {picker && task && (
         <>
-          <div className="flex items-center gap-2 px-4 pt-3 text-[12px] text-text-2">
+          <div className="flex items-center gap-2 pt-3.5 pr-3 pl-[18px] text-meta text-text-2">
             <span className="shrink-0 font-mono whitespace-nowrap text-text-3">
               Z-{task.num}
             </span>
@@ -400,7 +407,7 @@ export function QuickPicker() {
               type="button"
               aria-label="Schließen"
               onClick={closePicker}
-              className="ml-auto rounded-control p-1 text-text-3 hover-fine:text-text"
+              className="ml-auto flex size-7 items-center justify-center rounded-full text-text-3 outline-none hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
             >
               <IconClose size={14} />
             </button>

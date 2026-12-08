@@ -22,19 +22,38 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { charSet: "utf-8" },
         {
           name: "viewport",
-          content: "width=device-width, initial-scale=1, viewport-fit=cover",
+          content:
+            "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content",
         },
-        { name: "theme-color", content: "#090b0f" },
+        { name: "theme-color", content: "#04050b" },
         { name: "color-scheme", content: "dark" },
         { name: "mobile-web-app-capable", content: "yes" },
         { name: "apple-mobile-web-app-capable", content: "yes" },
         { name: "apple-mobile-web-app-title", content: "Zack" },
-        { name: "apple-mobile-web-app-status-bar-style", content: "black" },
+        // The backdrop runs under the status bar; pages pad with the safe area.
+        {
+          name: "apple-mobile-web-app-status-bar-style",
+          content: "black-translucent",
+        },
+        { name: "application-name", content: "Zack" },
+        {
+          name: "description",
+          content: "Aufgaben und Wissen für Menschen und ihre Agents.",
+        },
+        { property: "og:title", content: "Zack" },
+        {
+          property: "og:description",
+          content: "Aufgaben und Wissen für Menschen und ihre Agents.",
+        },
+        { property: "og:type", content: "website" },
+        { property: "og:image", content: "/og.png" },
+        { name: "twitter:card", content: "summary_large_image" },
         { title: "Zack" },
       ],
       links: [
         { rel: "stylesheet", href: styles },
         { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+        { rel: "icon", href: "/favicon.ico", sizes: "32x32" },
         { rel: "manifest", href: "/manifest.webmanifest" },
         { rel: "apple-touch-icon", href: "/icons/apple-touch-icon.png" },
       ],
@@ -55,6 +74,11 @@ function Root() {
         <script dangerouslySetInnerHTML={{ __html: swScript }} />
       </head>
       <body>
+        {/* The app's own wallpaper: a blurred still and two slow lights. */}
+        <div className="backdrop" aria-hidden="true">
+          <i className="light-a" />
+          <i className="light-b" />
+        </div>
         <TooltipProvider>
           <Outlet />
         </TooltipProvider>

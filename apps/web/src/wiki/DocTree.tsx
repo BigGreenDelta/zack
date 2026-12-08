@@ -73,7 +73,7 @@ export function useSections() {
 }
 
 const rowBase =
-  "group/row relative flex h-8 items-center rounded-control text-meta outline-none transition-colors duration-150";
+  "group/row relative flex h-[34px] items-center rounded-[10px] text-[14px] font-medium outline-none transition-colors duration-150 pointer-coarse:h-11 pointer-coarse:text-body";
 
 /**
  * The document tree: sections per project, nested and collapsible, arrow-key
@@ -307,8 +307,8 @@ export function DocTree({
         {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone for dragging a document to the top of a section */}
         <div
           className={cx(
-            "group/section flex h-7 items-center justify-between rounded-control pr-1 pl-2.5",
-            sectionDrop === section.project && "bg-white/[0.06]",
+            "group/section flex h-8 items-center justify-between rounded-[10px] pr-1 pl-2.5",
+            sectionDrop === section.project && "bg-strom/15",
           )}
           onDragOver={(event) => {
             if (!dragging) return;
@@ -328,7 +328,7 @@ export function DocTree({
             endDrag();
           }}
         >
-          <span className="truncate text-eyebrow font-medium text-text-3 uppercase">
+          <span className="truncate text-eyebrow font-semibold text-text-3">
             {section.label}
           </span>
           <button
@@ -358,10 +358,10 @@ export function DocTree({
                 className={cx(
                   rowBase,
                   active
-                    ? "bg-white/[0.07] text-text"
-                    : "text-text-2 hover-fine:bg-white/[0.04] hover-fine:text-text",
+                    ? "glass-lit text-text"
+                    : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
                   indicator === "inside" &&
-                    "bg-white/[0.09] ring-1 ring-chrome/40 ring-inset",
+                    "bg-strom/15 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.6)]",
                   dragging?.id === node.id && "opacity-40",
                 )}
                 draggable
@@ -391,7 +391,7 @@ export function DocTree({
                   <span
                     aria-hidden="true"
                     className={cx(
-                      "pointer-events-none absolute right-1 h-0.5 rounded-full bg-chrome",
+                      "pointer-events-none absolute right-1 h-0.5 rounded-full bg-strom",
                       indicator === "before" ? "-top-px" : "-bottom-px",
                     )}
                     style={{ left: 10 + depth * 14 }}
@@ -432,10 +432,10 @@ export function DocTree({
                   onClick={onNavigate}
                   draggable={false}
                   title={node.title.length > 28 ? node.title : undefined}
-                  className="flex h-full min-w-0 flex-1 items-center rounded-control pr-2 outline-none group-hover/row:pr-14 group-focus-within/row:pr-14 focus-visible:ring-2 focus-visible:ring-chrome/50 pointer-coarse:pr-16"
+                  className="flex h-full min-w-0 flex-1 items-center rounded-control pr-2 outline-none group-hover/row:pr-14 group-focus-within/row:pr-14 focus-visible:outline-solid pointer-coarse:pr-16"
                   style={{ paddingLeft: 26 + depth * 14 }}
                 >
-                  <span className={cx("truncate", active && "font-medium")}>
+                  <span className={cx("truncate", active && "font-semibold")}>
                     {node.title}
                   </span>
                 </Link>
@@ -490,7 +490,7 @@ export function DocTree({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-1.5 px-3 pb-3">
-        <label className="group/search flex h-8 min-w-0 flex-1 items-center gap-2 rounded-control border border-line bg-white/[0.02] px-2.5 text-text-3 transition-colors duration-150 focus-within:border-white/20 hover-fine:border-line-strong">
+        <label className="well group/search flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-3 text-text-2 transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.2)] pointer-coarse:h-11">
           <IconSearch size={14} className="shrink-0" />
           <input
             ref={searchRef}
@@ -518,7 +518,7 @@ export function DocTree({
             const doc = docs.find((d) => d.slug === current);
             startCreate(null, doc?.project ?? null);
           }}
-          className="press flex size-8 shrink-0 items-center justify-center rounded-control text-text-2 outline-none transition-colors duration-150 hover-fine:bg-white/[0.06] hover-fine:text-text focus-visible:ring-2 focus-visible:ring-chrome/50"
+          className="press flex size-9 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
         >
           <IconPlus />
         </button>
@@ -572,7 +572,7 @@ function NewDocInput({
 }) {
   const [title, setTitle] = useState("");
   return (
-    <div className={cx(rowBase, "bg-white/[0.04]")}>
+    <div className={cx(rowBase, "bg-fill-2")}>
       <span
         aria-hidden="true"
         className="absolute flex size-5 items-center justify-center text-text-3"
@@ -618,7 +618,7 @@ function SearchResults({
   if (!results) return <div className="flex-1" />;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-3 pb-6">
-      <p className="px-2.5 pb-1 text-eyebrow font-medium text-text-3 uppercase">
+      <p className="px-2.5 pb-1 text-eyebrow font-semibold text-text-3">
         Treffer
       </p>
       {results.length === 0 && (
@@ -634,10 +634,10 @@ function SearchResults({
           onClick={onNavigate}
           className={cx(
             rowBase,
-            "px-2.5 focus-visible:ring-2 focus-visible:ring-chrome/50",
+            "px-2.5 focus-visible:outline-solid",
             doc.slug === current
-              ? "bg-white/[0.07] text-text"
-              : "text-text-2 hover-fine:bg-white/[0.04] hover-fine:text-text",
+              ? "glass-lit text-text"
+              : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
           )}
         >
           <IconWiki size={14} className="mr-2 shrink-0 text-text-3" />

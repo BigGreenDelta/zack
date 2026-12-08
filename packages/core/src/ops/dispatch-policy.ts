@@ -30,6 +30,9 @@ function latestChange(
 }
 
 const notInferred = sql`(c.change->'before'->>'id' is not null or c.change->'after'->>'sourceId' is null)`;
+// Text counts as a person's own unless they only approved it: an applied
+// suggestion, a revert, a click on an agent's proposal.
+const ownWords = sql`e.op not in ('suggestion.apply', 'history.revert') and not e.proposed and ${notInferred}`;
 
 export function humanAssignment(taskId: string | SQLWrapper) {
   return sql<boolean>`exists (
@@ -58,10 +61,7 @@ function humanText(task: Task, field: "title" | "body") {
     where a.kind = 'human' and a.id = ${latestChange(
       task.id,
       [field],
-      sql`
-      case when e.op not in ('suggestion.apply', 'history.revert')
-        and ${notInferred}
-      then e.actor_id end`,
+      sql`case when ${ownWords} then e.actor_id end`,
     )}
   )`;
 }
@@ -75,9 +75,7 @@ function humanAnswer(task: Task) {
   ) and exists (
     select 1 from ${s.actor} a
     where a.kind = 'human' and a.id = (
-      select case when e.op not in ('suggestion.apply', 'history.revert')
-        and ${notInferred}
-      then e.actor_id end
+      select case when ${ownWords} then e.actor_id end
       from ${s.event} e
       cross join lateral jsonb_array_elements(e.changes) with ordinality as c(change, position)
       where c.change->>'entity' = 'task'
@@ -107,6 +105,13 @@ export async function runInstructions(ctx: RunContext, task: Task) {
         eq(s.comment.taskId, task.id),
         eq(s.actor.kind, "human"),
         eq(s.comment.kind, "comment"),
+        sql`not exists (
+          select 1 from ${s.event} e
+          cross join lateral jsonb_array_elements(e.changes) as c(change)
+          where e.proposed
+            and c.change->>'entity' = 'comment'
+            and c.change->>'id' = ${s.comment.id}::text
+        )`,
       ),
     )
     .orderBy(desc(s.comment.createdAt), desc(s.comment.id))

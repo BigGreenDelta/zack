@@ -2,6 +2,7 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { opQuery } from "../lib/api";
 import type { Actor, Project, Tier } from "../tasks/model";
+import { projectHue } from "../ui/hue";
 
 /** Queries every page of the shell needs; prefetched by the `_app` loader. */
 export const shellQueries = {
@@ -46,7 +47,14 @@ export function useProjects() {
           ...p,
           children: list.filter((child) => child.parentId === p.id),
         }));
-    return { list, bySlug, byId, tree };
+    /** The bead hue of a project; a subproject wears its parent's. */
+    const hue = (slug: string) => {
+      const project = bySlug.get(slug);
+      if (!project) return undefined;
+      const parent = project.parentId ? byId.get(project.parentId) : null;
+      return projectHue(project, parent);
+    };
+    return { list, bySlug, byId, tree, hue };
   }, [data]);
 }
 

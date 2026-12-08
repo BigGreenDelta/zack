@@ -195,11 +195,11 @@ const SlashMenu = forwardRef<MenuHandle, SuggestionProps<SlashItem>>(
             onMouseEnter={() => setSelected(index)}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => command(item)}
-            className="flex h-9 w-full items-center gap-2.5 rounded-control px-2 text-left text-meta text-text outline-none aria-selected:bg-white/[0.07]"
+            className="flex h-10 w-full items-center gap-2.5 rounded-[10px] px-2 text-left text-[14px] font-medium text-text outline-none aria-selected:bg-fill-3 pointer-coarse:h-11"
           >
             <span
               aria-hidden="true"
-              className="flex h-6 w-7 shrink-0 items-center justify-center rounded-[6px] border border-line bg-white/[0.03] font-mono text-[11px] text-text-2"
+              className="flex h-6 w-7 shrink-0 items-center justify-center rounded-key bg-fill-2 font-mono text-[11px] font-normal text-text-2"
             >
               {item.glyph}
             </span>

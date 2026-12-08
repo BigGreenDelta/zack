@@ -1,9 +1,8 @@
-import { Drawer } from "@base-ui/react/drawer";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useState } from "react";
 import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
-import { useScope, useShortcut } from "../keyboard/registry";
+import { useShortcut } from "../keyboard/registry";
 import {
   type AlleView,
   alleViews,
@@ -16,7 +15,9 @@ import { useTaskActions } from "../tasks/actions";
 import { Composer } from "../tasks/Composer";
 import { QuickPicker } from "../tasks/pickers";
 import { TaskPanel } from "../tasks/TaskPanel";
+import { Orb } from "../ui/Button";
 import { cx } from "../ui/cx";
+import { BottomSheet } from "../ui/Dialog";
 import {
   IconBacklog,
   IconInbox,
@@ -24,9 +25,10 @@ import {
   IconPlus,
   IconToday,
 } from "../ui/icons";
-import { MetalFill } from "../ui/Metal";
+import { Kbd } from "../ui/Kbd";
 import { useInboxCount } from "./data";
 import { allNav, type NavItem } from "./nav";
+import { useNewTask, useNewTaskPlace } from "./new-task";
 import { Rail, toggleRail } from "./Rail";
 import { ShellProvider, useShell } from "./shell-state";
 
@@ -77,114 +79,184 @@ function AlleShortcut({ view }: { view: AlleView }) {
   return null;
 }
 
-const barItem =
-  "press flex h-12 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] text-text-3 outline-none data-[status=active]:text-text focus-visible:text-text";
+const tabs = [
+  { to: "/", label: "Heute", icon: IconToday },
+  { to: "/inbox", label: "Inbox", icon: IconInbox },
+  { to: "/backlog", label: "Backlog", icon: IconBacklog },
+] as const;
 
-function BottomBar({ onMore }: { onMore: () => void }) {
-  const { openComposer } = useShell();
+const tabItem =
+  "relative z-10 flex flex-col items-center justify-center gap-[3px] rounded-full text-[11px] leading-none font-semibold text-white/85 outline-none transition-[color,transform] duration-150 ease-out active:scale-[0.94] focus-visible:outline-solid aria-[current=page]:text-white";
+
+/**
+ * The phone dock: a lens of glass under the thumb with the three places you
+ * live in, "Mehr" for the rest, and the chrome orb for a new task.
+ */
+function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
+  const newTask = useNewTask();
   const inbox = useInboxCount();
+  const path = useLocation({ select: (location) => location.pathname });
+  const found = tabs.findIndex((tab) => tab.to === path);
+  const active = more || found < 0 ? 3 : found;
   return (
     <nav
       aria-label="Navigation"
-      className="fixed inset-x-0 bottom-0 z-20 flex items-center border-t border-line bg-[rgb(9_11_15/0.86)] px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
+      className="fixed inset-x-3.5 bottom-[var(--dock-bottom)] z-20 flex items-center gap-2.5 md:hidden"
     >
-      <Link to="/" activeOptions={{ exact: true }} className={barItem}>
-        <IconToday size={20} />
-        Heute
-      </Link>
-      <Link to="/inbox" className={cx(barItem, "relative")}>
-        <IconInbox size={20} />
-        Inbox
-        {inbox > 0 && (
-          <span className="tabular absolute top-1 left-1/2 ml-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-text px-1 text-[10px] font-medium text-bg">
-            {inbox}
-          </span>
-        )}
-      </Link>
-      <div className="flex flex-1 justify-center">
+      <div className="glass-float relative grid h-16 flex-1 grid-cols-4 rounded-full bg-[rgb(18_22_42/0.66)] p-[5px]">
+        <span
+          aria-hidden="true"
+          className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[420ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+          style={{ transform: `translateX(${active * 100}%)` }}
+        />
+        {tabs.map((tab) => (
+          <Link
+            key={tab.to}
+            to={tab.to}
+            activeOptions={{ exact: true }}
+            aria-current={!more && tab.to === path ? "page" : undefined}
+            className={tabItem}
+          >
+            <tab.icon size={22} />
+            {tab.label}
+            {tab.to === "/inbox" && inbox > 0 && (
+              <span className="chrome-face tabular absolute top-1 left-[calc(50%+7px)] flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-[5px] text-[11px] font-bold">
+                {inbox}
+                <span className="sr-only"> offen</span>
+              </span>
+            )}
+          </Link>
+        ))}
         <button
           type="button"
-          onClick={() => openComposer()}
-          aria-label="Neue Aufgabe"
-          className="press rounded-full outline-none focus-visible:ring-2 focus-visible:ring-chrome"
+          onClick={onMore}
+          aria-current={active === 3 ? "page" : undefined}
+          className={tabItem}
         >
-          <MetalFill
-            kind="chrome"
-            className="flex size-11 items-center justify-center rounded-full text-[#0b0d11] shadow-[inset_0_1px_0_rgb(255_255_255/0.9),0_2px_8px_rgb(0_0_0/0.6)]"
-          >
-            <IconPlus size={20} strokeWidth={1.8} />
-          </MetalFill>
+          <IconMore size={22} />
+          Mehr
         </button>
       </div>
-      <Link to="/backlog" className={barItem}>
-        <IconBacklog size={20} />
-        Backlog
-      </Link>
-      <button type="button" onClick={onMore} className={barItem}>
-        <IconMore size={20} />
-        Mehr
-      </button>
+      <Orb size="xl" onClick={newTask} aria-label="Neue Aufgabe">
+        <IconPlus size={26} strokeWidth={1.7} />
+      </Orb>
     </nav>
   );
 }
 
-function MoreDrawer({
+/** On a phone everything beyond the three tabs lives in a sheet. */
+function MoreSheet({
   open,
   onOpenChange,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  useScope("modal", open);
   return (
-    <Drawer.Root open={open} onOpenChange={onOpenChange} swipeDirection="left">
-      <Drawer.Portal>
-        <Drawer.Backdrop className="fixed inset-0 z-40 bg-black/55 transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
-        <Drawer.Viewport className="fixed inset-0 z-40 flex">
-          <Drawer.Popup className="h-full w-[280px] max-w-[85vw] border-r border-line bg-bg outline-none [transform:translateX(var(--drawer-swipe-movement-x,0px))] transition-transform duration-300 ease-[var(--ease-drawer)] data-[ending-style]:[transform:translateX(-100%)] data-[starting-style]:[transform:translateX(-100%)] data-[swiping]:duration-0">
-            <Drawer.Title className="sr-only">Navigation</Drawer.Title>
-            {/* Navigating closes the drawer. */}
-            {/* biome-ignore lint/a11y/noStaticElementInteractions: delegates link clicks, links stay focusable */}
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation of links fires click too */}
-            <div
-              className="h-full"
-              onClick={(event) => {
-                if ((event.target as HTMLElement).closest("a"))
-                  onOpenChange(false);
-              }}
-            >
-              <Rail inDrawer />
-            </div>
-          </Drawer.Popup>
-        </Drawer.Viewport>
-      </Drawer.Portal>
-    </Drawer.Root>
+    <BottomSheet open={open} onOpenChange={onOpenChange} title="Navigation">
+      {/* Navigating closes the sheet. */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: delegates link clicks, links stay focusable */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation of links fires click too */}
+      <div
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest("a")) onOpenChange(false);
+        }}
+      >
+        <Rail inDrawer />
+      </div>
+    </BottomSheet>
   );
 }
 
 /**
- * The app frame: rail (or bottom bar on phones), the scrolling main column,
+ * The primary action on a wide screen: a drop of glass at the bottom centre
+ * of the work surface. The composer rises from it. On pages that are for
+ * reading it is not here but in the rail (see `useNewTaskPlace`).
+ */
+function NewTaskPill() {
+  const { composer } = useShell();
+  const newTask = useNewTask();
+  const place = useNewTaskPlace();
+  if (place === "rail") return null;
+  const wide = place === "pill";
+  return (
+    <button
+      type="button"
+      onClick={newTask}
+      aria-label="Neue Aufgabe"
+      data-open={composer ? "" : undefined}
+      className={cx(
+        "glass-float group fixed bottom-5 left-[calc(var(--rail)+(100vw-var(--rail))/2)] z-20 hidden h-[54px] -translate-x-1/2 items-center gap-3 rounded-full pr-3.5 pl-2 text-left transition-[background-color,opacity,scale] duration-200 ease-[var(--ease-out)] hover-fine:bg-[rgb(36_41_70/0.62)] active:scale-[0.98] data-[open]:pointer-events-none data-[open]:scale-95 data-[open]:opacity-0 md:flex",
+        wide ? "w-[min(430px,calc(100vw-var(--rail)-48px))]" : "",
+      )}
+    >
+      <span className="chrome-orb grid size-[38px] shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
+        <IconPlus size={18} strokeWidth={1.8} />
+      </span>
+      {wide && (
+        <span className="flex-1 truncate text-title font-medium text-white/85">
+          Neue Aufgabe
+        </span>
+      )}
+      <Kbd shortcut="newTask" />
+    </button>
+  );
+}
+
+/** Tells CSS how much of the bottom the on-screen keyboard covers. */
+function useKeyboardInset() {
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const update = () => {
+      const inset = Math.max(
+        0,
+        window.innerHeight - viewport.height - viewport.offsetTop,
+      );
+      document.documentElement.style.setProperty(
+        "--keyboard",
+        `${Math.round(inset)}px`,
+      );
+    };
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+    };
+  }, []);
+}
+
+/**
+ * The app frame: rail (or the dock on phones), the scrolling main column,
  * and the global overlays (palette, composer, help, task panel, pickers).
  */
 export function AppShell({ children }: { children: ReactNode }) {
   useLiveInvalidation();
+  useKeyboardInset();
   const [more, setMore] = useState(false);
   return (
     <ShellProvider>
       <GlobalShortcuts />
+      {/* Two panes of glass: the rail is the clear one, the work surface is
+          smoked so text holds its contrast. On a phone the page lies directly
+          on the (darkened) backdrop. */}
       <div className="flex h-dvh overflow-hidden">
-        <aside className="hidden shrink-0 border-r border-line bg-[#0b0d12] md:block">
+        <aside className="glass-clear hidden shrink-0 md:block">
           <Rail />
         </aside>
         <main
           id="main"
-          className="min-w-0 flex-1 overflow-y-auto overscroll-contain max-md:pb-16"
+          className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
         >
           {children}
         </main>
       </div>
-      <BottomBar onMore={() => setMore(true)} />
-      <MoreDrawer open={more} onOpenChange={setMore} />
+      <NewTaskPill />
+      <Dock onMore={() => setMore(true)} more={more} />
+      <MoreSheet open={more} onOpenChange={setMore} />
       <TaskPanel />
       <Composer />
       <CommandPalette />
