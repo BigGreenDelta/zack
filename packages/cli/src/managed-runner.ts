@@ -609,9 +609,7 @@ export async function runManaged(
       if (!waiting.ready || running.has(waiting.id)) continue;
       if (
         config.harnesses[waiting.harness]?.desktop &&
-        (!installed.includes(waiting.harness) ||
-          !config.desktop ||
-          !(await desktopIdle(config.desktop, root)))
+        (!config.desktop || !(await desktopIdle(config.desktop, root)))
       )
         continue;
       const requestStarted = performance.now();
