@@ -383,7 +383,7 @@ export function EntryLine({
   );
 }
 
-function Split({ entry, close }: { entry: Entry; close: () => void }) {
+export function Split({ entry, close }: { entry: Entry; close: () => void }) {
   const { zone } = useTimeSettings();
   const [at, setAt] = useState(() =>
     localInput(

@@ -1,0 +1,1275 @@
+import { useQuery } from "@tanstack/react-query";
+import type { OpInput } from "@zack/core";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import { useShortcut } from "../keyboard/registry";
+import { errorText, opQuery } from "../lib/api";
+import { useMe, useProjects } from "../shell/data";
+import { useOpenTask } from "../shell/shell-state";
+import { Bead } from "../ui/Bead";
+import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
+import { Dialog } from "../ui/Dialog";
+import { FieldMessage, Input } from "../ui/Input";
+import { IconChevron, IconMore } from "../ui/icons";
+import { Menu } from "../ui/Menu";
+import { usePhone } from "../ui/media";
+import { toast } from "../ui/Toast";
+import { type Step, useTimeSettings, useTimeWrite } from "./actions";
+import { CalendarView } from "./Calendar";
+import { Split } from "./Day";
+import { type LineHandle, TimeLine } from "./Line";
+import {
+  clockTime,
+  dateTime,
+  dayLabel,
+  duration,
+  type Entry,
+  entryLabel,
+  freezeReason,
+  localDate,
+  monday,
+  plusDays,
+  type Timesheet,
+  weekLabels,
+  weekNumber,
+} from "./model";
+import { type Choice, TaskChoice } from "./TaskChoice";
+import {
+  LiveDigits,
+  longRunSeconds,
+  RunAway,
+  useRunSeconds,
+  useTimer,
+} from "./Timer";
+import { WeekGrid } from "./Week";
+
+const short = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const long = [
+  "Montag",
+  "Dienstag",
+  "Mittwoch",
+  "Donnerstag",
+  "Freitag",
+  "Samstag",
+  "Sonntag",
+];
+type Layout = "liste" | "raster" | "kalender";
+const layouts: [Layout, string][] = [
+  ["liste", "Liste"],
+  ["raster", "Raster"],
+  ["kalender", "Kalender"],
+];
+const layoutKey = "zeit.layout";
+const gapSeconds = 30 * 60;
+const weekdayIndex = (day: string) => (new Date(day).getUTCDay() + 6) % 7;
+const monthName = (day: string) =>
+  new Intl.DateTimeFormat("de-DE", { month: "short", timeZone: "UTC" }).format(
+    new Date(day),
+  );
+
+/** Meine Zeit: the line, the week, the day. One surface for my time. */
+export function MyTime({
+  today,
+  week,
+  setWeek,
+}: {
+  today: string;
+  week: string;
+  setWeek: (week: string) => void;
+}) {
+  const me = useMe();
+  const { zone } = useTimeSettings();
+  const line = useRef<LineHandle>(null);
+  const weekEnd = plusDays(week, 6);
+  const [picked, setPicked] = useState(today);
+  const day = picked >= week && picked <= weekEnd ? picked : week;
+  const [chosen, setLayoutState] = useState<Layout>("liste");
+  // A phone has room for the list only; the line does what dragging does.
+  const layout = usePhone() ? "liste" : chosen;
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(layoutKey) as Layout | null;
+      if (saved && layouts.some(([id]) => id === saved)) setLayoutState(saved);
+    } catch {}
+  }, []);
+  const setLayout = (next: Layout) => {
+    setLayoutState(next);
+    try {
+      localStorage.setItem(layoutKey, next);
+    } catch {}
+  };
+  const sheet = useQuery(opQuery("time.week", { week })).data;
+  const list = useQuery(
+    opQuery("time.list", {
+      actor: me.handle,
+      from: week,
+      to: weekEnd,
+      limit: 500,
+    }),
+  );
+  // Every entry that touches the day, also one that started the evening before.
+  const dayStart = Date.parse(dateTime(`${day}T00:00`, zone));
+  const dayEnd = Date.parse(
+    dateTime(`${plusDays(day, 1)}T00:00`, zone, { shiftPastGap: true }),
+  );
+  const entries = (list.data?.entries ?? []).filter(
+    (entry) =>
+      Date.parse(entry.startedAt) < dayEnd &&
+      (entry.endedAt ? Date.parse(entry.endedAt) : Date.now()) > dayStart,
+  );
+  const go = (next: string) => {
+    if (next < week || next > weekEnd) setWeek(monday(next));
+    setPicked(next);
+  };
+  function arrows(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    if (
+      target.closest(
+        "input, textarea, select, [role=dialog], [role=toolbar]",
+      ) ||
+      event.altKey ||
+      event.metaKey ||
+      event.ctrlKey ||
+      layout !== "liste"
+    )
+      return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const step = event.key === "ArrowLeft" ? -1 : 1;
+    go(plusDays(day, event.shiftKey ? step * 7 : step));
+  }
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: arrow keys move days anywhere in the surface.
+    <div className="space-y-5" onKeyDown={arrows}>
+      <Now line={line} day={day === today ? undefined : day} />
+      <HandIn today={today} week={week} show={(next, d) => go(d ?? next)} />
+      <section aria-label="Woche" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              square
+              aria-label="Vorige Woche"
+              icon={<IconChevron className="rotate-180" size={16} />}
+              onClick={() => go(plusDays(day, -7))}
+            />
+            <h2 className="px-1 text-title font-semibold">
+              KW {weekNumber(week)}
+              <span className="ml-2 text-meta font-normal text-text-2 max-sm:hidden">
+                {dayLabel(week)} – {dayLabel(weekEnd)}
+              </span>
+            </h2>
+            <Button
+              size="sm"
+              variant="ghost"
+              square
+              aria-label="Nächste Woche"
+              icon={<IconChevron size={16} />}
+              onClick={() => go(plusDays(day, 7))}
+            />
+            {week !== monday(today) && (
+              <Button size="sm" variant="ghost" onClick={() => go(today)}>
+                Heute
+              </Button>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            {sheet && (
+              <span className="font-mono text-meta tabular-nums text-text-2">
+                <span className="text-text">
+                  {duration(sheet.totalSeconds)}
+                </span>{" "}
+                von{" "}
+                {duration(
+                  sheet.capacitySeconds.reduce((sum, item) => sum + item, 0),
+                )}
+                {sheet.state !== "open" && (
+                  <span
+                    className={cx(
+                      "ml-2 font-sans",
+                      sheet.state === "approved"
+                        ? "text-minze"
+                        : sheet.state === "rejected"
+                          ? "text-bernstein"
+                          : "text-text-2",
+                    )}
+                  >
+                    {weekLabels[sheet.state]}
+                  </span>
+                )}
+              </span>
+            )}
+            {/* biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons. */}
+            <div
+              className="segmented max-sm:hidden"
+              role="group"
+              aria-label="Ansicht"
+            >
+              {layouts.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="segment"
+                  aria-pressed={layout === id}
+                  onClick={() => setLayout(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        {sheet?.approval?.note && sheet.state === "rejected" && (
+          <p className="text-meta text-bernstein">{sheet.approval.note}</p>
+        )}
+        {layout === "liste" || !sheet ? (
+          <Strip sheet={sheet} today={today} day={day} pick={go} />
+        ) : null}
+      </section>
+      {layout === "raster" ? (
+        <WeekGrid key={week} week={week} today={today} />
+      ) : layout === "kalender" ? (
+        <CalendarView week={week} setWeek={setWeek} today={today} nav={false} />
+      ) : (
+        <DayList
+          key={day}
+          day={day}
+          today={today}
+          entries={entries}
+          bounds={[dayStart, dayEnd]}
+          loading={list.isPending}
+          capacity={sheet?.capacitySeconds[weekdayIndex(day)] ?? 0}
+          approved={sheet?.state === "approved"}
+          week={week}
+          fill={(text) => line.current?.fill(text)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The top of the page: the running timer, the question about it, or the line. */
+function Now({
+  line,
+  day,
+}: {
+  line: React.RefObject<LineHandle | null>;
+  day?: string;
+}) {
+  const timer = useTimer();
+  const projects = useProjects();
+  const openTask = useOpenTask();
+  const { zone } = useTimeSettings();
+  const [switching, setSwitching] = useState(false);
+  const entry = timer?.entry ?? null;
+  const ran = useRunSeconds(entry, timer?.clock);
+  const reminder = useReminder();
+  // `e` is the line: focus it, or open it to switch while a timer runs.
+  useShortcut("time.line", () => {
+    if (timer?.entry && !switching) setSwitching(true);
+    else line.current?.focus();
+  });
+  if (!timer) return null;
+  if (!entry)
+    return (
+      <TimeLine
+        handle={line}
+        day={day}
+        large
+        autoFocus={typeof window !== "undefined" && window.innerWidth > 760}
+        placeholder={
+          reminder
+            ? `Seit ${reminder} läuft nichts. Woran arbeitest du?`
+            : undefined
+        }
+      />
+    );
+  const overdue = ran > longRunSeconds && !timer.kept(entry.id);
+  return (
+    <div className="space-y-3">
+      <section
+        aria-label="Laufender Timer"
+        className={cx(
+          "glass-tile rounded-panel border border-line p-4 sm:p-5",
+          overdue && "edge-glut",
+        )}
+      >
+        {overdue ? (
+          <RunAway entry={entry} inline />
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-2 text-title font-semibold">
+                <Bead
+                  hue={
+                    entry.project ? projects.hue(entry.project.slug) : undefined
+                  }
+                />
+                <span className="truncate">{entryLabel(entry)}</span>
+              </p>
+              <p className="mt-1 flex flex-wrap gap-x-2 text-meta text-text-2">
+                <span>{entry.project?.name ?? "Ohne Projekt"}</span>
+                {entry.task && (
+                  <button
+                    type="button"
+                    className="font-mono text-[12px] text-strom"
+                    onClick={() => openTask(entry.task?.num ?? 0)}
+                  >
+                    Z-{entry.task.num}
+                  </button>
+                )}
+                <span>seit {clockTime(entry.startedAt, zone)}</span>
+              </p>
+            </div>
+            <span className="font-mono text-[30px] font-semibold leading-none tabular-nums text-strom">
+              {timer.clock && (
+                <LiveDigits
+                  key={entry.startedAt}
+                  startedAt={entry.startedAt}
+                  clock={timer.clock}
+                />
+              )}
+            </span>
+            <div className="flex gap-1.5 max-sm:w-full">
+              <Button
+                variant="ghost"
+                className="max-sm:flex-1"
+                aria-expanded={switching}
+                onClick={() => setSwitching((value) => !value)}
+              >
+                Wechseln
+              </Button>
+              <Button
+                variant="primary"
+                className="max-sm:flex-1"
+                shortcut="time.toggle"
+                disabled={timer.busy}
+                onClick={timer.stop}
+              >
+                Stoppen
+              </Button>
+            </div>
+          </div>
+        )}
+      </section>
+      {(switching || overdue) && (
+        <TimeLine
+          handle={line}
+          day={day}
+          autoFocus={switching}
+          placeholder="Woran arbeitest du jetzt?"
+          onDone={() => setSwitching(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Inside working hours with nothing running: since when. */
+function useReminder() {
+  const me = useMe();
+  const timer = useTimer();
+  const { zone } = useTimeSettings();
+  const today = timer?.today ?? localDate(new Date(), zone);
+  const entries =
+    useQuery(opQuery("time.list", { actor: me.handle, from: today, to: today }))
+      .data?.entries ?? [];
+  const last = entries.find((entry) => entry.endedAt);
+  if (timer?.entry || !last?.endedAt) return null;
+  const now = Date.now();
+  const hour = Number(clockTime(new Date(now).toISOString(), zone).slice(0, 2));
+  const weekday = new Date(today).getUTCDay();
+  if (weekday === 0 || weekday === 6 || hour < 8 || hour >= 18) return null;
+  return now - Date.parse(last.endedAt) > 20 * 60000
+    ? clockTime(last.endedAt, zone)
+    : null;
+}
+
+function Strip({
+  sheet,
+  today,
+  day,
+  pick,
+}: {
+  sheet?: Timesheet;
+  today: string;
+  day: string;
+  pick: (day: string) => void;
+}) {
+  const days = sheet?.days ?? [];
+  return (
+    <div className="grid grid-cols-7 gap-1.5">
+      {days.map((date, i) => {
+        const seconds = sheet?.dayTotals[i] ?? 0;
+        const target = sheet?.capacitySeconds[i] ?? 0;
+        const missing = target > 0 && date < today && seconds === 0;
+        const future = date > today;
+        const ratio = target ? Math.min(1, seconds / target) : seconds ? 1 : 0;
+        return (
+          <button
+            key={date}
+            type="button"
+            aria-pressed={date === day}
+            aria-label={`${long[i]}, ${dayLabel(date)}: ${duration(seconds)} Std.${missing ? ", nichts erfasst" : ""}`}
+            onClick={() => pick(date)}
+            className={cx(
+              "press relative flex min-w-0 flex-col gap-1.5 rounded-card px-2 pt-2 pb-2.5 text-left",
+              date === day
+                ? "glass-lit"
+                : missing
+                  ? "border border-dashed border-line-strong hover-fine:bg-fill-1"
+                  : "hover-fine:bg-fill-1",
+            )}
+          >
+            <span
+              className={cx(
+                "flex items-baseline justify-between gap-1 text-meta",
+                date === today ? "text-strom" : "text-text-2",
+              )}
+            >
+              <span className="font-semibold">{short[i]}</span>
+              <span className="text-[12px] max-sm:hidden">
+                {Number(date.slice(8, 10))}.
+              </span>
+            </span>
+            <span
+              className={cx(
+                "font-mono text-[14px] tabular-nums",
+                seconds
+                  ? "text-text"
+                  : future || !target
+                    ? "text-text-3"
+                    : "text-text-2",
+              )}
+            >
+              {seconds ? duration(seconds) : missing ? "fehlt" : "–"}
+            </span>
+            <span
+              className="h-1 overflow-hidden rounded-full bg-fill-2"
+              aria-hidden
+            >
+              <span
+                className="block h-full rounded-full bg-strom"
+                style={{ width: `${100 * ratio}%` }}
+              />
+            </span>
+            {missing && (
+              <span
+                aria-hidden
+                className="absolute top-2 right-2 size-1.5 rounded-full bg-glut sm:hidden"
+              />
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * A finished week offers itself: complete → one click hands it in; a workday
+ * without time → one click shows that day.
+ */
+function HandIn({
+  today,
+  week,
+  show,
+}: {
+  today: string;
+  week: string;
+  show: (week: string, day?: string) => void;
+}) {
+  const current = monday(today);
+  const candidate = week >= current ? plusDays(current, -7) : week;
+  const sheet = useQuery(opQuery("time.week", { week: candidate })).data;
+  const { write, busy } = useTimeWrite();
+  if (!sheet || (sheet.state !== "open" && sheet.state !== "rejected"))
+    return null;
+  if (!sheet.totalSeconds) return null;
+  const workdays = sheet.days.filter((_, i) => sheet.capacitySeconds[i] > 0);
+  const missing = workdays.filter(
+    (date) => !sheet.dayTotals[sheet.days.indexOf(date)],
+  );
+  const label = `KW ${weekNumber(candidate)}`;
+  return (
+    <section
+      aria-label="Woche einreichen"
+      className="glass-tile flex flex-wrap items-center justify-between gap-3 rounded-panel border border-line px-4 py-3.5 sm:px-5"
+    >
+      {missing.length ? (
+        <>
+          <p className="text-body">
+            <span className="font-semibold">{label}</span>
+            <span className="text-text-2">
+              {" "}
+              · {long[weekdayIndex(missing[0])]}, {Number(missing[0].slice(8))}.{" "}
+              {monthName(missing[0])} fehlt noch
+              {missing.length > 1 ? ` (und ${missing.length - 1} mehr)` : ""}
+            </span>
+          </p>
+          <Button
+            variant="secondary"
+            onClick={() => show(candidate, missing[0])}
+          >
+            Tag füllen
+          </Button>
+        </>
+      ) : (
+        <>
+          <p className="text-body">
+            <span className="font-semibold">{label} ist vollständig</span>
+            <span className="font-mono text-text-2 tabular-nums">
+              {" "}
+              · {duration(sheet.totalSeconds)} Std.
+            </span>
+          </p>
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={() => {
+              void write(
+                "time.submit",
+                { week: candidate },
+                `${label} eingereicht`,
+              ).catch((error) => toast.error(errorText(error)));
+            }}
+          >
+            Woche einreichen
+          </Button>
+        </>
+      )}
+    </section>
+  );
+}
+
+type Row =
+  | { kind: "entry"; entry: Entry; start: number; end: number }
+  | { kind: "gap"; start: number; end: number; before?: Entry };
+
+function DayList({
+  day,
+  today,
+  entries,
+  bounds: [dayStart, dayEnd],
+  loading,
+  capacity,
+  approved,
+  week,
+  fill,
+}: {
+  day: string;
+  today: string;
+  entries: Entry[];
+  bounds: [number, number];
+  loading: boolean;
+  capacity: number;
+  approved: boolean;
+  week: string;
+  fill: (text: string) => void;
+}) {
+  const me = useMe();
+  const timer = useTimer();
+  const { config, zone } = useTimeSettings();
+  const { write, writeAll, busy } = useTimeWrite();
+  const list = useRef<HTMLDivElement>(null);
+  const [editing, setEditing] = useState<string>();
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [choosing, setChoosing] = useState(false);
+  const [split, setSplit] = useState<Entry>();
+  const sorted = [...entries].sort((a, b) =>
+    a.startedAt.localeCompare(b.startedAt),
+  );
+  const now = Date.now();
+  const rows: Row[] = [];
+  let previous: { end: number; entry: Entry } | undefined;
+  for (const entry of sorted) {
+    const start = Math.max(dayStart, Date.parse(entry.startedAt));
+    const end = Math.min(
+      dayEnd,
+      entry.endedAt ? Date.parse(entry.endedAt) : now,
+    );
+    if (previous && start - previous.end >= gapSeconds * 1000)
+      rows.push({
+        kind: "gap",
+        start: previous.end,
+        end: start,
+        before: previous.entry,
+      });
+    rows.push({ kind: "entry", entry, start, end });
+    if (!previous || end > previous.end) previous = { end, entry };
+  }
+  if (
+    day === today &&
+    previous &&
+    !timer?.entry &&
+    now - previous.end >= gapSeconds * 1000
+  )
+    rows.push({
+      kind: "gap",
+      start: previous.end,
+      end: now,
+      before: previous.entry,
+    });
+  const total = rows.reduce(
+    (sum, row) =>
+      sum + (row.kind === "entry" ? (row.end - row.start) / 1000 : 0),
+    0,
+  );
+  const lastWeekSame = plusDays(day, -7);
+  const lastWeek = useQuery({
+    ...opQuery("time.list", {
+      actor: me.handle,
+      from: lastWeekSame,
+      to: lastWeekSame,
+      finishedOnly: true,
+    }),
+    enabled: !entries.length && !loading && day <= today && capacity > 0,
+  }).data?.entries;
+  const lock = (entry: Entry) =>
+    freezeReason(entry, config, zone, approved ? [week] : []);
+  const at = (time: number) => clockTime(new Date(time).toISOString(), zone);
+  function focusRow(index: number) {
+    list.current?.querySelectorAll<HTMLElement>("[data-row]")[index]?.focus();
+  }
+  function rowKeys(
+    event: KeyboardEvent<HTMLElement>,
+    entry: Entry,
+    index: number,
+  ) {
+    if (event.target !== event.currentTarget) return;
+    const key = event.key;
+    if (key === "ArrowDown" || key === "j") focusRow(index + 1);
+    else if (key === "ArrowUp" || key === "k") focusRow(index - 1);
+    else if (key === "Enter" && !lock(entry).frozen) setEditing(entry.id);
+    else if (key === "s" && entry.endedAt) timer?.continueEntry(entry.id);
+    else if (key === "x") toggle(entry.id);
+    else if ((key === "Backspace" || key === "Delete") && !lock(entry).frozen)
+      void write("time.delete", { id: entry.id }, "Zeit gelöscht").catch(
+        (error) => toast.error(errorText(error)),
+      );
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  function toggle(id: string) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  const copyFrom = (source: Entry[], target: string) =>
+    source.map(
+      (entry): Step => ({
+        name: "time.add",
+        input: {
+          project: entry.project?.slug ?? null,
+          task: entry.task?.num ?? null,
+          description: entry.description,
+          billable: entry.billable,
+          start: dateTime(
+            `${target}T${clockTime(entry.startedAt, zone)}`,
+            zone,
+          ),
+          end: dateTime(
+            `${target}T${clockTime(entry.endedAt ?? entry.startedAt, zone)}`,
+            zone,
+          ),
+        },
+      }),
+    );
+  const title =
+    day === today
+      ? `Heute · ${dayLabel(day, true)}`
+      : day === plusDays(today, -1)
+        ? `Gestern · ${dayLabel(day, true)}`
+        : dayLabel(day, true);
+  let index = -1;
+  return (
+    <section aria-label={title} className="space-y-2">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <h2 className="text-title font-semibold">{title}</h2>
+        <div className="flex items-center gap-2">
+          {entries.length > 1 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="hover-fine:hidden"
+              aria-pressed={choosing}
+              onClick={() => {
+                setChoosing((value) => !value);
+                setSelected(new Set());
+              }}
+            >
+              {choosing ? "Fertig" : "Auswählen"}
+            </Button>
+          )}
+          <span className="font-mono text-meta tabular-nums text-text-2">
+            {duration(total)}
+            {capacity > 0 && ` von ${duration(capacity)}`}
+          </span>
+        </div>
+      </div>
+      {loading ? (
+        <p className="px-1 py-4 text-meta text-text-2">Zeit wird geladen …</p>
+      ) : !entries.length ? (
+        <EmptyDay
+          day={day}
+          today={today}
+          capacity={capacity}
+          lastWeek={lastWeek ?? []}
+          copy={() =>
+            void writeAll(
+              copyFrom(lastWeek ?? [], day),
+              `Wie letzten ${long[weekdayIndex(day)]} erfasst`,
+            )
+          }
+          fill={() => fill(day === today ? "" : "9 bis 17 ")}
+          busy={busy}
+        />
+      ) : (
+        <div ref={list} className="space-y-1">
+          {rows.map((row) => {
+            if (row.kind === "gap")
+              return (
+                <div
+                  key={`gap-${row.start}`}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-card border border-dashed border-line px-3 py-2 text-meta text-text-2"
+                >
+                  <span className="w-[92px] shrink-0 font-mono text-[12.5px] tabular-nums">
+                    {at(row.start)}–{at(row.end)}
+                  </span>
+                  <span className="flex-1">
+                    Lücke · {duration((row.end - row.start) / 1000)}
+                  </span>
+                  <span className="flex gap-1">
+                    {row.before && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        title={`Wie davor: ${entryLabel(row.before)}`}
+                        onClick={() => {
+                          const before = row.before as Entry;
+                          void write(
+                            "time.add",
+                            {
+                              project: before.project?.slug ?? null,
+                              task: before.task?.num ?? null,
+                              description: before.description,
+                              billable: before.billable,
+                              start: new Date(row.start).toISOString(),
+                              end: new Date(row.end).toISOString(),
+                            },
+                            "Lücke gefüllt",
+                          ).catch((error) => toast.error(errorText(error)));
+                        }}
+                      >
+                        Wie davor
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        fill(`${at(row.start)} bis ${at(row.end)} `)
+                      }
+                    >
+                      Füllen
+                    </Button>
+                  </span>
+                </div>
+              );
+            const { entry } = row;
+            index += 1;
+            const position = index;
+            const frozen = lock(entry);
+            if (editing === entry.id)
+              return (
+                <RowEditor
+                  key={entry.id}
+                  entry={entry}
+                  close={() => {
+                    setEditing(undefined);
+                    requestAnimationFrame(() => focusRow(position));
+                  }}
+                />
+              );
+            const running = !entry.endedAt;
+            return (
+              <EntryRow
+                key={entry.id}
+                entry={entry}
+                time={`${at(row.start)}–${running && row.end === now ? "jetzt" : at(row.end)}`}
+                seconds={(row.end - row.start) / 1000}
+                since={
+                  Date.parse(entry.startedAt) < dayStart
+                    ? `seit ${localDate(entry.startedAt, zone) === plusDays(day, -1) ? "gestern" : short[weekdayIndex(localDate(entry.startedAt, zone))]} ${clockTime(entry.startedAt, zone)}`
+                    : undefined
+                }
+                selected={selected.has(entry.id)}
+                choosing={choosing || selected.size > 0}
+                note={frozen.label}
+                onKeyDown={(event) => rowKeys(event, entry, position)}
+                onOpen={() => !frozen.frozen && setEditing(entry.id)}
+                onToggle={() => toggle(entry.id)}
+                menu={
+                  <Menu
+                    label="Eintragaktionen"
+                    trigger={
+                      <Button
+                        size="sm"
+                        square
+                        variant="ghost"
+                        aria-label="Eintragaktionen"
+                        icon={<IconMore size={16} />}
+                      />
+                    }
+                    items={[
+                      {
+                        label: "Fortsetzen",
+                        disabled: running,
+                        onSelect: () => timer?.continueEntry(entry.id),
+                      },
+                      {
+                        label: "Bearbeiten",
+                        disabled: frozen.frozen,
+                        onSelect: () => setEditing(entry.id),
+                      },
+                      {
+                        label: "Teilen",
+                        disabled: frozen.frozen || running,
+                        onSelect: () => setSplit(entry),
+                      },
+                      {
+                        label: "Auf anderen Tag kopieren",
+                        disabled: running,
+                        onSelect: () =>
+                          timer?.log({
+                            date: today,
+                            project: entry.project?.slug,
+                            task: entry.task?.num,
+                            taskTitle: entry.task?.title,
+                            description: entry.description,
+                            billable: entry.billable,
+                            duration: duration(entry.seconds, true),
+                          }),
+                      },
+                      {
+                        label: "Löschen",
+                        disabled: frozen.frozen,
+                        onSelect: () =>
+                          void write(
+                            "time.delete",
+                            { id: entry.id },
+                            "Zeit gelöscht",
+                          ).catch((error) => toast.error(errorText(error))),
+                      },
+                    ]}
+                  />
+                }
+              />
+            );
+          })}
+        </div>
+      )}
+      {selected.size > 0 && (
+        <BulkBar
+          ids={[...selected]}
+          entries={entries}
+          clear={() => {
+            setSelected(new Set());
+            setChoosing(false);
+          }}
+        />
+      )}
+      <Dialog
+        open={Boolean(split)}
+        onOpenChange={(open) => !open && setSplit(undefined)}
+        title="Zeiteintrag teilen"
+      >
+        {split && <Split entry={split} close={() => setSplit(undefined)} />}
+      </Dialog>
+    </section>
+  );
+}
+
+function EntryRow({
+  entry,
+  time,
+  seconds,
+  since,
+  selected,
+  choosing,
+  note,
+  menu,
+  onOpen,
+  onToggle,
+  onKeyDown,
+}: {
+  entry: Entry;
+  time: string;
+  seconds: number;
+  since?: string;
+  selected: boolean;
+  choosing: boolean;
+  note: string | null;
+  menu: ReactNode;
+  onOpen: () => void;
+  onToggle: () => void;
+  onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
+}) {
+  const projects = useProjects();
+  const timer = useTimer();
+  const running = !entry.endedAt;
+  const label = entryLabel(entry);
+  const project = entry.project?.name ?? "Ohne Projekt";
+  return (
+    <article
+      data-row
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: rows are walked with j/k like every list here.
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      aria-label={`${time}, ${label}, ${duration(entry.seconds)}`}
+      className={cx(
+        "group flex min-h-12 items-center gap-3 rounded-card px-3 py-2 outline-none focus-visible:glass-lit",
+        selected ? "glass-lit" : "hover-fine:bg-fill-1",
+      )}
+    >
+      <label
+        className={cx(
+          "-ml-1 flex size-8 shrink-0 cursor-pointer items-center justify-center",
+          !choosing && !selected && "hidden hover-fine:group-hover:flex",
+        )}
+      >
+        <span className="sr-only">Auswählen</span>
+        <input type="checkbox" checked={selected} onChange={onToggle} />
+      </label>
+      <span className="w-[92px] shrink-0 font-mono text-[12.5px] tabular-nums text-text-2 max-sm:hidden">
+        {time}
+      </span>
+      <button
+        type="button"
+        onClick={choosing ? onToggle : onOpen}
+        className="min-w-0 flex-1 text-left"
+      >
+        <span className="flex items-center gap-2">
+          <Bead
+            hue={entry.project ? projects.hue(entry.project.slug) : undefined}
+          />
+          <span className="truncate text-body font-medium">{label}</span>
+        </span>
+        <span className="mt-0.5 flex flex-wrap gap-x-2 pl-[18px] text-meta text-text-2">
+          <span className="font-mono text-[12px] tabular-nums sm:hidden">
+            {time}
+          </span>
+          {label !== project && <span className="truncate">{project}</span>}
+          {entry.task && label !== entry.task.title && (
+            <span className="truncate text-text-3">{entry.task.title}</span>
+          )}
+          {!entry.billable && entry.project && (
+            <span className="text-text-3">intern</span>
+          )}
+          {since && <span className="text-text-3">{since}</span>}
+          {entry.seconds > 10 * 3600 && entry.endedAt && (
+            <span className="text-bernstein">
+              {duration(entry.seconds)} Std. am Stück. Stimmt das?
+            </span>
+          )}
+          {note && <span className="text-text-3">{note}</span>}
+        </span>
+      </button>
+      <span
+        className={cx(
+          "shrink-0 font-mono text-body tabular-nums",
+          running ? "text-strom" : "text-text",
+        )}
+      >
+        {running && timer?.clock && !since ? (
+          <LiveDigits startedAt={entry.startedAt} clock={timer.clock} />
+        ) : (
+          duration(seconds)
+        )}
+      </span>
+      <span className="shrink-0">{menu}</span>
+    </article>
+  );
+}
+
+function EmptyDay({
+  day,
+  today,
+  capacity,
+  lastWeek,
+  copy,
+  fill,
+  busy,
+}: {
+  day: string;
+  today: string;
+  capacity: number;
+  lastWeek: Entry[];
+  copy: () => void;
+  fill: () => void;
+  busy: boolean;
+}) {
+  if (day > today)
+    return <p className="px-1 py-4 text-meta text-text-2">Noch nicht.</p>;
+  if (!capacity)
+    return <p className="px-1 py-4 text-meta text-text-2">Frei.</p>;
+  if (day === today)
+    return (
+      <p className="px-1 py-4 text-meta text-text-2">
+        Noch nichts heute. Oben steht, wie es geht.
+      </p>
+    );
+  const sum = lastWeek.reduce((total, entry) => total + entry.seconds, 0);
+  return (
+    <div className="rounded-panel border border-dashed border-line-strong p-4 sm:p-5">
+      <p className="text-body">Nichts erfasst.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {lastWeek.length > 0 && (
+          <Button variant="secondary" disabled={busy} onClick={copy}>
+            Wie letzten {long[weekdayIndex(day)]} · {duration(sum)} Std.
+          </Button>
+        )}
+        <Button variant="ghost" onClick={fill}>
+          Selbst eintragen
+        </Button>
+      </div>
+      {lastWeek.length > 0 && (
+        <p className="mt-2 text-meta text-text-3">
+          {[...new Set(lastWeek.map(entryLabel))].slice(0, 4).join(", ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
+  const { zone } = useTimeSettings();
+  const { write, busy } = useTimeWrite();
+  const id = useId();
+  const running = !entry.endedAt;
+  const [description, setDescription] = useState(entry.description);
+  const [choice, setChoice] = useState<Choice | undefined>(() =>
+    entry.task
+      ? {
+          task: entry.task.num,
+          project: entry.project?.slug,
+          label: entry.task.title,
+        }
+      : entry.project
+        ? { project: entry.project.slug, label: entry.project.name }
+        : undefined,
+  );
+  const [from, setFrom] = useState(clockTime(entry.startedAt, zone));
+  const [to, setTo] = useState(
+    entry.endedAt ? clockTime(entry.endedAt, zone) : "",
+  );
+  const [billable, setBillable] = useState(entry.billable);
+  const [message, setMessage] = useState("");
+  async function save() {
+    setMessage("");
+    try {
+      const patch: OpInput<"time.update"> = { id: entry.id };
+      if (description !== entry.description) patch.description = description;
+      const project = choice?.project ?? null;
+      const task = choice?.task ?? null;
+      if (project !== (entry.project?.slug ?? null)) patch.project = project;
+      if (task !== (entry.task?.num ?? null) || patch.project !== undefined)
+        patch.task = task;
+      if (billable !== entry.billable) patch.billable = billable;
+      if (from !== clockTime(entry.startedAt, zone))
+        patch.start = dateTime(
+          `${localDate(entry.startedAt, zone)}T${from}`,
+          zone,
+        );
+      // Von and bis are read on the entry's own day; an earlier bis means overnight.
+      const first = localDate(entry.startedAt, zone);
+      if (entry.endedAt && to !== clockTime(entry.endedAt, zone))
+        patch.end = dateTime(
+          `${to <= from ? plusDays(first, 1) : first}T${to}`,
+          zone,
+        );
+      if (Object.keys(patch).length > 1)
+        await write("time.update", patch, "Zeit geändert");
+      close();
+    } catch (error) {
+      setMessage(errorText(error));
+    }
+  }
+  return (
+    <form
+      className="glass-tile space-y-3 rounded-panel border border-line p-3.5 sm:p-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          close();
+        }
+      }}
+    >
+      <Input
+        aria-label="Was hast du gemacht?"
+        autoFocus
+        value={description}
+        placeholder={entry.task?.title ?? "Was hast du gemacht?"}
+        maxLength={600}
+        onChange={(event) => setDescription(event.target.value)}
+      />
+      <TaskChoice
+        value={choice}
+        onChange={setChoice}
+        label="Aufgabe oder #Projekt"
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor={`${id}-from`} className="text-meta text-text-2">
+          Von
+        </label>
+        <Input
+          id={`${id}-from`}
+          type="time"
+          value={from}
+          onChange={(event) => setFrom(event.target.value)}
+          className="!w-[112px] font-mono"
+        />
+        {!running && (
+          <>
+            <label htmlFor={`${id}-to`} className="text-meta text-text-2">
+              bis
+            </label>
+            <Input
+              id={`${id}-to`}
+              type="time"
+              value={to}
+              onChange={(event) => setTo(event.target.value)}
+              className="!w-[112px] font-mono"
+            />
+          </>
+        )}
+        <label className="time-toggle ml-auto">
+          <input
+            type="checkbox"
+            checked={billable}
+            onChange={(event) => setBillable(event.target.checked)}
+          />{" "}
+          Abrechenbar
+        </label>
+      </div>
+      <FieldMessage>{message}</FieldMessage>
+      <div className="flex justify-end gap-1.5">
+        <Button variant="ghost" onClick={close}>
+          Abbrechen
+        </Button>
+        <Button type="submit" variant="secondary" disabled={busy}>
+          Speichern
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** Several entries at once: project, billable or gone, as one undoable step. */
+function BulkBar({
+  ids,
+  entries,
+  clear,
+}: {
+  ids: string[];
+  entries: Entry[];
+  clear: () => void;
+}) {
+  const projects = useProjects();
+  const { writeAll, busy } = useTimeWrite();
+  const chosen = entries.filter((entry) => ids.includes(entry.id));
+  const run = (steps: Step[], label: string) =>
+    void writeAll(steps, label).then(clear);
+  return (
+    <div
+      role="toolbar"
+      aria-label="Auswahl"
+      className="glass-float rim fixed left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full px-2 py-1.5 md:bottom-6 max-md:[bottom:calc(var(--dock)+52px)]"
+    >
+      <span className="shrink-0 px-2 text-meta font-semibold">
+        {ids.length} ausgewählt
+      </span>
+      <select
+        aria-label="Projekt für die Auswahl"
+        className="select-capsule h-9 shrink-0"
+        value=""
+        disabled={busy}
+        onChange={(event) =>
+          run(
+            chosen.map((entry) => ({
+              name: "time.update",
+              input: {
+                id: entry.id,
+                project: event.target.value || null,
+                task: null,
+              },
+            })),
+            "Projekt geändert",
+          )
+        }
+      >
+        <option value="">Projekt …</option>
+        {projects.list.map((project) => (
+          <option key={project.id} value={project.slug}>
+            {project.name}
+          </option>
+        ))}
+      </select>
+      {[true, false].map((billable) => (
+        <Button
+          key={String(billable)}
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() =>
+            run(
+              chosen.map((entry) => ({
+                name: "time.update",
+                input: { id: entry.id, billable },
+              })),
+              billable ? "Abrechenbar gemacht" : "Intern gemacht",
+            )
+          }
+        >
+          {billable ? "Abrechenbar" : "Intern"}
+        </Button>
+      ))}
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onClick={() =>
+          run(
+            chosen.map((entry) => ({
+              name: "time.delete",
+              input: { id: entry.id },
+            })),
+            `${chosen.length} Einträge gelöscht`,
+          )
+        }
+      >
+        Löschen
+      </Button>
+      <Button size="sm" variant="ghost" onClick={clear}>
+        Fertig
+      </Button>
+    </div>
+  );
+}

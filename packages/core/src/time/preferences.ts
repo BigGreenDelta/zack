@@ -51,6 +51,7 @@ export const DEFAULT_PREFERENCE = {
   cutoffTime: "20:00" as string | null,
   longRunMinutes: 480,
   holidayState: null as string | null,
+  targetMinutes: null as number | null,
 };
 
 export type ResolvedPreference = {
@@ -63,6 +64,7 @@ export type ResolvedPreference = {
   cutoffTime: string | null;
   longRunMinutes: number;
   holidayState: string | null;
+  targetMinutes: number | null;
   effectiveHolidayState: ReturnType<typeof normalizeState>;
 };
 
@@ -87,6 +89,7 @@ export async function getPreference(
     cutoffTime: merged.cutoffTime,
     longRunMinutes: merged.longRunMinutes,
     holidayState: merged.holidayState,
+    targetMinutes: merged.targetMinutes ?? null,
     effectiveHolidayState: normalizeState(merged.holidayState, wsState),
   };
 }
@@ -303,6 +306,7 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
         raw !== undefined ? raw.cutoffTime : DEFAULT_PREFERENCE.cutoffTime,
       longRunMinutes: raw?.longRunMinutes ?? DEFAULT_PREFERENCE.longRunMinutes,
       holidayState: raw?.holidayState ?? DEFAULT_PREFERENCE.holidayState,
+      targetMinutes: raw?.targetMinutes ?? null,
       effectiveHolidayState: normalizeState(
         raw?.holidayState,
         config.holidayState,
@@ -467,31 +471,14 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
       : lastProject
         ? lastProject.name
         : "Timer in Zack starten";
-    await ctx.audit.insert("inbox_item", {
-      kind: "time_reminder",
-      actorId: person.id,
-      taskId: lastTask?.id ?? null,
-      projectId: lastProject?.id ?? null,
-      title: "Kein Timer läuft",
-      meta: {
-        date: today,
-        idleMinutes,
-        countToday: personLogs.length + 1,
-        maxPerDay: pref.reminderMaxPerDay,
-        lastEntryId: lastEntry?.entry.id ?? null,
-        lastTaskNum: lastTask?.num ?? null,
-        lastTaskTitle: lastTask?.title ?? null,
-        lastProjectSlug: lastProject?.slug ?? null,
-        lastProjectName: lastProject?.name ?? null,
-        lastDescription: lastEntry?.entry.description ?? "",
-      },
-    });
+    // A reminder is a push and a quiet state on the shell timer, never an
+    // Inbox item: it is about now, not something to work through later.
     if (push) {
       ctx.afterCommit.push((db) =>
         sendPush(db, push, person.id, {
           title: "Kein Timer läuft",
           body: `Seit ${idleMinutes} Min. ohne Timer · ${hint}`,
-          path: "/inbox",
+          path: "/zeit",
           tag: `zack-time-reminder-${person.id}`,
         }),
       );
@@ -579,6 +566,16 @@ const preferencesUpdate = defineOp({
       .describe(
         "German federal state override, or null to inherit workspace setting.",
       ),
+    targetMinutes: z
+      .number()
+      .int()
+      .min(0)
+      .max(1440)
+      .nullable()
+      .optional()
+      .describe(
+        "Daily target minutes on workdays, or null for no target (default). Shows targets and balance only when set.",
+      ),
   }),
   async handler(ctx, { actor, ...input }) {
     const person = await subject(ctx, actor, true);
@@ -617,6 +614,7 @@ const preferencesUpdate = defineOp({
       cutoffTime: saved.cutoffTime,
       longRunMinutes: saved.longRunMinutes,
       holidayState: saved.holidayState,
+      targetMinutes: saved.targetMinutes ?? null,
       effectiveHolidayState: normalizeState(
         saved.holidayState,
         config.holidayState,

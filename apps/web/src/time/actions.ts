@@ -12,6 +12,7 @@ export function useTimeSettings() {
 }
 const timeScopes = [
   "time.status",
+  "time.parse",
   "time.active",
   "time.list",
   "time.week",
@@ -36,6 +37,22 @@ const timeScopes = [
   "project.list",
   "actor.list",
 ] as const;
+export type Step = {
+  [N in OpName]: { name: N; input: OpInput<N> };
+}[OpName];
+
+async function revert(events: string[], refresh: () => void) {
+  try {
+    for (const id of [...events].reverse())
+      await opWithEvents("history.revert", { id });
+    toast("Rückgängig gemacht.");
+  } catch (error) {
+    toast.error(errorText(error));
+  } finally {
+    refresh();
+  }
+}
+
 export function useTimeWrite() {
   const client = useQueryClient();
   const running = useRef(false);
@@ -69,19 +86,7 @@ export function useTimeWrite() {
         }
         const result = await opWithEvents(name, input);
         if (label && result.events.length)
-          undoToast(label, () => {
-            void (async () => {
-              try {
-                for (const id of [...result.events].reverse())
-                  await opWithEvents("history.revert", { id });
-                toast("Rückgängig gemacht.");
-              } catch (error) {
-                toast.error(errorText(error));
-              } finally {
-                refresh();
-              }
-            })();
-          });
+          undoToast(label, () => void revert(result.events, refresh));
         return result.data;
       } catch (error) {
         rollback?.();
@@ -94,5 +99,40 @@ export function useTimeWrite() {
     },
     [client, refresh],
   );
-  return { write, busy };
+  /** Several writes as one step: one toast, one undo. Failed steps are reported, not fatal. */
+  const writeAll = useCallback(
+    async (steps: Step[], label: string) => {
+      if (running.current) return { done: 0, failed: [] as string[] };
+      running.current = true;
+      setBusy(true);
+      const events: string[] = [];
+      const failed: string[] = [];
+      try {
+        for (const step of steps) {
+          try {
+            const result = await opWithEvents(
+              step.name as OpName,
+              step.input as never,
+            );
+            events.push(...result.events);
+          } catch (error) {
+            failed.push(errorText(error));
+          }
+        }
+        if (events.length)
+          undoToast(
+            failed.length ? `${label} · ${failed.length} gesperrt` : label,
+            () => void revert(events, refresh),
+          );
+        else if (failed[0]) toast.error(failed[0]);
+        return { done: steps.length - failed.length, failed };
+      } finally {
+        running.current = false;
+        setBusy(false);
+        refresh();
+      }
+    },
+    [refresh],
+  );
+  return { write, writeAll, busy };
 }

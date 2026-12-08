@@ -115,6 +115,21 @@ export async function loadCalendarContexts(
   return result;
 }
 
+/** Daily target minutes per person; a missing key or null means no target. */
+export async function targetMinutes(ctx: RunContext, actorIds: string[]) {
+  const result = new Map<string, number | null>();
+  if (!actorIds.length) return result;
+  const rows = await ctx.db
+    .select({
+      actorId: s.timePreference.actorId,
+      targetMinutes: s.timePreference.targetMinutes,
+    })
+    .from(s.timePreference)
+    .where(inArray(s.timePreference.actorId, actorIds));
+  for (const row of rows) result.set(row.actorId, row.targetMinutes);
+  return result;
+}
+
 export function effectiveDayCapacity(
   config: Settings,
   person: Pick<Actor, "dailyCapacityMinutes" | "disabledAt">,
@@ -472,12 +487,18 @@ const balance = defineOp({
       );
     }
 
+    const targets = await targetMinutes(ctx, actorIds);
     return {
       from,
       to,
       timezone: zone,
       people: people.map((person) => {
         const context = contexts.get(person.id);
+        // A person's own target replaces capacity; without one, balance
+        // still counts against capacity but clients do not show it.
+        const own = targets.get(person.id) ?? null;
+        const basis =
+          own === null ? person : { ...person, dailyCapacityMinutes: own };
         let targetSeconds = 0;
         let workdays = 0;
         let holidayDays = 0;
@@ -487,7 +508,7 @@ const balance = defineOp({
         const holidays: { date: string; name: string }[] = [];
 
         for (const day of days) {
-          const info = effectiveDayCapacity(config, person, day, zone, context);
+          const info = effectiveDayCapacity(config, basis, day, zone, context);
           targetSeconds += info.seconds;
           if (!info.isWorkday) continue;
           if (person.disabledAt && day >= dayAt(person.disabledAt, zone))
@@ -519,6 +540,8 @@ const balance = defineOp({
           stateName: GERMAN_STATE_NAMES[state],
           dailyCapacityMinutes:
             person.dailyCapacityMinutes ?? config.dailyCapacityMinutes,
+          target: own !== null,
+          targetMinutes: own,
           workdays,
           holidayDays,
           vacationDays,

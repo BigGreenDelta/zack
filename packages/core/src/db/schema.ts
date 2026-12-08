@@ -269,7 +269,8 @@ export const timeSettings = pgTable(
       .notNull()
       .default(sql`ARRAY[1,2,3,4,5]`),
     weekStart: integer("week_start").notNull().default(1),
-    requireProject: boolean("require_project").notNull().default(true),
+    // Off by default: a timer starts without a project; submit checks it when on.
+    requireProject: boolean("require_project").notNull().default(false),
     requireDescription: boolean("require_description").notNull().default(false),
     lockedUntil: date("locked_until"),
     companyName: text("company_name"),
@@ -1539,8 +1540,11 @@ export const timePreference = pgTable(
     cutoffTime: text("cutoff_time").default("20:00"),
     longRunMinutes: integer("long_run_minutes").notNull().default(480),
     holidayState: text("holiday_state"),
+    // Daily target hours; null means this person has no target (the default).
+    targetMinutes: integer("target_minutes"),
   },
   (t) => [
+    check("time_preference_target", sql`${t.targetMinutes} between 0 and 1440`),
     check(
       "time_preference_reminder_after",
       sql`${t.reminderAfterMinutes} between 5 and 480`,

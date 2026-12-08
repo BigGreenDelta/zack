@@ -15,20 +15,21 @@ import {
 } from "react";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opQuery } from "../lib/api";
-import { useMe, useProjects } from "../shell/data";
+import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import type { TaskCard } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
-import { IconClock, IconPause, IconPlay } from "../ui/icons";
+import { IconClock, IconPause } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { timerKey, useTimeSettings, useTimeWrite } from "./actions";
 import { EntryForm, type EntrySeed } from "./EntryForm";
-import { FavouritesStrip } from "./Favourites";
+import { TimeLine } from "./Line";
 import {
   clockTime,
   dateTime,
+  dayLabel,
   duration,
   type Entry,
   entryLabel,
@@ -38,7 +39,7 @@ import {
   plusDays,
 } from "./model";
 import { RunawayTimer } from "./RunawayTimer";
-import { type Choice, TaskChoice } from "./TaskChoice";
+import type { Choice } from "./TaskChoice";
 
 type Timer = {
   entry: Entry | null;
@@ -54,7 +55,23 @@ type Timer = {
   ) => Promise<void>;
   log: (seed?: EntrySeed) => void;
   continueEntry: (id: string) => void;
+  /** Start from a ready `time.start` input, e.g. what `time.parse` returned. */
+  startInput: (input: OpInput<"time.start">, label?: string) => Promise<void>;
+  /** Ask what really happened to a timer that ran too long. */
+  ask: () => void;
+  keep: (id: string) => void;
+  kept: (id: string) => boolean;
 };
+/** A timer past this many hours is asked about, never stopped silently. */
+export const longRunSeconds = 10 * 3600;
+const keptKey = "zeit.kept";
+function readKept(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(keptKey) ?? "[]");
+  } catch {
+    return [];
+  }
+}
 const TimeContext = createContext<Timer | undefined>(undefined);
 export const useTimer = () => use(TimeContext);
 
@@ -148,6 +165,10 @@ export function TimeProvider({ children }: { children: ReactNode }) {
   const [quick, setQuick] = useState(false);
   const [draft, setDraft] = useState<EntrySeed>();
   const [confirm, setConfirm] = useState<TimerAction>();
+  const [asking, setAsking] = useState(false);
+  const [kept, setKept] = useState<string[]>(() =>
+    typeof localStorage === "undefined" ? [] : readKept(),
+  );
   const { config, zone } = useTimeSettings();
   const { entry, clock, today } = useTimerStatus(zone);
   const { write, busy } = useTimeWrite();
@@ -206,12 +227,44 @@ export function TimeProvider({ children }: { children: ReactNode }) {
       }),
     [entry, request],
   );
+  const overdue = useCallback(
+    () =>
+      Boolean(
+        entry &&
+          clock &&
+          !kept.includes(entry.id) &&
+          (nowFrom(clock) - Date.parse(entry.startedAt)) / 1000 >
+            longRunSeconds,
+      ),
+    [entry, clock, kept],
+  );
   const stop = useCallback(() => {
-    if (entry)
-      void request({ entry, label: "Timer gestoppt" }).catch((error) =>
-        toast.error(errorText(error)),
-      );
-  }, [entry, request]);
+    if (!entry) return;
+    if (overdue()) return setAsking(true);
+    void request({ entry, label: "Timer gestoppt" }).catch((error) =>
+      toast.error(errorText(error)),
+    );
+  }, [entry, request, overdue]);
+  const startInput = useCallback(
+    (input: OpInput<"time.start">, label?: string) =>
+      request({
+        entry,
+        start: input,
+        label: label ?? (entry ? "Timer gewechselt" : "Timer gestartet"),
+      }),
+    [entry, request],
+  );
+  const keep = useCallback((id: string) => {
+    setKept((current) => {
+      const next = [...current.filter((item) => item !== id), id].slice(-20);
+      try {
+        localStorage.setItem(keptKey, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+  const isKept = useCallback((id: string) => kept.includes(id), [kept]);
+  const ask = useCallback(() => setAsking(true), []);
   const continueEntry = useCallback(
     (id: string) => {
       void request({
@@ -235,8 +288,26 @@ export function TimeProvider({ children }: { children: ReactNode }) {
       openStart,
       log,
       continueEntry,
+      startInput,
+      ask,
+      keep,
+      kept: isKept,
     }),
-    [entry, clock, today, busy, start, stop, openStart, log, continueEntry],
+    [
+      entry,
+      clock,
+      today,
+      busy,
+      start,
+      stop,
+      openStart,
+      log,
+      continueEntry,
+      startInput,
+      ask,
+      keep,
+      isKept,
+    ],
   );
   return (
     <TimeContext.Provider value={state}>
@@ -253,7 +324,21 @@ export function TimeProvider({ children }: { children: ReactNode }) {
         placement="top"
         className="overflow-visible"
       >
-        {quick && <QuickStart onDone={() => setQuick(false)} />}
+        {quick && (
+          <div className="p-4 pt-3">
+            <TimeLine autoFocus onDone={() => setQuick(false)} />
+          </div>
+        )}
+      </Dialog>
+      <Dialog
+        open={asking && Boolean(entry)}
+        onOpenChange={setAsking}
+        title="Was ist passiert?"
+        placement="top"
+      >
+        {asking && entry && (
+          <RunAway entry={entry} onDone={() => setAsking(false)} />
+        )}
       </Dialog>
       <Dialog
         open={Boolean(confirm)}
@@ -354,80 +439,13 @@ function TimerShortcut() {
   return null;
 }
 
-function QuickStart({ onDone }: { onDone: () => void }) {
-  const timer = useTimer();
-  const projects = useProjects();
-  const [choice, setChoice] = useState<Choice>();
-  const [billable, setBillable] = useState<boolean>();
-  const [description, setDescription] = useState("");
-  const [message, setMessage] = useState("");
-  const defaultBillable = choice?.project
-    ? (projects.bySlug.get(choice.project)?.billable ?? false)
-    : false;
-  async function start(selected?: Choice) {
-    if (!selected) return setMessage("Wähle eine Aufgabe oder ein Projekt.");
-    try {
-      await timer?.start(
-        selected,
-        selected === choice ? billable : undefined,
-        description.trim() || undefined,
-      );
-      onDone();
-    } catch (error) {
-      setMessage(errorText(error));
-    }
-  }
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    void start(choice);
-  }
-  return (
-    <form
-      className="space-y-3 p-5 pt-4"
-      onSubmit={(event) => void submit(event)}
-    >
-      <TaskChoice
-        autoFocus
-        onEnterChoice={(choice) => void start(choice)}
-        value={choice}
-        onChange={(next) => {
-          setChoice(next);
-          setBillable(undefined);
-          setMessage("");
-        }}
-      />
-      <Input
-        aria-label="Beschreibung"
-        placeholder="Beschreibung (optional)"
-        value={description}
-        maxLength={600}
-        onChange={(event) => setDescription(event.target.value)}
-      />
-      <div className="flex items-center justify-between gap-2">
-        <label className="time-toggle">
-          <input
-            type="checkbox"
-            checked={billable ?? defaultBillable}
-            onChange={(event) => setBillable(event.target.checked)}
-          />{" "}
-          Abrechenbar
-        </label>
-        <Button
-          type="submit"
-          variant="primary"
-          icon={<IconPlay />}
-          disabled={timer?.busy}
-        >
-          Timer starten
-        </Button>
-      </div>
-      <FieldMessage>{message}</FieldMessage>
-      <FavouritesStrip hotkey onStarted={onDone} />
-    </form>
-  );
-}
-
-function LiveDigits({ startedAt, clock }: { startedAt: string; clock: Clock }) {
+export function LiveDigits({
+  startedAt,
+  clock,
+}: {
+  startedAt: string;
+  clock: Clock;
+}) {
   const [now, setNow] = useState<number>();
   useEffect(() => {
     const tick = () => setNow(nowFrom(clock));
@@ -476,6 +494,7 @@ export function ShellTimer({
 }) {
   const timer = useTimer();
   const openTask = useOpenTask();
+  const run = useRunSeconds(timer?.entry ?? null, timer?.clock);
   if (!timer) return null;
   const { entry } = timer;
   if (!entry) {
@@ -498,6 +517,7 @@ export function ShellTimer({
     );
   }
   const label = entry.task?.title ?? entry.project?.name ?? "Timer läuft";
+  const overdue = !timer.kept(entry.id) && run > longRunSeconds;
   if (collapsed)
     return (
       <Button
@@ -517,7 +537,17 @@ export function ShellTimer({
           : "glass-tile flex min-h-11 items-center gap-2 rounded-card px-2.5"
       }
     >
-      <span className="size-1.5 shrink-0 rounded-full bg-strom" />
+      {overdue ? (
+        <button
+          type="button"
+          onClick={timer.ask}
+          className="size-2 shrink-0 rounded-full bg-glut"
+          aria-label="Timer läuft zu lange: fragen, was passiert ist"
+          title="Läuft zu lange"
+        />
+      ) : (
+        <span className="size-1.5 shrink-0 rounded-full bg-strom" />
+      )}
       <span className="shrink-0 text-[12px] font-semibold text-strom">
         {timer.clock && (
           <LiveDigits
@@ -656,5 +686,119 @@ export function TodayTime() {
         {capacity > 0 && ` / ${duration(capacity)}`}
       </span>
     </Link>
+  );
+}
+
+/** How long a running entry has run, ticking once a minute. */
+export function useRunSeconds(entry: Entry | null, clock: Clock | undefined) {
+  const [now, setNow] = useState(() => (clock ? nowFrom(clock) : 0));
+  useEffect(() => {
+    if (!clock) return;
+    const tick = () => setNow(nowFrom(clock));
+    tick();
+    const id = setInterval(tick, 60000);
+    return () => clearInterval(id);
+  }, [clock]);
+  return entry && now ? (now - Date.parse(entry.startedAt)) / 1000 : 0;
+}
+
+/**
+ * A timer that ran too long is asked about, never silently stopped: end it at
+ * the time it really ended, keep it, or throw it away.
+ */
+export function RunAway({
+  entry,
+  onDone,
+  inline = false,
+}: {
+  entry: Entry;
+  onDone?: () => void;
+  inline?: boolean;
+}) {
+  const timer = useTimer();
+  const { zone } = useTimeSettings();
+  const { write, busy } = useTimeWrite();
+  const id = useId();
+  const day = localDate(entry.startedAt, zone);
+  const from = clockTime(entry.startedAt, zone);
+  const [end, setEnd] = useState(() => {
+    if (from < "17:00") return "18:00";
+    const later = clockTime(
+      new Date(Date.parse(entry.startedAt) + 2 * 3600000).toISOString(),
+      zone,
+    );
+    return later > from ? later : "23:59";
+  });
+  const [message, setMessage] = useState("");
+  const ran = useRunSeconds(entry, timer?.clock);
+  const today = timer?.today ?? localDate(new Date(), zone);
+  const when =
+    day === today
+      ? `heute ${from}`
+      : day === plusDays(today, -1)
+        ? `gestern ${from}`
+        : `${dayLabel(day, true)}, ${from}`;
+  async function cut() {
+    setMessage("");
+    try {
+      const at = dateTime(
+        `${end <= from ? plusDays(day, 1) : day}T${end}`,
+        zone,
+      );
+      await write("time.stop", { id: entry.id, at }, `Timer um ${end} beendet`);
+      onDone?.();
+    } catch (error) {
+      setMessage(errorText(error));
+    }
+  }
+  return (
+    <div className={inline ? "space-y-3" : "space-y-4 p-5 pt-3"}>
+      <p className="text-body text-text-2">
+        <span className="text-text">{entryLabel(entry)}</span> läuft seit {when}{" "}
+        · <span className="font-mono tabular-nums">{duration(ran)}</span> Std.
+        {inline && " Was ist passiert?"}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor={id} className="sr-only">
+          Ende
+        </label>
+        <Input
+          id={id}
+          type="time"
+          value={end}
+          onChange={(event) => setEnd(event.target.value)}
+          className="!h-10 !w-[112px] font-mono"
+        />
+        <Button
+          variant="primary"
+          disabled={busy || !end}
+          onClick={() => void cut()}
+        >
+          Um {end || "…"} beenden
+        </Button>
+        <Button
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            timer?.keep(entry.id);
+            onDone?.();
+          }}
+        >
+          Läuft wirklich noch
+        </Button>
+        <Button
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            void write("time.delete", { id: entry.id }, "Timer verworfen")
+              .then(onDone)
+              .catch((error) => setMessage(errorText(error)));
+          }}
+        >
+          Verwerfen
+        </Button>
+      </div>
+      <FieldMessage>{message}</FieldMessage>
+    </div>
   );
 }

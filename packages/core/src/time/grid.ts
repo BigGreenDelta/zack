@@ -4,7 +4,11 @@ import * as s from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
 import { type Actor, defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date, projectRef, stamp, taskRef } from "../ops/fields.ts";
-import { effectiveDayCapacity, loadCalendarContexts } from "./absences.ts";
+import {
+  effectiveDayCapacity,
+  loadCalendarContexts,
+  targetMinutes,
+} from "./absences.ts";
 import { checkEditable, type Settings, settings, subject } from "./access.ts";
 import { checkProjectBudgets } from "./budgets.ts";
 import {
@@ -109,6 +113,21 @@ async function grid(
     effectiveDayCapacity(config, person, day, zone, personContext),
   );
   const capacitySeconds = dayInfo.map((info) => info.seconds);
+  // Targets show only for people who set their own daily target.
+  const own = (await targetMinutes(ctx, [person.id])).get(person.id) ?? null;
+  const target =
+    own === null
+      ? null
+      : days.map(
+          (day) =>
+            effectiveDayCapacity(
+              config,
+              { ...person, dailyCapacityMinutes: own },
+              day,
+              zone,
+              personContext,
+            ).seconds,
+        );
   return {
     actor: person.handle,
     week,
@@ -140,6 +159,7 @@ async function grid(
       ),
     dayTotals: total,
     capacitySeconds,
+    target,
     totalSeconds: total.reduce((sum, value) => sum + value, 0),
   };
 }

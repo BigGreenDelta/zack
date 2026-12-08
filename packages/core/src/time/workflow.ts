@@ -72,6 +72,13 @@ const submit = defineOp({
     const entries = await weekRows(ctx, person.id, week);
     if (entries.some(({ entry }) => !entry.endedAt))
       conflict("Stop the week's running timer before submitting.");
+    const config = await settings(ctx);
+    const loose = entries.filter(({ entry }) => !entry.projectId);
+    if (config.requireProject && loose.length)
+      validation(
+        `Give ${loose.length === 1 ? "one entry" : `${loose.length} entries`} a project before submitting the week.`,
+        "Use time.bulk_update with the entry IDs and a project slug, then submit again.",
+      );
     const values = {
       state: "submitted" as const,
       submittedAt: stamp(ctx),

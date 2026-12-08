@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden, found } from "../errors.ts";
@@ -30,6 +30,47 @@ function comboKey(
   return JSON.stringify([projectId ?? null, taskId ?? null, text.trim()]);
 }
 
+type ProjectView = {
+  id: string;
+  slug: string;
+  name: string;
+  billable: boolean;
+  tier: (typeof s.tier.enumValues)[number];
+  client: { id: string; name: string } | null;
+};
+
+/** Area and client for each project, so a capsule can say who the work is for. */
+async function projectViews(ctx: OpContext, ids: string[]) {
+  const unique = [...new Set(ids)];
+  const views = new Map<string, ProjectView>();
+  if (!unique.length) return views;
+  const rows = await ctx.db
+    .select({
+      id: s.project.id,
+      slug: s.project.slug,
+      name: s.project.name,
+      billable: s.project.billable,
+      tier: s.project.tier,
+      clientId: s.client.id,
+      clientName: s.client.name,
+    })
+    .from(s.project)
+    .leftJoin(s.client, eq(s.client.id, s.project.clientId))
+    .where(inArray(s.project.id, unique));
+  for (const row of rows)
+    views.set(row.id, {
+      id: row.id,
+      slug: row.slug,
+      name: row.name,
+      billable: row.billable,
+      tier: row.tier,
+      client: row.clientId
+        ? { id: row.clientId, name: row.clientName ?? "" }
+        : null,
+    });
+  return views;
+}
+
 const listFavourites = defineOp({
   name: "time.favourites",
   kind: "read",
@@ -46,8 +87,17 @@ const listFavourites = defineOp({
       .max(20)
       .optional()
       .describe("Maximum recent items to return (default 8)."),
+    projectLimit: z
+      .number()
+      .int()
+      .min(0)
+      .max(20)
+      .optional()
+      .describe(
+        "Maximum recently tracked projects to return (default 4, last 30 days).",
+      ),
   }),
-  async handler(ctx, { actor, limit = 8 }) {
+  async handler(ctx, { actor, limit = 8, projectLimit = 4 }) {
     const person = await subject(ctx, actor);
     const [pinnedRows, recentRows] = await Promise.all([
       ctx.db
@@ -166,7 +216,29 @@ const listFavourites = defineOp({
       });
     }
 
-    return { actor: person.handle, favourites, recents };
+    const since = ctx.now.getTime() - 30 * 86_400_000;
+    const recentProjects: string[] = [];
+    for (const { entry, project } of recentRows) {
+      if (recentProjects.length >= projectLimit) break;
+      if (!project?.id || project.archivedAt) continue;
+      if (Date.parse(entry.startedAt) < since) break;
+      if (!recentProjects.includes(project.id)) recentProjects.push(project.id);
+    }
+    const views = await projectViews(ctx, [
+      ...favourites.flatMap((item) => item.project?.id ?? []),
+      ...recents.flatMap((item) => item.project?.id ?? []),
+      ...recentProjects,
+    ]);
+    const view = <T extends { project: { id: string } | null }>(item: T) => ({
+      ...item,
+      project: item.project ? (views.get(item.project.id) ?? null) : null,
+    });
+    return {
+      actor: person.handle,
+      favourites: favourites.map(view),
+      recents: recents.map(view),
+      projects: recentProjects.flatMap((id) => views.get(id) ?? []),
+    };
   },
 });
 
