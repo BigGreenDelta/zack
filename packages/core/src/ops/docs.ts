@@ -1,41 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import type { ManifestEntry } from "../contract.ts";
+import { bundledDoc, bundledDocs } from "../docs.ts";
 import { OpError } from "../errors.ts";
 import { defineOp } from "./define.ts";
-
-export const bundledDocs = {
-  setup: { title: "Connect a CLI or MCP client", file: "setup.md" },
-  time: {
-    title: "Time tracking, reports and Clockify import",
-    file: "time.md",
-  },
-  ideen: {
-    title:
-      "Ideenbörse: ideas, assumptions, experiments, evidence and playbooks",
-    file: "ideen.md",
-  },
-  asse: {
-    title: "Asse: products, contacts, levers, proof and routines",
-    file: "asse.md",
-  },
-  slack: { title: "Slack integration", file: "integrations/slack.md" },
-  extraction: {
-    title: "Transcript and voice extraction",
-    file: "integrations/extraction.md",
-  },
-};
-type Doc = keyof typeof bundledDocs;
-
-export function readBundledDoc(name: Doc) {
-  const relative = bundledDocs[name].file;
-  const roots = ["./docs/", "../docs/", "../../../../docs/"];
-  const file = roots
-    .map((root) => new URL(root + relative, import.meta.url))
-    .find((candidate) => existsSync(candidate));
-  if (!file) throw new Error("Missing bundled Zack documentation.");
-  return readFileSync(file, "utf8");
-}
 
 const docsList = defineOp({
   name: "docs.list",
@@ -44,7 +11,7 @@ const docsList = defineOp({
   input: z.strictObject({}),
   async handler() {
     return [
-      ...Object.entries(bundledDocs).map(([name, { title }]) => ({
+      ...[...bundledDocs().values()].map(({ name, title }) => ({
         name,
         title,
       })),
@@ -66,32 +33,56 @@ const docsGet = (getManifest: () => ManifestEntry[]) =>
         .string()
         .max(80)
         .describe(
-          "Guide name from docs.list, such as asse, time or operations.",
+          "Guide name from docs.list, such as time, skill or operations.",
+        ),
+      operation: z
+        .string()
+        .trim()
+        .min(1)
+        .max(80)
+        .optional()
+        .describe(
+          "For operations, an exact operation name or namespace such as time.add or time.",
         ),
     }),
-    async handler(_, { name }) {
+    async handler(_, { name, operation }) {
       const key = name.replace(/\.md$/, "");
-      if (key === "operations")
+      if (key === "operations") {
+        const entries = getManifest().filter(
+          (op) =>
+            !operation ||
+            op.name === operation ||
+            op.name.startsWith(`${operation}.`),
+        );
+        if (!entries.length)
+          throw new OpError(
+            "not_found",
+            "No operations match that name or namespace.",
+            "Omit operation to read the full catalog.",
+          );
         return {
           name: key,
           title: "Operation reference",
           markdown: [
             "# Zack operations",
-            "Send JSON to POST /api/v1/op/<name>. Use the namespace and action in MCP or run zack <namespace> <action> in the CLI.",
-            ...getManifest().map(
+            "Send JSON to POST /api/v1/op/<name>. In the CLI, split the operation name into command words and use kebab-case flags. In MCP, use the namespace tool and the action suffix. Use the full operation name as the action for actor, agent and token operations in zack_people, and suggestion operations in zack_comment. For inbox.clear, send the dismissal reason as resolution.",
+            ...entries.map(
               (op) =>
                 `## ${op.name}\n\n${op.summary} (${op.kind})\n\n\`\`\`json\n${JSON.stringify(op.input, null, 2)}\n\`\`\``,
             ),
           ].join("\n\n"),
         };
-      if (!Object.hasOwn(bundledDocs, key))
-        throw new OpError("not_found", "Use docs.list to choose a guide name.");
-      const doc = bundledDocs[key as Doc];
-      return {
-        name: key,
-        title: doc.title,
-        markdown: readBundledDoc(key as Doc),
-      };
+      }
+      if (operation !== undefined)
+        throw new OpError("validation", "Use operation with name=operations.");
+      const guide = bundledDoc(key);
+      if (!guide)
+        throw new OpError(
+          "not_found",
+          "Guide not found.",
+          "Use docs.list to choose a guide name.",
+        );
+      return guide;
     },
   });
 export const docsOps = (getManifest: () => ManifestEntry[]) =>
