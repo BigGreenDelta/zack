@@ -1,9 +1,19 @@
-import { and, desc, eq, type SQLWrapper, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  isNotNull,
+  isNull,
+  or,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
 import * as s from "../db/schema.ts";
-import type { RunContext } from "./define.ts";
+import type { OpContext } from "./define.ts";
 import type { Task } from "./fields.ts";
 
-type Field = "assigneeId" | "projectId" | "title" | "body";
+type Field = "assigneeId" | "projectId" | "title" | "body" | "runPreference";
 
 // The audit trail also covers existing tasks, draft suggestions and compound writes.
 function latestChange(
@@ -37,29 +47,29 @@ const ownWords = sql`e.op not in ('suggestion.apply', 'history.revert') and not 
 export function humanAssignment(taskId: string | SQLWrapper) {
   return sql<boolean>`exists (
     select 1 from ${s.actor} a
-    where a.kind = 'human' and a.id = ${latestChange(taskId, ["assigneeId"], sql`case when ${notInferred} then e.actor_id end`)}
+    where a.kind = 'human' and a.id = ${latestChange(taskId, ["assigneeId", "runPreference"], sql`case when ${notInferred} then e.actor_id end`)}
   )`;
 }
 
-const scope = (taskId: string) =>
-  latestChange(taskId, ["assigneeId", "projectId"], sql`e.id`);
+export const assignmentEvent = (taskId: string | SQLWrapper) =>
+  latestChange(taskId, ["assigneeId", "projectId", "runPreference"], sql`e.id`);
 
-export async function assignmentScope(ctx: RunContext, task: Task) {
+export async function assignmentScope(ctx: Pick<OpContext, "db">, task: Task) {
   const [record] = await ctx.db
     .select({
       human: humanAssignment(task.id),
-      scope: sql<string | null>`${scope(task.id)}`,
+      scope: sql<string | null>`${assignmentEvent(task.id)}`,
     })
     .from(s.task)
     .where(eq(s.task.id, task.id));
   return record;
 }
 
-function humanText(task: Task, field: "title" | "body") {
+function humanText(taskId: string | SQLWrapper, field: "title" | "body") {
   return sql<boolean>`exists (
     select 1 from ${s.actor} a
     where a.kind = 'human' and a.id = ${latestChange(
-      task.id,
+      taskId,
       [field],
       sql`case when ${ownWords} then e.actor_id end`,
     )}
@@ -67,7 +77,7 @@ function humanText(task: Task, field: "title" | "body") {
 }
 
 // Options change as one list, so the selected one is traced to whoever added it.
-function humanAnswer(task: Task) {
+function humanAnswer(taskId: string | SQLWrapper) {
   const listed = (side: "before" | "after") =>
     sql`coalesce(c.change->${sql.raw(`'${side}'`)}->'options' @> to_jsonb(${s.task.answer}), false)`;
   return sql<boolean>`exists (
@@ -79,7 +89,7 @@ function humanAnswer(task: Task) {
       from ${s.event} e
       cross join lateral jsonb_array_elements(e.changes) with ordinality as c(change, position)
       where c.change->>'entity' = 'task'
-        and c.change->>'id' = ${task.id}::text
+        and c.change->>'id' = (${taskId})::text
         and ${listed("after")} and not ${listed("before")}
       order by e.created_at desc, e.at desc, e.id desc, c.position desc
       limit 1
@@ -87,22 +97,17 @@ function humanAnswer(task: Task) {
   )`;
 }
 
-export async function runInstructions(ctx: RunContext, task: Task) {
-  const [fields] = await ctx.db
-    .select({
-      title: humanText(task, "title"),
-      body: humanText(task, "body"),
-      answer: humanAnswer(task),
-    })
-    .from(s.task)
-    .where(eq(s.task.id, task.id));
-  const comments = await ctx.db
+function humanComments(
+  ctx: Pick<OpContext, "db">,
+  taskId: string | SQLWrapper,
+) {
+  return ctx.db
     .select({ body: s.comment.body })
     .from(s.comment)
     .innerJoin(s.actor, eq(s.actor.id, s.comment.authorId))
     .where(
       and(
-        eq(s.comment.taskId, task.id),
+        sql`${s.comment.taskId} = (${taskId})::uuid`,
         eq(s.actor.kind, "human"),
         eq(s.comment.kind, "comment"),
         sql`not exists (
@@ -113,7 +118,28 @@ export async function runInstructions(ctx: RunContext, task: Task) {
             and c.change->>'id' = ${s.comment.id}::text
         )`,
       ),
-    )
+    );
+}
+
+export function hasRunInstructions(ctx: Pick<OpContext, "db">) {
+  return or(
+    humanText(s.task.id, "title"),
+    and(isNotNull(s.task.body), humanText(s.task.id, "body")),
+    and(isNotNull(s.task.answer), humanAnswer(s.task.id)),
+    exists(humanComments(ctx, s.task.id)),
+  );
+}
+
+export async function runInstructions(ctx: Pick<OpContext, "db">, task: Task) {
+  const [fields] = await ctx.db
+    .select({
+      title: humanText(task.id, "title"),
+      body: humanText(task.id, "body"),
+      answer: humanAnswer(task.id),
+    })
+    .from(s.task)
+    .where(eq(s.task.id, task.id));
+  const comments = await humanComments(ctx, task.id)
     .orderBy(desc(s.comment.createdAt), desc(s.comment.id))
     .limit(10);
   return {
@@ -127,4 +153,38 @@ export async function runInstructions(ctx: RunContext, task: Task) {
     answer: fields.answer ? task.answer : null,
     comments: comments.reverse().map(({ body }) => body),
   };
+}
+
+export function readyTask(agentId: string | SQLWrapper) {
+  return and(
+    sql`${s.task.assigneeId} = (${agentId})::uuid`,
+    eq(s.task.weight, "easy"),
+    isNull(s.task.uncertainRunId),
+    sql`${s.task.status} in ('todo', 'doing')`,
+    sql`${s.task.blocker} is null`,
+    sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,
+    sql`${s.project.archivedAt} is null`,
+  );
+}
+
+export function dispatchableTask(agentId: string | SQLWrapper) {
+  return and(readyTask(agentId), humanAssignment(s.task.id));
+}
+
+export async function instructionsForDispatch(
+  ctx: Pick<OpContext, "db">,
+  task: Task,
+) {
+  const assignment = await assignmentScope(ctx, task);
+  if (!assignment.human || !assignment.scope)
+    return { rejected: "assignment" as const };
+  const instructions = await runInstructions(ctx, task);
+  if (
+    !instructions.title &&
+    !instructions.body &&
+    !instructions.answer &&
+    !instructions.comments.length
+  )
+    return { rejected: "instructions" as const };
+  return { scope: assignment.scope, instructions };
 }

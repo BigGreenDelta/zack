@@ -7,10 +7,12 @@ import {
   EventBus,
   resumeSources,
   schema,
+  sendWorkNotices,
   settleStale,
 } from "@zack/core";
 import { and, eq, isNull } from "drizzle-orm";
 
+import { workNotifier } from "./runner-delivery.server";
 import { slackConfig } from "./slack/config";
 import { scanSlack } from "./slack/worker";
 
@@ -33,6 +35,8 @@ function createRuntime() {
     candidates.find((candidate) => existsSync(candidate));
   let timer: ReturnType<typeof setInterval> | undefined;
   let sourceTimer: ReturnType<typeof setInterval> | undefined;
+  let workNoticeTimer: ReturnType<typeof setInterval> | undefined;
+  let stopNotices: (() => void) | undefined;
   let slackTimer: ReturnType<typeof setInterval> | undefined;
   const ready = connection.migrate(folder).then(() => {
     const resume = () => {
@@ -57,6 +61,32 @@ function createRuntime() {
       drainSlack();
       slackTimer = setInterval(drainSlack, 1_000);
       slackTimer.unref();
+    }
+    if (config || process.env.ZACK_RUNNER_WEBHOOKS) {
+      try {
+        const send = workNotifier(process.env, fetch, db);
+        let sending = false;
+        const drainNotices = () => {
+          if (sending) return;
+          sending = true;
+          void sendWorkNotices(db, new Date(), send)
+            .catch(() =>
+              console.error("Could not check Zack assignment notifications."),
+            )
+            .finally(() => {
+              sending = false;
+            });
+        };
+        stopNotices = bus.subscribe((event) => {
+          if (event.entity === "task" || event.op === "worker.delivery")
+            drainNotices();
+        });
+        drainNotices();
+        workNoticeTimer = setInterval(drainNotices, 5000);
+        workNoticeTimer.unref();
+      } catch {
+        console.error("Invalid Zack assignment notification configuration.");
+      }
     }
     const sweep = async () => {
       const [actor] = await db
@@ -88,6 +118,8 @@ function createRuntime() {
       clearInterval(timer);
       clearInterval(sourceTimer);
       clearInterval(slackTimer);
+      clearInterval(workNoticeTimer);
+      stopNotices?.();
       if (shared.zackRuntime?.db === db) shared.zackRuntime = undefined;
       await connection.close();
     },
