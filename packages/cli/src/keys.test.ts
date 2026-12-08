@@ -1,7 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { fromTerminal, runKey } from "./keys.ts";
 
 const keyModule = fileURLToPath(new URL("./keys.ts", import.meta.url));
 
@@ -75,3 +79,142 @@ it.skipIf(process.platform === "win32")(
   },
   30000,
 );
+
+const mainModule = fileURLToPath(new URL("./main.ts", import.meta.url));
+
+async function zack(args: string[]) {
+  const home = await mkdtemp(join(tmpdir(), "zack-keys-cli-"));
+  try {
+    const child = spawn("bun", [mainModule, ...args], {
+      env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const out: Buffer[] = [];
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => out.push(chunk));
+    const [code] = await once(child, "close");
+    return { code, output: Buffer.concat(out).toString() };
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+it("reads zack's own flags only before --, so the program keeps its -h", async () => {
+  // psql -h, mysql -h and redis-cli -h name a host: zack must not print
+  // its help and report success without running anything.
+  const run = await zack([
+    "keys",
+    "run",
+    "PGPASSWORD",
+    "--",
+    "psql",
+    "-h",
+    "db",
+  ]);
+  expect(run.code).not.toBe(0);
+  expect(run.output).not.toContain("Usage");
+  expect(run.output).toContain("zack login");
+  const help = await zack(["keys", "run", "--help"]);
+  expect(help.code).toBe(0);
+  expect(help.output).toContain("keys run");
+}, 30000);
+
+it.skipIf(process.platform === "win32")(
+  "ends the program when only zack gets SIGINT, as agent harnesses send it",
+  async () => {
+    const child = fixture(
+      "process.on('SIGINT', () => process.exit(42)); process.stdout.write('ready'); setInterval(() => {}, 1000).unref(); setTimeout(() => process.exit(1), 8000);",
+    );
+    const closed = once(child, "close");
+    try {
+      await once(child.stdout, "data");
+      // No terminal: the signal reached zack's pid alone and must go on.
+      child.kill("SIGINT");
+      expect(await closed).toEqual([42, null]);
+    } finally {
+      child.kill();
+    }
+  },
+  30000,
+);
+
+it("tells a terminal's Ctrl-C from a signal sent to zack alone", () => {
+  // /proc/self/stat after the command: state ppid pgrp session tty_nr tpgid
+  const stat = (pgrp: number, tpgid: number) =>
+    `100 (zack keys) S 1 ${pgrp} ${pgrp} 34816 ${tpgid} 4194560`;
+  expect(fromTerminal(true, stat(100, 100))).toBe(true);
+  // Started in the background with &: the terminal cannot have sent it.
+  expect(fromTerminal(true, stat(100, 200))).toBe(false);
+  // No terminal at all: a harness sent it.
+  expect(fromTerminal(false, stat(100, 100))).toBe(false);
+  // Without /proc (macOS), a terminal keeps the earlier behaviour.
+  expect(fromTerminal(true, null)).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")(
+  "leaves no file behind when --file is interrupted during the fetch",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zack-keys-file-"));
+    const target = join(dir, "key.txt");
+    const wrapper = [
+      `import { runKey } from ${JSON.stringify(keyModule)}`,
+      "await runKey(async () => { process.stdout.write('fetching'); await new Promise((r) => setTimeout(r, 8000)); return { values: { APP_KEY: 'late' } }; }, ['APP_KEY'], [], process.argv[1]);",
+    ].join("\n");
+    const child = spawn("bun", ["-e", wrapper, target], {
+      env: { PATH: process.env.PATH },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const closed = once(child, "close");
+    try {
+      await once(child.stdout, "data");
+      child.kill("SIGINT");
+      const [code, signal] = await closed;
+      expect(code === 130 || signal === "SIGINT").toBe(true);
+      expect(await readdir(dir)).toEqual([]);
+    } finally {
+      child.kill();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
+
+it("writes --file completely with mode 600 or not at all", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zack-keys-file-"));
+  try {
+    const target = join(dir, "key.txt");
+    expect(
+      await runKey(
+        async () => ({ values: { APP_KEY: "whole" } }) as never,
+        ["APP_KEY"],
+        [],
+        target,
+      ),
+    ).toBe(0);
+    expect(await readFile(target, "utf8")).toBe("whole");
+    if (process.platform !== "win32")
+      expect((await stat(target)).mode & 0o777).toBe(0o600);
+    await expect(
+      runKey(
+        async () => ({ values: { APP_KEY: "again" } }) as never,
+        ["APP_KEY"],
+        [],
+        target,
+      ),
+    ).rejects.toThrow("exists");
+    expect(await readFile(target, "utf8")).toBe("whole");
+    await expect(
+      runKey(
+        async () => {
+          throw new Error("No grant");
+        },
+        ["APP_KEY"],
+        [],
+        join(dir, "other.txt"),
+      ),
+    ).rejects.toThrow("No grant");
+    expect((await readdir(dir)).sort()).toEqual(["key.txt"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
