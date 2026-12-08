@@ -410,9 +410,9 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::Suggestion => "Vorschlag",
         InboxKind::Mention => "Erwähnung",
         InboxKind::TimeSubmitted => "Woche freigeben",
-        InboxKind::TimeRejected => "Woche abgelehnt",
+        InboxKind::TimeRejected => "Woche zurückgegeben",
         InboxKind::TimeReminder => "Timer-Erinnerung",
-        InboxKind::TimeRunaway => "Timer prüfen",
+        InboxKind::TimeRunaway => "Timer läuft zu lange",
         InboxKind::TimeBudget => "Projektbudget",
         InboxKind::Unknown => "Unbekannt",
     }

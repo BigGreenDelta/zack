@@ -1672,7 +1672,7 @@ fn entries_fold(state: &State) -> El {
             .gap(8.0)
             .center_y()
             .on_press_tx(|s: &mut State, _| s.time.billing.entries_open = !s.time.billing.entries_open)
-            .child(label(if open { "▾" } else { "▸" }, META, text_3()))
+            .child(icon(&icons::CHEVRON, 12.0, text_3()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
             .child(label("Einzelne Leistungen auswählen", META_STRONG, text_2())),
     );
     if !open {
