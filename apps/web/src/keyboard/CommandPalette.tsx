@@ -499,13 +499,13 @@ function Palette({ close }: { close: () => void }) {
             Neues Projekt
           </Item>
           <Item
-            value="Neues Dokument"
+            value="Neue Seite im Wiki"
             icon={<IconWiki size={14} />}
             onSelect={run(
               () => void navigate({ to: "/wiki", search: { neu: true } }),
             )}
           >
-            Neues Dokument
+            Neue Seite im Wiki
           </Item>
           <Item
             value="Neuer Agent"

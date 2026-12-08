@@ -52,7 +52,7 @@ const entityLabel: Record<string, string> = {
   task: "eine Aufgabe",
   comment: "einen Kommentar",
   project: "ein Projekt",
-  doc: "ein Dokument",
+  doc: "eine Wiki-Seite",
   timeline: "einen Timeline-Eintrag",
   actor: "ein Profil",
   source: "eine Quelle",
@@ -391,7 +391,7 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     case "doc.restore": {
       const title = quote(row.title);
       const verbs: Record<string, string> = {
-        "doc.create": `hat das Dokument ${title} angelegt`,
+        "doc.create": `hat die Seite ${title} angelegt`,
         "doc.update": `hat ${title} bearbeitet`,
         "doc.edit": `hat ${title} bearbeitet`,
         "doc.move": `hat ${title} verschoben`,

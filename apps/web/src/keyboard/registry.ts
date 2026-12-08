@@ -108,6 +108,8 @@ function rowControl(event: KeyboardEvent) {
 /** Runs the active handler of a shortcut; false when none took the event. */
 function dispatch(id: ShortcutId, event: KeyboardEvent) {
   const def: ShortcutDef = shortcuts[id];
+  // A field that handled the key itself (⌘K for a link in the wiki editor) keeps it.
+  if (event.defaultPrevented) return false;
   if (event.repeat && !def.repeat) return false;
   if (rowControl(event)) return false;
   if (!def.inInputs && typingIn(event.target)) return false;
