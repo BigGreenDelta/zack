@@ -19,6 +19,7 @@ import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as SetupDotmdRouteImport } from './routes/setup[.]md'
+import { Route as WillkommenRouteImport } from './routes/willkommen'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppSplatRouteImport } from './routes/_app/$'
 import { Route as AppAgentsRouteImport } from './routes/_app/agents'
@@ -33,6 +34,7 @@ import { Route as AppVerlaufRouteImport } from './routes/_app/verlauf'
 import { Route as AppZeitRouteImport } from './routes/_app/zeit'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
+import { Route as LoginLinkRouteImport } from './routes/login_.link'
 import { Route as McpCodeRouteImport } from './routes/mcp.code'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
@@ -105,6 +107,11 @@ const SetupDotmdRoute = SetupDotmdRouteImport.update({
   path: '/setup.md',
   getParentRoute: () => rootRouteImport,
 } as any)
+const WillkommenRoute = WillkommenRouteImport.update({
+  id: '/willkommen',
+  path: '/willkommen',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -173,6 +180,11 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
 const CliArtifactRoute = CliArtifactRouteImport.update({
   id: '/cli/$artifact',
   path: '/cli/$artifact',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginLinkRoute = LoginLinkRouteImport.update({
+  id: '/login_/link',
+  path: '/login/link',
   getParentRoute: () => rootRouteImport,
 } as any)
 const McpCodeRoute = McpCodeRouteImport.update({
@@ -298,6 +310,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/willkommen': typeof WillkommenRoute
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
   '/alle': typeof AppAlleRoute
@@ -311,6 +324,7 @@ export interface FileRoutesByFullPath {
   '/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/login/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
@@ -344,6 +358,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/willkommen': typeof WillkommenRoute
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
   '/alle': typeof AppAlleRoute
@@ -357,6 +372,7 @@ export interface FileRoutesByTo {
   '/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/login/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/': typeof AppIndexRoute
@@ -393,6 +409,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
   '/setup.md': typeof SetupDotmdRoute
+  '/willkommen': typeof WillkommenRoute
   '/_app/$': typeof AppSplatRoute
   '/_app/agents': typeof AppAgentsRoute
   '/_app/alle': typeof AppAlleRoute
@@ -406,6 +423,7 @@ export interface FileRoutesById {
   '/_app/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/login_/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/_app/': typeof AppIndexRoute
@@ -443,6 +461,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/willkommen'
     | '/$'
     | '/agents'
     | '/alle'
@@ -456,6 +475,7 @@ export interface FileRouteTypes {
     | '/zeit'
     | '/api/health'
     | '/cli/$artifact'
+    | '/login/link'
     | '/mcp/code'
     | '/mcp/readonly'
     | '/ideen/$ref'
@@ -489,6 +509,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/willkommen'
     | '/$'
     | '/agents'
     | '/alle'
@@ -502,6 +523,7 @@ export interface FileRouteTypes {
     | '/zeit'
     | '/api/health'
     | '/cli/$artifact'
+    | '/login/link'
     | '/mcp/code'
     | '/mcp/readonly'
     | '/'
@@ -537,6 +559,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/setup.md'
+    | '/willkommen'
     | '/_app/$'
     | '/_app/agents'
     | '/_app/alle'
@@ -550,6 +573,7 @@ export interface FileRouteTypes {
     | '/_app/zeit'
     | '/api/health'
     | '/cli/$artifact'
+    | '/login_/link'
     | '/mcp/code'
     | '/mcp/readonly'
     | '/_app/'
@@ -586,8 +610,10 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRouteWithChildren
   SetupDotmdRoute: typeof SetupDotmdRoute
+  WillkommenRoute: typeof WillkommenRoute
   ApiHealthRoute: typeof ApiHealthRoute
   CliArtifactRoute: typeof CliArtifactRoute
+  LoginLinkRoute: typeof LoginLinkRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
@@ -673,6 +699,13 @@ declare module '@tanstack/react-router' {
       path: '/setup.md'
       fullPath: '/setup.md'
       preLoaderRoute: typeof SetupDotmdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/willkommen': {
+      id: '/willkommen'
+      path: '/willkommen'
+      fullPath: '/willkommen'
+      preLoaderRoute: typeof WillkommenRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/': {
@@ -771,6 +804,13 @@ declare module '@tanstack/react-router' {
       path: '/cli/$artifact'
       fullPath: '/cli/$artifact'
       preLoaderRoute: typeof CliArtifactRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login_/link': {
+      id: '/login_/link'
+      path: '/login/link'
+      fullPath: '/login/link'
+      preLoaderRoute: typeof LoginLinkRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/mcp/code': {
@@ -1009,8 +1049,10 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   McpRoute: McpRouteWithChildren,
   SetupDotmdRoute: SetupDotmdRoute,
+  WillkommenRoute: WillkommenRoute,
   ApiHealthRoute: ApiHealthRoute,
   CliArtifactRoute: CliArtifactRoute,
+  LoginLinkRoute: LoginLinkRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiSlackCommandsRoute: ApiSlackCommandsRoute,
   ApiSlackEventsRoute: ApiSlackEventsRoute,

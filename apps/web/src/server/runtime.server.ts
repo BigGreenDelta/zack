@@ -1,9 +1,17 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { callOp, createDb, EventBus, resumeSources, schema } from "@zack/core";
+import {
+  callOp,
+  createDb,
+  EventBus,
+  registerMailer,
+  resumeSources,
+  schema,
+} from "@zack/core";
 import { and, eq, isNull } from "drizzle-orm";
 
+import { webMailer } from "./mail.server";
 import { slackConfig } from "./slack/config";
 import { scanSlack } from "./slack/worker";
 
@@ -16,6 +24,7 @@ function createRuntime() {
   const connection = createDb(url);
   const { db } = connection;
   const bus = new EventBus();
+  registerMailer(webMailer());
   const candidates = [
     fileURLToPath(new URL("./migrations/", import.meta.url)),
     fileURLToPath(new URL("../migrations/", import.meta.url)),
