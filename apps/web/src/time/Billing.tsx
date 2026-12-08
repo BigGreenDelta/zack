@@ -133,6 +133,18 @@ export function BillingView({ today }: { today: string }) {
   });
   const billed = figures.data;
   const total = billed?.totals.amountCents;
+  // A group's amount is the server's lines for this page's entries of that
+  // project, not a sum of entries: the same rounding as the selection total.
+  const pageIds = pending.map(({ id }) => id);
+  const listed = useQuery({
+    ...opQuery("time.invoice_draft", { ids: pageIds }),
+    enabled: pageIds.length > 0,
+  });
+  const projectAmount = new Map<string, number>();
+  for (const line of listed.data?.positions ?? []) {
+    const slug = line.project?.slug ?? "";
+    projectAmount.set(slug, (projectAmount.get(slug) ?? 0) + line.amountCents);
+  }
   if (
     confirmation &&
     !busy &&
@@ -248,9 +260,8 @@ export function BillingView({ today }: { today: string }) {
                           a.label.localeCompare(b.label, "de"),
                       )
                       .map((group) => {
-                        const total = group.entries.reduce(
-                          (sum, item) => sum + (item.amountCents ?? 0),
-                          0,
+                        const amount = projectAmount.get(
+                          group.entries[0].project?.slug ?? "",
                         );
                         const seconds = group.entries.reduce(
                           (sum, item) => sum + item.roundedSeconds,
@@ -280,7 +291,9 @@ export function BillingView({ today }: { today: string }) {
                             <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-meta text-text-2">
                               <span className="font-mono">
                                 {decimal(seconds)} Std. ·{" "}
-                                {money(total, currency)}
+                                {amount === undefined
+                                  ? "…"
+                                  : money(amount, currency)}
                               </span>
                               <span>
                                 {rounding
