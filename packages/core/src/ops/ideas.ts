@@ -2087,58 +2087,51 @@ async function activateExperiment(
     });
   }
 
-  // Generate real Zack tasks from playbook steps if none exist yet.
+  // Generate real Zack tasks from playbook steps (state transition above prevents double generation).
   const createdTasks: (typeof s.task.$inferSelect)[] = [];
   if (pb && pb.steps.length > 0) {
-    const existingTasks = await ctx.db
-      .select({ id: s.task.id })
-      .from(s.task)
-      .where(eq(s.task.experimentId, exp.id))
-      .limit(1);
-    if (existingTasks.length === 0) {
-      const ownerId = exp.ownerId ?? ideaRow.ownerId ?? ctx.actor.id;
-      const [ownerRow] = ownerId
-        ? await ctx.db
-            .select({ handle: s.actor.handle, kind: s.actor.kind })
-            .from(s.actor)
-            .where(eq(s.actor.id, ownerId))
-        : [];
-      const ownerHandle = ownerRow?.kind === "human" ? ownerRow.handle : null;
-      const agentHandle = await resolveDefaultAgentHandle(ctx, ownerId);
-      const linkedProject = ideaRow.projectId
-        ? (
-            await ctx.db
-              .select({ slug: s.project.slug })
-              .from(s.project)
-              .where(eq(s.project.id, ideaRow.projectId))
-          )[0]?.slug
-        : undefined;
+    const ownerId = exp.ownerId ?? ideaRow.ownerId ?? ctx.actor.id;
+    const [ownerRow] = ownerId
+      ? await ctx.db
+          .select({ handle: s.actor.handle, kind: s.actor.kind })
+          .from(s.actor)
+          .where(eq(s.actor.id, ownerId))
+      : [];
+    const ownerHandle = ownerRow?.kind === "human" ? ownerRow.handle : null;
+    const agentHandle = await resolveDefaultAgentHandle(ctx, ownerId);
+    const linkedProject = ideaRow.projectId
+      ? (
+          await ctx.db
+            .select({ slug: s.project.slug })
+            .from(s.project)
+            .where(eq(s.project.id, ideaRow.projectId))
+        )[0]?.slug
+      : undefined;
 
-      for (const step of pb.steps) {
-        const assignee =
-          step.defaultAssignee === "owner"
-            ? ownerHandle
-            : step.defaultAssignee === "agent"
-              ? step.weight === "hard"
-                ? ownerHandle
-                : agentHandle
-              : null;
-        const stepDue = daysAfter(new Date(today(ctx)), step.dayOffset)
-          .toISOString()
-          .slice(0, 10);
-        const task = await createTask(ctx, {
-          title: step.title.slice(0, 100),
-          body: step.body ?? null,
-          weight: step.weight,
-          assignee,
-          project: linkedProject,
-          dueOn: stepDue,
-          ideaId: ideaRow.id,
-          experimentId: exp.id,
-          confirmed: ctx.actor.kind === "agent" ? false : undefined,
-        });
-        createdTasks.push(task);
-      }
+    for (const step of pb.steps) {
+      const assignee =
+        step.defaultAssignee === "owner"
+          ? ownerHandle
+          : step.defaultAssignee === "agent"
+            ? step.weight === "hard"
+              ? ownerHandle
+              : agentHandle
+            : null;
+      const stepDue = daysAfter(new Date(today(ctx)), step.dayOffset)
+        .toISOString()
+        .slice(0, 10);
+      const task = await createTask(ctx, {
+        title: step.title.slice(0, 100),
+        body: step.body ?? null,
+        weight: step.weight,
+        assignee,
+        project: linkedProject,
+        dueOn: stepDue,
+        ideaId: ideaRow.id,
+        experimentId: exp.id,
+        confirmed: ctx.actor.kind === "agent" ? false : undefined,
+      });
+      createdTasks.push(task);
     }
   }
 
