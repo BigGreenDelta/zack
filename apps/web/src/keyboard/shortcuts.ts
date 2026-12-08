@@ -8,7 +8,14 @@
 export type ShortcutDef = {
   keys: readonly string[];
   label: string;
-  group: "Allgemein" | "Navigation" | "Liste" | "Aufgabe" | "Inbox" | "Wiki";
+  group:
+    | "Allgemein"
+    | "Navigation"
+    | "Liste"
+    | "Aufgabe"
+    | "Inbox"
+    | "Wiki"
+    | "Projekte und Agents";
   /** Also fires while typing in an input. */
   inInputs?: boolean;
   /** Fires repeatedly while the key is held. */
@@ -114,12 +121,16 @@ export const shortcuts = {
   "alle.board": { keys: ["g o"], label: "Alle: Board", group: "Navigation" },
   "alle.table": { keys: ["g e"], label: "Alle: Tabelle", group: "Navigation" },
   "alle.graph": { keys: ["g r"], label: "Alle: Graph", group: "Navigation" },
-  "agent.new": { keys: ["n"], label: "Neuer Agent", group: "Allgemein" },
+  "agent.new": {
+    keys: ["n"],
+    label: "Neuer Agent (auf Agents)",
+    group: "Projekte und Agents",
+  },
 
   "project.new": {
     keys: ["Shift+N"],
-    label: "Neues Projekt",
-    group: "Allgemein",
+    label: "Neues Projekt (auf Projekte)",
+    group: "Projekte und Agents",
   },
   "project.tab": {
     keys: ["1", "2", "3"],
@@ -138,7 +149,11 @@ export const shortcuts = {
     label: "Transkript ablegen",
     group: "Allgemein",
   },
-  "wiki.new": { keys: ["n"], label: "Neues Dokument", group: "Wiki" },
+  "wiki.new": {
+    keys: ["n"],
+    label: "Neues Dokument (im Wiki)",
+    group: "Wiki",
+  },
   "wiki.save": {
     keys: ["$mod+s"],
     label: "Jetzt speichern",

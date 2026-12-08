@@ -10,6 +10,7 @@ const groups = [
   "Aufgabe",
   "Inbox",
   "Wiki",
+  "Projekte und Agents",
 ] as const;
 const ids = Object.keys(shortcuts) as ShortcutId[];
 
