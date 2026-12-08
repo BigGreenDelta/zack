@@ -106,16 +106,24 @@ export const shortcuts = {
     group: "Aufgabe",
   },
 
-  "inbox.accept": { keys: ["ArrowRight"], label: "Annehmen", group: "Inbox" },
-  "inbox.later": {
-    keys: ["ArrowLeft"],
-    label: "Später oder überspringen",
+  "inbox.option": {
+    keys: ["1", "2", "3", "4"],
+    label: "Option der Karte wählen",
     group: "Inbox",
   },
-  "inbox.pass": { keys: ["ArrowUp"], label: "Weitergeben", group: "Inbox" },
-  "inbox.drop": {
-    keys: ["ArrowDown"],
-    label: "Zurückgeben, verwerfen oder weg",
+  "inbox.decide": {
+    keys: ["ArrowRight", "ArrowLeft"],
+    label: "Ja (→) oder Nein / nicht jetzt (←)",
+    group: "Inbox",
+  },
+  "inbox.move": {
+    keys: ["ArrowDown", "j", "ArrowUp", "k"],
+    label: "Nächste / vorige Karte",
+    group: "Inbox",
+  },
+  "inbox.card": {
+    keys: ["Enter", "d", "r", "o"],
+    label: "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)",
     group: "Inbox",
   },
 

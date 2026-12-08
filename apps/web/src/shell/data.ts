@@ -1,8 +1,8 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { usePileCount } from "../inbox/registry";
 import { opQuery } from "../lib/api";
 import type { Actor, Project, Tier } from "../tasks/model";
-import { isTimeRecord } from "../time/inbox-records";
 import { projectHues } from "../ui/hue";
 
 /** Queries every page of the shell needs; prefetched by the `_app` loader. */
@@ -70,8 +70,8 @@ export function useProjects() {
   }, [data]);
 }
 
+/** Cards waiting in the Inbox: what the stack counts, not raw rows. */
 export function useInboxCount() {
   const { data } = useQuery(shellQueries.inbox);
-  // Noted time records (a returned week, a runaway timer) are not counted.
-  return data?.filter((item) => !isTimeRecord(item)).length ?? 0;
+  return usePileCount(data ?? []);
 }

@@ -1037,8 +1037,8 @@ const decline = defineOp({
         actorId: ctx.actor.id,
       });
     await transferExpiryCards(ctx, changed);
-    await notify(ctx, changed, "declined", assigneeId);
-    await addComment(ctx, changed, { body: comment });
+    const receipt = await addComment(ctx, changed, { body: comment });
+    await notify(ctx, changed, "declined", assigneeId, receipt.id);
     return changed;
   },
 });
