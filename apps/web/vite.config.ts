@@ -31,6 +31,15 @@ export default defineConfig({
     },
     nitro({
       plugins: [resolve(import.meta.dirname, "src/server/startup.server.ts")],
+      // Mails load their chrome and fonts from here, from any mail client.
+      routeRules: {
+        "/mail/**": {
+          headers: {
+            "access-control-allow-origin": "*",
+            "cache-control": "public, max-age=86400",
+          },
+        },
+      },
       hooks: {
         compiled: async ({ options }) => {
           const docs = resolve(options.output.serverDir, "docs");
