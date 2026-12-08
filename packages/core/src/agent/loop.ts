@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/problem.ts";
 import type { AreaState } from "../area-definitions.ts";
 import {
   areaDisabled,
@@ -8,7 +9,6 @@ import {
   readAreas,
   visibleManifest,
 } from "../areas.ts";
-import { AiUnavailable } from "../ai/problem.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
@@ -1004,14 +1004,22 @@ export async function runAgentTurn(options: {
     if (via === "slack" && !(await isAreaOn(db, "slack")))
       throw areaDisabled("slack");
     const steps = state.steps ?? 0;
+    const finalStep = steps >= maxSteps - 1;
+    const modelMessages = [...windowed({ ...session, messages })];
+    if (finalStep)
+      modelMessages.push({
+        role: "system",
+        content:
+          "Letzter Schritt: Werkzeuge sind aus. Antworte mit dem, was du hast, und sag, was fehlt.",
+      });
     let reply: Awaited<ReturnType<AgentModel["respond"]>>;
     try {
       reply = await model.respond(
         {
           system: agentSystemPrompt,
           tools: availableAgentTools(await readAreas(runtime.db)),
-          messages: windowed({ ...session, messages }),
-          toolChoice: steps >= maxSteps - 1 ? "none" : "auto",
+          messages: modelMessages,
+          toolChoice: finalStep ? "none" : "auto",
           maxTokens: 8_000,
         },
         options.signal,

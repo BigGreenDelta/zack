@@ -534,7 +534,11 @@ const search = defineOp({
           .limit(max),
         areas.wiki
           ? ctx.db
-              .select({ slug: s.doc.slug, title: s.doc.title, snippet: docSnippet(query) })
+              .select({
+                slug: s.doc.slug,
+                title: s.doc.title,
+                snippet: docSnippet(query),
+              })
               .from(s.doc)
               .where(
                 and(

@@ -11,8 +11,6 @@ export {
   FakeExtractor,
   registerExtractor,
 } from "./ai/index.ts";
-export * from "./area-definitions.ts";
-export { areaDisabled, isAreaOn, readAreas, visibleManifest } from "./areas.ts";
 export type { AiJob, AiTier } from "./ai/jobs.ts";
 export { aiJobs } from "./ai/jobs.ts";
 export type { AiProvider, ModelInfo } from "./ai/provider.ts";
@@ -30,6 +28,8 @@ export {
   runJob,
   runJobBatch,
 } from "./ai/run.ts";
+export * from "./area-definitions.ts";
+export { areaDisabled, isAreaOn, readAreas, visibleManifest } from "./areas.ts";
 export type {
   Envelope,
   ErrorCode,

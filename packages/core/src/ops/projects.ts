@@ -542,6 +542,7 @@ export async function addTimeline(
 }
 const timelineAdd = defineOp({
   name: "timeline.add",
+  mcp: "code-only",
   summary: "Add an entry to a project timeline.",
   kind: "write",
   positional: ["project", "title"],
@@ -550,6 +551,7 @@ const timelineAdd = defineOp({
 });
 const timelineList = defineOp({
   name: "timeline.list",
+  mcp: "code-only",
   summary: "List timeline entries by project or zoom level.",
   kind: "read",
   positional: ["project"],
@@ -589,6 +591,7 @@ const timelineList = defineOp({
 });
 const timelineRemove = defineOp({
   name: "timeline.remove",
+  mcp: "code-only",
   summary: "Remove a timeline entry.",
   kind: "destructive",
   positional: ["id"],

@@ -1,6 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { callOp, type ManifestEntry, manifest, schema, visibleManifest } from "@zack/core";
+import {
+  callOp,
+  type ManifestEntry,
+  manifest,
+  schema,
+  visibleManifest,
+} from "@zack/core";
 import {
   type Area,
   type AreaState,

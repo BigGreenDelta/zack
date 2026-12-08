@@ -21,8 +21,8 @@ import {
 } from "../ai/batches.ts";
 import { handToAgent } from "../ai/handoff.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
-import { isAreaOn, readAreas } from "../areas.ts";
 import { AiUnavailable } from "../ai/run.ts";
+import { isAreaOn, readAreas } from "../areas.ts";
 import { audioFormat } from "../audio.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
