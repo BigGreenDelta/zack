@@ -867,7 +867,7 @@ it("takes a late capability need, resumes after hands needed, and revokes an unr
   });
 });
 
-it("requires a one-time receiving-owner decision across owners even with full autonomy", async () => {
+it("requires a one-time receiving-owner decision across owners after an offline target connects", async () => {
   const hour = 26;
   await callOp(ctx(owner, hour), "agent.autonomy", { preset: "self" });
   await callOp(ctx(outsider, hour), "agent.autonomy", { preset: "self" });
@@ -882,15 +882,45 @@ it("requires a one-time receiving-owner decision across owners even with full au
     name: "foreign",
     actor: foreign.handle,
   });
+  const profile = await callOp(ctx(outsider, hour), "agent.profile", {
+    agent: foreign.handle,
+    description: "Foreign browser",
+    tags: ["browser"],
+  });
+  const receiverCtx = ctx({ ...foreign, capabilityProfile: profile }, hour);
+  const filed = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    target: foreign.handle,
+  });
+  expect(filed.targetId).toBeNull();
+  expect(
+    (await callOp(receiverCtx, "prime", {})).availableNeeds,
+  ).toBeUndefined();
   await database.db
     .update(schema.apiToken)
     .set({ lastUsedAt: at(hour).toISOString() })
     .where(eq(schema.apiToken.actorId, foreign.id));
-  const row = await callOp(ctx(requester, hour), "request.handoff", {
-    ...handoff(hour, "text"),
-    capability: undefined,
-    target: foreign.handle,
+  expect(
+    (await callOp(receiverCtx, "prime", {})).availableNeeds,
+  ).toContainEqual(
+    expect.objectContaining({ id: filed.id, capability: "browser" }),
+  );
+  expect(
+    (
+      await callOp(ctx(receiver, hour), "request.list", {
+        available: true,
+        id: filed.id,
+      })
+    ).requests,
+  ).toEqual([]);
+  const available = await callOp(receiverCtx, "request.list", {
+    available: true,
+    id: filed.id,
   });
+  expect(available.requests).toHaveLength(1);
+  expect(JSON.stringify(available)).not.toContain(filed.question.question);
+  const row = await callOp(receiverCtx, "request.claim", { id: filed.id });
+  expect(JSON.stringify(row)).not.toContain(filed.question.question);
   expect(row).toMatchObject({
     targetId: foreign.id,
     decision: null,

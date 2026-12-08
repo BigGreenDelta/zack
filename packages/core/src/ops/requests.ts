@@ -306,10 +306,16 @@ const releasedDecisions = ["once", "standing", "preset"] as const;
 function claimableNeeds(ctx: OpContext) {
   const agent = ctx.actor;
   const tags = agent.capabilityProfile?.tags ?? [];
-  if (agent.kind !== "agent" || !agent.ownerId || !tags.length)
-    return sql`false`;
+  if (agent.kind !== "agent" || !agent.ownerId) return sql`false`;
   return and(
-    eq(request.ownerId, agent.ownerId),
+    isNotNull(request.handoff),
+    or(
+      and(
+        eq(request.ownerId, agent.ownerId),
+        sql`${request.handoff}->>'target' is null`,
+      ),
+      sql`${request.handoff}->>'target' = ${agent.handle}`,
+    ),
     ne(request.requesterId, agent.id),
     isNull(request.targetId),
     isNull(request.routedAt),
@@ -318,8 +324,38 @@ function claimableNeeds(ctx: OpContext) {
     gt(request.deadline, ctx.now.toISOString()),
     recentlyConnected(ctx, sql`${agent.id}::uuid`),
     requestTaskAvailable(request.taskId),
-    inArray(sql`${request.handoff}->>'capability'`, tags),
-    sql`(${request.handoff}->>'target' is null or ${request.handoff}->>'target' = ${agent.handle})`,
+    or(
+      inArray(sql`${request.handoff}->>'capability'`, tags),
+      sql`${request.handoff}->>'capability' is null`,
+    ),
+  );
+}
+
+const pendingCrossOwnerTitle = "Wartet auf Freigabe deiner Ansprechperson.";
+
+function availablePresentation(row: Request, ctx: OpContext) {
+  if (row.ownerId === ctx.actor.ownerId) return presentation(row, ctx.now);
+  return presentation(
+    {
+      ...row,
+      taskId: null,
+      runId: null,
+      handoff: row.handoff && {
+        ...row.handoff,
+        evidenceNeeded: "",
+        slot: undefined,
+      },
+      question: {
+        question: pendingCrossOwnerTitle,
+        activity: "",
+        blocker: "",
+        options: [],
+        recommended: "",
+        reason: "",
+        fallback: "",
+      },
+    },
+    ctx.now,
   );
 }
 
@@ -405,10 +441,13 @@ const list = defineOp({
       .limit(limit + 1);
     return {
       requests: rows.slice(0, limit).map(({ row, from, to, task }) => ({
-        ...presentation(row, ctx.now),
+        ...(input.available
+          ? availablePresentation(row, ctx)
+          : presentation(row, ctx.now)),
         from,
         to,
-        task,
+        task:
+          input.available && row.ownerId !== ctx.actor.ownerId ? null : task,
       })),
       before: rows.length > limit ? rows[limit - 1].row.id : null,
     };
@@ -1008,7 +1047,19 @@ const claim = defineOp({
       .where(and(eq(request.id, id), claimableNeeds(ctx)));
     if (!available || !row.handoff)
       conflict("This need is no longer available to you.");
-    const route = handoffRoute(ctx, owner, ctx.actor, row.handoff.capability);
+    const [requestingOwner] =
+      row.ownerId === owner.id
+        ? [owner]
+        : await ctx.db
+            .select()
+            .from(actor)
+            .where(and(eq(actor.id, row.ownerId), isNull(actor.disabledAt)));
+    const route = handoffRoute(
+      ctx,
+      found(requestingOwner, "Active requesting owner"),
+      ctx.actor,
+      row.handoff.capability,
+    );
     const claimed = await ctx.audit.update("request", row, {
       ...route,
       question: { ...row.question, blocker: "Ein Agent kann übernehmen." },
@@ -1019,7 +1070,7 @@ const claim = defineOp({
       .select({ handle: actor.handle })
       .from(actor)
       .where(eq(actor.id, row.requesterId));
-    return { ...presentation(claimed, ctx.now), from: requester?.handle };
+    return { ...availablePresentation(claimed, ctx), from: requester?.handle };
   },
 });
 
@@ -1392,7 +1443,10 @@ export async function availableHandoffs(ctx: OpContext) {
   return rows.map(({ row, from }) => ({
     id: row.id,
     from,
-    need: row.question.question,
+    need:
+      row.ownerId === ctx.actor.ownerId
+        ? row.question.question
+        : pendingCrossOwnerTitle,
     capability: row.handoff?.capability,
     deadline: row.deadline,
   }));
