@@ -1,28 +1,170 @@
-//! A native rendering of wiki pages: headings, paragraphs, lists, checklists, tables, code,
-//! quotes and links. Diagrams and HTML artifacts open in the browser.
+//! A native rendering of wiki pages as the web editor writes them: headings, paragraphs,
+//! nested bullet, numbered and check lists, tables, code, quotes, links between pages, images
+//! and attachments from Zack's file store, and Mermaid diagrams. HTML artifacts stay a card that
+//! opens the browser (the one wiki block that needs it).
 
 use super::*;
 use rune::{Span, TextStyle};
 
-const H1: TextStyle = TextStyle::new(34.0, 650.0).lh(40.0).tracking(-1.0);
+const H1: TextStyle = TextStyle::new(30.0, 650.0).lh(36.0).tracking(-0.8);
 const H2: TextStyle = TextStyle::new(22.5, 650.0).lh(28.0).tracking(-0.5);
 const H3: TextStyle = TextStyle::new(17.0, 650.0).lh(23.0);
 const CODE: TextStyle = TextStyle::new(13.0, 450.0).lh(20.0).mono();
+const FILES: &str = "/api/v1/files/";
 
-enum Block<'a> {
-    Heading(usize, &'a str),
-    Paragraph(String),
-    Bullet(&'a str, Option<bool>, usize),
-    Numbered(usize, &'a str),
-    Quote(String),
-    Code(&'a str, String),
-    Table(Vec<Vec<String>>),
-    Rule,
+#[derive(Debug, PartialEq)]
+enum Item {
+    Bullet,
+    Check(bool),
+    Number(String),
 }
 
-fn blocks(source: &str) -> Vec<Block<'_>> {
+#[derive(Debug, PartialEq)]
+enum Block {
+    Heading(usize, String),
+    Paragraph(String),
+    /// A list item: nesting depth, kind, text and the source line (for checking boxes).
+    Item(usize, Item, String, usize),
+    Quote(Vec<Block>),
+    Code(String, String),
+    Table(Vec<Vec<String>>),
+    Rule,
+    Image(String, String),
+    File(String, String),
+}
+
+/// `- `, `* `, `+ `, `1. ` or `1) `: the marker's kind and where the content starts.
+fn list_item(line: &str) -> Option<(usize, Item, &str)> {
+    let indent = line.len() - line.trim_start().len();
+    let rest = &line[indent..];
+    if let Some(item) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")).or_else(|| rest.strip_prefix("+ ")) {
+        let (kind, text) = if let Some(text) = item.strip_prefix("[ ] ") {
+            (Item::Check(false), text)
+        } else if let Some(text) = item.strip_prefix("[x] ").or_else(|| item.strip_prefix("[X] ")) {
+            (Item::Check(true), text)
+        } else if matches!(item, "[ ]") {
+            (Item::Check(false), "")
+        } else if matches!(item, "[x]" | "[X]") {
+            (Item::Check(true), "")
+        } else {
+            (Item::Bullet, item)
+        };
+        return Some((indent, kind, text));
+    }
+    if matches!(rest, "-" | "*" | "+") {
+        return Some((indent, Item::Bullet, ""));
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=9).contains(&digits) {
+        let after = &rest[digits..];
+        if let Some(text) = after.strip_prefix(". ").or_else(|| after.strip_prefix(") ")) {
+            return Some((indent, Item::Number(rest[..digits].to_string()), text));
+        }
+        if after == "." || after == ")" {
+            return Some((indent, Item::Number(rest[..digits].to_string()), ""));
+        }
+    }
+    None
+}
+
+fn heading(trimmed: &str) -> Option<(usize, &str)> {
+    let hashes = trimmed.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&hashes) && (trimmed.len() == hashes || trimmed[hashes..].starts_with(' ')) {
+        return Some((hashes, trimmed[hashes..].trim()));
+    }
+    None
+}
+
+fn is_rule(trimmed: &str) -> bool {
+    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.len() >= 3 && ["-", "*", "_"].iter().any(|m| compact.chars().all(|c| c.to_string() == *m))
+}
+
+/// Where a paragraph ends: a line that starts another block.
+fn starts_block(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.is_empty()
+        || heading(trimmed).is_some()
+        || crate::wiki::model::fence_marker(line).is_some()
+        || trimmed.starts_with('|')
+        || trimmed.starts_with('>')
+        || is_rule(trimmed)
+        || list_item(line).is_some()
+}
+
+/// Table cells: `\|` is a pipe inside a cell, `<br>` a line break.
+fn cells(line: &str) -> Vec<String> {
+    let inner = line.trim();
+    let inner = inner.strip_prefix('|').unwrap_or(inner);
+    let inner = if inner.ends_with('|') && !inner.ends_with("\\|") { &inner[..inner.len() - 1] } else { inner };
+    let mut out = vec![String::new()];
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                out.last_mut().unwrap_or(&mut String::new()).push_str("\\|");
+                chars.next();
+            }
+            '|' => out.push(String::new()),
+            c => {
+                if let Some(cell) = out.last_mut() {
+                    cell.push(c);
+                }
+            }
+        }
+    }
+    out.into_iter()
+        .map(|cell| {
+            let cell = cell.trim().replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n");
+            cell
+        })
+        .collect()
+}
+
+/// `![alt](src)` items separated by spaces, if that is all the paragraph holds.
+fn images_only(text: &str) -> Option<Vec<(String, String)>> {
+    let mut rest = text.trim();
     let mut out = Vec::new();
-    let lines: Vec<&str> = source.lines().collect();
+    while !rest.is_empty() {
+        let body = rest.strip_prefix("![")?;
+        let mid = body.find("](")?;
+        let close = body[mid + 2..].find(')')?;
+        let target = body[mid + 2..mid + 2 + close].split_whitespace().next().unwrap_or_default();
+        out.push((unescape(&body[..mid]), target.to_string()));
+        rest = body[mid + 2 + close + 1..].trim_start();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// `[name](/api/v1/files/<id>)` alone in a paragraph: an attachment.
+fn file_only(text: &str) -> Option<(String, String)> {
+    let body = text.trim().strip_prefix('[')?;
+    let mid = body.rfind("](")?;
+    let target = body[mid + 2..].strip_suffix(')')?;
+    (target.starts_with(FILES) && !target.contains(' ') && !body[..mid].contains("](")).then(|| (unescape(&body[..mid]), target.to_string()))
+}
+
+/// Backslash escapes as Markdown writes them (`\*`, `\[`, `\\` …).
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|n| n.is_ascii_punctuation()) {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn blocks(source: &str) -> Vec<Block> {
+    let mut out = Vec::new();
+    let lines: Vec<&str> = source.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    // The indents of the open lists, outermost first.
+    let mut levels: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
@@ -31,25 +173,50 @@ fn blocks(source: &str) -> Vec<Block<'_>> {
             i += 1;
             continue;
         }
-        if let Some(fence) = trimmed.strip_prefix("```") {
-            let lang = fence.trim();
+        if let Some((indent, kind, text)) = list_item(line) {
+            while levels.last().is_some_and(|l| *l > indent) {
+                levels.pop();
+            }
+            if levels.last().is_none_or(|l| *l < indent) {
+                levels.push(indent);
+            }
+            let depth = levels.len().saturating_sub(1);
+            let mut text = text.to_string();
+            let line_index = i;
+            i += 1;
+            // Continuation lines belong to the item.
+            while i < lines.len() && !lines[i].trim().is_empty() && list_item(lines[i]).is_none() && !starts_block(lines[i]) {
+                join(&mut text, lines[i]);
+                i += 1;
+            }
+            out.push(Block::Item(depth, kind, text, line_index));
+            continue;
+        }
+        if !line.starts_with(' ') || levels.is_empty() {
+            levels.clear();
+        }
+        if let Some(open) = crate::wiki::model::fence_marker(line) {
+            let info = line.trim_start()[open.len()..].trim().to_string();
             let mut code = Vec::new();
             i += 1;
-            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
+            while i < lines.len() {
+                let close = crate::wiki::model::fence_marker(lines[i]);
+                if close.as_ref().is_some_and(|c| c.starts_with(&open[..1]) && c.len() >= open.len()) && lines[i].trim().len() == close.as_ref().map_or(0, String::len) {
+                    break;
+                }
                 code.push(lines[i]);
                 i += 1;
             }
             i += 1;
-            out.push(Block::Code(lang, code.join("\n")));
+            out.push(Block::Code(info, code.join("\n")));
             continue;
         }
-        let hashes = trimmed.bytes().take_while(|b| *b == b'#').count();
-        if (1..=4).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
-            out.push(Block::Heading(hashes, trimmed[hashes..].trim()));
+        if let Some((level, text)) = heading(trimmed) {
+            out.push(Block::Heading(level, text.to_string()));
             i += 1;
             continue;
         }
-        if matches!(trimmed, "---" | "***" | "___") {
+        if is_rule(trimmed) {
             out.push(Block::Rule);
             i += 1;
             continue;
@@ -57,85 +224,92 @@ fn blocks(source: &str) -> Vec<Block<'_>> {
         if trimmed.starts_with('|') {
             let mut rows = Vec::new();
             while i < lines.len() && lines[i].trim().starts_with('|') {
-                let cells: Vec<String> = lines[i]
-                    .trim()
-                    .trim_matches('|')
-                    .split('|')
-                    .map(|c| c.trim().to_string())
-                    .collect();
-                let divider = cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')));
+                let row = cells(lines[i]);
+                let divider = row.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')));
                 if !divider {
-                    rows.push(cells);
+                    rows.push(row);
                 }
                 i += 1;
             }
             out.push(Block::Table(rows));
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("> ").or_else(|| (trimmed == ">").then_some("")) {
-            let mut quote = vec![rest];
-            i += 1;
-            while i < lines.len() && lines[i].trim().starts_with('>') {
-                quote.push(lines[i].trim().trim_start_matches('>').trim());
+        if trimmed.starts_with('>') {
+            let mut quote = Vec::new();
+            while i < lines.len() && lines[i].trim_start().starts_with('>') {
+                let inner = lines[i].trim_start()[1..].strip_prefix(' ').unwrap_or(&lines[i].trim_start()[1..]);
+                quote.push(inner);
                 i += 1;
             }
-            out.push(Block::Quote(quote.join(" ")));
+            out.push(Block::Quote(blocks(&quote.join("\n"))));
             continue;
         }
-        let indent = (line.len() - line.trim_start().len()) / 2;
-        if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
-            let (check, text) = if let Some(rest) = item.strip_prefix("[ ] ") {
-                (Some(false), rest)
-            } else if let Some(rest) = item.strip_prefix("[x] ").or_else(|| item.strip_prefix("[X] ")) {
-                (Some(true), rest)
-            } else {
-                (None, item)
-            };
-            out.push(Block::Bullet(text, check, indent));
-            i += 1;
-            continue;
-        }
-        if let Some((number, rest)) = trimmed.split_once(". ") {
-            if let Ok(number) = number.parse::<usize>() {
-                out.push(Block::Numbered(number, rest));
-                i += 1;
-                continue;
-            }
-        }
-        let mut paragraph = vec![trimmed];
+        let mut paragraph = trimmed.to_string();
+        let mut hard = line.ends_with("  ") || line.ends_with('\\');
         i += 1;
-        while i < lines.len() {
-            let next = lines[i].trim();
-            if next.is_empty()
-                || next.starts_with('#')
-                || next.starts_with("```")
-                || next.starts_with('|')
-                || next.starts_with("- ")
-                || next.starts_with("* ")
-                || next.starts_with('>')
-            {
-                break;
+        while i < lines.len() && !starts_block(lines[i]) {
+            if hard {
+                if paragraph.ends_with('\\') {
+                    paragraph.pop();
+                }
+                paragraph = paragraph.trim_end().to_string();
+                paragraph.push('\n');
+                paragraph.push_str(lines[i].trim());
+            } else {
+                join(&mut paragraph, lines[i]);
             }
-            paragraph.push(next);
+            hard = lines[i].ends_with("  ") || lines[i].ends_with('\\');
             i += 1;
         }
-        out.push(Block::Paragraph(paragraph.join(" ")));
+        if let Some(images) = images_only(&paragraph) {
+            out.extend(images.into_iter().map(|(alt, src)| Block::Image(alt, src)));
+        } else if let Some((name, src)) = file_only(&paragraph) {
+            out.push(Block::File(name, src));
+        } else {
+            out.push(Block::Paragraph(paragraph));
+        }
     }
     out
 }
 
-/// Inline marks: **bold**, *italic*, `code` and [links](target).
-fn inline(source: &str, color: Color) -> (String, Vec<Span>, Vec<(std::ops::Range<usize>, String)>) {
+fn join(text: &mut String, line: &str) {
+    if !text.is_empty() {
+        text.push(' ');
+    }
+    text.push_str(line.trim());
+}
+
+/// Inline marks: **bold**, *italic*, ~~strike~~, `code`, [links](target) and escapes.
+fn inline(source: &str) -> (String, Vec<Span>, Vec<(std::ops::Range<usize>, String)>, Vec<(usize, usize)>) {
     let mut text = String::new();
     let mut spans = Vec::new();
     let mut links = Vec::new();
+    let mut strikes = Vec::new();
     let mut rest = source;
     while !rest.is_empty() {
-        if let Some(body) = rest.strip_prefix("**") {
-            if let Some(end) = body.find("**") {
+        if let Some(after) = rest.strip_prefix('\\') {
+            if let Some(next) = after.chars().next().filter(char::is_ascii_punctuation) {
+                text.push(next);
+                rest = &after[next.len_utf8()..];
+                continue;
+            }
+        }
+        if let Some(body) = rest.strip_prefix("**").or_else(|| rest.strip_prefix("__")) {
+            let mark = &rest[..2];
+            if let Some(end) = body.find(mark).filter(|e| *e > 0) {
                 let start = text.len();
-                text.push_str(&body[..end]);
+                let (inner, ..) = inline(&body[..end]);
+                text.push_str(&inner);
                 spans.push(Span::new(start, text.len()).weight(650.0).color(text_1()));
+                rest = &body[end + 2..];
+                continue;
+            }
+        }
+        if let Some(body) = rest.strip_prefix("~~") {
+            if let Some(end) = body.find("~~").filter(|e| *e > 0) {
+                let start = text.len();
+                text.push_str(&unescape(&body[..end]));
+                strikes.push((start, text.len()));
                 rest = &body[end + 2..];
                 continue;
             }
@@ -149,23 +323,26 @@ fn inline(source: &str, color: Color) -> (String, Vec<Span>, Vec<(std::ops::Rang
                 continue;
             }
         }
-        if let Some(body) = rest.strip_prefix('[') {
-            if let Some((label_end, target)) = body.find("](").and_then(|mid| {
-                body[mid + 2..].find(')').map(|close| (mid, &body[mid + 2..mid + 2 + close]))
-            }) {
+        let image = rest.starts_with("![");
+        if let Some(body) = rest.strip_prefix("![").or_else(|| rest.strip_prefix('[')) {
+            if let Some((label_end, target)) = body.find("](").and_then(|mid| body[mid + 2..].find(')').map(|close| (mid, &body[mid + 2..mid + 2 + close]))) {
                 let start = text.len();
-                text.push_str(&body[..label_end]);
+                let (inner, ..) = inline(&body[..label_end]);
+                text.push_str(if inner.is_empty() { target } else { &inner });
                 spans.push(Span::new(start, text.len()).color(strom()).underline(strom().alpha(0.5)));
-                links.push((start..text.len(), target.to_string()));
-                rest = &body[label_end + 2 + target.len() + 1..];
+                let target = target.split_whitespace().next().unwrap_or_default().to_string();
+                links.push((start..text.len(), target));
+                rest = &body[label_end + 2 + body[label_end + 2..].find(')').unwrap_or(0) + 1..];
+                let _ = image;
                 continue;
             }
         }
         if let Some(body) = rest.strip_prefix('*').or_else(|| rest.strip_prefix('_')) {
             let mark = &rest[..1];
-            if let Some(end) = body.find(mark).filter(|e| *e > 0) {
+            let word_inside = mark == "_" && text.chars().last().is_some_and(char::is_alphanumeric);
+            if let Some(end) = body.find(mark).filter(|e| *e > 0 && !word_inside) {
                 let start = text.len();
-                text.push_str(&body[..end]);
+                text.push_str(&unescape(&body[..end]));
                 spans.push(Span::new(start, text.len()).italic());
                 rest = &body[end + 1..];
                 continue;
@@ -173,19 +350,19 @@ fn inline(source: &str, color: Color) -> (String, Vec<Span>, Vec<(std::ops::Rang
         }
         // Step past the first scalar, not the first byte: German text starts with Ü or Ä.
         let first = rest.chars().next().map_or(1, char::len_utf8);
-        let next = rest[first..]
-            .find(['*', '`', '[', '_'])
-            .map_or(rest.len(), |i| i + first);
+        let next = rest[first..].find(['*', '`', '[', '_', '~', '!', '\\']).map_or(rest.len(), |i| i + first);
         text.push_str(&rest[..next]);
         rest = &rest[next..];
     }
-    let _ = color;
-    (text, spans, links)
+    (text, spans, links, strikes)
 }
 
 fn rich(source: &str, font: TextStyle, color: Color) -> El {
-    let (content, spans, links) = inline(source, color);
+    let (content, spans, links, strikes) = inline(source);
     let mut el = rune::rich(content, spans).font(font).color(color).w_full().wrap().selectable(true);
+    if !strikes.is_empty() {
+        el = el.strikes(strikes.into_iter().map(|(a, b)| (a, b, Some(text_3()))));
+    }
     for (range, target) in links {
         el = el.link(rune::Link::new(range, target));
     }
@@ -194,7 +371,10 @@ fn rich(source: &str, font: TextStyle, color: Color) -> El {
 
 fn follow(state: &mut State, target: &str, tx: &mut Tx) {
     if let Some(slug) = target.strip_prefix("/wiki/") {
-        state.open_doc(slug.trim_end_matches('/'));
+        let slug = slug.trim_end_matches('/').split(['#', '?']).next().unwrap_or_default();
+        state.wiki_open(slug, tx);
+    } else if let Some(id) = target.strip_prefix(FILES) {
+        state.wiki_open_file(id, tx);
     } else if target.starts_with("zack://") {
         State::follow_link(state, target, tx);
     } else if target.starts_with("https://") || target.starts_with("http://") || target.starts_with("mailto:") {
@@ -204,139 +384,254 @@ fn follow(state: &mut State, target: &str, tx: &mut Tx) {
     }
 }
 
-fn marker(content: El, body: El, indent: usize) -> El {
+fn marker(content: El, body: El, depth: usize) -> El {
     row()
         .w_full()
-        .pl(indent as f32 * 20.0)
+        .pl(depth as f32 * 24.0)
         .gap(10.0)
         .items_start()
-        .child(el().w(18.0).h(24.0).center().child(content))
+        .child(el().min_w(18.0).h(24.0).center().child(content))
         .child(col().grow(1.0).min_w(0.0).child(body))
 }
 
-pub fn render(state: &State, source: &str, title: &str) -> El {
-    let mut page = col()
-        .key("doc")
-        .w_full()
-        .gap(14.0)
-        .pt(6.0)
-        .child(label(title, H1, text_1()).w_full().wrap().pb(6.0));
-    let mut skipped_title = false;
-    for block in blocks(source) {
-        let element = match block {
-            Block::Heading(1, text) if !skipped_title && text == title => {
-                skipped_title = true;
-                continue;
+/// The web's Mermaid colours (`apps/web/src/wiki/editor/mermaid.ts`).
+fn diagram_style() -> rune_mermaid::DiagramStyle {
+    let mut style = rune_mermaid::DiagramStyle::neutral(true);
+    style.text = hex("#f6f8fc");
+    style.muted = text_2();
+    style.surface = hex("#0a0d1e").alpha(0.42);
+    style.surface_border = Color::WHITE.alpha(0.07);
+    style.node_fill = hex("#1c2242");
+    style.node_border = hex("#5f77c4");
+    style.line = hex("#8ea5e8");
+    style.cluster_fill = hex("#10142a");
+    style.note_fill = hex("#231f45");
+    style.note_border = hex("#6d5fc4");
+    style.max_width = 700.0;
+    style
+}
+
+fn code_card(code: &str, note: Option<String>) -> El {
+    let mut card = col().w_full().padding(14.0).gap(10.0).radius(14.0);
+    if let Some(note) = note {
+        card = card.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(bead(bernstein(), 7.0))
+                .child(label(note, META, text_2()).wrap().grow(1.0).min_w(0.0)),
+        );
+    }
+    well(card.child(label(code, CODE, text_1()).w_full().wrap_anywhere().selectable(true)))
+}
+
+fn mermaid(code: &str) -> El {
+    match rune_mermaid::try_render(code, &diagram_style()) {
+        Ok(diagram) => col().key("wiki-mermaid").w_full().items_center().child(diagram),
+        Err(rune_mermaid::MermaidError::UnsupportedDiagram { header }) => {
+            code_card(code, Some(format!("Diagramme vom Typ „{header}“ zeichnet Zack hier nicht. Der Quelltext bleibt erhalten.")))
+                .key("wiki-mermaid-source")
+        }
+        Err(error) => code_card(code, Some(format!("Das Diagramm lässt sich nicht zeichnen: {error}"))).key("wiki-mermaid-source"),
+    }
+}
+
+fn artifact() -> El {
+    tile(row().key("wiki-artifact").w_full().padding(16.0).gap(14.0).center_y().radius(18.0))
+        .child(
+            el().size(40.0, 40.0)
+                .radius(12.0)
+                .center()
+                .conic_gradient([0.5, 0.5], 210f32.to_radians(), schimmer_stops())
+                .child(el().size(37.0, 37.0).radius(11.0).fill(ink()).center().child(icon(&icons::BOARD, 18.0, text_1()))),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(label("HTML-Artefakt", STRONG, text_1()))
+                .child(label("Interaktive Seiten laufen im Browser.", META, text_3()).wrap()),
+        )
+        .child(ghost("doc-open-browser", "Im Browser öffnen", Some(&icons::EXTERNAL), State::open_in_browser))
+}
+
+fn file_id(src: &str) -> Option<&str> {
+    src.strip_prefix(FILES).map(|id| id.split(['?', '#']).next().unwrap_or(id)).filter(|id| !id.is_empty())
+}
+
+fn image(state: &State, alt: &str, src: &str) -> El {
+    let Some(id) = file_id(src) else {
+        // An image from elsewhere: a link to it.
+        return rich(&format!("[{}]({src})", if alt.is_empty() { "Bild" } else { alt }), LEDE, text_2());
+    };
+    let open = id.to_string();
+    match state.wiki.image(id) {
+        Some(crate::wiki::Image::Ready(picture)) if picture.is_ready() => {
+            let [w, h] = picture.size().unwrap_or([1, 1]);
+            let ratio = w.max(1) as f32 / h.max(1) as f32;
+            col().w_full().items_start().child(
+                el().key(format!("wiki-image-{id}"))
+                    .role("button")
+                    .label(if alt.is_empty() { "Bild öffnen" } else { alt })
+                    .help("Öffnen")
+                    .focusable(true)
+                    .press_on_return()
+                    .w_full()
+                    .max_w(w as f32)
+                    .aspect_ratio(ratio)
+                    .radius(14.0)
+                    .clip_rounded(14.0)
+                    .pixels_fit(picture.pixels(), rune::SurfaceFit::Fit)
+                    .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                    .on_press_tx(move |s: &mut State, tx| s.wiki_open_file(&open, tx)),
+            )
+        }
+        Some(crate::wiki::Image::Ready(picture)) if picture.error().is_some() => file_card(alt, src, Some("Dieses Bildformat zeigt Zack hier nicht an.")),
+        Some(crate::wiki::Image::Failed(message)) => file_card(alt, src, Some(message)),
+        _ => tile(
+            row()
+                .key(format!("wiki-image-{id}"))
+                .w_full()
+                .h(120.0)
+                .radius(14.0)
+                .center(),
+        )
+        .child(label("Bild wird geladen …", META, text_3())),
+    }
+}
+
+fn file_card(name: &str, src: &str, note: Option<&str>) -> El {
+    let id = file_id(src).unwrap_or_default().to_string();
+    let name = if name.is_empty() { "Datei".to_string() } else { name.to_string() };
+    let (open, save, keep) = (id.clone(), id.clone(), name.clone());
+    tile(row().key(format!("wiki-file-{id}")).w_full().min_h(56.0).px(14.0).py(10.0).gap(12.0).center_y().radius(16.0))
+        .child(icon(&icons::LINK, 16.0, text_2()))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(label(&name, STRONG, text_1()).truncate())
+                .children(note.map(|n| label(n, META, text_3()).wrap())),
+        )
+        .child(ghost(&format!("wiki-file-open-{id}"), "Öffnen", None, move |s: &mut State, tx| s.wiki_open_file(&open, tx)))
+        .child(ghost(&format!("wiki-file-save-{id}"), "Speichern …", None, move |s: &mut State, tx| s.wiki_save_file(&save, &keep, tx)))
+}
+
+fn check_box(done: bool, line: usize, interactive: bool) -> El {
+    let mut box_ = if done {
+        el().size(16.0, 16.0)
+            .radius(5.0)
+            .center()
+            .gradient(hex("#ffffff"), hex("#b3bdd0"))
+            .shadow(0.0, 8.0, hex("#9fc0ff").alpha(0.5))
+            .child(icon(&icons::CHECK, 11.0, on_chrome()))
+    } else {
+        el().size(16.0, 16.0).radius(5.0).border(1.4, Color::WHITE.alpha(0.45))
+    };
+    if interactive {
+        box_ = box_
+            .key(format!("wiki-check-{line}"))
+            .role("checkbox")
+            .label(if done { "Erledigt" } else { "Offen" })
+            .checked(done)
+            .focusable(true)
+            .press_on_return()
+            .hover_border(line_strong())
+            .focus_ring(2.0, 2.0, strom().alpha(0.7))
+            .press_scale(0.9)
+            .on_press_tx(move |s: &mut State, tx| s.wiki_check(line, tx));
+    }
+    box_
+}
+
+fn table(rows: &[Vec<String>]) -> El {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut table = col().w_full().radius(14.0).border(1.0, line_strong()).clip_rounded(14.0);
+    for (index, cells) in rows.iter().enumerate() {
+        let mut line_ = row()
+            .w_full()
+            .min_h(40.0)
+            .items_stretch()
+            .fill(if index == 0 { Color::WHITE.alpha(0.07) } else { Color::TRANSPARENT });
+        if index > 0 {
+            line_ = line_.border_sides([1.0, 0.0, 0.0, 0.0], line());
+        }
+        for column in 0..columns {
+            let text = cells.get(column).map_or("", String::as_str);
+            let mut cell = col().grow(1.0).w(0.0).min_w(0.0).px(12.0).py(9.0).justify_center();
+            if column > 0 {
+                cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], line());
             }
+            line_ = line_.child(cell.child(rich(text, if index == 0 { META_STRONG } else { BODY }, if index == 0 { text_1() } else { text_2() })));
+        }
+        table = table.child(line_);
+    }
+    table
+}
+
+fn render_blocks(state: &State, parsed: Vec<Block>, interactive: bool) -> Vec<El> {
+    parsed
+        .into_iter()
+        .map(|block| match block {
             Block::Heading(level, text) => {
                 let font = match level {
                     1 => H1,
                     2 => H2,
                     _ => H3,
                 };
-                rich(text, font, text_1()).pt(if level <= 2 { 14.0 } else { 6.0 })
+                rich(&text, font, text_1()).pt(if level <= 2 { 14.0 } else { 6.0 })
             }
             Block::Paragraph(text) => rich(&text, LEDE, text_2()),
-            Block::Bullet(text, None, indent) => {
-                marker(el().size(5.0, 5.0).radius(3.0).fill(text_2()), rich(text, LEDE, text_2()), indent)
+            Block::Item(depth, Item::Bullet, text, _) => {
+                let dot = if depth % 2 == 0 { el().size(5.0, 5.0).radius(3.0).fill(text_2()) } else { el().size(6.0, 6.0).radius(3.0).border(1.2, text_2()) };
+                marker(dot, rich(&text, LEDE, text_2()), depth)
             }
-            Block::Bullet(text, Some(done), indent) => {
-                let box_ = if done {
-                    el().size(16.0, 16.0)
-                        .radius(5.0)
-                        .center()
-                        .gradient(hex("#ffffff"), hex("#b3bdd0"))
-                        .shadow(0.0, 8.0, hex("#9fc0ff").alpha(0.5))
-                        .child(icon(&icons::CHECK, 11.0, on_chrome()))
-                } else {
-                    el().size(16.0, 16.0).radius(5.0).border(1.4, Color::WHITE.alpha(0.45))
-                };
+            Block::Item(depth, Item::Check(done), text, line) => {
                 let body = if done {
-                    let (content, ..) = inline(text, text_3());
-                    rune::text(&content)
-                        .font(LEDE)
-                        .color(text_3())
-                        .strike(0, content.len(), Some(text_3()))
-                        .w_full()
-                        .wrap()
+                    let (content, ..) = inline(&text);
+                    rune::text(&content).font(LEDE).color(text_3()).strike(0, content.len(), Some(text_3())).w_full().wrap()
                 } else {
-                    rich(text, LEDE, text_1())
+                    rich(&text, LEDE, text_1())
                 };
-                marker(box_, body, indent)
+                marker(check_box(done, line, interactive), body, depth)
             }
-            Block::Numbered(number, text) => {
-                marker(label(format!("{number}."), META_STRONG, text_3()), rich(text, LEDE, text_2()), 0)
-            }
-            Block::Quote(text) => rich(&text, LEDE, text_1())
+            Block::Item(depth, Item::Number(number), text, _) => marker(label(format!("{number}."), META_STRONG, text_3()), rich(&text, LEDE, text_2()), depth),
+            Block::Quote(inner) => col()
+                .w_full()
+                .gap(10.0)
                 .pl(16.0)
-                .border_sides([0.0, 0.0, 0.0, 2.0], strom()),
-            Block::Rule => el().w_full().h(1.0).fill(line()),
-            Block::Code(lang, _) if lang == "mermaid" || lang.split_whitespace().any(|w| w == "artifact") => {
-                let (title, lede) = if lang == "mermaid" {
-                    ("Diagramm", "Diagramme zeichnet Zack im Browser.")
-                } else {
-                    ("HTML-Artefakt", "Interaktive Seiten laufen im Browser.")
-                };
-                tile(row().w_full().padding(16.0).gap(14.0).center_y().radius(18.0))
-                    .child(
-                        el().size(40.0, 40.0)
-                            .radius(12.0)
-                            .center()
-                            .conic_gradient([0.5, 0.5], 210f32.to_radians(), schimmer_stops())
-                            .child(el().size(37.0, 37.0).radius(11.0).fill(ink()).center().child(icon(&icons::BOARD, 18.0, text_1()))),
-                    )
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .child(label(title, STRONG, text_1()))
-                            .child(label(lede, META, text_3())),
-                    )
-                    .child(ghost("doc-open-browser", "Im Browser öffnen", Some(&icons::EXTERNAL), State::open_in_browser))
-            }
-            Block::Code(_, code) => well(
-                col()
-                    .w_full()
-                    .padding(14.0)
-                    .radius(14.0)
-                    .child(label(code, CODE, text_1()).w_full().wrap_anywhere().selectable(true)),
-            ),
-            Block::Table(rows) => {
-                let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-                let mut table = col()
-                    .w_full()
-                    .radius(14.0)
-                    .border(1.0, line_strong())
-                    .clip_rounded(14.0);
-                for (index, cells) in rows.iter().enumerate() {
-                    let mut line_ = row()
-                        .w_full()
-                        .min_h(40.0)
-                        .center_y()
-                        .fill(if index == 0 { Color::WHITE.alpha(0.07) } else { Color::TRANSPARENT });
-                    if index > 0 {
-                        line_ = line_.border_sides([1.0, 0.0, 0.0, 0.0], line());
-                    }
-                    for column in 0..columns {
-                        let text = cells.get(column).map_or("", String::as_str);
-                        line_ = line_.child(
-                            col()
-                                .grow(1.0)
-                                .w(0.0)
-                                .min_w(0.0)
-                                .px(14.0)
-                                .py(9.0)
-                                .child(rich(text, if index == 0 { META_STRONG } else { BODY }, if index == 0 { text_1() } else { text_2() })),
-                        );
-                    }
-                    table = table.child(line_);
-                }
-                table
-            }
-        };
-        page = page.child(element);
+                .border_sides([0.0, 0.0, 0.0, 2.0], strom())
+                .children(render_blocks(state, inner, false)),
+            Block::Rule => el().w_full().h(1.0).my(6.0).fill(line()),
+            Block::Code(info, code) if info.split_whitespace().next() == Some("mermaid") => mermaid(&code),
+            Block::Code(info, _) if info.split_whitespace().any(|w| w == "artifact") => artifact(),
+            Block::Code(_, code) => code_card(&code, None),
+            Block::Table(rows) => table(&rows),
+            Block::Image(alt, src) => image(state, &alt, &src),
+            Block::File(name, src) => file_card(&name, &src, None),
+        })
+        .collect()
+}
+
+/// A page body. `interactive` makes checklist boxes toggle (and save) the open page.
+pub fn render(state: &State, source: &str, interactive: bool) -> El {
+    col().key("doc").w_full().gap(14.0).children(render_blocks(state, blocks(source), interactive))
+}
+
+/// A read-only document under its title; a first `# Title` that repeats it is not shown twice.
+pub fn render_titled(state: &State, source: &str, title: &str) -> El {
+    let mut parsed = blocks(source);
+    if let Some(index) = parsed.iter().position(|block| matches!(block, Block::Heading(1, text) if text == title)) {
+        parsed.remove(index);
     }
-    let _ = state;
-    page
+    col()
+        .key("doc")
+        .w_full()
+        .gap(14.0)
+        .pt(6.0)
+        .child(label(title, H1, text_1()).w_full().wrap().pb(6.0))
+        .children(render_blocks(state, parsed, false))
 }
 
 #[cfg(test)]
@@ -347,19 +642,45 @@ mod tests {
     fn parses_the_blocks_the_wiki_uses() {
         let source = "# Titel\n\nEin **fetter** Satz mit [Link](/wiki/a).\n\n- [x] fertig\n- offen\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```mermaid\ngraph LR\n```\n\n```html artifact\n<p>x</p>\n```\n";
         let parsed = blocks(source);
-        assert!(matches!(parsed[0], Block::Heading(1, "Titel")));
-        assert!(matches!(parsed[2], Block::Bullet("fertig", Some(true), 0)));
+        assert_eq!(parsed[0], Block::Heading(1, "Titel".into()));
+        assert_eq!(parsed[2], Block::Item(0, Item::Check(true), "fertig".into(), 4));
         assert!(matches!(&parsed[4], Block::Table(rows) if rows.len() == 2));
-        assert!(matches!(parsed[5], Block::Code("mermaid", _)));
-        assert!(matches!(parsed[6], Block::Code("html artifact", _)));
-        let (text, spans, links) = inline("Ein **fetter** Satz mit [Link](/wiki/a).", text_1());
+        assert!(matches!(&parsed[5], Block::Code(info, _) if info == "mermaid"));
+        assert!(matches!(&parsed[6], Block::Code(info, _) if info == "html artifact"));
+        let (text, spans, links, _) = inline("Ein **fetter** Satz mit [Link](/wiki/a).");
         assert_eq!(text, "Ein fetter Satz mit Link.");
         assert_eq!(spans.len(), 2);
         assert_eq!(links[0].1, "/wiki/a");
         // German text: segments that start with a multibyte character.
-        let (text, spans, _) = inline("Überblick: **Fett**–weiter, *kursiv*ä und `Code`ß", text_1());
+        let (text, spans, ..) = inline("Überblick: **Fett**–weiter, *kursiv*ä und `Code`ß");
         assert_eq!(text, "Überblick: Fett–weiter, kursivä und Codeß");
         assert_eq!(spans.len(), 3);
         assert!(blocks("Überblick\n\n- Ärzte").len() == 2);
+    }
+
+    #[test]
+    fn nests_lists_as_the_web_writes_them() {
+        // Bullets nest by two spaces, numbered lists by three.
+        let parsed = blocks("1. Eins\n   - innen\n     weiter\n2. Zwei\n   1. tief\n- [ ] a\n  - [x] b");
+        assert_eq!(parsed[0], Block::Item(0, Item::Number("1".into()), "Eins".into(), 0));
+        assert_eq!(parsed[1], Block::Item(1, Item::Bullet, "innen weiter".into(), 1));
+        assert_eq!(parsed[2], Block::Item(0, Item::Number("2".into()), "Zwei".into(), 3));
+        assert_eq!(parsed[3], Block::Item(1, Item::Number("1".into()), "tief".into(), 4));
+        assert_eq!(parsed[4], Block::Item(0, Item::Check(false), "a".into(), 5));
+        assert_eq!(parsed[5], Block::Item(1, Item::Check(true), "b".into(), 6));
+    }
+
+    #[test]
+    fn reads_tables_fences_images_and_files() {
+        let parsed = blocks("| Zack   | alle | Aufgaben \\| Wiki |\n| --- | --- | --- |\n| a<br>b | | x |\n\n````md\n```\ninnen\n```\n````\n\n![Skizze](/api/v1/files/f1)\n\n[Plan \\[v2\\].pdf](/api/v1/files/f2)\n\n> Zitat mit [Link](/wiki/a)\n> - Punkt");
+        assert_eq!(parsed[0], Block::Table(vec![vec!["Zack".into(), "alle".into(), "Aufgaben \\| Wiki".into()], vec!["a\nb".into(), "".into(), "x".into()]]));
+        assert_eq!(parsed[1], Block::Code("md".into(), "```\ninnen\n```".into()));
+        assert_eq!(parsed[2], Block::Image("Skizze".into(), "/api/v1/files/f1".into()));
+        assert_eq!(parsed[3], Block::File("Plan [v2].pdf".into(), "/api/v1/files/f2".into()));
+        assert!(matches!(&parsed[4], Block::Quote(inner) if inner.len() == 2));
+        let (text, ..) = inline("Aufgaben \\| Wiki, ~~alt~~ und 2 \\* 3");
+        assert_eq!(text, "Aufgaben | Wiki, alt und 2 * 3");
+        let (text, ..) = inline("snake_case_name");
+        assert_eq!(text, "snake_case_name");
     }
 }

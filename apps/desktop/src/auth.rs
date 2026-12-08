@@ -304,6 +304,7 @@ impl State {
                 self.projects = crate::views::projects::Projects::default();
                 self.timeline = crate::views::timeline::Timeline::default();
                 self.graph = crate::views::graph::Graph::default();
+                self.wiki = crate::wiki::Wiki::default();
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);

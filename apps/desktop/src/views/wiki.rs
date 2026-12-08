@@ -1,94 +1,1365 @@
-//! The wiki: document tree and page.
+//! The wiki, as the web's `WikiLayout`, `WikiHome`, `DocTree`, `DocPage` and `History`: the
+//! document tree (a drawer on narrow windows), the home with recently changed documents, and a
+//! page that is read and edited in place, with versions.
 
 use super::*;
-use super::pages::page;
-use rune::ScrollSpec;
+use crate::wiki::{Drop, Dragged, Page, Status, Zone, edit, model};
+use rune::{Align, DragPayload, KeyEvent, ScrollSpec, Side, TextStyle, auto_grow};
 
-pub fn wiki(state: &State, look: Look) -> El {
-    let mut tree = col()
-        .key("wiki-tree")
-        .w(230.0)
-        .min_w(230.0)
-        .h_full()
-        .gap(2.0)
-        .pt(8.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(label("Seiten", EYEBROW, text_3()).pl(10.0).pb(6.0));
-    let current = match &state.doc {
-        Some(Ok(doc)) => Some(doc.slug.as_str()),
-        _ => None,
-    };
-    match &state.docs {
-        None => tree = tree.child(label("Wird geladen …", META, text_3()).pl(10.0)),
-        Some(Err(error)) => tree = tree.child(label(error.one_line(), META, hex("#ffb59e")).wrap().pl(10.0)),
-        Some(Ok(docs)) => {
-            let roots = docs.iter().filter(|d| {
-                d.parent_id.as_ref().is_none_or(|p| !docs.iter().any(|q| &q.id == p))
-            });
-            for doc in roots {
-                tree = tree.child(doc_item(doc, current, false));
-                for child in docs.iter().filter(|d| !doc.id.is_empty() && d.parent_id.as_deref() == Some(doc.id.as_str())) {
-                    tree = tree.child(doc_item(child, current, true));
-                }
-            }
-        }
+/// Below this window width the tree becomes a drawer (the web's 1024 px breakpoint).
+const WIDE: f32 = 1024.0;
+/// From this window width the editor shows the text and the result side by side.
+const SPLIT: f32 = 1480.0;
+const TREE: f32 = 264.0;
+const ROW: f32 = 32.0;
+/// The Markdown field: monospaced, so the source reads as written (no ligatures).
+const SOURCE: TextStyle = TextStyle::new(14.0, 450.0).lh(22.0).mono();
+
+static MORE: Icon = Icon { name: "zack-more", view: 16.0, body: r#"<g fill="currentColor"><circle cx="3.6" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.4" cy="8" r="1.2"/></g>"# };
+static PEN: Icon = Icon { name: "zack-pen", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 2.8a1.6 1.6 0 0 1 2.3 2.3L5.4 12.6l-3 .8.8-3z"/><path d="m9.4 4 2.3 2.3"/></g>"# };
+
+fn wide(cx: &Cx<State>) -> bool {
+    cx.window_size().0 >= WIDE
+}
+
+/// The body field while a page is open; a spare field otherwise, so an event that arrives
+/// after the page closed has somewhere to land.
+fn body(s: &mut State) -> &mut TextEdit {
+    match &mut s.wiki.page {
+        Some(page) => &mut page.body,
+        None => &mut s.wiki.spare,
     }
-    let page_view = match &state.doc {
-        None => col().child(label("Seite wird geladen …", BODY, text_3())),
-        Some(Err(error)) => col().child(label(error.one_line(), BODY, hex("#ffb59e"))),
-        Some(Ok(doc)) => {
-            let mut meta = row().gap(8.0).center_y().pb(8.0);
-            if let Some(age) = ago(doc.updated_at.as_deref()) {
-                meta = meta.child(label(format!("Zuletzt bearbeitet {age}"), META, text_3()));
-            }
-            super::markdown::render(state, &doc.body_md, &doc.title).child(meta)
-        }
+}
+
+fn title(s: &mut State) -> &mut TextEdit {
+    match &mut s.wiki.page {
+        Some(page) => &mut page.title,
+        None => &mut s.wiki.spare,
+    }
+}
+
+fn new_title(s: &mut State) -> &mut TextEdit {
+    match &mut s.wiki.creating {
+        Some(creating) => &mut creating.title,
+        None => &mut s.wiki.spare,
+    }
+}
+
+pub fn view(state: &State, look: Look, cx: &Cx<State>) -> El {
+    let wide = wide(cx);
+    let content = if let Some(page) = &state.wiki.page {
+        page_view(state, page, look, cx)
+    } else if state.wiki.opening.is_some() {
+        column("wiki-opening", 780.0, col().pt(80.0).items_center().child(label("Wird geladen …", LEDE, text_3())))
+    } else if let Some(slug) = &state.wiki.missing {
+        missing(slug, wide)
+    } else {
+        home(state, look, wide)
     };
-    let reading = col()
-        .key("wiki-page")
+    let mut frame = row().key("wiki").w_full().grow(1.0).min_h(0.0);
+    if wide {
+        frame = frame.child(
+            col()
+                .key("wiki-aside")
+                .w(TREE)
+                .min_w(TREE)
+                .h_full()
+                .pt(6.0)
+                .border_sides([0.0, 1.0, 0.0, 0.0], line())
+                .child(tree(state, look)),
+        );
+    }
+    frame.child(content)
+}
+
+/// A scrolling column for the page, centred at `max` wide.
+fn column(key: &str, max: f32, content: El) -> El {
+    col()
+        .key(key)
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .px(28.0)
-        .pb(96.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(col().w_full().max_w(700.0).child(page_view));
-    let _ = look;
-    page(
-        "wiki",
-        1100.0,
+        .items_center()
+        .child(col().w_full().max_w(max).px(28.0).pb(120.0).child(content))
+}
+
+fn missing(slug: &str, wide: bool) -> El {
+    column(
+        "wiki-missing",
+        780.0,
         col()
             .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(header("Wiki", Some("Was das Team weiß, an einem Ort.".into()), Some(browser_button())))
-            .child(row().w_full().grow(1.0).min_h(0.0).gap(8.0).child(tree).child(reading)),
+            .pt(if wide { 12.0 } else { 0.0 })
+            .gap(14.0)
+            .children((!wide).then(drawer_button))
+            .child(label("Dieses Dokument gibt es nicht.", CARD, text_1()).wrap())
+            .child(label(format!("„{slug}“ wurde archiviert oder nie angelegt."), LEDE, text_2()).wrap())
+            .child(row().child(ghost("wiki-home", "Zur Wiki-Übersicht", Some(&icons::WIKI), |s: &mut State, tx| s.wiki_show(tx)))),
     )
 }
 
-fn doc_item(doc: &crate::api::DocSummary, current: Option<&str>, child: bool) -> El {
-    let active = current == Some(doc.slug.as_str());
-    let slug = doc.slug.clone();
-    let mut item = row()
-        .key(format!("doc-{}", doc.slug))
+fn drawer_button() -> El {
+    round("wiki-drawer", "Dokumente", &icons::WIKI, |s: &mut State, tx| {
+        s.wiki.drawer = true;
+        if let Some(slug) = s.wiki.current().map(str::to_string) {
+            tx.focus(format!("doc-{slug}"), false);
+        }
+    })
+}
+
+// ── Home ─────────────────────────────────────────────────────────────────────────────────────
+
+fn new_button() -> El {
+    row()
+        .key("wiki-new")
         .role("button")
-        .label(&doc.title)
-        .a11y_selected(active)
+        .label("Neues Dokument")
+        .help("Neues Dokument (N)")
         .focusable(true)
         .press_on_return()
-        .w_full()
-        .h(32.0)
-        .pl(if child { 26.0 } else { 10.0 })
+        .h(36.0)
+        .pl(12.0)
         .pr(8.0)
         .gap(8.0)
         .center_y()
+        .radius(999.0)
+        .fill(fill_1())
+        .border(1.0, line())
+        .hover_fill(fill_2())
+        .hover_border(line_strong())
+        .press_scale(0.965)
+        .motion(rune::tok::motion::SNAPPY)
+        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(|s: &mut State, tx| s.wiki_new(tx))
+        .child(icon(&icons::PLUS, 14.0, text_2()))
+        .child(label("Neues Dokument", META_STRONG, text_1()))
+        .child(keycap("N"))
+}
+
+fn home(state: &State, look: Look, wide: bool) -> El {
+    let docs = state.wiki.list();
+    let count = if docs.len() == 1 { "1 Dokument".to_string() } else { format!("{} Dokumente", docs.len()) };
+    let mut page = col()
+        .w_full()
+        .gap(4.0)
+        .child(header("Wiki", Some(count), Some(new_button())).px(0.0));
+    match &state.wiki.docs {
+        None => return column("wiki-home", 824.0, page.child(label("Wird geladen …", LEDE, text_3()).pt(20.0))),
+        Some(Err(error)) => {
+            return column(
+                "wiki-home",
+                824.0,
+                page.child(
+                    col()
+                        .key("wiki-error")
+                        .pt(20.0)
+                        .gap(12.0)
+                        .child(label(error.one_line(), LEDE, text_2()).wrap())
+                        .child(row().child(ghost("wiki-retry", "Nochmal", None, |s: &mut State, tx| s.wiki_load_docs(tx)))),
+                ),
+            );
+        }
+        Some(Ok(_)) => {}
+    }
+    if !wide {
+        // As on a phone: the tree is the home.
+        page = page.child(col().w_full().pt(4.0).child(tree(state, look)));
+        return column("wiki-home", 824.0, page);
+    }
+    if docs.is_empty() {
+        page = page.child(
+            col()
+                .key("wiki-empty")
+                .w_full()
+                .py(56.0)
+                .gap(16.0)
+                .items_center()
+                .child(label("Noch keine Dokumente.", LEDE, text_2()))
+                .child(primary(state, "wiki-first", "Erstes Dokument anlegen", 230.0, |s: &mut State, tx| s.wiki_new(tx))),
+        );
+        return column("wiki-home", 824.0, page);
+    }
+    let mut recent: Vec<&model::DocItem> = docs.iter().collect();
+    recent.sort_by_key(|d| std::cmp::Reverse(model::parse_time(&d.updated_at)));
+    recent.truncate(12);
+    let data = state.model.data.as_ref();
+    let mut grid = col().key("wiki-recent").w_full().gap(12.0);
+    for pair in recent.chunks(2) {
+        let mut line_ = row().w_full().gap(12.0);
+        for doc in pair {
+            line_ = line_.child(recent_tile(doc, data));
+        }
+        if pair.len() == 1 {
+            line_ = line_.child(el().grow(1.0).w(0.0));
+        }
+        grid = grid.child(line_);
+    }
+    page = page.child(label("Zuletzt geändert", EYEBROW, text_2()).pb(6.0)).child(grid);
+    column("wiki-home", 824.0, page)
+}
+
+fn recent_tile(doc: &model::DocItem, data: Option<&crate::api::Snapshot>) -> El {
+    let project = doc.project.as_ref().and_then(|slug| data.and_then(|d| d.projects.iter().find(|p| &p.slug == slug)));
+    let hue = project.map_or(hex("#dfe6f5"), |p| project_hue(data, p));
+    let slug = doc.slug.clone();
+    tile(
+        col()
+            .key(format!("wiki-recent-{}", doc.slug))
+            .role("link")
+            .label(&doc.title)
+            .focusable(true)
+            .press_on_return()
+            .grow(1.0)
+            .w(0.0)
+            .min_w(0.0)
+            .min_h(92.0)
+            .px(18.0)
+            .py(16.0)
+            .gap(12.0)
+            .justify_between()
+            .radius(18.0)
+            .hover_fill(fill_1())
+            .press_scale(0.985)
+            .motion(rune::tok::motion::SNAPPY)
+            .focus_ring(2.0, 2.0, strom().alpha(0.7))
+            .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx)),
+    )
+    .child(label(&doc.title, TITLE, text_1()).w_full().wrap().max_lines(2))
+    .child(
+        row()
+            .w_full()
+            .gap(7.0)
+            .center_y()
+            .child(bead(hue, 7.0))
+            .child(label(project.map_or("Allgemein", |p| p.name.as_str()), META, text_2()).truncate().shrink().min_w(0.0))
+            .child(el().grow(1.0))
+            .children(ago(Some(&doc.updated_at)).map(|age| label(age, META, text_3()))),
+    )
+}
+
+// ── Tree ─────────────────────────────────────────────────────────────────────────────────────
+
+pub fn tree(state: &State, look: Look) -> El {
+    let _ = look;
+    let search = row()
+        .w_full()
+        .px(12.0)
+        .pb(12.0)
+        .gap(6.0)
+        .center_y()
+        .child(
+            well(row().h(36.0).grow(1.0).min_w(0.0).px(12.0).gap(8.0).center_y().radius(999.0))
+                .child(icon(&icons::SEARCH, 14.0, text_2()))
+                .child(
+                    text_input(&state.wiki.search, META)
+                        .key("wiki-search")
+                        .label("Im Wiki suchen")
+                        .single_line()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .color(text_1())
+                        .placeholder("Im Wiki suchen", text_3())
+                        .on_edit(|s: &mut State| &mut s.wiki.search),
+                ),
+        )
+        .child(round("wiki-tree-new", "Neues Dokument", &icons::PLUS, |s: &mut State, tx| s.wiki_new(tx)));
+    let body = if state.wiki.search.text.trim().is_empty() { rows(state) } else { hits(state) };
+    col().key("wiki-tree").w_full().grow(1.0).min_h(0.0).child(search).child(body)
+}
+
+fn hits(state: &State) -> El {
+    let mut list = col()
+        .key("wiki-hits")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(12.0)
+        .pb(24.0)
+        .gap(1.0)
+        .scroll(ScrollSpec { stick_bottom: false });
+    let Some((query, result)) = &state.wiki.hits else { return list };
+    list = list.child(label("Treffer", EYEBROW, text_3()).pl(10.0).pb(4.0));
+    match result {
+        Err(error) => list.child(label(error.one_line(), META, text_3()).wrap().px(10.0)),
+        Ok(hits) if hits.is_empty() => list.child(label(format!("Nichts gefunden für „{query}“."), META, text_3()).wrap().px(10.0).pt(2.0)),
+        Ok(hits) => {
+            for (slug, title) in hits {
+                let active = state.wiki.current() == Some(slug.as_str());
+                let open = slug.clone();
+                let mut item = row()
+                    .key(format!("hit-{slug}"))
+                    .role("link")
+                    .label(title)
+                    .focusable(true)
+                    .press_on_return()
+                    .w_full()
+                    .h(ROW)
+                    .px(10.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(10.0)
+                    .hover_fill(fill_1())
+                    .focus_ring(2.0, 0.0, strom().alpha(0.7))
+                    .on_press_tx(move |s: &mut State, tx| {
+                        s.wiki.search.clear();
+                        s.wiki_open(&open, tx);
+                    })
+                    .child(icon(&icons::WIKI, 14.0, text_3()))
+                    .child(label(title, META, if active { text_1() } else { text_2() }).truncate().shrink().min_w(0.0));
+                if active {
+                    item = lit(item);
+                }
+                list = list.child(item);
+            }
+            list
+        }
+    }
+}
+
+fn creating_row(state: &State, depth: usize) -> El {
+    let Some(creating) = &state.wiki.creating else { return el() };
+    row()
+        .key("wiki-creating")
+        .w_full()
+        .h(ROW)
+        .pl(4.0 + depth as f32 * 14.0)
+        .pr(6.0)
+        .gap(2.0)
+        .center_y()
+        .radius(10.0)
+        .fill(fill_2())
+        .child(el().size(20.0, 20.0).center().child(icon(&icons::WIKI, 12.0, text_3())))
+        .child(
+            text_input(&creating.title, META)
+                .key("wiki-new-title")
+                .label("Titel des neuen Dokuments")
+                .single_line()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(text_1())
+                .placeholder("Titel", text_3())
+                .on_edit(new_title)
+                .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| match event.key {
+                    rune::Key::Enter => {
+                        s.wiki_submit_create(tx);
+                        true
+                    }
+                    rune::Key::Escape => {
+                        s.wiki_cancel_create(tx);
+                        true
+                    }
+                    _ => false,
+                })
+                .on_focus_change(|s: &mut State, focused: bool, tx: &mut Tx| {
+                    // Leaving the field creates the document if it has a title, as on the web.
+                    if !focused && s.wiki.creating.is_some() {
+                        if s.wiki.creating.as_ref().is_some_and(|c| !c.title.text.trim().is_empty()) {
+                            s.wiki_submit_create(tx);
+                        } else {
+                            s.wiki.creating = None;
+                        }
+                    }
+                }),
+        )
+}
+
+fn rows(state: &State) -> El {
+    let sections = state.wiki.sections(state.model.data.as_ref());
+    let collapsed = state.wiki.shown_collapsed();
+    let visible = model::visible_rows(&sections, &collapsed);
+    let current = state.wiki.current();
+    let focused = state.wiki.focused.as_deref().or(current).or(visible.first().map(|r| r.node.doc.slug.as_str()));
+    let mut list = col()
+        .key("wiki-rows")
+        .role("tree")
+        .label("Dokumente")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(12.0)
+        .pb(24.0)
+        .gap(16.0)
+        .scroll(ScrollSpec { stick_bottom: false });
+    if state.wiki.docs.is_none() {
+        return list.child(label("Wird geladen …", META, text_3()).pl(10.0));
+    }
+    let creating = state.wiki.creating.as_ref();
+    let general = sections.iter().any(|s| s.project.is_none());
+    if !general && creating.is_some_and(|c| c.parent.is_none() && c.project.is_none()) {
+        list = list.child(col().w_full().child(creating_row(state, 0)));
+    }
+    for (index, section) in sections.iter().enumerate() {
+        let project = section.project.clone();
+        let section_key = project.clone().unwrap_or_else(|| "__general".into());
+        let dropping = state.wiki.drop == Some(Drop::Section(project.clone()));
+        let (hover_project, drop_project, new_project) = (project.clone(), project.clone(), project.clone());
+        let mut head = row()
+            .key(format!("wiki-section-{section_key}"))
+            .w_full()
+            .h(ROW)
+            .pl(10.0)
+            .pr(4.0)
+            .center_y()
+            .radius(10.0)
+            .hover_group()
+            .on_payload_hover(move |s: &mut State, hover: &rune::PayloadHover, _: &mut Tx| {
+                s.wiki.drop = if hover.left() { None } else { Some(Drop::Section(hover_project.clone())) };
+            })
+            .on_payload_drop_as(move |s: &mut State, dragged: &Dragged, _, tx: &mut Tx| {
+                s.wiki.drop = None;
+                s.wiki_move(&dragged.0, model::Target::Section(drop_project.clone()), tx);
+            })
+            .child(label(&section.label, EYEBROW, text_3()).truncate().grow(1.0).min_w(0.0))
+            .child(
+                el().key(format!("wiki-section-new-{section_key}"))
+                    .role("button")
+                    .label(format!("Neues Dokument in {}", section.label))
+                    .help(format!("Neues Dokument in {}", section.label))
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(8.0)
+                    .hover_fill(Color::WHITE.alpha(0.06))
+                    .group_opacity(0.0, 1.0)
+                    .on_press_tx(move |s: &mut State, tx| s.wiki_start_create(None, new_project.clone(), tx))
+                    .child(icon(&icons::PLUS, 14.0, text_3())),
+            );
+        if dropping {
+            head = head.fill(strom().alpha(0.15));
+        }
+        let mut block = col().key(format!("wiki-block-{section_key}")).w_full().gap(1.0).child(head);
+        if creating.is_some_and(|c| c.parent.is_none() && c.project == section.project) {
+            block = block.child(creating_row(state, 0));
+        }
+        for row_ in visible.iter().filter(|r| r.section == index) {
+            block = block.child(tree_row(state, row_, current, focused, &collapsed));
+            if creating.is_some_and(|c| c.parent.as_deref() == Some(row_.node.doc.slug.as_str())) {
+                block = block.child(creating_row(state, row_.depth + 1));
+            }
+        }
+        list = list.child(block);
+    }
+    if sections.is_empty() && creating.is_none() {
+        list = list.child(label("Noch keine Dokumente.", META, text_3()).pl(10.0).pt(8.0));
+    }
+    list
+}
+
+fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused: Option<&str>, collapsed: &std::collections::HashSet<String>) -> El {
+    let node = row_.node;
+    let doc = &node.doc;
+    let slug = doc.slug.clone();
+    let active = current == Some(doc.slug.as_str());
+    let kids = !node.children.is_empty();
+    let expanded = kids && !collapsed.contains(&doc.id);
+    let zone = match &state.wiki.drop {
+        Some(Drop::Row(s, zone)) if *s == doc.slug => Some(*zone),
+        _ => None,
+    };
+    let indent = row_.depth as f32 * 14.0;
+    let parent = row_.parent.map(|p| p.doc.slug.clone());
+    let (open, hover_slug, drop_slug, drag_slug, add_slug, menu_slug, toggle_id) =
+        (slug.clone(), slug.clone(), slug.clone(), slug.clone(), slug.clone(), slug.clone(), doc.id.clone());
+    let project = doc.project.clone();
+    let mut item = row()
+        .key(format!("doc-{slug}"))
+        .role("treeitem")
+        .label(&doc.title)
+        .a11y_selected(active)
+        
+        .focusable(focused == Some(doc.slug.as_str()))
+        .press_on_return()
+        .w_full()
+        .h(ROW)
+        .pl(4.0 + indent)
+        .pr(4.0)
+        .gap(2.0)
+        .center_y()
         .radius(10.0)
         .hover_fill(fill_1())
-        .on_press_tx(move |s: &mut State, _| s.open_doc(&slug))
-        .child(icon(&icons::WIKI, 14.0, text_3()))
-        .child(label(&doc.title, BODY, if active { text_1() } else { text_2() }).truncate());
+        .hover_group()
+        .focus_ring(2.0, 0.0, strom().alpha(0.7))
+        .on_press_tx(move |s: &mut State, tx| s.wiki_open(&open, tx))
+        .draggable(move |_: &State| Some(DragPayload::new(Dragged(drag_slug.clone()))))
+        .on_payload_hover(move |s: &mut State, hover: &rune::PayloadHover, _: &mut Tx| {
+            s.wiki.drop = match hover.point() {
+                Some(point) if !hover.left() => {
+                    let zone = if point.y < point.h * 0.25 {
+                        Zone::Before
+                    } else if point.y > point.h * 0.75 {
+                        Zone::After
+                    } else {
+                        Zone::Inside
+                    };
+                    Some(Drop::Row(hover_slug.clone(), zone))
+                }
+                _ => None,
+            };
+        })
+        .on_payload_drop_as(move |s: &mut State, dragged: &Dragged, point: rune::PointerEvent, tx: &mut Tx| {
+            s.wiki.drop = None;
+            let target = if point.y < point.h * 0.25 {
+                model::Target::Before { sibling: drop_slug.clone(), parent: parent.clone() }
+            } else if point.y > point.h * 0.75 {
+                model::Target::After { sibling: drop_slug.clone(), parent: parent.clone() }
+            } else {
+                model::Target::Inside(drop_slug.clone())
+            };
+            if dragged.0 != drop_slug {
+                s.wiki_move(&dragged.0, target, tx);
+            }
+        });
+    let chevron = if kids {
+        el().key(format!("doc-toggle-{slug}"))
+            .role("button")
+            .label(if expanded { "Zuklappen" } else { "Aufklappen" })
+            .size(20.0, 20.0)
+            .center()
+            .radius(6.0)
+            .hover_fill(Color::WHITE.alpha(0.08))
+            .on_press_tx(move |s: &mut State, _| s.wiki_toggle(&toggle_id, None))
+            .child(icon(&icons::CHEVRON, 12.0, text_3()).rotate(if expanded { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+    } else {
+        el().size(20.0, 20.0)
+    };
+    item = item
+        .child(chevron)
+        .child(
+            label(&doc.title, if active { META_STRONG } else { META }, if active { text_1() } else { text_2() })
+                .truncate()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .pl(2.0),
+        )
+        .child(
+            row()
+                .gap(0.0)
+                .group_opacity(if state.wiki.menu.as_deref() == Some(doc.slug.as_str()) { 1.0 } else { 0.0 }, 1.0)
+                .child(
+                    el().key(format!("doc-add-{slug}"))
+                        .role("button")
+                        .label(format!("Unterdokument in „{}“", doc.title))
+                        .help("Unterdokument")
+                        .size(24.0, 24.0)
+                        .center()
+                        .radius(8.0)
+                        .hover_fill(Color::WHITE.alpha(0.08))
+                        .on_press_tx(move |s: &mut State, tx| s.wiki_start_create(Some(add_slug.clone()), None, tx))
+                        .child(icon(&icons::PLUS, 14.0, text_3())),
+                )
+                .child(
+                    el().key(format!("doc-menu-{slug}"))
+                        .role("button")
+                        .label(format!("Aktionen für „{}“", doc.title))
+                        .help("Mehr")
+                        .size(24.0, 24.0)
+                        .center()
+                        .radius(8.0)
+                        .hover_fill(Color::WHITE.alpha(0.08))
+                        .on_press_tx(move |s: &mut State, _| {
+                            s.wiki.menu = if s.wiki.menu.as_deref() == Some(menu_slug.as_str()) { None } else { Some(menu_slug.clone()) };
+                        })
+                        .child(icon(&MORE, 14.0, text_3())),
+                ),
+        );
+    let _ = project;
+    if kids {
+        item = item.expanded(expanded);
+    }
     if active {
-        item = lit(item.fill(Color::WHITE.alpha(0.06)));
+        item = lit(item);
+    }
+    match zone {
+        Some(Zone::Inside) => item.fill(strom().alpha(0.15)).border(1.5, strom().alpha(0.6)),
+        Some(zone) => {
+            let line_ = el().h(2.0).radius(1.0).fill(strom()).pin(Some(10.0 + indent), if zone == Zone::Before { Some(-1.0) } else { None }, Some(4.0), if zone == Zone::After { Some(-1.0) } else { None });
+            item.child(line_)
+        }
+        None => item,
+    }
+}
+
+// ── Page ─────────────────────────────────────────────────────────────────────────────────────
+
+fn status(page: &Page) -> El {
+    if page.uploads > 0 {
+        return label("Lädt hoch …", META, text_3()).key("wiki-status");
+    }
+    match page.status {
+        Status::Error => row()
+            .key("wiki-status")
+            .gap(8.0)
+            .center_y()
+            .child(label("Nicht gespeichert", META, glut()))
+            .child(
+                label("Nochmal", META_STRONG, text_1())
+                    .key("wiki-retry-save")
+                    .role("button")
+                    .label("Nochmal speichern")
+                    .focusable(true)
+                    .press_on_return()
+                    .px(6.0)
+                    .radius(6.0)
+                    .hover_fill(fill_2())
+                    .on_press_tx(|s: &mut State, tx| {
+                        if let Some(page) = &mut s.wiki.page {
+                            page.status = Status::Dirty;
+                        }
+                        s.wiki_save(tx);
+                    }),
+            ),
+        Status::Saving | Status::Dirty => label("Speichert …", META, text_2()).key("wiki-status"),
+        Status::Saved => label("Gespeichert", META, text_2()).key("wiki-status"),
+        Status::Idle | Status::Conflict => el(),
+    }
+}
+
+fn top_bar(state: &State, page: &Page, wide: bool) -> El {
+    let data = state.model.data.as_ref();
+    let project = page.doc.project_id.as_ref().and_then(|id| data.and_then(|d| d.projects.iter().find(|p| &p.id == id)));
+    let mut trail = row().key("wiki-trail").role("navigation").label("Pfad").grow(1.0).min_w(0.0).gap(6.0).center_y().child(
+        row()
+            .key("wiki-project")
+            .role("button")
+            .label("Projekt wählen")
+            .focusable(true)
+            .press_on_return()
+            .h(32.0)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(999.0)
+            .shrink()
+            .min_w(0.0)
+            .hover_fill(fill_2())
+            .focus_ring(2.0, 2.0, strom().alpha(0.7))
+            .on_press_tx(|s: &mut State, _| {
+                s.wiki.project_menu = !s.wiki.project_menu;
+                s.wiki.page_menu = false;
+            })
+            .child(icon(&icons::FOLDER, 14.0, text_2()))
+            .child(label(project.map_or("Allgemein", |p| p.name.as_str()), META_STRONG, text_2()).truncate().shrink().min_w(0.0)),
+    );
+    for parent in model::ancestors(state.wiki.list(), page.doc.parent_id.as_deref()) {
+        let slug = parent.slug.clone();
+        trail = trail.child(label("/", META, text_3())).child(
+            label(&parent.title, META_STRONG, text_2())
+                .key(format!("wiki-crumb-{}", parent.slug))
+                .role("link")
+                .label(&parent.title)
+                .focusable(true)
+                .press_on_return()
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .radius(4.0)
+                .px(4.0).hover_fill(fill_2())
+                .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx)),
+        );
+    }
+    let edit_button = if page.preview.is_some() {
+        el()
+    } else if page.editing {
+        ghost("wiki-done", "Fertig", Some(&icons::CHECK), |s: &mut State, tx| s.wiki_edit(false, tx))
+    } else {
+        ghost("wiki-edit", "Bearbeiten", Some(&PEN), |s: &mut State, tx| s.wiki_edit(true, tx))
+    };
+    row()
+        .key("wiki-bar")
+        .w_full()
+        .h(56.0)
+        .pt(4.0)
+        .gap(8.0)
+        .center_y()
+        .children((!wide).then(drawer_button))
+        .child(trail)
+        .child(status(page))
+        .child(edit_button)
+        .child(round("wiki-versions-open", "Versionen", &icons::HISTORY, |s: &mut State, tx| s.wiki_history(tx)))
+        .child(round("wiki-more", "Mehr", &MORE, |s: &mut State, _| {
+            s.wiki.page_menu = !s.wiki.page_menu;
+            s.wiki.project_menu = false;
+        }))
+}
+
+fn banner(key: &str, text: El, actions: El, warn: bool) -> El {
+    let base = row()
+        .key(key)
+        .role(if warn { "alert" } else { "status" })
+        .w_full()
+        .mt(8.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(12.0)
+        .center_y()
+        .flex_wrap()
+        .radius(16.0);
+    let base = if warn { base.fill(bernstein().alpha(0.1)).border(1.0, bernstein().alpha(0.38)) } else { tile(base) };
+    base.child(text.grow(1.0).min_w(220.0).shrink()).child(row().gap(6.0).child(actions))
+}
+
+fn actor_name(state: &State, id: Option<&str>, handle: Option<&str>) -> Option<String> {
+    let data = state.model.data.as_ref()?;
+    data.actor(id, handle).map(|a| a.name.clone())
+}
+
+fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
+    let wide = wide(cx);
+    let split = page.editing && cx.window_size().0 >= SPLIT;
+    let mut content = col().key("wiki-article").w_full().child(top_bar(state, page, wide));
+    if let Some(theirs) = &page.conflict {
+        let who = actor_name(state, theirs.updated_by.as_deref(), None).unwrap_or_else(|| "Jemand".into());
+        content = content.child(banner(
+            "wiki-conflict",
+            label(format!("{who} hat das Dokument geändert, während du geschrieben hast."), META, text_1()).wrap(),
+            row()
+                .gap(6.0)
+                .child(ghost("wiki-take-theirs", "Neue Fassung laden", None, |s: &mut State, _| s.wiki_take_theirs()))
+                .child(ghost("wiki-keep-mine", "Meine behalten", None, |s: &mut State, tx| s.wiki_keep_mine(tx))),
+            true,
+        ));
+    }
+    if let Some((version, body)) = &page.preview {
+        let who = actor_name(state, None, Some(&version.actor));
+        let mut text = format!("Fassung vom {}", model::edited_at(&version.at));
+        if let Some(who) = who {
+            text.push_str(&format!(" von {who}"));
+        }
+        let restore = version.id.clone();
+        let busy = page.restoring;
+        content = content
+            .child(banner(
+                "wiki-preview",
+                label(text, META, text_1()).wrap(),
+                row()
+                    .gap(6.0)
+                    .child(ghost("wiki-restore", if busy { "Stellt her …" } else { "Diese Fassung wiederherstellen" }, None, move |s: &mut State, tx| {
+                        if !s.wiki.page.as_ref().is_some_and(|p| p.restoring) {
+                            s.wiki_restore(restore.clone(), tx);
+                        }
+                    }))
+                    .child(ghost("wiki-preview-back", "Zurück", None, |s: &mut State, _| {
+                        if let Some(page) = s.wiki.page.as_mut().filter(|p| !p.restoring) {
+                            page.preview = None;
+                        }
+                    })),
+                false,
+            ))
+            .child(label(if version.title.is_empty() { "Ohne Titel" } else { &version.title }, PAGE, text_1()).w_full().wrap().pt(20.0).pb(20.0))
+            .child(super::markdown::render(state, body, false).key("wiki-preview-body"));
+        return column("wiki-page", 780.0, content);
+    }
+    let author = actor_name(state, page.doc.updated_by.as_deref(), None);
+    let mut meta = "Zuletzt geändert".to_string();
+    if let Some(author) = author {
+        meta.push_str(&format!(" von {author}"));
+    }
+    meta.push_str(&format!(" am {}", model::edited_at(&page.doc.updated_at)));
+    content = content.child(
+        col()
+            .w_full()
+            .pt(20.0)
+            .pb(20.0)
+            .gap(8.0)
+            .child(
+                text_input(&page.title, PAGE)
+                    .key("wiki-title")
+                    .label("Titel")
+                    .single_line()
+                    .w_full()
+                    .color(text_1())
+                    .placeholder("Ohne Titel", text_3())
+                    .on_edit(title)
+                    .on_input_change(|s: &mut State, tx: &mut Tx| s.wiki_changed(tx))
+                    .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
+                        if matches!(event.key, rune::Key::Enter | rune::Key::Down) && !event.mods.shift {
+                            if let Some(page) = &mut s.wiki.page {
+                                page.editing = true;
+                                page.body.set_caret(0);
+                            }
+                            tx.focus("wiki-body", true);
+                            return true;
+                        }
+                        false
+                    })
+                    .on_focus_change(|s: &mut State, focused: bool, tx: &mut Tx| {
+                        if !focused {
+                            s.wiki_flush(tx);
+                        }
+                    }),
+            )
+            .child(label(meta, META, text_2()).wrap()),
+    );
+    let body = if page.editing { editor(state, page, split) } else { reading(state, page) };
+    let content = content.child(body);
+    let mut frame = column("wiki-page", if split { 1320.0 } else { 780.0 }, content)
+        .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], tx: &mut Tx| s.wiki_upload_paths(paths, tx))
+        .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| s.wiki.file_hover = over);
+    if state.wiki.file_hover {
+        frame = frame.child(
+            el().pin(Some(12.0), Some(12.0), Some(12.0), Some(12.0))
+                .radius(22.0)
+                .border(1.5, strom().alpha(0.6))
+                .fill(strom().alpha(0.06))
+                .center()
+                .child(float(row().px(16.0).py(10.0).radius(999.0), look.blur).child(label("Loslassen zum Einfügen", META_STRONG, text_1()))),
+        );
+    }
+    frame
+}
+
+fn reading(state: &State, page: &Page) -> El {
+    if page.body.text.trim().is_empty() {
+        return col()
+            .key("wiki-blank")
+            .w_full()
+            .min_h(240.0)
+            .pt(8.0)
+            .gap(12.0)
+            .role("button")
+            .label("Bearbeiten")
+            .on_press_tx(|s: &mut State, tx| s.wiki_edit(true, tx))
+            .child(label("Noch leer. Drück E oder „Bearbeiten“, um zu schreiben.", LEDE, text_3()).wrap());
+    }
+    super::markdown::render(state, &page.body.text, true).min_h(240.0)
+}
+
+fn tool(key: String, caption: &str, glyph: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    el().key(key)
+        .role("button")
+        .label(caption)
+        .help(caption)
+        .h(30.0)
+        .min_w(30.0)
+        .px(8.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(fill_2())
+        .press_scale(0.94)
+        .motion(rune::tok::motion::SNAPPY)
+        .on_press_tx(press)
+        .child(label(glyph, META_STRONG, text_2()))
+}
+
+fn toolbar() -> El {
+    let mut bar = row()
+        .key("wiki-toolbar")
+        .role("toolbar")
+        .label("Blöcke")
+        .w_full()
+        .gap(2.0)
+        .flex_wrap()
+        .center_y()
+        .pb(8.0);
+    for (key, caption, glyph) in [("bold", "Fett (Mod+B)", "B"), ("italic", "Kursiv (Mod+I)", "I"), ("link", "Link (Mod+Shift+K)", "Link")] {
+        let mark = match key {
+            "bold" => "**",
+            "italic" => "*",
+            _ => "link",
+        };
+        bar = bar.child(tool(format!("wiki-tool-{key}"), caption, glyph, move |s: &mut State, tx| s.wiki_mark(mark, tx)));
+    }
+    bar = bar.child(el().w(1.0).h(18.0).mx(4.0).fill(line()));
+    for (index, item) in edit::SLASH.iter().enumerate() {
+        let block = item.block;
+        bar = bar.child(tool(format!("wiki-tool-{index}"), item.title, item.glyph, move |s: &mut State, tx| s.wiki_block(block, tx)));
+    }
+    bar
+}
+
+fn editor(state: &State, page: &Page, split: bool) -> El {
+    let field = auto_grow(
+        text_input(&page.body, SOURCE)
+            .key("wiki-body")
+            .label("Text")
+            .w_full()
+            .padding(16.0)
+            .radius(14.0)
+            .color(text_1())
+            .placeholder("Schreib los. / öffnet die Blöcke.", text_3())
+            .on_edit(body)
+            .on_input_change(|s: &mut State, tx: &mut Tx| s.wiki_changed(tx))
+            .on_input_selection(|s: &mut State, tx: &mut Tx| s.wiki_selection(tx))
+            .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| s.wiki_body_key(event, tx))
+            .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, tx: &mut Tx| s.wiki_paste(content, tx))
+            .on_focus_change(|s: &mut State, focused: bool, tx: &mut Tx| {
+                if !focused {
+                    if let Some(page) = &mut s.wiki.page {
+                        page.slash = None;
+                    }
+                    s.wiki_flush(tx);
+                }
+            }),
+        18,
+        100_000,
+    );
+    let field = well(field.w_full());
+    let preview = || {
+        col()
+            .key("wiki-result")
+            .w_full()
+            .min_h(240.0)
+            .child(if page.body.text.trim().is_empty() { label("Hier erscheint, was du schreibst.", LEDE, text_3()) } else { super::markdown::render(state, &page.body.text, true) })
+    };
+    let mut out = col().key("wiki-editor").w_full().child(toolbar());
+    if split {
+        out = out.child(
+            row()
+                .w_full()
+                .gap(28.0)
+                .items_start()
+                .child(col().grow(1.0).w(0.0).min_w(0.0).child(field))
+                .child(col().grow(1.0).w(0.0).min_w(0.0).pt(6.0).child(preview())),
+        );
+    } else {
+        let tab = |key: &str, caption: &str, on: bool, show: bool| {
+            let mut tab = row()
+                .key(key)
+                .role("tab")
+                .label(caption)
+                .a11y_selected(on)
+                .focusable(true)
+                .press_on_return()
+                .h(30.0)
+                .px(12.0)
+                .center_y()
+                .radius(999.0)
+                .hover_fill(fill_1())
+                .on_press_tx(move |s: &mut State, tx| {
+                    if let Some(page) = &mut s.wiki.page {
+                        page.showing_preview = show;
+                    }
+                    if !show {
+                        tx.focus("wiki-body", true);
+                    }
+                })
+                .child(label(caption, META_STRONG, if on { text_1() } else { text_2() }));
+            if on {
+                tab = lit(tab);
+            }
+            tab
+        };
+        out = out
+            .child(
+                row()
+                    .key("wiki-tabs")
+                    .role("tablist")
+                    .gap(4.0)
+                    .pb(10.0)
+                    .child(tab("wiki-tab-write", "Schreiben", !page.showing_preview, false))
+                    .child(tab("wiki-tab-preview", "Vorschau", page.showing_preview, true)),
+            )
+            .child(if page.showing_preview { preview() } else { field });
+    }
+    out
+}
+
+// ── Overlays ─────────────────────────────────────────────────────────────────────────────────
+
+fn menu_item(key: String, caption: &str, glyph: Option<&'static Icon>, danger: bool, enabled: bool, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let color = if !enabled {
+        text_3()
+    } else if danger {
+        glut()
+    } else {
+        text_1()
+    };
+    let mut item = row()
+        .key(key)
+        .role("menuitem")
+        .label(caption)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(10.0)
+        .children(glyph.map(|g| icon(g, 14.0, if danger { glut() } else { text_2() })))
+        .child(label(caption, META, color).truncate().grow(1.0).min_w(0.0));
+    if enabled {
+        item = item.focusable(true).press_on_return().hover_fill(fill_2()).focus_ring(2.0, 0.0, strom().alpha(0.7)).on_press_tx(press);
     }
     item
+}
+
+fn separator() -> El {
+    el().w_full().h(1.0).my(4.0).fill(line())
+}
+
+fn menu(key: &str, anchor: String, look: Look, items: Vec<El>) -> El {
+    float(
+        col()
+            .key(key)
+            .role("menu")
+            .w(240.0)
+            .padding(6.0)
+            .gap(1.0)
+            .radius(14.0)
+            .anchored(anchor, Side::Bottom, Align::End, 6.0),
+        look.blur,
+    )
+    .children(items)
+}
+
+/// A press anywhere else closes an open menu.
+fn dismiss() -> El {
+    el().key("wiki-menu-dismiss").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press_tx(|s: &mut State, _| {
+        s.wiki.menu = None;
+        s.wiki.page_menu = false;
+        s.wiki.project_menu = false;
+    })
+}
+
+fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
+    let Some(history) = &page.history else { return el() };
+    let mut list = col()
+        .key("wiki-versions")
+        .role("listbox")
+        .label("Versionen")
+        .focusable(true)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(12.0)
+        .py(12.0)
+        .gap(2.0)
+        .scroll(ScrollSpec { stick_bottom: false });
+    match &history.versions {
+        None => list = list.child(label("Wird geladen …", META, text_3()).padding(12.0)),
+        Some(Err(error)) => list = list.child(label(error.one_line(), META, text_2()).wrap().padding(12.0)),
+        Some(Ok(versions)) if versions.is_empty() => {
+            list = list.child(row().w_full().justify_center().py(32.0).child(label("Noch keine Versionen.", META, text_3())));
+        }
+        Some(Ok(versions)) => {
+            for (index, version) in versions.iter().enumerate() {
+                let current = index == 0;
+                let who = actor_name(state, None, Some(&version.actor)).unwrap_or_else(|| format!("@{}", version.actor));
+                let mut second = who;
+                if !version.title.is_empty() {
+                    second.push_str(&format!(" · {}", version.title));
+                }
+                let when = ago(Some(&version.at)).unwrap_or_else(|| model::edited_at(&version.at));
+                let mut first = rune::rich(
+                    if current { format!("{when} · aktuell") } else { when.clone() },
+                    if current { vec![rune::Span::new(when.len(), when.len() + " · aktuell".len()).color(text_3())] } else { vec![] },
+                )
+                .font(TextStyle::new(14.5, 550.0).lh(20.0))
+                .color(text_1())
+                .truncate();
+                first = first.help(model::edited_at(&version.at));
+                let dot = if current {
+                    el().size(10.0, 10.0).radius(5.0).fill(strom()).shadow(0.0, 10.0, strom().alpha(0.8))
+                } else {
+                    el().size(10.0, 10.0).radius(5.0).border(1.0, Color::WHITE.alpha(0.35))
+                };
+                let mut item = row()
+                    .key(format!("wiki-version-{index}"))
+                    .role("option")
+                    .label(&version.at)
+                    .a11y_selected(history.selected == index)
+                    .w_full()
+                    .min_h(56.0)
+                    .px(12.0)
+                    .py(8.0)
+                    .gap(12.0)
+                    .center_y()
+                    .radius(14.0)
+                    .child(dot)
+                    .child(col().grow(1.0).min_w(0.0).child(first).child(label(second, TextStyle::new(12.5, 450.0).lh(17.0), text_2()).truncate()))
+                    .children((history.loading.as_deref() == Some(version.id.as_str())).then(|| label("Lädt …", TextStyle::new(12.0, 450.0).lh(16.0), text_3())));
+                if current {
+                    item = lit(item);
+                } else {
+                    item = item.hover_fill(fill_1()).on_press_tx(move |s: &mut State, tx| s.wiki_preview(index, tx));
+                    if history.selected == index {
+                        item = item.fill(fill_1()).border(1.0, line_strong());
+                    }
+                }
+                list = list.child(item);
+            }
+        }
+    }
+    let top = cx.chrome_insets();
+    let top = if top.trailing > 0.0 { top.height + 6.0 } else { 10.0 };
+    let mut sheet = theme::sheet(
+        col()
+            .key("wiki-versions-sheet")
+            .role("dialog")
+            .label("Versionen")
+            .modal_trap()
+            .pin(None, Some(top), Some(10.0), Some(10.0))
+            .w(400.0)
+            .radius(22.0)
+            .pt(10.0)
+            .pb(6.0),
+        look.blur,
+    )
+    .child(
+        row()
+            .w_full()
+            .h(50.0)
+            .px(20.0)
+            .center_y()
+            .child(label("Versionen", PANEL, text_1()).grow(1.0))
+            .child(round("wiki-versions-close", "Schließen", &icons::CLOSE, |s: &mut State, tx| {
+                if let Some(page) = &mut s.wiki.page {
+                    page.history = None;
+                }
+                tx.blur();
+            })),
+    )
+    .child(list);
+    sheet = if look.reduced { sheet.transition(Transition::opacity()) } else { sheet.transition(Transition::offset(36.0, 0.0).combined(Transition::opacity())) };
+    el().key("wiki-versions-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(|s: &mut State, _| {
+            if let Some(page) = &mut s.wiki.page {
+                page.history = None;
+            }
+        }))
+        .child(sheet)
+}
+
+fn slash_menu(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
+    let slash = page.slash.as_ref()?;
+    let caret = cx.caret("wiki-body")?;
+    let items = edit::filter(&slash.query);
+    let (window_w, window_h) = cx.window_size();
+    let height = (items.len() as f32 * 38.0 + 12.0).min(340.0);
+    let x = caret[0].min(window_w - 300.0).max(8.0);
+    let below = caret[1] + caret[3] + 6.0;
+    let y = if below + height > window_h - 8.0 { (caret[1] - height - 6.0).max(8.0) } else { below };
+    let mut list = col().gap(1.0);
+    for (index, item) in items.iter().enumerate() {
+        let block = item.block;
+        let mut entry = row()
+            .key(format!("wiki-slash-{index}"))
+            .role("option")
+            .label(item.title)
+            .a11y_selected(index == slash.selected)
+            .w_full()
+            .h(36.0)
+            .px(8.0)
+            .gap(10.0)
+            .center_y()
+            .radius(10.0)
+            .hover_fill(fill_1())
+            .on_press_tx(move |s: &mut State, tx| s.wiki_block(block, tx))
+            .child(el().size(24.0, 24.0).radius(7.0).center().fill(fill_2()).child(label(item.glyph, KEY, text_1())))
+            .child(label(item.title, META, text_1()).grow(1.0).truncate().min_w(0.0))
+            .children((!item.hint.is_empty()).then(|| label(item.hint, KEY, text_3())));
+        if index == slash.selected {
+            entry = lit(entry);
+        }
+        list = list.child(entry);
+    }
+    Some(
+        float(
+            col()
+                .key("wiki-slash")
+                .role("listbox")
+                .label("Blöcke")
+                .pin(Some(x), Some(y), None, None)
+                .w(290.0)
+                .max_h(340.0)
+                .padding(6.0)
+                .radius(14.0)
+                .scroll(ScrollSpec { stick_bottom: false }),
+            look.blur,
+        )
+        .child(list),
+    )
+}
+
+fn undo_toast(state: &State, look: Look) -> Option<El> {
+    let undo = state.wiki.undo.as_ref()?;
+    let mut toast = float(row().key("wiki-undo").role("status").min_h(44.0).max_w(560.0).pl(16.0).pr(8.0).py(6.0).gap(12.0).center_y().radius(999.0), look.blur)
+        .child(label(&undo.message, META, text_1()).wrap().shrink().min_w(0.0));
+    if undo.action.is_some() {
+        toast = toast.child(
+            row()
+                .key("wiki-undo-button")
+                .role("button")
+                .label("Rückgängig")
+                .focusable(true)
+                .press_on_return()
+                .h(32.0)
+                .pl(12.0)
+                .pr(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(999.0)
+                .hover_fill(fill_2())
+                .on_press_tx(|s: &mut State, tx| {
+                    s.wiki_undo(tx);
+                })
+                .child(label("Rückgängig", META_STRONG, text_1()))
+                .child(keycap("Z")),
+        );
+    }
+    if !look.reduced {
+        toast = toast.transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()));
+    }
+    Some(row().pin(Some(0.0), None, Some(0.0), Some(24.0)).justify_center().child(toast))
+}
+
+/// The wiki's layers over the window: drawer, menus, the slash menu, versions and the undo
+/// toast.
+pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
+    let mut out = Vec::new();
+    if !wide(cx) && state.wiki.drawer {
+        let mut drawer = theme::sheet(
+            col()
+                .key("wiki-drawer-sheet")
+                .role("dialog")
+                .label("Dokumente")
+                .modal_trap()
+                .pin(Some(8.0), Some(8.0), None, Some(8.0))
+                .w(320.0)
+                .radius(26.0)
+                .pt(16.0),
+            look.blur,
+        )
+        .child(tree(state, look));
+        if !look.reduced {
+            drawer = drawer.transition(Transition::offset(-36.0, 0.0).combined(Transition::opacity()));
+        }
+        out.push(
+            el().key("wiki-drawer-overlay")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex("#020309").alpha(0.6)).on_press_tx(|s: &mut State, _| s.wiki.drawer = false))
+                .child(drawer),
+        );
+    }
+    if let Some(slug) = &state.wiki.menu {
+        let sections = state.wiki.sections(state.model.data.as_ref());
+        if let Some(node) = model::find(&sections, slug) {
+            let (add, archive) = (slug.clone(), slug.clone());
+            let _ = node;
+            out.push(dismiss());
+            out.push(menu(
+                "wiki-row-menu",
+                format!("doc-menu-{slug}"),
+                look,
+                vec![
+                    menu_item("wiki-row-add".into(), "Unterdokument", Some(&icons::PLUS), false, true, move |s: &mut State, tx| s.wiki_start_create(Some(add.clone()), None, tx)),
+                    separator(),
+                    menu_item("wiki-row-archive".into(), "Archivieren", Some(&icons::TRASH), true, true, move |s: &mut State, tx| s.wiki_archive(&archive, tx)),
+                ],
+            ));
+        }
+    }
+    if let Some(page) = &state.wiki.page {
+        if state.wiki.page_menu {
+            let slug = page.slug().to_string();
+            let (child, archive) = (slug.clone(), slug);
+            out.push(dismiss());
+            out.push(menu(
+                "wiki-page-menu",
+                "wiki-more".into(),
+                look,
+                vec![
+                    menu_item("wiki-page-child".into(), "Unterdokument", Some(&icons::PLUS), false, true, move |s: &mut State, tx| {
+                        s.wiki.page_menu = false;
+                        s.wiki_create("Neues Dokument".into(), Some(child.clone()), None, tx);
+                    }),
+                    menu_item("wiki-page-versions".into(), "Versionen", Some(&icons::HISTORY), false, true, |s: &mut State, tx| s.wiki_history(tx)),
+                    menu_item("wiki-page-browser".into(), "Im Browser öffnen", Some(&icons::EXTERNAL), false, true, |s: &mut State, tx| {
+                        s.wiki.page_menu = false;
+                        s.open_in_browser(tx);
+                    }),
+                    separator(),
+                    menu_item("wiki-page-archive".into(), "Archivieren", Some(&icons::TRASH), true, true, move |s: &mut State, tx| {
+                        s.wiki_flush(tx);
+                        s.wiki_archive(&archive, tx);
+                    }),
+                ],
+            ));
+        }
+        if state.wiki.project_menu {
+            let none = page.doc.project_id.is_none();
+            let mut items = vec![
+                menu_item("wiki-project-none".into(), "Allgemein (kein Projekt)", None, false, !none, |s: &mut State, tx| s.wiki_set_project(None, tx)),
+                separator(),
+            ];
+            if let Some(data) = &state.model.data {
+                for project in &data.projects {
+                    let slug = project.slug.clone();
+                    let on = page.doc.project_id.as_deref() == Some(project.id.as_str());
+                    items.push(
+                        menu_item(format!("wiki-project-{}", project.slug), &project.name, None, false, !on, move |s: &mut State, tx| s.wiki_set_project(Some(slug.clone()), tx))
+                            .child(bead(project_hue(Some(data), project), 7.0)),
+                    );
+                }
+            }
+            out.push(dismiss());
+            out.push(
+                float(
+                    col()
+                        .key("wiki-project-menu")
+                        .role("menu")
+                        .label("Projekt wählen")
+                        .w(260.0)
+                        .max_h(360.0)
+                        .padding(6.0)
+                        .gap(1.0)
+                        .radius(14.0)
+                        .scroll(ScrollSpec { stick_bottom: false })
+                        .anchored("wiki-project", Side::Bottom, Align::Start, 6.0),
+                    look.blur,
+                )
+                .children(items),
+            );
+        }
+        out.extend(slash_menu(page, look, cx));
+        if page.history.is_some() {
+            out.push(versions(state, page, look, cx));
+        }
+    }
+    out.extend(undo_toast(state, look));
+    out
+}
+
+/// The demo scenes for the headless screenshots and the smoke test.
+pub mod scenes {
+    use super::*;
+
+    fn open(state: &mut State, slug: &str) {
+        let mut tx = Tx::default();
+        state.show(Screen::Wiki, &mut tx);
+        state.wiki_open(slug, &mut tx);
+    }
+
+    pub fn page(state: &mut State) {
+        open(state, "architektur");
+    }
+
+    pub fn editing(state: &mut State) {
+        open(state, "architektur");
+        let mut tx = Tx::default();
+        state.wiki_edit(true, &mut tx);
+    }
+
+    pub fn versions(state: &mut State) {
+        open(state, "onboarding");
+        let mut tx = Tx::default();
+        if let Some(page) = &mut state.wiki.page {
+            page.body.replace_text(format!("{}\n\nNeu: Zugänge am ersten Tag prüfen.", page.body.text));
+        }
+        state.wiki_save(&mut tx);
+        state.wiki_history(&mut tx);
+    }
+
+    pub fn conflict(state: &mut State) {
+        open(state, "onboarding");
+        let mut tx = Tx::default();
+        state.wiki_conflict_demo(&mut tx);
+    }
+
+    pub fn empty(state: &mut State) {
+        let mut tx = Tx::default();
+        state.wiki.clear_demo();
+        state.show(Screen::Wiki, &mut tx);
+    }
 }
