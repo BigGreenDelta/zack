@@ -29,6 +29,7 @@ import { Route as AppPinnwandRouteImport } from './routes/_app/pinnwand'
 import { Route as AppStyleguideRouteImport } from './routes/_app/styleguide'
 import { Route as AppTeamRouteImport } from './routes/_app/team'
 import { Route as AppVerlaufRouteImport } from './routes/_app/verlauf'
+import { Route as AppZeitRouteImport } from './routes/_app/zeit'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
@@ -146,6 +147,11 @@ const AppVerlaufRoute = AppVerlaufRouteImport.update({
   path: '/verlauf',
   getParentRoute: () => AppRoute,
 } as any)
+const AppZeitRoute = AppZeitRouteImport.update({
+  id: '/zeit',
+  path: '/zeit',
+  getParentRoute: () => AppRoute,
+} as any)
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
@@ -253,6 +259,7 @@ export interface FileRoutesByFullPath {
   '/styleguide': typeof AppStyleguideRoute
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
+  '/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
@@ -290,6 +297,7 @@ export interface FileRoutesByTo {
   '/styleguide': typeof AppStyleguideRoute
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
+  '/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
@@ -330,6 +338,7 @@ export interface FileRoutesById {
   '/_app/styleguide': typeof AppStyleguideRoute
   '/_app/team': typeof AppTeamRoute
   '/_app/verlauf': typeof AppVerlaufRoute
+  '/_app/zeit': typeof AppZeitRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
@@ -371,6 +380,7 @@ export interface FileRouteTypes {
     | '/styleguide'
     | '/team'
     | '/verlauf'
+    | '/zeit'
     | '/api/health'
     | '/cli/$artifact'
     | '/mcp/readonly'
@@ -408,6 +418,7 @@ export interface FileRouteTypes {
     | '/styleguide'
     | '/team'
     | '/verlauf'
+    | '/zeit'
     | '/api/health'
     | '/cli/$artifact'
     | '/mcp/readonly'
@@ -447,6 +458,7 @@ export interface FileRouteTypes {
     | '/_app/styleguide'
     | '/_app/team'
     | '/_app/verlauf'
+    | '/_app/zeit'
     | '/api/health'
     | '/cli/$artifact'
     | '/mcp/readonly'
@@ -633,6 +645,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppVerlaufRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/zeit': {
+      id: '/_app/zeit'
+      path: '/zeit'
+      fullPath: '/zeit'
+      preLoaderRoute: typeof AppZeitRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/health': {
       id: '/api/health'
       path: '/api/health'
@@ -765,6 +784,7 @@ interface AppRouteChildren {
   AppStyleguideRoute: typeof AppStyleguideRoute
   AppTeamRoute: typeof AppTeamRoute
   AppVerlaufRoute: typeof AppVerlaufRoute
+  AppZeitRoute: typeof AppZeitRoute
   AppIndexRoute: typeof AppIndexRoute
   AppProjekteSlugRoute: typeof AppProjekteSlugRoute
   AppWikiSlugRoute: typeof AppWikiSlugRoute
@@ -782,6 +802,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppStyleguideRoute: AppStyleguideRoute,
   AppTeamRoute: AppTeamRoute,
   AppVerlaufRoute: AppVerlaufRoute,
+  AppZeitRoute: AppZeitRoute,
   AppIndexRoute: AppIndexRoute,
   AppProjekteSlugRoute: AppProjekteSlugRoute,
   AppWikiSlugRoute: AppWikiSlugRoute,

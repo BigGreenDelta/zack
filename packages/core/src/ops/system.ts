@@ -229,8 +229,14 @@ const search = defineOp({
       .limit(1);
     const [tasks, projects, docs] = await Promise.all([
       ctx.db
-        .select({ num: s.task.num, title: s.task.title, status: s.task.status })
+        .select({
+          num: s.task.num,
+          title: s.task.title,
+          status: s.task.status,
+          project: s.project.slug,
+        })
         .from(s.task)
+        .leftJoin(s.project, eq(s.task.projectId, s.project.id))
         .where(
           and(
             inArray(s.task.status, [

@@ -1,0 +1,134 @@
+import type { OpOutput } from "@zack/core";
+
+export type Entry = OpOutput<"time.list">["entries"][number];
+export type Timesheet = OpOutput<"time.week">;
+export type TimeSettings = OpOutput<"time.settings">;
+export type Finding = OpOutput<"time.audit">["findings"][number];
+export type Range = { from: string; to: string };
+
+export const defaultZone = "Europe/Berlin";
+const dateFormatter = new Map<string, Intl.DateTimeFormat>();
+function parts(at: Date | string | number, zone: string) {
+  let formatter = dateFormatter.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    dateFormatter.set(zone, formatter);
+  }
+  return formatter.format(new Date(at)).replace(" ", "T");
+}
+export function localDate(
+  at: Date | string | number = new Date(),
+  zone = defaultZone,
+) {
+  return parts(at, zone).slice(0, 10);
+}
+export function localInput(at: string, zone: string) {
+  return parts(at, zone).slice(0, 16);
+}
+export function clockTime(at: string, zone: string) {
+  return parts(at, zone).slice(11, 16);
+}
+export function dateTime(local: string, zone: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(local))
+    throw new Error("Gib ein Datum mit Uhrzeit ein.");
+  const clock = local.length === 16 ? `${local}:00` : local;
+  const utc = Date.parse(`${clock}Z`);
+  if (!Number.isFinite(utc)) throw new Error("Gib ein gültiges Datum ein.");
+  const offsets = [utc - 86400000, utc, utc + 86400000].map(
+    (at) => Date.parse(`${parts(at, zone)}Z`) - at,
+  );
+  const candidates = offsets
+    .map((offset) => utc - offset)
+    .filter((at) => parts(at, zone) === clock);
+  if (!candidates.length)
+    throw new Error("Diese Uhrzeit gibt es wegen der Zeitumstellung nicht.");
+  return new Date(Math.min(...candidates)).toISOString();
+}
+export const plusDays = (date: string, days: number) =>
+  new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
+export const weekday = (date: string) => new Date(date).getUTCDay() || 7;
+export const monday = (date: string) => plusDays(date, 1 - weekday(date));
+export function weekNumber(date: string) {
+  const thursday = plusDays(monday(date), 3);
+  return (
+    Math.floor(
+      (Date.parse(thursday) - Date.parse(`${thursday.slice(0, 4)}-01-01`)) /
+        604800000,
+    ) + 1
+  );
+}
+export function dayLabel(day: string, full = false) {
+  return new Intl.DateTimeFormat("de-DE", {
+    timeZone: "UTC",
+    weekday: full ? "long" : undefined,
+    day: "numeric",
+    month: "short",
+    year: full ? undefined : "numeric",
+  }).format(new Date(day));
+}
+const pad = (n: number) => String(n).padStart(2, "0");
+export function duration(seconds = 0, live = false) {
+  const value = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(value / 3600)}:${pad(Math.floor(value / 60) % 60)}${live ? `:${pad(value % 60)}` : ""}`;
+}
+export function durationInput(value: string) {
+  const clean = value.trim();
+  return /^\d+[,.]\d+$/.test(clean) ? `${clean}h` : clean;
+}
+export const decimal = (seconds: number) =>
+  new Intl.NumberFormat("de-DE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(seconds / 3600);
+export const money = (cents: number, currency = "EUR") =>
+  new Intl.NumberFormat("de-DE", {
+    style: "currency",
+    currency,
+  }).format(cents / 100);
+export const entryLabel = (entry: Entry) =>
+  entry.description ||
+  entry.task?.title ||
+  entry.project?.name ||
+  "Ohne Projekt";
+export const weekLabels = {
+  open: "Offen",
+  submitted: "Eingereicht",
+  approved: "Freigegeben",
+  rejected: "Zurückgegeben",
+};
+export function freezeReason(
+  entry: Entry,
+  config: TimeSettings | undefined,
+  owner: boolean,
+  zone: string,
+  approvedWeeks: string[] = [],
+) {
+  const first = localDate(entry.startedAt, zone);
+  const last = localDate(
+    entry.endedAt ? Date.parse(entry.endedAt) - 1 : Date.now(),
+    zone,
+  );
+  const week =
+    entry.week?.state === "approved"
+      ? entry.week.week
+      : approvedWeeks.find(
+          (week) => first <= plusDays(week, 6) && last >= week,
+        );
+  const label = entry.invoiceRef
+    ? `Abgerechnet · ${entry.invoiceRef}`
+    : week
+      ? `Freigegeben · KW ${weekNumber(week)}`
+      : config?.lockedUntil && first <= config.lockedUntil
+        ? `Gesperrt bis ${dayLabel(config.lockedUntil)}`
+        : null;
+  return { label, frozen: Boolean(label) && !owner };
+}

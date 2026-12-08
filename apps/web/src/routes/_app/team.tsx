@@ -7,6 +7,7 @@ import { useOpenTask } from "../../shell/shell-state";
 import { TeamRuns } from "../../tasks/AgentRuns";
 import type { Actor, TaskCard, TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
+import { PersonTimer } from "../../time/Timer";
 import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
 import { cx } from "../../ui/cx";
@@ -171,19 +172,22 @@ function PersonBlock({
             {agent ? person.handle : person.name}
           </h2>
           <p className="truncate text-meta text-text-2">
-            {work.doing.length
-              ? agent
-                ? "Agent"
-                : `@${person.handle}`
-              : work.open
-                ? "Gerade nichts in Arbeit"
-                : "Nichts offen"}
+            {!agent && !person.signedIn
+              ? "Noch nicht angemeldet"
+              : work.doing.length
+                ? agent
+                  ? "Agent"
+                  : `@${person.handle}`
+                : work.open
+                  ? "Gerade nichts in Arbeit"
+                  : "Nichts offen"}
           </p>
         </div>
         <Counts work={work} handle={person.handle} />
       </header>
 
       <div className="flex flex-col gap-4">
+        <PersonTimer handle={person.handle} />
         <Group label="Jetzt" tasks={work.doing} />
         <Group
           label="Als Nächstes"

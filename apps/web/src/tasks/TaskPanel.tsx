@@ -4,6 +4,7 @@ import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { TaskTime } from "../time/TaskTime";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
@@ -588,6 +589,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
             }}
           />
         )}
+
+        <TaskTime task={task} />
 
         {editingOptions ? (
           <OptionsForm

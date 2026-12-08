@@ -271,6 +271,9 @@ export function TaskList({
         }
         hue={item.task.project ? projects.hue(item.task.project) : undefined}
         meHandle={me.handle}
+        timingActors={item.task.timing.flatMap(
+          (handle) => actors.byHandle.get(handle) ?? [],
+        )}
         onOpen={onOpen}
         onCheck={onCheck}
         actions={item.leaving ? undefined : rowActions?.(item.task)}

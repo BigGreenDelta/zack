@@ -7,6 +7,7 @@ import { DayBar } from "../../tasks/DayBar";
 import { isoDate, type TaskCard, type TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
+import { TodayTime } from "../../time/Timer";
 
 const heute: TaskFilter = {
   mine: true,
@@ -66,7 +67,12 @@ function Heute() {
           // Server and browser may sit in different time zones around midnight.
           <time suppressHydrationWarning>{longDate.format(new Date())}</time>
         }
-        aside={<DayBar open={open} />}
+        aside={
+          <div className="flex flex-wrap items-center gap-3">
+            <DayBar open={open} />
+            <TodayTime />
+          </div>
+        }
       />
       <TaskList sections={sections} hideAssignee />
     </PageColumn>

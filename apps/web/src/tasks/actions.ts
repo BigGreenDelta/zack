@@ -54,6 +54,11 @@ export function useTaskActions() {
   return useMemo(() => {
     const refresh = (num: number) => {
       void client.invalidateQueries({ queryKey: opKey("task.list") });
+      void client.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey[0] === "op" &&
+          String(query.queryKey[1]).startsWith("time."),
+      });
       void client.invalidateQueries({ queryKey: opKey("project.list") });
       void client.invalidateQueries({
         queryKey: opKey("task.get", { id: num }),
@@ -122,6 +127,9 @@ export function useTaskActions() {
     const quiet = (promise: Promise<unknown>) => promise.catch(() => undefined);
 
     const setStatus = (task: TaskRef, status: Status, label: string) => {
+      const timer = client.getQueryData<
+        import("@zack/core").OpOutput<"time.status">
+      >(opKey("time.status", {}))?.entry;
       const next =
         status === "done" && task.weight === "big" ? "review" : status;
       return quiet(
@@ -130,7 +138,12 @@ export function useTaskActions() {
           name: "task.status",
           input: { id: task.num, status },
           patch: { status: next },
-          undoLabel: next === "review" ? "Zur Freigabe geschickt" : label,
+          undoLabel:
+            next === "review"
+              ? "Zur Freigabe geschickt"
+              : next === "done" && timer?.task?.num === task.num
+                ? `${label} · Timer gestoppt`
+                : label,
         }),
       );
     };
@@ -177,7 +190,13 @@ export function useTaskActions() {
             name: "task.approve",
             input: { id: task.num },
             patch: { status: task.status === "draft" ? "todo" : "done" },
-            undoLabel: "Freigegeben",
+            undoLabel:
+              task.status !== "draft" &&
+              client.getQueryData<import("@zack/core").OpOutput<"time.status">>(
+                opKey("time.status", {}),
+              )?.entry?.task?.num === task.num
+                ? "Freigegeben · Timer gestoppt"
+                : "Freigegeben",
           }),
         ),
       reject: (task: TaskRef, reason?: string) =>

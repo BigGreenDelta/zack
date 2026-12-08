@@ -11,6 +11,7 @@ import {
   settings,
   timeOwner,
 } from "./access.ts";
+import { timezone } from "./calendar.ts";
 
 export const cents = z.number().int().min(0).max(2147483647);
 export const capacity = z.number().int().min(0).max(1440);
@@ -123,6 +124,7 @@ const settingsRead = defineOp({
     const { defaultRateCents, ...config } = await settings(ctx);
     return {
       ...config,
+      timezone: timezone(ctx),
       ...((await isTimeOwner(ctx)) ? { defaultRateCents } : {}),
     };
   },

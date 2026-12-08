@@ -15,6 +15,7 @@ import { useTaskActions } from "../tasks/actions";
 import { Composer } from "../tasks/Composer";
 import { QuickPicker } from "../tasks/pickers";
 import { TaskPanel } from "../tasks/TaskPanel";
+import { ShellTimer, TimeProvider } from "../time/Timer";
 import { Orb } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { BottomSheet } from "../ui/Dialog";
@@ -163,7 +164,7 @@ function MoreSheet({
           if ((event.target as HTMLElement).closest("a")) onOpenChange(false);
         }}
       >
-        <Rail inDrawer />
+        <Rail inDrawer onTimer={() => onOpenChange(false)} />
       </div>
     </BottomSheet>
   );
@@ -239,31 +240,34 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [more, setMore] = useState(false);
   return (
     <ShellProvider>
-      <GlobalShortcuts />
-      {/* Two panes of glass: the rail is the clear one, the work surface is
+      <TimeProvider>
+        <GlobalShortcuts />
+        {/* Two panes of glass: the rail is the clear one, the work surface is
           smoked so text holds its contrast. On a phone the page lies directly
           on the (darkened) backdrop. */}
-      <div className="flex h-dvh overflow-hidden">
-        <aside className="glass-clear hidden shrink-0 md:block">
-          <Rail />
-        </aside>
-        <main
-          id="main"
-          className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
-        >
-          {children}
-        </main>
-      </div>
-      <NewTaskPill />
-      <Dock onMore={() => setMore(true)} more={more} />
-      <MoreSheet open={more} onOpenChange={setMore} />
-      <TaskPanel />
-      <Composer />
-      <CommandPalette />
-      <HelpOverlay />
-      <QuickPicker />
-      <TranscriptDrop />
-      <SettingsDialog />
+        <div className="flex h-dvh overflow-hidden">
+          <aside className="glass-clear hidden shrink-0 md:block">
+            <Rail />
+          </aside>
+          <main
+            id="main"
+            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
+          >
+            {children}
+          </main>
+        </div>
+        <NewTaskPill />
+        <ShellTimer mobile />
+        <Dock onMore={() => setMore(true)} more={more} />
+        <MoreSheet open={more} onOpenChange={setMore} />
+        <TaskPanel />
+        <Composer />
+        <CommandPalette />
+        <HelpOverlay />
+        <QuickPicker />
+        <TranscriptDrop />
+        <SettingsDialog />
+      </TimeProvider>
     </ShellProvider>
   );
 }

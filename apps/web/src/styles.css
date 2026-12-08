@@ -1192,3 +1192,12 @@
 .scrub:disabled::-moz-range-thumb {
   opacity: 0;
 }
+
+@utility time-field {
+  @apply flex min-w-0 flex-col gap-1.5 text-meta text-text-2;
+}
+
+@utility time-toggle {
+  @apply flex min-h-11 items-center gap-2 text-meta text-text-2;
+  input { @apply size-4 accent-strom; }
+}

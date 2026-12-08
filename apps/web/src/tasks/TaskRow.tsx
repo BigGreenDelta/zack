@@ -1,4 +1,6 @@
 import { memo, type ReactNode } from "react";
+import { duration } from "../time/model";
+import { TaskTimerButton } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Chip } from "../ui/Chip";
@@ -64,6 +66,7 @@ export type TaskRowProps = {
   /** The project's bead hue (see ui/hue.ts). */
   hue?: string;
   meHandle?: string;
+  timingActors?: Actor[];
   onOpen: (task: TaskCard) => void;
   onCheck: (task: TaskCard) => void;
   onHover?: (task: TaskCard) => void;
@@ -87,6 +90,7 @@ export const TaskRow = memo(function TaskRow({
   project,
   hue,
   meHandle,
+  timingActors,
   onOpen,
   onCheck,
   onHover,
@@ -101,7 +105,13 @@ export const TaskRow = memo(function TaskRow({
   const working = ring === "agent" && assignee;
   const sales = task.side === "sales";
   const second =
-    showProject || agentMade || task.blocker || working || task.side;
+    showProject ||
+    agentMade ||
+    task.blocker ||
+    working ||
+    task.side ||
+    task.trackedSeconds > 0 ||
+    task.timing.length > 0;
   const expiring =
     task.status === "backlog" && task.expiresAt
       ? daysLeft(task.expiresAt)
@@ -173,6 +183,21 @@ export const TaskRow = memo(function TaskRow({
                   <span className="truncate">{project.name}</span>
                 </span>
               )}
+              {task.trackedSeconds > 0 && (
+                <span className="font-mono tabular-nums text-text-3">
+                  {duration(task.trackedSeconds)}
+                </span>
+              )}
+              {timingActors?.map((actor) => (
+                <span
+                  key={actor.id}
+                  title={`Timer läuft · ${actor.name}`}
+                  className="inline-flex items-center gap-1"
+                >
+                  <span className="size-1.5 rounded-full bg-strom" />
+                  <Avatar actor={actor} size="xs" />
+                </span>
+              ))}
               {task.side && (
                 <span
                   className={
@@ -257,6 +282,11 @@ export const TaskRow = memo(function TaskRow({
             <WeightGlyph weight={task.weight} />
             <span className="sr-only">Gewicht {weightLabel[task.weight]}</span>
           </span>
+          {!leaving && (
+            <div className="relative z-10 -my-1 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100">
+              <TaskTimerButton task={task} compact />
+            </div>
+          )}
           {actions && (
             <div
               className={cx(
