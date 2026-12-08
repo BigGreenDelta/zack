@@ -68,12 +68,14 @@ impl Column {
                 Status::Draft => "4",
                 Status::Done => "5",
                 Status::Trash => "6",
+                Status::Unknown => "7",
             }
             .into(),
             Self::Priority => match task.priority {
                 api::Priority::High => "0",
                 api::Priority::Mid => "1",
                 api::Priority::Low => "2",
+                api::Priority::Unknown => "3",
             }
             .into(),
             Self::Weight => match task.weight.as_deref() {
