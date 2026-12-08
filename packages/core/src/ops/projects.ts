@@ -589,9 +589,12 @@ async function docPlacement(
   child?: Doc,
 ) {
   const parentDoc = parent ? await getDoc(ctx, parent) : undefined;
+  // A parent decides the project, also when it is in no project (Allgemein).
   const projectId =
     project === undefined
-      ? (parentDoc?.projectId ?? child?.projectId ?? null)
+      ? parentDoc
+        ? parentDoc.projectId
+        : (child?.projectId ?? null)
       : project
         ? (await getProject(ctx, project)).id
         : null;
@@ -681,7 +684,8 @@ async function version(ctx: RunContext, doc: Doc) {
     title: doc.title,
     bodyMd: doc.bodyMd,
     actorId: ctx.actor.id,
-    at: stamp(ctx),
+    // The page's own time, which only moves forward: versions sort like it.
+    at: doc.updatedAt,
   });
   return docView(ctx, doc);
 }
@@ -985,7 +989,16 @@ const docArchive = defineOp({
   async handler(ctx, { slug, children }) {
     const doc = await getDoc(ctx, slug);
     if (doc.archivedAt) return docView(ctx, doc);
-    const at = stamp(ctx);
+    // The archive time says which pages were archived together (restore and
+    // the Archiv list group by it), so it is never one another archive used.
+    let at = stamp(ctx);
+    while (
+      await ctx.db.query.doc.findFirst({
+        columns: { id: true },
+        where: eq(s.doc.archivedAt, at),
+      })
+    )
+      at = new Date(Date.parse(at) + 1).toISOString();
     const archived = await updateDoc(ctx, doc, { archivedAt: at });
     if (children)
       for (const child of await docDescendants(ctx, doc))
@@ -1012,7 +1025,11 @@ const docHistory = defineOp({
       .from(s.docVersion)
       .innerJoin(s.actor, eq(s.actor.id, s.docVersion.actorId))
       .where(eq(s.docVersion.docId, doc.id))
-      .orderBy(desc(s.docVersion.at), desc(s.docVersion.createdAt))
+      .orderBy(
+        desc(s.docVersion.at),
+        desc(s.docVersion.createdAt),
+        desc(s.docVersion.id),
+      )
       .limit(limit ?? 100);
   },
 });

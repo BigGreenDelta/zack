@@ -72,6 +72,10 @@ const visibleBallotEvent = sql`(
       and ${s.ideaRound.id}::text = coalesce(${s.event.after}->>'roundId', ${s.event.before}->>'roundId')
   )
 )`;
+/** Pins are personal: only their owner sees or undoes their events. */
+const visiblePinEvent = (actorId: string) => sql`(
+  ${s.event.entity} <> 'doc_pin' or ${s.event.actorId} = ${actorId}
+)`;
 const prime = defineOp({
   name: "prime",
   summary: "Load my work, project context and writing rules.",
@@ -142,6 +146,7 @@ const prime = defineOp({
             lte(s.event.at, at),
             ne(s.event.op, primeCheckpoint),
             visibleBallotEvent,
+            visiblePinEvent(ctx.actor.id),
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -197,6 +202,7 @@ const prime = defineOp({
               eq(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
               visibleBallotEvent,
+            visiblePinEvent(ctx.actor.id),
             ),
           ),
         db
@@ -546,6 +552,7 @@ const historyList = defineOp({
         and(
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
+          visiblePinEvent(ctx.actor.id),
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -661,7 +668,13 @@ const revert = defineOp({
       .select({ event: s.event, author: s.actor.kind })
       .from(s.event)
       .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
-      .where(and(eq(s.event.id, id), ne(s.event.op, primeCheckpoint)));
+      .where(
+        and(
+          eq(s.event.id, id),
+          ne(s.event.op, primeCheckpoint),
+          visiblePinEvent(ctx.actor.id),
+        ),
+      );
     const { event, author } = found(row, "Event");
     if (
       ctx.actor.kind === "agent" &&
