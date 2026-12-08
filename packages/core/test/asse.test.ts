@@ -460,7 +460,7 @@ it.each(["created", "skipped"])(
     const event = events.find(({ op }) => op === "routine.run");
     expect(event).toBeDefined();
     await callOp(due, "history.revert", { id: event?.id ?? "" });
-    if (manual && "task" in manual)
+    if (manual && "task" in manual && typeof manual.task === "number")
       await callOp(due, "task.status", { id: manual.task, status: "done" });
     await callOp(due, "sweep", {});
     const occurrences = (
