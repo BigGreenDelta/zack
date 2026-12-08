@@ -559,6 +559,28 @@ it("previews import revert, retains touched masters and removes unused people, c
   );
 });
 
+it("counts an import revert that kept everything as done", async () => {
+  const imported = await op("time.import", {
+    clients: [],
+    projects: [
+      { id: "allkept", name: "Clockify all kept project", billable: false },
+    ],
+    people: [],
+    entries: [],
+  });
+  await op("task.create", {
+    project: "clockify-all-kept-project",
+    title: "Uses the imported project",
+  });
+  const events = [imported.eventId ?? ""];
+  expect((await op("time.import_revert", { events })).kept).toMatchObject([
+    { kind: "project", count: 1 },
+  ]);
+  await expect(op("time.import_revert", { events })).rejects.toMatchObject({
+    code: "conflict",
+  });
+});
+
 it("undoes source and finished run deletion and keeps hours when removing week metadata", async () => {
   const task = await op("task.create", {
     title: "Keep detached task",

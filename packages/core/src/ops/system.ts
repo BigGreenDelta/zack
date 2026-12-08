@@ -881,6 +881,8 @@ const revert = defineOp({
       .from(s.event)
       .where(eq(s.event.revertsId, id));
     if (previous) conflict("This event has already been reverted.");
+    if (!event.changes.length)
+      conflict("This event changed nothing, so there is nothing to undo.");
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
     for (const { entity, id, before, after } of event.changes) {

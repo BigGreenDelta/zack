@@ -870,7 +870,9 @@ async function reverseImport(ctx: RunContext, ids: string[]) {
       )
         primary = { entity: change.entity, id: change.id };
     }
-    await ctx.audit.flush("Reverted a Clockify import batch.", id, primary);
+    const summary = "Reverted a Clockify import batch.";
+    if (!(await ctx.audit.flush(summary, id, primary)))
+      await ctx.audit.flushKept(summary, record);
   }
   const effects = (map: Map<string, string[]>) =>
     [...map].map(([kind, refs]) => counted(kind, [...new Set(refs)]));

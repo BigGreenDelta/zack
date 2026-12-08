@@ -239,6 +239,23 @@ export class Audit {
     return record;
   }
 
+  /** A reversal that kept everything still counts as done, so a retry cannot remove later what it kept now. */
+  async flushKept(summary: string, reverted: typeof s.event.$inferSelect) {
+    const [record] = await this.db
+      .insert(s.event)
+      .values({
+        ...this.identity,
+        entity: reverted.entity,
+        entityId: reverted.entityId,
+        changes: [],
+        summary,
+        revertsId: reverted.id,
+      })
+      .returning();
+    this.eventIds.push(record.id);
+    return record;
+  }
+
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
     if (change.irreversible) return;
