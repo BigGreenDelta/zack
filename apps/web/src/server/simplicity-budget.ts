@@ -262,7 +262,9 @@ function pageTabs() {
     tabs.map((tab) => literal(property(tab, "id")));
   const pages = {
     "alle.tsx": array(parse("views/pageTabs.ts"), "alleTabs").map(literal),
-    "backlog.tsx": array(parse("views/pageTabs.ts"), "backlogTabs").map(literal),
+    "backlog.tsx": array(parse("views/pageTabs.ts"), "backlogTabs").map(
+      literal,
+    ),
     "asse.tsx": array(parse("routes/_app/asse.tsx"), "asseTabs").map((tab) =>
       literal(ts.isArrayLiteralExpression(tab) ? tab.elements[0] : undefined),
     ),
