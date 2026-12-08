@@ -799,7 +799,7 @@ it("S2 and S9 extend and clear agent-entered manual time", async () => {
     duration: 7,
   });
   await callOp(ctx(member), "time.set", { ...cell, duration: 8 });
-  const { entries } = await callOp(ctx(), "time.list", {
+  const { entries } = await callOp(ctx(member), "time.list", {
     from: cell.date,
     to: cell.date,
   });
@@ -808,10 +808,79 @@ it("S2 and S9 extend and clear agent-entered manual time", async () => {
   ]);
   await callOp(ctx(member), "time.set", { ...cell, duration: 0 });
   expect(
-    (await callOp(ctx(), "time.list", { from: cell.date, to: cell.date }))
+    (await callOp(ctx(member), "time.list", { from: cell.date, to: cell.date }))
       .entries,
   ).toHaveLength(0);
   await callOp(ctx(), "time.settings_update", { roundingMinutes: 0 });
+});
+
+it("defaults time listing to the agent owner and requires permission to list everyone", async () => {
+  const date = "2026-02-11";
+  const placement = { date, project: "time-test", duration: 7 };
+  await callOp(ctx(), "time.add", placement);
+  const own = await callOp(ctx(memberAgent), "time.add", placement);
+  const range = { from: date, to: date };
+  const result = await callOp(ctx(memberAgent), "time.list", range);
+  expect(result.entries.map(({ id }) => id)).toEqual([own.id]);
+  await expect(
+    callOp(ctx(memberAgent), "time.list", { ...range, actor: "*" }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect(
+    (await callOp(ctx(ownerAgent), "time.list", { ...range, actor: "*" }))
+      .entries,
+  ).toHaveLength(2);
+});
+
+it("previews Clockify curation and retains Zack project billing settings", async () => {
+  const batch = {
+    people: [{ id: "shared", name: "Team" }],
+    clients: [{ id: "unused", name: "Internal" }],
+    projects: [
+      {
+        id: "goae-test",
+        name: "GOÄ",
+        clientId: "unused",
+        rate: { amount: 8000, currency: "USD" },
+        billable: true,
+      },
+      {
+        id: "matched-test",
+        name: "Matched",
+        billable: false,
+        color: "#123456",
+      },
+    ],
+    map: {
+      clients: { unused: { skip: true as const } },
+      projects: {
+        "goae-test": { tier: "beratung" as const, client: null },
+        "matched-test": "time-test",
+      },
+      people: { shared: { skip: true as const } },
+      currencies: { USD: "EUR" },
+    },
+  };
+  const result = await callOp(ctx(), "time.import", { ...batch, dryRun: true });
+  expect(result.plan).toMatchObject({
+    currencies: { USD: "EUR" },
+    clients: [{ action: "skip" }],
+    people: [
+      {
+        action: "skip",
+        warnings: expect.arrayContaining(["Missing or invalid sign-in email."]),
+      },
+    ],
+    projects: [
+      { target: "goae", tier: "beratung", clientId: null },
+      {
+        target: "time-test",
+        warnings: expect.arrayContaining([
+          expect.stringContaining("keeps its Zack billable flag"),
+        ]),
+      },
+    ],
+  });
+  expect(result.eventId).toBeNull();
 });
 
 it("S3 and S7 preserve frozen Clockify records and imported rates", async () => {
@@ -887,6 +956,7 @@ it("S3 and S7 preserve frozen Clockify records and imported rates", async () => 
     entries: [{ ...fallback, description: "Changed upstream" }],
   });
   const { entries } = await callOp(ctx(), "time.list", {
+    actor: "*",
     project,
     from: date,
     to: date,
@@ -939,7 +1009,7 @@ it("S11 completes a task when its timer still needs a description", async () => 
     await callOp(ctx(member), "task.status", { id: task.num, status: "done" }),
   ).toMatchObject({ status: "done" });
   expect(
-    (await callOp(ctx(), "time.list", { task: task.num })).entries[0],
+    (await callOp(ctx(member), "time.list", { task: task.num })).entries[0],
   ).toMatchObject({ description: task.title, seconds: 10800 });
   await callOp(ctx(), "time.settings_update", { requireDescription: false });
 });
