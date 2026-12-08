@@ -13,11 +13,12 @@ export function requestText(value: string) {
   return value;
 }
 
-export const requestLine = (max: number, description: string) =>
-  z
+export function requestLine(max: number, description?: string) {
+  const shape = z
     .string()
     .trim()
     .min(1)
     .max(max)
-    .regex(/^[^\r\n]+$/, "Use one short line.")
-    .describe(description);
+    .regex(/^[^\r\n]+$/, "Use one short line.");
+  return description ? shape.describe(description) : shape;
+}

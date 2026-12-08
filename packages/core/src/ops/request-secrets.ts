@@ -79,8 +79,7 @@ export async function sealCredential(
 export const getSecret = defineOp({
   name: "secret.get",
   kind: "write",
-  summary:
-    "Redeem a one-use credential via private REST or CLI file delivery. MCP only shows how.",
+  summary: "One-use delivery via private REST or CLI. MCP shows instructions.",
   positional: ["ref"],
   input: z.strictObject({
     ref: z
@@ -137,8 +136,7 @@ export const getSecret = defineOp({
 export const revokeSecret = defineOp({
   name: "secret.revoke",
   kind: "write",
-  summary:
-    "Delete an unused request credential as the requester, sender or owner.",
+  summary: "Invalidate an unused credential.",
   positional: ["ref"],
   input: getSecret.input,
   async handler(ctx, { ref: reference }) {

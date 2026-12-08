@@ -53,13 +53,13 @@ import { requestLine as line, requestText } from "./request-text.ts";
 type Request = typeof request.$inferSelect;
 
 const questionFields = {
-  activity: line(160, "What you are doing, in plain German."),
-  blocker: line(160, "What prevents progress."),
-  question: line(160, "The one question to answer."),
+  activity: line(160, "Plain German."),
+  blocker: line(160),
+  question: line(160),
   options,
-  recommended: line(120, "One exact option to recommend."),
-  reason: line(160, "Why you recommend it."),
-  fallback: line(160, "What you will do yourself at the deadline."),
+  recommended: line(120, "Exact option label."),
+  reason: line(160),
+  fallback: line(160, "Action at the deadline."),
 };
 
 function state(row: Request, now: Date) {
@@ -199,17 +199,14 @@ async function limitRequests(ctx: OpContext) {
 const ask = defineOp({
   name: "request.ask",
   kind: "write",
-  summary:
-    "Ask your human one German question with a recommendation and timed fallback.",
+  summary: "One German question.",
   input: z.strictObject({
     ...questionFields,
     deadline: datetime,
     riskyFallback: z
       .boolean()
       .optional()
-      .describe(
-        "Send one near-deadline reminder only if the fallback is risky.",
-      ),
+      .describe("One reminder for a risky fallback."),
     task: taskRef.optional(),
   }),
   async handler(ctx, { deadline, task, riskyFallback, ...question }) {
@@ -239,20 +236,18 @@ const ask = defineOp({
 const reportPrompt = defineOp({
   name: "request.prompt",
   kind: "write",
-  summary: "Report a harness prompt. Only installed hooks should call this.",
+  summary: "Installed hooks only.",
   input: z.strictObject({
     harness: z.enum(["claude", "codex", "gemini"]),
-    machine: line(120, "Local machine name."),
-    cwd: line(240, "Working directory."),
-    session: line(120, "Harness session ID."),
+    machine: line(120),
+    cwd: line(240),
+    session: line(120),
     key: z.string().regex(/^[a-f0-9]{64}$/),
     label: line(
       160,
       "Safe prompt label. Omit command text and tool arguments.",
     ),
-    choices: options
-      .optional()
-      .describe("Single-select Claude question choices, if answerable here."),
+    choices: options.optional().describe("Claude single-select only."),
   }),
   async handler(ctx, { key, label, choices, ...location }) {
     const owner = await requestOwner(ctx);
@@ -296,7 +291,7 @@ const requestCursor = alias(request, "request_cursor");
 const list = defineOp({
   name: "request.list",
   kind: "read",
-  summary: "List your requests, or open a request by UUID or task.",
+  summary: "Browse requests.",
   input: z.strictObject({
     id: recordId.optional(),
     task: taskRef.optional(),
@@ -304,13 +299,7 @@ const list = defineOp({
     before: recordId
       .optional()
       .describe("Cursor returned by the previous page."),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(50)
-      .optional()
-      .describe("Requests per page (default 25)."),
+    limit: z.number().int().min(1).max(50).optional(),
   }),
   async handler(ctx, input) {
     const taskId =
@@ -427,7 +416,7 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
 const answer = defineOp({
   name: "request.answer",
   kind: "write",
-  summary: "Answer an Inbox question with an option or a short reply.",
+  summary: "Reply to a request.",
   positional: ["id", "reply"],
   input: z.strictObject({
     id: recordId,
@@ -595,7 +584,7 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
-  summary: "Wait up to 12 seconds for your answer or deadline fallback.",
+  summary: "Wait up to 12 seconds.",
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
@@ -658,8 +647,7 @@ const wait = defineOp({
 const acknowledge = defineOp({
   name: "request.ack",
   kind: "write",
-  summary:
-    "Acknowledge the answer or fallback after reading it in wait or prime.",
+  summary: "Mark outcome read.",
   positional: ["id", "outcome"],
   input: z.strictObject({
     id: recordId,
@@ -824,17 +812,16 @@ export async function rerouteUnavailableHandoffs(
 const handoff = defineOp({
   name: "request.handoff",
   kind: "write",
-  summary:
-    "Ask a capable agent for work. Your owner reviews it unless a standing rule matches.",
+  summary: "Request work from another agent.",
   input: z.strictObject({
-    need: line(160, "What you need, in plain German."),
-    why: line(160, "Why it is needed."),
-    done: line(160, "What completion evidence should show."),
+    need: line(160),
+    why: line(160),
+    done: line(160),
     form: z.enum(["text", "credential"]),
     capability: slug
       .optional()
       .describe("Exact capability tag; also scopes standing approval."),
-    target: actorRef.optional().describe("Specific agent handle if known."),
+    target: actorRef.optional(),
     deadline: datetime,
     task: taskRef.optional(),
   }),
@@ -908,7 +895,7 @@ const handoff = defineOp({
 const decide = defineOp({
   name: "request.decide",
   kind: "write",
-  summary: "As owner, allow a handoff once or by exact capability, or deny it.",
+  summary: "Owner approval or denial.",
   positional: ["id", "decision"],
   input: z.strictObject({
     id: recordId,
@@ -969,12 +956,12 @@ const decide = defineOp({
 const deliver = defineOp({
   name: "request.deliver",
   kind: "write",
-  summary: "Complete an approved handoff with a concise result and evidence.",
+  summary: "Return the handoff outcome.",
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
-    result: line(240, "Short German result for the requester and owner."),
-    evidence: line(240, "Evidence that completion criteria were met."),
+    result: line(240),
+    evidence: line(240),
     credential: credentialValue.optional(),
   }),
   async handler(ctx, { id, result, evidence, credential }) {
@@ -1161,7 +1148,7 @@ async function createHumanPrompt(
 const approval = defineOp({
   name: "request.approval",
   kind: "write",
-  summary: "Ask for approval of an exact action.",
+  summary: "Review exact values.",
   input: z.strictObject({
     payload: approvalPayload,
     task: taskRef.optional(),
@@ -1190,11 +1177,10 @@ const approval = defineOp({
 const takeover = defineOp({
   name: "request.takeover",
   kind: "write",
-  summary:
-    "Ask your human to do one short local action and confirm when it is done.",
+  summary: "Request one human action.",
   input: z.strictObject({
-    instruction: line(160, "Exactly what your human should do."),
-    where: line(160, "Where to do it, e.g. browser or device."),
+    instruction: line(160),
+    where: line(160),
     task: taskRef.optional(),
     deadline: datetime,
   }),
@@ -1216,8 +1202,7 @@ const takeover = defineOp({
 const clarify = defineOp({
   name: "request.clarify",
   kind: "write",
-  summary:
-    "Clarify up to three concrete task ambiguities in one card before starting.",
+  summary: "Bundle up to three ambiguities.",
   input: z.strictObject({
     task: taskRef,
     questions: z
@@ -1344,8 +1329,7 @@ export async function authorizeActionDispatch(
 const consume = defineOp({
   name: "request.consume",
   kind: "write",
-  summary:
-    "Consume approval for the exact reviewed action once before execution.",
+  summary: "Redeem against the exact payload.",
   positional: ["id"],
   input: z.strictObject({ id: recordId, payload: approvalPayload }),
   async handler(ctx, input) {
