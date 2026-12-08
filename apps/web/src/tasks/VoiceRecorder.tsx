@@ -13,18 +13,22 @@ const recordingTypes = [
   "audio/mp4",
 ];
 
-export function VoiceRecorder({
+export type VoiceRecorderState = ReturnType<typeof useVoiceRecorder>;
+
+/**
+ * Manages microphone capture up to 5 minutes and object-URL previews for an
+ * attached audio file. Used by the composer so the audio row can sit cleanly
+ * above the footer without colliding with actions or hints.
+ */
+export function useVoiceRecorder({
   file,
   onFile,
-  busy,
   onActive,
 }: {
   file: File | null;
   onFile: (file: File | null) => void;
-  busy: boolean;
   onActive: (recording: boolean) => void;
 }) {
-  const phone = usePhone();
   const [stage, setStage] = useState<
     "idle" | "requesting" | "recording" | "stopping"
   >("idle");
@@ -49,7 +53,10 @@ export function VoiceRecorder({
   }, []);
 
   useEffect(() => {
-    if (!file) return;
+    if (!file) {
+      setPreview("");
+      return;
+    }
     const url = URL.createObjectURL(file);
     setPreview(url);
     return () => URL.revokeObjectURL(url);
@@ -188,85 +195,164 @@ export function VoiceRecorder({
     }
   };
 
-  // On a phone the preview takes a row of its own (the composer's footer
-  // wraps); "Verwerfen" then shares the next one with the primary action.
-  if (file)
+  return {
+    stage,
+    elapsed,
+    level,
+    preview,
+    error,
+    live: stage === "recording" || stage === "stopping",
+    active: stage !== "idle",
+    start,
+    stop,
+  };
+}
+
+/**
+ * Dedicated audio row inside the composer: plays back an attached memo (using
+ * a glass play button so only the primary submit button wears chrome) or shows
+ * the active recording timer and stop control.
+ */
+export function VoiceRow({
+  file,
+  onFile,
+  busy,
+  voice,
+}: {
+  file: File | null;
+  onFile: (file: File | null) => void;
+  busy: boolean;
+  voice: VoiceRecorderState;
+}) {
+  const { stage, elapsed, level, preview, error, live, stop } = voice;
+  if (!file && stage === "idle" && !error) return null;
+
+  if (file) {
     return (
-      <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:contents">
+      <div className="flex items-center gap-2.5 px-6 pt-3 max-sm:px-5">
         {preview && (
-          <AudioPlayer src={preview} label="Vorschau der Sprachnotiz" />
+          <AudioPlayer
+            glass
+            src={preview}
+            label="Vorschau der Sprachnotiz"
+            className="min-w-0 max-w-none flex-1"
+          />
         )}
         <Button
           variant="ghost"
           size="sm"
           disabled={busy}
           onClick={() => onFile(null)}
+          className="shrink-0"
         >
           Verwerfen
         </Button>
       </div>
     );
+  }
 
   const seconds = Math.floor(elapsed / 1_000);
-  const live = stage === "recording" || stage === "stopping";
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-3">
-      <span className="relative grid shrink-0 place-items-center max-sm:order-2">
-        {/* The halo breathes with the microphone level; with reduced motion
-            it holds still, and the timer shows that the recording runs. */}
-        {live && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 scale-(--halo) rounded-full bg-glut/35 transition-[scale] duration-100 ease-out motion-reduce:scale-[1.12] motion-reduce:transition-none"
-            style={{ ["--halo" as string]: 1.12 + level * 0.5 }}
-          />
-        )}
-        <Orb
-          glass
-          size={phone ? "lg" : "sm"}
-          aria-label={live ? "Aufnahme stoppen" : "Sprachnotiz aufnehmen"}
-          aria-pressed={live}
-          disabled={busy || stage === "requesting" || stage === "stopping"}
-          onClick={stage === "recording" ? stop : () => void start()}
-          className={cx(
-            live &&
-              "bg-[rgb(60_24_22/0.7)] shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_2px_var(--color-glut),0_0_22px_rgb(255_111_74/0.6)]",
+    <div className="px-6 pt-3 max-sm:px-5">
+      {stage !== "idle" && (
+        <div className="well flex items-center gap-3 rounded-full py-1.5 pr-3 pl-1.5">
+          <span className="relative grid shrink-0 place-items-center">
+            {live && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 scale-(--halo) rounded-full bg-glut/35 transition-[scale] duration-100 ease-out motion-reduce:scale-[1.12] motion-reduce:transition-none"
+                style={{ ["--halo" as string]: 1.12 + level * 0.5 }}
+              />
+            )}
+            <Orb
+              glass
+              size="md"
+              aria-label="Aufnahme stoppen"
+              aria-pressed={live}
+              disabled={busy || stage === "requesting" || stage === "stopping"}
+              onClick={stop}
+              className="bg-[rgb(60_24_22/0.7)] shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_2px_var(--color-glut),0_0_22px_rgb(255_111_74/0.6)]"
+            >
+              <span className="size-[30%] rounded-[3px] bg-glut" />
+            </Orb>
+          </span>
+          <div className="min-w-0 flex-1 text-meta leading-[18px]">
+            <p className="font-semibold text-text">
+              {stage === "requesting"
+                ? "Warte auf Mikrofon …"
+                : "Aufnahme läuft"}
+            </p>
+            {live && (
+              <p className="tabular font-mono text-[12.5px] text-text-2">
+                {Math.floor(seconds / 60)}:
+                {String(seconds % 60).padStart(2, "0")} / 5:00
+              </p>
+            )}
+            {live && (
+              <meter
+                min={0}
+                max={1}
+                value={level}
+                aria-label="Mikrofonpegel"
+                className="sr-only"
+              />
+            )}
+          </div>
+          {stage === "recording" && (
+            <Button variant="secondary" size="sm" onClick={stop}>
+              Stoppen
+            </Button>
           )}
-        >
-          {live ? (
-            <span className="size-[30%] rounded-[3px] bg-glut" />
-          ) : (
-            <IconMic size={phone ? 24 : 16} />
-          )}
-        </Orb>
-      </span>
-      <div className="min-w-0 text-meta leading-[18px] max-sm:flex-1">
-        <p className="font-semibold text-text max-sm:text-[15px]">
-          {live ? "Aufnahme läuft" : "Sprachnotiz"}
-        </p>
-        <p className="text-text-2">
-          {stage === "requesting" ? (
-            "Warte auf Mikrofon …"
-          ) : live ? (
-            <span className="tabular">
-              {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}{" "}
-              / 5:00
-            </span>
-          ) : (
-            <span className="sm:hidden">statt tippen</span>
-          )}
-        </p>
-        {live && (
-          <meter
-            min={0}
-            max={1}
-            value={level}
-            aria-label="Mikrofonpegel"
-            className="sr-only"
-          />
-        )}
-        <FieldMessage>{error}</FieldMessage>
-      </div>
+        </div>
+      )}
+      <FieldMessage>{error}</FieldMessage>
     </div>
   );
+}
+
+/** Quiet microphone trigger in the composer footer when no audio is active. */
+export function VoiceTrigger({
+  busy,
+  voice,
+}: {
+  busy: boolean;
+  voice: VoiceRecorderState;
+}) {
+  const phone = usePhone();
+  if (voice.active) return null;
+  return (
+    <button
+      type="button"
+      aria-label="Sprachnotiz aufnehmen"
+      disabled={busy}
+      onClick={() => void voice.start()}
+      className={cx(
+        "press inline-flex shrink-0 items-center gap-2 rounded-full bg-fill-1 text-meta font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid disabled:opacity-45",
+        phone
+          ? "h-11 px-3.5"
+          : "h-9 pr-3.5 pl-2.5 pointer-coarse:h-11 pointer-coarse:px-4",
+      )}
+    >
+      <IconMic size={15} className="shrink-0" />
+      <span>Sprachnotiz</span>
+    </button>
+  );
+}
+
+/** Backwards-compatible wrapper for callers that expect a single component. */
+export function VoiceRecorder({
+  file,
+  onFile,
+  busy,
+  onActive,
+}: {
+  file: File | null;
+  onFile: (file: File | null) => void;
+  busy: boolean;
+  onActive: (recording: boolean) => void;
+}) {
+  const voice = useVoiceRecorder({ file, onFile, onActive });
+  if (file || voice.active)
+    return <VoiceRow file={file} onFile={onFile} busy={busy} voice={voice} />;
+  return <VoiceTrigger busy={busy} voice={voice} />;
 }

@@ -5,6 +5,7 @@ import {
   eq,
   exists,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -41,6 +42,7 @@ import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import { iso, range, timeBound, timezone } from "../time/calendar.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { searchPortfolio } from "./assets.ts";
@@ -595,6 +597,7 @@ const search = defineOp({
           : { assets: [], wins: [] },
         ctx.db
           .select({
+            id: s.actor.id,
             handle: s.actor.handle,
             name: s.actor.name,
             kind: s.actor.kind,
@@ -613,13 +616,85 @@ const search = defineOp({
           .limit(max),
       ],
     );
+    const actorIds = actors.map((a) => a.id);
+    const openByActor = new Map<
+      string,
+      {
+        count: number;
+        tasks: {
+          num: number;
+          title: string;
+          status: (typeof s.status.enumValues)[number];
+          project: string | null;
+        }[];
+      }
+    >();
+    if (actorIds.length) {
+      const assigned = await ctx.db
+        .select({
+          assigneeId: s.task.assigneeId,
+          num: s.task.num,
+          title: s.task.title,
+          status: s.task.status,
+          project: s.project.slug,
+        })
+        .from(s.task)
+        .leftJoin(s.project, eq(s.task.projectId, s.project.id))
+        .where(
+          and(
+            inArray(s.task.assigneeId, actorIds),
+            inArray(s.task.status, [
+              "doing",
+              "todo",
+              "review",
+              "backlog",
+              "draft",
+            ]),
+          ),
+        )
+        .orderBy(
+          sql`case ${s.task.status}
+            when 'doing' then 0
+            when 'todo' then 1
+            when 'review' then 2
+            when 'backlog' then 3
+            else 4 end`,
+          desc(s.task.priority),
+          s.task.num,
+        );
+      for (const row of assigned) {
+        if (!row.assigneeId) continue;
+        const bucket = openByActor.get(row.assigneeId) ?? {
+          count: 0,
+          tasks: [],
+        };
+        bucket.count += 1;
+        if (bucket.tasks.length < 4) {
+          bucket.tasks.push({
+            num: row.num,
+            title: row.title,
+            status: row.status,
+            project: row.project,
+          });
+        }
+        openByActor.set(row.assigneeId, bucket);
+      }
+    }
+    const enrichedActors = actors.map(({ id, ...actor }) => {
+      const bucket = openByActor.get(id);
+      return {
+        ...actor,
+        openCount: bucket?.count ?? 0,
+        openTasks: bucket?.tasks ?? [],
+      };
+    });
     return {
       tasks,
       projects,
       docs: docs.map((doc) => ({ ...doc, snippet: snippetText(doc.snippet) })),
       ideas,
       ...portfolio,
-      actors,
+      actors: enrichedActors,
     };
   },
 });
@@ -671,6 +746,12 @@ const historyList = defineOp({
     agentsOnly: z.boolean().optional(),
     project: projectRef.optional(),
     before: recordId.optional().describe("Event ID cursor."),
+    from: timeBound
+      .optional()
+      .describe("Include events from this date or timestamp."),
+    to: timeBound
+      .optional()
+      .describe("Include events up to this date or timestamp."),
     task: taskRef.optional(),
     entity: z.enum(s.entity.enumValues).optional(),
     entityId: recordId.optional().describe("Entity UUID."),
@@ -683,6 +764,8 @@ const historyList = defineOp({
       agentsOnly,
       project,
       before,
+      from,
+      to,
       task,
       entity,
       entityId,
@@ -695,6 +778,10 @@ const historyList = defineOp({
     const author = actor ? await getActor(ctx, actor, false) : undefined;
     const affectedTask = task ? await getTask(ctx, task) : undefined;
     const scope = project ? await getProject(ctx, project) : undefined;
+    const bounds: { start?: number; end?: number } =
+      from !== undefined || to !== undefined
+        ? range(timezone(ctx), from, to)
+        : {};
     const zone = ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
     const monday = sql`date_trunc('week', ${today(ctx)}::date::timestamp)`;
     const rows = await ctx.db
@@ -756,6 +843,12 @@ const historyList = defineOp({
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
+          bounds.start !== undefined
+            ? gte(s.event.at, iso(bounds.start))
+            : undefined,
+          bounds.end !== undefined
+            ? lt(s.event.at, iso(bounds.end))
+            : undefined,
           before
             ? sql`(${s.event.at}, ${s.event.createdAt}, ${s.event.id}) <
                 (${ctx.db
