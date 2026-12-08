@@ -6,7 +6,8 @@ import { PushHint } from "../../inbox/PushHint";
 import { shellQueries } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { taskQuery } from "../../tasks/queries";
-import { isTimeCard, TimeCards } from "../../time/InboxCards";
+import { InboxTime } from "../../time/InboxTime";
+import { isTimeRecord } from "../../time/inbox-records";
 
 export const Route = createFileRoute("/_app/inbox")({
   // The first cards render complete, without a second round trip.
@@ -27,7 +28,9 @@ export const Route = createFileRoute("/_app/inbox")({
 });
 
 function Inbox() {
-  const items = useQuery(shellQueries.inbox).data ?? [];
+  const all = useQuery(shellQueries.inbox).data ?? [];
+  // Records are noted, not counted: only what waits for you counts.
+  const items = all.filter((item) => !isTimeRecord(item));
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
       <PageHeader
@@ -40,12 +43,8 @@ function Inbox() {
       />
       <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
         <PushHint unread={items.length} />
-        {/* Time cards come first in the one stack; then the task cards. */}
-        {items.some(isTimeCard) ? (
-          <TimeCards items={items} />
-        ) : (
-          <CardStack items={items} />
-        )}
+        <InboxTime items={all} />
+        <CardStack items={items} />
       </div>
     </PageColumn>
   );
