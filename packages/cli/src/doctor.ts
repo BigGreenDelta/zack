@@ -8,9 +8,11 @@ import {
   RemoteError,
   refreshManifest,
 } from "./client.ts";
+import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
-
+import { inspectRunner } from "./runner-service.ts";
 import { inspectSkills } from "./skills.ts";
+import { runnerConfig, workerHome } from "./worker-config.ts";
 
 export async function doctor() {
   const checks: {
@@ -26,6 +28,48 @@ export async function doctor() {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
+  const runner = await inspectRunner();
+  if (runner) {
+    const local = runner.local;
+    checks.push({
+      name: "runner",
+      advisory: true,
+      ok: runner.running && local?.state === "ready",
+      detail: [
+        runner.manager,
+        local &&
+          `${local.user} · ${local.agent ?? "agent pending"} · ${local.state} since process start ${local.since}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      fix: runner.running
+        ? undefined
+        : "Check the service manager and run zack runner install to start it.",
+    });
+    for (const problem of local?.updateProblems ?? []) {
+      checks.push({
+        name: "runner update",
+        advisory: true,
+        ok: false,
+        detail: {
+          insecure: "Automatische Updates brauchen HTTPS.",
+          skill: "Zack-Skill konnte nicht aktualisiert werden.",
+          cli: "Zack-CLI konnte nicht automatisch aktualisiert werden.",
+        }[problem],
+      });
+    }
+  } else {
+    checks.push({
+      name: "runner",
+      advisory: true,
+      ok: true,
+      detail: "No background runner installed for this profile.",
+    });
+  }
+  const setup = await runnerConfig().catch(() => undefined);
+  if (setup?.desktop)
+    for (const check of await desktopChecks(setup.desktop, workerHome()))
+      checks.push({ ...check, name: "macOS desktop", advisory: true });
   const config = await getConfig();
   let url: string | undefined;
   try {
