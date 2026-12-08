@@ -27,6 +27,10 @@ it("uses the typed client to issue ordinary API calls", async () => {
     path: "/api/v1/op/task.list",
     body: { priority: "low" },
   });
+  expect(await client.worker["delivery-settings"]()).toEqual({
+    path: "/api/v1/op/worker.delivery-settings",
+    body: {},
+  });
 });
 
 it("checks each worked program against the generated interface", () => {

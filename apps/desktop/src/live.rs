@@ -14,7 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_secs(20);
+const OFFLINE_POLL: Duration = Duration::from_secs(20);
+const RECONCILE: Duration = Duration::from_secs(120);
+const EVENT_BATCH: Duration = Duration::from_millis(100);
 
 pub enum Request {
     Refresh,
@@ -69,11 +71,13 @@ impl Worker {
         let refresh_queued = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicBool::new(true));
         let stream_active = Arc::clone(&active);
+        let streaming = Arc::new(AtomicBool::new(false));
+        let stream_status = Arc::clone(&streaming);
         let stream_commands = commands.clone();
         let stream_refresh_queued = Arc::clone(&refresh_queued);
         let stream_config = config.clone();
         let _ = rune::task::spawn("zack-sse", move || {
-            stream_loop(&stream_config, &stream_active, || {
+            stream_loop(&stream_config, &stream_active, &stream_status, || {
                 if !stream_refresh_queued.swap(true, Ordering::Relaxed) {
                     let _ = stream_commands.send(Request::Refresh);
                 }
@@ -115,9 +119,19 @@ impl Worker {
                 }
                 result
             };
+            let period = || if streaming.load(Ordering::Relaxed) { RECONCILE } else { OFFLINE_POLL };
             let mut due = Instant::now();
+            let mut event_due = None::<Instant>;
             while work_active.load(Ordering::Relaxed) {
-                match requests.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                let now = Instant::now();
+                if now >= due || event_due.is_some_and(|deadline| now >= deadline) {
+                    event_due = None;
+                    refresh_queued.store(false, Ordering::Relaxed);
+                    publish(Response::Snapshot(snapshot(&mut http)));
+                    due = Instant::now() + period();
+                }
+                let timeout = event_due.map_or(due, |event| event.min(due)).saturating_duration_since(Instant::now());
+                match requests.recv_timeout(timeout) {
                     Ok(Request::Detail(task)) => {
                         publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
                     }
@@ -128,17 +142,16 @@ impl Worker {
                     Ok(Request::Edit(edit, panel)) => {
                         let outcome = http.edit(edit);
                         let data = snapshot(&mut http);
-                        due = Instant::now() + POLL;
+                        due = Instant::now() + period();
                         publish(Response::Edited(outcome, data));
                         if let Some(task) = panel {
                             publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
                         }
                     }
-                    Ok(Request::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {
-                        refresh_queued.store(false, Ordering::Relaxed);
-                        publish(Response::Snapshot(snapshot(&mut http)));
-                        due = Instant::now() + POLL;
+                    Ok(Request::Refresh) => {
+                        event_due.get_or_insert_with(|| Instant::now() + EVENT_BATCH);
                     }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
@@ -165,7 +178,7 @@ pub fn detail(api: &mut impl Api, task: &Task) -> api::Result<(Task, Vec<Comment
     Ok((api.task(task)?, api.comments(task)?))
 }
 
-fn stream_loop(config: &Config, active: &AtomicBool, mut refresh: impl FnMut()) {
+fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut refresh: impl FnMut()) {
     let Ok(client) = api::client_builder()
         .timeout(Duration::from_secs(300))
         .build()
@@ -180,6 +193,7 @@ fn stream_loop(config: &Config, active: &AtomicBool, mut refresh: impl FnMut()) 
             .bearer_auth(&config.token)
             .send();
         if let Ok(response) = response.and_then(reqwest::blocking::Response::error_for_status) {
+            streaming.store(true, Ordering::Relaxed);
             let connected_at = Instant::now();
             refresh();
             let mut saw_data = false;
@@ -195,7 +209,9 @@ fn stream_loop(config: &Config, active: &AtomicBool, mut refresh: impl FnMut()) 
                     refresh();
                 }
             }
-            if connected_at.elapsed() >= POLL {
+            streaming.store(false, Ordering::Relaxed);
+            refresh();
+            if connected_at.elapsed() >= OFFLINE_POLL {
                 delay = Duration::from_secs(1);
             }
         }

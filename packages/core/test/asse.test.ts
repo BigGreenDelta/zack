@@ -58,7 +58,9 @@ it("validates states and keeps human text intact until its author approves a pro
     kind: "produkt",
     status: "aktiv",
   });
-  expect(await callOp(context(), "inbox.list", {})).toEqual(
+  expect(
+    await callOp(context(), "inbox.list", { includeAllKinds: true }),
+  ).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ portfolioSuggestionId: proposal.suggestionId }),
     ]),
@@ -559,9 +561,9 @@ it("shows every proposed asset value in the inbox before approval", async () => 
     value: 5,
   });
   const id = "suggestionId" in proposal ? proposal.suggestionId : "";
-  const card = (await callOp(ctx, "inbox.list", {})).find(
-    (item) => item.portfolioSuggestionId === id,
-  );
+  const card = (
+    await callOp(ctx, "inbox.list", { includeAllKinds: true })
+  ).find((item) => item.portfolioSuggestionId === id);
   for (const change of [
     "Titel: Neuname",
     "Projekt: vorschauplan",
