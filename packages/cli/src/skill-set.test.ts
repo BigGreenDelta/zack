@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -273,6 +274,17 @@ describe("skill-set ledger installer", () => {
       const dir = tempDirs.pop();
       if (dir) await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("S1 keeps every CLI path, including the runner's auto-update, on the bundled installer", () => {
+    // skills.ts fetches skill files from the server; nothing may install through it.
+    const src = new URL("./", import.meta.url);
+    const offenders = readdirSync(src)
+      .filter((file) => file.endsWith(".ts") && file !== "skills.ts")
+      .filter((file) =>
+        /from "\.\/skills\.ts"/.test(readFileSync(new URL(file, src), "utf8")),
+      );
+    expect(offenders).toEqual([]);
   });
 
   it("S1 installs only CLI-bundled skill files and ignores hostile server skill payloads", async () => {
