@@ -18,17 +18,23 @@ type Snippet = { label: string; value: string };
  * page and the agents' playbook never disagree.
  */
 export function snippetsFrom(setup: string): Snippet[] {
-  const mcp = /(https?:\/\/[^\s)`]+\/mcp)(?![\w/])/.exec(setup)?.[1];
+  const mcp = /(https?:\/\/[^\s)`]+\/mcp)(?![\w/]|\.md)/.exec(setup)?.[1];
   const readonly = /(https?:\/\/[^\s)`]+\/mcp\/readonly)/.exec(setup)?.[1];
-  const cli = /`(curl -fsSL [^`]+\/install\.sh \| sh)`/.exec(setup)?.[1];
+  const cli = /(curl -fsSL \S+\/install\.sh \| sh)/.exec(setup)?.[1];
   const powershell = /`(irm [^`]+\/install\.ps1 \| iex)`/.exec(setup)?.[1];
+  const connect = /(zack connect --url https?:\/\/[^\s`]+)/.exec(setup)?.[1];
   const skills = /`(ZACK_URL=[^`]+ zack skills install)`/.exec(setup)?.[1];
   return [
     mcp && { label: "MCP (Streamable HTTP)", value: mcp },
     readonly && { label: "MCP nur lesen", value: readonly },
     cli && { label: "CLI installieren (macOS, Linux)", value: cli },
+    connect && {
+      label: "Danach verbinden (Skill und MCP inklusive)",
+      value: connect,
+    },
     skills && {
-      label: "Zack-Skill für Claude Code, Codex und Cursor installieren",
+      label:
+        "Nur den Zack-Skill installieren (Claude Code, Codex, Cursor, Gemini)",
       value: skills,
     },
     powershell && { label: "CLI installieren (Windows)", value: powershell },
@@ -38,9 +44,16 @@ export function snippetsFrom(setup: string): Snippet[] {
 const setupQuery = {
   queryKey: ["setup.md"] as const,
   queryFn: async () => {
-    const response = await fetch("/setup.md");
-    if (!response.ok) throw new Error("setup");
-    return snippetsFrom(await response.text());
+    const text = async (response: Response) => {
+      if (!response.ok) throw new Error("setup");
+      return response.text();
+    };
+    const pages = await Promise.all([
+      fetch("/setup.md").then(text),
+      fetch("/setup/mcp.md").then(text),
+      fetch("/setup/more.md").then(text),
+    ]);
+    return snippetsFrom(pages.join("\n"));
   },
   staleTime: Number.POSITIVE_INFINITY,
 };
