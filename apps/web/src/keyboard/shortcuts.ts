@@ -106,18 +106,42 @@ export const shortcuts = {
     group: "Aufgabe",
   },
 
-  "inbox.accept": { keys: ["ArrowRight"], label: "Annehmen", group: "Inbox" },
-  "inbox.later": {
+  "inbox.option": {
+    keys: ["1", "2", "3", "4"],
+    label: "Option wählen",
+    group: "Inbox",
+  },
+  "inbox.right": {
+    keys: ["ArrowRight"],
+    label: "Ja: die zustimmende oder empfohlene Option",
+    group: "Inbox",
+  },
+  "inbox.left": {
     keys: ["ArrowLeft"],
-    label: "Später oder überspringen",
+    label: "Nein oder nicht jetzt",
     group: "Inbox",
   },
-  "inbox.pass": { keys: ["ArrowUp"], label: "Weitergeben", group: "Inbox" },
-  "inbox.drop": {
-    keys: ["ArrowDown"],
-    label: "Zurückgeben, verwerfen oder weg",
+  "inbox.next": {
+    keys: ["ArrowDown", "j"],
+    label: "Weiter: Karte nach hinten",
     group: "Inbox",
   },
+  "inbox.prev": {
+    keys: ["ArrowUp", "k"],
+    label: "Zurück zur vorigen Karte",
+    group: "Inbox",
+  },
+  "inbox.reply": {
+    keys: ["r"],
+    label: "Mit eigenem Text antworten",
+    group: "Inbox",
+  },
+  "inbox.detail": {
+    keys: ["Enter"],
+    label: "Details in der Karte",
+    group: "Inbox",
+  },
+  "inbox.open": { keys: ["o"], label: "Aufgabe öffnen", group: "Inbox" },
 
   "alle.list": { keys: ["g l"], label: "Alle: Liste", group: "Navigation" },
   "alle.board": { keys: ["g o"], label: "Alle: Board", group: "Navigation" },

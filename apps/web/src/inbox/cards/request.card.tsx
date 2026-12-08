@@ -1,0 +1,472 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import type { OpOutput } from "@zack/core";
+import { useState } from "react";
+import { errorText, op, opQuery } from "../../lib/api";
+import { useMe } from "../../shell/data";
+import { useOpenTask } from "../../shell/shell-state";
+import { useTaskActions } from "../../tasks/actions";
+import { taskId } from "../../tasks/model";
+import { toast } from "../../ui/Toast";
+import type { Card, CardEnv, CardOption, CardType } from "../contract";
+import type { InboxItem } from "../model";
+
+/**
+ * What agents ask of a person: questions, approvals ("Freigabe"), short
+ * takeovers, clarifications, handoff reviews and harness prompts. The rows of
+ * `inbox.list` only point at a request; the request itself comes from
+ * `request.list`. An approval shows exactly what is approved, from the record
+ * the approval is bound to. All German text of these cards is in this file.
+ */
+
+type Request = OpOutput<"request.list">["requests"][number];
+
+const text = {
+  eyebrow: {
+    ask: "Frage an dich",
+    approval: "Freigabe",
+    action: "Kurz übernehmen",
+    clarify: "Auftrag klären",
+    handoff: "Übergabe prüfen",
+    prompt: "Sitzung wartet",
+    settled: "Anfrage",
+  },
+  yes: ["Freigeben", "Ja"],
+  no: ["Nein", undefined],
+  change: {
+    label: "Ändern",
+    placeholder: "Was soll sich ändern?",
+  },
+  reply: { label: "Antworten", placeholder: "Eigene Antwort" },
+  secret: { label: "Zugangsdaten übergeben", placeholder: "Zugangsdaten" },
+  done: "Erledigt",
+  seen: "Gesehen",
+  once: ["Einmal erlauben", undefined],
+  deny: ["Ablehnen", undefined],
+  recommended: "Empfohlen",
+  undo: {
+    answered: "Beantwortet",
+    approved: "Freigegeben",
+    denied: "Abgelehnt",
+    change: "Änderung erbeten",
+    done: "Erledigt",
+    seen: "Gesehen",
+  },
+  facts: { kind: "Art der Aktion" },
+  kinds: {
+    "move-money": "Geld bewegen",
+    "send-external": "Extern senden",
+    delete: "Löschen",
+    other: "Sonstige Aktion",
+    "run-task": "Aufgabe per Runner starten",
+  },
+  noPayload: "Bitte lass die Freigabe erneut anfragen.",
+  expiredApproval: "Freigabe abgelaufen. Der Schritt bleibt angehalten.",
+  expiredHandoff: (fallback: string) => `Frist abgelaufen · ${fallback}`,
+  allowed: (to: string | null) => `Erlaubt · wartet auf @${to}`,
+  waitingFor: (to: string | null) => `Wartet auf Freigabe für @${to}.`,
+  terminal: "Bitte antworte im Terminal.",
+  fallbackApplied: (fallback: string) =>
+    `Ersatz angewendet · ${fallback} Du kannst noch antworten.`,
+  until: (at: string, fallback: string) =>
+    `Ohne Antwort bis ${at} · ${fallback}`,
+  stepOf: (step: number, of: number) => `Frage ${step} von ${of}`,
+  verdicts: { yes: "Freigegeben", change: "Änderung erbeten", no: "Abgelehnt" },
+  settled: {
+    closed: "Geschlossen · Aufgabe im Papierkorb",
+    stopped: "Übergabe gestoppt oder Lieferung gesperrt.",
+    answer: "Antwort",
+    evidence: "Beleg",
+    credential: "Zugangsdaten",
+    close: "Zurück zum Stapel",
+  },
+  from: "@",
+};
+
+const date = new Intl.DateTimeFormat("de-DE", {
+  dateStyle: "short",
+  timeStyle: "short",
+  timeZone: "Europe/Berlin",
+});
+const fullDate = (at: string) => date.format(new Date(at));
+
+function groupKey(item: InboxItem) {
+  return item.requestId ? `request:${item.requestId}` : null;
+}
+
+function handoffLines(row: Request) {
+  if (!row.handoff) return [];
+  return [
+    row.to ? `@${row.from} → @${row.to}` : "",
+    row.handoff.capability ? `Fähigkeit · ${row.handoff.capability}` : "",
+    `Fertig, wenn · ${row.handoff.evidenceNeeded}`,
+    `Ergebnis · ${row.handoff.form === "credential" ? "Zugangsdaten" : "Text"}`,
+  ].filter(Boolean);
+}
+
+function promptLines(row: Request) {
+  const prompt = row.prompt;
+  if (!prompt) return [];
+  return [
+    `${prompt.harness} · ${prompt.machine}`,
+    prompt.cwd,
+    `Sitzung ${prompt.session}`,
+  ];
+}
+
+function settledLines(row: Request) {
+  return [
+    row.closedAt ? text.settled.closed : "",
+    row.stoppedAt ? text.settled.stopped : "",
+    row.verdict ? text.verdicts[row.verdict] : "",
+    row.answer ? `${text.settled.answer} · ${row.answer}` : "",
+    ...(row.clarify ?? []).map(
+      (item, index) => `${item.question} · ${row.selections?.[index]}`,
+    ),
+    row.evidence ? `${text.settled.evidence} · ${row.evidence}` : "",
+    row.credentialRef
+      ? `${text.settled.credential} · ${row.credentialRef}`
+      : "",
+    row.answeredAt ? fullDate(row.answeredAt) : "",
+  ].filter(Boolean);
+}
+
+function useCards(items: InboxItem[], env: CardEnv): Card[] {
+  const me = useMe();
+  const actions = useTaskActions();
+  const client = useQueryClient();
+  const openTask = useOpenTask();
+  const navigate = useNavigate();
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+
+  const rows = items.filter((item) => item.requestId);
+  const open = useQuery({
+    ...opQuery("request.list", { open: true, limit: 50 }),
+    enabled: rows.length > 0,
+    refetchInterval: 30_000,
+  });
+  const focusId = env.focus;
+  const focusInStack = rows.some((item) => item.requestId === focusId);
+  const focused = useQuery({
+    ...opQuery("request.list", { id: focusId ?? "" }),
+    enabled: !!focusId && !focusInStack,
+  });
+  const byId = new Map<string, Request>(
+    [...(open.data?.requests ?? []), ...(focused.data?.requests ?? [])].map(
+      (row) => [row.id, row],
+    ),
+  );
+
+  const answer = (
+    row: Request,
+    input: Partial<Parameters<typeof op<"request.answer">>[1]>,
+    undoLabel: string,
+  ) =>
+    actions.run({
+      name: "request.answer",
+      input: { id: row.id, ...input },
+      undoLabel,
+    });
+  const dismiss = (item: InboxItem): CardOption => ({
+    label: text.seen,
+    run: () =>
+      actions.run({
+        name: "inbox.clear",
+        input: { id: item.id, action: "seen" },
+        undoLabel: text.undo.seen,
+      }),
+  });
+
+  const cards: Card[] = [];
+  for (const item of rows) {
+    if (!item.requestId) continue;
+    const row = byId.get(item.requestId);
+    const key = `request:${item.requestId}`;
+    if (!row) {
+      // The list is in but does not know this request (expired, gone): the
+      // row must still be clearable, or it would count and never show.
+      if (open.isSuccess)
+        cards.push({
+          key,
+          type: "request",
+          tier: 0,
+          at: item.createdAt,
+          eyebrow: text.eyebrow.settled,
+          title: item.title ?? text.eyebrow.settled,
+          options: [dismiss(item)],
+          items: [item],
+        });
+      continue;
+    }
+    if (row.state === "answered") continue;
+    const q = row.question;
+    const handoffMine =
+      !!row.handoff && !!row.to && (row.reviewerId ?? row.ownerId) === me.id;
+    const expired = row.state === "fallback";
+    const kind = row.approval
+      ? "approval"
+      : row.action
+        ? "action"
+        : row.clarify
+          ? "clarify"
+          : row.handoff && row.to
+            ? "handoff"
+            : row.prompt
+              ? "prompt"
+              : "ask";
+    const base = {
+      key,
+      type: "request",
+      tier: 0 as const,
+      due: row.deadline,
+      at: row.createdAt,
+      eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
+      chip: kind === "approval" ? ("gold" as const) : undefined,
+      from: { handle: row.from, kind: "agent" as const },
+      meta: [row.task == null ? "" : taskId(row.task)].filter(Boolean),
+      open: row.task == null ? undefined : () => openTask(row.task as number),
+      items: [item],
+    };
+    const lines = (...parts: (string | null | undefined | false)[]) =>
+      parts.filter(Boolean).join("\n") || undefined;
+    const reply = (label: string): CardOption => ({
+      label,
+      tone: "primary",
+      swipe: "right",
+      run: () => answer(row, { reply: label }, label),
+    });
+
+    if (kind === "approval") {
+      const payload = row.approval?.payload;
+      const facts = payload
+        ? [
+            { name: text.facts.kind, value: text.kinds[payload.kind] },
+            ...payload.values.map(({ name, value }) => ({
+              name,
+              value: JSON.stringify(value),
+            })),
+          ]
+        : undefined;
+      cards.push({
+        ...base,
+        title: payload?.target ?? text.eyebrow.approval,
+        body: !payload ? text.noPayload : undefined,
+        ask: expired ? text.expiredApproval : undefined,
+        facts: expired ? undefined : facts,
+        options: expired
+          ? [dismiss(item)]
+          : [
+              ...(payload
+                ? [
+                    {
+                      label: text.yes[0] as string,
+                      hint: text.yes[1],
+                      tone: "primary" as const,
+                      swipe: "right" as const,
+                      // What is approved may be acted on at once: a bare swipe only arms it.
+                      arm: true,
+                      run: () =>
+                        answer(row, { verdict: "yes" }, text.undo.approved),
+                    },
+                  ]
+                : []),
+              {
+                label: text.no[0] as string,
+                tone: "danger" as const,
+                swipe: "left" as const,
+                run: () => answer(row, { verdict: "no" }, text.undo.denied),
+              },
+            ],
+        replies:
+          payload && !expired
+            ? [
+                {
+                  ...text.change,
+                  maxLength: 240,
+                  run: (note) =>
+                    answer(
+                      row,
+                      { verdict: "change", reply: note },
+                      text.undo.change,
+                    ),
+                },
+              ]
+            : undefined,
+      });
+    } else if (kind === "action") {
+      cards.push({
+        ...base,
+        title: q.question,
+        body: lines(q.activity, q.blocker, row.action?.where),
+        options: [reply(text.done)],
+      });
+    } else if (kind === "clarify" && row.clarify) {
+      const clarify = row.clarify;
+      const chosen = picked[row.id] ?? [];
+      const step = Math.min(chosen.length, clarify.length - 1);
+      const current = clarify[step];
+      const last = step === clarify.length - 1;
+      cards.push({
+        ...base,
+        title: current.question,
+        body: lines(q.question, q.activity),
+        ask:
+          clarify.length > 1
+            ? text.stepOf(step + 1, clarify.length)
+            : undefined,
+        options: current.options.map((choice) => ({
+          label: choice,
+          hint: choice === current.recommended ? text.recommended : undefined,
+          tone: choice === current.recommended ? "primary" : undefined,
+          swipe: choice === current.recommended ? "right" : undefined,
+          step: !last,
+          run: last
+            ? () =>
+                answer(
+                  row,
+                  { selections: [...chosen, choice] },
+                  text.undo.answered,
+                )
+            : async () =>
+                setPicked({ ...picked, [row.id]: [...chosen, choice] }),
+        })),
+        back:
+          step > 0
+            ? () => {
+                setPicked({ ...picked, [row.id]: chosen.slice(0, -1) });
+                return true;
+              }
+            : undefined,
+      });
+    } else if (kind === "handoff") {
+      const decide = (decision: "once" | "deny", undoLabel: string) =>
+        actions
+          .run({
+            name: "request.decide",
+            input: { id: row.id, decision },
+            undoLabel: undefined,
+          })
+          .then(() => toast(undoLabel));
+      cards.push({
+        ...base,
+        title: q.question,
+        body: lines(
+          q.activity,
+          q.blocker,
+          ...handoffLines(row),
+          expired && text.expiredHandoff(q.fallback),
+          !expired && row.decision && text.allowed(row.to),
+          !expired && !row.decision && !handoffMine && text.waitingFor(row.to),
+        ),
+        options:
+          expired || row.decision || !handoffMine
+            ? [dismiss(item)]
+            : [
+                {
+                  label: text.once[0] as string,
+                  tone: "primary",
+                  swipe: "right",
+                  arm: true,
+                  undo: "none",
+                  run: () => decide("once", text.undo.approved),
+                },
+                {
+                  label: text.deny[0] as string,
+                  tone: "danger",
+                  swipe: "left",
+                  arm: true,
+                  undo: "none",
+                  run: () => decide("deny", text.undo.denied),
+                },
+              ],
+      });
+    } else {
+      const terminalOnly = !!row.prompt && (!row.prompt.interactive || expired);
+      const secretReply = !row.prompt
+        ? [
+            {
+              ...text.secret,
+              secret: true,
+              maxLength: 8192,
+              undo: "none" as const,
+              // Straight to the server: the raw value never lives in a cache.
+              run: async (credential: string) => {
+                try {
+                  await op("request.answer", { id: row.id, credential });
+                  await client.invalidateQueries({ queryKey: ["op"] });
+                } catch (error) {
+                  toast.error(errorText(error));
+                  throw error;
+                }
+              },
+            },
+          ]
+        : [];
+      cards.push({
+        ...base,
+        title: q.question,
+        body: lines(
+          q.activity,
+          q.blocker,
+          q.reason,
+          ...promptLines(row),
+          terminalOnly && text.terminal,
+        ),
+        ask: terminalOnly
+          ? undefined
+          : expired
+            ? text.fallbackApplied(q.fallback)
+            : text.until(fullDate(row.deadline), q.fallback),
+        options: terminalOnly
+          ? !row.prompt?.interactive && row.state === "pending"
+            ? [reply(text.seen)]
+            : [dismiss(item)]
+          : q.options.map((option) => ({
+              label: option,
+              hint: option === q.recommended ? text.recommended : undefined,
+              tone: option === q.recommended ? "primary" : undefined,
+              swipe: option === q.recommended ? "right" : undefined,
+              run: () => answer(row, { reply: option }, text.undo.answered),
+            })),
+        replies: terminalOnly
+          ? undefined
+          : [
+              {
+                ...text.reply,
+                maxLength: 240,
+                run: (value: string) =>
+                  answer(row, { reply: value }, text.undo.answered),
+              },
+              ...secretReply,
+            ],
+      });
+    }
+  }
+
+  // A request opened from a link that is no longer in the inbox: shown as it ended.
+  const settled = focusId && !focusInStack ? byId.get(focusId) : undefined;
+  if (settled)
+    cards.push({
+      key: `request:${settled.id}`,
+      type: "request",
+      tier: 0,
+      at: settled.createdAt,
+      eyebrow: text.eyebrow.settled,
+      from: { handle: settled.from, kind: "agent" },
+      title: settled.question.question,
+      body: settledLines(settled).join("\n") || undefined,
+      options: [
+        {
+          label: text.settled.close,
+          step: true,
+          run: async () => {
+            await navigate({ to: "/inbox", search: {} });
+          },
+        },
+      ],
+      items: [],
+    });
+  return cards;
+}
+
+export const cardType: CardType = { id: "request", groupKey, useCards };
