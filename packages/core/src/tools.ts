@@ -25,6 +25,7 @@ const groups = {
   history: "Audit history",
   people: "People and API tokens",
   push: "Web Push devices",
+  worker: "Worker machines and task assignment",
   run: "Agent execution leases and results",
   client: "Time tracking clients",
   time: "Timers, timesheets, reports and billing",
