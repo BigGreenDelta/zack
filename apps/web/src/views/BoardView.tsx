@@ -108,18 +108,12 @@ export function BoardView({ filter }: ViewProps) {
     ...filter,
     statuses: [...openBoardStatuses],
   });
-  const { tasks: rawDone } = useTasks({
+  // The server returns closed work newest first.
+  const { tasks: doneTasks } = useTasks({
     ...filter,
     statuses: ["done"],
     limit: 40,
   });
-  const doneTasks = useMemo(
-    () =>
-      [...rawDone].sort((a, b) =>
-        (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
-      ),
-    [rawDone],
-  );
   const tasks = useMemo(
     () => [...openTasks, ...doneTasks],
     [openTasks, doneTasks],

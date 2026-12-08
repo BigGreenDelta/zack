@@ -305,6 +305,9 @@ export async function listTasks(
       (input.status
         ? [input.status]
         : (["draft", "backlog", "todo", "doing", "review"] as const)));
+  const closedOnly = statuses.every(
+    (status) => status === "done" || status === "trash",
+  );
   const who =
     input.mine || input.dispatchable
       ? ctx.actor
@@ -361,8 +364,13 @@ export async function listTasks(
       ),
     )
     .orderBy(
-      desc(s.task.priority),
-      ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
+      // Closed work reads newest first, before the limit cuts it.
+      ...(closedOnly
+        ? [desc(s.task.updatedAt)]
+        : [
+            desc(s.task.priority),
+            ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
+          ]),
       s.task.num,
     )
     .limit(input.limit ?? 100)
