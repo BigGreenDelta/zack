@@ -558,7 +558,6 @@ function projectMovePlan(
 
 const taskDelete = defineOp({
   name: "task.delete",
-  mcp: "code-only",
   summary:
     "Permanently remove a trashed task, or your own agent draft. If time exists, choose time=detach or time=delete. Preview with dryRun.",
   kind: "destructive",

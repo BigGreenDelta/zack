@@ -29,6 +29,13 @@ export function groupedMcpManifest(manifest: readonly ManifestEntry[]) {
   });
 }
 
+export function groupedMcpUnavailable(name: string) {
+  return new OpError(
+    "not_found",
+    `${name} is unavailable in grouped MCP. Use Code Mode (/mcp/code) or the CLI.`,
+  );
+}
+
 export function createZackMcp(
   manifest: readonly ManifestEntry[],
   invoke: (name: string, input: unknown) => Promise<unknown>,
@@ -67,6 +74,24 @@ export function createZackMcp(
     })),
   }));
 
+  function failureResult(failure: OpError) {
+    return server.projectCallToolResult(
+      {
+        isError: true,
+        structuredContent: {
+          error: {
+            code: failure.code,
+            message: failure.message,
+            hint: failure.hint,
+            ...failure.details,
+          },
+        },
+        content: [{ type: "text", text: errorText(failure) }],
+      },
+      undefined,
+    );
+  }
+
   // Check omissions before looking up the tool so stale calls to an entire
   // removed group get the same recovery hint as hidden actions in a live group.
   server.setRequestHandler("tools/call", async ({ params }) => {
@@ -76,19 +101,14 @@ export function createZackMcp(
       (typeof args.action === "string"
         ? omitted.get(`${params.name}:${args.action}`)
         : undefined);
+    if (hidden) return failureResult(groupedMcpUnavailable(hidden));
     const tool = toolsByName.get(params.name);
-    if (!tool && !hidden)
+    if (!tool)
       throw new ProtocolError(
         ProtocolErrorCode.InvalidParams,
         `Tool ${params.name} not found`,
       );
     try {
-      if (hidden)
-        throw new OpError(
-          "not_found",
-          `${hidden} is unavailable in grouped MCP. Use Code Mode (/mcp/code) or the CLI.`,
-        );
-      if (!tool) throw new Error("Missing tool");
       const { op, input } = await tool.resolve(args);
       const data = await invoke(op.name, input);
       return server.projectCallToolResult(
@@ -108,21 +128,7 @@ export function createZackMcp(
         error instanceof OpError
           ? error
           : new OpError("internal", "An internal error occurred.");
-      return server.projectCallToolResult(
-        {
-          isError: true,
-          structuredContent: {
-            error: {
-              code: failure.code,
-              message: failure.message,
-              hint: failure.hint,
-              ...failure.details,
-            },
-          },
-          content: [{ type: "text", text: errorText(failure) }],
-        },
-        undefined,
-      );
+      return failureResult(failure);
     }
   });
   return server;

@@ -270,15 +270,18 @@ export function groupedTools(
   manifest: ManifestEntry[],
   include: (op: ManifestEntry) => boolean = () => true,
 ): GroupedTool[] {
+  const ordered = [...manifest].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
   const tools: GroupedTool[] = [];
   const descriptions = new Map<string, string>(Object.entries(groups));
-  for (const op of manifest) {
+  for (const op of ordered) {
     const [group] = groupedAddress(op.name);
     if (!descriptions.has(group)) descriptions.set(group, group);
   }
   for (const [group, description] of descriptions) {
     const actions = new Map(
-      manifest.flatMap((op) => {
+      ordered.flatMap((op) => {
         const [family, action] = groupedAddress(op.name);
         return family === group && include(op) ? [[action, op] as const] : [];
       }),
