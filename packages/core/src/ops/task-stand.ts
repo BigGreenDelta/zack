@@ -44,19 +44,15 @@ export const taskStand = defineOp({
         ),
       )
       .limit(1);
+    const sender = task.assignedBy ?? task.creatorId;
     const first =
       task.assigneeId === ctx.actor.id &&
-      (task.stand
-        ? task.stand.by !== ctx.actor.id || !task.stand.current
-        : task.creatorId !== ctx.actor.id);
-    const takenFrom = first
-      ? (task.stand?.by ?? task.creatorId)
-      : task.stand?.takenFrom;
+      sender !== ctx.actor.id &&
+      !task.assignmentTakenAt;
+    const takenFrom = first || task.assignmentTakenAt ? sender : undefined;
     const takenOverAt = first
       ? stamp(ctx)
-      : task.stand?.by === ctx.actor.id
-        ? task.stand.takenOverAt
-        : undefined;
+      : (task.assignmentTakenAt ?? undefined);
     const value = {
       ...(takenOverAt ? { takenOverAt, takenFrom } : {}),
       ...notes,
@@ -67,6 +63,7 @@ export const taskStand = defineOp({
     };
     await ctx.audit.update("task", task, {
       stand: value,
+      ...(first ? { assignmentTakenAt: takenOverAt } : {}),
       updatedAt: stamp(ctx),
     });
     return value;

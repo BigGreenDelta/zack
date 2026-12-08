@@ -73,7 +73,7 @@ export async function wakeTaskSession(
         eq(agentSignal.taskId, run.taskId),
         gt(agentSignal.cursor, run.listenAfter),
         or(
-          eq(agentSignal.kind, "task"),
+          run.waitingRequestId ? undefined : eq(agentSignal.kind, "task"),
           and(
             eq(agentSignal.kind, "outcome"),
             eq(request.runId, run.id),
@@ -150,7 +150,6 @@ export async function addressAgentChanges(
         (row.answeredAt !== before?.answeredAt && row.answeredAt) ||
         (row.fallbackAt !== before?.fallbackAt && row.fallbackAt) ||
         (row.stoppedAt !== before?.stoppedAt && row.stoppedAt) ||
-        (row.decision && row.decision !== before?.decision) ||
         entry.op === "request.return"
       )
         add(
@@ -158,7 +157,9 @@ export async function addressAgentChanges(
           row.taskId,
           change.id,
           "outcome",
-          `${entry.op} · read request.wait`,
+          entry.op === "request.return"
+            ? `Returned: ${row.answer}`
+            : `${entry.op} · read request.wait`,
         );
       if (
         row.targetId &&
@@ -173,6 +174,18 @@ export async function addressAgentChanges(
           "Handoff released · read request.list",
         );
     } else if (change.entity === "task") {
+      if (
+        entry.op === "task.stand" &&
+        row.assignmentTakenAt &&
+        !before?.assignmentTakenAt
+      )
+        add(
+          row.assignedBy ?? row.creatorId,
+          change.id,
+          null,
+          "takeover",
+          `Task ${row.num} taken over by ${entry.actorId} · read task.get`,
+        );
       if (row.assigneeId !== before?.assigneeId && row.assigneeId)
         add(
           row.assigneeId,
@@ -184,6 +197,7 @@ export async function addressAgentChanges(
       if (
         sender &&
         sender.kind === "human" &&
+        entry.op !== "task.decline" &&
         before &&
         ["assigneeId", "status", "blocker", "answer", "selections"].some(
           (field) =>
@@ -207,8 +221,19 @@ export async function addressAgentChanges(
     ) {
       const linked = await db.query.task.findFirst({
         where: eq(task.id, row.taskId),
-        columns: { assigneeId: true },
+        columns: { assigneeId: true, creatorId: true },
       });
+      if (entry.op === "task.decline") {
+        const assignment = relevant.find(
+          (c) => c.entity === "task" && c.id === row.taskId,
+        );
+        for (const recipient of [
+          linked?.creatorId,
+          assignment?.before?.assignedBy,
+          assignment?.before?.askedBy,
+        ])
+          add(recipient, row.taskId, null, "task", String(row.body));
+      }
       add(
         linked?.assigneeId,
         row.taskId,

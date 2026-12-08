@@ -168,9 +168,16 @@ export class Audit {
     values: Insert<E>,
   ): Promise<Row<E>> {
     const table: AnyPgTable = tables[entity];
+    const assignment =
+      entity === "task" && "assigneeId" in values && values.assigneeId
+        ? {
+            assignedBy:
+              "creatorId" in values ? values.creatorId : this.identity.actorId,
+          }
+        : {};
     const [row] = await this.db
       .insert(table)
-      .values({ createdAt: this.identity.at, ...values })
+      .values({ createdAt: this.identity.at, ...values, ...assignment })
       .returning();
     await this.guard(entity, null, row);
     this.remember(entity, null, row);
@@ -184,9 +191,20 @@ export class Audit {
     irreversible = false,
   ): Promise<Row<E>> {
     const table: Identifiable = tables[entity];
+    const assignment =
+      entity === "task" &&
+      "assigneeId" in values &&
+      values.assigneeId !== undefined &&
+      "assigneeId" in before &&
+      values.assigneeId !== before.assigneeId
+        ? {
+            assignedBy: values.assigneeId ? this.identity.actorId : null,
+            assignmentTakenAt: null,
+          }
+        : {};
     const [after] = await this.db
       .update(table)
-      .set(values)
+      .set({ ...values, ...assignment })
       .where(eq(table.id, String(before.id)))
       .returning();
     await this.guard(entity, before, after);

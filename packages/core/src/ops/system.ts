@@ -321,17 +321,20 @@ const prime = defineOp({
       const takeovers = await db
         .select({
           task: s.task.num,
-          by: sql<string>`${s.task.stand}->>'by'`,
-          at: sql<string>`${s.task.stand}->>'takenOverAt'`,
+          by: s.task.assigneeId,
+          at: s.task.assignmentTakenAt,
         })
         .from(s.task)
         .where(
           and(
             ne(s.task.status, "trash"),
-            sql`${s.task.stand}->>'current' = 'true' and ${s.task.stand}->>'takenFrom' = ${ctx.actor.id}`,
+            and(
+              isNotNull(s.task.assignmentTakenAt),
+              eq(s.task.assignedBy, ctx.actor.id),
+            ),
           ),
         )
-        .orderBy(desc(sql`${s.task.stand}->>'takenOverAt'`))
+        .orderBy(desc(s.task.assignmentTakenAt))
         .limit(10);
       const [requests, handoffs, availableNeeds, actionPolicy] =
         ctx.actor.kind === "agent"

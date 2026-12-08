@@ -344,7 +344,8 @@ export const actor = pgTable(
       description: string;
       tags: string[];
       allowed: string[];
-      shared?: { ownerId: string; tag: string }[];
+      allowedUntil?: Record<string, string>;
+      shared?: { ownerId: string; tag: string; expiresAt?: string }[];
     }>(),
     hourlyRateCents: integer("hourly_rate_cents"),
     costRateCents: integer("cost_rate_cents"),
@@ -485,6 +486,8 @@ export const task = pgTable(
     priority: priority("priority").notNull().default("mid"),
     status: status("status").notNull(),
     assigneeId: uuid("assignee_id").references(() => actor.id),
+    assignedBy: uuid("assigned_by").references(() => actor.id),
+    assignmentTakenAt: time("assignment_taken_at"),
     creatorId: uuid("creator_id")
       .notNull()
       .references(() => actor.id),
@@ -800,6 +803,7 @@ export const request = pgTable(
       interactive: boolean;
     }>(),
     promptKey: text("prompt_key"),
+    handoffKey: text("handoff_key"),
     approval: jsonb("approval").$type<{
       fingerprint: string;
       // Rows issued before payload binding are visible in history and cannot authorize execution.
@@ -829,6 +833,7 @@ export const request = pgTable(
       shared?: boolean;
       workTaskId?: string;
       workTaskNumber?: number;
+      recoveredRunId?: string;
       returnedBy?: string[];
       returnedAt?: string;
       ownerNotifiedAt?: string;
@@ -855,6 +860,7 @@ export const request = pgTable(
   (t) => [
     index().on(t.requesterId, t.createdAt),
     uniqueIndex().on(t.requesterId, t.promptKey),
+    uniqueIndex().on(t.requesterId, t.handoffKey),
     index().on(t.ownerId, t.createdAt),
     index().on(t.targetId, t.answeredAt),
     index().on(t.taskId),
