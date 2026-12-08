@@ -47,7 +47,11 @@ export function ProjectSettings({
       className="w-[min(560px,calc(100vw-32px))]"
     >
       {open && (
-        <SettingsForm project={project} onDone={() => onOpenChange(false)} />
+        <SettingsForm
+          key={project.id}
+          project={project}
+          onDone={() => onOpenChange(false)}
+        />
       )}
     </Dialog>
   );
@@ -63,9 +67,17 @@ function SettingsForm({
   const actions = useProjectActions();
   const navigate = useNavigate();
   const { hue, list } = useProjects();
-  const [name, setName] = useState(project.name);
-  const [tier, setTier] = useState<Tier>(project.tier);
-  const [color, setColor] = useState<string | null>(project.color);
+  // Only what was changed here; everything else reads through to the project.
+  const [edits, setEdits] = useState<
+    Partial<Pick<Project, "name" | "tier" | "color">>
+  >({});
+  const name = edits.name ?? project.name;
+  const tier = edits.tier ?? project.tier;
+  const color = edits.color !== undefined ? edits.color : project.color;
+  const setName = (value: string) => setEdits((e) => ({ ...e, name: value }));
+  const setTier = (value: Tier) => setEdits((e) => ({ ...e, tier: value }));
+  const setColor = (value: string | null) =>
+    setEdits((e) => ({ ...e, color: value }));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const nameId = useId();

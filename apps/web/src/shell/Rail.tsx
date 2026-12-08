@@ -359,7 +359,7 @@ export function Rail({
       >
         {navGroups.map((group, index) => (
           <section
-            key={group.label ?? index}
+            key={group.label ?? group.items[0]?.to}
             aria-label={group.label}
             className={cx(
               index > 0 &&
