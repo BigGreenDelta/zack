@@ -291,6 +291,7 @@ impl State {
                 self.title = TextEdit::default();
                 self.pending = None;
                 self.undo = None;
+                self.activity = crate::activity::Activity::default();
                 self.flight = None;
                 self.palette = None;
                 self.picker = None;

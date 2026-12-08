@@ -324,11 +324,7 @@ fn undo() -> El {
         .radius(8.0)
         .center_y()
         .hover_fill(fill_1())
-        .on_press_tx(|state: &mut State, tx| {
-            if let Some(undo) = state.undo.clone() {
-                state.submit(crate::api::Edit::Undo(undo), crate::Submitted::Undo, tx);
-            }
-        })
+        .on_press_tx(State::undo_last)
         .child(shortcut("Z", "Rückgängig"))
 }
 

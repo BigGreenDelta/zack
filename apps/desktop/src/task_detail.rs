@@ -274,7 +274,7 @@ impl State {
                     panel.extra.inline = None;
                 }
                 if suggested {
-                    self.error = Some("Änderung vorgeschlagen.".into());
+                    self.notice("Änderung vorgeschlagen.", false);
                 }
             }
             Submitted::PanelForm(num) => {
@@ -290,7 +290,7 @@ impl State {
                 self.next_runs = 0.0;
             }
             Submitted::PanelRevert => {
-                self.error = Some("Rückgängig gemacht.".into());
+                self.notice("Rückgängig gemacht.", false);
             }
             _ => {}
         }
