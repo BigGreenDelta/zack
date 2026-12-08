@@ -14,11 +14,12 @@ pub enum Screen {
     Wiki,
     Agents,
     Projects,
+    Ideen,
 }
 
 impl Screen {
     pub const NAV: [Screen; 4] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog];
-    pub const MORE: [Screen; 6] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Projects];
+    pub const MORE: [Screen; 7] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Projects, Screen::Ideen];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -33,6 +34,7 @@ impl Screen {
             Self::Wiki => "Wiki",
             Self::Agents => "Agents",
             Self::Projects => "Projekte",
+            Self::Ideen => "Ideen",
         }
     }
 
@@ -49,6 +51,7 @@ impl Screen {
             Self::Wiki => "wiki",
             Self::Agents => "agents",
             Self::Projects => "projekte",
+            Self::Ideen => "ideen",
         }
     }
 
@@ -66,6 +69,7 @@ impl Screen {
             Self::Wiki => "/wiki",
             Self::Agents => "/agents",
             Self::Projects => "/projekte",
+            Self::Ideen => "/ideen",
         }
     }
 
@@ -373,6 +377,11 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::Expiry => "Backlog",
         InboxKind::Suggestion => "Vorschlag",
         InboxKind::Mention => "Erwähnung",
+        InboxKind::ExperimentDue => "Experiment",
+        InboxKind::IdeaRevisit => "Geparkte Idee",
+        InboxKind::IdeaDraft => "Ideen-Vorschlag",
+        InboxKind::IdeaSuggestion => "Ideen-Vorschlag",
+        InboxKind::Other => "Hinweis",
     }
 }
 
@@ -380,6 +389,20 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
 pub fn inbox_label(item: &InboxItem, action: &InboxAction) -> Option<&'static str> {
     use InboxAction::{Accept, Drop, Later, Pass};
     use InboxKind::*;
+    if item.idea.is_some() {
+        return Some(match (item.kind, action) {
+            (_, Later) => "Später",
+            (ExperimentDue, Accept) => "Auswerten",
+            (ExperimentDue, Drop) => "Erledigt",
+            (IdeaRevisit, Accept) => "Wieder öffnen",
+            (IdeaRevisit, Drop) => "Geparkt lassen",
+            (IdeaDraft, Accept) => "Übernehmen",
+            (IdeaDraft, Drop) => "Verwerfen",
+            (IdeaSuggestion, Accept) => "Übernehmen",
+            (IdeaSuggestion, Drop) => "Verwerfen",
+            _ => return None,
+        });
+    }
     if item.task.is_none() {
         return matches!(action, Drop).then_some("Gelesen");
     }
@@ -496,6 +519,7 @@ mod tests {
             patch: None,
             created_at: None,
             also: Vec::new(),
+            idea: None,
         };
         let mut model = Model::default();
         let mut data = snapshot(vec![]);

@@ -77,6 +77,20 @@ impl Edit {
                 if *apply { "Übernommen" } else { "Verworfen" }.into(),
             ),
             Self::Inbox(item, action) => {
+                if let Some(idea) = &item.idea {
+                    let action = match (item.kind, action) {
+                        (InboxKind::ExperimentDue, InboxAction::Accept) => "Experiment geöffnet",
+                        (InboxKind::ExperimentDue, InboxAction::Drop) => "Erledigt",
+                        (InboxKind::IdeaRevisit, InboxAction::Accept) => "Idee wieder geöffnet",
+                        (InboxKind::IdeaRevisit, InboxAction::Drop) => "Weiter geparkt",
+                        (InboxKind::IdeaDraft, InboxAction::Accept) => "Idee übernommen (Funke)",
+                        (InboxKind::IdeaDraft, InboxAction::Drop) => "Ideen-Vorschlag verworfen",
+                        (InboxKind::IdeaSuggestion, InboxAction::Accept) => "Ideen-Vorschlag übernommen",
+                        (InboxKind::IdeaSuggestion, InboxAction::Drop) => "Ideen-Vorschlag verworfen",
+                        _ => return None,
+                    };
+                    return Some(format!("{action} · I-{}", idea.num));
+                }
                 let task = item.task.as_ref()?;
                 let action = match (item.kind, action) {
                     (InboxKind::Expiry, InboxAction::Accept) => "Verlängert",
@@ -115,6 +129,7 @@ impl Edit {
             ),
             Self::Extend(task) => (task.num, "Verlängert".into()),
             Self::Restore(task, _) => (task.num, "Zurückgeholt".into()),
+            Self::Idea(edit) => return edit.caption.clone(),
             _ => return None,
         };
         Some(format!("{action} · Z-{num}"))
@@ -172,7 +187,7 @@ impl State {
                 !events.is_empty() || inverse.is_some()
             }
             Undo::Wiki(action) => action.forget_event(id),
-            Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) => true,
+            Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) | Undo::IdeasMock => true,
         });
         self.sync_undo();
     }

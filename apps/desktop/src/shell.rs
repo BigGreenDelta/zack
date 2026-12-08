@@ -16,6 +16,7 @@ pub const NAVIGATION: &[(char, Screen)] = &[
     ('t', Screen::Team),
     ('w', Screen::Wiki),
     ('v', Screen::Verlauf),
+    ('d', Screen::Ideen),
 ];
 
 pub type Shortcut = (&'static str, &'static str);
@@ -81,6 +82,7 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             ("↓", "Zurückgeben oder verwerfen"),
         ],
     ),
+    ("Ideen", crate::ideas::SHORTCUTS),
 ];
 
 #[derive(Default)]

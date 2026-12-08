@@ -1,0 +1,820 @@
+#![allow(dead_code)]
+
+use super::*;
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaHit {
+    pub num: u32,
+    pub title: String,
+    #[serde(default)]
+    pub stage: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RatingValues {
+    pub wert: u8,
+    pub aufwand: u8,
+    pub sicherheit: u8,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RatingAverages {
+    pub wert: Option<f32>,
+    pub aufwand: Option<f32>,
+    pub sicherheit: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceCounts {
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub einsatz: usize,
+    #[serde(default)]
+    pub meinung: usize,
+    #[serde(default)]
+    pub supports: usize,
+    #[serde(default)]
+    pub contradicts: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiskiestSummary {
+    pub id: String,
+    pub statement: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaListItem {
+    pub id: String,
+    pub num: u32,
+    pub title: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub stage: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    #[serde(default)]
+    pub creator: Option<String>,
+    #[serde(default)]
+    pub creator_kind: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub decision_reason: Option<String>,
+    #[serde(default)]
+    pub decision_learning: Option<String>,
+    #[serde(default)]
+    pub revisit_trigger: Option<String>,
+    #[serde(default)]
+    pub revisit_on: Option<String>,
+    #[serde(default)]
+    pub decided_at: Option<String>,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub votes: usize,
+    #[serde(default)]
+    pub my_vote: bool,
+    #[serde(default)]
+    pub avg_wert: Option<f32>,
+    #[serde(default)]
+    pub avg_aufwand: Option<f32>,
+    #[serde(default)]
+    pub avg_sicherheit: Option<f32>,
+    #[serde(default)]
+    pub ratings_count: usize,
+    #[serde(default)]
+    pub my_rating: Option<RatingValues>,
+    #[serde(default)]
+    pub evidence: EvidenceCounts,
+    #[serde(default)]
+    pub running_experiments: usize,
+    #[serde(default)]
+    pub overdue_experiments: usize,
+    #[serde(default)]
+    pub riskiest_assumption: Option<RiskiestSummary>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaProjectRef {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub tier: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assumption {
+    pub id: String,
+    #[serde(default)]
+    pub idea_id: String,
+    pub statement: String,
+    pub kind: String,
+    pub importance: String,
+    pub uncertainty: String,
+    pub state: String,
+    #[serde(default)]
+    pub is_riskiest: bool,
+    #[serde(default)]
+    pub creator: Option<String>,
+    #[serde(default)]
+    pub creator_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaTask {
+    pub id: String,
+    pub num: u32,
+    pub title: String,
+    pub status: Status,
+    #[serde(default)]
+    pub weight: Option<String>,
+    #[serde(default)]
+    pub due_on: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub assignee_kind: Option<String>,
+    #[serde(default)]
+    pub experiment_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaExperiment {
+    pub id: String,
+    #[serde(default)]
+    pub idea_id: String,
+    #[serde(default)]
+    pub playbook_slug: Option<String>,
+    pub title: String,
+    pub hypothesis: String,
+    pub metric: String,
+    pub threshold: String,
+    #[serde(default)]
+    pub initial_threshold: Option<String>,
+    #[serde(default)]
+    pub threshold_changed_at: Option<String>,
+    #[serde(default)]
+    pub threshold_change_reason: Option<String>,
+    #[serde(default)]
+    pub threshold_changed_by_handle: Option<String>,
+    pub state: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub due_on: Option<String>,
+    #[serde(default)]
+    pub concluded_at: Option<String>,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub learning: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub creator: Option<String>,
+    #[serde(default)]
+    pub creator_kind: Option<String>,
+    #[serde(default)]
+    pub assumption_ids: Vec<String>,
+    #[serde(default)]
+    pub tasks_total: usize,
+    #[serde(default)]
+    pub tasks_done: usize,
+    #[serde(default)]
+    pub is_overdue: bool,
+    #[serde(default)]
+    pub tasks: Vec<IdeaTask>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceItem {
+    pub id: String,
+    #[serde(default)]
+    pub idea_id: String,
+    #[serde(default)]
+    pub experiment_id: Option<String>,
+    #[serde(default)]
+    pub assumption_id: Option<String>,
+    pub kind: String,
+    pub text: String,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub occurred_on: Option<String>,
+    #[serde(default)]
+    pub source_label: Option<String>,
+    pub verdict: String,
+    pub strength: String,
+    #[serde(default)]
+    pub creator: Option<String>,
+    #[serde(default)]
+    pub creator_kind: Option<String>,
+    #[serde(default)]
+    pub assumption_statement: Option<String>,
+    #[serde(default)]
+    pub experiment_title: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaVotes {
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub my_vote: bool,
+    #[serde(default)]
+    pub voters: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaRatings {
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub averages: RatingAverages,
+    #[serde(default)]
+    pub my_rating: Option<RatingValues>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaComment {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    pub body: String,
+    #[serde(default)]
+    pub patch: Option<Value>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub author_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestedNextStep {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub playbook: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaDetail {
+    pub id: String,
+    pub num: u32,
+    pub title: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub stage: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub brief_for_whom: Option<String>,
+    #[serde(default)]
+    pub brief_problem: Option<String>,
+    #[serde(default)]
+    pub brief_today: Option<String>,
+    #[serde(default)]
+    pub brief_solution: Option<String>,
+    #[serde(default)]
+    pub brief_why_now: Option<String>,
+    #[serde(default)]
+    pub notes_md: Option<String>,
+    #[serde(default)]
+    pub source_quote: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub creator: Option<String>,
+    #[serde(default)]
+    pub creator_kind: Option<String>,
+    #[serde(default)]
+    pub decided_by_handle: Option<String>,
+    #[serde(default)]
+    pub project: Option<IdeaProjectRef>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub decision_reason: Option<String>,
+    #[serde(default)]
+    pub decision_failed_assumption: Option<String>,
+    #[serde(default)]
+    pub decision_learning: Option<String>,
+    #[serde(default)]
+    pub revisit_trigger: Option<String>,
+    #[serde(default)]
+    pub revisit_on: Option<String>,
+    #[serde(default)]
+    pub decided_at: Option<String>,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub assumptions: Vec<Assumption>,
+    #[serde(default)]
+    pub experiments: Vec<IdeaExperiment>,
+    #[serde(default)]
+    pub evidence: Vec<EvidenceItem>,
+    #[serde(default)]
+    pub evidence_summary: EvidenceCounts,
+    #[serde(default)]
+    pub votes: IdeaVotes,
+    #[serde(default)]
+    pub ratings: IdeaRatings,
+    #[serde(default)]
+    pub tasks: Vec<IdeaTask>,
+    #[serde(default)]
+    pub comments: Vec<IdeaComment>,
+    #[serde(default)]
+    pub suggested_next_step: SuggestedNextStep,
+    #[serde(default)]
+    pub prototype_warning: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperimentItem {
+    pub id: String,
+    #[serde(default)]
+    pub idea_id: String,
+    pub idea_num: u32,
+    pub idea_title: String,
+    #[serde(default)]
+    pub idea_stage: String,
+    #[serde(default)]
+    pub playbook_slug: Option<String>,
+    pub title: String,
+    pub hypothesis: String,
+    pub metric: String,
+    pub threshold: String,
+    #[serde(default)]
+    pub initial_threshold: Option<String>,
+    #[serde(default)]
+    pub threshold_changed_at: Option<String>,
+    #[serde(default)]
+    pub threshold_change_reason: Option<String>,
+    pub state: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub due_on: Option<String>,
+    #[serde(default)]
+    pub concluded_at: Option<String>,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub learning: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub creator: Option<String>,
+    #[serde(default)]
+    pub creator_kind: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub tasks_total: usize,
+    #[serde(default)]
+    pub tasks_done: usize,
+    #[serde(default)]
+    pub days_left: Option<i64>,
+    #[serde(default)]
+    pub is_overdue: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookStep {
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    pub weight: String,
+    pub default_assignee: String,
+    pub day_offset: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookItem {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub when_to_use: String,
+    pub hypothesis_template: String,
+    pub metric: String,
+    pub default_threshold: String,
+    pub typical_duration_days: u32,
+    pub duration_label: String,
+    #[serde(default)]
+    pub steps: Vec<PlaybookStep>,
+    #[serde(default)]
+    pub notice: Option<String>,
+    #[serde(default)]
+    pub built_in: bool,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundResult {
+    pub idea_id: String,
+    pub num: u32,
+    pub title: String,
+    pub stage: String,
+    pub votes: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundStatus {
+    pub id: String,
+    pub minutes: u32,
+    pub votes_each: usize,
+    pub ends_at: String,
+    #[serde(default)]
+    pub closed_at: Option<String>,
+    #[serde(default)]
+    pub my_votes: Vec<u32>,
+    #[serde(default)]
+    pub participants: Option<usize>,
+    #[serde(default)]
+    pub total_votes_cast: Option<usize>,
+    #[serde(default)]
+    pub results: Option<Vec<RoundResult>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortfolioLink {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub label: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Idea-specific fields on an inbox card (`experiment_due`, `idea_revisit`, `idea_draft`, `idea_suggestion`).
+#[derive(Clone, Debug, Default)]
+pub struct InboxIdea {
+    pub num: u32,
+    pub title: String,
+    pub body: Option<String>,
+    pub quote: Option<String>,
+    pub revisit_trigger: Option<String>,
+    pub revisit_on: Option<String>,
+    pub experiment_id: Option<String>,
+    pub experiment_title: Option<String>,
+    pub experiment_hypothesis: Option<String>,
+    pub experiment_threshold: Option<String>,
+    pub experiment_due_on: Option<String>,
+    pub comment_id: Option<String>,
+    pub comment: Option<String>,
+    pub patch: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct IdeasBundle {
+    pub active: Vec<IdeaListItem>,
+    pub all: Vec<IdeaListItem>,
+    pub experiments: Vec<ExperimentItem>,
+    pub playbooks: Vec<PlaybookItem>,
+    pub round: Option<RoundStatus>,
+}
+
+#[derive(Clone, Debug)]
+pub struct IdeaDetailBundle {
+    pub detail: IdeaDetail,
+    pub links: Vec<PortfolioLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdeasPage {
+    Overview,
+    Detail(u32),
+    ProjectIdeas(String),
+    RoundStatus,
+}
+
+#[derive(Clone, Debug)]
+pub enum IdeasLoaded {
+    Overview(IdeasBundle),
+    Detail(IdeaDetailBundle),
+    ProjectIdeas(String, Vec<IdeaListItem>),
+    RoundStatus(Option<RoundStatus>),
+}
+
+#[derive(Clone, Debug)]
+pub struct IdeaEdit {
+    pub op: &'static str,
+    pub payload: Value,
+    pub undoable: bool,
+    pub caption: Option<String>,
+}
+
+impl IdeaEdit {
+    pub fn new(op: &'static str, payload: Value, caption: Option<String>, undoable: bool) -> Self {
+        Self { op, payload, undoable, caption }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum IdeaOutcome {
+    Created { num: u32 },
+    PromotedProject { slug: String },
+    PromotedTask { num: u32 },
+    CopiedPlaybook { slug: String },
+}
+
+impl Http {
+    pub(super) fn load_ideas(&self, page: &IdeasPage) -> Result<IdeasLoaded> {
+        match page {
+            IdeasPage::Overview => {
+                let active: Vec<IdeaListItem> = self.call("idea.list", json!({ "limit": 200 }))?;
+                let all: Vec<IdeaListItem> = self
+                    .call("idea.list", json!({ "archived": true, "limit": 200 }))
+                    .unwrap_or_else(|_| active.clone());
+                let experiments: Vec<ExperimentItem> = self
+                    .call("experiment.list", json!({ "limit": 100 }))
+                    .unwrap_or_default();
+                let playbooks: Vec<PlaybookItem> = self
+                    .call("playbook.list", json!({}))
+                    .unwrap_or_default();
+                let round: Option<RoundStatus> = self
+                    .call("idea.round.status", json!({}))
+                    .unwrap_or(None);
+                Ok(IdeasLoaded::Overview(IdeasBundle {
+                    active,
+                    all,
+                    experiments,
+                    playbooks,
+                    round,
+                }))
+            }
+            IdeasPage::Detail(num) => {
+                let detail: IdeaDetail = self.call("idea.get", json!({ "id": num }))?;
+                let links: Vec<PortfolioLink> = self
+                    .call("link.list", json!({ "of": format!("idea:{}", detail.id) }))
+                    .unwrap_or_default();
+                Ok(IdeasLoaded::Detail(IdeaDetailBundle { detail, links }))
+            }
+            IdeasPage::ProjectIdeas(slug) => {
+                let items: Vec<IdeaListItem> =
+                    self.call("idea.list", json!({ "project": slug, "limit": 50 }))?;
+                Ok(IdeasLoaded::ProjectIdeas(slug.clone(), items))
+            }
+            IdeasPage::RoundStatus => {
+                let round: Option<RoundStatus> = self.call("idea.round.status", json!({}))?;
+                Ok(IdeasLoaded::RoundStatus(round))
+            }
+        }
+    }
+
+    pub(super) fn edit_idea(&self, edit: IdeaEdit) -> Result<Outcome> {
+        let (data, mut events) = self.send::<Value>(edit.op, edit.payload)?;
+        events.reverse();
+        let idea_outcome = match edit.op {
+            "idea.create" => data
+                .get("num")
+                .and_then(|v| v.as_u64())
+                .map(|n| IdeaOutcome::Created { num: n as u32 }),
+            "idea.promote" => match data.get("to").and_then(|v| v.as_str()) {
+                Some("project") => data
+                    .get("project")
+                    .and_then(|p| p.get("slug"))
+                    .and_then(|s| s.as_str())
+                    .map(|slug| IdeaOutcome::PromotedProject { slug: slug.to_owned() }),
+                Some("task") => data
+                    .get("task")
+                    .and_then(|t| t.get("num"))
+                    .and_then(|n| n.as_u64())
+                    .map(|num| IdeaOutcome::PromotedTask { num: num as u32 }),
+                _ => None,
+            },
+            "playbook.copy" => data
+                .get("slug")
+                .and_then(|s| s.as_str())
+                .map(|slug| IdeaOutcome::CopiedPlaybook { slug: slug.to_owned() }),
+            _ => None,
+        };
+        Ok(Outcome {
+            undo: if edit.undoable { Undo::events(events) } else { None },
+            idea: idea_outcome,
+            ..Outcome::default()
+        })
+    }
+}
+
+pub fn stage_label(stage: &str) -> &'static str {
+    match stage {
+        "funke" => "Funke",
+        "auswahl" => "Auswahl",
+        "validierung" => "Validierung",
+        "bauen" => "Bauen",
+        "geparkt" => "Geparkt",
+        "verworfen" => "Verworfen",
+        _ => "Funke",
+    }
+}
+
+pub const DECISION_REASONS: &[(&str, &str)] = &[
+    ("kein_akutes_problem", "Kein akutes Problem"),
+    ("zahlt_keiner", "Zahlt keiner"),
+    ("vertrieb_zu_schwer", "Vertrieb zu schwer"),
+    ("technisch_nicht_machbar", "Technisch nicht machbar"),
+    ("rechtliche_huerde", "Rechtliche Hürde"),
+    ("platzhirsch_zu_stark", "Platzhirsch zu stark"),
+    ("passt_nicht_zu_uns", "Passt nicht zu uns"),
+    ("anderes", "Anderes"),
+];
+
+pub fn decision_reason_label(reason: &str) -> &'static str {
+    DECISION_REASONS
+        .iter()
+        .find(|(k, _)| *k == reason)
+        .map_or("Anderes", |(_, v)| *v)
+}
+
+pub const ASSUMPTION_KINDS: &[(&str, &str)] = &[
+    ("wollen", "Wollen sie es?"),
+    ("zahlen", "Zahlt es sich aus?"),
+    ("bauen", "Können wir es bauen?"),
+];
+
+pub fn assumption_kind_label(kind: &str) -> &'static str {
+    ASSUMPTION_KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or("Wollen sie es?", |(_, v)| *v)
+}
+
+pub const ASSUMPTION_STATES: &[(&str, &str)] = &[
+    ("offen", "Offen"),
+    ("wird_geprueft", "Wird geprüft"),
+    ("bestaetigt", "Bestätigt"),
+    ("widerlegt", "Widerlegt"),
+];
+
+pub fn assumption_state_label(state: &str) -> &'static str {
+    ASSUMPTION_STATES
+        .iter()
+        .find(|(k, _)| *k == state)
+        .map_or("Offen", |(_, v)| *v)
+}
+
+pub const EVIDENCE_KINDS: &[(&str, &str)] = &[
+    ("gespraech", "Gespräch"),
+    ("zahl", "Zahl"),
+    ("zusage", "Zusage / LOI / Anzahlung"),
+    ("wettbewerber", "Wettbewerber"),
+    ("demo", "Demo"),
+    ("sonstiges", "Sonstiges"),
+];
+
+pub fn evidence_kind_label(kind: &str) -> &'static str {
+    EVIDENCE_KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or("Sonstiges", |(_, v)| *v)
+}
+
+pub const EVIDENCE_VERDICTS: &[(&str, &str)] = &[
+    ("stuetzt", "Stützt"),
+    ("widerspricht", "Widerspricht"),
+    ("neutral", "Neutral"),
+];
+
+pub fn evidence_verdict_label(verdict: &str) -> &'static str {
+    EVIDENCE_VERDICTS
+        .iter()
+        .find(|(k, _)| *k == verdict)
+        .map_or("Neutral", |(_, v)| *v)
+}
+
+pub fn evidence_strength_label(strength: &str) -> &'static str {
+    match strength {
+        "einsatz" => "Einsatz",
+        _ => "Meinung",
+    }
+}
+
+pub fn outcome_label(outcome: &str) -> &'static str {
+    match outcome {
+        "bestanden" => "Bestanden",
+        "durchgefallen" => "Durchgefallen",
+        _ => "Unklar",
+    }
+}
+
+pub fn playbook_assignee_label(assignee: &str) -> &'static str {
+    match assignee {
+        "owner" => "Verantwortlich",
+        "agent" => "Agent",
+        _ => "Offen",
+    }
+}
+
+pub fn format_short_date(iso: &str) -> String {
+    let trimmed = iso.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let date = chrono::NaiveDate::parse_from_str(trimmed.get(..10).unwrap_or(trimmed), "%Y-%m-%d")
+        .ok()
+        .or_else(|| parse_time(trimmed).map(|dt| dt.with_timezone(&chrono::Local).date_naive()));
+    let Some(date) = date else {
+        return trimmed.to_owned();
+    };
+    const MONTHS: [&str; 12] = [
+        "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sep.", "Okt.", "Nov.",
+        "Dez.",
+    ];
+    let now_year = chrono::Local::now().date_naive().year();
+    use chrono::Datelike;
+    if date.year() == now_year {
+        format!("{}. {}", date.day(), MONTHS[date.month0() as usize])
+    } else {
+        format!("{}. {} {}", date.day(), MONTHS[date.month0() as usize], date.year())
+    }
+}
+
+/// Find existing ideas whose words overlap with what the user is typing (matches web `findSimilarIdeas`).
+pub fn find_similar<'a>(draft_title: &str, ideas: &'a [IdeaListItem]) -> Vec<&'a IdeaListItem> {
+    let lower = draft_title.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, 'ä' | 'ö' | 'ü' | 'ß')))
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(&IdeaListItem, f32)> = Vec::new();
+    for item in ideas {
+        let hay = format!(
+            "{} {} {}",
+            item.title,
+            item.summary.as_deref().unwrap_or(""),
+            item.tags.join(" ")
+        )
+        .to_lowercase();
+        let hits = words.iter().filter(|w| hay.contains(**w)).count();
+        if hits > 0 && (hits >= 2 || (words.len() == 1 && hits == 1 && words[0].chars().count() >= 4)) {
+            scored.push((item, hits as f32 / words.len() as f32));
+        }
+    }
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.votes.cmp(&a.0.votes))
+    });
+    scored.into_iter().take(4).map(|(item, _)| item).collect()
+}

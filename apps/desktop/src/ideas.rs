@@ -1,0 +1,2326 @@
+use crate::{
+    State, Submitted,
+    api::{
+        self, Edit, Loaded, Page,
+        ideas::{
+            Assumption, EvidenceItem, IdeaDetail, IdeaDetailBundle, IdeaEdit, IdeaExperiment,
+            IdeaListItem, IdeaOutcome, IdeasBundle, IdeasLoaded, IdeasPage, PlaybookItem,
+            PlaybookStep, RoundStatus, decision_reason_label, stage_label,
+        },
+    },
+    state::Screen,
+};
+use rune::{Key, KeyEvent, TextEdit, Tx, WakeKey};
+use serde_json::json;
+use std::collections::HashMap;
+
+pub const ROUND_WAKE: WakeKey = WakeKey::new(41);
+pub const COPY_LINK_WAKE: WakeKey = WakeKey::new(42);
+
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("G D", "Ideen öffnen"),
+    ("I", "Idee festhalten"),
+    ("1–6", "Ideen-Ansicht wechseln"),
+    ("J/K · ←/→", "Pipeline / Matrix navigieren"),
+    ("Umschalt+←/→", "Idee in Pipeline verschieben / Matrix ändern"),
+    ("Enter", "Ausgewählte Idee öffnen"),
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IdeaTab {
+    #[default]
+    Wand,
+    Pipeline,
+    Matrix,
+    Experimente,
+    Archiv,
+    Vorlagen,
+}
+
+impl IdeaTab {
+    pub const ALL: [Self; 6] = [
+        Self::Wand,
+        Self::Pipeline,
+        Self::Matrix,
+        Self::Experimente,
+        Self::Archiv,
+        Self::Vorlagen,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wand => "Wand",
+            Self::Pipeline => "Pipeline",
+            Self::Matrix => "Matrix",
+            Self::Experimente => "Experimente",
+            Self::Archiv => "Archiv",
+            Self::Vorlagen => "Vorlagen",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Wand => "wand",
+            Self::Pipeline => "pipeline",
+            Self::Matrix => "matrix",
+            Self::Experimente => "experimente",
+            Self::Archiv => "archiv",
+            Self::Vorlagen => "vorlagen",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Wand => "Jede Idee als Karte, neu festgehaltene zuerst (Funke).",
+            Self::Pipeline => "Ideen nach Stufe: Funke, Auswahl, Validierung, Bauen.",
+            Self::Matrix => "Wert gegen Aufwand, aus den Bewertungen des Teams.",
+            Self::Experimente => "Laufende Tests einer Annahme. Zählt nur Einsatz (Geld, Termin, echte Daten), keine bloße Meinung.",
+            Self::Archiv => "Geparkte und verworfene Ideen, mit Grund.",
+            Self::Vorlagen => "Fertige Abläufe für Experimente; sie legen die Aufgaben an.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WandFilter {
+    #[default]
+    Aktiv,
+    Funke,
+    Auswahl,
+    Validierung,
+}
+
+impl WandFilter {
+    pub const ALL: [Self; 4] = [Self::Aktiv, Self::Funke, Self::Auswahl, Self::Validierung];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aktiv => "Aktiv",
+            Self::Funke => "Funke",
+            Self::Auswahl => "Auswahl",
+            Self::Validierung => "Validierung",
+        }
+    }
+    pub fn matches(self, stage: &str) -> bool {
+        match self {
+            Self::Aktiv => matches!(stage, "funke" | "auswahl" | "validierung"),
+            Self::Funke => stage == "funke",
+            Self::Auswahl => stage == "auswahl",
+            Self::Validierung => stage == "validierung",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WandSort {
+    #[default]
+    Newest,
+    Votes,
+    Wert,
+}
+
+impl WandSort {
+    pub const ALL: [Self; 3] = [Self::Newest, Self::Votes, Self::Wert];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Newest => "Neueste",
+            Self::Votes => "Meiste Stimmen",
+            Self::Wert => "Höchster Wert",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PipelineCol {
+    Funke,
+    Auswahl,
+    Validierung,
+    Entschieden,
+}
+
+impl PipelineCol {
+    pub const ALL: [Self; 4] = [Self::Funke, Self::Auswahl, Self::Validierung, Self::Entschieden];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Funke => "Funke",
+            Self::Auswahl => "Auswahl",
+            Self::Validierung => "Validierung",
+            Self::Entschieden => "Entschieden",
+        }
+    }
+    pub fn stage_str(self) -> &'static str {
+        match self {
+            Self::Funke => "funke",
+            Self::Auswahl => "auswahl",
+            Self::Validierung => "validierung",
+            Self::Entschieden => "entschieden",
+        }
+    }
+    pub fn of_stage(stage: &str) -> Self {
+        match stage {
+            "funke" => Self::Funke,
+            "auswahl" => Self::Auswahl,
+            "validierung" => Self::Validierung,
+            _ => Self::Entschieden,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArchiveFilter {
+    #[default]
+    Alle,
+    Meine,
+    Entschieden,
+    Geparkt,
+    Verworfen,
+}
+
+impl ArchiveFilter {
+    pub const ALL: [Self; 5] = [
+        Self::Alle,
+        Self::Meine,
+        Self::Entschieden,
+        Self::Geparkt,
+        Self::Verworfen,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Alle => "Alle",
+            Self::Meine => "Meine",
+            Self::Entschieden => "Entschieden",
+            Self::Geparkt => "Geparkt",
+            Self::Verworfen => "Verworfen",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArchiveSort {
+    Num,
+    Stage,
+    Votes,
+    Wert,
+    #[allow(dead_code)]
+    Sicherheit,
+    #[default]
+    UpdatedAt,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AssumptionMode {
+    #[default]
+    List,
+    Matrix,
+}
+
+#[derive(Clone, Debug)]
+pub struct QuickIdeaDraft {
+    pub title: TextEdit,
+    pub summary: TextEdit,
+    pub error: Option<String>,
+}
+
+impl Default for QuickIdeaDraft {
+    fn default() -> Self {
+        Self {
+            title: TextEdit::default(),
+            summary: TextEdit::default(),
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DecisionDraft {
+    pub num: u32,
+    pub title: String,
+    pub decision: &'static str,
+    pub reason: &'static str,
+    pub failed_assumption: TextEdit,
+    pub learning: TextEdit,
+    pub revisit_trigger: TextEdit,
+    pub revisit_on: TextEdit,
+    pub create_project: bool,
+    pub existing_project: Option<String>,
+    pub project_name: TextEdit,
+    pub error: Option<String>,
+}
+
+impl DecisionDraft {
+    pub fn new(num: u32, title: String, initial: &'static str) -> Self {
+        let mut project_name = TextEdit::default();
+        project_name.text = title.clone();
+        Self {
+            num,
+            title,
+            decision: initial,
+            reason: if initial == "bauen" { "anderes" } else { "kein_akutes_problem" },
+            failed_assumption: TextEdit::default(),
+            learning: TextEdit::default(),
+            revisit_trigger: TextEdit::default(),
+            revisit_on: TextEdit::default(),
+            create_project: true,
+            existing_project: None,
+            project_name,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ExpDialogMode {
+    PickPlaybook,
+    StartPlaybook(PlaybookItem),
+    CreateDraft,
+    EditExisting { id: String, running: bool, initial_threshold: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct StartExpDraft {
+    pub idea_num: u32,
+    pub idea_title: String,
+    pub mode: ExpDialogMode,
+    pub title: TextEdit,
+    pub hypothesis: TextEdit,
+    pub metric: TextEdit,
+    pub threshold: TextEdit,
+    pub threshold_reason: TextEdit,
+    pub due_on: TextEdit,
+    pub assumption_ids: Vec<String>,
+    pub override_warning: bool,
+    pub prototype_warning: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConcludeExpDraft {
+    pub id: String,
+    pub title: String,
+    pub hypothesis: String,
+    pub threshold: String,
+    pub initial_threshold: Option<String>,
+    pub result: TextEdit,
+    pub outcome: &'static str,
+    pub learning: TextEdit,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RoundDialogDraft {
+    pub minutes: TextEdit,
+    pub votes_each: TextEdit,
+    pub error: Option<String>,
+}
+
+impl Default for RoundDialogDraft {
+    fn default() -> Self {
+        let mut minutes = TextEdit::default();
+        minutes.text = "5".into();
+        let mut votes_each = TextEdit::default();
+        votes_each.text = "3".into();
+        Self { minutes, votes_each, error: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PlaybookStepDraft {
+    pub title: TextEdit,
+    pub weight: &'static str,
+    pub default_assignee: &'static str,
+    pub day_offset: TextEdit,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlaybookDraft {
+    pub editing_slug: Option<String>,
+    pub built_in: bool,
+    pub name: TextEdit,
+    pub slug: TextEdit,
+    pub when_to_use: TextEdit,
+    pub hypothesis_template: TextEdit,
+    pub metric: TextEdit,
+    pub default_threshold: TextEdit,
+    pub typical_duration_days: TextEdit,
+    pub duration_label: TextEdit,
+    pub notice: TextEdit,
+    pub steps: Vec<PlaybookStepDraft>,
+    pub error: Option<String>,
+}
+
+impl PlaybookDraft {
+    pub fn from_item(item: Option<&PlaybookItem>) -> Self {
+        let edit_of = |s: &str| {
+            let mut t = TextEdit::default();
+            t.text = s.to_owned();
+            t
+        };
+        let steps = match item {
+            Some(pb) => pb
+                .steps
+                .iter()
+                .map(|s| PlaybookStepDraft {
+                    title: edit_of(&s.title),
+                    weight: match s.weight.as_str() {
+                        "hard" => "hard",
+                        "big" => "big",
+                        _ => "easy",
+                    },
+                    default_assignee: match s.default_assignee.as_str() {
+                        "owner" => "owner",
+                        "nobody" => "nobody",
+                        _ => "agent",
+                    },
+                    day_offset: edit_of(&s.day_offset.to_string()),
+                })
+                .collect(),
+            None => vec![PlaybookStepDraft {
+                title: edit_of("Erster Schritt"),
+                weight: "easy",
+                default_assignee: "agent",
+                day_offset: edit_of("0"),
+            }],
+        };
+        Self {
+            editing_slug: item.map(|p| p.slug.clone()),
+            built_in: item.is_some_and(|p| p.built_in),
+            name: edit_of(item.map_or("", |p| p.name.as_str())),
+            slug: edit_of(item.map_or("", |p| p.slug.as_str())),
+            when_to_use: edit_of(item.map_or("", |p| p.when_to_use.as_str())),
+            hypothesis_template: edit_of(item.map_or("Mindestens X % von Y tun Z.", |p| p.hypothesis_template.as_str())),
+            metric: edit_of(item.map_or("", |p| p.metric.as_str())),
+            default_threshold: edit_of(item.map_or("", |p| p.default_threshold.as_str())),
+            typical_duration_days: edit_of(&item.map_or(7, |p| p.typical_duration_days).to_string()),
+            duration_label: edit_of(item.map_or("7 Tage", |p| p.duration_label.as_str())),
+            notice: edit_of(item.and_then(|p| p.notice.as_deref()).unwrap_or("")),
+            steps,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AssumptionEditDraft {
+    pub id: String,
+    pub statement: TextEdit,
+    pub kind: &'static str,
+    pub importance: &'static str,
+    pub uncertainty: &'static str,
+    pub state: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct DetailDraft {
+    pub num: u32,
+    pub title: TextEdit,
+    pub summary: TextEdit,
+    pub brief_open: bool,
+    pub brief_for_whom: TextEdit,
+    pub brief_problem: TextEdit,
+    pub brief_today: TextEdit,
+    pub brief_solution: TextEdit,
+    pub brief_why_now: TextEdit,
+    pub notes: TextEdit,
+    pub assumption_mode: AssumptionMode,
+    pub assumption_selected: Option<String>,
+    pub new_assumption: TextEdit,
+    pub new_assumption_kind: &'static str,
+    pub new_assumption_imp: &'static str,
+    pub new_assumption_unc: &'static str,
+    pub editing_assumption: Option<AssumptionEditDraft>,
+    pub evidence_open: bool,
+    pub editing_evidence_id: Option<String>,
+    pub ev_strength: &'static str,
+    pub ev_verdict: &'static str,
+    pub ev_kind: &'static str,
+    pub ev_text: TextEdit,
+    pub ev_source: TextEdit,
+    pub ev_value: TextEdit,
+    pub ev_link: TextEdit,
+    pub ev_assumption: Option<String>,
+    pub ev_experiment: Option<String>,
+    pub comment: TextEdit,
+    pub link_open: bool,
+    pub link_target: Option<String>,
+    pub link_label: TextEdit,
+    pub link_note: TextEdit,
+}
+
+impl DetailDraft {
+    pub fn from_detail(detail: &IdeaDetail) -> Self {
+        let edit_of = |s: &str| {
+            let mut t = TextEdit::default();
+            t.text = s.to_owned();
+            t
+        };
+        let brief_open = detail.brief_for_whom.is_some()
+            || detail.brief_problem.is_some()
+            || detail.brief_today.is_some()
+            || detail.brief_solution.is_some()
+            || detail.brief_why_now.is_some();
+        Self {
+            num: detail.num,
+            title: edit_of(&detail.title),
+            summary: edit_of(detail.summary.as_deref().unwrap_or("")),
+            brief_open,
+            brief_for_whom: edit_of(detail.brief_for_whom.as_deref().unwrap_or("")),
+            brief_problem: edit_of(detail.brief_problem.as_deref().unwrap_or("")),
+            brief_today: edit_of(detail.brief_today.as_deref().unwrap_or("")),
+            brief_solution: edit_of(detail.brief_solution.as_deref().unwrap_or("")),
+            brief_why_now: edit_of(detail.brief_why_now.as_deref().unwrap_or("")),
+            notes: edit_of(detail.notes_md.as_deref().unwrap_or("")),
+            assumption_mode: AssumptionMode::List,
+            assumption_selected: None,
+            new_assumption: TextEdit::default(),
+            new_assumption_kind: "wollen",
+            new_assumption_imp: "hoch",
+            new_assumption_unc: "hoch",
+            editing_assumption: None,
+            evidence_open: false,
+            editing_evidence_id: None,
+            ev_strength: "einsatz",
+            ev_verdict: "stuetzt",
+            ev_kind: "gespraech",
+            ev_text: TextEdit::default(),
+            ev_source: TextEdit::default(),
+            ev_value: TextEdit::default(),
+            ev_link: TextEdit::default(),
+            ev_assumption: None,
+            ev_experiment: None,
+            comment: TextEdit::default(),
+            link_open: false,
+            link_target: None,
+            link_label: TextEdit::default(),
+            link_note: TextEdit::default(),
+        }
+    }
+
+    pub fn sync_from(&mut self, detail: &IdeaDetail) {
+        if self.num != detail.num {
+            *self = Self::from_detail(detail);
+            return;
+        }
+        self.title.text = detail.title.clone();
+        self.summary.text = detail.summary.clone().unwrap_or_default();
+        self.brief_for_whom.text = detail.brief_for_whom.clone().unwrap_or_default();
+        self.brief_problem.text = detail.brief_problem.clone().unwrap_or_default();
+        self.brief_today.text = detail.brief_today.clone().unwrap_or_default();
+        self.brief_solution.text = detail.brief_solution.clone().unwrap_or_default();
+        self.brief_why_now.text = detail.brief_why_now.clone().unwrap_or_default();
+        self.notes.text = detail.notes_md.clone().unwrap_or_default();
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum IdeaAction {
+    WandCreate,
+    QuickCreate { open_after: bool },
+    Decision,
+    StartExp,
+    ConcludeExp,
+    RoundStart,
+    PlaybookSave,
+    PlaybookCopy,
+    PlaybookArchive,
+    ArchiveIdea,
+    AddAssumption,
+    SaveAssumption,
+    AddEvidence,
+    AddComment,
+    AddLink,
+    PromoteTask,
+    Generic,
+}
+
+#[derive(Default)]
+pub struct Ideas {
+    pub tab: IdeaTab,
+    pub open: Option<u32>,
+    pub overview: Option<api::Result<IdeasBundle>>,
+    pub detail: Option<(u32, api::Result<IdeaDetailBundle>)>,
+    pub detail_draft: Option<DetailDraft>,
+    pub project_ideas: HashMap<String, Vec<IdeaListItem>>,
+    pub wand_title: TextEdit,
+    pub wand_summary: TextEdit,
+    pub wand_show_summary: bool,
+    pub wand_filter: WandFilter,
+    pub wand_sort: WandSort,
+    pub dismissed_round: Option<String>,
+    pub pipeline_selected: Option<u32>,
+    pub pipeline_drop: Option<PipelineCol>,
+    pub matrix_include_decided: bool,
+    pub matrix_selected: Option<u32>,
+    pub matrix_hovered: Option<u32>,
+    pub archive_filter: ArchiveFilter,
+    pub archive_query: TextEdit,
+    pub archive_sort: ArchiveSort,
+    pub archive_asc: bool,
+    pub playbook_expanded: Option<String>,
+    pub quick: Option<QuickIdeaDraft>,
+    pub decision: Option<DecisionDraft>,
+    pub start_exp: Option<StartExpDraft>,
+    pub conclude_exp: Option<ConcludeExpDraft>,
+    pub round_dialog: Option<RoundDialogDraft>,
+    pub playbook_dialog: Option<PlaybookDraft>,
+    pub archive_confirm: Option<(u32, String)>,
+    pub copied_until: Option<f64>,
+    pub next_round_poll: f64,
+    pub next_round_tick: f64,
+}
+
+impl Ideas {
+    pub fn has_dialog(&self) -> bool {
+        self.quick.is_some()
+            || self.decision.is_some()
+            || self.start_exp.is_some()
+            || self.conclude_exp.is_some()
+            || self.round_dialog.is_some()
+            || self.playbook_dialog.is_some()
+            || self.archive_confirm.is_some()
+    }
+
+    pub fn active_ideas(&self) -> &[IdeaListItem] {
+        self.overview
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(&[], |b| b.active.as_slice())
+    }
+
+    pub fn all_ideas(&self) -> &[IdeaListItem] {
+        self.overview
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(&[], |b| b.all.as_slice())
+    }
+
+    pub fn playbooks(&self) -> &[PlaybookItem] {
+        self.overview
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(&[], |b| b.playbooks.as_slice())
+    }
+
+    pub fn round(&self) -> Option<&RoundStatus> {
+        self.overview
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|b| b.round.as_ref())
+    }
+
+    pub fn round_active(&self) -> bool {
+        self.round().is_some_and(|r| r.closed_at.is_none())
+    }
+
+    pub fn round_countdown(&self) -> Option<(String, bool)> {
+        let round = self.round().filter(|r| r.closed_at.is_none())?;
+        let ends = api::parse_time(&round.ends_at)?;
+        let secs = (ends - chrono::Utc::now()).num_seconds();
+        if secs <= 0 {
+            Some(("Zeit abgelaufen".into(), true))
+        } else {
+            Some((format!("{}:{:02}", secs / 60, secs % 60), false))
+        }
+    }
+
+    pub fn current_detail(&self) -> Option<&IdeaDetailBundle> {
+        let num = self.open?;
+        self.detail
+            .as_ref()
+            .filter(|(n, _)| *n == num)
+            .and_then(|(_, r)| r.as_ref().ok())
+    }
+
+    pub fn pipeline_columns(&self) -> [Vec<&IdeaListItem>; 4] {
+        let mut cols: [Vec<&IdeaListItem>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        for item in self.active_ideas() {
+            let idx = match PipelineCol::of_stage(&item.stage) {
+                PipelineCol::Funke => 0,
+                PipelineCol::Auswahl => 1,
+                PipelineCol::Validierung => 2,
+                PipelineCol::Entschieden => 3,
+            };
+            cols[idx].push(item);
+        }
+        cols
+    }
+
+    pub fn matrix_rated(&self) -> Vec<&IdeaListItem> {
+        self.active_ideas()
+            .iter()
+            .filter(|i| {
+                self.matrix_include_decided
+                    || matches!(i.stage.as_str(), "funke" | "auswahl" | "validierung")
+            })
+            .filter(|i| i.avg_wert.is_some() && i.avg_aufwand.is_some())
+            .collect()
+    }
+
+    pub fn matrix_unrated(&self) -> Vec<&IdeaListItem> {
+        self.active_ideas()
+            .iter()
+            .filter(|i| {
+                self.matrix_include_decided
+                    || matches!(i.stage.as_str(), "funke" | "auswahl" | "validierung")
+            })
+            .filter(|i| i.avg_wert.is_none() || i.avg_aufwand.is_none())
+            .collect()
+    }
+
+    pub fn archive_rows(&self, me_handle: &str) -> Vec<&IdeaListItem> {
+        let q = self.archive_query.text.trim().to_lowercase();
+        let mut rows: Vec<&IdeaListItem> = self
+            .all_ideas()
+            .iter()
+            .filter(|item| {
+                match self.archive_filter {
+                    ArchiveFilter::Alle => true,
+                    ArchiveFilter::Meine => item.owner.as_deref() == Some(me_handle),
+                    ArchiveFilter::Entschieden => {
+                        matches!(item.stage.as_str(), "bauen" | "geparkt" | "verworfen")
+                    }
+                    ArchiveFilter::Geparkt => item.stage == "geparkt",
+                    ArchiveFilter::Verworfen => item.stage == "verworfen",
+                }
+            })
+            .filter(|item| {
+                if q.is_empty() {
+                    return true;
+                }
+                let hay = format!(
+                    "i-{} {} {} {} {} {} {}",
+                    item.num,
+                    item.title,
+                    item.summary.as_deref().unwrap_or(""),
+                    item.decision_reason.as_deref().map(decision_reason_label).unwrap_or(""),
+                    item.decision_learning.as_deref().unwrap_or(""),
+                    item.revisit_trigger.as_deref().unwrap_or(""),
+                    item.tags.join(" "),
+                )
+                .to_lowercase();
+                hay.contains(&q)
+            })
+            .collect();
+        let asc = self.archive_asc;
+        rows.sort_by(|a, b| {
+            let ord = match self.archive_sort {
+                ArchiveSort::Num => a.num.cmp(&b.num),
+                ArchiveSort::Stage => a.stage.cmp(&b.stage),
+                ArchiveSort::Votes => a.votes.cmp(&b.votes),
+                ArchiveSort::Wert => a
+                    .avg_wert
+                    .unwrap_or(0.0)
+                    .partial_cmp(&b.avg_wert.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                ArchiveSort::Sicherheit => a
+                    .avg_sicherheit
+                    .unwrap_or(0.0)
+                    .partial_cmp(&b.avg_sicherheit.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                ArchiveSort::UpdatedAt => a.updated_at.cmp(&b.updated_at),
+            };
+            if asc { ord } else { ord.reverse() }
+        });
+        rows
+    }
+}
+
+pub fn add_days_iso(days: u32) -> String {
+    (chrono::Local::now().date_naive() + chrono::Days::new(u64::from(days)))
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+pub fn slugify_german(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in name.to_lowercase().chars() {
+        let mapped = match ch {
+            'ä' => Some("ae"),
+            'ö' => Some("oe"),
+            'ü' => Some("ue"),
+            'ß' => Some("ss"),
+            _ => None,
+        };
+        if let Some(s) = mapped {
+            out.push_str(s);
+            dash = false;
+        } else if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').chars().take(60).collect()
+}
+
+impl State {
+    pub fn load_ideas_overview(&mut self) {
+        self.load(Page::Ideas(IdeasPage::Overview));
+    }
+
+    pub fn load_idea_detail(&mut self, num: u32) {
+        self.load(Page::Ideas(IdeasPage::Detail(num)));
+    }
+
+    pub fn load_project_ideas(&mut self, slug: &str) {
+        self.load(Page::Ideas(IdeasPage::ProjectIdeas(slug.to_owned())));
+    }
+
+    pub fn open_idea(&mut self, num: u32, tx: &mut Tx) {
+        self.model.show(Screen::Ideen);
+        self.close_overlays(tx);
+        self.ideas.open = Some(num);
+        if self.ideas.overview.is_none() {
+            self.load_ideas_overview();
+        }
+        self.load_idea_detail(num);
+    }
+
+    pub fn close_idea_detail(&mut self, tx: &mut Tx) {
+        self.ideas.open = None;
+        self.ideas.detail_draft = None;
+        self.load_ideas_overview();
+        tx.blur();
+    }
+
+    pub fn set_idea_tab(&mut self, tab: IdeaTab, tx: &mut Tx) {
+        self.ideas.tab = tab;
+        self.ideas.open = None;
+        if self.ideas.overview.is_none() {
+            self.load_ideas_overview();
+        }
+        tx.blur();
+    }
+
+    pub fn open_quick_idea(&mut self, tx: &mut Tx) {
+        if self.onboarding() || self.model.data.is_none() {
+            return;
+        }
+        if self.model.screen == Screen::Ideen
+            && self.ideas.open.is_none()
+            && self.ideas.tab == IdeaTab::Wand
+            && !self.ideas.has_dialog()
+        {
+            tx.focus("wand-capture-title", true);
+            return;
+        }
+        self.palette = None;
+        self.picker = None;
+        if self.ideas.overview.is_none() {
+            self.load_ideas_overview();
+        }
+        self.ideas.quick = Some(QuickIdeaDraft::default());
+        tx.focus("quick-idea-title", true);
+    }
+
+    pub fn close_idea_dialogs(&mut self, tx: &mut Tx) -> bool {
+        if self.ideas.archive_confirm.take().is_some()
+            || self.ideas.quick.take().is_some()
+            || self.ideas.decision.take().is_some()
+            || self.ideas.start_exp.take().is_some()
+            || self.ideas.conclude_exp.take().is_some()
+            || self.ideas.round_dialog.take().is_some()
+            || self.ideas.playbook_dialog.take().is_some()
+        {
+            tx.blur();
+            return true;
+        }
+        false
+    }
+
+    pub fn dismiss_idea_dialogs(&mut self) {
+        self.ideas.quick = None;
+        self.ideas.decision = None;
+        self.ideas.start_exp = None;
+        self.ideas.conclude_exp = None;
+        self.ideas.round_dialog = None;
+        self.ideas.playbook_dialog = None;
+        self.ideas.archive_confirm = None;
+    }
+
+    pub fn ideas_loaded(&mut self, page: IdeasPage, result: api::Result<Loaded>) {
+        match (page, result) {
+            (IdeasPage::Overview, Ok(Loaded::Ideas(IdeasLoaded::Overview(bundle)))) => {
+                if self.ideas.playbook_expanded.is_none() {
+                    self.ideas.playbook_expanded =
+                        bundle.playbooks.first().map(|p| p.slug.clone());
+                }
+                self.ideas.overview = Some(Ok(bundle));
+            }
+            (IdeasPage::Overview, Err(err)) => {
+                self.ideas.overview = Some(Err(err));
+            }
+            (IdeasPage::Detail(num), Ok(Loaded::Ideas(IdeasLoaded::Detail(bundle)))) => {
+                if let Some(draft) = &mut self.ideas.detail_draft {
+                    draft.sync_from(&bundle.detail);
+                } else {
+                    self.ideas.detail_draft = Some(DetailDraft::from_detail(&bundle.detail));
+                }
+                self.ideas.detail = Some((num, Ok(bundle)));
+            }
+            (IdeasPage::Detail(num), Err(err)) => {
+                self.ideas.detail = Some((num, Err(err)));
+            }
+            (
+                IdeasPage::ProjectIdeas(slug),
+                Ok(Loaded::Ideas(IdeasLoaded::ProjectIdeas(_, items))),
+            ) => {
+                self.ideas.project_ideas.insert(slug, items);
+            }
+            (IdeasPage::RoundStatus, Ok(Loaded::Ideas(IdeasLoaded::RoundStatus(round)))) => {
+                if let Some(Ok(bundle)) = &mut self.ideas.overview {
+                    bundle.round = round;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn poll_ideas(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if self.ideas.copied_until.is_some_and(|until| clock >= until) {
+            self.ideas.copied_until = None;
+            changed = true;
+        }
+        if self.model.screen == Screen::Ideen && self.ideas.round_active() {
+            if clock >= self.ideas.next_round_tick {
+                self.ideas.next_round_tick = clock + 1.0;
+                tx.wake_at_key(ROUND_WAKE, self.ideas.next_round_tick);
+                changed = true;
+            }
+            if self.mock.is_none() && clock >= self.ideas.next_round_poll {
+                self.ideas.next_round_poll = clock + 10.0;
+                self.load(Page::Ideas(IdeasPage::RoundStatus));
+            }
+        }
+        changed
+    }
+
+    pub fn submit_idea(
+        &mut self,
+        op: &'static str,
+        payload: serde_json::Value,
+        caption: Option<String>,
+        undoable: bool,
+        action: IdeaAction,
+        tx: &mut Tx,
+    ) {
+        let edit = Edit::Idea(IdeaEdit::new(op, payload, caption, undoable));
+        self.submit(edit, Submitted::Idea(action), tx);
+    }
+
+    pub fn idea_edited(
+        &mut self,
+        action: IdeaAction,
+        outcome: Option<IdeaOutcome>,
+        caption: Option<String>,
+        has_undo: bool,
+        tx: &mut Tx,
+    ) {
+        if !has_undo {
+            if let Some(caption) = caption {
+                self.notice(caption, false);
+            }
+        }
+        match action {
+            IdeaAction::WandCreate => {
+                self.ideas.wand_title.clear();
+                self.ideas.wand_summary.clear();
+                self.ideas.wand_show_summary = false;
+                tx.focus("wand-capture-title", true);
+            }
+            IdeaAction::QuickCreate { open_after } => {
+                if open_after {
+                    self.ideas.quick = None;
+                    if let Some(IdeaOutcome::Created { num }) = outcome {
+                        self.open_idea(num, tx);
+                        return;
+                    }
+                } else if let Some(q) = &mut self.ideas.quick {
+                    q.title.clear();
+                    q.summary.clear();
+                    q.error = None;
+                    tx.focus("quick-idea-title", true);
+                }
+            }
+            IdeaAction::Decision => {
+                self.ideas.decision = None;
+                if let Some(IdeaOutcome::PromotedProject { slug }) = outcome {
+                    self.show_project(&slug, tx);
+                    return;
+                }
+            }
+            IdeaAction::StartExp => {
+                self.ideas.start_exp = None;
+            }
+            IdeaAction::ConcludeExp => {
+                self.ideas.conclude_exp = None;
+            }
+            IdeaAction::RoundStart => {
+                self.ideas.round_dialog = None;
+                self.ideas.next_round_tick = self.shell.clock + 1.0;
+                self.ideas.next_round_poll = self.shell.clock + 10.0;
+                tx.wake_at_key(ROUND_WAKE, self.ideas.next_round_tick);
+            }
+            IdeaAction::PlaybookSave | IdeaAction::PlaybookArchive => {
+                self.ideas.playbook_dialog = None;
+            }
+            IdeaAction::PlaybookCopy => {
+                if let Some(IdeaOutcome::CopiedPlaybook { slug }) = outcome {
+                    self.load_ideas_overview();
+                    if let Some(pb) = self.ideas.playbooks().iter().find(|p| p.slug == slug).cloned() {
+                        self.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&pb)));
+                    }
+                    return;
+                }
+            }
+            IdeaAction::ArchiveIdea => {
+                self.ideas.archive_confirm = None;
+                self.ideas.open = None;
+                self.ideas.detail_draft = None;
+            }
+            IdeaAction::AddAssumption => {
+                if let Some(d) = &mut self.ideas.detail_draft {
+                    d.new_assumption.clear();
+                }
+            }
+            IdeaAction::SaveAssumption => {
+                if let Some(d) = &mut self.ideas.detail_draft {
+                    d.editing_assumption = None;
+                }
+            }
+            IdeaAction::AddEvidence => {
+                if let Some(d) = &mut self.ideas.detail_draft {
+                    d.ev_text.clear();
+                    d.ev_value.clear();
+                    d.ev_source.clear();
+                    d.ev_link.clear();
+                    d.evidence_open = false;
+                    d.editing_evidence_id = None;
+                }
+            }
+            IdeaAction::AddComment => {
+                if let Some(d) = &mut self.ideas.detail_draft {
+                    d.comment.clear();
+                }
+            }
+            IdeaAction::AddLink => {
+                if let Some(d) = &mut self.ideas.detail_draft {
+                    d.link_label.clear();
+                    d.link_note.clear();
+                    d.link_open = false;
+                }
+            }
+            IdeaAction::PromoteTask => {
+                if let Some(IdeaOutcome::PromotedTask { num }) = outcome {
+                    self.notice(format!("Aufgabe Z-{num} angelegt"), false);
+                }
+            }
+            IdeaAction::Generic => {}
+        }
+        self.refresh_ideas_after_write();
+    }
+
+    pub fn idea_edit_failed(&mut self, action: &IdeaAction, message: &str) -> bool {
+        match action {
+            IdeaAction::QuickCreate { .. } => {
+                if let Some(q) = &mut self.ideas.quick {
+                    q.error = Some(message.to_owned());
+                    return true;
+                }
+            }
+            IdeaAction::Decision => {
+                if let Some(d) = &mut self.ideas.decision {
+                    d.error = Some(message.to_owned());
+                    return true;
+                }
+            }
+            IdeaAction::StartExp => {
+                if let Some(e) = &mut self.ideas.start_exp {
+                    e.error = Some(message.to_owned());
+                    return true;
+                }
+            }
+            IdeaAction::ConcludeExp => {
+                if let Some(c) = &mut self.ideas.conclude_exp {
+                    c.error = Some(message.to_owned());
+                    return true;
+                }
+            }
+            IdeaAction::RoundStart => {
+                if let Some(r) = &mut self.ideas.round_dialog {
+                    r.error = Some(message.to_owned());
+                    return true;
+                }
+            }
+            IdeaAction::PlaybookSave | IdeaAction::PlaybookArchive => {
+                if let Some(p) = &mut self.ideas.playbook_dialog {
+                    p.error = Some(message.to_owned());
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub fn refresh_ideas_after_write(&mut self) {
+        if self.model.screen == Screen::Ideen || self.ideas.overview.is_some() {
+            self.load_ideas_overview();
+        }
+        if let Some(num) = self.ideas.open {
+            self.load_idea_detail(num);
+        }
+        if self.model.screen == Screen::Project {
+            if let Some(slug) = self.model.project.clone() {
+                self.load_project_ideas(&slug);
+            }
+        }
+    }
+
+    // ---- Concrete Actions ----
+
+    pub fn submit_wand_capture(&mut self, tx: &mut Tx) {
+        let title = self.ideas.wand_title.text.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let mut body = json!({ "title": title });
+        let summary = self.ideas.wand_summary.text.trim().to_string();
+        if !summary.is_empty() {
+            body["summary"] = json!(summary);
+        }
+        self.submit_idea(
+            "idea.create",
+            body,
+            Some("Idee auf der Wand".into()),
+            true,
+            IdeaAction::WandCreate,
+            tx,
+        );
+    }
+
+    pub fn submit_quick_idea(&mut self, open_after: bool, tx: &mut Tx) {
+        let Some(draft) = &mut self.ideas.quick else {
+            return;
+        };
+        let title = draft.title.text.trim().to_string();
+        if title.is_empty() {
+            draft.error = Some("Bitte gib einen Titel ein.".into());
+            return;
+        }
+        draft.error = None;
+        let mut body = json!({ "title": title });
+        let summary = draft.summary.text.trim().to_string();
+        if !summary.is_empty() {
+            body["summary"] = json!(summary);
+        }
+        self.submit_idea(
+            "idea.create",
+            body,
+            Some("Idee gespeichert".into()),
+            true,
+            IdeaAction::QuickCreate { open_after },
+            tx,
+        );
+    }
+
+    pub fn toggle_idea_vote(&mut self, num: u32, my_vote: bool, tx: &mut Tx) {
+        if let Some(round) = self.ideas.round().filter(|r| r.closed_at.is_none()).cloned() {
+            if self.ideas.round_countdown().is_some_and(|(_, exp)| exp) {
+                return;
+            }
+            let voted = round.my_votes.contains(&num);
+            let mut body = json!({ "idea": num, "roundId": round.id });
+            if voted {
+                body["remove"] = json!(true);
+            }
+            self.submit_idea("idea.round.vote", body, None, false, IdeaAction::Generic, tx);
+            return;
+        }
+        let op = if my_vote { "idea.unvote" } else { "idea.vote" };
+        self.submit_idea(op, json!({ "id": num }), None, false, IdeaAction::Generic, tx);
+    }
+
+    pub fn start_blind_round(&mut self, tx: &mut Tx) {
+        let Some(draft) = &mut self.ideas.round_dialog else {
+            return;
+        };
+        let minutes = draft.minutes.text.trim().parse::<u32>().unwrap_or(0);
+        let votes_each = draft.votes_each.text.trim().parse::<u32>().unwrap_or(0);
+        if !(1..=120).contains(&minutes) {
+            draft.error = Some("Dauer muss zwischen 1 und 120 Minuten liegen.".into());
+            return;
+        }
+        if !(1..=10).contains(&votes_each) {
+            draft.error = Some("Stimmen pro Person müssen zwischen 1 und 10 liegen.".into());
+            return;
+        }
+        draft.error = None;
+        self.submit_idea(
+            "idea.round.start",
+            json!({ "minutes": minutes, "votesEach": votes_each }),
+            Some(format!("Verdeckte Abstimmung gestartet ({minutes} Min.)")),
+            false,
+            IdeaAction::RoundStart,
+            tx,
+        );
+    }
+
+    pub fn close_blind_round(&mut self, tx: &mut Tx) {
+        let Some(id) = self.ideas.round().map(|r| r.id.clone()) else {
+            return;
+        };
+        self.submit_idea(
+            "idea.round.close",
+            json!({ "id": id }),
+            Some("Abstimmung aufgedeckt".into()),
+            false,
+            IdeaAction::Generic,
+            tx,
+        );
+    }
+
+    pub fn pipeline_move(&mut self, num: u32, target: PipelineCol, tx: &mut Tx) {
+        let Some(item) = self.ideas.active_ideas().iter().find(|i| i.num == num).cloned() else {
+            return;
+        };
+        let current = PipelineCol::of_stage(&item.stage);
+        if current == target {
+            return;
+        }
+        self.ideas.pipeline_selected = Some(num);
+        if target == PipelineCol::Entschieden {
+            self.ideas.decision = Some(DecisionDraft::new(item.num, item.title, "geparkt"));
+            tx.focus("decision-learning", true);
+            return;
+        }
+        if current == PipelineCol::Entschieden {
+            self.submit_idea(
+                "idea.reopen",
+                json!({ "id": num, "stage": target.stage_str() }),
+                Some(format!("I-{num} wieder geöffnet ({})", target.label())),
+                true,
+                IdeaAction::Generic,
+                tx,
+            );
+            return;
+        }
+        self.submit_idea(
+            "idea.stage",
+            json!({ "id": num, "stage": target.stage_str() }),
+            Some(format!("I-{num} nach „{}“ verschoben", target.label())),
+            true,
+            IdeaAction::Generic,
+            tx,
+        );
+    }
+
+    pub fn submit_decision(&mut self, tx: &mut Tx) {
+        let Some(draft) = &mut self.ideas.decision else {
+            return;
+        };
+        draft.error = None;
+        let learning = draft.learning.text.trim().to_string();
+        let trigger = draft.revisit_trigger.text.trim().to_string();
+        if matches!(draft.decision, "geparkt" | "verworfen") && learning.is_empty() {
+            draft.error = Some("Halte kurz fest, was wir gelernt haben oder wiederverwenden können.".into());
+            return;
+        }
+        if draft.decision == "geparkt" && trigger.is_empty() {
+            draft.error = Some("Nenne einen konkreten Auslöser („Wieder ansehen, wenn …“).".into());
+            return;
+        }
+        let num = draft.num;
+        let decision = draft.decision;
+        let reason = draft.reason;
+        let failed = draft.failed_assumption.text.trim().to_string();
+        let revisit_on = draft.revisit_on.text.trim().to_string();
+        if decision == "bauen" && draft.create_project {
+            let mut body = json!({
+                "id": num,
+                "to": "project",
+                "reason": reason,
+            });
+            if !learning.is_empty() {
+                body["learning"] = json!(learning);
+            }
+            if let Some(slug) = &draft.existing_project {
+                body["project"] = json!(slug);
+            } else {
+                let name = draft.project_name.text.trim();
+                body["name"] = json!(if name.is_empty() { draft.title.as_str() } else { name });
+                body["tier"] = json!("produkt");
+            }
+            self.submit_idea(
+                "idea.promote",
+                body,
+                Some(format!("I-{num} als Projekt gestartet")),
+                false,
+                IdeaAction::Decision,
+                tx,
+            );
+            return;
+        }
+        let mut body = json!({
+            "id": num,
+            "decision": decision,
+            "reason": reason,
+        });
+        if !failed.is_empty() {
+            body["failedAssumption"] = json!(failed);
+        }
+        if !learning.is_empty() {
+            body["learning"] = json!(learning);
+        }
+        if decision == "geparkt" {
+            body["revisitTrigger"] = json!(trigger);
+            if !revisit_on.is_empty() {
+                body["revisitOn"] = json!(revisit_on);
+            }
+        }
+        let caption = match decision {
+            "bauen" => format!("I-{num} auf Bauen gesetzt"),
+            "geparkt" => format!("I-{num} geparkt"),
+            _ => format!("I-{num} verworfen"),
+        };
+        self.submit_idea("idea.decide", body, Some(caption), true, IdeaAction::Decision, tx);
+    }
+
+    pub fn open_start_experiment(&mut self, playbook_slug: Option<String>, tx: &mut Tx) {
+        let Some(bundle) = self.ideas.current_detail().cloned() else {
+            return;
+        };
+        let detail = bundle.detail;
+        let riskiest: Vec<String> = detail
+            .assumptions
+            .iter()
+            .find(|a| a.is_riskiest)
+            .map(|a| vec![a.id.clone()])
+            .unwrap_or_default();
+        let preselected = playbook_slug
+            .as_deref()
+            .and_then(|slug| self.ideas.playbooks().iter().find(|p| p.slug == slug))
+            .cloned();
+        let mut draft = StartExpDraft {
+            idea_num: detail.num,
+            idea_title: detail.title,
+            mode: ExpDialogMode::PickPlaybook,
+            title: TextEdit::default(),
+            hypothesis: TextEdit::default(),
+            metric: TextEdit::default(),
+            threshold: TextEdit::default(),
+            threshold_reason: TextEdit::default(),
+            due_on: TextEdit::default(),
+            assumption_ids: riskiest,
+            override_warning: false,
+            prototype_warning: detail.prototype_warning,
+            error: None,
+        };
+        if let Some(pb) = preselected {
+            apply_playbook_to_draft(&mut draft, pb);
+        }
+        self.ideas.start_exp = Some(draft);
+        tx.focus("exp-hypothesis", true);
+    }
+
+    pub fn open_edit_experiment(&mut self, exp: &IdeaExperiment, tx: &mut Tx) {
+        let Some(bundle) = self.ideas.current_detail() else {
+            return;
+        };
+        let edit_of = |s: &str| {
+            let mut t = TextEdit::default();
+            t.text = s.to_owned();
+            t
+        };
+        self.ideas.start_exp = Some(StartExpDraft {
+            idea_num: bundle.detail.num,
+            idea_title: bundle.detail.title.clone(),
+            mode: ExpDialogMode::EditExisting {
+                id: exp.id.clone(),
+                running: exp.state == "laeuft",
+                initial_threshold: exp.threshold.clone(),
+            },
+            title: edit_of(&exp.title),
+            hypothesis: edit_of(&exp.hypothesis),
+            metric: edit_of(&exp.metric),
+            threshold: edit_of(&exp.threshold),
+            threshold_reason: TextEdit::default(),
+            due_on: edit_of(exp.due_on.as_deref().unwrap_or("")),
+            assumption_ids: exp.assumption_ids.clone(),
+            override_warning: false,
+            prototype_warning: false,
+            error: None,
+        });
+        tx.focus("exp-hypothesis", true);
+    }
+
+    pub fn submit_experiment_dialog(&mut self, start_now: bool, tx: &mut Tx) {
+        let Some(draft) = &mut self.ideas.start_exp else {
+            return;
+        };
+        let hyp = draft.hypothesis.text.trim().to_string();
+        let metric = draft.metric.text.trim().to_string();
+        let threshold = draft.threshold.text.trim().to_string();
+        let due_on = draft.due_on.text.trim().to_string();
+        if hyp.is_empty() || metric.is_empty() || threshold.is_empty() {
+            draft.error = Some("Hypothese, Messgröße und Schwelle ausfüllen.".into());
+            return;
+        }
+        match draft.mode.clone() {
+            ExpDialogMode::PickPlaybook => return,
+            ExpDialogMode::StartPlaybook(pb) => {
+                let show_warn = pb.slug == "prototyp-48h" && draft.prototype_warning;
+                if show_warn && !draft.override_warning {
+                    draft.error = Some("Bitte bestätige zuerst den Hinweis zum Prototyp.".into());
+                    return;
+                }
+                let mut body = json!({
+                    "id": draft.idea_num,
+                    "playbook": pb.slug,
+                    "hypothesis": hyp,
+                    "metric": metric,
+                    "threshold": threshold,
+                    "assumptions": draft.assumption_ids,
+                });
+                if !due_on.is_empty() {
+                    body["dueOn"] = json!(due_on);
+                }
+                if show_warn {
+                    body["overrideWarning"] = json!(true);
+                }
+                let op = if start_now { "experiment.start" } else { "experiment.create" };
+                if !start_now {
+                    body.as_object_mut().unwrap().remove("id");
+                    body["idea"] = json!(draft.idea_num);
+                }
+                let caption = if start_now {
+                    format!("Experiment „{}“ gestartet ({} Aufgaben angelegt)", pb.name, pb.steps.len())
+                } else {
+                    format!("Experiment-Entwurf „{}“ angelegt", pb.name)
+                };
+                self.submit_idea(op, body, Some(caption), false, IdeaAction::StartExp, tx);
+            }
+            ExpDialogMode::CreateDraft => {
+                let title = draft.title.text.trim().to_string();
+                if title.is_empty() {
+                    draft.error = Some("Bitte gib einen Titel für das Experiment ein.".into());
+                    return;
+                }
+                let mut body = json!({
+                    "idea": draft.idea_num,
+                    "title": title,
+                    "hypothesis": hyp,
+                    "metric": metric,
+                    "threshold": threshold,
+                    "assumptions": draft.assumption_ids,
+                    "startNow": start_now,
+                });
+                if !due_on.is_empty() {
+                    body["dueOn"] = json!(due_on);
+                }
+                let caption = if start_now {
+                    "Experiment gestartet".into()
+                } else {
+                    "Experiment-Entwurf gespeichert".into()
+                };
+                self.submit_idea("experiment.create", body, Some(caption), false, IdeaAction::StartExp, tx);
+            }
+            ExpDialogMode::EditExisting { id, running, initial_threshold } => {
+                let mut body = json!({
+                    "id": id,
+                    "hypothesis": hyp,
+                    "metric": metric,
+                    "threshold": threshold,
+                });
+                let title = draft.title.text.trim().to_string();
+                if !title.is_empty() {
+                    body["title"] = json!(title);
+                }
+                if running && threshold != initial_threshold {
+                    let reason = draft.threshold_reason.text.trim();
+                    if !reason.is_empty() {
+                        body["thresholdChangeReason"] = json!(reason);
+                    }
+                }
+                body["dueOn"] = if due_on.is_empty() { json!(null) } else { json!(due_on) };
+                self.submit_idea(
+                    "experiment.update",
+                    body,
+                    Some("Experiment aktualisiert".into()),
+                    true,
+                    IdeaAction::StartExp,
+                    tx,
+                );
+            }
+        }
+    }
+
+    pub fn open_conclude_experiment(
+        &mut self,
+        id: String,
+        title: String,
+        hypothesis: String,
+        threshold: String,
+        initial_threshold: Option<String>,
+        tx: &mut Tx,
+    ) {
+        self.ideas.conclude_exp = Some(ConcludeExpDraft {
+            id,
+            title,
+            hypothesis,
+            threshold,
+            initial_threshold,
+            result: TextEdit::default(),
+            outcome: "bestanden",
+            learning: TextEdit::default(),
+            error: None,
+        });
+        tx.focus("conclude-result", true);
+    }
+
+    pub fn submit_conclude_experiment(&mut self, tx: &mut Tx) {
+        let Some(draft) = &mut self.ideas.conclude_exp else {
+            return;
+        };
+        let result = draft.result.text.trim().to_string();
+        let learning = draft.learning.text.trim().to_string();
+        if result.is_empty() || learning.is_empty() {
+            draft.error = Some("Bitte Ergebnis und Erkenntnis eintragen.".into());
+            return;
+        }
+        draft.error = None;
+        let body = json!({
+            "id": draft.id,
+            "result": result,
+            "outcome": draft.outcome,
+            "learning": learning,
+        });
+        self.submit_idea(
+            "experiment.conclude",
+            body,
+            Some("Experiment ausgewertet".into()),
+            true,
+            IdeaAction::ConcludeExp,
+            tx,
+        );
+    }
+
+    pub fn submit_playbook(&mut self, tx: &mut Tx) {
+        let Some(draft) = &mut self.ideas.playbook_dialog else {
+            return;
+        };
+        let name = draft.name.text.trim().to_string();
+        let when_to_use = draft.when_to_use.text.trim().to_string();
+        let hyp = draft.hypothesis_template.text.trim().to_string();
+        let metric = draft.metric.text.trim().to_string();
+        let threshold = draft.default_threshold.text.trim().to_string();
+        if name.is_empty() || when_to_use.is_empty() || hyp.is_empty() || metric.is_empty() || threshold.is_empty() {
+            draft.error = Some("Bitte alle Pflichtfelder ausfüllen.".into());
+            return;
+        }
+        let days = draft.typical_duration_days.text.trim().parse::<u32>().unwrap_or(7).clamp(1, 180);
+        let duration_label = {
+            let s = draft.duration_label.text.trim();
+            if s.is_empty() { format!("{days} Tage") } else { s.to_owned() }
+        };
+        let notice = {
+            let s = draft.notice.text.trim();
+            if s.is_empty() { None } else { Some(s.to_owned()) }
+        };
+        let steps: Vec<PlaybookStep> = draft
+            .steps
+            .iter()
+            .filter(|s| !s.title.text.trim().is_empty())
+            .map(|s| PlaybookStep {
+                title: s.title.text.trim().chars().take(100).collect(),
+                body: None,
+                weight: s.weight.into(),
+                default_assignee: s.default_assignee.into(),
+                day_offset: s.day_offset.text.trim().parse::<u32>().unwrap_or(0).min(90),
+            })
+            .collect();
+        if steps.is_empty() {
+            draft.error = Some("Mindestens einen Schritt anlegen.".into());
+            return;
+        }
+        draft.error = None;
+        if let Some(slug) = draft.editing_slug.clone() {
+            self.submit_idea(
+                "playbook.update",
+                json!({
+                    "slug": slug,
+                    "name": name,
+                    "whenToUse": when_to_use,
+                    "hypothesisTemplate": hyp,
+                    "metric": metric,
+                    "defaultThreshold": threshold,
+                    "typicalDurationDays": days,
+                    "durationLabel": duration_label,
+                    "steps": steps,
+                    "notice": notice,
+                }),
+                Some("Vorlage gespeichert".into()),
+                false,
+                IdeaAction::PlaybookSave,
+                tx,
+            );
+        } else {
+            let slug = {
+                let s = draft.slug.text.trim();
+                if s.is_empty() { slugify_german(&name) } else { s.to_owned() }
+            };
+            if slug.is_empty() {
+                draft.error = Some("Bitte einen gültigen Slug eingeben.".into());
+                return;
+            }
+            self.submit_idea(
+                "playbook.create",
+                json!({
+                    "slug": slug,
+                    "name": name,
+                    "whenToUse": when_to_use,
+                    "hypothesisTemplate": hyp,
+                    "metric": metric,
+                    "defaultThreshold": threshold,
+                    "typicalDurationDays": days,
+                    "durationLabel": duration_label,
+                    "steps": steps,
+                    "notice": notice,
+                }),
+                Some("Vorlage angelegt".into()),
+                false,
+                IdeaAction::PlaybookSave,
+                tx,
+            );
+        }
+    }
+
+    pub fn copy_playbook(&mut self, pb: &PlaybookItem, tx: &mut Tx) {
+        let suffix = ((self.shell.clock * 1000.0) as u64 % 899) + 100;
+        let new_slug: String = format!("{}-kopie-{suffix}", pb.slug).chars().take(75).collect();
+        self.submit_idea(
+            "playbook.copy",
+            json!({
+                "slug": pb.slug,
+                "newSlug": new_slug,
+                "name": format!("{} (Kopie)", pb.name),
+            }),
+            Some(format!("Vorlage „{}“ kopiert", pb.name)),
+            false,
+            IdeaAction::PlaybookCopy,
+            tx,
+        );
+    }
+
+    pub fn archive_playbook(&mut self, tx: &mut Tx) {
+        let Some(draft) = &self.ideas.playbook_dialog else {
+            return;
+        };
+        let Some(slug) = draft.editing_slug.clone() else {
+            return;
+        };
+        let name = draft.name.text.clone();
+        self.submit_idea(
+            "playbook.archive",
+            json!({ "slug": slug }),
+            Some(format!("Vorlage „{name}“ archiviert")),
+            true,
+            IdeaAction::PlaybookArchive,
+            tx,
+        );
+    }
+
+    pub fn save_idea_header(&mut self, tx: &mut Tx) {
+        let Some((detail, draft)) = self
+            .ideas
+            .current_detail()
+            .map(|b| b.detail.clone())
+            .zip(self.ideas.detail_draft.as_ref().cloned())
+        else {
+            return;
+        };
+        let clean_title = draft.title.text.trim().to_string();
+        if clean_title.is_empty() {
+            if let Some(d) = &mut self.ideas.detail_draft {
+                d.title.text = detail.title;
+            }
+            return;
+        }
+        let clean_summary = {
+            let s = draft.summary.text.trim();
+            if s.is_empty() { None } else { Some(s.to_owned()) }
+        };
+        if clean_title == detail.title && clean_summary == detail.summary {
+            return;
+        }
+        self.submit_idea(
+            "idea.update",
+            json!({ "id": detail.num, "title": clean_title, "summary": clean_summary }),
+            Some("Gespeichert".into()),
+            true,
+            IdeaAction::Generic,
+            tx,
+        );
+    }
+
+    pub fn save_idea_brief(&mut self, tx: &mut Tx) {
+        let Some(draft) = self.ideas.detail_draft.as_ref().cloned() else {
+            return;
+        };
+        let opt = |t: &TextEdit| {
+            let s = t.text.trim();
+            if s.is_empty() { json!(null) } else { json!(s) }
+        };
+        self.submit_idea(
+            "idea.update",
+            json!({
+                "id": draft.num,
+                "briefForWhom": opt(&draft.brief_for_whom),
+                "briefProblem": opt(&draft.brief_problem),
+                "briefToday": opt(&draft.brief_today),
+                "briefSolution": opt(&draft.brief_solution),
+                "briefWhyNow": opt(&draft.brief_why_now),
+            }),
+            Some("Steckbrief gespeichert".into()),
+            true,
+            IdeaAction::Generic,
+            tx,
+        );
+    }
+
+    pub fn save_idea_notes(&mut self, tx: &mut Tx) {
+        let Some((detail, draft)) = self
+            .ideas
+            .current_detail()
+            .map(|b| b.detail.clone())
+            .zip(self.ideas.detail_draft.as_ref().cloned())
+        else {
+            return;
+        };
+        let clean = {
+            let s = draft.notes.text.trim();
+            if s.is_empty() { None } else { Some(s.to_owned()) }
+        };
+        if clean == detail.notes_md {
+            return;
+        }
+        self.submit_idea(
+            "idea.update",
+            json!({ "id": detail.num, "notesMd": clean }),
+            Some("Notizen gespeichert".into()),
+            true,
+            IdeaAction::Generic,
+            tx,
+        );
+    }
+
+    pub fn set_idea_rating(&mut self, field: &str, value: u8, tx: &mut Tx) {
+        let Some(detail) = self.ideas.current_detail().map(|b| b.detail.clone()) else {
+            return;
+        };
+        let mut wert = detail
+            .ratings
+            .my_rating
+            .as_ref()
+            .map(|r| r.wert)
+            .unwrap_or_else(|| detail.ratings.averages.wert.unwrap_or(3.0).round() as u8);
+        let mut aufwand = detail
+            .ratings
+            .my_rating
+            .as_ref()
+            .map(|r| r.aufwand)
+            .unwrap_or_else(|| detail.ratings.averages.aufwand.unwrap_or(3.0).round() as u8);
+        let mut sicherheit = detail
+            .ratings
+            .my_rating
+            .as_ref()
+            .map(|r| r.sicherheit)
+            .unwrap_or_else(|| detail.ratings.averages.sicherheit.unwrap_or(2.0).round() as u8);
+        match field {
+            "wert" => wert = value,
+            "aufwand" => aufwand = value,
+            _ => sicherheit = value,
+        }
+        self.submit_idea(
+            "idea.rate",
+            json!({ "id": detail.num, "wert": wert, "aufwand": aufwand, "sicherheit": sicherheit }),
+            None,
+            false,
+            IdeaAction::Generic,
+            tx,
+        );
+    }
+
+    pub fn add_assumption(&mut self, tx: &mut Tx) {
+        let Some(draft) = self.ideas.detail_draft.as_ref().cloned() else {
+            return;
+        };
+        let stmt = draft.new_assumption.text.trim().to_string();
+        if stmt.is_empty() {
+            return;
+        }
+        self.submit_idea(
+            "assumption.add",
+            json!({
+                "idea": draft.num,
+                "statement": stmt,
+                "kind": draft.new_assumption_kind,
+                "importance": draft.new_assumption_imp,
+                "uncertainty": draft.new_assumption_unc,
+            }),
+            Some("Annahme hinzugefügt".into()),
+            true,
+            IdeaAction::AddAssumption,
+            tx,
+        );
+    }
+
+    pub fn save_editing_assumption(&mut self, tx: &mut Tx) {
+        let Some(edit) = self
+            .ideas
+            .detail_draft
+            .as_ref()
+            .and_then(|d| d.editing_assumption.clone())
+        else {
+            return;
+        };
+        let stmt = edit.statement.text.trim().to_string();
+        if stmt.is_empty() {
+            return;
+        }
+        self.submit_idea(
+            "assumption.update",
+            json!({
+                "id": edit.id,
+                "statement": stmt,
+                "kind": edit.kind,
+                "importance": edit.importance,
+                "uncertainty": edit.uncertainty,
+                "state": edit.state,
+            }),
+            Some("Annahme gespeichert".into()),
+            true,
+            IdeaAction::SaveAssumption,
+            tx,
+        );
+    }
+
+    pub fn submit_evidence(&mut self, tx: &mut Tx) {
+        let Some(draft) = self.ideas.detail_draft.as_ref().cloned() else {
+            return;
+        };
+        let text = draft.ev_text.text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let opt = |t: &TextEdit| {
+            let s = t.text.trim();
+            if s.is_empty() { json!(null) } else { json!(s) }
+        };
+        if let Some(id) = draft.editing_evidence_id {
+            self.submit_idea(
+                "evidence.update",
+                json!({
+                    "id": id,
+                    "kind": draft.ev_kind,
+                    "text": text,
+                    "value": opt(&draft.ev_value),
+                    "sourceLabel": opt(&draft.ev_source),
+                    "link": opt(&draft.ev_link),
+                    "verdict": draft.ev_verdict,
+                    "strength": draft.ev_strength,
+                    "assumption": draft.ev_assumption,
+                    "experiment": draft.ev_experiment,
+                }),
+                Some("Beleg aktualisiert".into()),
+                true,
+                IdeaAction::AddEvidence,
+                tx,
+            );
+        } else {
+            let strength_label = api::ideas::evidence_strength_label(draft.ev_strength);
+            self.submit_idea(
+                "evidence.add",
+                json!({
+                    "idea": draft.num,
+                    "kind": draft.ev_kind,
+                    "text": text,
+                    "value": opt(&draft.ev_value),
+                    "sourceLabel": opt(&draft.ev_source),
+                    "link": opt(&draft.ev_link),
+                    "verdict": draft.ev_verdict,
+                    "strength": draft.ev_strength,
+                    "assumption": draft.ev_assumption,
+                    "experiment": draft.ev_experiment,
+                }),
+                Some(format!("Beleg ({strength_label}) festgehalten")),
+                true,
+                IdeaAction::AddEvidence,
+                tx,
+            );
+        }
+    }
+
+    pub fn open_edit_evidence(&mut self, ev: &EvidenceItem, tx: &mut Tx) {
+        let Some(draft) = &mut self.ideas.detail_draft else {
+            return;
+        };
+        draft.evidence_open = true;
+        draft.editing_evidence_id = Some(ev.id.clone());
+        draft.ev_strength = if ev.strength == "einsatz" { "einsatz" } else { "meinung" };
+        draft.ev_verdict = match ev.verdict.as_str() {
+            "widerspricht" => "widerspricht",
+            "neutral" => "neutral",
+            _ => "stuetzt",
+        };
+        draft.ev_kind = match ev.kind.as_str() {
+            "zahl" => "zahl",
+            "zusage" => "zusage",
+            "wettbewerber" => "wettbewerber",
+            "demo" => "demo",
+            "sonstiges" => "sonstiges",
+            _ => "gespraech",
+        };
+        draft.ev_text.text = ev.text.clone();
+        draft.ev_source.text = ev.source_label.clone().unwrap_or_default();
+        draft.ev_value.text = ev.value.clone().unwrap_or_default();
+        draft.ev_link.text = ev.link.clone().unwrap_or_default();
+        draft.ev_assumption = ev.assumption_id.clone();
+        draft.ev_experiment = ev.experiment_id.clone();
+        tx.focus("evidence-text", true);
+    }
+
+    pub fn submit_idea_comment(&mut self, tx: &mut Tx) {
+        let Some(draft) = self.ideas.detail_draft.as_ref().cloned() else {
+            return;
+        };
+        let text = draft.comment.text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.submit_idea(
+            "idea.comment.add",
+            json!({ "id": draft.num, "text": text }),
+            None,
+            false,
+            IdeaAction::AddComment,
+            tx,
+        );
+    }
+
+    pub fn submit_idea_link(&mut self, tx: &mut Tx) {
+        let Some((detail, draft)) = self
+            .ideas
+            .current_detail()
+            .map(|b| b.detail.clone())
+            .zip(self.ideas.detail_draft.as_ref().cloned())
+        else {
+            return;
+        };
+        let Some(to) = draft.link_target else {
+            self.error = Some("Bitte Ziel auswählen.".into());
+            return;
+        };
+        let label = draft.link_label.text.trim().to_string();
+        if label.is_empty() {
+            self.error = Some("Bitte eine kurze Beziehung eingeben.".into());
+            return;
+        }
+        let mut body = json!({
+            "from": format!("idea:{}", detail.id),
+            "to": to,
+            "label": label,
+        });
+        let note = draft.link_note.text.trim();
+        if !note.is_empty() {
+            body["note"] = json!(note);
+        }
+        self.submit_idea(
+            "link.add",
+            body,
+            Some("Verbindung hinzugefügt".into()),
+            true,
+            IdeaAction::AddLink,
+            tx,
+        );
+    }
+
+    pub fn copy_idea_link(&mut self, num: u32, tx: &mut Tx) {
+        let link = format!("zack://ideen/I-{num}");
+        tx.copy_then(link, move |s: &mut State, result, tx| {
+            if result.is_ok() {
+                let at = tx.clock() + 1.8;
+                s.ideas.copied_until = Some(at);
+                tx.wake_at_key(COPY_LINK_WAKE, at);
+                s.notice(format!("Link kopiert (zack://ideen/I-{num})"), false);
+            }
+        });
+    }
+
+    pub fn confirm_archive_idea(&mut self, tx: &mut Tx) {
+        let Some((num, _)) = self.ideas.archive_confirm.clone() else {
+            return;
+        };
+        self.submit_idea(
+            "idea.archive",
+            json!({ "id": num }),
+            Some(format!("I-{num} archiviert")),
+            true,
+            IdeaAction::ArchiveIdea,
+            tx,
+        );
+    }
+
+    pub fn ideas_capture(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let letter = |c: char| {
+            matches!(&event.key, Key::Text(s) if s.eq_ignore_ascii_case(&c.to_string()))
+        };
+        let ctrl = event.mods.ctrl || event.mods.cmd || event.mods.logo;
+
+        // Global Cmd/Ctrl+Enter inside QuickIdeaDialog submits "Speichern & nächste"
+        if self.ideas.quick.is_some() && ctrl && event.key == Key::Enter {
+            self.submit_quick_idea(false, tx);
+            return true;
+        }
+        // Global Cmd/Ctrl+Enter inside IdeaPage comment input submits comment
+        if ctrl && event.key == Key::Enter && tx.focused() == Some("idea-comment-input") {
+            self.submit_idea_comment(tx);
+            return true;
+        }
+        // When any idea dialog is open, don't let global single-letter shortcuts steal input.
+        if self.ideas.has_dialog() {
+            return false;
+        }
+        if tx.text_focused() || ctrl || event.mods.alt {
+            return false;
+        }
+        // Global `i` shortcut opens QuickIdeaDialog (or focuses Wand capture on Wand)
+        if !event.mods.shift && letter('i') && !self.composer && self.panel.is_none() && !self.capture.visible {
+            self.open_quick_idea(tx);
+            return true;
+        }
+        if self.model.screen != Screen::Ideen {
+            return false;
+        }
+        // On IdeaPage detail view:
+        if self.ideas.open.is_some() {
+            if let Some(draft) = self.ideas.detail_draft.as_ref() {
+                if draft.assumption_mode == AssumptionMode::Matrix {
+                    if self.assumption_matrix_key(event, tx) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        // Switch tabs with 1..6
+        if !event.mods.shift {
+            if let Some(idx) = ('1'..='6').position(letter) {
+                self.set_idea_tab(IdeaTab::ALL[idx], tx);
+                return true;
+            }
+        }
+        match self.ideas.tab {
+            IdeaTab::Pipeline => self.pipeline_key(event, tx),
+            IdeaTab::Matrix => self.matrix_key(event, tx),
+            _ => false,
+        }
+    }
+
+    fn pipeline_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let letter = |c: char| {
+            matches!(&event.key, Key::Text(s) if s.eq_ignore_ascii_case(&c.to_string()))
+        };
+        let cols: [Vec<u32>; 4] = {
+            let raw = self.ideas.pipeline_columns();
+            [
+                raw[0].iter().map(|i| i.num).collect(),
+                raw[1].iter().map(|i| i.num).collect(),
+                raw[2].iter().map(|i| i.num).collect(),
+                raw[3].iter().map(|i| i.num).collect(),
+            ]
+        };
+        let pos = self.ideas.pipeline_selected.and_then(|sel| {
+            cols.iter()
+                .enumerate()
+                .find_map(|(c, list)| list.iter().position(|n| *n == sel).map(|r| (c, r)))
+        });
+        let first = || {
+            cols.iter()
+                .enumerate()
+                .find_map(|(c, list)| list.first().map(|n| (c, *n)))
+        };
+
+        if event.mods.shift && matches!(event.key, Key::Left | Key::Right) {
+            if let Some((col_idx, _)) = pos {
+                let delta: isize = if event.key == Key::Left { -1 } else { 1 };
+                let next_col = col_idx as isize + delta;
+                if (0..4).contains(&next_col) {
+                    if let Some(num) = self.ideas.pipeline_selected {
+                        self.pipeline_move(num, PipelineCol::ALL[next_col as usize], tx);
+                    }
+                }
+            }
+            return true;
+        }
+        if event.mods.shift {
+            return false;
+        }
+        if event.key == Key::Down || letter('j') {
+            match pos {
+                Some((c, r)) => {
+                    let next = (r + 1).min(cols[c].len().saturating_sub(1));
+                    self.ideas.pipeline_selected = cols[c].get(next).copied();
+                }
+                None => {
+                    self.ideas.pipeline_selected = first().map(|(_, n)| n);
+                }
+            }
+            return true;
+        }
+        if event.key == Key::Up || letter('k') {
+            match pos {
+                Some((c, r)) => {
+                    self.ideas.pipeline_selected = cols[c].get(r.saturating_sub(1)).copied();
+                }
+                None => {
+                    self.ideas.pipeline_selected = first().map(|(_, n)| n);
+                }
+            }
+            return true;
+        }
+        if matches!(event.key, Key::Left | Key::Right) {
+            let delta: isize = if event.key == Key::Left { -1 } else { 1 };
+            match pos {
+                Some((c, r)) => {
+                    let mut col = c as isize + delta;
+                    while (0..4).contains(&col) {
+                        if !cols[col as usize].is_empty() {
+                            let idx = r.min(cols[col as usize].len() - 1);
+                            self.ideas.pipeline_selected = Some(cols[col as usize][idx]);
+                            break;
+                        }
+                        col += delta;
+                    }
+                }
+                None => {
+                    self.ideas.pipeline_selected = first().map(|(_, n)| n);
+                }
+            }
+            return true;
+        }
+        if event.key == Key::Enter {
+            if let Some(num) = self.ideas.pipeline_selected {
+                self.open_idea(num, tx);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn matrix_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let letter = |c: char| {
+            matches!(&event.key, Key::Text(s) if s.eq_ignore_ascii_case(&c.to_string()))
+        };
+        let rated: Vec<IdeaListItem> = self.ideas.matrix_rated().into_iter().cloned().collect();
+        if rated.is_empty() {
+            return false;
+        }
+        // Shift+Arrows nudge Aufwand (Left/Right) or Wert (Up/Down) for the selected point
+        if event.mods.shift && matches!(event.key, Key::Left | Key::Right | Key::Up | Key::Down) {
+            let Some(item) = self
+                .ideas
+                .matrix_selected
+                .and_then(|num| rated.iter().find(|i| i.num == num))
+            else {
+                self.ideas.matrix_selected = Some(rated[0].num);
+                return true;
+            };
+            let mut aufwand = item
+                .my_rating
+                .as_ref()
+                .map(|r| r.aufwand)
+                .unwrap_or_else(|| item.avg_aufwand.unwrap_or(3.0).round() as u8) as i8;
+            let mut wert = item
+                .my_rating
+                .as_ref()
+                .map(|r| r.wert)
+                .unwrap_or_else(|| item.avg_wert.unwrap_or(3.0).round() as u8) as i8;
+            let sicherheit = item
+                .my_rating
+                .as_ref()
+                .map(|r| r.sicherheit)
+                .unwrap_or_else(|| item.avg_sicherheit.unwrap_or(3.0).round() as u8);
+            match event.key {
+                Key::Left => aufwand = (aufwand - 1).clamp(1, 5),
+                Key::Right => aufwand = (aufwand + 1).clamp(1, 5),
+                Key::Up => wert = (wert + 1).clamp(1, 5),
+                Key::Down => wert = (wert - 1).clamp(1, 5),
+                _ => {}
+            }
+            self.submit_idea(
+                "idea.rate",
+                json!({ "id": item.num, "wert": wert, "aufwand": aufwand, "sicherheit": sicherheit }),
+                Some(format!("I-{} bewertet: Wert {wert}, Aufwand {aufwand}", item.num)),
+                false,
+                IdeaAction::Generic,
+                tx,
+            );
+            return true;
+        }
+        if event.mods.shift {
+            return false;
+        }
+        let step = if matches!(event.key, Key::Right | Key::Down) || letter('j') {
+            1isize
+        } else if matches!(event.key, Key::Left | Key::Up) || letter('k') {
+            -1isize
+        } else {
+            0
+        };
+        if step != 0 {
+            let cur = self
+                .ideas
+                .matrix_selected
+                .and_then(|num| rated.iter().position(|i| i.num == num));
+            let next = match cur {
+                Some(idx) => (idx as isize + step).rem_euclid(rated.len() as isize) as usize,
+                None => 0,
+            };
+            self.ideas.matrix_selected = Some(rated[next].num);
+            return true;
+        }
+        if event.key == Key::Enter {
+            if let Some(num) = self.ideas.matrix_selected {
+                self.open_idea(num, tx);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn assumption_matrix_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let Some(bundle) = self.ideas.current_detail().cloned() else {
+            return false;
+        };
+        let open: Vec<&Assumption> = bundle
+            .detail
+            .assumptions
+            .iter()
+            .filter(|a| a.state == "offen" || a.state == "wird_geprueft")
+            .collect();
+        if open.is_empty() {
+            return false;
+        }
+        let selected = self
+            .ideas
+            .detail_draft
+            .as_ref()
+            .and_then(|d| d.assumption_selected.clone());
+        if event.mods.shift && matches!(event.key, Key::Left | Key::Right | Key::Up | Key::Down) {
+            let Some(item) = selected
+                .as_deref()
+                .and_then(|id| open.iter().find(|a| a.id == id))
+            else {
+                if let Some(d) = &mut self.ideas.detail_draft {
+                    d.assumption_selected = Some(open[0].id.clone());
+                }
+                return true;
+            };
+            let uncertainty = match event.key {
+                Key::Left => "niedrig",
+                Key::Right => "hoch",
+                _ => item.uncertainty.as_str(),
+            };
+            let importance = match event.key {
+                Key::Down => "niedrig",
+                Key::Up => "hoch",
+                _ => item.importance.as_str(),
+            };
+            self.submit_idea(
+                "assumption.update",
+                json!({ "id": item.id, "uncertainty": uncertainty, "importance": importance }),
+                Some("Annahme neu eingeordnet".into()),
+                false,
+                IdeaAction::Generic,
+                tx,
+            );
+            return true;
+        }
+        if !event.mods.shift && matches!(event.key, Key::Left | Key::Right | Key::Up | Key::Down) {
+            let delta: isize = if matches!(event.key, Key::Right | Key::Down) { 1 } else { -1 };
+            let cur = selected
+                .as_deref()
+                .and_then(|id| open.iter().position(|a| a.id == id));
+            let next = match cur {
+                Some(idx) => (idx as isize + delta).rem_euclid(open.len() as isize) as usize,
+                None => 0,
+            };
+            if let Some(d) = &mut self.ideas.detail_draft {
+                d.assumption_selected = Some(open[next].id.clone());
+            }
+            return true;
+        }
+        false
+    }
+}
+
+pub fn apply_playbook_to_draft(draft: &mut StartExpDraft, pb: PlaybookItem) {
+    draft.hypothesis.text = pb.hypothesis_template.clone();
+    draft.metric.text = pb.metric.clone();
+    draft.threshold.text = pb.default_threshold.clone();
+    draft.due_on.text = add_days_iso(pb.typical_duration_days);
+    draft.override_warning = false;
+    draft.error = None;
+    draft.mode = ExpDialogMode::StartPlaybook(pb);
+}
+
+pub fn stage_tone_color(stage: &str) -> rune::Color {
+    match stage {
+        "validierung" | "bauen" => crate::theme::minze(),
+        "geparkt" => crate::theme::bernstein(),
+        "verworfen" => crate::theme::glut(),
+        "auswahl" => crate::theme::strom(),
+        _ => crate::theme::text_2(),
+    }
+}
+
+#[allow(dead_code)]
+pub fn idea_stage_label(stage: &str) -> &'static str {
+    stage_label(stage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::ideas::{IdeaListItem, find_similar};
+
+    #[test]
+    fn finds_similar_ideas_matching_web_rules() {
+        let item = |num: u32, title: &str, votes: usize| IdeaListItem {
+            id: format!("id-{num}"),
+            num,
+            title: title.into(),
+            stage: "funke".into(),
+            votes,
+            ..Default::default()
+        };
+        let list = vec![
+            item(1, "Praxis-Rückrufliste mit automatischer Triage", 4),
+            item(2, "Speditions-Belegprüfer für Frachtpapiere", 2),
+            item(3, "Praxis-Terminerinnerung per SMS", 1),
+        ];
+        assert_eq!(find_similar("Pra", &list).len(), 0); // 1 short word (<4 chars) -> none
+        let hits = find_similar("Praxis", &list);
+        assert_eq!(hits.iter().map(|i| i.num).collect::<Vec<_>>(), vec![1, 3]);
+        let two = find_similar("Praxis Rückrufliste Triage", &list);
+        assert_eq!(two[0].num, 1);
+    }
+
+    #[test]
+    fn slugifies_german_umlauts() {
+        assert_eq!(slugify_german("Kanzlei-Check für Größe & Spaß"), "kanzlei-check-fuer-groesse-spass");
+    }
+}
