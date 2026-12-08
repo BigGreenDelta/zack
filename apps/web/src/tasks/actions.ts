@@ -142,6 +142,26 @@ export function useTaskActions() {
         completeTick();
         return setStatus(task, "done", "Erledigt");
       },
+      claim: (task: TaskRef) =>
+        quiet(
+          run({
+            task,
+            name: "task.claim",
+            input: { id: task.num },
+            patch: { assignee: me.handle, status: "doing" },
+            undoLabel: "Aufgabe genommen",
+          }),
+        ),
+      release: (task: TaskRef) =>
+        quiet(
+          run({
+            task,
+            name: "task.release",
+            input: { id: task.num },
+            patch: { assignee: null, status: "todo" },
+            undoLabel: "Zurück an die Pinnwand",
+          }),
+        ),
       /** Starts a task, or puts a started one back to open. */
       toggleStart: (task: TaskRef) =>
         task.status === "doing"

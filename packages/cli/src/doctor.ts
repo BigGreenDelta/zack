@@ -1,0 +1,105 @@
+import {
+  type Credentials,
+  fetchApi,
+  getConfig,
+  invoke,
+  normalizeUrl,
+  RemoteError,
+  refreshManifest,
+} from "./client.ts";
+import { embeddedVersion as zackVersion } from "./embedded.ts";
+
+export async function doctor() {
+  const checks: { name: string; ok: boolean; detail: string; fix?: string }[] =
+    [];
+  let exit = 0;
+  let actor: unknown = null;
+  const add = (name: string, detail: string, code = 0, fix?: string) => {
+    checks.push({ name, ok: code === 0, detail, fix });
+    if (code && !exit) exit = code;
+  };
+  const config = await getConfig();
+  let url: string | undefined;
+  try {
+    url = config.url ? normalizeUrl(config.url) : undefined;
+  } catch {
+    // Report URL and credential failures independently below.
+  }
+  add(
+    "config",
+    url ?? "Zack URL missing or invalid.",
+    url ? 0 : 2,
+    url ? undefined : "Set ZACK_URL to the Zack app origin.",
+  );
+  let reachable = false;
+  if (url) {
+    try {
+      const response = await fetchApi(url, "/api/health");
+      reachable = response.ok && (await response.json()).data?.status === "ok";
+    } catch {
+      // The reachability check below carries the recovery step.
+    }
+    add(
+      "api",
+      reachable ? "Zack API reachable." : "Zack health check failed.",
+      reachable ? 0 : 6,
+      reachable
+        ? undefined
+        : "Open ZACK_URL in your browser and check that /api/health responds.",
+    );
+  }
+  if (!config.token)
+    add(
+      "token",
+      "Zack token missing.",
+      3,
+      "Set ZACK_TOKEN or run zack login --url <origin> in your terminal.",
+    );
+  if (!reachable || !url || !config.token) return { checks, actor, exit };
+
+  const credentials: Credentials = { url, token: config.token };
+  try {
+    actor = await invoke(credentials, "me", {});
+    const who = actor as { handle: string; kind: string };
+    add("token", `${who.handle} (${who.kind})`);
+  } catch (error) {
+    const auth =
+      error instanceof RemoteError &&
+      ["unauthorized", "forbidden"].includes(error.code);
+    add(
+      "token",
+      auth ? "Token rejected." : "Could not verify the token.",
+      auth ? 3 : 6,
+      auth
+        ? `Run zack login --url ${url} with an active token. Update ZACK_TOKEN if it is set.`
+        : "Check the Zack API and retry zack doctor.",
+    );
+    return { checks, actor, exit };
+  }
+  try {
+    const { fresh, version, manifest } = await refreshManifest(credentials);
+    add(
+      "manifest",
+      `${manifest.length} operations; cache ${fresh ? "current" : "refreshed"}.`,
+    );
+    const match = version === zackVersion;
+    add(
+      "version",
+      `CLI ${zackVersion}, server ${version ?? "unknown"}.`,
+      match ? 0 : 5,
+      match
+        ? undefined
+        : version
+          ? "Run zack update."
+          : "Update the Zack server to a build that reports its version.",
+    );
+  } catch {
+    add(
+      "manifest",
+      "Could not refresh the operation catalog.",
+      6,
+      "Check access to /api/v1/ops and retry zack doctor.",
+    );
+  }
+  return { checks, actor, exit };
+}

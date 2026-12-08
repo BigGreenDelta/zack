@@ -13,6 +13,8 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as DesktopAppRouteImport } from './routes/desktop-app'
 import { Route as InstallAppDotps1RouteImport } from './routes/install-app[.]ps1'
 import { Route as InstallAppDotshRouteImport } from './routes/install-app[.]sh'
+import { Route as InstallDotps1RouteImport } from './routes/install[.]ps1'
+import { Route as InstallDotshRouteImport } from './routes/install[.]sh'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
@@ -23,10 +25,12 @@ import { Route as AppAgentsRouteImport } from './routes/_app/agents'
 import { Route as AppAlleRouteImport } from './routes/_app/alle'
 import { Route as AppBacklogRouteImport } from './routes/_app/backlog'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
+import { Route as AppPinnwandRouteImport } from './routes/_app/pinnwand'
 import { Route as AppStyleguideRouteImport } from './routes/_app/styleguide'
 import { Route as AppTeamRouteImport } from './routes/_app/team'
 import { Route as AppVerlaufRouteImport } from './routes/_app/verlauf'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
 import { Route as AppProjekteIndexRouteImport } from './routes/_app/projekte.index'
 import { Route as AppProjekteSlugRouteImport } from './routes/_app/projekte.$slug'
@@ -59,6 +63,16 @@ const InstallAppDotps1Route = InstallAppDotps1RouteImport.update({
 const InstallAppDotshRoute = InstallAppDotshRouteImport.update({
   id: '/install-app.sh',
   path: '/install-app.sh',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InstallDotps1Route = InstallDotps1RouteImport.update({
+  id: '/install.ps1',
+  path: '/install.ps1',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InstallDotshRoute = InstallDotshRouteImport.update({
+  id: '/install.sh',
+  path: '/install.sh',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LlmsDottxtRoute = LlmsDottxtRouteImport.update({
@@ -111,6 +125,11 @@ const AppInboxRoute = AppInboxRouteImport.update({
   path: '/inbox',
   getParentRoute: () => AppRoute,
 } as any)
+const AppPinnwandRoute = AppPinnwandRouteImport.update({
+  id: '/pinnwand',
+  path: '/pinnwand',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppStyleguideRoute = AppStyleguideRouteImport.update({
   id: '/styleguide',
   path: '/styleguide',
@@ -129,6 +148,11 @@ const AppVerlaufRoute = AppVerlaufRouteImport.update({
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CliArtifactRoute = CliArtifactRouteImport.update({
+  id: '/cli/$artifact',
+  path: '/cli/$artifact',
   getParentRoute: () => rootRouteImport,
 } as any)
 const McpReadonlyRoute = McpReadonlyRouteImport.update({
@@ -208,6 +232,8 @@ export interface FileRoutesByFullPath {
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
+  '/install.ps1': typeof InstallDotps1Route
+  '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
@@ -217,10 +243,12 @@ export interface FileRoutesByFullPath {
   '/alle': typeof AppAlleRoute
   '/backlog': typeof AppBacklogRoute
   '/inbox': typeof AppInboxRoute
+  '/pinnwand': typeof AppPinnwandRoute
   '/styleguide': typeof AppStyleguideRoute
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
   '/api/health': typeof ApiHealthRoute
+  '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
@@ -240,6 +268,8 @@ export interface FileRoutesByTo {
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
+  '/install.ps1': typeof InstallDotps1Route
+  '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
@@ -249,10 +279,12 @@ export interface FileRoutesByTo {
   '/alle': typeof AppAlleRoute
   '/backlog': typeof AppBacklogRoute
   '/inbox': typeof AppInboxRoute
+  '/pinnwand': typeof AppPinnwandRoute
   '/styleguide': typeof AppStyleguideRoute
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
   '/api/health': typeof ApiHealthRoute
+  '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/': typeof AppIndexRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
@@ -275,6 +307,8 @@ export interface FileRoutesById {
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
+  '/install.ps1': typeof InstallDotps1Route
+  '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
@@ -284,10 +318,12 @@ export interface FileRoutesById {
   '/_app/alle': typeof AppAlleRoute
   '/_app/backlog': typeof AppBacklogRoute
   '/_app/inbox': typeof AppInboxRoute
+  '/_app/pinnwand': typeof AppPinnwandRoute
   '/_app/styleguide': typeof AppStyleguideRoute
   '/_app/team': typeof AppTeamRoute
   '/_app/verlauf': typeof AppVerlaufRoute
   '/api/health': typeof ApiHealthRoute
+  '/cli/$artifact': typeof CliArtifactRoute
   '/mcp/readonly': typeof McpReadonlyRoute
   '/_app/': typeof AppIndexRoute
   '/_app/projekte/$slug': typeof AppProjekteSlugRoute
@@ -311,6 +347,8 @@ export interface FileRouteTypes {
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
+    | '/install.ps1'
+    | '/install.sh'
     | '/llms.txt'
     | '/login'
     | '/mcp'
@@ -320,10 +358,12 @@ export interface FileRouteTypes {
     | '/alle'
     | '/backlog'
     | '/inbox'
+    | '/pinnwand'
     | '/styleguide'
     | '/team'
     | '/verlauf'
     | '/api/health'
+    | '/cli/$artifact'
     | '/mcp/readonly'
     | '/projekte/$slug'
     | '/wiki/$slug'
@@ -343,6 +383,8 @@ export interface FileRouteTypes {
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
+    | '/install.ps1'
+    | '/install.sh'
     | '/llms.txt'
     | '/login'
     | '/mcp'
@@ -352,10 +394,12 @@ export interface FileRouteTypes {
     | '/alle'
     | '/backlog'
     | '/inbox'
+    | '/pinnwand'
     | '/styleguide'
     | '/team'
     | '/verlauf'
     | '/api/health'
+    | '/cli/$artifact'
     | '/mcp/readonly'
     | '/'
     | '/projekte/$slug'
@@ -377,6 +421,8 @@ export interface FileRouteTypes {
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
+    | '/install.ps1'
+    | '/install.sh'
     | '/llms.txt'
     | '/login'
     | '/mcp'
@@ -386,10 +432,12 @@ export interface FileRouteTypes {
     | '/_app/alle'
     | '/_app/backlog'
     | '/_app/inbox'
+    | '/_app/pinnwand'
     | '/_app/styleguide'
     | '/_app/team'
     | '/_app/verlauf'
     | '/api/health'
+    | '/cli/$artifact'
     | '/mcp/readonly'
     | '/_app/'
     | '/_app/projekte/$slug'
@@ -412,11 +460,14 @@ export interface RootRouteChildren {
   DesktopAppRoute: typeof DesktopAppRoute
   InstallAppDotps1Route: typeof InstallAppDotps1Route
   InstallAppDotshRoute: typeof InstallAppDotshRoute
+  InstallDotps1Route: typeof InstallDotps1Route
+  InstallDotshRoute: typeof InstallDotshRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRouteWithChildren
   SetupDotmdRoute: typeof SetupDotmdRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  CliArtifactRoute: typeof CliArtifactRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
@@ -455,6 +506,20 @@ declare module '@tanstack/react-router' {
       path: '/install-app.sh'
       fullPath: '/install-app.sh'
       preLoaderRoute: typeof InstallAppDotshRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/install.ps1': {
+      id: '/install.ps1'
+      path: '/install.ps1'
+      fullPath: '/install.ps1'
+      preLoaderRoute: typeof InstallDotps1RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/install.sh': {
+      id: '/install.sh'
+      path: '/install.sh'
+      fullPath: '/install.sh'
+      preLoaderRoute: typeof InstallDotshRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/llms.txt': {
@@ -527,6 +592,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInboxRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/pinnwand': {
+      id: '/_app/pinnwand'
+      path: '/pinnwand'
+      fullPath: '/pinnwand'
+      preLoaderRoute: typeof AppPinnwandRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/styleguide': {
       id: '/_app/styleguide'
       path: '/styleguide'
@@ -553,6 +625,13 @@ declare module '@tanstack/react-router' {
       path: '/api/health'
       fullPath: '/api/health'
       preLoaderRoute: typeof ApiHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/cli/$artifact': {
+      id: '/cli/$artifact'
+      path: '/cli/$artifact'
+      fullPath: '/cli/$artifact'
+      preLoaderRoute: typeof CliArtifactRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/mcp/readonly': {
@@ -662,6 +741,7 @@ interface AppRouteChildren {
   AppAlleRoute: typeof AppAlleRoute
   AppBacklogRoute: typeof AppBacklogRoute
   AppInboxRoute: typeof AppInboxRoute
+  AppPinnwandRoute: typeof AppPinnwandRoute
   AppStyleguideRoute: typeof AppStyleguideRoute
   AppTeamRoute: typeof AppTeamRoute
   AppVerlaufRoute: typeof AppVerlaufRoute
@@ -678,6 +758,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppAlleRoute: AppAlleRoute,
   AppBacklogRoute: AppBacklogRoute,
   AppInboxRoute: AppInboxRoute,
+  AppPinnwandRoute: AppPinnwandRoute,
   AppStyleguideRoute: AppStyleguideRoute,
   AppTeamRoute: AppTeamRoute,
   AppVerlaufRoute: AppVerlaufRoute,
@@ -717,11 +798,14 @@ const rootRouteChildren: RootRouteChildren = {
   DesktopAppRoute: DesktopAppRoute,
   InstallAppDotps1Route: InstallAppDotps1Route,
   InstallAppDotshRoute: InstallAppDotshRoute,
+  InstallDotps1Route: InstallDotps1Route,
+  InstallDotshRoute: InstallDotshRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,
   LoginRoute: LoginRoute,
   McpRoute: McpRouteWithChildren,
   SetupDotmdRoute: SetupDotmdRoute,
   ApiHealthRoute: ApiHealthRoute,
+  CliArtifactRoute: CliArtifactRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiSlackCommandsRoute: ApiSlackCommandsRoute,
   ApiSlackEventsRoute: ApiSlackEventsRoute,

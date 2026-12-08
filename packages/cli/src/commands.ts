@@ -59,6 +59,11 @@ const flags = (op: ManifestEntry) =>
       flag: key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`),
     }),
   );
+export function commandFlags(command: Command) {
+  return flags(command.op)
+    .filter(({ key }) => !Object.hasOwn(command.defaults ?? {}, key))
+    .map(({ flag }) => `--${flag}`);
+}
 function hasType(schema: Field, type: string): boolean {
   return (
     schema.type === type ||
@@ -186,25 +191,10 @@ Example: ${example}`);
     console.log(
       `Usage: zack ${prefix.length ? `${prefix.join(" ")} ` : ""}<command> [flags]`,
     );
-  if (!prefix.length) {
-    console.log(`
-  login --url <url>  Save a token privately.
-  doctor             Check your connection.
-  commands           List commands and examples.
-  mcp [--readonly]   Serve MCP over stdio.
-  import outline     Import an Outline export.
-
-Example: zack prime --since last`);
-  }
-  if (prefix.length) {
-    for (const command of descendants)
-      console.log(`  ${commandExample(command)}  ${command.op.summary}`);
-    if (!exact && !descendants.length)
-      throw new Usage("Unknown command. Run zack --help.");
-  } else if (listing.length) {
-    console.log(`
-Commands: ${[...new Set(listing.map(({ path }) => path[0]))].sort().join(", ")}`);
-  } else console.log("Connect to Zack to load operation-specific help.");
+  for (const command of descendants)
+    console.log(`  ${command.path.join(" ")}  ${command.op.summary}`);
+  if (!exact && !descendants.length)
+    throw new Usage("Unknown command. Run zack --help.");
 }
 
 export function parseInput(

@@ -11,7 +11,12 @@ import type { TaskCard } from "../tasks/model";
 
 export type PickerKind = "assignee" | "project" | "priority";
 type PickerRequest = { kind: PickerKind; task: TaskCard };
-type ComposerSeed = { project?: string; side?: TaskCard["side"] };
+type ComposerSeed = {
+  project?: string;
+  side?: TaskCard["side"];
+  pinnwand?: boolean;
+  audio?: File;
+};
 
 type ShellState = {
   paletteOpen: boolean;
@@ -35,6 +40,10 @@ const Context = createContext<ShellState | null>(null);
 export function ShellProvider({ children }: { children: ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [composer, setComposer] = useState<ComposerSeed | null>(null);
+  const openComposer = useCallback(
+    (seed: ComposerSeed = {}) => setComposer(seed),
+    [],
+  );
   const [helpOpen, setHelpOpen] = useState(false);
   const [picker, setPicker] = useState<PickerRequest | null>(null);
   const [selected, setSelected] = useState<TaskCard | null>(null);
@@ -43,7 +52,7 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       paletteOpen,
       setPaletteOpen,
       composer,
-      openComposer: (seed = {}) => setComposer(seed),
+      openComposer,
       closeComposer: () => setComposer(null),
       helpOpen,
       setHelpOpen,
@@ -53,7 +62,7 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       selected,
       setSelected,
     }),
-    [paletteOpen, composer, helpOpen, picker, selected],
+    [paletteOpen, composer, openComposer, helpOpen, picker, selected],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

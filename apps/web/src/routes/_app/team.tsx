@@ -4,6 +4,7 @@ import { opQuery } from "../../lib/api";
 import { useActors, useMe, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
+import { TeamRuns } from "../../tasks/AgentRuns";
 import type { Actor, TaskCard, TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { Avatar } from "../../ui/Avatar";
@@ -92,6 +93,7 @@ function Team() {
           </span>
         }
       />
+      <TeamRuns />
       <div className="gap-4 lg:columns-2">
         {people.map((person) => (
           <PersonBlock

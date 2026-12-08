@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
 import { cx } from "../../ui/cx";
 import { FieldMessage, Textarea } from "../../ui/Input";
@@ -26,6 +26,7 @@ export function InlineText({
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const editStart = useRef(value);
   useEffect(() => {
     if (!editing) setDraft(value);
   }, [value, editing]);
@@ -33,7 +34,7 @@ export function InlineText({
   const save = async () => {
     setEditing(false);
     const next = multiline ? draft.trim() : draft.replace(/\s+/g, " ").trim();
-    if (next === value.trim()) return;
+    if (draft === editStart.current || next === value.trim()) return;
     if (!multiline && !next) {
       setDraft(value);
       return;
@@ -50,6 +51,7 @@ export function InlineText({
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Escape") {
       event.stopPropagation();
+      editStart.current = draft;
       setDraft(value);
       setError(null);
       setEditing(false);
@@ -74,7 +76,10 @@ export function InlineText({
         aria-describedby={error ? id : undefined}
         placeholder={placeholder}
         value={draft}
-        onFocus={() => setEditing(true)}
+        onFocus={() => {
+          if (!editing) editStart.current = draft;
+          setEditing(true);
+        }}
         onChange={(event) => {
           setDraft(event.target.value);
           setError(null);
