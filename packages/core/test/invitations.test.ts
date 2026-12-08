@@ -22,22 +22,33 @@ let agent: Actor;
 /** Every invitation the fake mailer was asked to send, newest last. */
 const sent: InvitationMail[] = [];
 let failMail = false;
+/** Runs inside the provider call, e.g. to look at the database meanwhile. */
+let whileSending: ((mail: InvitationMail) => Promise<void>) | undefined;
 const mailer = {
   async invitation(mail: InvitationMail) {
+    await whileSending?.(mail);
     if (failMail) throw new Error("provider down");
     sent.push(mail);
   },
 };
 const now = new Date("2026-12-10T09:00:00Z");
+/** Work an operation left to run after its commit, such as sending mail. */
+const jobs: Promise<void>[] = [];
 const ctx = (actor = owner) => ({
   db: database.db,
   actor,
   now,
   via: "api" as const,
   mailer,
+  background: (job: Promise<void>) => void jobs.push(job),
 });
-const op = <N extends OpName>(name: N, input: OpInput<N>, actor = owner) =>
-  callOp(ctx(actor), name, input);
+async function op<N extends OpName>(name: N, input: OpInput<N>, actor = owner) {
+  try {
+    return await callOp(ctx(actor), name, input);
+  } finally {
+    await Promise.all(jobs.splice(0));
+  }
+}
 const lastToken = () => sent.at(-1)?.token ?? "";
 
 beforeAll(async () => {
@@ -229,21 +240,55 @@ it("reuses a person who was added without a login, and keeps them on withdraw", 
   ).toMatchObject({ removedAt: null });
 });
 
-it("saves nothing when the mail cannot be sent", async () => {
+it("sends the mail after the invitation is saved, without holding the write lock", async () => {
+  const seen: unknown[] = [];
+  const blocked = () =>
+    new Promise((done) => setTimeout(done, 2_000, "blocked"));
+  whileSending = async (mail) => {
+    // The invitation is visible, and another write gets through while the
+    // provider takes its time.
+    seen.push(await Promise.race([invited(database.db, mail.to), blocked()]));
+    const write = callOp(
+      { db: database.db, actor: member, now, via: "api" },
+      "task.create",
+      { title: "Meanwhile" },
+    ).then(() => "written");
+    seen.push(await Promise.race([write, blocked()]));
+  };
+  const invitation = await op("invite.create", {
+    email: "slow@example.test",
+  }).finally(() => {
+    whileSending = undefined;
+  });
+  expect(seen).toEqual([true, "written"]);
+  expect(invitation).toMatchObject({ delivery: "sending" });
+  expect(sent.at(-1)).toMatchObject({
+    to: "slow@example.test",
+    idempotencyKey: expect.stringMatching(/^invitation\/[0-9a-f]{32}$/),
+  });
+  const { invitations } = await op("invite.list", {});
+  expect(
+    invitations.find(({ email }) => email === "slow@example.test"),
+  ).toMatchObject({
+    delivery: "sent",
+  });
+});
+
+it("keeps an invitation whose mail failed and shows it, until a resend gets through", async () => {
   failMail = true;
   try {
-    await expect(
-      op("invite.create", { email: "unsent@example.test" }),
-    ).rejects.toMatchObject({ code: "internal" });
+    await op("invite.create", { email: "unsent@example.test" });
   } finally {
     failMail = false;
   }
-  expect(await invited(database.db, "unsent@example.test")).toBe(false);
-  expect(
-    await database.db.query.actor.findFirst({
-      where: eq(s.actor.inviteEmail, "unsent@example.test"),
-    }),
-  ).toBeUndefined();
+  const delivery = async () =>
+    (await op("invite.list", {})).invitations.find(
+      ({ email }) => email === "unsent@example.test",
+    )?.delivery;
+  expect(await delivery()).toBe("failed");
+  await op("invite.resend", { email: "unsent@example.test" });
+  expect(await delivery()).toBe("sent");
+  expect(sent.at(-1)).toMatchObject({ to: "unsent@example.test" });
 });
 
 it("leaves the open list on sign-in and ends access with person.remove", async () => {

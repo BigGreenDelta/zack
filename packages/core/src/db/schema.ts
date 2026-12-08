@@ -1743,7 +1743,12 @@ export const invitation = pgTable(
     /** Whether this invitation created the person, so withdrawing removes it. */
     createdActor: boolean("created_actor").notNull().default(false),
     language: text("language").$type<Language>().notNull(),
-    sentAt: time("sent_at").notNull(),
+    /** When the current link was made; its mail goes out after the commit. */
+    issuedAt: time("issued_at").notNull(),
+    /** When the provider took the current link's mail. */
+    sentAt: time("sent_at"),
+    /** When the current link's mail could not be sent. */
+    failedAt: time("failed_at"),
     /** SHA-256 of the mailed token; null once used. */
     tokenHash: text("token_hash").unique(),
     expiresAt: time("expires_at").notNull(),

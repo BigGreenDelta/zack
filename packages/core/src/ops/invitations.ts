@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import type { Db } from "../db/index.ts";
+import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, OpError } from "../errors.ts";
 import { languages, recipientLanguage } from "../language.ts";
@@ -33,6 +33,18 @@ const hash = (token: string) =>
 
 type Invitation = typeof s.invitation.$inferSelect;
 
+/**
+ * Whether the current link's mail went out. A delivery that a restart cut
+ * short never reports back, so after two minutes it counts as failed.
+ */
+function delivery(invitation: Invitation, now: Date) {
+  if (invitation.sentAt) return "sent" as const;
+  if (invitation.failedAt) return "failed" as const;
+  return now.getTime() - new Date(invitation.issuedAt).getTime() > 120_000
+    ? ("failed" as const)
+    : ("sending" as const);
+}
+
 function publicInvitation(
   invitation: Invitation,
   person: Actor,
@@ -46,43 +58,80 @@ function publicInvitation(
     handle: person.handle,
     language: invitation.language,
     invitedBy: inviter?.handle ?? null,
+    issuedAt: invitation.issuedAt,
     sentAt: invitation.sentAt,
+    delivery: delivery(invitation, now),
     expiresAt: invitation.expiresAt,
     expired: new Date(invitation.expiresAt) <= now,
   };
 }
 
-/** Mints a link token, mails it, and returns its hash and expiry. */
-async function send(
-  ctx: RunContext,
-  to: string,
-  lang: (typeof languages)[number],
-) {
-  const mailer = configuredMailer(ctx);
-  if (!mailer)
+/**
+ * Mints a fresh link. Its mail goes out after the commit (deliver), so a slow
+ * provider never holds the write lock and a rollback never leaves a mailed
+ * link that does not exist.
+ */
+function issue(ctx: RunContext) {
+  if (!configuredMailer(ctx))
     throw new OpError(
       "internal",
       "Zack cannot send mail here. Set RESEND_API_KEY and RESEND_FROM on the server.",
     );
   const token = randomBytes(32).toString("base64url");
-  const expiresAt = new Date(
-    ctx.now.getTime() + invitationDays * 86_400_000,
-  ).toISOString();
-  try {
-    await mailer.invitation({
-      to,
-      language: lang,
-      inviter: ctx.actor.name,
-      token,
-      idempotencyKey: `invitation/${hash(token).slice(0, 32)}`,
+  return {
+    token,
+    link: {
+      tokenHash: hash(token),
+      issuedAt: stamp(ctx),
+      sentAt: null,
+      failedAt: null,
+      expiresAt: new Date(
+        ctx.now.getTime() + invitationDays * 86_400_000,
+      ).toISOString(),
+    },
+  };
+}
+
+/** Sends a link's mail once its invitation is committed, and records how it went. */
+function deliver(
+  ctx: RunContext,
+  token: string,
+  to: string,
+  lang: (typeof languages)[number],
+) {
+  const mailer = configuredMailer(ctx);
+  const tokenHash = hash(token);
+  const inviter = ctx.actor.name;
+  ctx.afterCommit.push(async (db) => {
+    // Withdrawn or sent again meanwhile: this link is dead, so mail nothing.
+    const current = await db.query.invitation.findFirst({
+      columns: { id: true },
+      where: eq(s.invitation.tokenHash, tokenHash),
     });
-  } catch {
-    throw new OpError(
-      "internal",
-      "The invitation mail could not be sent. Nothing was saved; try again.",
+    if (!current || !mailer) return;
+    const outcome = await mailer
+      .invitation({
+        to,
+        language: lang,
+        inviter,
+        token,
+        // Stable for this link, so a retry never sends it twice.
+        idempotencyKey: `invitation/${tokenHash.slice(0, 32)}`,
+      })
+      .then(
+        () => ({ sentAt: new Date().toISOString() }),
+        () => {
+          console.error("Zack could not send an invitation mail.");
+          return { failedAt: new Date().toISOString() };
+        },
+      );
+    await writeTransaction(db, (tx) =>
+      tx
+        .update(s.invitation)
+        .set(outcome)
+        .where(eq(s.invitation.tokenHash, tokenHash)),
     );
-  }
-  return { tokenHash: hash(token), expiresAt, sentAt: stamp(ctx) };
+  });
 }
 
 /** Open invitations: the person has not signed in yet. */
@@ -104,7 +153,7 @@ async function openInvitation(ctx: RunContext, address: string) {
 const create = defineOp({
   name: "invite.create",
   summary:
-    "Owner only. Invite a person by e-mail: the address may sign in from now on, and the mail's link signs them in once within seven days.",
+    "Owner only. Invite a person by e-mail: the address may sign in from now on, and the mail's link signs them in once within seven days. The mail goes out right after; invite.list shows its delivery (sent, sending or failed).",
   kind: "write",
   positional: ["email"],
   input: z.strictObject({
@@ -167,14 +216,16 @@ const create = defineOp({
             inviteEmail: address,
           })));
     const lang = input.language ?? (await recipientLanguage(ctx.db, address));
+    const { token, link } = issue(ctx);
     const invitation = await ctx.audit.insert("invitation", {
       email: address,
       actorId: person.id,
       invitedBy: ctx.actor.id,
       createdActor: !waiting,
       language: lang,
-      ...(await send(ctx, address, lang)),
+      ...link,
     });
+    deliver(ctx, token, address, lang);
     return publicInvitation(invitation, person, ctx.actor, ctx.now);
   },
 });
@@ -194,7 +245,7 @@ const list = defineOp({
       .innerJoin(s.actor, eq(s.actor.id, s.invitation.actorId))
       .leftJoin(inviter, eq(inviter.id, s.invitation.invitedBy))
       .where(and(isNull(s.actor.userId), isNull(s.actor.removedAt)))
-      .orderBy(desc(s.invitation.sentAt));
+      .orderBy(desc(s.invitation.issuedAt));
     return {
       language: await recipientLanguage(ctx.db),
       invitations: rows.map(({ invitation, person, inviter }) =>
@@ -215,10 +266,12 @@ const resend = defineOp({
     owner(ctx);
     const { invitation, person } = await openInvitation(ctx, input.email);
     const lang = input.language ?? invitation.language;
+    const { token, link } = issue(ctx);
     const updated = await ctx.audit.update("invitation", invitation, {
       language: lang,
-      ...(await send(ctx, invitation.email, lang)),
+      ...link,
     });
+    deliver(ctx, token, invitation.email, lang);
     return publicInvitation(updated, person, ctx.actor, ctx.now);
   },
 });

@@ -150,11 +150,15 @@ async function asOwner() {
     mailer: {
       invitation: async (mail: InvitationMail) => void invitations.push(mail),
     },
+    background: (job: Promise<void>) => void jobs.push(job),
   };
 }
+/** The invitation mails, which go out after the commit. */
+const jobs: Promise<void>[] = [];
 /** Invites an address and returns the mailed link's token. */
 async function invite(email: string) {
   await callOp(await asOwner(), "invite.create", { email });
+  await Promise.all(jobs.splice(0));
   return invitations.at(-1)?.token ?? "";
 }
 const withdraw = async (email: string) =>
