@@ -681,7 +681,8 @@ function Palette({ close }: { close: () => void }) {
     // area switches in Einstellungen instead of a page that is not there.
     for (const item of allNav.filter((item) => !visible(item.to)))
       entries.push({
-        id: `area:${item.to}`,
+        // Same identity as the place itself: it is the place, still switched off.
+        id: `dest:${item.to}`,
         groupId: "destinations",
         groupLabel: "Gehe zu",
         label: item.label,

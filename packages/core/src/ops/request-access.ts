@@ -3,6 +3,8 @@ import { event, keyBundle, request, task } from "../db/schema.ts";
 import { conflict, forbidden } from "../errors.ts";
 import type { OpContext } from "./define.ts";
 
+import { authorizedRelease } from "./handoff-consent.ts";
+
 /** Central seam for private-task scope. Every request audience also needs task access. */
 export function requestTaskVisibility(
   _ctx: Pick<OpContext, "actor">,
@@ -70,7 +72,7 @@ export function requestParticipant(
       (${sql.join(
         releasedRequestDecisions.map((value) => sql`${value}`),
         sql`, `,
-      )}))
+      )}) and ${audience === request ? sql`(${request.answeredAt} is not null or ${authorizedRelease(ctx.now, request.id)})` : sql`true`})
   ), false)`;
 }
 
