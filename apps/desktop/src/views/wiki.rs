@@ -873,6 +873,7 @@ fn editor(state: &State, page: &Page, split: bool) -> El {
         text_input(&page.body, SOURCE)
             .key("wiki-body")
             .label("Text")
+            .return_inserts_newline(true)
             .w_full()
             .padding(16.0)
             .radius(14.0)
