@@ -110,7 +110,9 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
         ));
     for screen in Screen::NAV.into_iter().chain(Screen::MORE).filter(|screen| state.screen_visible(*screen)) {
         let caption = if screen == Screen::Inbox {
-            let count = state.model.data.as_ref().map_or(0, |data| data.inbox.iter().filter(|item| !item.kind.is_time_record()).count() + usize::from(data.area_review.is_some()));
+            let count = state.model.waiting()
+                + super::time::inbox_time_weeks(state)
+                + state.model.data.as_ref().map_or(0, |data| usize::from(data.area_review.is_some()));
             if count > 0 {
                 format!("Inbox · {count} warten auf dich")
             } else {
