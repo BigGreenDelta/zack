@@ -282,6 +282,37 @@ export async function getCredentials(): Promise<Credentials | null> {
     cacheKey: `${profile()}:${saved.oauth.clientId}`,
   };
 }
+/**
+ * Credentials for a long-running `zack mcp` bridge: fresh per call (access
+ * tokens are short-lived), but always the server and connection it started
+ * with.
+ */
+export function bridgeCredentials(
+  start: Credentials,
+  load: () => Promise<Credentials | null> = getCredentials,
+) {
+  const pinned = identity(start);
+  return async () => {
+    const current = await load();
+    if (current && identity(current) === pinned) return current;
+    throw new RemoteError(
+      "unauthorized",
+      "Zack's sign-in changed since this MCP server started (other server, connection or logout).",
+      "Start a new session so the zack MCP server restarts with the current sign-in.",
+    );
+  };
+}
+/** Server plus connection: the `zcn` claim of an OAuth token, else the token. */
+function identity({ url, token }: Credentials) {
+  let connection = token;
+  try {
+    const claims = JSON.parse(
+      Buffer.from(token.split(".")[1] ?? "", "base64url").toString(),
+    );
+    if (typeof claims?.zcn === "string") connection = `zcn:${claims.zcn}`;
+  } catch {}
+  return `${url} ${connection}`;
+}
 /** Alias for other local services (runner): read the stored credential. */
 export const readCredential = getCredentials;
 export async function saveCredentials(credentials: Credentials) {
