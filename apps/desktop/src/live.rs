@@ -1,5 +1,5 @@
 use crate::{
-    api::{self, Api, Comment, Edit, Http, Outcome, Snapshot, Task},
+    api::{self, Api, Comment, Edit, Http, Loaded, Outcome, Page, Snapshot, Task},
     config::Config,
 };
 use std::{
@@ -20,12 +20,14 @@ pub enum Request {
     Refresh,
     Detail(Task),
     Edit(Edit, Option<Task>),
+    Load(Page),
 }
 
 pub enum Response {
     Snapshot(api::Result<Snapshot>),
     Detail(String, api::Result<(Task, Vec<Comment>)>),
     Edited(api::Result<Outcome>, api::Result<Snapshot>),
+    Loaded(Page, api::Result<Loaded>),
 }
 
 pub struct Worker {
@@ -101,6 +103,10 @@ impl Worker {
                 match requests.recv_timeout(due.saturating_duration_since(Instant::now())) {
                     Ok(Request::Detail(task)) => {
                         publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
+                    }
+                    Ok(Request::Load(page)) => {
+                        let result = http.load(&page);
+                        publish(Response::Loaded(page, result));
                     }
                     Ok(Request::Edit(edit, panel)) => {
                         let outcome = http.edit(edit);

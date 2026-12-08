@@ -1,221 +1,500 @@
 use super::*;
-use crate::api::{Priority, Status, Task};
+use crate::{
+    Pick, Picker,
+    api::{Edit, Priority, Status, Task},
+};
 use chrono::Utc;
 use rune::ScrollSpec;
+use std::f32::consts::PI;
 
-pub fn view(state: &State) -> El {
-    let is_backlog = state.model.screen == Screen::Backlog;
+pub fn view(state: &State, look: Look) -> El {
+    let screen = state.model.screen;
     let tasks = state.model.tasks();
-    let draft_selected = tasks
-        .get(state.model.selected)
-        .is_some_and(|task| task.status == Status::Draft);
-    let mut list = col()
-        .key(if is_backlog {
-            "backlog-list"
-        } else {
-            "today-list"
-        })
-        .role("list")
+    let data = state.model.data.as_ref();
+    let header = match screen {
+        Screen::Today => {
+            let done = data.map_or(0, |d| d.done.len());
+            let total = done + tasks.iter().filter(|t| t.status != crate::api::Status::Draft).count();
+            let mut blocks = row().gap(4.0).center_y();
+            for _ in 0..done.min(16) {
+                blocks = blocks.child(day_block(None));
+            }
+            for task in tasks
+                .iter()
+                .filter(|t| t.status != crate::api::Status::Draft)
+                .take(16usize.saturating_sub(done))
+            {
+                blocks = blocks.child(day_block(Some(task)));
+            }
+            let progress = row()
+                .key("day-blocks")
+                .gap(12.0)
+                .center_y()
+                .pb(4.0)
+                .child(blocks)
+                .child(
+                    row()
+                        .gap(4.0)
+                        .child(label(done.to_string(), META_STRONG, text_1()))
+                        .child(label(format!("von {total} erledigt"), META, text_2())),
+                );
+            header("Heute", Some(long_date(today_date())), Some(progress))
+        }
+        Screen::Pinnwand => header(
+            "Pinnwand",
+            Some(match tasks.len() {
+                0 => "Gerade ist nichts frei.".into(),
+                1 => "1 Aufgabe ohne Zuständige. Nimm sie dir, wenn sie passt.".into(),
+                n => format!("{n} Aufgaben ohne Zuständige. Nimm dir, was passt."),
+            }),
+            Some(browser_button()),
+        ),
+        Screen::Backlog => header(
+            "Backlog",
+            Some(format!(
+                "{} geparkt · läuft nach sieben Tagen ab, wenn niemand sie verlängert",
+                tasks.len()
+            )),
+            Some(browser_button()),
+        ),
+        Screen::Project => {
+            let project = state.model.current_project();
+            let name = project.map_or("Projekt", |p| p.name.as_str());
+            let tier = project.and_then(|p| p.tier.as_deref()).map(|tier| match tier {
+                "firma" => "Firma",
+                "beratung" => "Beratung",
+                _ => "Produkt",
+            });
+            header(
+                name,
+                Some(format!(
+                    "{} · {} offen",
+                    tier.unwrap_or("Projekt"),
+                    tasks.len()
+                )),
+                Some(browser_button()),
+            )
+        }
+        _ => header(
+            "Alle Aufgaben",
+            Some(format!("{} offen im Team", tasks.len())),
+            Some(
+                row()
+                    .gap(8.0)
+                    .child(segmented(state))
+                    .child(browser_button()),
+            ),
+        ),
+    };
+    let mut column = col()
         .w_full()
+        .max_w(if screen == Screen::Alle && state.model.board { 1180.0 } else { COLUMN + 32.0 })
         .grow(1.0)
-        .shrink()
         .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    if tasks.is_empty() {
-        list = list.child(label("Alles erledigt.", BODY, muted()).py(16.0));
+        .child(header);
+    if screen == Screen::Alle {
+        column = column.child(filters(state));
     }
-    for (index, task) in tasks.into_iter().enumerate() {
-        list = list.child(task_row(task, index, state, is_backlog));
-    }
-    let keys = if is_backlog {
-        row()
-            .gap(18.0)
-            .child(shortcut("T", "Heute"))
-            .child(shortcut("Entf", "Weg damit"))
-    } else if draft_selected {
-        row()
-            .gap(18.0)
-            .child(shortcut("A", "Freigeben"))
-            .child(shortcut("X", "Verwerfen"))
+    let list = if screen == Screen::Alle && state.model.board {
+        board(state, &tasks, look)
     } else {
-        row()
-            .gap(12.0)
-            .child(shortcut("X", "Erledigt"))
-            .child(shortcut("S", "Starten"))
-            .child(shortcut("B", "Backlog"))
+        list(state, &tasks, look)
     };
     col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(12.0)
-        .child(list)
-        .child(
-            row()
-                .w_full()
-                .h(35.0)
-                .center_y()
-                .justify_between()
-                .child(
-                    row()
-                        .gap(16.0)
-                        .child(shortcut("↑ ↓", "Auswählen"))
-                        .child(shortcut("Enter", "Öffnen")),
-                )
-                .child(keys),
-        )
+        .px(28.0)
+        .items_center()
+        .child(column.child(list))
 }
 
-fn task_row(task: &Task, index: usize, state: &State, backlog: bool) -> El {
+fn list(state: &State, tasks: &[&Task], look: Look) -> El {
+    let screen = state.model.screen;
+    let mut list = col()
+        .key(format!("{}-list", screen.key()))
+        .role("list")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .gap(2.0)
+        .pb(96.0)
+        .scroll(ScrollSpec { stick_bottom: false });
+    if tasks.is_empty() {
+        let caption = match screen {
+            Screen::Pinnwand => "Die Pinnwand ist leer.",
+            Screen::Alle if state.model.filter.active() => "Nichts passt zu diesen Filtern.",
+            _ => "Alles erledigt.",
+        };
+        return list.child(empty(caption, "list-empty"));
+    }
+    let mut group = 0;
+    for (index, task) in tasks.iter().enumerate() {
+        let next = state.model.group(task);
+        if next != group {
+            group = next;
+            let count = tasks.iter().filter(|t| state.model.group(t) == next).count();
+            list = list.child(section(
+                if next == 1 { "Wartet auf Freigabe" } else { "Entwürfe, warten auf dich" },
+                Some(count),
+            ));
+        }
+        list = list.child(task_row(state, task, index, look));
+    }
+    list
+}
+
+fn meta_line(state: &State, task: &Task) -> El {
+    let data = state.model.data.as_ref();
+    let mut meta = row().gap(6.0).center_y().min_w(0.0);
+    if let Some(project) = data.and_then(|d| d.project(task)) {
+        meta = meta
+            .child(bead(project_hue(data, project), 6.0))
+            .child(label(&project.name, META, text_3()));
+    }
+    if task.side.as_deref() == Some("sales") {
+        meta = meta.child(label("Sales", EYEBROW, text_2()).pl(2.0));
+    }
+    let note = task
+        .blocker
+        .as_ref()
+        .map(|b| (b.as_str(), bernstein()))
+        .or_else(|| {
+            (state.model.screen == Screen::Backlog || state.model.screen == Screen::Pinnwand)
+                .then(|| task.preview.as_deref().filter(|p| !p.trim().is_empty()))
+                .flatten()
+                .map(|p| (p, text_3()))
+        });
+    if let Some((note, color)) = note {
+        meta = meta.child(
+            label(note.lines().next().unwrap_or_default(), META, color)
+                .pl(4.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
+    meta
+}
+
+pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
+    let screen = state.model.screen;
     let selected = state.model.selected == index;
+    let finishing = state.finishing(&task.id);
     let draft = task.status == Status::Draft;
-    let doing = task.status == Status::Doing;
-    let blocked = task.blocker.is_some();
+    let urgent = task.priority == Priority::High && !finishing;
     let mut item = row()
         .key(task.row_key())
         .role("listitem")
         .label(&task.title)
         .a11y_selected(selected)
-        .min_h(60.0)
-        .h(60.0)
         .w_full()
-        .px(16.0)
+        .h(56.0)
+        .pl(16.0)
+        .pr(14.0)
+        .gap(14.0)
         .center_y()
-        .gap(12.0)
-        .radius(8.0)
-        .fill(if selected { surface() } else { bg() })
-        .hover_fill(surface())
-        .border(
-            1.0,
-            if selected || draft {
-                strong()
-            } else {
-                Color::TRANSPARENT
-            },
-        );
-    if draft {
-        item = item.border_dash(3.0, 4.0);
+        .radius(14.0)
+        .fill(if selected { Color::WHITE.alpha(0.06) } else { Color::TRANSPARENT })
+        .hover_fill(fill_1())
+        .motion(rune::tok::motion::SNAPPY);
+    if selected {
+        item = lit(item);
     }
-    if blocked || task.priority == Priority::High {
-        let mut marker = el().absolute(2.0, 12.0).size(3.0, 36.0).radius(1.5);
-        marker = if blocked {
-            marker.fill(tone("#f5b84a"))
-        } else {
-            marker.gradient(tone("#fff0bd"), tone("#c69342"))
-        };
-        item = item.child(marker);
+    if urgent {
+        // The ember edge and a warm wash mark what burns.
+        item = item
+            .linear_gradient(
+                PI / 2.0,
+                [
+                    (0.0, glut().alpha(0.13)),
+                    (0.55, glut().alpha(0.035)),
+                    (1.0, Color::TRANSPARENT),
+                ],
+            )
+            .child(
+                el().absolute(-1.0, 13.0)
+                    .size(3.0, 30.0)
+                    .radius(2.0)
+                    .linear_gradient(PI, [(0.0, hex("#ffd0b0")), (0.45, glut()), (1.0, hex("#ff3d6e"))])
+                    .shadow(0.0, 10.0, glut().alpha(0.7)),
+            );
     }
-    let marker_task = task.clone();
+    if finishing && !look.reduced {
+        item = item.transition(Transition::asymmetric(
+            Transition::identity(),
+            Transition::opacity().combined(Transition::scale(0.98)),
+        ));
+    }
+    let check_task = task.clone();
     let mut check = el()
         .key(format!("check-{}", task.id))
-        .size(18.0, 18.0)
-        .radius(999.0)
+        .size(26.0, 26.0)
         .center()
-        .border(
-            1.0,
-            if doing {
-                tone("#8294ab")
-            } else {
-                tone("#616a77")
-            },
+        .radius(999.0)
+        .child(
+            ring(task, 18.0, finishing)
+                .motion(rune::Spring::new(0.32, 0.35))
+                .scale(if finishing { 1.12 } else { 1.0 }),
         );
-    if doing {
-        check = check.child(el().size(7.0, 7.0).radius(999.0).fill(tone("#8294ab")));
-    }
-    if !backlog && !draft {
+    if !draft && screen != Screen::Pinnwand {
         check = check
             .role("button")
             .label("Erledigen")
+            .help("Erledigen")
             .focusable(true)
             .press_on_return()
-            .hover_fill(tone("#1e352c"))
-            .on_press_tx(move |state: &mut State, tx| {
-                state.task_status(marker_task.clone(), Status::Done, tx)
-            });
+            .hover_fill(fill_2())
+            .press_scale(0.9)
+            .on_press_tx(move |state: &mut State, tx| state.finish_by_click(check_task.clone(), tx));
     }
     item = item.child(check);
-    let mut titles = col().gap(2.0).grow(1.0).min_w(0.0).child(
-        actor_label(
-            &task.title,
-            TITLE,
-            if draft { muted() } else { ink() },
-            task.creator_kind.as_deref() == Some("agent"),
-        )
-        .w_full(),
+    let title_color = if draft || finishing { text_2() } else { text_1() };
+    let mut title = rune::text(&task.title).font(TITLE).color(title_color);
+    if finishing {
+        title = title.strike(0, task.title.len(), Some(text_2()));
+    }
+    let mut heading = row().gap(6.0).center_y().min_w(0.0).child(title.min_w(0.0).truncate());
+    if task.by_agent() {
+        heading = heading.child(icon(&icons::SPARK, 11.0, hex(SCHIMMER[0])).label("Agent"));
+    }
+    item = item.child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(heading)
+            .child(meta_line(state, task)),
     );
-    if let Some(body) = task
-        .blocker
-        .as_ref()
-        .or(task.preview.as_ref())
-        .or(task.body.as_ref())
-        .filter(|body| !body.trim().is_empty())
-    {
-        titles = titles.child(
-            label(
-                body.lines().next().unwrap_or_default(),
-                META,
-                if blocked { tone("#f5b84a") } else { muted() },
-            )
-            .w_full()
-            .truncate(),
-        );
-    }
-    item = item.child(titles);
-    if let Some(side) = &task.side {
-        let color = if side == "sales" {
-            tone("#c58e82")
-        } else {
-            tone("#74879d")
-        };
-        item = item.child(el().size(6.0, 6.0).radius(999.0).gradient(
-            if side == "sales" {
-                tone("#f2c5b7")
-            } else {
-                tone("#b1bbc8")
-            },
-            color,
-        ));
-    }
+    let mut right = row().gap(12.0).center_y();
     if draft {
-        item = item.child(
-            el().h(22.0)
-                .px(8.0)
-                .radius(999.0)
-                .fill(surface())
-                .center()
-                .child(label("Entwurf", META, muted())),
-        );
+        right = right.child(capsule("Entwurf", text_2()));
     }
-    if backlog {
+    if task.status == Status::Review {
+        right = right.child(capsule("Freigabe", glut()));
+    }
+    if screen == Screen::Backlog {
         if let Some(expiry) = task.expires_at {
-            let hours = (expiry - Utc::now()).num_seconds().max(0);
-            let days = (hours + 86_399) / 86_400;
+            let days = ((expiry - Utc::now()).num_seconds().max(0) + 86_399) / 86_400;
             let caption = match days {
-                0 => "Abgelaufen".into(),
+                0 => "Abgelaufen".to_string(),
                 1 => "Läuft heute ab".into(),
-                n => format!("Läuft in {n} Tagen ab"),
+                n => format!("Noch {n} Tage"),
             };
-            item = item.child(label(
-                caption,
-                META,
-                if days <= 1 { danger() } else { muted() },
-            ));
-        } else if let Some(due_on) = &task.due_on {
-            item = item.child(label(format!("Fällig am {due_on}"), META, muted()));
+            right = right.child(label(caption, META, if days <= 1 { glut() } else { text_3() }));
         }
     }
+    if let Some((due, today)) = task.due_on.as_deref().and_then(due_label) {
+        right = right.child(if today {
+            capsule(&due, text_1())
+        } else {
+            label(due, META, text_3())
+        });
+    }
+    if matches!(screen, Screen::Project | Screen::Alle) {
+        let data = state.model.data.as_ref();
+        right = right.child(avatar(
+            data.and_then(|d| d.actor(task.assignee_id.as_deref(), task.assignee.as_deref())),
+            22.0,
+        ));
+    }
+    right = right.child(weight_bars(task.weight.as_deref(), text_3()));
+    if screen == Screen::Pinnwand {
+        let claim = task.clone();
+        right = right.child(ghost(
+            &format!("claim-{}", task.id),
+            "Nehme ich",
+            Some(&icons::USER),
+            move |state: &mut State, tx| state.submit(Edit::Claim(claim.clone()), crate::Submitted::None, tx),
+        ));
+    }
+    item = item.child(right);
     let opened = task.clone();
     item.on_press_tx(move |state: &mut State, tx| {
-        if let Some(current) = state
-            .model
-            .tasks()
-            .iter()
-            .position(|task| task.id == opened.id)
-        {
+        if let Some(current) = state.model.tasks().iter().position(|task| task.id == opened.id) {
             state.model.selected = current;
         }
         state.open_panel(opened.clone(), tx);
     })
+}
+
+pub fn capsule(caption: &str, color: Color) -> El {
+    el().h(22.0)
+        .px(9.0)
+        .center()
+        .radius(999.0)
+        .fill(Color::WHITE.alpha(0.08))
+        .border(1.0, Color::WHITE.alpha(0.1))
+        .child(label(caption, EYEBROW, color))
+}
+
+fn segmented(state: &State) -> El {
+    let option = |key: &str, caption: &str, glyph: &'static rune::Icon, board: bool| {
+        let active = state.model.board == board;
+        let mut button = row()
+            .key(key)
+            .role("button")
+            .label(caption)
+            .a11y_selected(active)
+            .focusable(true)
+            .press_on_return()
+            .h(28.0)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(999.0)
+            .hover_fill(fill_1())
+            .on_press_tx(move |state: &mut State, _| state.model.board = board)
+            .child(icon(glyph, 14.0, if active { text_1() } else { text_3() }))
+            .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
+        if active {
+            button = lit(button.fill(Color::WHITE.alpha(0.06)));
+        }
+        button
+    };
+    row()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(999.0)
+        .fill(shade(0.3))
+        .border(1.0, line())
+        .child(option("view-list", "Liste", &icons::ALL, false))
+        .child(option("view-board", "Board", &icons::BOARD, true))
+}
+
+fn filters(state: &State) -> El {
+    let f = &state.model.filter;
+    let data = state.model.data.as_ref();
+    let person = f.person.as_ref().map(|handle| {
+        data.and_then(|d| d.actor(None, Some(handle)))
+            .map_or(handle.clone(), |a| a.display().to_string())
+    });
+    let project = f.project.as_ref().map(|slug| {
+        data.and_then(|d| d.projects.iter().find(|p| &p.slug == slug))
+            .map_or(slug.clone(), |p| p.name.clone())
+    });
+    let weight = f.weight.map(|w| crate::api::weight_label(Some(w)).to_string());
+    let priority = f.priority.map(|p| p.label().to_string());
+    let tag = f.tag.as_ref().map(|t| format!("#{t}"));
+    let mut bar = row().w_full().px(16.0).pb(14.0).gap(8.0).center_y();
+    for (key, caption, value, pick) in [
+        ("filter-person", "Person", person, Pick::FilterPerson),
+        ("filter-project", "Projekt", project, Pick::FilterProject),
+        ("filter-weight", "Gewicht", weight, Pick::FilterWeight),
+        ("filter-priority", "Priorität", priority, Pick::FilterPriority),
+        ("filter-tag", "Tag", tag, Pick::FilterTag),
+    ] {
+        let set = value.is_some();
+        let mut chip = row()
+            .key(key)
+            .role("button")
+            .label(caption)
+            .focusable(true)
+            .press_on_return()
+            .h(30.0)
+            .px(12.0)
+            .gap(6.0)
+            .center_y()
+            .radius(999.0)
+            .fill(if set { strom().alpha(0.16) } else { fill_1() })
+            .border(1.0, if set { strom().alpha(0.5) } else { line() })
+            .hover_border(line_strong())
+            .press_scale(0.965)
+            .focus_ring(2.0, 2.0, strom().alpha(0.7))
+            .on_press_tx(move |state: &mut State, _| {
+                state.picker = Some(Picker { pick: pick.clone(), selected: 0 })
+            })
+            .child(label(caption, META, text_3()));
+        if let Some(value) = value {
+            chip = chip.child(label(value, META_STRONG, text_1()));
+        }
+        bar = bar.child(chip.child(icon(&icons::CHEVRON, 12.0, text_3())));
+    }
+    if f.active() {
+        bar = bar.child(ghost("filter-reset", "Zurücksetzen", None, |state: &mut State, _| {
+            state.model.filter = Default::default()
+        }));
+    }
+    bar
+}
+
+fn board(state: &State, tasks: &[&Task], look: Look) -> El {
+    let columns = [
+        (Status::Backlog, "Backlog"),
+        (Status::Todo, "Offen"),
+        (Status::Doing, "In Arbeit"),
+        (Status::Review, "Freigabe"),
+    ];
+    let data = state.model.data.as_ref();
+    let mut board = row()
+        .key("alle-board")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(8.0)
+        .gap(12.0)
+        .items_start();
+    for (status, title) in columns {
+        let cards: Vec<_> = tasks.iter().filter(|t| t.status == status).collect();
+        let mut column = col()
+            .grow(1.0)
+            .w(0.0)
+            .min_w(0.0)
+            .h_full()
+            .gap(8.0)
+            .pb(96.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(
+                row()
+                    .h(28.0)
+                    .px(6.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(label(title, META_STRONG, text_2()))
+                    .child(label(cards.len().to_string(), META, text_3())),
+            );
+        for task in cards {
+            let opened = (*task).clone();
+            let mut card = tile(
+                col()
+                    .key(format!("board-{}", task.id))
+                    .role("button")
+                    .label(&task.title)
+                    .focusable(true)
+                    .press_on_return()
+                    .w_full()
+                    .padding(12.0)
+                    .gap(8.0)
+                    .radius(14.0),
+            )
+            .hover_border(line_strong())
+            .press_scale(0.98)
+            .motion(rune::tok::motion::SNAPPY)
+            .on_press_tx(move |state: &mut State, tx| state.open_panel(opened.clone(), tx))
+            .child(
+                row()
+                    .gap(8.0)
+                    .items_start()
+                    .child(ring(task, 14.0, false).mt(2.0))
+                    .child(label(&task.title, META_STRONG, text_1()).wrap().grow(1.0).min_w(0.0)),
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(meta_line(state, task).grow(1.0))
+                    .child(avatar(
+                        data.and_then(|d| d.actor(task.assignee_id.as_deref(), task.assignee.as_deref())),
+                        20.0,
+                    )),
+            );
+            if task.priority == Priority::High {
+                card = card.border(1.0, glut().alpha(0.45));
+            }
+            column = column.child(card);
+        }
+        board = board.child(column);
+    }
+    let _ = look;
+    board
 }
