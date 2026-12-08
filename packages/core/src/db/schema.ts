@@ -168,11 +168,13 @@ export const sourceKind = pgEnum("source_kind", [
   "slack",
   "mail",
   "manual",
+  "voice",
 ]);
 export const sourceStatus = pgEnum("source_status", [
   "processing",
   "ready",
   "failed",
+  "untranscribed",
 ]);
 
 export const actor = pgTable(
@@ -248,6 +250,9 @@ export const source = pgTable(
       .references(() => actor.id),
     status: sourceStatus("status").notNull().default("processing"),
     error: text("error"),
+    voiceFileId: uuid("voice_file_id")
+      .unique()
+      .references(() => file.id),
   },
   (t) => [index().on(t.projectId)],
 );
