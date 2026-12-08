@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { ApiError, errorText } from "../lib/api";
-import { useProjects } from "../shell/data";
+import { shellQueries, useProjects } from "../shell/data";
 import { type Project, type Tier, tierLabel } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
@@ -92,6 +92,7 @@ export function CreateProject({
   const actions = useProjectActions();
   const active = useProjects().list;
   const archived = useQuery(archivedProjectsQuery);
+  const client = useQueryClient();
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -149,12 +150,20 @@ export function CreateProject({
       },
       async (failure) => {
         setPending(false);
-        // Someone else may have just archived or created it: look again.
+        // Someone else may have just created or archived it: fetch both
+        // lists again and look in what came back, not in the old ones.
         if (failure instanceof ApiError && failure.code === "conflict") {
-          const fresh = await archived.refetch();
+          const [fresh, gone] = await Promise.all([
+            client
+              .refetchQueries({ queryKey: shellQueries.projects.queryKey })
+              .then(() =>
+                client.getQueryData<Project[]>(shellQueries.projects.queryKey),
+              ),
+            archived.refetch(),
+          ]);
           const found = existingProject(
             value,
-            [...active, ...(fresh.data ?? [])],
+            [...(fresh ?? []), ...(gone.data ?? [])],
             place,
           );
           if (found) return setExisting(found);
