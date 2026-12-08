@@ -87,6 +87,15 @@ export function WorkerList() {
             {worker.concurrency} gleichzeitig · {worker.dailyCap} pro Tag ·{" "}
             {worker.allowedDirectories} freigegebene Ordner
           </p>
+          {worker.updateProblems.map((problem) => (
+            <p key={problem} className="text-meta text-bernstein">
+              {problem === "insecure"
+                ? "Automatische Updates brauchen HTTPS."
+                : problem === "skill"
+                  ? "Skill-Update fehlgeschlagen."
+                  : "CLI-Update fehlgeschlagen."}
+            </p>
+          ))}
           {worker.tasks.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {worker.tasks.map((task) => (

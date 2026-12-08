@@ -368,8 +368,12 @@ const heartbeat = defineOp({
   input: turnInput.extend({
     externalRef: shortLine(200).optional(),
     launch: z.boolean().optional(),
+    outputTail: z.string().max(2000).optional(),
   }),
-  async handler(ctx, { id, runner, turnLeaseId, externalRef, launch }) {
+  async handler(
+    ctx,
+    { id, runner, turnLeaseId, externalRef, launch, outputTail },
+  ) {
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     requireTurn(run, turnLeaseId);
@@ -397,7 +401,7 @@ const heartbeat = defineOp({
           leaseUntil,
           launchedAt,
           resumeAnswer: launchedAt ? null : undefined,
-          outputTail: launchedAt ? "Harness gestartet." : undefined,
+          outputTail: launchedAt ? null : outputTail,
           cancelRequestedAt,
           externalRef,
         }),
@@ -405,7 +409,7 @@ const heartbeat = defineOp({
     // A plain renewal is not history: one entry per heartbeat would bury the rest.
     const [renewed] = await ctx.db
       .update(s.agentRun)
-      .set({ leaseUntil })
+      .set({ leaseUntil, outputTail })
       .where(eq(s.agentRun.id, run.id))
       .returning();
     return withLeaseTime(ctx, renewed);

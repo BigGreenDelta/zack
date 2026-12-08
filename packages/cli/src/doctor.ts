@@ -44,6 +44,18 @@ export async function doctor() {
         ? undefined
         : "Check the service manager and run zack runner install to start it.",
     });
+    for (const problem of local?.updateProblems ?? []) {
+      checks.push({
+        name: "runner update",
+        advisory: true,
+        ok: false,
+        detail: {
+          insecure: "Automatische Updates brauchen HTTPS.",
+          skill: "Zack-Skill konnte nicht aktualisiert werden.",
+          cli: "Zack-CLI konnte nicht automatisch aktualisiert werden.",
+        }[problem],
+      });
+    }
   } else {
     checks.push({
       name: "runner",

@@ -211,7 +211,7 @@ export async function invokeOpWithEvents(
     // Inside a caller's transaction nothing is visible yet: publish on its commit.
     if (ctx.deferred) ctx.deferred.push(settle);
     else settle(ctx.db);
-    if ("rejection" in result && result.rejection) throw result.rejection;
+    if ("rejection" in result) throw result.rejection;
     return { data: result.data, events: result.events };
   } catch (error) {
     const normalized =

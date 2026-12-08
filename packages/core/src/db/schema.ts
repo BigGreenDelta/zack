@@ -479,6 +479,10 @@ export const worker = pgTable(
     machine: text("machine").notNull(),
     platform: text("platform").notNull(),
     harnesses: text("harnesses").array().notNull(),
+    updateProblems: text("update_problems")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
     version: text("version").notNull(),
     concurrency: integer("concurrency").notNull(),
     dailyCap: integer("daily_cap").notNull(),

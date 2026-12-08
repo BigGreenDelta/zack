@@ -289,6 +289,7 @@ export async function executeHarness(
   session: Session,
   signal: AbortSignal,
   env: NodeJS.ProcessEnv,
+  onOutput?: Parameters<typeof command>[7],
 ) {
   const schemaFile = join(session.folder, "schema.json");
   const outputFile = join(session.folder, "last.json");
@@ -342,6 +343,8 @@ export async function executeHarness(
     signal,
     session.prompt,
     env,
+    undefined,
+    onOutput,
   );
   try {
     const decoded = decode(response, harness.format ?? "json");

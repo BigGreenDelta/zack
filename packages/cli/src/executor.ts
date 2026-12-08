@@ -51,6 +51,7 @@ export function command(
   input = "",
   env: NodeJS.ProcessEnv = process.env,
   onRunning?: (running: boolean) => void,
+  onOutput?: (stream: "stdout" | "stderr", chunk: string) => void,
 ) {
   signal.throwIfAborted();
   return new Promise<{ code: number | null; stdout: string; stderr: string }>(
@@ -93,9 +94,11 @@ export function command(
       child.stdin.on("error", () => {});
       child.stdin.end(input);
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        onOutput?.("stdout", chunk);
         stdout = (stdout + chunk).slice(-1024 * 1024);
       });
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        onOutput?.("stderr", chunk);
         stderr = (stderr + chunk).slice(-8192);
       });
       child.once("spawn", () => onRunning?.(true));

@@ -24,8 +24,10 @@ import {
 import { executeHarness, resolveExecutable } from "./harness.ts";
 import { streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
+import { outputTail } from "./output-tail.ts";
 import { changeSkills, inspectSkills, skillClients } from "./skills.ts";
 import { runT3Turn, t3Client } from "./t3-runner.ts";
+import { trustedHttp } from "./trusted-http.ts";
 import { claimRunner } from "./work.ts";
 import {
   runnerConfig,
@@ -44,6 +46,7 @@ export type RunnerStatus = {
   workerId: string;
   agent?: string;
   state: string;
+  updateProblems?: ("insecure" | "skill" | "cli")[];
 };
 
 export async function workerCredentials() {
@@ -76,6 +79,9 @@ type Api = <N extends OpName>(
 // Starting the interval before the request charges its full round trip to the lease.
 export const localLeaseEnd = (requestStarted: number, remainingMs: number) =>
   requestStarted + remainingMs - 1500;
+
+export const reconnectDelay = (backoff: number, random = Math.random()) =>
+  Math.min(30_000, Math.round(backoff * (0.75 + random / 2)));
 
 type Run = OpOutput<"run.start"> | OpOutput<"run.continue">;
 type Candidate = OpOutput<"worker.queue">["tasks"][number];
@@ -152,8 +158,8 @@ function prompt(
     .join("\n");
 }
 
-function safeReport(result: RunResult, credentials: Credentials): RunResult {
-  const sensitive = [
+function knownSecrets(credentials: Credentials) {
+  return [
     credentials.token,
     ...Object.entries(process.env)
       .filter(
@@ -164,6 +170,10 @@ function safeReport(result: RunResult, credentials: Credentials): RunResult {
       )
       .map(([, value]) => value as string),
   ].filter(Boolean);
+}
+
+function safeReport(result: RunResult, credentials: Credentials): RunResult {
+  const sensitive = knownSecrets(credentials);
   function clean(line: string) {
     let output = line;
     for (const secret of sensitive)
@@ -214,9 +224,12 @@ export async function runManaged(
   const running = new Map<string, { work: Promise<void>; wake: () => void }>();
   let awake: (() => void) | undefined;
   let scan = true;
+  let scanAt = 0;
   let connected = false;
   function wake() {
+    if (scan) return;
     scan = true;
+    scanAt = performance.now() + 200;
     awake?.();
   }
   async function wait(
@@ -255,6 +268,7 @@ export async function runManaged(
     const active = new AbortController();
     const runSignal = AbortSignal.any([stopping, active.signal]);
     let cancelled = false;
+    const tail = outputTail(knownSecrets(credentials));
     let leaseEnd = 0;
     const turnLeaseId = run.turnLeaseId ?? undefined;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -278,6 +292,7 @@ export async function runManaged(
         launch: launch || undefined,
         turnLeaseId,
         externalRef,
+        outputTail: tail.text(),
       });
       setLease(started, next.leaseRemainingMs);
       if (next.cancelRequestedAt) {
@@ -379,6 +394,7 @@ export async function runManaged(
               },
               runSignal,
               env,
+              tail.append,
             ));
       if (!reply) throw new Error("Harness unavailable");
       if ("stopConfirmed" in reply)
@@ -423,16 +439,7 @@ export async function runManaged(
           finalMessage: cancelled
             ? undefined
             : report.bullets.join(" · ").slice(0, 600) || report.evidence,
-          outputTail: [
-            started ? "Harness gestartet." : "Start fehlgeschlagen.",
-            cancelled
-              ? "Abbruch bestätigt."
-              : report.outcome === "done"
-                ? "Ergebnis zur Freigabe."
-                : report.outcome === "needs_input"
-                  ? "Eingabe erforderlich."
-                  : "Lauf blockiert.",
-          ].join("\n"),
+          outputTail: tail.text(true),
         });
         return;
       } catch (error) {
@@ -557,7 +564,8 @@ export async function runManaged(
 
   const installed: string[] = [];
   let retry = 1000;
-  let nextPulse = 0;
+  let pulseTask: Promise<void> | undefined;
+  let pulseFatal: unknown;
   let nextScan = 0;
   let nextUpdate = 0;
   let applied: string | undefined;
@@ -569,7 +577,11 @@ export async function runManaged(
           credentials,
           stopping,
           (event) => {
-            if (["worker", "task", "agent_run", "actor"].includes(event.entity))
+            if (
+              event.entity === "task" ||
+              event.op === "run.resume" ||
+              (event.entity === "worker" && event.id === workerId)
+            )
               wake();
             if (
               [
@@ -594,44 +606,75 @@ export async function runManaged(
         connected = false;
         wake();
       }
-      await sleep(backoff, undefined, { signal: stopping }).catch(
-        () => undefined,
-      );
+      await sleep(reconnectDelay(backoff), undefined, {
+        signal: stopping,
+      }).catch(() => undefined);
       backoff = Math.min(30_000, backoff * 2);
     }
   };
+  async function pulse() {
+    if (!status.agent) {
+      const actor = await api("me", {});
+      if (actor.kind !== "agent")
+        throw new Usage("Sign in as an agent before starting the runner.");
+      status.agent = actor.handle;
+    }
+    const worker = await api("worker.pulse", {
+      workerId,
+      machine,
+      platform: process.platform,
+      version: embeddedVersion,
+      harnesses: installed,
+      updateProblems: status.updateProblems,
+      concurrency: config.concurrency,
+      dailyCap: config.dailyCap,
+      allowedDirectories: config.allowedDirectories.length,
+    });
+    const changed = status.state !== worker.state;
+    await mark(worker.state);
+    if (changed) wake();
+  }
+  async function pulseLoop() {
+    let delay = 1000;
+    while (!stopping.aborted && status.state !== "disconnected") {
+      try {
+        await pulse();
+        delay = 15_000;
+      } catch (error) {
+        if (authFailed(error) || error instanceof Usage) {
+          pulseFatal = error;
+          controller.abort();
+          return;
+        }
+        await mark("unreachable");
+        wake();
+        delay = Math.min(delay * 2, 15_000);
+      }
+      if (status.state === "disconnected") {
+        for (const run of running.values()) run.wake();
+        return;
+      }
+      await sleep(delay, undefined, { signal: stopping }).catch(
+        () => undefined,
+      );
+    }
+  }
+
   try {
     await mark("connecting");
     for (const [name, harness] of Object.entries(config.harnesses))
       if (name === "t3" ? config.t3 : await resolveExecutable(harness.command))
         installed.push(name);
-    if (!once) void listen();
+    if (once) await pulse();
+    else {
+      pulseTask = pulseLoop();
+      void listen();
+    }
     while (!stopping.aborted) {
       try {
-        if (!status.agent) {
-          const actor = await api("me", {});
-          if (actor.kind !== "agent")
-            throw new Usage("Sign in as an agent before starting the runner.");
-          status.agent = actor.handle;
-        }
-        if (Date.now() >= nextPulse || scan) {
-          const worker = await api("worker.pulse", {
-            workerId,
-            machine,
-            platform: process.platform,
-            version: embeddedVersion,
-            harnesses: installed,
-            concurrency: config.concurrency,
-            dailyCap: config.dailyCap,
-            allowedDirectories: config.allowedDirectories.length,
-          });
-          nextPulse = Date.now() + 15_000;
-          await mark(worker.state);
-          if (worker.state === "disconnected") {
-            for (const run of running.values()) run.wake();
-            await Promise.all([...running.values()].map(({ work }) => work));
-            return { state: "disconnected", workerId };
-          }
+        if (status.state === "disconnected") {
+          await Promise.all([...running.values()].map(({ work }) => work));
+          return { state: "disconnected", workerId };
         }
         if (
           status.state === "ready" &&
@@ -641,24 +684,46 @@ export async function runManaged(
           Date.now() >= nextUpdate
         ) {
           nextUpdate = Date.now() + 10 * 60_000;
-          const skills = await inspectSkills(credentials.url).catch(() => []);
-          const outdated = skillClients.filter((client) =>
-            skills.some(
-              (skill) => skill.client === client && skill.state === "outdated",
-            ),
-          );
-          if (outdated.length)
-            await changeSkills("update", credentials.url, outdated);
-          const fresh = await update(credentials.url).catch(() => null);
-          if (fresh?.updated) {
-            applied = fresh.version;
-            await mark("updating");
-            break;
+          const problems: NonNullable<RunnerStatus["updateProblems"]> = [];
+          if (!trustedHttp(credentials.url)) {
+            problems.push("insecure");
+          } else {
+            try {
+              const skills = await inspectSkills(credentials.url);
+              const outdated = skillClients.filter((client) =>
+                skills.some(
+                  (skill) =>
+                    skill.client === client && skill.state === "outdated",
+                ),
+              );
+              if (
+                outdated.length &&
+                (await changeSkills("update", credentials.url, outdated)).some(
+                  (item) => item.state === "failed",
+                )
+              )
+                problems.push("skill");
+            } catch {
+              problems.push("skill");
+            }
+            try {
+              const fresh = await update(credentials.url);
+              if (fresh.command) problems.push("cli");
+              if (fresh.updated) applied = fresh.version;
+            } catch {
+              problems.push("cli");
+            }
           }
+          status.updateProblems = problems;
+          await mark(applied ? "updating" : status.state);
+          if (applied) break;
         }
-        if (scan || Date.now() >= nextScan) {
+        if (
+          (scan && performance.now() >= scanAt) ||
+          performance.now() >= nextScan
+        ) {
           scan = false;
-          nextScan = Date.now() + (connected ? 60_000 : 5000);
+          nextScan = performance.now() + (connected ? 60_000 : 5000);
           if (status.state === "ready") await fill();
         }
         retry = 1000;
@@ -666,10 +731,16 @@ export async function runManaged(
           await Promise.all([...running.values()].map(({ work }) => work));
           return { state: status.state, workerId };
         }
-        if (!scan)
-          await wait(5000, stopping, (callback) => {
+        await wait(
+          Math.max(
+            0,
+            Math.min(5000, (scan ? scanAt : nextScan) - performance.now()),
+          ),
+          stopping,
+          (callback) => {
             awake = callback;
-          });
+          },
+        );
       } catch (error) {
         if (once || authFailed(error) || error instanceof Usage) throw error;
         await mark("unreachable");
@@ -677,9 +748,10 @@ export async function runManaged(
           () => undefined,
         );
         retry = Math.min(30_000, retry * 2);
-        scan = true;
+        wake();
       }
     }
+    if (pulseFatal) throw pulseFatal;
     return {
       state: applied ? "updated" : "stopped",
       workerId,
@@ -687,6 +759,7 @@ export async function runManaged(
     };
   } finally {
     controller.abort();
+    await pulseTask;
     await Promise.all([...running.values()].map(({ work }) => work));
     lock.close();
   }

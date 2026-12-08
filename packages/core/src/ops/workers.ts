@@ -71,6 +71,10 @@ const pulse = defineOp({
     platform: shortLine(40),
     harnesses: z.array(harnessName).max(25),
     version: shortLine(80),
+    updateProblems: z
+      .array(z.enum(["insecure", "skill", "cli"]))
+      .max(3)
+      .default([]),
     concurrency: z.number().int().min(1).max(20),
     dailyCap: z.number().int().min(1).max(500),
     allowedDirectories: z.number().int().min(0).max(100),
