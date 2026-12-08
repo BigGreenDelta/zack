@@ -38,7 +38,7 @@ import {
 } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
-import { conflict, forbidden, found, OpError } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
@@ -66,6 +66,7 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
+import { keyFacts, touchesKeys } from "./key-history.ts";
 import { expireKeyLeases } from "./keys.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
@@ -801,6 +802,7 @@ const historyList = defineOp({
         after: s.event.after,
         revertsId: s.event.revertsId,
         summary: s.event.summary,
+        changes: s.event.changes,
         // Whether a later event reversed this one, whatever the filters hide:
         // a change from last week that was undone today is not undoable again.
         reverted: sql<boolean>`exists (
@@ -880,8 +882,11 @@ const historyList = defineOp({
       .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
       .limit(limit ?? 100);
     const money = areas.time && (await isTimeOwner(ctx));
-    return rows.map(({ before, after, ...row }) => ({
+    const facts = await keyFacts(ctx.db, rows);
+    return rows.map(({ before, after, changes: _changes, ...row }, i) => ({
       ...row,
+      // Key events name what happened; none of them can be undone here.
+      ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
       before: publicSnapshot(
         visibleRecordFields(areas, row.entity, before),
         money,
@@ -981,6 +986,10 @@ const revert = defineOp({
         ),
       );
     const { event, author } = found(row, "Event");
+    if (touchesKeys(event.changes))
+      validation(
+        "Key changes cannot be undone from history. Use the key operations instead: grant, revoke, set or restore.",
+      );
     if (
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||

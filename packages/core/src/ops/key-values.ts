@@ -13,9 +13,12 @@ import { defineOp, type RunContext } from "./define.ts";
 import { slug } from "./fields.ts";
 import {
   bundleByName,
+  personalName,
+  personOf,
   standing,
   storedVariable,
   variable,
+  visibleBundle,
 } from "./key-bundles.ts";
 import { activeGrants, approvedKey } from "./key-grants.ts";
 import {
@@ -86,11 +89,18 @@ async function resolve(
   specified?: string,
 ): Promise<Bundle | undefined> {
   if (specified) return bundleByName(ctx, specified);
-  const rows = (
+  const rows = (await holders(ctx, name)).map((b) => b.name);
+  if (rows.length > 1)
+    validation(
+      `${name} exists in bundles ${rows.join(", ")}. Choose one with bundle.`,
+    );
+  return (await holders(ctx, name))[0];
+}
+/** The visible, open bundles that hold a name. */
+async function holders(ctx: RunContext, name: string) {
+  return (
     await ctx.db.select().from(keyBundle).where(isNull(keyBundle.archivedAt))
-  ).filter((b) => b.variables.includes(name));
-  if (rows.length > 1) validation("Choose the bundle for this name.");
-  return rows[0];
+  ).filter((b) => b.variables.includes(name) && visibleBundle(ctx, b));
 }
 function owner(ctx: RunContext, bundle: Bundle) {
   if (ctx.actor.kind !== "human" || bundle.ownerId !== ctx.actor.id)
@@ -133,11 +143,19 @@ async function setValue(
   requestText(item.name);
   if (Buffer.byteLength(item.credential) > 8192)
     validation("Limit a value to 8192 UTF-8 bytes.");
-  const person = ctx.actor.kind === "human" ? ctx.actor.id : ctx.actor.ownerId;
+  const person = personOf(ctx.actor);
   if (!person) forbidden("An active human owner is required.");
   let bundle = await resolve(ctx, item.name, specified);
+  // One name, one place: a second copy elsewhere makes every later get ambiguous.
+  const elsewhere = (await holders(ctx, item.name)).find(
+    (b) => b.id !== bundle?.id,
+  );
+  if (specified && elsewhere)
+    conflict(
+      `${item.name} already exists in bundle ${elsewhere.name}. Set it there, or move it with key.move.`,
+    );
   if (!bundle) {
-    const name = `personal-${person}`;
+    const name = personalName(person);
     bundle = await ctx.db.query.keyBundle.findFirst({
       where: eq(keyBundle.name, name),
     });
@@ -223,10 +241,14 @@ const get = defineOp({
     const matches = catalog.filter(
       (b) =>
         !b.archivedAt &&
+        visibleBundle(ctx, b) &&
         (b.variables.includes(i.name) || Object.hasOwn(b.aliases, i.name)),
     );
-    if (matches.length > 1) validation("Choose the bundle for this name.");
-    const bundle = found(matches[0], "Key");
+    if (matches.length > 1)
+      validation(
+        `${i.name} exists in bundles ${matches.map((b) => b.name).join(", ")}. Choose one with bundle.`,
+      );
+    const bundle = found(matches[0], `Key ${i.name}`);
     const name = bundle.aliases[i.name] ?? i.name;
     const versions = await ctx.db
       .select({ version: keyVersion.version, createdAt: keyVersion.createdAt })
@@ -270,7 +292,58 @@ const restore = defineOp({
       (await versionsOf(ctx, b, i.name)).find((v) => v.version === i.version),
       "Version",
     );
-    return storeVersion(ctx, b, i.name, await readValue(ctx, old));
+    const saved = await storeVersion(ctx, b, i.name, await readValue(ctx, old));
+    return { ...saved, restoredFrom: i.version };
+  },
+});
+const move = defineOp({
+  name: "key.move",
+  mcp: "code-only",
+  kind: "write",
+  summary:
+    "Move one key with its retained versions to another bundle you own. Open grants on both bundles end.",
+  positional: ["name", "to"],
+  input: ref.extend({ name: storedVariable, to: slug }),
+  async handler(ctx, i) {
+    const from = found(await resolve(ctx, i.name, i.bundle), "Bundle");
+    owner(ctx, from);
+    const to = await bundleByName(ctx, i.to, true);
+    if (from.id === to.id) return { name: i.name, bundle: to.name, moved: 0 };
+    if (from.archivedAt || to.archivedAt) conflict("Bundle is archived.");
+    if (to.variables.includes(i.name))
+      conflict(`${to.name} already holds ${i.name}. Erase one copy first.`);
+    if (to.variables.length >= 100) conflict("A bundle holds up to 100 names.");
+    const space = await workspace(ctx);
+    const versions = await versionsOf(ctx, from, i.name);
+    for (const old of versions.toReversed()) {
+      const row = { bundleId: to.id, name: i.name, version: old.version };
+      const value = Buffer.from(await readValue(ctx, old));
+      const dek = randomBytes(32);
+      try {
+        await ctx.audit.insert("key_version", {
+          ...row,
+          createdAt: old.createdAt,
+          wrapped: seal(serverKey(), binding(space, row, "key"), dek),
+          ciphertext: seal(dek, binding(space, row, "value"), value),
+        });
+      } finally {
+        dek.fill(0);
+        value.fill(0);
+      }
+      await ctx.audit.remove("key_version", old);
+    }
+    await ctx.audit.update("key_bundle", from, {
+      revision: from.revision + 1,
+      variables: from.variables.filter((n) => n !== i.name),
+      aliases: Object.fromEntries(
+        Object.entries(from.aliases).filter(([, n]) => n !== i.name),
+      ),
+    });
+    await ctx.audit.update("key_bundle", to, {
+      revision: to.revision + 1,
+      variables: [...to.variables, i.name],
+    });
+    return { name: i.name, bundle: to.name, moved: versions.length };
   },
 });
 const erase = defineOp({
@@ -400,6 +473,7 @@ const rewrap = defineOp({
 });
 export const valueOps = [
   get,
+  move,
   set,
   ingest,
   versions,

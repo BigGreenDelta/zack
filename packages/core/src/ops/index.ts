@@ -108,11 +108,20 @@ export function normalizeOpError(error: unknown, name?: string): OpError {
     if (
       name &&
       ["key.import", "key.set", "key.fetch", "key.reveal"].includes(name)
-    )
+    ) {
+      // Never echo input here: only messages about names, which are not secret.
+      const issue = error.issues.find(
+        (i) => i.path.at(-1) === "name" || i.path[0] === "names",
+      );
       return new OpError(
         "validation",
-        "Invalid private key input. Check field names, value size and the operation schema.",
+        issue?.code === "custom" || issue?.code === "invalid_format"
+          ? `Key name: ${issue.message}`
+          : error.issues.some((i) => i.path.at(-1) === "credential")
+            ? "Supply a value of 1 to 8192 UTF-8 bytes."
+            : "Invalid private key input. Check field names, value size and the operation schema.",
       );
+    }
     const issue = error.issues[0];
     return new OpError(
       "validation",

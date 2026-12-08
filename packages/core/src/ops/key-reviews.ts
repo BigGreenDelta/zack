@@ -4,16 +4,23 @@ import { z } from "zod";
 import {
   actor,
   agentRun,
+  type KeyReviewCard,
   keyBundle,
   keyLease,
   type request,
+  task as taskTable,
   worker,
 } from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
-import { minutes, standing } from "./key-bundles.ts";
+import {
+  isPersonal,
+  minutes,
+  standing,
+  visibleBundle,
+} from "./key-bundles.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -53,37 +60,78 @@ async function card(
     { ...ctx, actor: human },
     first.context.taskId,
   );
+  const person = found(
+    await ctx.db.query.actor.findFirst({ where: eq(actor.id, first.personId) }),
+    "Person",
+  );
+  const task = first.context.taskId
+    ? await ctx.db.query.task.findFirst({
+        where: eq(taskTable.id, first.context.taskId),
+      })
+    : undefined;
   const keys = items.flatMap((p) => p.lease.selected);
-  const target =
-    stage === "person"
-      ? `Dein Agent @${recipient.handle} möchte ${keys.length} Schlüssel`
-      : `Schlüssel für @${recipient.handle} freigeben`;
-  const values: Record<string, string | number> = {
-    auftrag: first.batchId,
-    grund: first.context.reason,
-    minuten: first.minutes,
-    maschine: first.machine ?? "Nicht angegeben",
-    empfaenger: recipient.handle,
-    person: first.personId,
-    task: first.context.taskId ?? "",
-    run: first.context.runId ?? "",
-    worker: first.scope.workerId ?? "",
-  };
-  for (const [i, { lease, bundle }] of items.entries()) {
+  const parts: KeyReviewCard["items"] = [];
+  for (const { lease, bundle } of items) {
     const owner = found(
       await ctx.db.query.actor.findFirst({
         where: eq(actor.id, bundle.ownerId),
       }),
       "Bundle owner",
     );
-    values[`umfang-${i + 1}`] =
-      `${bundle.name} (Revision ${lease.revision}) · ${bundle.purpose}\nAngefragt: ${lease.selected.join(", ")}\n${stage === "person" && lease.scope.needsOwner ? `Geht danach an @${owner.handle}.` : "Keine weitere Freigabe."}`;
+    const next = stage === "person" && lease.scope.needsOwner;
+    parts.push({
+      bundle: bundle.name,
+      purpose: bundle.purpose,
+      personal: isPersonal(bundle),
+      keys: lease.selected,
+      owner: { handle: owner.handle, name: owner.name },
+      next: next ? { handle: owner.handle, name: owner.name } : null,
+    });
   }
+  const removed =
+    stage === "owner"
+      ? items.flatMap(({ lease }) =>
+          lease.requested.filter((k) => !lease.selected.includes(k)),
+        )
+      : [];
+  const target =
+    stage === "person"
+      ? `Dein Agent @${recipient.handle} möchte ${keys.length === 1 ? keys[0] : `${keys.length} Schlüssel`}`
+      : `@${recipient.handle} (Agent von ${person.name}) möchte ${keys.length === 1 ? keys[0] : `${keys.length} Schlüssel`}`;
+  // The exact parameters this card binds, readable in every client.
+  const values: Record<string, string | number> = {
+    agent: `@${recipient.handle}`,
+    person: `@${person.handle}`,
+    reason: first.context.reason,
+    minutes: first.minutes,
+    starts: "at final approval",
+  };
+  if (first.machine) values.machine = first.machine;
+  if (task) values.task = `Z-${task.num}`;
+  if (first.context.runId) values.run = first.context.runId;
+  for (const [i, part] of parts.entries())
+    values[`keys-${i + 1}`] =
+      `${part.bundle}: ${part.keys.join(", ")}${part.next ? ` (then @${part.next.handle})` : ""}`;
+  if (removed.length) values.removed = removed.join(", ");
   const approval = freezeApproval({
     kind: "other",
     target,
     values: Object.entries(values).map(([name, value]) => ({ name, value })),
   });
+  const reviewCard: KeyReviewCard = {
+    agent: {
+      id: recipient.id,
+      handle: recipient.handle,
+      kind: recipient.kind === "agent" ? "agent" : "human",
+    },
+    person: { id: person.id, handle: person.handle, name: person.name },
+    reason: first.context.reason,
+    minutes: first.minutes,
+    machine: first.machine,
+    task: task?.num ?? null,
+    items: parts,
+    vouched: stage === "owner" && first.vouched ? { removed } : null,
+  };
   const row = await ctx.audit.insert("request", {
     ownerId: reviewer,
     requesterId: recipient.id,
@@ -93,7 +141,7 @@ async function card(
     approval: {
       ...approval,
       resource: "key-review",
-      review: { batch: first.batchId, stage, keys },
+      review: { batch: first.batchId, stage, keys, card: reviewCard },
     },
     question: {
       question: target,
@@ -147,6 +195,7 @@ export async function applyKeyReview(
   ctx: RunContext,
   row: typeof request.$inferSelect,
   selected: string[],
+  note?: string,
 ) {
   const review = row.approval?.review;
   if (!review) return;
@@ -175,6 +224,7 @@ export async function applyKeyReview(
       selected: valid ? keep : [],
       ownerApproved: next === "ready" && row.ownerId === bundle.ownerId,
       reviewId: null,
+      ...(note ? { context: { ...lease.context, note } } : {}),
     });
   }
   await advance(ctx, review.batch, recipient);
@@ -211,10 +261,13 @@ export async function status(ctx: RunContext, batch: string) {
           ? lease.requested
           : lease.requested.filter((k) => !lease.selected.includes(k)),
       reviewId: lease.reviewId,
+      minutes: lease.minutes,
       expiresAt: lease.expiresAt,
       fetched: lease.fetched,
+      note: lease.context.note ?? null,
     };
   });
+  const notes = [...new Set(items.flatMap((i) => (i.note ? [i.note] : [])))];
   const pending = items
     .filter((i) => i.state === "person" || i.state === "owner")
     .flatMap((i) => i.selected);
@@ -232,7 +285,8 @@ export async function status(ctx: RunContext, batch: string) {
     approved,
     ended,
     refused,
-    summary: `Freigegeben: ${approved.join(", ") || "keine"} · ausstehend: ${pending.join(", ") || "keine"} · abgelehnt: ${refused.join(", ") || "keine"}.${ended.length ? ` Beendet: ${ended.join(", ")}` : ""}`,
+    notes,
+    summary: `Freigegeben: ${approved.join(", ") || "keine"} · ausstehend: ${pending.join(", ") || "keine"} · abgelehnt: ${refused.join(", ") || "keine"}.${ended.length ? ` Beendet: ${ended.join(", ")}.` : ""}${notes.length ? ` Nachricht: ${notes.join(" / ")}` : ""}`,
   };
 }
 export const orderStatus = defineOp({
@@ -248,7 +302,7 @@ export const ask = defineOp({
   name: "key.request",
   kind: "write",
   summary:
-    "Ask for one or more service or variable names in one decision. Supply names, reason and minutes; check key.status, then inject approved names with zack keys run. Never print a value.",
+    "Ask for one or more service or variable names in one decision. Supply names, reason and minutes (counted from the final approval); check key.status, then inject approved names with zack keys run. Never print a value.",
   positional: ["name"],
   input: z.strictObject({
     name: requestLine(80).optional(),
@@ -262,10 +316,9 @@ export const ask = defineOp({
     const requested = input.names ?? (input.name ? [input.name] : []);
     if (!requested.length || (input.names && input.name))
       validation("Supply a service name or an array of names.");
-    const catalog = await ctx.db
-      .select()
-      .from(keyBundle)
-      .where(isNull(keyBundle.archivedAt));
+    const catalog = (
+      await ctx.db.select().from(keyBundle).where(isNull(keyBundle.archivedAt))
+    ).filter((b) => visibleBundle(ctx, b));
     const selected = new Map<Bundle, Set<string>>();
     for (const name of requested) {
       const hits = catalog.filter(
@@ -277,8 +330,8 @@ export const ask = defineOp({
       if (hits.length !== 1)
         validation(
           hits.length
-            ? "Ambiguous key name; choose a unique service alias."
-            : "Unknown key name; use key.list.",
+            ? `${name} exists in ${hits.map((b) => b.name).join(" and ")}; ask for a unique service alias instead.`
+            : `Unknown key name ${name}. See the available names with key.list.`,
         );
       const b = hits[0];
       const set = selected.get(b) ?? new Set<string>();

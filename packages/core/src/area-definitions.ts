@@ -79,7 +79,7 @@ export const areaDefinitions = {
 } satisfies Record<Area, { name: string; description: string; hides: string }>;
 
 export function disabledAreaMessage(area: Area) {
-  return `${areaDefinitions[area].name} ist in diesem Workspace ausgeschaltet. Ein Owner kann es unter Einstellungen → Bereiche einschalten.`;
+  return `${areaDefinitions[area].name} ist in diesem Workspace ausgeschaltet. Die Workspace-Leitung kann es unter Einstellungen → Bereiche einschalten.`;
 }
 
 // The namespace is the first segment, including for single-word operations.
@@ -140,6 +140,7 @@ const places: Record<string, Area> = {
   "/ideen": "ideas",
   "/asse": "asse",
   "/wiki": "wiki",
+  "/schluessel": "keys",
 };
 
 export function placeArea(path: string) {

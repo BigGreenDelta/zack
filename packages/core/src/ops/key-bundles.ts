@@ -7,32 +7,60 @@ import {
   keyGroup,
   keyLease,
 } from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import {
+  conflict,
+  forbidden,
+  found,
+  OpError,
+  validation,
+} from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, slug } from "./fields.ts";
 import { requestLine, requestText } from "./request-text.ts";
+
+type Bundle = typeof keyBundle.$inferSelect;
+
+type Actor = typeof actor.$inferSelect;
+export const personOf = (a: Actor) => (a.kind === "human" ? a.id : a.ownerId);
+export const personalName = (personId: string) => `personal-${personId}`;
+export const isPersonal = (b: Pick<Bundle, "name" | "ownerId">) =>
+  b.name === personalName(b.ownerId);
+/** A personal bundle is its person's: others see neither it nor its names. */
+export const visibleBundle = (ctx: RunContext, b: Bundle) =>
+  !isPersonal(b) || b.ownerId === personOf(ctx.actor);
 
 export async function bundleByName(
   ctx: RunContext,
   name: string,
   owned = false,
 ) {
-  const row = found(
-    await ctx.db.query.keyBundle.findFirst({ where: eq(keyBundle.name, name) }),
-    "Bundle",
-  );
+  const person = personOf(ctx.actor);
+  const wanted = name === "personal" && person ? personalName(person) : name;
+  const row = await ctx.db.query.keyBundle.findFirst({
+    where: eq(keyBundle.name, wanted),
+  });
+  if (!row || !visibleBundle(ctx, row))
+    throw new OpError(
+      "not_found",
+      `Bundle ${name} not found. List bundles with key.list.`,
+    );
   if (owned && (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id))
     forbidden("Only the human bundle owner can manage access.");
   return row;
 }
 export const minutes = z.number().int().min(1).max(10080);
-export const storedVariable = z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/);
+export const storedVariable = z
+  .string()
+  .regex(
+    /^[A-Z][A-Z0-9_]{0,79}$/,
+    "Use uppercase letters, digits and underscores, starting with a letter, like SPEECH_KEY.",
+  );
 export const variable = storedVariable.refine(
   (v) =>
     !/^(?:OP_|ZACK_|LD_|DYLD_|NODE_|BUN_|PYTHON|BASH|GIT_|SSH_|NPM_CONFIG_|PERL5OPT$|RUBYOPT$|JAVA_TOOL_OPTIONS$|GLIBC_TUNABLES$|GCONV_PATH$|PROMPT_COMMAND$|PATH$|HOME$|ENV$|SHELL$)/.test(
       v,
     ),
-  "Choose an application variable name.",
+  "This name is reserved for the system (like PATH, HOME or ZACK_…). Choose another name, like SPEECH_KEY.",
 );
 const metadata = {
   purpose: requestLine(160),
@@ -127,17 +155,37 @@ const list = defineOp({
   summary: "List bundle metadata, owners and standing access.",
   input: z.strictObject({ archived: z.boolean().default(false) }),
   async handler(ctx, { archived }) {
-    return ctx.db
+    const rows = await ctx.db
       .select()
       .from(keyBundle)
       .where(archived ? undefined : isNull(keyBundle.archivedAt));
+    const visible = rows.filter((b) => visibleBundle(ctx, b));
+    const people = await ctx.db
+      .select({ id: actor.id, handle: actor.handle })
+      .from(actor)
+      .where(eq(actor.kind, "human"));
+    const groups = await ctx.db.select().from(keyGroup);
+    const handle = (id: string) =>
+      people.find((p) => p.id === id)?.handle ?? "removed person";
+    return visible.map(({ standing, groups: ids, rules: _rules, ...b }) => ({
+      ...b,
+      personal: isPersonal(b),
+      owner: handle(b.ownerId),
+      // Who has standing access, in words; agents still ask every time.
+      access: [
+        ...standing.map(handle),
+        ...b.roles.map((role) => `every ${role}`),
+        ...ids.map(
+          (id) => `group ${groups.find((g) => g.id === id)?.name ?? id}`,
+        ),
+      ],
+    }));
   },
 });
 function validateAliases(aliases: Record<string, string>, variables: string[]) {
   if (Object.values(aliases).some((name) => !variables.includes(name)))
     validation("A service alias must identify a variable in this bundle.");
 }
-type Bundle = typeof keyBundle.$inferSelect;
 type Person = typeof actor.$inferSelect;
 async function grantedGroups(ctx: RunContext, bundle: Bundle) {
   return bundle.groups.length

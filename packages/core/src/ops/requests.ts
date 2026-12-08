@@ -659,7 +659,8 @@ const answer = defineOp({
       answer: text,
       answeredAt: ctx.now.toISOString(),
     });
-    if (review && keySelection) await applyKeyReview(ctx, row, keySelection);
+    if (review && keySelection)
+      await applyKeyReview(ctx, row, keySelection, text ?? undefined);
     if (row.clarify && selections && row.taskId) {
       const [linked] = await ctx.db
         .select()

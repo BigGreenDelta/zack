@@ -767,6 +767,28 @@ export const timeEntry = pgTable(
   ],
 );
 
+/** What a key review card says, as data, so every app can write the sentence. */
+export type KeyReviewCard = {
+  agent: { id: string; handle: string; kind: "agent" | "human" };
+  person: { id: string; handle: string; name: string };
+  reason: string;
+  minutes: number;
+  machine: string | null;
+  task: number | null;
+  /** The parts this reviewer decides, one per bundle. */
+  items: {
+    bundle: string;
+    purpose: string;
+    personal: boolean;
+    keys: string[];
+    owner: { handle: string; name: string };
+    /** Who decides after this card; null when this card is the last. */
+    next: { handle: string; name: string } | null;
+  }[];
+  /** On an owner's card: what the agent's person already decided. */
+  vouched: { removed: string[] } | null;
+};
+
 export type Question = {
   activity: string;
   blocker: string;
@@ -802,7 +824,12 @@ export const request = pgTable(
     approval: jsonb("approval").$type<{
       fingerprint: string;
       resource?: "ssh" | "key-review";
-      review?: { batch: string; stage: "person" | "owner"; keys: string[] };
+      review?: {
+        batch: string;
+        stage: "person" | "owner";
+        keys: string[];
+        card?: KeyReviewCard;
+      };
       // Rows issued before payload binding are visible in history and cannot authorize execution.
       payload?: {
         kind: RequestActionKind;
@@ -1821,6 +1848,8 @@ export const keyLease = pgTable("key_lease", {
       taskId: string | null;
       runId: string | null;
       deadline: string;
+      /** What the deciding person wrote, for the agent. */
+      note?: string;
     }>()
     .notNull(),
   id: uuid("id").primaryKey(),

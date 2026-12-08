@@ -51,10 +51,7 @@ export async function approvedKey(
       (!bundleId || bundle.id === bundleId) &&
       lease.selected.includes(bundle.aliases[inputName] ?? inputName),
   );
-  if (!hits.length)
-    conflict(
-      "No active grant for a requested name on this machine. Use key.request.",
-    );
+  if (!hits.length) await explainMissing(ctx, inputName, machine, bundleId);
   if (new Set(hits.map((h) => h.bundle.id)).size > 1)
     validation("Use a unique service alias.");
   const { bundle, lease } = hits[0];
@@ -88,4 +85,64 @@ export async function approvedKey(
   )
     conflict("The associated run ended.");
   return { bundle, lease, name };
+}
+
+/** Says which of the cases it is, so an agent can tell its person in one sentence. */
+async function explainMissing(
+  ctx: RunContext,
+  inputName: string,
+  machine?: string,
+  bundleId?: string,
+): Promise<never> {
+  const rows = await ctx.db
+    .select({ lease: keyLease, bundle: keyBundle })
+    .from(keyLease)
+    .innerJoin(keyBundle, eq(keyBundle.id, keyLease.bundleId))
+    .where(
+      and(
+        eq(keyLease.requesterId, ctx.actor.id),
+        bundleId ? eq(keyLease.bundleId, bundleId) : undefined,
+      ),
+    )
+    .orderBy(desc(keyLease.createdAt))
+    .limit(50);
+  const hit = rows.find(({ lease, bundle }) =>
+    lease.requested.includes(bundle.aliases[inputName] ?? inputName),
+  );
+  const ask = `Request it with key.request ${inputName}, a reason and minutes.`;
+  if (!hit) {
+    if (ctx.actor.kind === "human" && bundleId) {
+      const bundle = await ctx.db.query.keyBundle.findFirst({
+        where: eq(keyBundle.id, bundleId),
+      });
+      const owner =
+        bundle &&
+        (await ctx.db.query.actor.findFirst({
+          where: eq(actor.id, bundle.ownerId),
+        }));
+      forbidden(
+        `You have no access to ${inputName}. Ask @${owner?.handle ?? "the owner"} to grant it, or ${ask[0].toLowerCase()}${ask.slice(1)}`,
+      );
+    }
+    conflict(`No grant for ${inputName} yet. ${ask}`);
+  }
+  const { lease, bundle } = hit;
+  const name = bundle.aliases[inputName] ?? inputName;
+  if (lease.revokedAt)
+    conflict(`The grant for ${name} was ended. ${ask}`);
+  if (lease.stage === "person" || lease.stage === "owner")
+    conflict(
+      `${name} still waits for approval. Check key.status ${lease.batchId}.`,
+    );
+  if (lease.stage === "refused" || !lease.selected.includes(name))
+    conflict(
+      `${name} was refused${lease.context.note ? ` with this note: ${lease.context.note}` : ""}. Tell your person before you ask again.`,
+    );
+  if (lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now)
+    conflict(`The grant for ${name} expired at ${lease.expiresAt}. ${ask}`);
+  if (lease.machine && lease.machine !== machine)
+    conflict(
+      `${name} was approved for machine ${lease.machine}. Run it there, or request it again from this machine.`,
+    );
+  conflict(`The grant for ${name} is no longer valid. ${ask}`);
 }
