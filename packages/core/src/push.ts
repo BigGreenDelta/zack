@@ -1,15 +1,9 @@
 import { createECDH, createHash } from "node:crypto";
-import { and, count, eq, isNull, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, isNull } from "drizzle-orm";
 import { sendNotification, WebPushError } from "web-push";
-import { readAreas } from "./areas.ts";
-import { visibleInboxAreas, visibleInboxItems } from "./db/inbox.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
-import { inboxRoleSql } from "./ops/records.ts";
-
-const badgeCreator = alias(s.actor, "badge_creator");
-const badgeAssignee = alias(s.actor, "badge_assignee");
+import { waitingCards } from "./inbox-cards.ts";
 
 type Subscription = typeof s.pushSubscription.$inferSelect;
 type Message = { title: string; body: string; path: string; tag: string };
@@ -147,23 +141,21 @@ export async function sendPush(
     );
   if (!devices.length) return;
 
-  const [{ unread }] = await db
-    .select({ unread: count() })
-    .from(s.inboxItem)
-    .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
-    .leftJoin(badgeCreator, eq(badgeCreator.id, s.task.creatorId))
-    .leftJoin(badgeAssignee, eq(badgeAssignee.id, s.task.assigneeId))
-    .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
-    .where(
-      and(
-        eq(s.inboxItem.actorId, actorId),
-        isNull(s.inboxItem.clearedAt),
-        // The badge counts what waits for this person; records do not.
-        sql`${inboxRoleSql(s.inboxItem.kind, s.task, badgeCreator, badgeAssignee)} = 'blocker'`,
-        visibleInboxItems(),
-        visibleInboxAreas(await readAreas(db)),
-      ),
-    );
+  const [person] = await db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.id, actorId));
+  if (!person) return;
+  // The badge is the number of cards in the pile (inbox-cards.ts), counted
+  // from the same listing the web and Slack use. Loaded lazily: the listing
+  // lives with the operations, which send pushes themselves.
+  const { listInbox } = await import("./ops/collaboration.ts");
+  const unread = waitingCards(
+    await listInbox(
+      { db, actor: person, now: new Date() },
+      { includeAllKinds: true },
+    ),
+  ).length;
   const payload = JSON.stringify({
     web_push: 8030,
     notification: {

@@ -157,26 +157,12 @@ const rank: Partial<Record<InboxKind, number>> = {
   mention: 6,
 };
 
+/** The rows this card draws; which rows are one card is the server's `card`. */
 function groupKey(item: InboxItem) {
-  if (item.portfolioSuggestionId)
-    return `portfolio:${item.portfolioSuggestionId}`;
+  if (item.portfolioSuggestionId) return item.card;
   if (!TASK_KINDS.includes(item.kind)) return null;
   if (item.task == null && item.idea == null) return null;
-  switch (item.kind) {
-    case "suggestion":
-    case "mention":
-      return `${item.kind}:${item.commentId}`;
-    case "experiment_due":
-      return `experiment_due:${item.experimentId}`;
-    case "idea_revisit":
-      return `idea_revisit:${item.ideaId}`;
-    case "idea_draft":
-      return `idea_draft:${item.ideaId}`;
-    case "idea_suggestion":
-      return `idea_suggestion:${item.ideaCommentId}`;
-    default:
-      return `task:${item.taskId}`;
-  }
+  return item.card;
 }
 
 type ClearStep = { name: "inbox.clear"; input: OpInput<"inbox.clear"> };

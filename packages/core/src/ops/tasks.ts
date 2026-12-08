@@ -249,7 +249,7 @@ export async function createTask(
         : await getActor(ctx, input.assignee);
   const weight = input.weight ?? "easy";
   checkAssignee(weight, assignee);
-  const arrives = arrival(ctx, source, input.confirmed, assignee);
+  const arrives = arrival(ctx, source, input.confirmed, assignee, input.status);
   const initial = arrives === "open" ? (input.status ?? "todo") : "draft";
   // An agent's note for its own work (or its owner's other agents) is a
   // record: nobody waits for it and it expires when abandoned.
@@ -306,8 +306,11 @@ function arrival(
   source: { id?: string; draft: boolean } | undefined,
   confirmed: boolean | undefined,
   assignee: Who | null,
+  // The status asked for: a draft asked for is a draft, confirmed or not.
+  status?: string,
 ): "open" | "record" | "blocker" {
-  if (!draftOnCreate(ctx, source, confirmed, assignee)) return "open";
+  if (!draftOnCreate(ctx, source, confirmed, assignee) && status !== "draft")
+    return "open";
   return isRecord(
     { status: "draft", sourceId: source?.id ?? null },
     ctx.actor,
@@ -827,6 +830,7 @@ async function openTwin(
     project?: string | null;
     assignee?: string | null;
     confirmed?: boolean;
+    status?: string;
   },
 ) {
   const project = input.project ? await getProject(ctx, input.project) : null;
@@ -836,7 +840,13 @@ async function openTwin(
       : input.assignee === null
         ? null
         : await getActor(ctx, input.assignee);
-  const arrives = arrival(ctx, undefined, input.confirmed, assignee);
+  const arrives = arrival(
+    ctx,
+    undefined,
+    input.confirmed,
+    assignee,
+    input.status,
+  );
   const draft = arrives !== "open";
   const candidates = await ctx.db
     .select()
