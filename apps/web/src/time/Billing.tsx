@@ -21,6 +21,9 @@ import { ChoiceField, RangePicker, useDownload, useRange } from "./Report";
 import { Quiet, TimeSection } from "./ui";
 
 type Group = { key: string; label: string; customer: string; entries: Entry[] };
+const changedSelectionMessage =
+  "Die Auswahl oder der Gesamtbetrag hat sich geändert. Bitte bestätige erneut.";
+
 export function BillingView({ today }: { today: string }) {
   const { config, zone } = useTimeSettings();
   const range = useRange(today, "month");
@@ -48,7 +51,7 @@ export function BillingView({ today }: { today: string }) {
     setPaging({ filter: filterKey, cursors: [undefined], selection: [] });
     setConfirmation(undefined);
     setChecked(undefined);
-    setMessage("");
+    setMessage(confirmation ? changedSelectionMessage : "");
   }
   const { cursors, selection } = paging;
   function page(cursors: (string | undefined)[]) {
@@ -104,6 +107,16 @@ export function BillingView({ today }: { today: string }) {
     (sum, entry) => sum + (entry.amountCents ?? 0),
     0,
   );
+  if (
+    confirmation &&
+    !busy &&
+    (confirmation.total !== total ||
+      confirmation.ids.length !== selected.length ||
+      selected.some(({ id }) => !confirmation.ids.includes(id)))
+  ) {
+    setConfirmation(undefined);
+    setMessage(changedSelectionMessage);
+  }
   const makeAttachment = (format: "pdf" | "xlsx") => {
     void download.prepare({
       kind: "leistungsnachweis",
