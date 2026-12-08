@@ -1,9 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { AgentList, allAgentsQuery } from "../../agents/AgentList";
+import { Autonomy } from "../../agents/Autonomy";
 import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
 import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
+import { HandoffLog } from "../../inbox/RequestCards";
+import { useAreaOn } from "../../shell/areas";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/agents")({
@@ -68,6 +71,7 @@ function Step({ n, children }: { n: number; children: ReactNode }) {
 /** `/agents`: the onboarding handshake, agents and their tokens, recent agent work. */
 function Agents() {
   const { neu } = Route.useSearch();
+  const runner = useAreaOn("runner");
   return (
     <PageColumn>
       <PageHeader
@@ -81,8 +85,14 @@ function Agents() {
           title="Agents"
           hint="Jeder Agent hat ein eigenes Kürzel und eigene Tokens. So siehst du im Verlauf, wer was getan hat."
         >
+          <Autonomy />
           <AgentList requested={neu === true} />
         </Section>
+        {runner && (
+          <Section id="agent-handoffs" title="Übergaben">
+            <HandoffLog />
+          </Section>
+        )}
         <Section
           id="my-tokens"
           title="Deine Tokens"
@@ -92,31 +102,33 @@ function Agents() {
             <Tokens />
           </div>
         </Section>
-        <Section
-          id="runner"
-          title="Leichte Aufgaben automatisch starten"
-          hint="Ein Runner auf deinem Rechner nimmt dem Agent zugewiesene Aufgaben und führt sie aus."
-        >
-          <div className="glass-tile rounded-[18px] px-4 py-1.5 text-body text-text-2">
-            <ol className="flex flex-col divide-y divide-line">
-              <Step n={1}>Melde dich in der CLI mit dem Agent-Token an.</Step>
-              <Step n={2}>
-                Verknüpfe ein Projekt mit{" "}
-                <Code>zack work map &lt;projekt&gt; &lt;repo&gt;</Code> und
-                starte die Ausführung mit <Code>zack work</Code>.
-              </Step>
-              <Step n={3}>
-                Weise dem Agent eine leichte Aufgabe zu. Nach der Ausführung
-                landet sie bei dir zur Freigabe.
-              </Step>
-            </ol>
-          </div>
-          <p className="px-1 text-meta text-text-2">
-            Der Agent arbeitet mit den Rechten des lokalen Kontos, das{" "}
-            <Code>zack work</Code> startet. Starte den Runner nur mit einem
-            Konto und in Repos, für die das in Ordnung ist.
-          </p>
-        </Section>
+        {runner && (
+          <Section
+            id="runner"
+            title="Leichte Aufgaben automatisch starten"
+            hint="Ein Runner auf deinem Rechner nimmt dem Agent zugewiesene Aufgaben und führt sie aus."
+          >
+            <div className="glass-tile rounded-[18px] px-4 py-1.5 text-body text-text-2">
+              <ol className="flex flex-col divide-y divide-line">
+                <Step n={1}>Melde dich in der CLI mit dem Agent-Token an.</Step>
+                <Step n={2}>
+                  Verknüpfe ein Projekt mit{" "}
+                  <Code>zack work map &lt;projekt&gt; &lt;repo&gt;</Code> und
+                  starte die Ausführung mit <Code>zack work</Code>.
+                </Step>
+                <Step n={3}>
+                  Weise dem Agent eine leichte Aufgabe zu. Nach der Ausführung
+                  landet sie bei dir zur Freigabe.
+                </Step>
+              </ol>
+            </div>
+            <p className="px-1 text-meta text-text-2">
+              Der Agent arbeitet mit den Rechten des lokalen Kontos, das{" "}
+              <Code>zack work</Code> startet. Starte den Runner nur mit einem
+              Konto und in Repos, für die das in Ordnung ist.
+            </p>
+          </Section>
+        )}
         <ConnectionSnippets />
         <Section id="agent-work" title="Zuletzt von Agents">
           <RecentAgentWork />

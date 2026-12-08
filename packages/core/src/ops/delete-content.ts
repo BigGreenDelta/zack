@@ -41,7 +41,7 @@ async function taskDependencies(
   sources: string[] = [],
 ) {
   const taskIds = ids(tasks);
-  const [comments, links, runs, timeline, templates, routineRuns] =
+  const [comments, links, runs, timeline, templates, routineRuns, requests] =
     await Promise.all([
       ctx.db.query.comment.findMany({
         where: inArray(s.comment.taskId, taskIds),
@@ -67,6 +67,9 @@ async function taskDependencies(
       ctx.db.query.routineRun.findMany({
         where: inArray(s.routineRun.taskId, taskIds),
       }),
+      ctx.db.query.request.findMany({
+        where: inArray(s.request.taskId, taskIds),
+      }),
     ]);
   const inbox = await ctx.db.query.inboxItem.findMany({
     where: or(
@@ -74,7 +77,20 @@ async function taskDependencies(
       inArray(s.inboxItem.commentId, ids(comments)),
     ),
   });
-  return { comments, links, runs, timeline, inbox, templates, routineRuns };
+  const secrets = await ctx.db.query.requestSecret.findMany({
+    where: inArray(s.requestSecret.requestId, ids(requests)),
+  });
+  return {
+    comments,
+    links,
+    runs,
+    timeline,
+    inbox,
+    templates,
+    routineRuns,
+    requests,
+    secrets,
+  };
 }
 
 function checkSources(sources: (typeof s.source.$inferSelect)[]) {
@@ -159,7 +175,22 @@ function taskGraphPlan(
   deps: Awaited<ReturnType<typeof taskDependencies>>,
   timeline: (typeof s.timelineEntry.$inferSelect)[],
 ) {
-  plan.remove("inbox_item", deps.inbox);
+  plan.remove(
+    "inbox_item",
+    deps.inbox.filter((item) => item.requestId),
+    undefined,
+    true,
+  );
+  plan.remove(
+    "inbox_item",
+    deps.inbox.filter((item) => !item.requestId),
+  );
+  if (deps.requests.length)
+    plan.irreversible(
+      "Linked requests and private deliveries cannot be restored.",
+    );
+  plan.remove("request_secret", deps.secrets, undefined, true);
+  plan.remove("request", deps.requests, undefined, true);
   plan.remove("comment", deps.comments);
   plan.remove("task_link", deps.links);
   plan.remove("agent_run", deps.runs);
@@ -548,6 +579,7 @@ const taskDelete = defineOp({
       if (
         task.creatorId !== ctx.actor.id ||
         task.status !== "draft" ||
+        deps.requests.length > 0 ||
         deps.comments.some(
           ({ authorId, resolvedBy }) =>
             authorId !== ctx.actor.id ||
@@ -989,6 +1021,13 @@ const runDelete = defineOp({
     );
     checkRuns([run]);
     const plan = new Deletion(ctx, run.id, input.dryRun);
+    const requests = await ctx.db.query.request.findMany({
+      where: eq(s.request.runId, run.id),
+    });
+    plan.add("moved", "requests detached from run", ids(requests), async () => {
+      for (const row of requests)
+        await ctx.audit.update("request", row, { runId: null }, true);
+    });
     plan.remove("agent_run", [run]);
     return plan.finish("Deleted completed run.");
   },

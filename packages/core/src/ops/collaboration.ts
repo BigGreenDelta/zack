@@ -224,6 +224,7 @@ const inboxList = defineOp({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
         taskId: s.inboxItem.taskId,
+        requestId: s.inboxItem.requestId,
         task: s.task.num,
         title: sql<
           string | null

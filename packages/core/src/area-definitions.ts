@@ -5,6 +5,10 @@ export const areaIds = [
   "wiki",
   "runner",
   "slack",
+  "privat",
+  "meetings",
+  "hub",
+  "profile",
 ] as const;
 export type Area = (typeof areaIds)[number];
 export type AreaState = Record<Area, boolean>;
@@ -23,9 +27,8 @@ export const areaDefinitions = {
   },
   asse: {
     name: "Asse",
-    description:
-      "Zeigt, was die Firma aufgebaut hat, und organisiert Routinen.",
-    hides: "Landkarte, Asse, Routinen und Wins werden ausgeblendet.",
+    description: "Zeigt, was die Firma aufgebaut hat.",
+    hides: "Landkarte, Asse und Wins werden ausgeblendet.",
   },
   wiki: {
     name: "Wiki",
@@ -42,6 +45,26 @@ export const areaDefinitions = {
     description: "Verbindet Slack mit Aufgaben, Inbox und dem Zack-Agenten.",
     hides:
       "Der Slack-Agent, Slack-Nachrichten und Zusammenfassungen pausieren.",
+  },
+  privat: {
+    name: "Privat",
+    description: "Hält persönliche Arbeit im eigenen Bereich.",
+    hides: "Persönliche Ansichten werden ausgeblendet.",
+  },
+  meetings: {
+    name: "Meetings",
+    description: "Übernimmt Besprechungen und ihre Ergebnisse.",
+    hides: "Automatische Übernahme und Besprechungsansichten pausieren.",
+  },
+  hub: {
+    name: "Hub",
+    description: "Verbindet externe Dienste mit Zack.",
+    hides: "Verbundene Dienste stehen in Zack nicht zur Verfügung.",
+  },
+  profile: {
+    name: "Profil und Bibliothek",
+    description: "Teilt Arbeitspräferenzen und Vorlagen mit Agents.",
+    hides: "Profile und Vorlagen werden ausgeblendet.",
   },
 } satisfies Record<Area, { name: string; description: string; hides: string }>;
 
@@ -64,8 +87,11 @@ export const operationNamespaces = {
     "person",
     "prime",
     "project",
+    "request",
+    "routine",
     "push",
     "search",
+    "secret",
     "source",
     "suggestion",
     "sweep",
@@ -76,10 +102,14 @@ export const operationNamespaces = {
   ],
   time: ["client", "time"],
   ideas: ["assumption", "evidence", "experiment", "idea", "playbook"],
-  asse: ["asset", "link", "routine", "win"],
+  asse: ["asset", "link", "win"],
   wiki: ["doc"],
   runner: ["run"],
   slack: [],
+  privat: ["privat", "private"],
+  meetings: ["meeting"],
+  hub: ["hub"],
+  profile: ["library", "profile"],
 } satisfies Record<"core" | Area, string[]>;
 
 const byNamespace = new Map(
@@ -88,7 +118,17 @@ const byNamespace = new Map(
   ),
 );
 
+export const runnerOperations = new Set([
+  "request.handoff",
+  "request.claim",
+  "request.decide",
+  "request.deliver",
+  "request.stop",
+  "agent.profile",
+]);
+
 export function namespaceArea(name: string) {
+  if (runnerOperations.has(name)) return "runner";
   return byNamespace.get(name.split(".", 1)[0]);
 }
 
@@ -113,10 +153,12 @@ export const areaEntities = {
     "portfolio_link",
     "win",
     "portfolio_suggestion",
-    "routine",
-    "routine_run",
   ],
   wiki: ["doc", "doc_version"],
   runner: ["agent_run"],
   slack: [],
+  privat: [],
+  meetings: [],
+  hub: [],
+  profile: [],
 } satisfies Record<Area, readonly string[]>;

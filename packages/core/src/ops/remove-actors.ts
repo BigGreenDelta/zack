@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
+import { isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
@@ -13,6 +14,8 @@ import {
   reviewers,
   stamp,
 } from "./fields.ts";
+
+import { rerouteUnavailableHandoffs } from "./requests.ts";
 
 const taskRef = (task: { num: number }) => `Z-${task.num}`;
 
@@ -100,16 +103,21 @@ async function assignmentPlan(
     }
   });
   plan.add("kept", "task", retained.map(taskRef));
+  const ideasOn = await isAreaOn(ctx.db, "ideas");
   const [ideas, experiments, routines] = await Promise.all([
-    ctx.db.query.idea.findMany({
-      where: and(inArray(s.idea.ownerId, ids), isNull(s.idea.archivedAt)),
-    }),
-    ctx.db.query.experiment.findMany({
-      where: and(
-        inArray(s.experiment.ownerId, ids),
-        notInArray(s.experiment.state, ["beendet"]),
-      ),
-    }),
+    ideasOn
+      ? ctx.db.query.idea.findMany({
+          where: and(inArray(s.idea.ownerId, ids), isNull(s.idea.archivedAt)),
+        })
+      : [],
+    ideasOn
+      ? ctx.db.query.experiment.findMany({
+          where: and(
+            inArray(s.experiment.ownerId, ids),
+            notInArray(s.experiment.state, ["beendet"]),
+          ),
+        })
+      : [],
     ctx.db.query.routine.findMany({
       where: and(
         inArray(s.routine.assigneeId, ids),
@@ -398,6 +406,15 @@ export async function actorHistory(
       columns: { id: true },
       where: eq(s.portfolioLink.createdBy, id),
     }),
+    ctx.db.query.request.findMany({
+      columns: { id: true },
+      where: or(
+        eq(s.request.ownerId, id),
+        eq(s.request.requesterId, id),
+        eq(s.request.targetId, id),
+        eq(s.request.reviewerId, id),
+      ),
+    }),
     ctx.db.query.portfolioSuggestion.findMany({
       columns: { id: true },
       where: or(
@@ -437,6 +454,7 @@ export async function actorHistory(
     "win",
     "asset_metric",
     "portfolio_link",
+    "request",
     "portfolio_suggestion",
   ];
   return [
@@ -474,12 +492,14 @@ async function removeActor(
   for (const { kind, refs } of history)
     if (kind !== "idea_round_vote") plan.add("kept", kind, refs);
   if (history.some(({ refs }) => refs.length) || actor.id === ctx.actor.id) {
-    plan.add("kept", "former actor", [actor.handle], () =>
-      ctx.audit.update("actor", actor, {
+    plan.add("kept", "former actor", [actor.handle], async () => {
+      await ctx.audit.update("actor", actor, {
         disabledAt: actor.disabledAt ?? stamp(ctx),
         removedAt: stamp(ctx),
-      }),
-    );
+      });
+      if (actor.kind === "agent")
+        await rerouteUnavailableHandoffs(ctx, actor.id);
+    });
   } else plan.remove("actor", [actor], ({ handle }) => handle);
 }
 
@@ -639,7 +659,7 @@ const personRemove = defineOp({
       transfer ? "agent" : "disabled agent",
       agents.map(({ handle }) => handle),
       async () => {
-        for (const agent of agents)
+        for (const agent of agents) {
           await ctx.audit.update("actor", agent, {
             ownerId: transfer?.id ?? null,
             disabledAt: transfer
@@ -649,6 +669,8 @@ const personRemove = defineOp({
               ? agent.removedAt
               : (agent.removedAt ?? stamp(ctx)),
           });
+          await rerouteUnavailableHandoffs(ctx, agent.id);
+        }
       },
     );
     await credentials(ctx, plan, [person.id, ...agents.map(({ id }) => id)]);

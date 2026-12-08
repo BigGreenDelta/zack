@@ -2,7 +2,12 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
 import type { AreaState } from "../area-definitions.ts";
-import { isAreaOn, readAreas, visibleManifest } from "../areas.ts";
+import {
+  areaDisabled,
+  isAreaOn,
+  readAreas,
+  visibleManifest,
+} from "../areas.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
@@ -441,7 +446,6 @@ export async function runAgentTurn(options: {
     !!options.signal?.aborted ||
     turnStopped({ stopRequestedAt: row.at, meta: row.meta }, options.turnId);
   const stopped = async () => {
-    if (via === "slack" && !(await isAreaOn(db, "slack"))) return true;
     const [row] = await db
       .select({ at: s.agentSession.stopRequestedAt, meta: s.agentSession.meta })
       .from(s.agentSession)
@@ -991,9 +995,13 @@ export async function runAgentTurn(options: {
               (block): block is ToolUse => block.type === "tool_use",
             );
       if (!uses.length) return finish(finalText(last), false);
+      if (via === "slack" && !(await isAreaOn(db, "slack")))
+        throw areaDisabled("slack");
       await runTools(uses);
       continue;
     }
+    if (via === "slack" && !(await isAreaOn(db, "slack")))
+      throw areaDisabled("slack");
     const steps = state.steps ?? 0;
     let reply: Awaited<ReturnType<AgentModel["respond"]>>;
     try {

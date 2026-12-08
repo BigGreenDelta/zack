@@ -32,4 +32,5 @@ export type LiveEvent = {
   actorId: string | null;
   taskId?: string;
   accessChanged?: boolean;
+  runId?: string;
 };

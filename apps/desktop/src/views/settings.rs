@@ -443,7 +443,6 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .child(super::areas::view(state, data, false))
             .child(row().w_full().justify_end().gap(8.0)
-                .child(ghost("areas-skip", "Überspringen", None, State::close_settings))
                 .child(primary(state, "areas-done", "Fertig", 90.0, State::close_settings))))
     } else {
         ("Einstellungen", content)

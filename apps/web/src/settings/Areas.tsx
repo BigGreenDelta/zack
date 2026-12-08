@@ -41,7 +41,7 @@ export function Areas({ done }: { done?: () => void }) {
   return (
     <section aria-labelledby={title} className="flex flex-col gap-1">
       <h3 id={title} className="pb-1 text-eyebrow font-semibold text-text-3">
-        {done ? "Was braucht ihr?" : "Bereiche"}
+        Bereiche
       </h3>
       <p className="text-meta text-text-2">
         {owner
@@ -54,7 +54,7 @@ export function Areas({ done }: { done?: () => void }) {
             key={area.id}
             label={area.name}
             hint={area.description}
-            detail={area.hides}
+            detail={done ? undefined : area.hides}
             checked={area.enabled}
             disabled={!owner}
             busy={update.isPending}
@@ -69,9 +69,6 @@ export function Areas({ done }: { done?: () => void }) {
       </FieldMessage>
       {done && (
         <div className="flex justify-end">
-          <Button variant="ghost" onClick={done}>
-            Überspringen
-          </Button>
           <Button variant="primary" onClick={done}>
             Fertig
           </Button>

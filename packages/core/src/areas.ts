@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, isNull } from "drizzle-orm";
 import {
   type Area,
   type AreaState,
@@ -9,7 +9,7 @@ import {
 } from "./area-definitions.ts";
 import type { ManifestEntry } from "./contract.ts";
 import type { Db } from "./db/index.ts";
-import { workspaceArea } from "./db/schema.ts";
+import { actor, timeEntry, workspaceArea } from "./db/schema.ts";
 import { OpError } from "./errors.ts";
 
 export function defaultAreas(value: string | undefined) {
@@ -66,5 +66,31 @@ export function visibleManifest(manifest: ManifestEntry[], areas: AreaState) {
 export function areaForEntity(entity: string) {
   return areaIds.find((area) =>
     (areaEntities[area] as readonly string[]).includes(entity),
+  );
+}
+
+export async function assertAreaCanChange(
+  db: Db,
+  area: string,
+  enabled: boolean,
+) {
+  if (area !== "time" || enabled) return;
+  const running = await db
+    .select({
+      handle: actor.handle,
+      id: timeEntry.id,
+      startedAt: timeEntry.startedAt,
+    })
+    .from(timeEntry)
+    .innerJoin(actor, eq(actor.id, timeEntry.actorId))
+    .where(isNull(timeEntry.endedAt))
+    .orderBy(actor.handle);
+  if (!running.length) return;
+  const timers = running.map(
+    ({ handle, id, startedAt }) => `@${handle} (${startedAt}, ${id})`,
+  );
+  throw new OpError(
+    "conflict",
+    `Stoppe zuerst die laufenden Timer: ${timers.join(", ")}.`,
   );
 }

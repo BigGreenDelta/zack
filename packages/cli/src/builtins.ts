@@ -1,4 +1,11 @@
+import type { ManifestEntry } from "@zack/core/contract";
+
 export const builtins = {
+  hook: {
+    usage: "hook install | hook remove",
+    summary: "Install or remove local prompt notifications.",
+    example: "zack hook install",
+  },
   login: {
     usage: "login --url <origin>",
     summary: "Save a Zack token privately.",
@@ -72,7 +79,7 @@ export const builtins = {
   },
   work: {
     usage:
-      "work [--executor t3|claude|codex] [--once] [--dry-run] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
+      "work [--executor t3|claude|codex] [--once] [--dry-run] [--json] [--concurrency N] [--minutes N] [--allow-broader-permissions] | work map <project> <repo>",
     summary: "Run ready easy tasks assigned to this agent.",
     example: "zack work --executor claude --once",
   },
@@ -100,4 +107,34 @@ export function isBuiltin(
       action.startsWith("-") ||
       isFileTransfer(action))
   );
+}
+
+export function availableBuiltins(manifest: ManifestEntry[]) {
+  const has = (name: string) => manifest.some((op) => op.name === name);
+  const items: Record<string, (typeof builtins)[keyof typeof builtins]> = {
+    ...builtins,
+  };
+  if (!has("run.list")) delete items.work;
+  const imports = [
+    ...(has("doc.create") ? ["outline"] : []),
+    ...(has("time.import") ? ["clockify"] : []),
+  ];
+  if (!imports.length) delete items.import;
+  else if (imports.length === 1) {
+    items.import =
+      imports[0] === "outline"
+        ? {
+            usage:
+              "import outline <export.zip|dir> [--project-map file] [--dry-run] [--json]",
+            summary: "Import Outline documents.",
+            example: "zack import outline export.zip --dry-run",
+          }
+        : {
+            usage:
+              "import clockify --fetch-to <dir> | <dir> [--map file] [--dry-run] [--json]",
+            summary: "Import Clockify time.",
+            example: "zack import clockify export --dry-run",
+          };
+  }
+  return { items, imports };
 }

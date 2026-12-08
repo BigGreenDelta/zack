@@ -34,11 +34,13 @@ const groups = {
   asset: "Portfolio products, contacts and levers",
   link: "Portfolio connections",
   win: "Portfolio proof points",
+  request: "Questions and replies. See docs.get requests",
   routine: "Recurring tasks and run evidence",
 };
 
-function address(name: string) {
+export function toolAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
+  if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
   if (["actor", "agent", "token", "person"].includes(namespace))
     return ["people", name];
@@ -109,7 +111,9 @@ export function errorText(error: unknown) {
 }
 
 function properties(op: ManifestEntry) {
-  return (op.input.properties ?? {}) as Fields;
+  const { credential: _credential, ...fields } = (op.input.properties ??
+    {}) as Fields;
+  return fields;
 }
 
 function publicField(field: Field): Field {
@@ -268,13 +272,13 @@ export function groupedTools(
   const tools: GroupedTool[] = [];
   const descriptions = new Map<string, string>(Object.entries(groups));
   for (const op of manifest) {
-    const [group] = address(op.name);
+    const [group] = toolAddress(op.name);
     if (!descriptions.has(group)) descriptions.set(group, group);
   }
   for (const [group, description] of descriptions) {
     const actions = new Map(
       manifest.flatMap((op) => {
-        const [family, action] = address(op.name);
+        const [family, action] = toolAddress(op.name);
         return family === group && include(op) ? [[action, op] as const] : [];
       }),
     );

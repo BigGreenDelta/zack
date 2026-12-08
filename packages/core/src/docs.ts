@@ -82,11 +82,18 @@ function readDoc(root: URL, name: string, file: string, areas?: AreaState) {
       })
       .join("\n");
   }
+  if (areas && name === "skill/code-mode" && !areas.wiki)
+    markdown = markdown.replace(
+      /^## Patch a phrase across matching pages[\s\S]*?(?=^If a run fails)/m,
+      "",
+    );
   if (areas && name === "skill/code-mode" && (!areas.time || !areas.wiki))
     markdown = markdown.replace(
       /^## Publish weekly time totals[\s\S]*?(?=^## |$(?![\s\S]))/m,
       "",
     );
+  if (areas && name === "skill/requests" && !areas.runner)
+    markdown = `${markdown.split("\n## Agent handoffs")[0].trimEnd()}\n`;
   const title = stableTitles[name] ?? /^# (.+)$/m.exec(markdown)?.[1] ?? name;
   return { name, title, markdown };
 }

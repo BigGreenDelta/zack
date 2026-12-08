@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createAction, decideAction } from "../src/agent/session.ts";
 import { defaultAreas } from "../src/areas.ts";
 import { createTestDb } from "../src/db/testing.ts";
 import {
@@ -36,7 +37,12 @@ beforeAll(async () => {
     ])
     .returning();
   expect(await readAreas(database.db)).toEqual(
-    Object.fromEntries(areaIds.map((id) => [id, true])),
+    Object.fromEntries(
+      areaIds.map((id) => [
+        id,
+        !["privat", "meetings", "hub", "profile"].includes(id),
+      ]),
+    ),
   );
   vi.stubEnv("ZACK_DEFAULT_AREAS", "time, wiki, unrecognized");
   try {
@@ -112,6 +118,11 @@ it("blocks area reads and writes, preserves data, and restricts switching and un
   await expect(
     callOp(ctx(), "docs.get", { name: "skill/wiki" }),
   ).rejects.toMatchObject(disabled);
+  const codeGuide = (
+    await callOp(ctx(), "docs.get", { name: "skill/code-mode" })
+  ).markdown;
+  expect(codeGuide).not.toMatch(/zack\.doc\.(get|update)/);
+  expect(codeGuide).toContain("zack.task.update");
   const search = await callOp(ctx(), "search", { query: "Workspace notes" });
   expect(search.docs).toEqual([]);
   expect(listener).toHaveBeenCalledWith(
@@ -144,4 +155,181 @@ it("blocks area reads and writes, preserves data, and restricts switching and un
   expect(await callOp(ctx(), "task.get", { id: task.num })).toMatchObject({
     trackedSeconds: 1800,
   });
+});
+
+it("keeps running timers visible on a switch and on history undo", async () => {
+  await callOp(ctx(), "area.set", { area: "time", enabled: false });
+  const enable = await invokeOpWithEvents(ctx(), "area.set", {
+    area: "time",
+    enabled: true,
+  });
+  const event = enable.events?.[0];
+  if (!event) throw new Error("Missing area event");
+  const project = await callOp(ctx(), "project.create", {
+    name: "Timer project",
+    tier: "firma",
+  });
+  await callOp(ctx(), "time.start", {
+    project: project.slug,
+    description: "Test timer",
+  });
+  const blocked = {
+    code: "conflict",
+    message: expect.stringContaining(`@${owner.handle}`),
+  };
+  try {
+    await expect(
+      callOp(ctx(), "area.set", { area: "time", enabled: false }),
+    ).rejects.toMatchObject(blocked);
+    await expect(
+      callOp(ctx(), "history.revert", { id: event }),
+    ).rejects.toMatchObject(blocked);
+  } finally {
+    await callOp(
+      { ...ctx(), now: new Date(+ctx().now + 60_000) },
+      "time.stop",
+      {},
+    );
+  }
+  await callOp(ctx(), "history.revert", { id: event });
+  expect((await readAreas(database.db)).time).toBe(false);
+  await callOp(ctx(), "area.set", { area: "time", enabled: true });
+});
+
+it("keeps Slack approvals pending while their operation is unavailable", async () => {
+  await callOp(ctx(), "area.set", { area: "slack", enabled: true });
+  const action = await createAction(database.db, {
+    kind: "propose",
+    actorId: owner.id,
+    op: "idea.create",
+    input: { title: "Pending idea" },
+    label: "Create idea",
+  });
+  try {
+    expect(
+      await decideAction({ db: database.db }, action.id, owner, true, "slack"),
+    ).toMatchObject({
+      status: "forbidden",
+      message: expect.stringContaining(
+        "Ideen ist in diesem Workspace ausgeschaltet",
+      ),
+    });
+    expect(
+      await database.db.query.agentAction.findFirst({
+        where: eq(schema.agentAction.id, action.id),
+      }),
+    ).toMatchObject({ status: "pending", decidedAt: null });
+    await callOp(ctx(), "area.set", { area: "ideas", enabled: true });
+    expect(
+      await decideAction({ db: database.db }, action.id, owner, true, "slack"),
+    ).toMatchObject({ status: "done" });
+  } finally {
+    await callOp(ctx(), "area.set", { area: "slack", enabled: false });
+    await callOp(ctx(), "area.set", { area: "ideas", enabled: false });
+  }
+});
+
+it("hides idea nodes from Asse and preserves hidden assignments during member removal", async () => {
+  await callOp(ctx(), "area.set", { area: "asse", enabled: true });
+  await callOp(ctx(), "area.set", { area: "ideas", enabled: true });
+  const project = await callOp(ctx(), "project.create", {
+    name: "Portfolio project",
+    tier: "firma",
+  });
+  const idea = await callOp(ctx(), "idea.create", {
+    title: "Hidden idea",
+    owner: member.handle,
+  });
+  const link = {
+    from: `project:${project.slug}`,
+    to: `idea:${idea.id}`,
+    label: "Connected",
+  };
+  await callOp(ctx(), "link.add", link);
+  await callOp(ctx(), "area.set", { area: "ideas", enabled: false });
+  const map = await callOp(ctx(), "asset.map", {});
+  expect(map.nodes.some(({ id }) => id === link.to)).toBe(false);
+  expect(map.edges.some(({ to }) => to === link.to)).toBe(false);
+  await expect(
+    callOp(ctx(), "link.add", { ...link, label: "New" }),
+  ).rejects.toMatchObject({ code: "area_disabled" });
+  await callOp(ctx(), "area.set", { area: "asse", enabled: false });
+  const routine = await callOp(ctx(), "routine.create", {
+    title: "Core routine",
+    project: project.slug,
+    assignee: member.handle,
+    time: "09:00",
+    weekdays: [1],
+  });
+  await callOp(ctx(), "person.remove", {
+    handle: member.handle,
+    assignee: owner.handle,
+  });
+  expect(
+    await database.db.query.actor.findFirst({
+      where: eq(schema.actor.id, member.id),
+    }),
+  ).toMatchObject({ removedAt: expect.any(String) });
+  expect(
+    await database.db.query.idea.findFirst({
+      where: eq(schema.idea.id, idea.id),
+    }),
+  ).toMatchObject({ ownerId: member.id });
+  expect(
+    await database.db.query.routine.findFirst({
+      where: eq(schema.routine.id, routine.id),
+    }),
+  ).toMatchObject({ assigneeId: owner.id });
+});
+
+it("keeps time reports available without exposing runs", async () => {
+  const report = {
+    from: "2026-12-07",
+    to: "2026-12-08",
+    groupBy: "day",
+  } as const;
+  await expect(callOp(ctx(), "time.report", report)).resolves.toHaveProperty(
+    "totals",
+  );
+  await expect(
+    callOp(ctx(), "time.report", { ...report, includeAgentRuns: true }),
+  ).rejects.toMatchObject({ code: "area_disabled" });
+});
+
+it("keeps ordinary request operations when runner tools are disabled", async () => {
+  const entries = visibleManifest(manifest, await readAreas(database.db)).map(
+    ({ name }) => name,
+  );
+  expect(entries).toEqual(
+    expect.arrayContaining(["request.ask", "request.answer", "request.wait"]),
+  );
+  expect(entries).not.toContain("request.handoff");
+  await expect(
+    callOp(ctx(), "request.list", { handoffs: true }),
+  ).rejects.toMatchObject({ code: "area_disabled" });
+  await callOp(ctx(), "agent.create", { handle: "request-test-agent" });
+  const [agent] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, "request-test-agent"));
+  const approval = {
+    payload: { kind: "delete", target: "Draft", values: [] },
+    deadline: "2026-12-08T12:15:00Z",
+  } as const;
+  const ask = (kind: "delete" | "run-task") =>
+    callOp(ctx(agent), "request.approval", {
+      ...approval,
+      payload: {
+        ...approval.payload,
+        kind,
+        values: [{ name: "id", value: "draft" }],
+      },
+    });
+  await expect(ask("delete")).resolves.toMatchObject({ state: "pending" });
+  await expect(ask("run-task")).rejects.toMatchObject({
+    code: "area_disabled",
+  });
+  const brief = await callOp(ctx(agent), "prime", {});
+  expect(brief.actionPolicy).toHaveProperty("delete", "approval");
+  expect(brief.actionPolicy).not.toHaveProperty("run-task");
 });

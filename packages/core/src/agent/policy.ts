@@ -48,6 +48,7 @@ export const maxWritesPerTurn = 3;
 // a browser's push devices, a runner's leases.
 const refused = new Set([
   "area.set",
+  "area.list",
   "actor.update",
   "person.remove",
   "agent.delete",
@@ -87,7 +88,10 @@ const alwaysConfirm = new Set([
 ]);
 
 export function agentMayUse(op: ManifestEntry) {
-  return !refused.has(op.name);
+  return (
+    !refused.has(op.name) &&
+    !/^(?:request\.|secret\.|agent\.(?:profile|action-policy)$)/.test(op.name)
+  );
 }
 
 /** What a mention of someone outside Zack becomes; it never resolves to anyone. */

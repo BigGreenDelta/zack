@@ -1,5 +1,6 @@
 import { and, count, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -77,6 +78,8 @@ async function checkRoutine(
 ) {
   checkText(ctx, "title", input.title);
   checkText(ctx, "body", input.body);
+  if (input.assetId && !(await isAreaOn(ctx.db, "asse")))
+    throw areaDisabled("asse");
   if (input.assetId && (await getAsset(ctx, input.assetId)).kind !== "hebel")
     validation("A routine can serve a lever.");
   const [project, assignee] = await Promise.all([
@@ -333,6 +336,8 @@ export async function listRoutines(
   assetId?: string,
   active?: boolean,
 ) {
+  const asse = await isAreaOn(ctx.db, "asse");
+  if (assetId && !asse) throw areaDisabled("asse");
   const rows = await ctx.db
     .select({
       id: s.routine.id,
@@ -366,6 +371,7 @@ export async function listRoutines(
   return Promise.all(
     rows.map(async (row) => ({
       ...row,
+      assetId: asse ? row.assetId : null,
       recent: await listRuns(ctx, row.id, 4),
     })),
   );

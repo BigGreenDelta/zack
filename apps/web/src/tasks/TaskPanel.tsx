@@ -1,5 +1,6 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
@@ -47,6 +48,7 @@ import { CommentComposer, Comments, Suggestions } from "./panel/Comments";
 import { InlineText } from "./panel/Editors";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
+import { TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
 import {
   type FieldKind,
@@ -160,7 +162,6 @@ export function requestBlocker(num: number) {
 }
 
 function PanelContent({ task }: { task: TaskDetail }) {
-  const asse = useAreaOn("asse");
   const me = useMe();
   const actors = useActors();
   const projects = useProjects();
@@ -375,14 +376,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
       </PanelHeader>
 
       <div className="relative flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-6 pt-2 pb-8 max-sm:px-5">
-        {asse && task.routine && (
+        {task.routine && (
           <Link
-            to="/asse"
-            search={
-              task.routine.assetId
-                ? { tab: "hebel", ass: task.routine.assetId, t: undefined }
-                : { tab: "routinen", t: undefined }
-            }
+            to="/"
+            search={{ routinen: true, t: undefined }}
             className="text-meta text-text-2 underline decoration-line-strong underline-offset-4"
           >
             Aus Routine {task.routine.title}
@@ -409,6 +406,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             className="text-body text-text-2 focus:text-text"
           />
         </div>
+        <TaskStand task={task} />
         {task.voiceFileId && task.sourceId && (
           <VoiceMemo
             fileId={task.voiceFileId}
@@ -677,6 +675,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <Suggestions task={task} />
         <Links task={task} />
         <TaskRunHistory task={task.num} />
+        <RequestLog task={task.num} />
         <Comments task={task} />
         <History num={task.num} />
       </div>

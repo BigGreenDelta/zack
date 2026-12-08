@@ -4,7 +4,12 @@ import { requireEnabled, visibleManifest } from "./areas.ts";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { formatResult } from "./output.ts";
-import { errorText, groupedTools, mcpFieldInstructions } from "./tools.ts";
+import {
+  errorText,
+  groupedTools,
+  mcpFieldInstructions,
+  toolAddress,
+} from "./tools.ts";
 
 export const zackVersion = "1.0.0";
 
@@ -15,6 +20,7 @@ export function createZackMcp(
   version = zackVersion,
   areaState?: () => Promise<AreaState>,
   catalog?: () => Promise<ManifestEntry[]>,
+  subscribe?: (changed: () => void) => () => void,
 ) {
   const server = new McpServer(
     { name: "zack", version },
@@ -23,11 +29,19 @@ export function createZackMcp(
     },
   );
 
-  const include = (op: ManifestEntry) => !readonly || op.kind === "read";
+  const include = (op: ManifestEntry) =>
+    !op.name.startsWith("area.") && (!readonly || op.kind === "read");
   const activeTools = (areas?: AreaState, entries = manifest) =>
     groupedTools(areas ? visibleManifest(entries, areas) : entries, include);
-  server.server.registerCapabilities({ tools: {} });
+  server.server.registerCapabilities({
+    tools: subscribe ? { listChanged: true } : {},
+  });
+  let unsubscribe: (() => void) | undefined;
+  server.server.onclose = () => unsubscribe?.();
   server.server.setRequestHandler("tools/list", async () => {
+    unsubscribe ??= subscribe?.(() => {
+      void server.server.sendToolListChanged().catch(() => undefined);
+    });
     const tools = activeTools(await areaState?.(), await catalog?.());
     return {
       tools: tools.map(
@@ -47,12 +61,13 @@ export function createZackMcp(
       const tool = activeTools(areas, await catalog?.()).find(
         (item) => item.name === name,
       );
-      if (areas && !tool) {
-        if (name.startsWith("zack_")) {
-          const namespace = name.slice("zack_".length);
-          const area = namespaceArea(namespace);
-          if (area && area !== "core") requireEnabled(areas, area);
-        }
+      if (areas) {
+        const requested = manifest.find((op) => {
+          const [group, action] = toolAddress(op.name);
+          return name === `zack_${group}` && args.action === action;
+        });
+        const area = requested ? namespaceArea(requested.name) : undefined;
+        if (area && area !== "core") requireEnabled(areas, area);
       }
       if (!tool) throw new OpError("not_found", "Tool not found.");
       const { op, input } = await tool.resolve(args);

@@ -1,5 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
@@ -43,6 +44,7 @@ export async function getAsset(ctx: OpContext, id: string, archived = false) {
 }
 
 export async function ideaNodes(db: Db) {
+  if (!(await isAreaOn(db, "ideas"))) return [];
   const rows = await db
     .select({ id: s.idea.id, title: s.idea.title, status: s.idea.stage })
     .from(s.idea)
@@ -75,6 +77,7 @@ export async function validateRef(
   } else if (kind === "asset") {
     await getAsset(ctx, recordId.parse(id), archived);
   } else {
+    if (!(await isAreaOn(ctx.db, "ideas"))) throw areaDisabled("ideas");
     recordId.parse(id);
     if (!(await ideaNodes(ctx.db)).some((row) => row.id === ref))
       validation("This idea is unavailable.");

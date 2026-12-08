@@ -21,10 +21,15 @@ pub fn view(state: &State, data: &crate::Snapshot, show_title: bool) -> El {
         let id = area.id.clone();
         let name = area.name.clone();
         let enabled = !area.enabled;
+        let description = if show_title {
+            format!("{}\n{}", area.description, area.hides)
+        } else {
+            area.description.clone()
+        };
         section = section.child(super::settings::toggle(
             &format!("area-{id}"),
             &area.name,
-            &format!("{}\n{}", area.description, area.hides),
+            &description,
             area.enabled,
             move |state, tx| {
                 state.submit(Edit::Area(id.clone(), name.clone(), enabled), Submitted::None, tx);
@@ -33,7 +38,6 @@ pub fn view(state: &State, data: &crate::Snapshot, show_title: bool) -> El {
     }
     section
 }
-
 
 fn setup_path(state: &State) -> Option<std::path::PathBuf> {
     let owner = &state.model.data.as_ref()?.me;
@@ -49,19 +53,19 @@ pub fn remember_setup(state: &State) {
     }
 }
 
-impl State {
-    pub fn offer_area_setup(&mut self, tx: &mut Tx) {
-        let Some(data) = self.model.data.as_ref() else { return };
-        if data.me.role != "owner" || data.areas.is_empty() || !data.tasks.is_empty()
-            || !data.done.is_empty() || !data.projects.is_empty()
-            || setup_path(self).is_none_or(|path| path.exists())
-        {
-            return;
-        }
-        self.open_settings(tx);
-        if let Some(settings) = &mut self.settings {
+pub fn setup_link(state: &State) -> Option<El> {
+    let data = state.model.data.as_ref()?;
+    if data.me.role != "owner" || data.areas.is_empty() || !data.tasks.is_empty()
+        || !data.done.is_empty() || !data.projects.is_empty()
+        || setup_path(state).is_none_or(|path| path.exists())
+    {
+        return None;
+    }
+    Some(ghost("area-setup", "Bereiche anpassen", None, |state, tx| {
+        state.open_settings(tx);
+        if let Some(settings) = &mut state.settings {
             settings.choose_areas = true;
         }
         tx.focus("area-time", true);
-    }
+    }))
 }

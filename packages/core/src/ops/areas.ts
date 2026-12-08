@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { areaDefinitions, areaIds } from "../area-definitions.ts";
-import { readAreas } from "../areas.ts";
+import { assertAreaCanChange, readAreas } from "../areas.ts";
 import { workspaceArea } from "../db/schema.ts";
 import { defineOp } from "./define.ts";
 import { owner } from "./fields.ts";
@@ -37,8 +37,10 @@ const set = defineOp({
       .from(workspaceArea)
       .where(eq(workspaceArea.area, area));
     if (!before) throw new Error(`Missing workspace area row: ${area}`);
-    if (before.enabled !== enabled)
+    if (before.enabled !== enabled) {
+      await assertAreaCanChange(ctx.db, area, enabled);
       await ctx.audit.update("workspace_area", before, { enabled });
+    }
     return { area, enabled };
   },
 });

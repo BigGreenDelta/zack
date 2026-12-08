@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { opQuery } from "../lib/api";
 import { Areas } from "../settings/Areas";
+import { Dialog } from "../ui/Dialog";
 import { StateRing } from "../ui/StateRing";
 import { useAreaOn } from "./areas";
 import { useActors, useMe, useProjects } from "./data";
@@ -82,6 +83,7 @@ export function FirstSteps() {
   const newTask = useNewTask();
   const me = useMe();
   // Read after mount: the server render cannot see this browser's storage.
+  const [areaChoice, setAreaChoice] = useState(false);
   const [saved, setSaved] = useState<Saved | null>(null);
   useEffect(() => setSaved(load(me.id)), [me.id]);
   const live = {
@@ -142,15 +144,31 @@ export function FirstSteps() {
         heute vorhast, steht auf dieser Seite.
       </p>
       {chooseAreas && (
-        <div className="mt-4 border-y border-line py-3">
-          <Areas
-            done={() => {
-              const next = { ...saved, areasDone: true };
-              save(me.id, next);
-              setSaved(next);
-            }}
-          />
-        </div>
+        <>
+          <button
+            type="button"
+            className={`mt-2 text-meta ${linkClass}`}
+            onClick={() => setAreaChoice(true)}
+          >
+            Bereiche anpassen
+          </button>
+          <Dialog
+            open={areaChoice}
+            onOpenChange={setAreaChoice}
+            title="Was braucht ihr?"
+          >
+            <div className="px-6 pt-2 pb-5">
+              <Areas
+                done={() => {
+                  const next = { ...saved, areasDone: true };
+                  save(me.id, next);
+                  setSaved(next);
+                  setAreaChoice(false);
+                }}
+              />
+            </div>
+          </Dialog>
+        </>
       )}
       <ol className="mt-2 flex flex-col">
         <Step done={steps.project} title="Ein Projekt anlegen">

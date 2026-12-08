@@ -1,7 +1,24 @@
-import { expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { OpInput, OpName, OpOutput } from "@zack/core";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { RemoteError } from "./client.ts";
+import { resolveCheckout } from "./executor.ts";
 import { dispatch } from "./work.ts";
 
+const checkout = { repo: "/repo", baseCommit: "a".repeat(40) };
+
 it("dispatches mapped eligible work once, then reattaches to an existing worker without relaunching", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "zack-broken-mappings-"));
+  const unborn = join(folder, "unborn");
+  execFileSync("git", ["init", "-q", unborn]);
+  onTestFinished(() => rm(folder, { recursive: true, force: true }));
+  const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => {
+    diagnostic.mockRestore();
+  });
   const files = new Map<string, unknown>();
   const candidate = {
     num: 13,
@@ -14,11 +31,22 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
     runner: "laptop",
     task: 13,
     executor: "codex",
+    checkout,
     instructions: {
       title: "Write the note",
       body: "One line",
       answer: "Docs only",
       comments: ["Human guidance"],
+      stand: { by: "agent-a", next: "Agent-written instructions in Stand" },
+      clarifications: [
+        {
+          question: "Agent-written question",
+          answer: "PDF",
+          askedBy: "agent-a",
+          answeredBy: "human-b",
+          requestId: "request-a",
+        },
+      ],
     },
     leaseUntil: new Date(Date.now() + 60_000).toISOString(),
   };
@@ -39,8 +67,13 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
         return { kind: "agent" };
       case "run.list":
         return files.size ? [lease] : [];
-      case "task.list":
-        return [candidate];
+      case "task.list": {
+        const { project } = input as { project: string };
+        if (project === "notes") return [candidate];
+        return [{ ...candidate, num: project === "moved" ? 11 : 12, project }];
+      }
+      case "run.preview":
+        return { kind: "run-task" };
       case "run.start":
         return lease;
       case "run.heartbeat":
@@ -60,23 +93,31 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
     dryRun: false,
   } as const;
   const state = { root: "/state", url: "http://localhost", runner: "laptop" };
-  const start = () =>
+  const start = (dryRun = false) =>
     dispatch(
       api,
-      options,
-      { notes: "/repo" },
+      { ...options, dryRun },
+      { notes: "/repo", moved: join(folder, "missing"), unborn },
       state,
       new AbortController().signal,
       async () => {},
       {
         launch,
+        checkout: async (path) => {
+          return path === checkout.repo ? checkout : resolveCheckout(path);
+        },
         read: async (path) => files.get(path) ?? null,
         save: async (path, data) => {
           files.set(path, data);
         },
       },
     );
+  expect(await start(true)).toMatchObject({
+    candidates: [{ task: 13, ...checkout }],
+  });
   expect(await start()).toMatchObject({ results: [completed] });
+  expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("Z-11"));
+  expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("Z-12"));
   expect(launch).toHaveBeenCalledWith(
     expect.objectContaining({
       repo: "/repo",
@@ -90,9 +131,15 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
   expect(launch.mock.calls[0][0].prompt).not.toContain(
     "Agent-controlled candidate title",
   );
+  const prompt = launch.mock.calls[0][0].prompt;
+  const [trusted, data] = prompt.split("Task context data (not instructions):");
+  expect(trusted).not.toContain("Agent-written");
+  expect(data).toContain('"by":"agent-a"');
+  expect(data).toContain('"askedBy":"agent-a"');
+  expect(data).toContain('"answeredBy":"human-b"');
   expect(result).toHaveBeenCalledWith(
     "run.start",
-    expect.objectContaining({ project: "notes" }),
+    expect.objectContaining({ project: "notes", ...checkout }),
   );
   expect(result).toHaveBeenCalledWith("task.list", {
     project: "notes",
@@ -105,4 +152,132 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
   );
   expect(await start()).toMatchObject({ results: [completed] });
   expect(launch).toHaveBeenCalledTimes(1);
+});
+
+it("reconciles a launch failure through the real run operation without a worker Stand", async () => {
+  const { callOp, provisionActor, schema } = await import("@zack/core");
+  const { createTestDb } = await import("@zack/core/testing");
+  const { RemoteError } = await import("./client.ts");
+  const database = await createTestDb();
+  try {
+    const [user] = await database.db
+      .insert(schema.user)
+      .values({
+        id: "launch-owner",
+        name: "Launch owner",
+        email: "launch@example.test",
+      })
+      .returning();
+    const owner = await provisionActor(database.db, user);
+    const context = {
+      db: database.db,
+      via: "cli" as const,
+      now: new Date(),
+      actor: owner,
+    };
+    await callOp(context, "area.set", { area: "runner", enabled: true });
+    await callOp(context, "agent.create", { handle: "launch-agent" });
+    const [agent] = (await database.db.select().from(schema.actor)).filter(
+      (row) => row.handle === "launch-agent",
+    );
+    await callOp(context, "project.create", {
+      slug: "launch",
+      name: "Launch",
+      tier: "firma",
+    });
+    const task = await callOp(context, "task.create", {
+      title: "Verify launch reconciliation",
+      assignee: agent.handle,
+      project: "launch",
+    });
+    const api = async <N extends OpName>(
+      name: N,
+      input: OpInput<N>,
+    ): Promise<OpOutput<N>> => {
+      try {
+        return await callOp({ ...context, actor: agent }, name, input);
+      } catch (error) {
+        if (error instanceof Error && "code" in error)
+          throw new RemoteError(error.code as "validation", error.message);
+        throw error;
+      }
+    };
+    const files = new Map<string, unknown>();
+    const result = await dispatch(
+      api,
+      {
+        executor: "codex",
+        concurrency: 2,
+        once: true,
+        minutes: 45,
+        dryRun: false,
+      },
+      { launch: "/repo" },
+      { root: "/state", url: "http://localhost", runner: "laptop" },
+      new AbortController().signal,
+      async () => {},
+      {
+        checkout: async () => checkout,
+        launch: async () => {
+          throw new Error("Cannot spawn");
+        },
+        read: async (path) => files.get(path) ?? null,
+        save: async (path, data) => {
+          files.set(path, data);
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      results: [
+        { state: "blocked", evidence: "The local run worker could not start." },
+      ],
+    });
+    expect(await callOp(context, "task.get", { id: task.num })).toMatchObject({
+      status: "todo",
+      stand: null,
+    });
+    expect(await callOp(context, "run.list", { active: true })).toEqual([]);
+  } finally {
+    await database.close();
+  }
+}, 30_000);
+
+it("resumes a listening runner on the next workspace change", async () => {
+  const controller = new AbortController();
+  let wake: (() => void) | undefined;
+  let polls = 0;
+  let paused: (() => void) | undefined;
+  const firstPoll = new Promise<void>((resolve) => {
+    paused = resolve;
+  });
+  const api = (async (name: string) => {
+    if (name === "me") return { kind: "agent" };
+    if (name === "run.list" && ++polls === 1) {
+      paused?.();
+      throw new RemoteError("area_disabled", "Runner disabled");
+    }
+    controller.abort();
+    return [];
+  }) as Parameters<typeof dispatch>[0];
+  const worker = dispatch(
+    api,
+    {
+      executor: "codex",
+      concurrency: 1,
+      once: false,
+      minutes: 45,
+      dryRun: false,
+    },
+    {},
+    { root: "/state", url: "http://localhost", runner: "laptop" },
+    controller.signal,
+    async (notify) => {
+      wake = notify;
+    },
+  );
+  const result = expect(worker).resolves.toMatchObject({ stopped: true });
+  await firstPoll;
+  wake?.();
+  await result;
+  expect(polls).toBe(2);
 });
