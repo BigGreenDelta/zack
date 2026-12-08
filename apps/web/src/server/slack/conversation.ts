@@ -607,17 +607,27 @@ async function requestText(lookup: Lookup, payload: TurnPayload) {
     if (handles.has(id) || id === payload.botUser) continue;
     const { actor } = await lookup(id).catch(() => ({ actor: undefined }));
     // Someone outside Zack stays unresolved; the marker never matches a handle.
-    // Blanks around it: a mention glued to a word ("für<@U1>") stays a mention.
-    handles.set(id, actor ? ` @${actor.handle} ` : ` ${unresolvedMention} `);
+    handles.set(id, actor ? `@${actor.handle}` : unresolvedMention);
   }
+  // A blank only where a token touches other text ("für<@U1>", "<link>—fertig"),
+  // so it keeps its edges; whitespace the person typed stays as it is.
+  const apart = (token: string, at: number, whole: string) =>
+    `${at > 0 && /\S/.test(whole[at - 1]) ? " " : ""}${token}${
+      /\S/.test(whole[at + token.length] ?? " ") ? " " : ""
+    }`;
   const text = readable(
     payload.text
       .replace(/<#[A-Z0-9]+(?:\|[^>]*)?>/g, "#kanal")
+      .replace(/<@[A-Z0-9]+(?:\|[^>]*)?>/g, apart)
       // A link names a task by where it leads, never by its label.
-      .replace(/<(https?:[^>|]+)\|[^>]*z-\d[^>]*>/gi, "<$1>"),
+      .replace(
+        /<(https?:[^>|]+)\|[^>]*z-\d[^>]*>/gi,
+        (token, url: string, at: number, whole: string) =>
+          apart(token, at, whole).replace(token, () => `<${url}>`),
+      ),
     handles,
     payload.botUser,
-  ).replace(/[ \t]{2,}/g, " ");
+  );
   if (text) return text;
   return payload.files?.length
     ? "Mach aus dem Anhang Aufgaben."
