@@ -5,10 +5,7 @@ import * as s from "../db/schema.ts";
 import { conflict, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
-import {
-  projectDependencies,
-  projectDependencyCounts,
-} from "../ops/delete-portfolio.ts";
+import { projectDependencies } from "../ops/delete-portfolio.ts";
 import { blocked, counted, dryRun } from "../ops/deletion.ts";
 import {
   actorRef,
@@ -753,9 +750,9 @@ async function importedMasterInUse(ctx: RunContext, change: s.Change) {
   }
   if (entity === "project")
     return Boolean(
-      projectDependencyCounts(
+      Object.values(
         await projectDependencies(ctx, [id], [`project:${change.after?.slug}`]),
-      ).length ||
+      ).some((rows) => rows.length) ||
         (await db.query.project.findFirst({
           where: eq(s.project.parentId, id),
         })) ||
