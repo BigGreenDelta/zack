@@ -1,0 +1,96 @@
+import type { ChainedCommands, Editor } from "@tiptap/core";
+
+/** A block type people can turn text into ("Umwandeln in"). */
+export type BlockType = {
+  id: string;
+  label: string;
+  /** Tiptap key notation, shown in tooltips (`Mod-Alt-1`). */
+  keys?: string;
+  glyph: string;
+  active: (editor: Editor) => boolean;
+  apply: (chain: ChainedCommands) => ChainedCommands;
+};
+
+export const blockTypes: BlockType[] = [
+  {
+    id: "paragraph",
+    label: "Text",
+    keys: "Mod-Alt-0",
+    glyph: "¶",
+    active: (e) =>
+      e.isActive("paragraph") &&
+      !e.isActive("bulletList") &&
+      !e.isActive("orderedList") &&
+      !e.isActive("taskList") &&
+      !e.isActive("blockquote") &&
+      !e.isActive("callout"),
+    apply: (c) => c.clearNodes().setParagraph(),
+  },
+  ...([1, 2, 3] as const).map(
+    (level): BlockType => ({
+      id: `h${level}`,
+      label: `Überschrift ${level}`,
+      keys: `Mod-Alt-${level}`,
+      glyph: `H${level}`,
+      active: (e) => e.isActive("heading", { level }),
+      apply: (c) => c.clearNodes().setHeading({ level }),
+    }),
+  ),
+  {
+    id: "bulletList",
+    label: "Liste",
+    keys: "Mod-Shift-8",
+    glyph: "•",
+    active: (e) => e.isActive("bulletList"),
+    apply: (c) => c.clearNodes().toggleBulletList(),
+  },
+  {
+    id: "orderedList",
+    label: "Nummerierte Liste",
+    keys: "Mod-Shift-7",
+    glyph: "1.",
+    active: (e) => e.isActive("orderedList"),
+    apply: (c) => c.clearNodes().toggleOrderedList(),
+  },
+  {
+    id: "taskList",
+    label: "Checkliste",
+    keys: "Mod-Shift-9",
+    glyph: "☐",
+    active: (e) => e.isActive("taskList"),
+    apply: (c) => c.clearNodes().toggleTaskList(),
+  },
+  {
+    id: "blockquote",
+    label: "Zitat",
+    keys: "Mod-Shift-b",
+    glyph: "❝",
+    active: (e) => e.isActive("blockquote"),
+    apply: (c) => c.clearNodes().toggleBlockquote(),
+  },
+  {
+    id: "codeBlock",
+    label: "Code-Block",
+    keys: "Mod-Alt-c",
+    glyph: "{}",
+    active: (e) => e.isActive("codeBlock"),
+    apply: (c) => c.clearNodes().toggleCodeBlock(),
+  },
+];
+
+/** The current block type, for the "Text ▾" button. */
+export function currentBlock(editor: Editor) {
+  return blockTypes.find((type) => type.active(editor)) ?? blockTypes[0];
+}
+
+/** `Mod-Shift-8` as key caps for this platform (`⌘ ⇧ 8` / `Ctrl Shift 8`). */
+export function keyCaps(keys: string, mac: boolean) {
+  const names: Record<string, [string, string]> = {
+    Mod: ["⌘", "Ctrl"],
+    Shift: ["⇧", "Shift"],
+    Alt: ["⌥", "Alt"],
+  };
+  return keys
+    .split("-")
+    .map((part) => names[part]?.[mac ? 0 : 1] ?? part.toUpperCase());
+}

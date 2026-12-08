@@ -1,4 +1,8 @@
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
+import { acceptsThinking } from "../ai/models.ts";
+import { aiProvider } from "../ai/provider.ts";
+import { type AiContext, callModel } from "../ai/run.ts";
+import type { Db } from "../db/index.ts";
 
 export type AgentToolSpec = {
   name: string;
@@ -36,24 +40,13 @@ export interface AgentModel {
   ): Promise<AgentModelReply>;
 }
 
-export const defaultAgentModel = "claude-sonnet-5-5";
-
-export class AnthropicAgentModel implements AgentModel {
-  private client: Anthropic;
-  constructor(
-    apiKey: string,
-    readonly model = defaultAgentModel,
-    fetch?: typeof globalThis.fetch,
-  ) {
-    // The SDK retries 429/5xx with backoff; the caller's job retry covers the rest.
-    this.client = new Anthropic({
-      apiKey,
-      timeout: 90_000,
-      maxRetries: 2,
-      logLevel: "off",
-      fetch,
-    });
-  }
+/**
+ * The Slack agent's model: job "agent.chat" of the AI module, so the model
+ * follows its tier, every step is booked against the monthly budget and a
+ * provider problem becomes one German sentence (AiUnavailable).
+ */
+export class AiAgentModel implements AgentModel {
+  constructor(private ai: AiContext) {}
 
   async respond(request: AgentModelRequest, signal?: AbortSignal) {
     const messages = structuredClone(request.messages);
@@ -63,9 +56,10 @@ export class AnthropicAgentModel implements AgentModel {
       const block = last.content.at(-1) as { cache_control?: unknown };
       block.cache_control = { type: "ephemeral" };
     }
-    const reply = await this.client.messages.create(
-      {
-        model: this.model,
+    const { reply } = await callModel(
+      { ...this.ai, signal },
+      "agent.chat",
+      (model) => ({
         max_tokens: request.maxTokens,
         // The frozen system prompt and the tool list form the cached prefix.
         system: [
@@ -78,15 +72,13 @@ export class AnthropicAgentModel implements AgentModel {
         tools: request.tools as Anthropic.Tool[],
         tool_choice:
           request.toolChoice === "none" ? { type: "none" } : { type: "auto" },
-        // Chat answers from tool results need no extended thinking. Sonnet 5.5
-        // turns it off with between_tools; other models keep their default.
-        ...(this.model.startsWith("claude-sonnet-5-5")
+        // Chat answers from tool results need no extended thinking where the
+        // model can turn it off; other models keep their default.
+        ...(acceptsThinking(model, "between_tools")
           ? { thinking: { type: "between_tools" as const } }
           : {}),
-        output_config: { effort: "low" },
         messages,
-      },
-      { signal },
+      }),
     );
     return {
       content: reply.content.filter((block): block is AgentReplyBlock =>
@@ -113,11 +105,7 @@ export class FakeAgentModel implements AgentModel {
   }
 }
 
-export function createAgentModel(env: NodeJS.ProcessEnv) {
-  return env.ANTHROPIC_API_KEY
-    ? new AnthropicAgentModel(
-        env.ANTHROPIC_API_KEY,
-        env.ZACK_AGENT_MODEL || defaultAgentModel,
-      )
-    : undefined;
+export function createAgentModel(db: Db, env: NodeJS.ProcessEnv = process.env) {
+  const provider = aiProvider(env);
+  return provider ? new AiAgentModel({ db, provider }) : undefined;
 }

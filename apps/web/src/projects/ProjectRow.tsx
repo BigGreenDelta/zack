@@ -7,7 +7,7 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconArchive, IconMore, IconPencil, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
-import { StandSnippet } from "./Stand";
+import { StandInline } from "./Stand";
 
 /** Open tasks of a product per side; the focus side reads brighter. */
 function SideSplit({
@@ -109,7 +109,7 @@ export const ProjectRow = memo(function ProjectRow({
             </span>
           )}
         </div>
-        <StandSnippet project={project} />
+        <StandInline project={project} tabIndex={selected ? 0 : -1} />
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {product ? (

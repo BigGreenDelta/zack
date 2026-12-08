@@ -13,5 +13,11 @@ export const Route = createFileRoute("/_app/wiki/")({
 
 function WikiIndex() {
   const { neu } = Route.useSearch();
-  return <WikiLayout>{() => <WikiHome requested={neu === true} />}</WikiLayout>;
+  return (
+    <WikiLayout>
+      {(treeButton) => (
+        <WikiHome requested={neu === true} treeButton={treeButton} />
+      )}
+    </WikiLayout>
+  );
 }

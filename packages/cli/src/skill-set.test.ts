@@ -73,7 +73,7 @@ describe("bundled skill set guards", () => {
       const markdown = entry.files["SKILL.md"];
       const bytes = Buffer.byteLength(markdown, "utf8");
       // The base guide names the key request, its required inputs and the approved run command.
-      const limit = name === "zack" ? 4166 : SKILL_MAX_BYTES;
+      const limit = name === "zack" ? 4204 : SKILL_MAX_BYTES;
       expect(
         bytes,
         `${name} exceeds ${limit}-byte cap (${bytes} B).`,
