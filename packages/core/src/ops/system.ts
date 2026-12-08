@@ -11,7 +11,6 @@ import {
   lt,
   lte,
   ne,
-  not,
   notInArray,
   or,
   sql,
@@ -54,14 +53,14 @@ import {
 } from "./tasks.ts";
 
 const primeCheckpoint = "prime.checkpoint";
-const openRoundBallot = and(
-  eq(s.event.entity, "idea_round_vote"),
-  sql`exists (
+const notOpenRoundBallot = sql`not (
+  ${s.event.entity} = 'idea_round_vote'
+  and exists (
     select 1 from ${s.ideaRound}
     where ${s.ideaRound.closedAt} is null
       and ${s.ideaRound.id}::text = coalesce(${s.event.after}->>'roundId', ${s.event.before}->>'roundId')
-  )`,
-);
+  )
+)`;
 const prime = defineOp({
   name: "prime",
   summary: "Load my work, project context and writing rules.",
@@ -119,7 +118,7 @@ const prime = defineOp({
             recent || undefined,
             lte(s.event.at, at),
             ne(s.event.op, primeCheckpoint),
-            not(openRoundBallot),
+            notOpenRoundBallot,
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -174,7 +173,7 @@ const prime = defineOp({
             and(
               eq(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
-              not(openRoundBallot),
+              notOpenRoundBallot,
             ),
           ),
         db
@@ -459,7 +458,7 @@ const historyList = defineOp({
       .where(
         and(
           ne(s.event.op, primeCheckpoint),
-          not(openRoundBallot),
+          notOpenRoundBallot,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
