@@ -99,13 +99,13 @@ export function visibleInboxRecord(
         ),
     visibleSuggestion
       ? sql`not exists (select 1 from ${suggestion}
-        where ${suggestion.id} = ${field("portfolioSuggestionId")}::uuid
+        where ${suggestion.id} = (${field("portfolioSuggestionId")})::uuid
           and not (${visibleSuggestion}))`
       : undefined,
     areas.runner
       ? undefined
       : sql`not exists (select 1 from ${s.request}
-        where ${s.request.id} = ${field("requestId")}::uuid and not (${coreRequest()}))`,
+        where ${s.request.id} = (${field("requestId")})::uuid and not (${coreRequest()}))`,
   );
 }
 
