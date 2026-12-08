@@ -436,23 +436,53 @@ fn row_entry(state: &State, data: &Snapshot, entry: &TimelineEntry, date: Option
         .or(state.model.project.as_deref()).unwrap_or_default());
     let title = entry.title.clone();
     let task = entry.task;
-    let action = super::context::with_menu(action, move |state| {
-        use super::context::{Item, references};
-        let mut items = vec![Item::new(if expanded { "Details schließen" } else { "Details öffnen" }, expand.clone())];
-        if let Some(num) = task {
-            items.push(Item::new(format!("Z-{num} öffnen"), move |s, tx| s.open_task(num, tx)));
-        }
-        items.extend(references(id.clone(), path.clone()));
-        if state.pending.is_none() {
-            let id = id.clone();
-            let title = title.clone();
-            items.push(Item::new("Entfernen", move |s, tx| s.submit(
-                Edit::RemoveTimeline(id.clone()), Submitted::Project(Action::TimelineRemoved(title.clone())), tx,
-            )).danger());
-        }
-        items
-    });
-    col().w_full().child(action).children(expanded.then(|| detail(state, data, entry, kind)))
+    let live_id = id.clone();
+    let action = super::context::with_checked_menu(
+        action,
+        move |s| {
+            s.timeline
+                .entries
+                .as_ref()
+                .and_then(|entries| entries.as_ref().ok())
+                .is_some_and(|entries| entries.iter().any(|entry| entry.id == live_id))
+        },
+        move |state| {
+            use super::context::{Item, references};
+            let mut items = vec![Item::new(
+                if expanded {
+                    "Details schließen"
+                } else {
+                    "Details öffnen"
+                },
+                expand.clone(),
+            )];
+            if let Some(num) = task {
+                items.push(Item::new(format!("Z-{num} öffnen"), move |s, tx| {
+                    s.open_task(num, tx)
+                }));
+            }
+            items.extend(references(id.clone(), path.clone()));
+            if state.pending.is_none() {
+                let id = id.clone();
+                let title = title.clone();
+                items.push(
+                    Item::new("Entfernen", move |s, tx| {
+                        s.submit(
+                            Edit::RemoveTimeline(id.clone()),
+                            Submitted::Project(Action::TimelineRemoved(title.clone())),
+                            tx,
+                        )
+                    })
+                    .danger(),
+                );
+            }
+            items
+        },
+    );
+    col()
+        .w_full()
+        .child(action)
+        .children(expanded.then(|| detail(state, data, entry, kind)))
 }
 
 fn gap(newer: DateTime<Utc>, older: DateTime<Utc>, zoom: u8, hidden: usize) -> Option<El> {

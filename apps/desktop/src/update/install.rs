@@ -1,7 +1,7 @@
 //! Prepare a replacement beside the installed app so the final moves stay on one filesystem.
 use super::{
-    VERSION,
-    feed::{Error, Feed, Release},
+    FEED_KEY, FEED_URL, VERSION,
+    feed::{self, Error, Feed, Release},
 };
 use std::{
     env, fs,
@@ -12,6 +12,8 @@ use std::{
 };
 use tempfile::{Builder, TempDir};
 
+const ARCHIVE: &str = "release.archive";
+const METADATA: &str = "release.json";
 const READY: &str = "ready";
 const RESUME: &str = "resume.json";
 const BACKUP: &str = "previous";
@@ -29,6 +31,7 @@ const HELPER: &str = if cfg!(windows) {
 };
 
 pub(super) struct Staged {
+    pub version: String,
     dir: TempDir,
     executable: PathBuf,
     target: PathBuf,
@@ -134,16 +137,10 @@ pub(super) fn stage(feed: &Feed, release: &Release) -> Result<Option<Staged>, Er
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
         Err(_) => return Err(Error::Install),
     };
-    let archive = dir.path().join(if bundle() {
-        "release.zip"
-    } else {
-        "release.archive"
-    });
-    feed.download(release, &archive)?;
-    unpack(&archive, dir.path()).map_err(|_| Error::Install)?;
-    fs::remove_file(archive).map_err(|_| Error::Install)?;
-    fs::copy(&exe, dir.path().join(HELPER)).map_err(|_| Error::Install)?;
+    feed.download(release, &dir.path().join(ARCHIVE))?;
+    fs::write(dir.path().join(METADATA), &release.metadata).map_err(|_| Error::Install)?;
     Ok(Some(Staged {
+        version: release.version.clone(),
         dir,
         executable: exe,
         target,
@@ -151,27 +148,29 @@ pub(super) fn stage(feed: &Feed, release: &Release) -> Result<Option<Staged>, Er
 }
 
 /// The old process keeps the pipe open until its event loop and single-instance server exit.
-pub(super) fn handoff(
-    staged: Staged,
-    expected: &str,
-    resume: &super::Resume,
-) -> io::Result<ChildStdin> {
-    let dir = staged.dir.path();
+pub(super) fn handoff(staged: Staged, resume: &super::Resume) -> io::Result<ChildStdin> {
+    let handoff = Builder::new()
+        .prefix(".zack-update-")
+        .tempdir_in(staged.target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let dir = handoff.path();
+    fs::rename(staged.dir.path().join(ARCHIVE), dir.join(ARCHIVE))?;
+    fs::rename(staged.dir.path().join(METADATA), dir.join(METADATA))?;
+    fs::copy(&staged.executable, dir.join(HELPER))?;
     let mut file = fs::File::create(dir.join(RESUME))?;
     serde_json::to_writer(&mut file, resume)?;
     file.sync_all()?;
-    fs::write(dir.join("expected"), expected)?;
     let mut child = Command::new(dir.join(HELPER))
         .arg("--finish-update")
         .arg(&staged.executable)
         .arg(&staged.target)
+        .arg(&staged.version)
         .stdin(Stdio::piped())
         .spawn()?;
     let pipe = child
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("update helper has no input pipe"))?;
-    let _ = staged.dir.keep();
+    let _ = handoff.keep();
     Ok(pipe)
 }
 
@@ -213,39 +212,6 @@ fn rollback(source: &Path, installed: &Path, backup: &Path) -> io::Result<()> {
     move_with_retry(backup, installed)
 }
 
-#[cfg(test)]
-pub(super) fn test_round_trip(root: &Path, download: &Path) {
-    let source = root.join("staged");
-    let target = root.join("installed");
-    let backup = root.join(BACKUP);
-    let place = |path: &Path| {
-        if bundle() {
-            fs::create_dir(path).unwrap();
-            path.join("data")
-        } else {
-            path.to_owned()
-        }
-    };
-    fs::copy(download, place(&source)).unwrap();
-    fs::write(place(&target), b"previous").unwrap();
-    swap(&source, &target, &backup).unwrap();
-    let contents = |path: &Path| {
-        fs::read(if bundle() {
-            path.join("data")
-        } else {
-            path.to_owned()
-        })
-        .unwrap()
-    };
-    assert_eq!(contents(&target), fs::read(download).unwrap());
-    assert_eq!(
-        contents(if bundle() { &source } else { &backup }),
-        b"previous"
-    );
-    rollback(&source, &target, &backup).unwrap();
-    assert_eq!(contents(&target), b"previous");
-}
-
 fn wait_for_start(child: &mut Child, ready: &Path, expected: &str) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -266,7 +232,7 @@ fn launch(exe: &Path, dir: &Path) -> io::Result<Child> {
         .spawn()
 }
 
-pub(super) fn finish(exe: &Path, installed: &Path) -> io::Result<()> {
+pub(super) fn finish(exe: &Path, installed: &Path, expected: &str) -> io::Result<()> {
     let helper = fs::canonicalize(env::current_exe()?)?;
     let dir = helper.parent().ok_or(io::ErrorKind::InvalidInput)?;
     if target(exe).as_deref() != Some(installed)
@@ -286,19 +252,24 @@ pub(super) fn finish(exe: &Path, installed: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let previous = dir.join(BACKUP);
-    let next = candidate(dir);
-    let expected = fs::read_to_string(dir.join("expected"))?;
-    match swap(&next, installed, &previous) {
-        Ok(()) => {
+    match prepare_replacement(dir, expected).and_then(|prepared| {
+        let next = candidate(prepared.path());
+        swap(&next, installed, &previous)?;
+        Ok((prepared, next))
+    }) {
+        Ok((prepared, next)) => {
             if let Ok(mut child) = launch(exe, dir) {
-                if wait_for_start(&mut child, &dir.join(READY), &expected).is_ok() {
+                if wait_for_start(&mut child, &dir.join(READY), expected).is_ok() {
                     fs::write(dir.join(FINISHED), [])?;
                     return Ok(());
                 }
                 let _ = child.kill();
                 child.wait()?;
             }
-            rollback(&next, installed, &previous)?;
+            if let Err(error) = rollback(&next, installed, &previous) {
+                let _ = prepared.keep();
+                return Err(error);
+            }
         }
         Err(error) if !installed.exists() => return Err(error),
         Err(_) => {}
@@ -307,6 +278,33 @@ pub(super) fn finish(exe: &Path, installed: &Path) -> io::Result<()> {
     fs::write(dir.join(FINISHED), [])?;
     launch(exe, dir)?;
     Ok(())
+}
+
+fn prepare_replacement(dir: &Path, expected: &str) -> io::Result<TempDir> {
+    let verified = || {
+        let feed = Feed::new(
+            FEED_URL.ok_or(Error::Feed)?,
+            FEED_KEY.ok_or(Error::Signature)?,
+        )?;
+        let platform = feed::platform().ok_or(Error::Feed)?;
+        let metadata = feed::read_metadata(&dir.join(METADATA))?;
+        let release = feed
+            .validate(metadata, VERSION, platform)?
+            .filter(|release| release.version == expected)
+            .ok_or(Error::Signature)?;
+        let prepared = Builder::new()
+            .prefix("verified-")
+            .tempdir_in(dir)
+            .map_err(|_| Error::Install)?;
+        let archive = prepared.path().join("verified.archive");
+        release.copy_verified(
+            fs::File::open(dir.join(ARCHIVE)).map_err(|_| Error::Download)?,
+            &archive,
+        )?;
+        unpack(&archive, prepared.path()).map_err(|_| Error::Install)?;
+        Ok(prepared)
+    };
+    verified().map_err(|error: Error| io::Error::other(error.message()))
 }
 
 fn is_stage(path: &Path) -> bool {

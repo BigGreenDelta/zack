@@ -44,6 +44,32 @@ pub(super) fn with_menu(element: El, items: impl Fn(&State) -> Vec<Item> + 'stat
     })
 }
 
+pub(super) fn with_checked_menu(
+    element: El,
+    valid: impl Fn(&State) -> bool + 'static,
+    items: impl Fn(&State) -> Vec<Item> + 'static,
+) -> El {
+    let valid = Rc::new(valid);
+    with_menu(element, move |state| {
+        if !valid(state) {
+            return Vec::new();
+        }
+        items(state)
+            .into_iter()
+            .map(|mut item| {
+                let valid = valid.clone();
+                let run = item.run;
+                item.run = Rc::new(move |state, tx| {
+                    if valid(state) {
+                        run(state, tx);
+                    }
+                });
+                item
+            })
+            .collect()
+    })
+}
+
 pub(super) fn show(state: &mut State, position: PointerPress, items: Vec<Item>, tx: &mut Tx) {
     if items.is_empty() {
         return;
@@ -203,7 +229,7 @@ pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
     )
 }
 
-pub(super) fn references(id: String, path: String) -> [Item; 3] {
+pub(super) fn link_items(path: String) -> [Item; 2] {
     let copy_path = path.clone();
     [
         Item::new("Link kopieren", move |state, tx| {
@@ -211,12 +237,20 @@ pub(super) fn references(id: String, path: String) -> [Item; 3] {
                 tx.copy(format!("{origin}{copy_path}"));
             }
         }),
-        Item::new("ID kopieren", move |_, tx| tx.copy(id.clone())),
         Item::new("Im Browser öffnen", move |state, tx| {
             if let Some(origin) = state.origin() {
                 state.open_url(&format!("{origin}{path}"), tx);
             }
         }),
+    ]
+}
+
+pub(super) fn references(id: String, path: String) -> [Item; 3] {
+    let [copy, open] = link_items(path);
+    [
+        copy,
+        Item::new("ID kopieren", move |_, tx| tx.copy(id.clone())),
+        open,
     ]
 }
 
@@ -230,25 +264,27 @@ pub(super) fn task(element: El, task: &Task) -> El {
     task_number(element, num)
 }
 
+fn task_by_number(state: &State, num: u32) -> Option<&Task> {
+    let data = state.model.data.as_ref()?;
+    data.tasks
+        .iter()
+        .chain(&data.done)
+        .chain(&state.model.all_done)
+        .chain(
+            state
+                .lists
+                .trash
+                .as_ref()
+                .and_then(|trash| trash.as_ref().ok())
+                .into_iter()
+                .flatten(),
+        )
+        .find(|t| t.num == num)
+}
+
 pub(super) fn task_number(element: El, num: u32) -> El {
     with_menu(element, move |state| {
-        let task = state.model.data.as_ref().and_then(|data| {
-            data.tasks
-                .iter()
-                .chain(&data.done)
-                .chain(&state.model.all_done)
-                .chain(
-                    state
-                        .lists
-                        .trash
-                        .as_ref()
-                        .and_then(|trash| trash.as_ref().ok())
-                        .into_iter()
-                        .flatten(),
-                )
-                .find(|t| t.num == num)
-        });
-        task_menu(state, num, task)
+        task_menu(state, num, task_by_number(state, num))
     })
 }
 
@@ -286,10 +322,13 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
                     items.push(status("Pausieren", task, Status::Todo));
                 } else if task.status == Status::Backlog {
                     items.push(status("In Heute holen", task, Status::Todo));
-                    let task = task.clone();
-                    items.push(Item::new("Um 14 Tage verlängern", move |s, tx| {
-                        s.submit(Edit::Extend(task.clone()), Submitted::None, tx);
-                    }));
+                    if task.due_on.is_none() {
+                        items.push(Item::new("Um sieben Tage verlängern", move |s, tx| {
+                            if let Some(task) = task_by_number(s, num).cloned() {
+                                s.extend_task(task, tx);
+                            }
+                        }));
+                    }
                 } else {
                     items.push(status("Starten", task, Status::Doing));
                     items.push(status("In den Backlog", task, Status::Backlog));
@@ -306,5 +345,56 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
     }
     items.extend(references(format!("Z-{num}"), format!("/alle?t={num}")));
     items.extend(destructive);
+    if let Some(task) = task {
+        // A status-sensitive action must still belong to the same live task and state.
+        let id = Rc::new(task.id.clone());
+        let status = task.status;
+        for item in &mut items {
+            let id = id.clone();
+            let run = item.run.clone();
+            item.run = Rc::new(move |state, tx| {
+                if task_by_number(state, num)
+                    .is_some_and(|task| task.id == *id && task.status == status)
+                {
+                    run(state, tx);
+                }
+            });
+        }
+    }
     items
+}
+
+#[cfg(test)]
+#[test]
+fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card() {
+    use crate::{api::Api, mock::Mock, state::Screen};
+    let mut state = State::new();
+    let mut mock = Mock::new();
+    state.model.data = mock.snapshot().ok();
+    state.mock = Some(mock);
+    state.model.show(Screen::Inbox);
+    let id = state.card().unwrap().id.clone();
+    let items = super::inbox::context_items(&state, &id);
+    let later = items
+        .iter()
+        .position(|item| item.title == "Später")
+        .unwrap();
+    let mut tx = Tx::default();
+    show(&mut state, PointerPress { x: 0.0, y: 0.0 }, items, &mut tx);
+    let position = state
+        .model
+        .data
+        .as_ref()
+        .unwrap()
+        .inbox
+        .iter()
+        .position(|card| card.id == id)
+        .unwrap();
+    state.model.data.as_mut().unwrap().inbox.remove(position);
+    let replacement = state.card().unwrap().id.clone();
+    assert_ne!(replacement, id);
+    pick(&mut state, later, &mut tx);
+    assert_eq!(state.card().unwrap().id, replacement);
+    assert!(state.model.skipped.is_empty());
+    assert!(state.undo.is_none());
 }

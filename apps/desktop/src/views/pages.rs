@@ -186,8 +186,12 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
     }
     let _ = look;
     let id = person.id.clone();
-    super::context::with_menu(
+    let live_id = id.clone();
+    super::context::with_checked_menu(
         card.key(format!("person-{id}")).focusable(true).label(person.display()),
+        move |s| s.model.data.as_ref().is_some_and(|data| {
+            data.actors.iter().any(|actor| actor.id == live_id && !actor.agent())
+        }),
         move |_| super::context::references(id.clone(), "/team".into()).into(),
     )
 }

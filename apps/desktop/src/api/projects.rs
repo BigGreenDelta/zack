@@ -25,7 +25,10 @@ pub enum ProjectEdit {
     },
     Details { slug: String, patch: ProjectPatch },
     Archive(String),
-    Restore(String),
+    Restore {
+        id: String,
+        archived_at: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -105,16 +108,20 @@ impl Http {
                 fields["slug"] = json!(slug);
                 return self.admin_audited("project.update", fields);
             }
-            ProjectEdit::Restore(id) => {
+            ProjectEdit::Restore { id, archived_at } => {
+                let timestamp = parse_time(&archived_at)
+                    .ok_or_else(|| ApiError::local("Ungültiges Archivdatum."))?;
                 let mut before: Option<String> = None;
                 loop {
                     let mut query = json!({"entity": "project", "entityId": id, "limit": 100});
                     if let Some(cursor) = &before { query["before"] = json!(cursor); }
                     let entries: Vec<HistoryEvent> = self.call("history.list", query)?;
-                    if let Some(archive) = entries.iter().find(|event|
-                        event.op == "project.archive" && event.before["archivedAt"].is_null()
-                            && event.after["archivedAt"].is_string()
-                    ) {
+                    if let Some(archive) = entries.iter().find(|event| {
+                        event.before.is_object()
+                            && event.before["archivedAt"].is_null()
+                            && event.after["archivedAt"].as_str().and_then(parse_time)
+                                == Some(timestamp)
+                    }) {
                         self.write("history.revert", json!({"id": archive.id}))
                             .map_err(super::history::revert_error)?;
                         break;
