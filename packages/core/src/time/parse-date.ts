@@ -87,6 +87,8 @@ type LocaleVocabulary = {
   months: Readonly<Record<string, number>>;
   numbers: Readonly<Record<string, number>>;
   relativeDays: Readonly<Record<string, number>>;
+  /** Parts of a day after a relative day: "heute morgen" is this morning, not tomorrow. */
+  dayParts: readonly string[];
   labels: {
     today: string;
     tomorrow: string;
@@ -235,6 +237,16 @@ export const dateVocabulary: Record<DateLocale, LocaleVocabulary> = {
       übermorgen: 2,
       uebermorgen: 2,
     },
+    dayParts: [
+      "morgen",
+      "früh",
+      "frueh",
+      "vormittag",
+      "mittag",
+      "nachmittag",
+      "abend",
+      "nacht",
+    ],
     labels: {
       today: "Heute",
       tomorrow: "Morgen",
@@ -364,6 +376,7 @@ export const dateVocabulary: Record<DateLocale, LocaleVocabulary> = {
       today: 0,
       tomorrow: 1,
     },
+    dayParts: ["morning", "afternoon", "evening", "night"],
     labels: {
       today: "Today",
       tomorrow: "Tomorrow",
@@ -421,6 +434,9 @@ const monthToken = byLengthDesc(Object.keys(monthMap))
   .join("|");
 const numberToken = `\\d+|${byLengthDesc(Object.keys(numberWords)).join("|")}`;
 const relativeDayToken = byLengthDesc(Object.keys(relativeDayMap)).join("|");
+const dayPartToken = byLengthDesc(locales.flatMap((v) => v.dayParts)).join(
+  "|",
+);
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
@@ -570,7 +586,8 @@ function formatRecurrenceLabel(
 
 /** Mask URLs, emails and composer tokens (@/#///!) with spaces to keep UTF-16 indices intact. */
 function maskIgnored(text: string): string {
-  const chars = [...text];
+  // Code units, not code points: offsets must match String#slice (emoji are two units).
+  const chars = text.split("");
   const blank = (start: number, end: number) => {
     for (let i = start; i < end; i++) chars[i] = " ";
   };
@@ -597,14 +614,7 @@ type TimeHit = {
 function findTimes(masked: string): TimeHit[] {
   const hits: TimeHit[] = [];
   const patterns: [RegExp, (m: RegExpExecArray) => string | null][] = [
-    [
-      /(?:^|\s)((?:(?:um|at)\s+)?([01]?\d|2[0-3]):([0-5]\d)(?:\s*uhr)?)(?=$|[\s.,;!?)\]])/gi,
-      (m) => `${pad2(Number(m[2]))}:${pad2(Number(m[3]))}`,
-    ],
-    [
-      /(?:^|\s)((?:(?:um|at)\s+)?([01]?\d|2[0-3])(?:\.([0-5]\d))?\s*uhr)(?=$|[\s.,;!?)\]])/gi,
-      (m) => `${pad2(Number(m[2]))}:${pad2(m[3] ? Number(m[3]) : 0)}`,
-    ],
+    // AM/PM first, so "3:30 pm" is not claimed as 03:30 by the 24-hour form.
     [
       /(?:^|\s)((?:(?:at|um)\s+)?(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm))(?=$|[\s.,;!?)\]])/gi,
       (m) => {
@@ -615,6 +625,14 @@ function findTimes(masked: string): TimeHit[] {
         if (ap === "am" && h === 12) h = 0;
         return `${pad2(h)}:${pad2(min)}`;
       },
+    ],
+    [
+      /(?:^|\s)((?:(?:um|at)\s+)?([01]?\d|2[0-3]):([0-5]\d)(?:\s*uhr)?)(?=$|[\s.,;!?)\]])/gi,
+      (m) => `${pad2(Number(m[2]))}:${pad2(Number(m[3]))}`,
+    ],
+    [
+      /(?:^|\s)((?:(?:um|at)\s+)?([01]?\d|2[0-3])(?:\.([0-5]\d))?\s*uhr)(?=$|[\s.,;!?)\]])/gi,
+      (m) => `${pad2(Number(m[2]))}:${pad2(m[3] ? Number(m[3]) : 0)}`,
     ],
   ];
   for (const [regex, format] of patterns) {
@@ -675,7 +693,13 @@ function addCandidate(
 
 export function parseNaturalDate(
   text: string,
-  options: { now?: Date; tz?: string; locale?: DateLocale } = {},
+  options: {
+    now?: Date;
+    tz?: string;
+    locale?: DateLocale;
+    /** No match from a bare time ("um 14:00" alone does not name a day). */
+    dateOnly?: boolean;
+  } = {},
 ): ParseDateResult {
   const tz = options.tz ?? "Europe/Berlin";
   const locale: DateLocale = options.locale ?? "de";
@@ -1217,7 +1241,7 @@ export function parseNaturalDate(
     candidates,
     masked,
     new RegExp(
-      `(?:^|\\s)((?:(?:am|bis|on|by)\\s+)?(${relativeDayToken}))(?=$|[\\s.,;!?\\)\\]])`,
+      `(?:^|\\s)((?:(?:am|bis|on|by)\\s+)?(${relativeDayToken})(?:\\s+(?:${dayPartToken}))?)(?=$|[\\s.,;!?\\)\\]])`,
       "gi",
     ),
     (m) => {
@@ -1322,6 +1346,11 @@ export function parseNaturalDate(
     kept.push(candidate);
   }
   kept.sort((a, b) => b.start - a.start);
+  // "morgen oder Freitag": two different days, so suggest neither.
+  const days = new Set(
+    kept.filter((k) => k.kind === "date" && k.date).map((k) => k.date),
+  );
+  if (days.size > 1) return { cleanText: trimmed, today, tz, match: null };
   const chosen = kept[0] ?? null;
 
   if (chosen) {
@@ -1369,7 +1398,7 @@ export function parseNaturalDate(
     };
   }
 
-  const timeHit = times.at(-1);
+  const timeHit = options.dateOnly ? undefined : times.at(-1);
   if (timeHit) {
     return {
       cleanText: cleanSpan(text, timeHit.start, timeHit.end),
@@ -1400,8 +1429,14 @@ export function parseNaturalDate(
 export function datesInText(request: string, today: string): Set<string> {
   const dates = new Set<string>();
   const ref = new Date(`${today}T12:00:00Z`);
-  const parsed = parseNaturalDate(request, { now: ref, tz: "UTC" });
-  if (parsed.match?.date) dates.add(parsed.match.date);
+  // Only a named day counts: a bare time or a week must not authorize a deadline.
+  const parsed = parseNaturalDate(request, {
+    now: ref,
+    tz: "UTC",
+    dateOnly: true,
+  });
+  if (parsed.match?.kind === "date" && parsed.match.date)
+    dates.add(parsed.match.date);
   for (const [, y, m, d] of request.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g))
     dates.add(`${y}-${m}-${d}`);
   for (const [, d, m, y] of request.matchAll(
