@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -165,6 +166,13 @@ async function resolveTaskIdeaLinks(
     experimentId?: string | null;
   },
 ): Promise<{ ideaId: string | null; experimentId: string | null }> {
+  if (
+    [input.idea, input.ideaId, input.experiment, input.experimentId].some(
+      (value) => value !== undefined,
+    )
+  )
+    requireEnabled(await readAreas(ctx.db), "ideas");
+  else return current;
   const hasExplicitIdea =
     input.idea !== undefined || input.ideaId !== undefined;
   let ideaId =
@@ -395,6 +403,9 @@ export async function listTasks(
   input: z.output<typeof listInput>,
   next = false,
 ) {
+  const areas = await readAreas(ctx.db);
+  if (input.dispatchable) requireEnabled(areas, "runner");
+  if (input.idea || input.experiment) requireEnabled(areas, "ideas");
   const statuses = input.dispatchable
     ? (["todo", "doing"] as const)
     : (input.statuses ??
@@ -463,9 +474,11 @@ export async function listTasks(
     )
     .limit(input.limit ?? 100)
     .offset(input.offset ?? 0);
-  const entries = await queryEntries(ctx, {
-    taskIds: cards.map((card) => card.id),
-  });
+  const entries = areas.time
+    ? await queryEntries(ctx, {
+        taskIds: cards.map((card) => card.id),
+      })
+    : [];
   const time = new Map<string, { trackedSeconds: number; timing: string[] }>();
   for (const { entry, person } of entries) {
     if (!entry.taskId) continue;
@@ -480,6 +493,7 @@ export async function listTasks(
   }
   return cards.map((card) => ({
     ...card,
+    ...(!areas.ideas ? { idea: null, experimentId: null } : {}),
     ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
   }));
 }
@@ -545,7 +559,8 @@ export async function transition(
     });
     if (former) assigneeId = null;
   }
-  if (next === "done") await stopTaskTimer(ctx, task);
+  if (next === "done" && (await isAreaOn(ctx.db, "time")))
+    await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
     runPreference:
@@ -766,6 +781,7 @@ const get = defineOp({
   input: byId,
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
+    const areas = await readAreas(ctx.db);
     const [card] = await ctx.db
       .select({
         ...taskCardFields,
@@ -797,7 +813,9 @@ const get = defineOp({
       .innerJoin(from, eq(from.id, s.taskLink.fromId))
       .innerJoin(to, eq(to.id, s.taskLink.toId))
       .where(or(eq(s.taskLink.fromId, task.id), eq(s.taskLink.toId, task.id)));
-    const entries = await queryEntries(ctx, { taskIds: [task.id] });
+    const entries = areas.time
+      ? await queryEntries(ctx, { taskIds: [task.id] })
+      : [];
     const byActor: Record<string, number> = Object.create(null);
     const running = [];
     let seconds = 0;
@@ -838,8 +856,14 @@ const get = defineOp({
     return {
       ...task,
       ...card,
+      ...(!areas.ideas ? { idea: null, ideaId: null, experimentId: null } : {}),
+      ...(!areas.runner
+        ? { runPreference: null, uncertainRunId: null, agentDelivery: null }
+        : {}),
       links,
-      routine: routine ?? null,
+      routine: routine
+        ? { ...routine, assetId: areas.asse ? routine.assetId : null }
+        : null,
       comments,
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),

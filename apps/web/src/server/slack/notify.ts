@@ -2,6 +2,8 @@ import {
   type Actor,
   canSeeRequestTask,
   invokeOp,
+  isAreaOn,
+  requestArea,
   schema,
   taskIsRecord,
 } from "@zack/core";
@@ -12,7 +14,7 @@ import { type Block, escapeSlack, slackClient } from "./client";
 import type { SlackConfig } from "./config";
 import type { Job, Runtime } from "./conversation";
 import { createUserLookup, slackUserFor, unmappedHint } from "./identity";
-import { once, postOnce } from "./outbox";
+import { once, postOnce, RetryLater } from "./outbox";
 
 const tz = () => process.env.ZACK_TZ ?? "Europe/Berlin";
 const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
@@ -149,6 +151,8 @@ export async function runNotify(
         ))
       )
         return true;
+      const area = requestArea(row);
+      if (area && !(await isAreaOn(db, area))) throw new RetryLater(30);
       requestId = row.id;
       const [author, target] = await Promise.all([
         actorById(runtime, row.requesterId),

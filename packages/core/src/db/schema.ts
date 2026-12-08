@@ -188,6 +188,7 @@ export const entity = pgEnum("event_entity", [
   "routine",
   "routine_run",
   "removed_login",
+  "workspace_area",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -246,6 +247,13 @@ export const client = pgTable(
     check("client_rounding_minutes", sql`${t.roundingMinutes} in (0, 6, 15)`),
   ],
 );
+
+export const workspaceArea = pgTable("workspace_area", {
+  id: id(),
+  area: text("area").notNull().unique(),
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: created(),
+});
 
 export const timeSettingsId = "00000000-0000-4000-8000-000000000001";
 export const timeSettings = pgTable(

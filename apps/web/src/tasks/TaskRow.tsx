@@ -1,4 +1,5 @@
 import { memo, type ReactNode } from "react";
+import { useAreaOn } from "../shell/areas";
 import { duration } from "../time/model";
 import { TaskTimerButton } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
@@ -103,6 +104,7 @@ export const TaskRow = memo(function TaskRow({
   onHover,
   actions,
 }: TaskRowProps) {
+  const time = useAreaOn("time");
   const draft = task.status === "draft";
   const high = task.priority === "high" && !draft;
   const agentMade = creator?.kind === "agent";
@@ -115,8 +117,7 @@ export const TaskRow = memo(function TaskRow({
     agentMade ||
     task.blocker ||
     working ||
-    task.trackedSeconds > 0 ||
-    task.timing.length > 0;
+    (time && (task.trackedSeconds > 0 || task.timing.length > 0));
   const expiring =
     task.status === "backlog" && task.expiresAt
       ? daysLeft(task.expiresAt)
@@ -188,21 +189,22 @@ export const TaskRow = memo(function TaskRow({
                   <span className="truncate">{project.name}</span>
                 </span>
               )}
-              {task.trackedSeconds > 0 && (
+              {time && task.trackedSeconds > 0 && (
                 <span className="font-mono tabular-nums text-text-3">
                   {duration(task.trackedSeconds)}
                 </span>
               )}
-              {timingActors?.map((actor) => (
-                <span
-                  key={actor.id}
-                  title={`Timer läuft · ${actor.name}`}
-                  className="inline-flex items-center gap-1"
-                >
-                  <span className="size-1.5 rounded-full bg-strom" />
-                  <Avatar actor={actor} size="xs" />
-                </span>
-              ))}
+              {time &&
+                timingActors?.map((actor) => (
+                  <span
+                    key={actor.id}
+                    title={`Timer läuft · ${actor.name}`}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <span className="size-1.5 rounded-full bg-strom" />
+                    <Avatar actor={actor} size="xs" />
+                  </span>
+                ))}
               {/* The side qualifies the project: shown with it, for both
                   sides; inside a side's own column it would only repeat. */}
               {showProject && task.side && (

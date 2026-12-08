@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Actor } from "@zack/core";
 import { useId } from "react";
 import { op, opKey } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 
@@ -29,6 +30,7 @@ function AgentActionPolicy({
   policy: Actor["actionPolicy"];
   preset: NonNullable<Actor["autonomyPreset"]>;
 }) {
+  const runner = useAreaOn("runner");
   const client = useQueryClient();
   const save = useMutation({
     mutationFn: (
@@ -39,43 +41,45 @@ function AgentActionPolicy({
   });
   return (
     <div className="mt-4 grid gap-2">
-      {actionKinds.map((actionKind) => (
-        <label
-          key={actionKind}
-          className="flex flex-wrap items-center justify-between gap-2"
-        >
-          {actionLabels[actionKind]}
-          <select
-            className="well min-h-10 rounded-xl px-2 text-base"
-            disabled={save.isPending}
-            value={
-              policy?.[actionKind] === "never"
-                ? "never"
-                : preset === "approval"
-                  ? "approval"
-                  : (policy?.[actionKind] ??
-                    (preset === "self"
-                      ? "self"
-                      : actionKind === "move-money"
-                        ? "never"
-                        : actionKind === "delete"
-                          ? "approval"
-                          : "self"))
-            }
-            onChange={(event) => {
-              const mode = event.target.value;
-              if (mode === "self" || mode === "approval" || mode === "never")
-                save.mutate({ actionKind, mode });
-            }}
+      {actionKinds
+        .filter((kind) => kind !== "run-task" || runner)
+        .map((actionKind) => (
+          <label
+            key={actionKind}
+            className="flex flex-wrap items-center justify-between gap-2"
           >
-            <option value="self" disabled={preset === "approval"}>
-              Selbst
-            </option>
-            <option value="approval">Mit Freigabe</option>
-            <option value="never">Nie</option>
-          </select>
-        </label>
-      ))}
+            {actionLabels[actionKind]}
+            <select
+              className="well min-h-10 rounded-xl px-2 text-base"
+              disabled={save.isPending}
+              value={
+                policy?.[actionKind] === "never"
+                  ? "never"
+                  : preset === "approval"
+                    ? "approval"
+                    : (policy?.[actionKind] ??
+                      (preset === "self"
+                        ? "self"
+                        : actionKind === "move-money"
+                          ? "never"
+                          : actionKind === "delete"
+                            ? "approval"
+                            : "self"))
+              }
+              onChange={(event) => {
+                const mode = event.target.value;
+                if (mode === "self" || mode === "approval" || mode === "never")
+                  save.mutate({ actionKind, mode });
+              }}
+            >
+              <option value="self" disabled={preset === "approval"}>
+                Selbst
+              </option>
+              <option value="approval">Mit Freigabe</option>
+              <option value="never">Nie</option>
+            </select>
+          </label>
+        ))}
       {save.isError && (
         <p role="alert">Aktionsregel konnte nicht gespeichert werden.</p>
       )}

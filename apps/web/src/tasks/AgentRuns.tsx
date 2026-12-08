@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
 import { useState } from "react";
 import { errorText, op, opKey, opQuery } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { ActorName } from "../ui/Avatar";
@@ -95,7 +96,11 @@ function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
 }
 
 /** Under a task's row while an agent runs it. */
-export function TaskRunStatus({ task }: { task: number }) {
+export function TaskRunStatus(props: { task: number }) {
+  return useAreaOn("runner") ? <TaskRunStatusContent {...props} /> : null;
+}
+
+function TaskRunStatusContent({ task }: { task: number }) {
   const { data: run } = useQuery({
     ...activeRuns,
     select: (data) => data.find((candidate) => candidate.task === task),
@@ -140,7 +145,11 @@ export function RunAcknowledgement({
   );
 }
 
-export function TaskRunHistory({ task }: { task: number }) {
+export function TaskRunHistory(props: { task: number }) {
+  return useAreaOn("runner") ? <TaskRunHistoryContent {...props} /> : null;
+}
+
+function TaskRunHistoryContent({ task }: { task: number }) {
   const { data } = useQuery({
     ...opQuery("run.list", { task }),
     refetchInterval: 30_000,
@@ -258,6 +267,10 @@ function RunDetails({ run }: { run: AgentRun }) {
 
 /** On the team page: what agents are running right now. */
 export function TeamRuns() {
+  return useAreaOn("runner") ? <TeamRunsContent /> : null;
+}
+
+function TeamRunsContent() {
   const { data } = useQuery(activeRuns);
   const open = useOpenTask();
   if (!data?.length) return null;
