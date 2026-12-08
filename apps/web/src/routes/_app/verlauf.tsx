@@ -6,7 +6,8 @@ import { useEchoGuard } from "../../lib/draft";
 import { taskIndexQuery } from "../../projects/data";
 import { useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-import { IconSearch } from "../../ui/icons";
+import { cx } from "../../ui/cx";
+import { IconClose, IconSearch } from "../../ui/icons";
 
 type HistorySearch = {
   suche?: string;
@@ -14,7 +15,34 @@ type HistorySearch = {
   von?: string;
   agents?: true;
   projekt?: string;
+  ab?: string;
+  bis?: string;
+  zeit?: string;
 };
+
+const isoDayRe = /^\d{4}-\d{2}-\d{2}$/;
+/** A real calendar day: "2026-99-99" has the shape but would throw when formatted. */
+const isDay = (value: unknown): value is string => {
+  if (typeof value !== "string" || !isoDayRe.test(value)) return false;
+  const day = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(value);
+};
+
+const shortRangeDate = new Intl.DateTimeFormat("de-DE", {
+  day: "numeric",
+  month: "short",
+});
+
+function formatRangeLabel(ab?: string, bis?: string, zeit?: string) {
+  if (zeit) return zeit;
+  if (!ab && !bis) return null;
+  if (ab && bis && ab === bis)
+    return shortRangeDate.format(new Date(`${ab}T12:00:00`));
+  if (ab && bis)
+    return `${shortRangeDate.format(new Date(`${ab}T12:00:00`))} – ${shortRangeDate.format(new Date(`${bis}T12:00:00`))}`;
+  if (ab) return `ab ${shortRangeDate.format(new Date(`${ab}T12:00:00`))}`;
+  return `bis ${shortRangeDate.format(new Date(`${bis}T12:00:00`))}`;
+}
 
 export const Route = createFileRoute("/_app/verlauf")({
   validateSearch: (search: Record<string, unknown>): HistorySearch => ({
@@ -31,6 +59,13 @@ export const Route = createFileRoute("/_app/verlauf")({
     ...(search.agents === true || search.agents === "1"
       ? { agents: true }
       : {}),
+    ...(isDay(search.ab) ? { ab: search.ab } : {}),
+    ...(isDay(search.bis) ? { bis: search.bis } : {}),
+    ...(typeof search.zeit === "string" &&
+    search.zeit.trim().length > 0 &&
+    search.zeit.length <= 60
+      ? { zeit: search.zeit.trim() }
+      : {}),
   }),
   loaderDeps: ({ search }) => ({
     query: search.suche,
@@ -38,6 +73,8 @@ export const Route = createFileRoute("/_app/verlauf")({
     actor: search.von,
     agentsOnly: search.agents ?? false,
     project: search.projekt,
+    from: search.ab,
+    to: search.bis,
   }),
   loader: async ({ context, deps }) => {
     const { queryClient } = context;
@@ -93,7 +130,16 @@ function SearchField({
 }
 
 function Verlauf() {
-  const { von, agents = false, projekt, suche, vorwoche } = Route.useSearch();
+  const {
+    von,
+    agents = false,
+    projekt,
+    suche,
+    vorwoche,
+    ab,
+    bis,
+    zeit,
+  } = Route.useSearch();
   const { list } = useProjects();
   const navigate = useNavigate({ from: Route.fullPath });
   const setSearch = useCallback(
@@ -104,6 +150,9 @@ function Verlauf() {
       }),
     [navigate],
   );
+  const range = formatRangeLabel(ab, bis, zeit);
+  const chip =
+    "press flex h-[34px] items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none transition-colors duration-150 focus-visible:outline-solid pointer-coarse:h-11";
   return (
     <PageColumn>
       <PageHeader
@@ -119,7 +168,13 @@ function Verlauf() {
           onChange={(e) => {
             const w = e.target.value === "w";
             void navigate({
-              search: (p) => ({ ...p, vorwoche: w || undefined }),
+              search: (p) => ({
+                ...p,
+                vorwoche: w || undefined,
+                ab: undefined,
+                bis: undefined,
+                zeit: undefined,
+              }),
               replace: true,
             });
           }}
@@ -152,6 +207,29 @@ function Verlauf() {
             </option>
           ))}
         </select>
+        {range && (
+          <button
+            type="button"
+            onClick={() =>
+              void navigate({
+                search: (previous) => ({
+                  ...previous,
+                  ab: undefined,
+                  bis: undefined,
+                  zeit: undefined,
+                }),
+                replace: true,
+              })
+            }
+            className={cx(
+              chip,
+              "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]",
+            )}
+          >
+            {range}
+            <IconClose size={12} className="text-text-2" />
+          </button>
+        )}
         <HistoryFilter
           actor={von}
           agentsOnly={agents}
@@ -173,6 +251,8 @@ function Verlauf() {
         actor={von}
         agentsOnly={agents}
         project={projekt}
+        from={ab}
+        to={bis}
       />
     </PageColumn>
   );

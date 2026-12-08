@@ -865,7 +865,55 @@ const get = defineOp({
     return found(row, "Source");
   },
 });
-export const sourceOps = [ingest, voice, list, get, retry] as const;
+/**
+ * Dictation for any text field: the words of a recording you just uploaded,
+ * nothing created. The recording is removed afterwards; only the text stays,
+ * wherever the caller puts it.
+ */
+const transcribe = defineOp({
+  name: "source.transcribe",
+  summary:
+    "Turn your own uploaded audio file into text, for dictating into a field. Creates nothing and removes the file.",
+  kind: "write",
+  // A web field helper; an agent already has the words it would dictate.
+  mcp: "code-only",
+  positional: ["fileId"],
+  input: z.strictObject({
+    fileId: recordId.describe("ID of your uploaded audio file."),
+  }),
+  async handler(ctx, { fileId }) {
+    const provider = transcriberFor(ctx);
+    if (!provider)
+      validation(
+        "Transcription is not configured on this server.",
+        "Ask the owner to set a transcription key (Mistral, OpenAI or Cloudflare).",
+      );
+    const [file] = await ctx.db
+      .select()
+      .from(s.file)
+      .where(and(eq(s.file.id, fileId), isNull(s.file.deletedAt)));
+    const audio = found(file, "File");
+    if (audio.createdBy !== ctx.actor.id)
+      forbidden("Only your own recording can be transcribed.");
+    if (!audio.size || !audioFormat(audio))
+      validation(
+        "Choose an audio file in WebM, MP4, M4A, MP3, WAV, Ogg or FLAC format.",
+      );
+    let text: string;
+    try {
+      text = (await provider.transcribe(audio)).trim();
+    } catch {
+      throw new OpError("internal", "Transcription failed. Try again.");
+    }
+    await ctx.db
+      .update(s.file)
+      .set({ deletedAt: stamp(ctx) })
+      .where(eq(s.file.id, fileId));
+    return { text };
+  },
+});
+
+export const sourceOps = [ingest, voice, transcribe, list, get, retry] as const;
 
 export function startJobs(jobs: ((db: Db) => Promise<void>)[], ctx: OpContext) {
   for (const job of jobs) {

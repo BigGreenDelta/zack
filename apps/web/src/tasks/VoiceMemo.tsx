@@ -3,6 +3,7 @@ import { type CSSProperties, useRef, useState } from "react";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { Button, Orb } from "../ui/Button";
+import { cx } from "../ui/cx";
 import { FieldMessage } from "../ui/Input";
 import { IconChevron, IconPause, IconPlay } from "../ui/icons";
 
@@ -18,8 +19,12 @@ export function AudioPlayer({
   src,
   fileId,
   label = "Sprachnotiz abspielen",
+  glass = false,
+  className,
 }: ({ src: string; fileId?: never } | { src?: never; fileId: string }) & {
   label?: string;
+  glass?: boolean;
+  className?: string;
 }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -28,7 +33,12 @@ export function AudioPlayer({
   const [failed, setFailed] = useState(false);
   const known = Number.isFinite(length) && length > 0;
   return (
-    <div className="well flex h-12 w-full max-w-[400px] items-center gap-3 rounded-full pr-4 pl-[5px]">
+    <div
+      className={cx(
+        "well flex h-12 w-full max-w-[400px] items-center gap-3 rounded-full pr-4 pl-[5px]",
+        className,
+      )}
+    >
       {/* biome-ignore lint/a11y/useMediaCaption: the detail panel renders the full transcript as adjacent text */}
       <audio
         ref={audio}
@@ -42,6 +52,7 @@ export function AudioPlayer({
         onError={() => setFailed(true)}
       />
       <Orb
+        glass={glass}
         size="md"
         aria-label={playing ? "Pausieren" : label}
         disabled={failed}
