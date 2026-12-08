@@ -85,7 +85,7 @@ const pattern = (text: string) =>
   text.trim().split(/\s+/).filter(Boolean).map(quote).join("\\s+");
 
 // A mention in the message: a Zack handle, or someone outside Zack.
-const mention = /@\(unbekannt\)|(?<![\p{L}\p{N}_.@-])@[a-z0-9][a-z0-9-]*/u;
+const mention = /@\(unbekannt\)|(?<![\p{L}\p{N}_.@-])@[a-z0-9][a-z0-9-]*/gu;
 /**
  * The exact span of the message a dictated value stands for, or nothing. It is
  * found in the message as written; a span never crosses or contains a mention.
@@ -93,8 +93,17 @@ const mention = /@\(unbekannt\)|(?<![\p{L}\p{N}_.@-])@[a-z0-9][a-z0-9-]*/u;
 export function span(request: string, value: string) {
   const body = pattern(value);
   if (!body) return undefined;
-  for (const match of request.matchAll(new RegExp(body, "giu")))
-    if (!mention.test(match[0])) return match[0];
+  // Mentions are located in the whole message: a span may not touch one,
+  // not even from the inside ("unbekannt" out of "@(unbekannt)").
+  const mentions = [...request.matchAll(mention)].map((found) => ({
+    from: found.index,
+    to: found.index + found[0].length,
+  }));
+  for (const match of request.matchAll(new RegExp(body, "giu"))) {
+    const end = match.index + match[0].length;
+    if (!mentions.some(({ from, to }) => match.index < to && from < end))
+      return match[0];
+  }
   return undefined;
 }
 /** Whether a word or phrase stands on its own in the message. */
@@ -310,7 +319,9 @@ const entryFields = [
   "kind",
 ] as const;
 
-const urls = /https?:\/\/[^\s<>()]+/giu;
+// A link runs to the next blank, so nothing written inside one ("…/a(Z-12)")
+// is left over to be read as a task number.
+const urls = /https?:\/\/[^\s<>]+/giu;
 /**
  * Task numbers written in the message: "Z-12" written out, or a task link on
  * this Zack instance's own origin ("<origin>/?t=12"). Other URLs never count.
@@ -324,7 +335,9 @@ function taskNumbers(request: string, appUrl?: string) {
     ].map((match) => Number(match[1])),
   );
   const origin = appUrl ? new URL(appUrl).origin : undefined;
-  for (const [raw] of request.matchAll(urls)) {
+  for (const [found] of request.matchAll(urls)) {
+    // Punctuation after a link belongs to the sentence, not to the link.
+    const raw = found.replace(/[)\].,;:!?'"]+$/u, "");
     const url = URL.canParse(raw) ? new URL(raw) : undefined;
     const num = url?.searchParams.get("t");
     if (

@@ -871,7 +871,9 @@ export async function runExtracted(
     throw new RetryLater(10);
   }
   const client = slackClient(config);
-  const key = `extracted:${payload.sourceId}:${payload.round ?? 0}`;
+  // One key for a source's cards across retry rounds: a retry first finds
+  // cards an earlier round did post, instead of posting them again.
+  const key = `extracted:${payload.sourceId}`;
   const target = { channel: payload.channel, thread_ts: payload.root };
   if (source.status === "failed") {
     await failExtracted(
