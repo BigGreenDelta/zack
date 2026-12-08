@@ -2,7 +2,9 @@ import { z } from "zod";
 import type { Blocker, NextCall } from "../contract.ts";
 import { OpError } from "../errors.ts";
 import type { Entity, Row } from "../events.ts";
+import type { approvalPayload } from "./approval-action.ts";
 import type { RunContext } from "./define.ts";
+import { authorizeActionDispatch } from "./requests.ts";
 
 export const dryRun = z
   .boolean()
@@ -18,6 +20,7 @@ export type DeletionResult = {
   kept: Blocker[];
   irreversible: string[];
   eventId: string | null;
+  approvalPayload?: z.output<typeof approvalPayload>;
 };
 
 export function counted(kind: string, refs: readonly string[]): Blocker {
@@ -50,6 +53,7 @@ export function blocked(
 }
 
 export class Deletion {
+  private removesRecords = false;
   private steps: (() => Promise<unknown>)[] = [];
   private result: DeletionResult;
 
@@ -90,6 +94,7 @@ export class Deletion {
     ref: (row: Row<E>) => string = (row) => String(row.id),
     irreversible = false,
   ) {
+    if (rows.length) this.removesRecords = true;
     this.add("deleted", entity, rows.map(ref), async () => {
       for (const row of rows)
         await this.ctx.audit.remove(entity, row, irreversible);
@@ -104,6 +109,19 @@ export class Deletion {
     summary: string,
     primary?: Parameters<RunContext["audit"]["flush"]>[2],
   ) {
+    if (this.removesRecords && this.ctx.deletion) {
+      const { operation, parameters } = this.ctx.deletion;
+      const payload = {
+        kind: "delete" as const,
+        target: operation,
+        values: [
+          { name: "record-id", value: this.result.id },
+          { name: "parameters", value: JSON.stringify(parameters) },
+        ],
+      };
+      if (this.result.dryRun) this.result.approvalPayload = payload;
+      else await authorizeActionDispatch(this.ctx, payload, { taskId: null });
+    }
     if (!this.result.dryRun) {
       for (const step of this.steps) await step();
       const event = await this.ctx.audit.flush(summary, undefined, primary);

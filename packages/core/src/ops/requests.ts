@@ -1643,9 +1643,12 @@ export async function consumeRequestApproval(
     conflict(
       "This action needs an unexpired, unused approval with verdict yes.",
     );
-  return ctx.audit.update("request", row, {
-    consumedAt: ctx.now.toISOString(),
-  });
+  return ctx.audit.update(
+    "request",
+    row,
+    { consumedAt: ctx.now.toISOString() },
+    true,
+  );
 }
 
 /** The caller constructs the payload from actual dispatch inputs inside its write transaction. */

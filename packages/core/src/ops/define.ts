@@ -40,6 +40,7 @@ export type OpContext = {
 
 export type RunContext = OpContext & {
   audit: Audit;
+  deletion?: { operation: string; parameters: Record<string, unknown> };
   afterCommit: ((db: Db) => Promise<void>)[];
 };
 export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
@@ -52,7 +53,15 @@ export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
 }) {
   return {
     ...op,
-    run: (ctx: RunContext, input: unknown) =>
-      op.handler(ctx, op.input.parse(input)),
+    run: (ctx: RunContext, input: unknown) => {
+      const parsed = op.input.parse(input);
+      if (op.kind !== "destructive" || ctx.actor.kind !== "agent")
+        return op.handler(ctx, parsed);
+      const { dryRun: _dryRun, ...parameters } = parsed;
+      return op.handler(
+        { ...ctx, deletion: { operation: op.name, parameters } },
+        parsed,
+      );
+    },
   };
 }

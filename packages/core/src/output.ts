@@ -198,6 +198,10 @@ export function formatDeletion(name: string, value: unknown, compact = false) {
   if (!data) return;
   const lines = [data.dryRun ? "Dry run" : "Applied"];
   if (typeof data.id === "string") lines.push(`Record ${data.id}`);
+  if (isRecord(data.approvalPayload))
+    lines.push(
+      `Payload for request.approval: ${JSON.stringify(data.approvalPayload)}`,
+    );
   for (const effect of effectGroups) {
     const rows = recordRows(data[effect]);
     if (!rows.length) continue;

@@ -389,8 +389,59 @@ it("protects client detachment, supports undo, and forbids project and client de
   const draft = await callOp(ctx(agent), "task.create", {
     title: "My own draft",
   });
+  await expect(
+    callOp(ctx(agent), "task.delete", { id: draft.num }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await op("agent.autonomy", { preset: "approval" });
+  const preview = await callOp(ctx(agent), "task.delete", {
+    id: draft.num,
+    dryRun: true,
+  });
+  const payload = preview.approvalPayload;
+  expect(payload).toMatchObject({ kind: "delete", target: "task.delete" });
+  if (!payload) throw new Error("Missing deletion approval preview.");
+  const approval = await callOp(ctx(agent), "request.approval", {
+    payload,
+    deadline: new Date(+ctx(agent).now + 60_000).toISOString(),
+  });
+  await op("request.answer", { id: approval.id, verdict: "yes" });
+  const otherDraft = await callOp(ctx(agent), "task.create", {
+    title: draft.title,
+  });
+  for (const input of [
+    { id: otherDraft.num },
+    { id: draft.num, time: "detach" as const },
+  ])
+    await expect(
+      callOp(ctx(agent), "task.delete", input),
+    ).rejects.toMatchObject({ code: "conflict" });
+  await op("agent.action-policy", {
+    agent: agentResult.handle,
+    actionKind: "delete",
+    mode: "never",
+  });
+  await expect(
+    callOp(ctx(agent), "task.delete", { id: draft.num }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await op("agent.action-policy", {
+    agent: agentResult.handle,
+    actionKind: "delete",
+    mode: "approval",
+  });
   const gone = await callOp(ctx(agent), "task.delete", { id: draft.num });
   await callOp(ctx(agent), "history.revert", { id: gone.eventId ?? "" });
+  await expect(
+    callOp(ctx(agent), "task.delete", { id: draft.num }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await op("agent.autonomy", { preset: "self" });
+  await op("agent.action-policy", {
+    agent: agentResult.handle,
+    actionKind: "delete",
+    mode: "self",
+  });
+  await expect(
+    callOp(ctx(agent), "task.delete", { id: otherDraft.num }),
+  ).resolves.toMatchObject({ deleted: expect.any(Array) });
   const deleted = await op("client.delete", {
     client: client.id,
     detachProjects: true,
