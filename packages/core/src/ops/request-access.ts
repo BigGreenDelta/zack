@@ -1,4 +1,4 @@
-import { eq, or, type SQLWrapper, sql } from "drizzle-orm";
+import { eq, type SQLWrapper, sql } from "drizzle-orm";
 import { event, request, task } from "../db/schema.ts";
 import { conflict, forbidden } from "../errors.ts";
 import type { OpContext } from "./define.ts";
@@ -50,16 +50,71 @@ export async function assertRequestTaskAvailable(
     conflict("This request’s task is in the trash.");
 }
 
-export function visibleRequestEvent(ctx: OpContext) {
-  const snapshot = sql`coalesce(${event.after}, ${event.before})`;
-  return or(
-    sql`${event.entity} not in ('request', 'request_secret')`,
-    requestTaskVisibility(
-      ctx,
-      sql`case when ${event.entity} = 'request_secret' then (
-      select ${request.taskId} from ${request}
-      where ${request.id}::text = ${snapshot}->>'requestId'
-    ) else (${snapshot}->>'taskId')::uuid end`,
-    ),
-  );
+export const releasedRequestDecisions = ["once", "standing", "preset"] as const;
+
+type RequestAudience = Record<
+  "requesterId" | "ownerId" | "reviewerId" | "targetId" | "decision",
+  SQLWrapper
+>;
+
+export function requestParticipant(
+  ctx: OpContext,
+  audience: RequestAudience = request,
+) {
+  const id = ctx.actor.id;
+  return sql<boolean>`coalesce((
+    ${audience.requesterId} = ${id}
+    or ${audience.ownerId} = ${id}
+    or ${audience.reviewerId} = ${id}
+    or (${audience.targetId} = ${id} and ${audience.decision} in
+      (${sql.join(
+        releasedRequestDecisions.map((value) => sql`${value}`),
+        sql`, `,
+      )}))
+  ), false)`;
+}
+
+function snapshotParticipant(ctx: OpContext, snapshot: SQLWrapper) {
+  const field = (key: keyof RequestAudience) => sql`(${snapshot}->>${key})`;
+  return requestParticipant(ctx, {
+    requesterId: field("requesterId"),
+    ownerId: field("ownerId"),
+    reviewerId: field("reviewerId"),
+    targetId: field("targetId"),
+    decision: field("decision"),
+  });
+}
+
+/** Keep all request changes in an event within the request's audience. */
+export function visibleRequestEvent(
+  ctx: OpContext,
+  changes: SQLWrapper = event.changes,
+) {
+  return sql<boolean>`not exists (
+      select 1
+      from jsonb_array_elements(${changes}) as change
+      cross join lateral (
+        select coalesce(nullif(change->'after', 'null'), change->'before') as row
+      ) as snapshot
+      left join ${request} on ${request.id} = (
+        case when change->>'entity' = 'request' then change->>'id'
+          else coalesce(change->'after'->>'requestId', change->'before'->>'requestId') end
+      )::uuid
+      where case change->>'entity'
+        when 'request' then not (
+          -- An irreversible removal stores only the ID. It has no snapshot to protect.
+          (change->>'after' is null and change->'before' = jsonb_build_object('id', change->>'id'))
+          or (${snapshotParticipant(ctx, sql`row`)}
+            and (${request.id} is null or ${requestParticipant(ctx)})
+            and ${requestTaskVisibility(ctx, sql`coalesce(${request.taskId}, (row->>'taskId')::uuid)`)})
+        )
+        when 'request_secret' then row->>'requestId' is not null and not (
+          ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
+        )
+        when 'inbox_item' then coalesce(change->'after'->>'requestId', change->'before'->>'requestId') is not null and not (
+          ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
+        )
+        else false
+      end
+    )`;
 }

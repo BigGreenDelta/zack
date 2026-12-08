@@ -207,6 +207,7 @@ const prime = defineOp({
               eq(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
               visibleBallotEvent,
+              visibleRequestEvent(ctx),
             ),
           ),
         db
@@ -561,12 +562,6 @@ const historyList = defineOp({
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
           visibleRequestEvent(ctx),
-          ctx.actor.kind === "agent"
-            ? or(
-                ne(s.event.entity, "request"),
-                sql`coalesce(${s.event.after}->>'requesterId', ${s.event.before}->>'requesterId') = ${ctx.actor.id}`,
-              )
-            : undefined,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
@@ -579,7 +574,12 @@ const historyList = defineOp({
                     id: cursor.id,
                   })
                   .from(cursor)
-                  .where(eq(cursor.id, before))})`
+                  .where(
+                    and(
+                      eq(cursor.id, before),
+                      visibleRequestEvent(ctx, cursor.changes),
+                    ),
+                  )})`
             : undefined,
           entity ? eq(s.event.entity, entity) : undefined,
           entityId ? eq(s.event.entityId, entityId) : undefined,
@@ -682,7 +682,13 @@ const revert = defineOp({
       .select({ event: s.event, author: s.actor.kind })
       .from(s.event)
       .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
-      .where(and(eq(s.event.id, id), ne(s.event.op, primeCheckpoint)));
+      .where(
+        and(
+          eq(s.event.id, id),
+          ne(s.event.op, primeCheckpoint),
+          visibleRequestEvent(ctx),
+        ),
+      );
     const { event, author } = found(row, "Event");
     // Approvals, access and disconnects belong to their owner on the Agents
     // page; history must not reopen or raise them.
