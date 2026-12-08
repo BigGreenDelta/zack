@@ -665,7 +665,7 @@ const decline = defineOp({
         actorId: ctx.actor.id,
       });
     await transferExpiryCards(ctx, changed);
-    await notify(ctx, changed, "assigned", assigneeId);
+    await notify(ctx, changed, "declined", assigneeId);
     await addComment(ctx, changed, { body: comment });
     return changed;
   },
@@ -698,9 +698,13 @@ const unblock = defineOp({
   input: byId,
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
-    return task.blocker
-      ? ctx.audit.update("task", task, { blocker: null, updatedAt: stamp(ctx) })
-      : task;
+    if (!task.blocker) return task;
+    const changed = await ctx.audit.update("task", task, {
+      blocker: null,
+      updatedAt: stamp(ctx),
+    });
+    await notify(ctx, changed, "unblocked", task.assigneeId ?? task.creatorId);
+    return changed;
   },
 });
 const answer = defineOp({
@@ -725,6 +729,8 @@ const answer = defineOp({
     });
     await addComment(ctx, changed, { kind: "answer", body: answer });
     await clearTaskInbox(ctx, changed, "answer", "answered");
+    if (task.answer !== answer)
+      await notify(ctx, changed, "answered", task.creatorId);
     return changed;
   },
 });

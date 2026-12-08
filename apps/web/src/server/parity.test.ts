@@ -38,6 +38,7 @@ it("exposes the complete operation registry through REST, HTTP MCP and the CLI",
     "zack_source",
     "zack_history",
     "zack_people",
+    "zack_push",
   ];
   expect(list.result.tools.map((tool: Tool) => tool.name)).toEqual(order);
 
@@ -60,6 +61,13 @@ it("exposes the complete operation registry through REST, HTTP MCP and the CLI",
           sample(op.input.properties?.[key] as Field),
         ]),
       );
+      if (name === "push.subscribe") {
+        Object.assign(args, {
+          endpoint: "https://fcm.googleapis.com/fcm/send/parity-test",
+          p256dh: "A".repeat(87),
+          auth: "B".repeat(22),
+        });
+      }
       const called = await rpc("tools/call", {
         name: tool.name,
         arguments: { action, ...args },

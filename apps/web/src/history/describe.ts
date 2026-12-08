@@ -223,6 +223,10 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         row.taskId,
         (r) => `hat einen Vorschlag zu ${r} verworfen`,
       );
+    case "push.subscribe":
+      return { text: "hat Benachrichtigungen für ein Gerät aktiviert" };
+    case "push.unsubscribe":
+      return { text: "hat Benachrichtigungen für ein Gerät ausgeschaltet" };
     case "inbox.clear":
       return viaTask(row.taskId, (r) => `hat ${r} in der Inbox erledigt`);
     case "project.create":

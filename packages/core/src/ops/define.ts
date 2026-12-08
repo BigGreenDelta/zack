@@ -5,6 +5,8 @@ import type { Db } from "../db/index.ts";
 import type { actor, via } from "../db/schema.ts";
 import type { Audit, EventBus } from "../events.ts";
 
+import type { PushService } from "../push.ts";
+
 export type Actor = typeof actor.$inferSelect;
 export type OpContext = {
   db: Db;
@@ -16,6 +18,7 @@ export type OpContext = {
   tz?: string;
   bus?: EventBus;
   extractor?: Extractor;
+  push?: PushService;
   background?: (job: Promise<void>) => void;
 };
 

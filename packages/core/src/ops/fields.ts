@@ -2,6 +2,7 @@ import { and, eq, isNull, like, type SQLWrapper, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
+import { configuredPush, sendPush } from "../push.ts";
 import type { OpContext, RunContext } from "./define.ts";
 
 export const taskRef = z
@@ -176,17 +177,49 @@ export function searchLike(column: SQLWrapper, query: string, prefix = false) {
 }
 
 export type Task = typeof s.task.$inferSelect;
+const pushTitles = {
+  assigned: "Neue Aufgabe für dich",
+  draft: "Entwurf zur Freigabe",
+  approval: "Aufgabe zur Freigabe",
+  suggestion: "Vorschlag zur Freigabe",
+  mention: "Du wurdest erwähnt",
+  declined: "Aufgabe zurückgegeben",
+  unblocked: "Blockade gelöst",
+  answered: "Deine Frage wurde beantwortet",
+} as const;
+
 export async function notify(
   ctx: RunContext,
   task: Task,
-  kind: (typeof s.inboxKind.enumValues)[number],
+  kind:
+    | (typeof s.inboxKind.enumValues)[number]
+    | "declined"
+    | "unblocked"
+    | "answered",
   actorId: string | null,
   commentId?: string,
 ) {
   if (!actorId) return;
+  const push = ctx.push ?? configuredPush;
+  if (
+    push &&
+    actorId !== ctx.actor.id &&
+    kind !== "expiry" &&
+    kind !== "answer"
+  ) {
+    ctx.afterCommit.push((db) =>
+      sendPush(db, push, actorId, {
+        title: pushTitles[kind],
+        body: `Z-${task.num} · ${task.title}`,
+        path: `/inbox?t=${task.num}`,
+        tag: `zack-task-${task.num}`,
+      }),
+    );
+  }
+  if (kind === "unblocked" || kind === "answered") return;
   return ctx.audit.insert("inbox_item", {
     actorId,
-    kind,
+    kind: kind === "declined" ? "assigned" : kind,
     taskId: task.id,
     commentId,
   });

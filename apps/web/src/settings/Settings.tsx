@@ -9,6 +9,7 @@ import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconLogout } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { PushSettings } from "./PushSettings";
 import { type Prefs, setPref, usePrefs } from "./prefs";
 import { completeTick, copyTick } from "./sound";
 
@@ -45,7 +46,7 @@ export function SettingsDialog() {
       open={isOpen}
       onOpenChange={setOpen}
       title="Einstellungen"
-      className="w-[min(440px,calc(100vw-32px))]"
+      className="max-h-[calc(100dvh-32px)] w-[min(440px,calc(100vw-32px))] overflow-y-auto"
     >
       {isOpen && <SettingsForm close={() => setOpen(false)} />}
     </Dialog>
@@ -166,6 +167,8 @@ function SettingsForm({ close }: { close: () => void }) {
           onChange={(value) => toggle("muteCopyTick", !value)}
         />
       </section>
+
+      <PushSettings />
 
       <div className="flex items-center justify-between border-t border-line pt-4">
         <span className="min-w-0 truncate text-meta text-text-3">

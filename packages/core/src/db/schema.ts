@@ -151,6 +151,7 @@ export const entity = pgEnum("event_entity", [
   "inbox_item",
   "api_token",
   "file",
+  "push_subscription",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -362,6 +363,22 @@ export const inboxItem = pgTable(
     index().on(t.actorId, t.clearedAt),
     index().on(t.taskId, t.kind, t.clearedAt),
   ],
+);
+// Web Push browser registrations belong to one human actor.
+export const pushSubscription = pgTable(
+  "push_subscription",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    device: text("device").notNull(),
+  },
+  (t) => [index().on(t.actorId)],
 );
 export type Snapshot = Record<string, unknown>;
 export type ChangeEntity = (typeof entity.enumValues)[number] | "doc_version";
