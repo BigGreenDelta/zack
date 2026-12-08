@@ -370,6 +370,15 @@ function Palette({ close }: { close: () => void }) {
               {timer.entry ? "Timer stoppen" : "Timer starten"}
             </Item>
           )}
+          {timer?.entry && (
+            <Item
+              value="Timer wechseln"
+              icon={<IconClock size={14} />}
+              onSelect={run(timer.openStart)}
+            >
+              Timer wechseln
+            </Item>
+          )}
           {timer && (
             <Item
               value="Zeit nachtragen"
