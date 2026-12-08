@@ -141,6 +141,17 @@ impl State {
         }
     }
 
+    pub fn forget_reverted_event(&mut self, id: &str) {
+        self.activity.undo.retain_mut(|receipt| match receipt {
+            Undo::Remote { events, inverse } => {
+                events.retain(|event| event != id);
+                !events.is_empty() || inverse.is_some()
+            }
+            Undo::Mock => true,
+        });
+        self.undo = self.activity.undo.last().cloned();
+    }
+
     pub fn finish_undo(&mut self, remaining: Option<Undo>) {
         self.activity.undo.pop();
         if let Some(undo) = remaining {
@@ -187,4 +198,27 @@ impl State {
         }
         changed
     }
+}
+
+#[cfg(test)]
+#[test]
+fn history_revert_prunes_only_the_matching_undo_event() {
+    fn receipt(events: &[&str]) -> Undo {
+        Undo::events(events.iter().map(|event| (*event).to_owned()).collect()).unwrap()
+    }
+    let mut state = State::new();
+    state.record_undo(receipt(&["old"]), None);
+    state.record_undo(receipt(&["sibling", "middle"]), None);
+    state.record_undo(receipt(&["latest"]), None);
+    state.finish_panel_write(Submitted::PanelRevert("latest".into()), false);
+    assert!(
+        matches!(state.undo.as_ref(), Some(Undo::Remote { events, .. }) if events == &["sibling", "middle"])
+    );
+
+    state.finish_panel_write(Submitted::PanelRevert("middle".into()), false);
+    assert!(
+        matches!(state.undo.as_ref(), Some(Undo::Remote { events, .. }) if events == &["sibling"])
+    );
+    state.finish_undo(None);
+    assert!(matches!(state.undo.as_ref(), Some(Undo::Remote { events, .. }) if events == &["old"]));
 }

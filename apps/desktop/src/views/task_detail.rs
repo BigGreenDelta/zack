@@ -571,7 +571,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
                                 move |state, tx| {
                                     state.submit(
                                         Edit::Panel(Write::Revert(id.clone())),
-                                        Submitted::PanelRevert,
+                                        Submitted::PanelRevert(id.clone()),
                                         tx,
                                     );
                                 },

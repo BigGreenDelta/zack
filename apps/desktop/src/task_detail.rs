@@ -363,7 +363,8 @@ impl State {
                 self.run_target = None;
                 self.next_runs = 0.0;
             }
-            Submitted::PanelRevert => {
+            Submitted::PanelRevert(id) => {
+                self.forget_reverted_event(&id);
                 self.notice("Rückgängig gemacht.", false);
             }
             _ => {}
