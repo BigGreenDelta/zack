@@ -72,12 +72,10 @@ describe("bundled skill set guards", () => {
     for (const [name, entry] of Object.entries(bundle.skills)) {
       const markdown = entry.files["SKILL.md"];
       const bytes = Buffer.byteLength(markdown, "utf8");
-      // The base guide names the key request, its required inputs and the approved run command.
-      const limit = name === "zack" ? 4204 : SKILL_MAX_BYTES;
       expect(
         bytes,
-        `${name} exceeds ${limit}-byte cap (${bytes} B).`,
-      ).toBeLessThanOrEqual(limit);
+        `${name} exceeds ${SKILL_MAX_BYTES}-byte cap (${bytes} B).`,
+      ).toBeLessThanOrEqual(SKILL_MAX_BYTES);
 
       const { meta, body } = parseFrontmatter(markdown);
       expect(meta.name, `${name}: frontmatter name mismatch`).toBe(name);
