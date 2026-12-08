@@ -1453,7 +1453,7 @@ export async function routeWorkerNeeds(ctx: RunContext) {
     .where(
       and(
         eq(request.targetId, ctx.actor.id),
-        inArray(request.decision, [...releasedDecisions]),
+        inArray(request.decision, releasedRequestDecisions),
         isNull(request.answeredAt),
         gt(request.deadline, ctx.now.toISOString()),
         sql`${request.handoff}->>'workTaskId' is null`,
@@ -1480,7 +1480,7 @@ const returnHandoff = defineOp({
     if (
       !row.handoff ||
       row.targetId !== ctx.actor.id ||
-      !releasedDecisions.some((value) => value === row.decision)
+      !releasedRequestDecisions.some((value) => value === row.decision)
     )
       forbidden("Only the released recipient can return this handoff.");
     if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
