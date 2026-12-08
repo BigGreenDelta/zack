@@ -16,11 +16,13 @@ export const approvalPayload = z.strictObject({
       }),
     )
     .min(1)
-    .max(20),
+    .max(32),
 });
 
 export function freezeApproval(input: z.output<typeof approvalPayload>) {
   const { kind, target, values } = approvalPayload.parse(input);
+  if (kind !== "run-task" && values.length > 20)
+    validation("Use up to 20 exact approval values.");
   const ordered = values.toSorted((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
@@ -31,9 +33,12 @@ export function freezeApproval(input: z.output<typeof approvalPayload>) {
     if (typeof value === "string") requestText(value);
   const payload = { kind, target, values: ordered };
   const canonical = JSON.stringify(payload);
-  if (Buffer.byteLength(canonical) > 24_000)
+  // Ten full human comments can use six JSON bytes per character, plus the
+  // instructions, context and checkout fields.
+  const budget = kind === "run-task" ? 160_000 : 24_000;
+  if (Buffer.byteLength(canonical) > budget)
     validation(
-      "Keep the approval within 24 KB. Identify larger artifacts by their content hashes.",
+      `Keep the approval within ${budget / 1000} KB. Identify larger artifacts by their content hashes.`,
     );
   return {
     payload,

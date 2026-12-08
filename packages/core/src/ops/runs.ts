@@ -191,6 +191,26 @@ async function prepareDispatch(
     !instructions.comments.length
   )
     conflict("A human must write instructions before this task can run.");
+  const instructionFields = [
+    { name: "instruction-title", value: instructions.title ?? "" },
+    { name: "instruction-body", value: instructions.body ?? "" },
+    { name: "instruction-answer", value: instructions.answer ?? "" },
+    ...instructions.comments.map((value, index) => ({
+      name: `instruction-comment-${String(index + 1).padStart(2, "0")}`,
+      value,
+    })),
+    ...(instructions.stand
+      ? [{ name: "context-stand", value: JSON.stringify(instructions.stand) }]
+      : []),
+    ...(instructions.clarifications
+      ? [
+          {
+            name: "context-clarifications",
+            value: JSON.stringify(instructions.clarifications),
+          },
+        ]
+      : []),
+  ];
   const payload = {
     kind: "run-task" as const,
     target: `Z-${task.num}`,
@@ -208,7 +228,7 @@ async function prepareDispatch(
             { name: "base-commit", value: input.baseCommit },
           ]
         : []),
-      { name: "instructions", value: JSON.stringify(instructions) },
+      ...instructionFields,
     ],
   };
   return { assignment: assignment.scope, instructions, payload };

@@ -535,12 +535,29 @@ it("enforces owner action policy on the actual run dispatch inputs", async () =>
   await expect(
     callOp(ctx(requester, hour), "run.start", dispatch),
   ).rejects.toMatchObject({ code: "conflict" });
+  const comments = Array.from(
+    { length: 10 },
+    (_, index) => `Kommentar ${index + 1} ${"😀".repeat(1450)}`,
+  );
+  for (const [index, text] of comments.entries())
+    await callOp(ctx(owner, hour + (index + 1) / 3600), "comment.add", {
+      id: task.num,
+      text,
+    });
   const payload = await callOp(ctx(requester, hour), "run.preview", dispatch);
+  expect(
+    payload.values
+      .filter(({ name }) => name.startsWith("instruction-comment-"))
+      .map(({ value }) => value),
+  ).toEqual(comments);
   const approval = await callOp(ctx(requester, hour), "request.approval", {
     payload,
     task: task.num,
     deadline: at(hour + 0.1).toISOString(),
   });
+  expect(approval.approval?.payload?.values).toEqual(
+    expect.arrayContaining(payload.values),
+  );
   await callOp(ctx(owner, hour), "request.answer", {
     id: approval.id,
     verdict: "yes",
@@ -554,10 +571,19 @@ it("enforces owner action policy on the actual run dispatch inputs", async () =>
       callOp(ctx(requester, hour), "run.start", { ...dispatch, ...change }),
     ).rejects.toMatchObject({ code: "conflict" });
   }
+  const newComment = await callOp(ctx(owner, hour + 11 / 3600), "comment.add", {
+    id: task.num,
+    text: "Neue Anweisung",
+  });
+  await expect(
+    callOp(ctx(requester, hour), "run.start", dispatch),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await callOp(ctx(owner, hour), "comment.delete", { id: newComment.id });
   await expect(
     callOp(ctx(requester, hour), "run.start", dispatch),
   ).resolves.toMatchObject({
     state: "running",
+    instructions: { comments },
     checkout: { repo: dispatch.repo, baseCommit: dispatch.baseCommit },
   });
   expect(
