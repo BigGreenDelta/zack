@@ -7,13 +7,21 @@ import { visibleRecordFields } from "../db/record-areas.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { absenceOps } from "../time/absences.ts";
 import { audit, overview } from "../time/audit.ts";
+import { budgetOps } from "../time/budgets.ts";
+import { bulkOps } from "../time/bulk.ts";
 import { timeExport } from "../time/export.ts";
+import { favouriteOps } from "../time/favourites.ts";
 import { gridOps } from "../time/grid.ts";
 import { importOps } from "../time/import.ts";
+import { invoiceOps } from "../time/invoice.ts";
 import { masterOps } from "../time/master.ts";
+import { parseOps } from "../time/parse.ts";
 import { timeParse } from "../time/parse-date.ts";
+import { preferenceOps } from "../time/preferences.ts";
 import { report } from "../time/report.ts";
+import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
 import { aiOps } from "./ai.ts";
@@ -63,8 +71,16 @@ export const operations = [
   ...workerOps,
   ...masterOps,
   ...trackingOps,
+  ...parseOps,
   ...gridOps,
   ...workflowOps,
+  ...invoiceOps,
+  ...preferenceOps,
+  ...favouriteOps,
+  ...bulkOps,
+  ...absenceOps,
+  ...budgetOps,
+  ...signalOps,
   report,
   audit,
   overview,

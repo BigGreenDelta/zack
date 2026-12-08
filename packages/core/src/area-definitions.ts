@@ -140,7 +140,17 @@ export function placeArea(path: string) {
 
 // Cross-area records that can appear in the core audit trail.
 export const areaEntities = {
-  time: ["client", "time_settings", "time_week", "time_entry"],
+  time: [
+    "client",
+    "time_settings",
+    "time_week",
+    "time_entry",
+    "time_preference",
+    "time_runaway_alert",
+    "time_favourite",
+    "time_absence",
+    "time_suggestion_dismissal",
+  ],
   ideas: [
     "idea",
     "assumption",
