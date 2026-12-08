@@ -4,6 +4,8 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { directory, profile, readJson } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { parseHarnesses } from "./harness.ts";
+import type { T3Control } from "./t3-runner.ts";
+import { trustedHttp } from "./trusted-http.ts";
 
 export const runnerConfigPath = () =>
   process.env.ZACK_RUNNER_CONFIG ?? join(directory, `runner-${profile()}.json`);
@@ -61,7 +63,22 @@ export async function runnerConfig() {
     throw new Usage(
       "Choose a harness from the built-ins or harnesses in runner config.",
     );
+  const control = config.t3;
+  if (
+    control !== undefined &&
+    (!control ||
+      typeof control.endpoint !== "string" ||
+      !trustedHttp(control.endpoint) ||
+      typeof control.tokenFile !== "string" ||
+      !isAbsolute(control.tokenFile) ||
+      typeof control.projectId !== "string" ||
+      !control.projectId)
+  )
+    throw new Usage(
+      "t3 requires a trusted MCP endpoint, an absolute tokenFile and projectId.",
+    );
   return {
+    t3: control as T3Control | undefined,
     harnesses,
     harness,
     projects,

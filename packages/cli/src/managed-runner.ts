@@ -25,6 +25,7 @@ import { executeHarness, resolveExecutable } from "./harness.ts";
 import { streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { changeSkills, inspectSkills, skillClients } from "./skills.ts";
+import { runT3Turn, t3Client } from "./t3-runner.ts";
 import { claimRunner } from "./work.ts";
 import {
   runnerConfig,
@@ -269,13 +270,14 @@ export async function runManaged(
       watchdog.unref();
     };
     setLease(requestStarted, run.leaseRemainingMs);
-    async function heartbeat(launch = false) {
+    async function heartbeat(launch = false, externalRef?: string) {
       const started = performance.now();
       const next = await api("run.heartbeat", {
         id,
         runner: workerId,
         launch: launch || undefined,
         turnLeaseId,
+        externalRef,
       });
       setLease(started, next.leaseRemainingMs);
       if (next.cancelRequestedAt) {
@@ -304,10 +306,14 @@ export async function runManaged(
     );
     let externalRef: string | undefined;
     let started = false;
+    let stopConfirmed: boolean | undefined;
+    let unknownT3 = false;
     try {
       const harness = config.harnesses[name];
       const executable = harness && (await resolveExecutable(harness.command));
-      if (!harness || !executable) throw new Error("Harness unavailable");
+      const t3 = name === "t3" ? config.t3 : undefined;
+      if (!harness || (!t3 && !executable))
+        throw new Error("Harness unavailable");
       await mkdir(folder, { recursive: true, mode: 0o700 });
       const prepared = await prepare(runSignal);
       const gitCommonDir =
@@ -335,24 +341,49 @@ export async function runManaged(
       delete env.ZACK_TOKEN_FILE;
       delete env.ZACK_PROFILE;
       const { session } = prepared;
-      const reply = await executeHarness(
-        harness,
-        executable,
-        {
-          run: id,
-          task,
-          folder,
-          cwd: session.workspace.cwd,
-          branch: session.workspace.branch,
-          prompt: redact(prepared.prompt).text,
-          session: prepared.resume,
-          model: session.model,
-          effort: session.effort,
-          gitCommonDir,
-        },
-        runSignal,
-        env,
-      );
+      const reply =
+        t3 && turnLeaseId
+          ? await runT3Turn(
+              t3Client(t3),
+              {
+                projectId: t3.projectId,
+                task,
+                lease: turnLeaseId,
+                prompt: redact(prepared.prompt).text,
+                previous: prepared.resume,
+                worktree: session.workspace.branch
+                  ? session.workspace.cwd
+                  : undefined,
+                branch: session.workspace.branch,
+              },
+              async (thread) => {
+                await heartbeat(false, thread);
+              },
+              runSignal,
+            )
+          : executable &&
+            (await executeHarness(
+              harness,
+              executable,
+              {
+                run: id,
+                task,
+                folder,
+                cwd: session.workspace.cwd,
+                branch: session.workspace.branch,
+                prompt: redact(prepared.prompt).text,
+                session: prepared.resume,
+                model: session.model,
+                effort: session.effort,
+                gitCommonDir,
+              },
+              runSignal,
+              env,
+            ));
+      if (!reply) throw new Error("Harness unavailable");
+      if ("stopConfirmed" in reply)
+        stopConfirmed = reply.stopConfirmed === true;
+      if ("unknown" in reply) unknownT3 = reply.unknown === true;
       result = reply.result;
       externalRef = reply.externalRef;
       const { repo, branch, base } = session.workspace;
@@ -376,7 +407,8 @@ export async function runManaged(
       monitor.abort();
       await watching;
     }
-    if (!cancelled && (stopping.aborted || runSignal.aborted)) return;
+    if (unknownT3 || (!cancelled && (stopping.aborted || runSignal.aborted)))
+      return;
     const report = safeReport(result, credentials);
     while (!stopping.aborted && performance.now() < leaseEnd) {
       try {
@@ -384,6 +416,7 @@ export async function runManaged(
           id,
           runner: workerId,
           turnLeaseId,
+          stopConfirmed,
           ...report,
           externalRef,
           outcome: cancelled ? "cancelled" : report.outcome,
@@ -570,7 +603,8 @@ export async function runManaged(
   try {
     await mark("connecting");
     for (const [name, harness] of Object.entries(config.harnesses))
-      if (await resolveExecutable(harness.command)) installed.push(name);
+      if (name === "t3" ? config.t3 : await resolveExecutable(harness.command))
+        installed.push(name);
     if (!once) void listen();
     while (!stopping.aborted) {
       try {

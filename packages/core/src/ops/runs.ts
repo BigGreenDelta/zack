@@ -199,7 +199,9 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
       : t3
         ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
         : cancelled
-          ? "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
+          ? uncertain
+            ? "Lauf verloren: Der Stopp wurde nicht bestätigt."
+            : "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
           : "Lauf verloren: Der Runner hat sich nicht mehr gemeldet.";
     await ctx.audit.update("agent_run", run, {
       state:
@@ -422,6 +424,7 @@ const finish = defineOp({
     branch: shortLine(160).optional(),
     externalRef: shortLine(200).optional(),
     finalMessage: shortLine(600).optional(),
+    stopConfirmed: z.boolean().optional(),
     outputTail: z.string().max(2000).optional(),
     url: z
       .url({ protocol: /^https?$/ })
@@ -441,6 +444,7 @@ const finish = defineOp({
       url,
       externalRef,
       finalMessage,
+      stopConfirmed,
       outputTail,
     },
   ) {
@@ -484,6 +488,14 @@ const finish = defineOp({
       });
     }
 
+    if (
+      cancelled &&
+      run.executor === "t3" &&
+      (!run.workerId || (run.launchedAt && !stopConfirmed))
+    )
+      conflict(
+        "T3 must confirm that the turn stopped before Zack records cancellation.",
+      );
     const state = cancelled
       ? "cancelled"
       : outcome === "done"

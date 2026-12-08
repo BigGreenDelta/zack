@@ -1,0 +1,249 @@
+import { readFile } from "node:fs/promises";
+import { blocked, readResult, resultSchema } from "./executor.ts";
+
+export type T3Control = {
+  endpoint: string;
+  tokenFile: string;
+  projectId: string;
+};
+type Reply = {
+  threadId?: string;
+  runId?: string;
+  status?: string;
+  output?: unknown;
+};
+type T3Call = (
+  name: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+) => Promise<Reply>;
+
+// T3's authenticated Streamable HTTP endpoint. Keep OAuth credentials out of argv.
+export function t3Client(config: T3Control): T3Call {
+  let session: string | null = null;
+  let protocol = "2025-11-25";
+  let initialized = false;
+  let id = 0;
+  async function rpc(
+    method: string,
+    params: object,
+    signal: AbortSignal,
+    notification = false,
+  ) {
+    const token = (await readFile(config.tokenFile, "utf8")).trim();
+    if (!token) throw new Error("Missing T3 authentication.");
+    const response = await fetch(config.endpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": protocol,
+        ...(session ? { "mcp-session-id": session } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        ...(!notification && { id: ++id }),
+        method,
+        params,
+      }),
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("T3 rejected the control request.");
+    }
+    session = response.headers.get("mcp-session-id") ?? session;
+    if (notification) {
+      await response.body?.cancel();
+      return;
+    }
+    if (!response.headers.get("content-type")?.includes("text/event-stream"))
+      return response.json();
+    const reader = response.body
+      ?.pipeThrough(new TextDecoderStream())
+      .getReader();
+    if (!reader) throw new Error("Missing T3 control reply.");
+    try {
+      let pending = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error("T3 closed the control stream.");
+        pending += value;
+        if (pending.length > 200_000)
+          throw new Error("T3 control reply exceeded its limit.");
+        let end = pending.indexOf("\n");
+        while (end !== -1) {
+          const line = pending.slice(0, end).trimEnd();
+          pending = pending.slice(end + 1);
+          if (line.startsWith("data: ")) {
+            const event = JSON.parse(line.slice(6));
+            if (event.id === id) return event;
+          }
+          end = pending.indexOf("\n");
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  }
+  return async (name, args, signal) => {
+    const callSignal = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+    if (!initialized) {
+      const hello = await rpc(
+        "initialize",
+        {
+          protocolVersion: protocol,
+          capabilities: {},
+          clientInfo: { name: "Zack runner", version: "1" },
+        },
+        callSignal,
+      );
+      if (!hello?.result?.protocolVersion)
+        throw new Error("T3 initialization failed.");
+      protocol = hello.result.protocolVersion;
+      await rpc("notifications/initialized", {}, callSignal, true);
+      initialized = true;
+    }
+    const reply = (
+      await rpc("tools/call", { name, arguments: args }, callSignal)
+    )?.result;
+    if (!reply || reply.isError)
+      throw new Error("T3 control operation failed.");
+    return (
+      reply.structuredContent ?? JSON.parse(reply.content?.[0]?.text ?? "{}")
+    );
+  };
+}
+
+export async function runT3Turn(
+  call: T3Call,
+  input: {
+    projectId: string;
+    task: number;
+    lease: string;
+    prompt: string;
+    worktree?: string;
+    previous?: string;
+    branch?: string;
+  },
+  persist: (thread: string) => Promise<void>,
+  signal: AbortSignal,
+) {
+  let threadId = input.previous;
+  let runId: string | undefined;
+  let sent = false;
+  try {
+    if (!threadId) {
+      const created = await call(
+        "t3_thread_launch",
+        {
+          title: `Zack Z-${input.task}`,
+          projectId: input.projectId,
+          clientRequestId: `${input.lease}:thread`,
+          runtimeMode: "approval-required",
+          ...(input.worktree && {
+            workspaceStrategy: {
+              type: "existing_worktree",
+              worktreePath: input.worktree,
+            },
+          }),
+        },
+        signal,
+      );
+      threadId = created.threadId;
+      if (!threadId) throw new Error("T3 did not return the thread ID.");
+    }
+    await persist(threadId);
+    signal.throwIfAborted();
+    sent = true;
+    const turn = await call(
+      "t3_thread_send",
+      {
+        threadId,
+        message: input.prompt,
+        clientRequestId: input.lease,
+        outputSchema: resultSchema,
+      },
+      signal,
+    );
+    runId = turn.runId;
+    if (!runId) throw new Error("T3 did not return the turn ID.");
+    while (!signal.aborted) {
+      const reply = await call(
+        "t3_thread_wait",
+        { threadId, runId, timeoutMs: 2000, untilOutput: true },
+        signal,
+      );
+      if (reply.status === "waiting")
+        return {
+          result: {
+            ...blocked("Die T3-Sitzung braucht eine Eingabe."),
+            outcome: "needs_input" as const,
+          },
+          externalRef: threadId,
+        };
+      if (reply.status === "completed" && reply.output)
+        return {
+          result: readResult(reply.output, input.branch),
+          externalRef: threadId,
+        };
+      if (
+        [
+          "completed",
+          "failed",
+          "cancelled",
+          "interrupted",
+          "rolled_back",
+        ].includes(reply.status ?? "")
+      )
+        break;
+    }
+  } catch {
+    // A lost send response can still have submitted the turn.
+  }
+  if (sent && threadId) {
+    const confirm = AbortSignal.timeout(8000);
+    try {
+      const stopped = await call(
+        "t3_thread_interrupt",
+        { threadId, runId, clientRequestId: `${input.lease}:stop` },
+        confirm,
+      );
+      runId ??= stopped.runId;
+      if (runId) {
+        const receipt = ["interrupted", "cancelled"].includes(
+          stopped.status ?? "",
+        )
+          ? stopped
+          : await call(
+              "t3_thread_wait",
+              { threadId, runId, timeoutMs: 4500 },
+              confirm,
+            );
+        if (
+          receipt.runId === runId &&
+          ["interrupted", "cancelled"].includes(receipt.status ?? "")
+        )
+          return {
+            result: blocked("T3 hat den Stopp bestätigt."),
+            externalRef: threadId,
+            stopConfirmed: true,
+          };
+      }
+    } catch {
+      /* Let the lease expire if T3 cannot confirm the stop. */
+    }
+    return {
+      result: blocked("T3 hat den Stopp nicht bestätigt."),
+      externalRef: threadId,
+      unknown: true,
+    };
+  }
+  return {
+    result: blocked("Der T3-Lauf konnte nicht gestartet werden."),
+    externalRef: threadId,
+    stopConfirmed: true,
+  };
+}
