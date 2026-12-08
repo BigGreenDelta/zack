@@ -262,7 +262,11 @@ export async function notify(
   kind:
     | Exclude<
         (typeof s.inboxKind.enumValues)[number],
-        "time_submitted" | "time_rejected"
+        | "time_submitted"
+        | "time_rejected"
+        | "time_reminder"
+        | "time_runaway"
+        | "time_budget"
       >
     | "declined"
     | "unblocked"

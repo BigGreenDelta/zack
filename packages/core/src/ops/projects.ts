@@ -45,8 +45,8 @@ import {
 
 type Project = typeof s.project.$inferSelect;
 function publicProject<T extends Project>(project: T, money: boolean) {
-  const { hourlyRateCents, ...values } = project;
-  return { ...values, ...(money ? { hourlyRateCents } : {}) };
+  const { hourlyRateCents, budgetCents, ...values } = project;
+  return { ...values, ...(money ? { hourlyRateCents, budgetCents } : {}) };
 }
 async function projectView(ctx: RunContext, project: Project) {
   const client = project.clientId
@@ -79,6 +79,14 @@ const fields = {
     .nullable()
     .optional()
     .describe("Project time budget in minutes."),
+  budgetCents: cents
+    .nullable()
+    .optional()
+    .describe("Project monetary budget in cents (owner only)."),
+  budgetMonthly: z
+    .boolean()
+    .optional()
+    .describe("Reset project budget every calendar month."),
   note: z.string().max(2000).nullable().optional().describe("Project note."),
   name: z.string().trim().min(1).max(120).describe("Project name."),
   tier: z.enum(s.tier.enumValues).describe("Project tier."),
@@ -283,7 +291,11 @@ const create = defineOp({
     ),
   }),
   async handler(ctx, { parent, client, slug: given, color, ...values }) {
-    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
+    if (
+      values.hourlyRateCents !== undefined ||
+      values.budgetCents !== undefined
+    )
+      await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
     const parentProject = parent ? await validParent(ctx, parent) : null;
@@ -325,7 +337,11 @@ const update = defineOp({
     newSlug: slug.optional().describe("New project slug."),
   }),
   async handler(ctx, { slug, newSlug, parent, client, ...values }) {
-    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
+    if (
+      values.hourlyRateCents !== undefined ||
+      values.budgetCents !== undefined
+    )
+      await timeOwner(ctx);
     const project = await getProject(ctx, slug);
     if (newSlug && newSlug !== project.slug) {
       const [holder] = await ctx.db

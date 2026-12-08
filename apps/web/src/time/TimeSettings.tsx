@@ -10,6 +10,7 @@ import { FieldMessage, Input, Textarea } from "../ui/Input";
 import { IconPlus, IconSettings } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { useTimeSettings, useTimeWrite } from "./actions";
+import { ProjectBudgetBadge } from "./BudgetWarning";
 import {
   decimal,
   duration,
@@ -17,6 +18,7 @@ import {
   money,
   type TimeSettings as Settings,
 } from "./model";
+import { ReminderSettings } from "./Reminders";
 import { ChoiceField } from "./Report";
 import { CapacityBar, Quiet, TimeSection } from "./ui";
 
@@ -144,6 +146,7 @@ function TimeSettings() {
             </dd>
           </div>
         </dl>
+        <ReminderSettings />
       </div>
     );
   return (
@@ -151,6 +154,7 @@ function TimeSettings() {
       <TimeSection title="Arbeitsbereich">
         <Workspace config={config} />
       </TimeSection>
+      <ReminderSettings />
       <TimeSection
         title="Kunden"
         action={
@@ -680,6 +684,7 @@ export function ProjectTime({ project }: { project: Project }) {
         {project.client && (
           <p className="mt-2 text-meta text-text-3">{project.client.name}</p>
         )}
+        <ProjectBudgetBadge project={project} />
       </TimeSection>
       <Dialog
         open={open}

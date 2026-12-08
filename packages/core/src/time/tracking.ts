@@ -21,6 +21,7 @@ import {
   settings,
   subject,
 } from "./access.ts";
+import { checkProjectBudgets } from "./budgets.ts";
 import {
   dayAt,
   duration,
@@ -33,12 +34,14 @@ import {
 } from "./calendar.ts";
 import { protectTime } from "./deletion.ts";
 import {
+  description,
   entryView,
   getEntry,
   queryEntries,
   validateInterval,
   viewEntries,
 } from "./entries.ts";
+import { getFavourite } from "./favourites.ts";
 import { clientRef } from "./master.ts";
 import {
   activeEntry,
@@ -47,12 +50,10 @@ import {
   requirement,
   stopEntry,
 } from "./mutations.ts";
+import { activeRunaway, clearTimeInbox } from "./preferences.ts";
 
-export const description = z
-  .string()
-  .trim()
-  .max(600)
-  .describe("Short description of the work.");
+export { description };
+
 const tags = z
   .array(z.string().trim().min(1).max(120))
   .max(50)
@@ -87,6 +88,9 @@ const startTimer = defineOp({
     actor: actorField,
     at,
     from: id.optional().describe("Copy fields from this earlier entry."),
+    favourite: id
+      .optional()
+      .describe("Start from a pinned timer favourite UUID."),
     stopDescription: description
       .optional()
       .describe("Description for the previous timer."),
@@ -108,6 +112,7 @@ const startTimer = defineOp({
       tags,
       at,
       from,
+      favourite,
       stopDescription,
       previousId,
     },
@@ -115,7 +120,20 @@ const startTimer = defineOp({
     const person = await subject(ctx, actor, true);
     const config = await settings(ctx);
     const money = await isTimeOwner(ctx);
-    const base = from ? await getEntry(ctx, from) : undefined;
+    const fav = favourite ? await getFavourite(ctx, favourite) : undefined;
+    if (fav && fav.actorId !== person.id)
+      forbidden("This favourite belongs to another person.");
+    const base = from
+      ? await getEntry(ctx, from)
+      : fav
+        ? ({
+            projectId: fav.projectId,
+            taskId: fav.taskId,
+            description: fav.description,
+            billable: fav.billable ?? undefined,
+            tags: fav.tags,
+          } as typeof import("../db/schema.ts").timeEntry.$inferSelect)
+        : undefined;
     const target = await placement(ctx, project, task, base);
     const startedAt = at ? iso(at) : stamp(ctx);
     const previous = await activeEntry(ctx, person.id);
@@ -124,6 +142,15 @@ const startTimer = defineOp({
     const stopped =
       previous &&
       (await stopEntry(ctx, config, previous, startedAt, stopDescription));
+    if (stopped) {
+      await clearTimeInbox(
+        ctx,
+        person.id,
+        "time_runaway",
+        "stopped",
+        stopped.id,
+      );
+    }
     const entry = await createEntry(ctx, config, person, target.project, {
       taskId: target.task?.id ?? null,
       description: description ?? base?.description ?? "",
@@ -138,6 +165,10 @@ const startTimer = defineOp({
       endedAt: null,
       source: ctx.actor.kind === "agent" ? "agent" : "timer",
     });
+    await clearTimeInbox(ctx, person.id, "time_reminder", "started");
+    if (stopped?.projectId) {
+      await checkProjectBudgets(ctx, [stopped.projectId]);
+    }
     if (
       target.task?.status === "todo" &&
       [person.id, ctx.actor.id].includes(target.task.assigneeId ?? "")
@@ -177,6 +208,10 @@ const stopTimer = defineOp({
       at ? iso(at) : stamp(ctx),
       description,
     );
+    await clearTimeInbox(ctx, person.id, "time_runaway", "stopped", entry.id);
+    if (entry.projectId) {
+      await checkProjectBudgets(ctx, [entry.projectId]);
+    }
     return (await viewEntries(ctx, [entry], config, await isTimeOwner(ctx)))[0];
   },
 });
@@ -197,6 +232,7 @@ const status = defineOp({
       entry: entry
         ? entryView(ctx, await settings(ctx), entry, await isTimeOwner(ctx))
         : null,
+      runaway: entry ? await activeRunaway(ctx, entry.entry) : null,
     };
   },
 });
@@ -292,6 +328,12 @@ const add = defineOp({
       recordedManually: true,
       source: ctx.actor.kind === "agent" ? "agent" : "manual",
     });
+    if (dayAt(endedAt, zone) === dayAt(ctx.now, zone)) {
+      await clearTimeInbox(ctx, person.id, "time_reminder", "logged");
+    }
+    if (entry.projectId) {
+      await checkProjectBudgets(ctx, [entry.projectId]);
+    }
     const overlaps = (
       await queryEntries(ctx, {
         actorIds: [person.id],
@@ -388,6 +430,9 @@ const update = defineOp({
       weekId: await linkedWeek(ctx, entry.actorId, startedAt),
       updatedAt: stamp(ctx),
     });
+    if (changed.projectId) {
+      await checkProjectBudgets(ctx, [changed.projectId]);
+    }
     return (
       await viewEntries(ctx, [changed], config, await isTimeOwner(ctx))
     )[0];

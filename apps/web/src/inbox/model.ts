@@ -35,12 +35,23 @@ const rank: Record<InboxKind, number> = {
   mention: 6,
   time_submitted: 7,
   time_rejected: 8,
+  time_reminder: 9,
+  time_runaway: 10,
+  time_budget: 11,
 };
 
 /** Cards in the order things arrived, oldest first. */
 export function buildCards(items: InboxItem[]): InboxCard[] {
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
+    if (
+      item.kind === "time_submitted" ||
+      item.kind === "time_rejected" ||
+      item.kind === "time_reminder" ||
+      item.kind === "time_runaway" ||
+      item.kind === "time_budget"
+    )
+      continue;
     if (item.task == null && item.idea == null && !item.portfolioSuggestionId)
       continue;
     const key = item.portfolioSuggestionId
@@ -90,6 +101,9 @@ export const eyebrow: Record<InboxKind, string> = {
   mention: "Erwähnung",
   time_submitted: "Woche freigeben",
   time_rejected: "Woche abgelehnt",
+  time_reminder: "Timer-Erinnerung",
+  time_runaway: "Laufender Timer",
+  time_budget: "Projektbudget",
   experiment_due: "Experiment",
   idea_revisit: "Geparkte Idee",
   idea_draft: "Ideen-Vorschlag",
@@ -105,6 +119,9 @@ export const directionLabels: Record<
 > = {
   time_submitted: { later: null, accept: null, pass: null, drop: null },
   time_rejected: { later: null, accept: null, pass: null, drop: null },
+  time_reminder: { later: null, accept: null, pass: null, drop: null },
+  time_runaway: { later: null, accept: null, pass: null, drop: null },
+  time_budget: { later: null, accept: null, pass: null, drop: null },
   assigned: {
     later: { label: "Backlog", hint: "für später" },
     accept: { label: "Annehmen", hint: "Heute" },

@@ -24,8 +24,10 @@ import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { writingRules } from "../rules.ts";
 import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import { checkProjectBudgets } from "../time/budgets.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
+import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { searchPortfolio } from "./assets.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
@@ -714,12 +716,26 @@ const revert = defineOp({
       if (
         !money &&
         (["client", "time_settings"].includes(change.entity) ||
+          ([
+            "time_preference",
+            "time_favourite",
+            "time_absence",
+            "time_runaway_alert",
+            "time_suggestion_dismissal",
+          ].includes(change.entity) &&
+            (change.before ?? change.after)?.actorId !==
+              (ctx.actor.ownerId ?? ctx.actor.id)) ||
           (change.entity === "time_week" &&
             ((event.op !== "time.submit" && event.op !== "time.copy_week") ||
               (change.before ?? change.after)?.actorId !==
                 (ctx.actor.ownerId ?? ctx.actor.id))) ||
           (["actor", "project"].includes(change.entity) &&
-            ["hourlyRateCents", "costRateCents", "dailyCapacityMinutes"].some(
+            [
+              "hourlyRateCents",
+              "costRateCents",
+              "dailyCapacityMinutes",
+              "budgetCents",
+            ].some(
               (field) =>
                 (change.before?.[field] ?? null) !==
                 (change.after?.[field] ?? null),
@@ -1069,6 +1085,12 @@ const sweep = defineOp({
     result.notified +=
       ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     await sweepRoutines(ctx);
+    const timeGuardrails = await sweepTimeGuardrails(ctx);
+    const budgetAlerts = await checkProjectBudgets(ctx, undefined, true);
+    result.notified +=
+      timeGuardrails.remindersSent +
+      timeGuardrails.runawayAlertsSent +
+      budgetAlerts.alertsSent;
     return result;
   },
 });

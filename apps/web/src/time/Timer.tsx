@@ -25,6 +25,7 @@ import { IconClock, IconPause, IconPlay } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { timerKey, useTimeSettings, useTimeWrite } from "./actions";
 import { EntryForm, type EntrySeed } from "./EntryForm";
+import { FavouritesStrip } from "./Favourites";
 import {
   clockTime,
   dateTime,
@@ -36,6 +37,7 @@ import {
   monday,
   plusDays,
 } from "./model";
+import { RunawayTimer } from "./RunawayTimer";
 import { type Choice, TaskChoice } from "./TaskChoice";
 
 type Timer = {
@@ -240,6 +242,7 @@ export function TimeProvider({ children }: { children: ReactNode }) {
     <TimeContext.Provider value={state}>
       {children}
       <TimerShortcut />
+      <RunawayTimer />
       {entry && clock && (
         <RunningTitle startedAt={entry.startedAt} clock={clock} />
       )}
@@ -419,6 +422,7 @@ function QuickStart({ onDone }: { onDone: () => void }) {
         </Button>
       </div>
       <FieldMessage>{message}</FieldMessage>
+      <FavouritesStrip hotkey onStarted={onDone} />
     </form>
   );
 }
