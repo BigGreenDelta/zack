@@ -9,13 +9,15 @@ import {
 } from "react";
 import type { TaskCard } from "../tasks/model";
 
-export type PickerKind = "assignee" | "project" | "priority";
+export type PickerKind = "assignee" | "project" | "priority" | "plan" | "due";
 type PickerRequest = { kind: PickerKind; task: TaskCard };
 type ComposerSeed = {
   project?: string;
   side?: TaskCard["side"];
   pinnwand?: boolean;
   audio?: File;
+  /** Opened via keyboard shortcut: no opening animation. */
+  instant?: boolean;
 };
 
 type ShellState = {

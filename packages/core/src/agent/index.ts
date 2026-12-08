@@ -5,7 +5,7 @@ export type {
   Authorizer,
 } from "./authorize.ts";
 export {
-  AnthropicAuthorizer,
+  AiAuthorizer,
   createAuthorizer,
   directOps,
   nothingAuthorized,
@@ -34,9 +34,8 @@ export type {
   AgentModelRequest,
 } from "./model.ts";
 export {
-  AnthropicAgentModel,
+  AiAgentModel,
   createAgentModel,
-  defaultAgentModel,
   FakeAgentModel,
 } from "./model.ts";
 export type {

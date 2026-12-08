@@ -1,17 +1,31 @@
 import { z } from "zod";
+import { namespaceArea } from "../area-definitions.ts";
+import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
+import { visibleRecordFields } from "../db/record-areas.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { absenceOps } from "../time/absences.ts";
 import { audit, overview } from "../time/audit.ts";
+import { budgetOps } from "../time/budgets.ts";
+import { bulkOps } from "../time/bulk.ts";
 import { timeExport } from "../time/export.ts";
+import { favouriteOps } from "../time/favourites.ts";
 import { gridOps } from "../time/grid.ts";
 import { importOps } from "../time/import.ts";
+import { invoiceOps } from "../time/invoice.ts";
 import { masterOps } from "../time/master.ts";
+import { parseOps } from "../time/parse.ts";
+import { timeParse } from "../time/parse-date.ts";
+import { preferenceOps } from "../time/preferences.ts";
 import { report } from "../time/report.ts";
+import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { aiOps } from "./ai.ts";
+import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
@@ -22,8 +36,10 @@ import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
-import { remember, replay, requestedKey } from "./idempotency.ts";
+import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
+import { invitationOps } from "./invitations.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
+import { planOps } from "./plan.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
@@ -35,14 +51,18 @@ import { runOps } from "./runs.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
+import { wikiOps } from "./wiki.ts";
 import { workerOps } from "./workers.ts";
 
 export const operations = [
   ...taskOps,
+  ...areaOps,
   ...collaborationOps,
   ...projectOps,
+  ...wikiOps,
   ...sourceOps,
   ...peopleOps,
+  ...invitationOps,
   ...removeActorOps,
   ...deleteContentOps,
   ...deleteIdeaOps,
@@ -53,18 +73,29 @@ export const operations = [
   ...workerOps,
   ...masterOps,
   ...trackingOps,
+  ...parseOps,
   ...gridOps,
   ...workflowOps,
+  ...invoiceOps,
+  ...preferenceOps,
+  ...favouriteOps,
+  ...bulkOps,
+  ...absenceOps,
+  ...budgetOps,
+  ...signalOps,
   report,
   audit,
   overview,
   timeExport,
+  timeParse,
   ...importOps,
   ...docsOps((): ManifestEntry[] => manifest),
   ...ideaOps,
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...planOps,
+  ...aiOps,
   ...requestOps,
   getSecret,
   revokeSecret,
@@ -117,6 +148,22 @@ export function normalizeOpError(error: unknown, name?: string): OpError {
   return new OpError("internal", "An internal error occurred.");
 }
 
+type WaitResult = OpOutput<"request.wait">;
+export function callOp(
+  ctx: OpContext,
+  name: "request.wait",
+  input: { id: string; seconds?: number },
+): Promise<Extract<WaitResult, { id: string }>>;
+export function callOp(
+  ctx: OpContext,
+  name: "request.wait",
+  input: { since?: number; seconds?: number },
+): Promise<Extract<WaitResult, { events: unknown[] }>>;
+export function callOp<N extends OpName>(
+  ctx: OpContext,
+  name: N,
+  input: OpInput<N>,
+): Promise<OpOutput<N>>;
 export function callOp<N extends OpName>(
   ctx: OpContext,
   name: N,
@@ -150,8 +197,16 @@ export async function invokeOpWithEvents(
   }
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
-  if (ctx.readonly && operation.kind !== "read")
-    throw new OpError("forbidden", "Only read operations are available.");
+  const area = namespaceArea(name);
+  if (!area) throw new Error(`Unclassified operation: ${name}`);
+  const checkArea = async (db: OpContext["db"]) => {
+    if (ctx.via === "slack" && !(await isAreaOn(db, "slack")))
+      throw areaDisabled("slack");
+    if (area !== "core" && !(await isAreaOn(db, area)))
+      throw areaDisabled(area);
+    if (ctx.readonly && operation.kind !== "read")
+      throw new OpError("forbidden", "Only read operations are available.");
+  };
   try {
     if (ctx.deadline) remainingTime(ctx.deadline);
     const identity = (at: string) => ({
@@ -162,10 +217,14 @@ export async function invokeOpWithEvents(
       at,
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
-    const key = idempotent(operation)
+    const requested = idempotent(operation)
       ? requestedKey(input, ctx.idempotencyKey)
       : undefined;
+    const print = requested ? fingerprint(operation.input, input) : undefined;
+    // An invalid input fails validation below rather than replaying.
+    const key = print ? requested : undefined;
     if (operation.kind === "read") {
+      await checkArea(ctx.db);
       const data = await operation.run(
         { ...ctx, audit: new Audit(ctx.db, identity(stamp(ctx))), afterCommit },
         input,
@@ -176,6 +235,7 @@ export async function invokeOpWithEvents(
       ctx.db,
       async (db) => {
         const current = await currentWriteActor(ctx, db);
+        await checkArea(db);
         const now = ctx.clock?.() ?? ctx.now;
         const opContext = { ...ctx, actor: current, now, db, afterCommit };
         if (ctx.deadline) {
@@ -185,7 +245,7 @@ export async function invokeOpWithEvents(
         // A retry with the same key gets the first result; the shared write
         // lock makes parallel retries wait for the first one's commit.
         const first = key
-          ? await replay(db, current.id, name, key, now)
+          ? await replay(db, current.id, name, key, print ?? "", now)
           : undefined;
         if (first) return { ...first, events: [], liveEvents: [] };
         const prepared = new Audit(db, identity(now.toISOString()));
@@ -200,8 +260,20 @@ export async function invokeOpWithEvents(
             input,
           );
           await audit.flush(operation.summary);
-          if (key) await remember(tx, current.id, name, key, data, now);
-          return { data, events: audit.eventIds, liveEvents: audit.events };
+          const result =
+            name.startsWith("task.") &&
+            data &&
+            typeof data === "object" &&
+            "ideaId" in data
+              ? visibleRecordFields(await readAreas(tx), "task", data)
+              : data;
+          if (key)
+            await remember(tx, current.id, name, key, print ?? "", result, now);
+          return {
+            data: result,
+            events: audit.eventIds,
+            liveEvents: audit.events,
+          };
         };
         if (!prepared.eventIds.length) return run(db);
         // A rejected claim rolls back its own writes but preserves expiry receipts.

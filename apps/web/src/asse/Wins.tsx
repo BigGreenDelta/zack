@@ -28,6 +28,7 @@ export function WinCard({
   belongs?: string;
   children?: React.ReactNode;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const quote = win.kind === "lob";
   return (
     <article
@@ -44,9 +45,19 @@ export function WinCard({
         {children}
       </div>
       {quote ? (
-        <blockquote>
-          „{win.sentence.replace(/^[„“"»]|[“”"«]$/g, "")}“
-        </blockquote>
+        <>
+          <blockquote className={expanded ? undefined : "max-sm:line-clamp-3"}>
+            „{win.sentence.replace(/^[„“"»]|[“”"«]$/g, "")}“
+          </blockquote>
+          <button
+            className="press min-h-11 text-meta sm:hidden"
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? "Weniger anzeigen" : "Ganzes Zitat"}
+          </button>
+        </>
       ) : (
         <p className="asse-fact">{win.sentence}</p>
       )}

@@ -15,6 +15,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { useTaskActions } from "./actions";
 import type { TaskCard } from "./model";
 import { TaskRow } from "./TaskRow";
+import { TaskRowMenu } from "./TaskRowMenu";
 
 export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
 
@@ -241,6 +242,14 @@ export function TaskList({
     act((task) => shell.openPicker("project", task)),
     on,
   );
+  useShortcut(
+    "task.plan",
+    act((task) => {
+      if (!["draft", "done", "trash"].includes(task.status))
+        shell.openPicker("plan", task);
+    }),
+    on,
+  );
 
   if (!items.length)
     return (
@@ -279,7 +288,18 @@ export function TaskList({
         )}
         onOpen={onOpen}
         onCheck={onCheck}
-        actions={item.leaving ? undefined : rowActions?.(item.task)}
+        onExtend={
+          item.task.status === "backlog" && !item.task.dueOn
+            ? (task) => void actions.extend(task)
+            : undefined
+        }
+        actions={
+          item.leaving ? undefined : rowActions ? (
+            rowActions(item.task)
+          ) : (
+            <TaskRowMenu task={item.task} onOpen={onOpen} />
+          )
+        }
       />
     );
 

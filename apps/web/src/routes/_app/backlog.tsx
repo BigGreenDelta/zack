@@ -1,23 +1,25 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { useShortcut } from "../../keyboard/registry";
-import { opKey, opQuery } from "../../lib/api";
+import { opQuery } from "../../lib/api";
+import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
+import { type BacklogTab, backlogTabs } from "../../shell/views";
 import { useTaskActions } from "../../tasks/actions";
 import type { TaskCard, TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
-import { Button } from "../../ui/Button";
-import { IconCalendar, IconMore, IconToday, IconTrash } from "../../ui/icons";
-import { Menu } from "../../ui/Menu";
-import { Trash, trashFilter } from "../../views/Trash";
+import { PageTabs } from "../../ui/PageTabs";
+import { TrashList, trashFilter } from "../../views/Trash";
 
 const backlog: TaskFilter = { statuses: ["backlog"], limit: 500 };
-const WEEK = 7 * 86_400_000;
 
 export const Route = createFileRoute("/_app/backlog")({
+  validateSearch: (search: Record<string, unknown>): { tab?: BacklogTab } => ({
+    tab: backlogTabs.find((value) => value === search.tab),
+  }),
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.query(opQuery("task.list", backlog)),
@@ -42,43 +44,26 @@ function backlogSections(tasks: TaskCard[]): TaskSection[] {
 }
 
 function Backlog() {
+  const { tab: requested } = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const me = useMe();
   const { tasks } = useTasks(backlog);
-  const sections = useMemo(() => backlogSections(tasks), [tasks]);
+  const { data: trashed = [] } = useQuery(opQuery("task.list", trashFilter));
+  const tab: BacklogTab = requested ?? "meine";
+
+  const mine = useMemo(
+    () => tasks.filter((t) => t.assignee === me.handle),
+    [tasks, me.handle],
+  );
+  const shown = tab === "alle" ? tasks : mine;
+  const sections = useMemo(() => backlogSections(shown), [shown]);
   const shell = useShell();
   const actions = useTaskActions();
-  const client = useQueryClient();
 
   const today = (task: TaskCard) =>
     actions.setStatus(task, "todo", "In Heute geholt");
   const drop = (task: TaskCard) =>
     actions.setStatus(task, "trash", "Weg damit");
-  // Seven more days, shown at once; the server answer replaces it.
-  const extend = (task: TaskCard) => {
-    if (task.dueOn) return;
-    const key = opKey("task.list", backlog);
-    const previous = client.getQueryData<TaskCard[]>(key);
-    client.setQueryData<TaskCard[]>(key, (rows) =>
-      rows?.map((row) =>
-        row.num === task.num
-          ? {
-              ...row,
-              expiresAt: new Date(
-                Math.max(Date.now(), Date.parse(row.expiresAt ?? "") || 0) +
-                  WEEK,
-              ).toISOString(),
-            }
-          : row,
-      ),
-    );
-    actions
-      .run({
-        task,
-        name: "task.extend",
-        input: { id: task.num },
-        undoLabel: "Verlängert",
-      })
-      .catch(() => client.setQueryData(key, previous));
-  };
 
   const selected = () =>
     shell.selected?.status === "backlog" ? shell.selected : null;
@@ -86,23 +71,54 @@ function Backlog() {
     const task = selected();
     if (task) run(task);
   };
-  useShortcut("task.today", on(today));
-  useShortcut("task.extend", on(extend));
-  useShortcut("task.drop", on(drop));
+  useShortcut("task.today", on(today), { enabled: tab !== "papierkorb" });
+  useShortcut(
+    "task.extend",
+    on((task) => void actions.extend(task)),
+    { enabled: tab !== "papierkorb" },
+  );
+  useShortcut("task.drop", on(drop), { enabled: tab !== "papierkorb" });
 
-  const expiringSoon = tasks.filter(
-    (t) => t.expiresAt && Date.parse(t.expiresAt) - Date.now() <= 86_400_000,
+  const expiringSoon = shown.filter(
+    (t) =>
+      !t.dueOn &&
+      t.expiresAt &&
+      Date.parse(t.expiresAt) - Date.now() <= 86_400_000,
   ).length;
+
+  const chooseTab = (next: BacklogTab) =>
+    void navigate({
+      search: (previous) => ({
+        ...previous,
+        tab: next === "meine" ? undefined : next,
+      }),
+      replace: true,
+      resetScroll: false,
+    });
+
+  const trashCount =
+    trashed.length >= (trashFilter.limit ?? 0)
+      ? `${trashed.length}+`
+      : trashed.length;
 
   return (
     <PageColumn>
       <PageHeader
-        title="Backlog"
+        title={tab === "papierkorb" ? "Papierkorb" : "Backlog"}
         meta={
-          tasks.length > 0 ? (
+          tab === "papierkorb" ? (
+            trashed.length > 0 ? (
+              <>
+                <span className="tabular">{trashCount}</span>{" "}
+                {trashed.length === 1 ? "Aufgabe" : "Aufgaben"} im Papierkorb
+              </>
+            ) : (
+              "Der Papierkorb ist leer."
+            )
+          ) : shown.length > 0 ? (
             <>
-              <span className="tabular">{tasks.length}</span>{" "}
-              {tasks.length === 1 ? "Aufgabe" : "Aufgaben"}
+              <span className="tabular">{shown.length}</span>{" "}
+              {shown.length === 1 ? "Aufgabe" : "Aufgaben"}
               {expiringSoon > 0 && (
                 <>
                   <span className="px-1.5 text-text-3">·</span>
@@ -113,54 +129,45 @@ function Backlog() {
                 </>
               )}
             </>
-          ) : (
+          ) : tab === "meine" ? (
             "Deine Aufgaben für später"
+          ) : (
+            "Keine Aufgaben im Backlog"
           )
         }
-      />
-      <TaskList
-        sections={sections}
-        empty="Der Backlog ist leer."
-        emptyHint="Was du für später aufhebst, wartet hier 7 Tage. Mit Termin bleibt es, bis er näher rückt."
-        rowActions={(task) => (
-          <Menu
-            label="Aktionen"
-            trigger={
-              <Button
-                variant="ghost"
-                size="sm"
-                square
-                aria-label={`Aktionen für ${task.title}`}
-                icon={<IconMore size={16} />}
-              />
-            }
-            items={[
+        tabs={
+          <PageTabs
+            label="Ansicht"
+            tabs={[
+              { id: "meine", label: "Meine", count: mine.length },
+              { id: "alle", label: "Alle", count: tasks.length },
               {
-                label: "In Heute holen",
-                icon: <IconToday size={14} />,
-                shortcut: "task.today",
-                onSelect: () => today(task),
-              },
-              {
-                label: "Um 7 Tage verlängern",
-                icon: <IconCalendar size={14} />,
-                shortcut: "task.extend",
-                disabled: !!task.dueOn,
-                onSelect: () => extend(task),
-              },
-              "separator",
-              {
-                label: "Weg damit",
-                icon: <IconTrash size={14} />,
-                shortcut: "task.drop",
-                tone: "danger",
-                onSelect: () => drop(task),
+                id: "papierkorb",
+                label: "Papierkorb",
+                count: trashed.length,
               },
             ]}
+            value={tab}
+            onChange={chooseTab}
           />
-        )}
+        }
       />
-      <Trash />
+      {tab === "papierkorb" ? (
+        <TrashList tasks={trashed} />
+      ) : (
+        <TaskList
+          sections={sections}
+          hideAssignee={tab === "meine"}
+          empty={
+            tab === "meine" ? "Dein Backlog ist leer." : "Der Backlog ist leer."
+          }
+          emptyHint={
+            tab === "meine" && tasks.length > 0
+              ? `Im Team-Backlog warten noch ${tasks.length} Aufgaben unter „Alle“.`
+              : "Was für später aufgehoben wird, wartet hier 7 Tage. Mit Termin bleibt es, bis er näher rückt."
+          }
+        />
+      )}
     </PageColumn>
   );
 }

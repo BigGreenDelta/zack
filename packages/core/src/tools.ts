@@ -4,7 +4,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
-import { OpError, operationHint } from "./errors.ts";
+import { maxLengthMessage, OpError, operationHint } from "./errors.ts";
 import { formatDeletion } from "./output.ts";
 import { agentBodyRule, agentCommentRule } from "./rules.ts";
 
@@ -23,7 +23,7 @@ const groups = {
   file: "Uploaded attachments",
   tag: "Task, time, idea and Asse tags",
   history: "Audit history",
-  people: "People and API tokens",
+  people: "People, invitations and API tokens",
   push: "Web Push devices",
   worker: "Worker machines and task assignment",
   run: "Agent execution leases and results",
@@ -44,7 +44,7 @@ export function groupedAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
   if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
-  if (["actor", "agent", "token", "person"].includes(namespace))
+  if (["actor", "agent", "token", "person", "invite"].includes(namespace))
     return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];
@@ -57,6 +57,7 @@ export function groupedAddress(name: string) {
 type Field = {
   type?: string;
   description?: string;
+  maxLength?: number;
   enum?: unknown[];
   items?: Field;
   properties?: Fields;
@@ -383,6 +384,16 @@ export function groupedTools(
           }
           const result = await schema["~standard"].validate(value);
           if (result.issues) {
+            if (
+              typeof value === "string" &&
+              field.maxLength !== undefined &&
+              value.length > field.maxLength
+            ) {
+              invalid.push(
+                `${key}: ${maxLengthMessage(field.maxLength, value.length)}`,
+              );
+              continue;
+            }
             const descriptor = publicField(field);
             const expected =
               descriptor.enum?.join(" | ") ??

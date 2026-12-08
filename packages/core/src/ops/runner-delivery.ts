@@ -1,4 +1,5 @@
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import {
@@ -20,6 +21,7 @@ export async function sendWorkNotices(
   now: Date,
   send: (notice: WorkNotice) => Promise<void>,
 ) {
+  if (!(await isAreaOn(db, "runner"))) return;
   const scope = assignmentEvent(s.task.id);
   const candidates = await db
     .select({
@@ -36,8 +38,8 @@ export async function sendWorkNotices(
         eq(s.actor.kind, "agent"),
         isNull(s.actor.disabledAt),
         sql`${s.actor.workerDelivery} is not null`,
-        dispatchableTask(s.actor.id),
-        hasRunInstructions({ db }),
+        dispatchableTask(s.actor.id, now),
+        hasRunInstructions({ db, now }),
         or(
           isNull(s.workerDelivery.id),
           and(
@@ -52,6 +54,7 @@ export async function sendWorkNotices(
     .limit(30);
   for (const candidate of candidates) {
     const reserved = await writeTransaction(db, async (tx) => {
+      if (!(await isAreaOn(tx, "runner"))) return;
       const [row] = await tx
         .select({ task: s.task, delivery: s.actor.workerDelivery })
         .from(s.task)
@@ -60,12 +63,16 @@ export async function sendWorkNotices(
         .where(
           and(
             eq(s.task.id, candidate.task.id),
-            dispatchableTask(s.actor.id),
+            dispatchableTask(s.actor.id, now),
             isNull(s.actor.disabledAt),
           ),
         );
-      if (!row?.delivery) return;
-      const dispatch = await instructionsForDispatch({ db: tx }, row.task);
+      if (
+        !row?.delivery ||
+        (row.delivery.mode === "slack" && !(await isAreaOn(tx, "slack")))
+      )
+        return;
+      const dispatch = await instructionsForDispatch({ db: tx, now }, row.task);
       if (dispatch.rejected) return;
       const [receipt] = await tx
         .select()

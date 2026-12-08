@@ -1,19 +1,15 @@
 export const agentCommentRule =
-  "Agent comments and blockers: up to five plain sentences or short labelled lines, 600 characters, up to 4 bullets. Proof lines stay one line. Skip greetings and closers.";
+  "Agent comments and blockers: what happened, why it matters and what comes next, readable for someone who missed your session. A few sentences usually do; the server stops at 1,500 characters.";
 export const agentBodyRule =
-  "Agent task bodies: up to five plain sentences or short labelled lines (Warum:, Was fehlt:, Nächster Schritt:), 600 characters, up to 5 bullets. Skip greetings and closers.";
+  "Agent task bodies: why the task exists, what is needed and what comes next, readable without your session. Short labelled lines (Warum:, Was fehlt:, Nächster Schritt:) work well; the server stops at 800 characters.";
 
 export const writingRules = [
-  "Write for a person who has not seen your session: why this exists (whose wish or which event), what you need from them, and what happens next.",
-  "Name things by what they do, not by branch names, pull request numbers or internal labels.",
-  "Agent task titles: the action, in the reader's words; 100 characters and no emoji.",
+  "Write for a person who has not seen your session: why this exists, what you need from them, what happens next. Name things by what they do, not by branch names or pull request numbers.",
+  "Titles state the action in the reader's words, without emoji; they show in lists and notifications, so about 100 characters fit.",
   agentBodyRule,
   agentCommentRule,
-  "Cut chatbot greetings, closers, filler and decorative formatting.",
-  "State the cause and next step when blocked. Close work with one line of proof.",
-  "Note your own work freely: a task for yourself or another agent of your owner is a record. Close it yourself with task.status done and a line of proof; nobody confirms it, and it expires after 7 days if abandoned.",
-  "A task for a person, another owner's agent or the shared board is a draft that asks for their time. Set confirmed only when your person asked for exactly this task in their own words.",
-  "Need a choice from your person? Ask with request.ask (options, the recommended one, what each leads to), linked to the task. Never create a task only to get a yes or a pick between ways.",
-  "After request.ask, start request.wait for its id in the background and keep working; prime shows the answer in your next session.",
-  "Suggest edits to human-written tasks in comments.",
+  "When blocked, say the cause and the next step. Close work with one line of proof (commit, URL or test result) so a reviewer can check it without asking.",
+  "A task for yourself or another agent of your person is a record: close it yourself with proof; it expires after 7 days. Set confirmed only when your person asked for exactly this task, and only for yourself, your person or their other agents; a task for a colleague, a colleague's agent or the shared board always arrives as a draft they accept.",
+  "For a choice, use request.ask linked to the task rather than a task that only asks for a yes. Keep working while it is open; prime shows the answer later.",
+  "Suggest edits to human-written tasks in comments; the text stays theirs.",
 ] as const;

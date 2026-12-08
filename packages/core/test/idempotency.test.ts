@@ -41,6 +41,7 @@ beforeAll(async () => {
     .select()
     .from(schema.actor)
     .where(eq(schema.actor.handle, "helper"));
+  await callOp(context(), "area.set", { area: "time", enabled: true });
   await callOp(context(), "project.create", { name: "Retry", tier: "produkt" });
 }, 30_000);
 afterAll(async () => {
@@ -68,16 +69,31 @@ describe("idempotency keys", () => {
         allowDuplicate: true,
       });
     const first = await create(owner, start, "Keyed by header");
-    // A retry carries the same key; the input of the first call wins.
+    // A retry repeats the same request and gets the first result.
+    await expect(
+      create(owner, hours(23), "Keyed by header"),
+    ).resolves.toMatchObject({ num: first.num, title: "Keyed by header" });
+    // A changed request with the same key is not a retry.
     await expect(
       create(owner, hours(23), "Keyed by header, retried"),
-    ).resolves.toMatchObject({ num: first.num, title: "Keyed by header" });
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("different input"),
+    });
     // Another actor's identical key is theirs alone.
     const other = await create(agent, start, "Keyed by header");
     expect(other.num).not.toBe(first.num);
     // After a day the key is free again.
     const later = await create(owner, hours(25), "Keyed by header");
     expect(later.num).not.toBe(first.num);
+    // Input that would fail validation is reported, not replayed.
+    await expect(
+      callOp(
+        context(owner, hours(25), { idempotencyKey: "shared" }),
+        "task.create",
+        { title: "" },
+      ),
+    ).rejects.toMatchObject({ code: "validation" });
     expect(await titled("Keyed by header, retried")).toHaveLength(0);
   });
 

@@ -5,6 +5,8 @@ import { forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
 import type { OpContext, RunContext } from "./define.ts";
+import { taskIsRecord } from "./records.ts";
+import { rejectCredential } from "./request-text.ts";
 
 export const taskRef = z
   .union([
@@ -51,6 +53,23 @@ export const offset = z
   .max(2147483647)
   .optional()
   .describe("Skip this many matching records when paging (default 0).");
+export const selectionList = z
+  .array(z.string().trim().min(1).max(120))
+  .min(1)
+  .max(4);
+export function selectedOptions(
+  options: string[] | null,
+  selections?: string[],
+) {
+  if (
+    !options ||
+    !selections?.length ||
+    new Set(selections).size !== selections.length ||
+    selections.some((choice) => !options.includes(choice))
+  )
+    validation("Choose one or more distinct listed options.");
+  return options.filter((choice) => selections.includes(choice));
+}
 export const options = z
   .array(z.string().trim().min(1).max(120))
   .min(2)
@@ -61,21 +80,36 @@ export const options = z
   )
   .describe("Two to four distinct answer choices.");
 
-// [human, agent]. A person's text is never rejected for its length: the
-// interface may hint, the server does not refuse. Agents keep their caps.
+// [person, agent]. A person's text is never rejected for its length: the
+// interface may hint, the server does not refuse. An agent's cap only stops
+// dumps; what good text is lives in the writing rules prime returns.
 const textLimits = {
-  title: [Infinity, 100],
-  body: [Infinity, 600],
-  comment: [Infinity, 600],
-  timelineTitle: [Infinity, 100],
-  timelineBody: [Infinity, 300],
+  title: [Infinity, 120],
+  body: [Infinity, 800],
+  comment: [Infinity, 1500],
+  timelineTitle: [Infinity, 120],
+  timelineBody: [Infinity, 400],
   status: [Infinity, 600],
   doc: [Infinity, 8000],
   docTitle: [Infinity, Infinity],
-  ideaTitle: [140, 120],
-  ideaShort: [600, 400],
+  ideaTitle: [140, 140],
+  ideaShort: [600, 600],
   ideaNotes: [Infinity, 8000],
   declineReason: [Infinity, 200],
+};
+const textLimitLabels: Record<keyof typeof textLimits, string> = {
+  title: "Title",
+  body: "Body",
+  comment: "Comment",
+  timelineTitle: "Timeline title",
+  timelineBody: "Timeline body",
+  status: "Status",
+  doc: "Document",
+  docTitle: "Document title",
+  ideaTitle: "Idea title",
+  ideaShort: "Idea summary",
+  ideaNotes: "Idea notes",
+  declineReason: "Reason",
 };
 export function checkText(
   ctx: OpContext,
@@ -87,71 +121,31 @@ export function checkText(
   const agent = useAgentLimits || ctx.actor.kind === "agent";
   const cap = textLimits[field][agent ? 1 : 0];
   const length = Array.from(value).length;
-  const shortProse = agent && (field === "body" || field === "comment");
-  const maxBullets = field === "body" ? 5 : 4;
-  const example =
-    field === "title" || field.endsWith("Title")
-      ? 'Example: "Check the export".'
-      : 'Example: "The test link is missing. Request it from the owner."';
+  const title = field === "title" || field.endsWith("Title");
+  const example = title
+    ? 'Example: "Check the export".'
+    : 'Example: "The test link is missing. Request it from the owner."';
   if (length > cap)
     validation(
-      `Too long: ${length}/${cap} characters (limit ${cap}).`,
+      `${textLimitLabels[field]} is too long: ${length}/${cap} characters (limit ${cap}).`,
       example,
     );
-  const bullet = /^[ \t]*(?:[-*+•]|\d+[.)])[ \t]+/;
-  if (agent) {
-    if (field.endsWith("Title") || field === "title") {
-      const emoji =
-        value.match(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/gu)
-          ?.length ?? 0;
-      if (emoji)
-        validation(
-          `Remove emoji from the title: ${emoji} emoji symbols (limit 0).`,
-          example,
-        );
-    }
-    const bullets = value
-      .split(/\r?\n/)
-      .filter((line) => bullet.test(line)).length;
-    if (shortProse && bullets > maxBullets)
+  if (!agent) return;
+  // Titles show in lists and notifications.
+  if (title) {
+    const emoji =
+      value.match(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/gu)
+        ?.length ?? 0;
+    if (emoji)
       validation(
-        `Too many bullets: ${bullets} (limit ${maxBullets}).`,
-        example,
-      );
-    const lines = value.trim().split(/\r?\n/);
-    const opener =
-      /^(?:sure(?: thing)?|absolutely|of course|great question|let[’']s dive in|gerne|sehr gerne|natürlich|klar|gute frage)(?:[.!,:—-]|$)/iu;
-    const closer =
-      /^(?:hope (?:this|that) helps|let me know|feel free to (?:ask|reach out)|ich hoffe,? (?:das|es) hilft|lass(?:en sie)? (?:es )?mich wissen|sag(?:en sie)?(?: mir)? bescheid|bei fragen melde[n]? (?:dich|sie sich)|mit freundlichen grüßen)(?:[\s.!,:—-]|$)/iu;
-    const plain = (line: string) => line.trim().replace(bullet, "");
-    const ending = plain(lines.at(-1) ?? "").split(/(?<=[.!?])\s+/);
-    if (opener.test(plain(lines[0])))
-      validation("Found 1 chatbot opener (limit 0).", example);
-    const closers = ending.filter((sentence) => closer.test(sentence)).length;
-    if (closers)
-      validation(`Found ${closers} chatbot closer(s) (limit 0).`, example);
-  }
-  // Text a person reads: up to five plain sentences (or short labelled
-  // lines such as "Warum: …"), so it makes sense outside the agent's
-  // session; the character cap still stops essays.
-  if (shortProse) {
-    const prose = value
-      .split(/\r?\n/)
-      .filter((line) => !bullet.test(line))
-      .join("\n");
-    const sentenceLimit = 5;
-    const sentences = prose
-      .trim()
-      .split(/[.!?]+(?:\s+|$)/)
-      .filter((part) =>
-        part.replace(/(?:^|\s)@[a-z0-9][a-z0-9-]*(?=\s|$)/gi, "").trim(),
-      ).length;
-    if (sentences > sentenceLimit)
-      validation(
-        `Too many prose sentences: ${sentences} (limit ${sentenceLimit}).`,
+        `Remove emoji from the title: ${emoji} emoji symbols (limit 0).`,
         example,
       );
   }
+  // Task, comment and timeline text is audited and shown to people. Wiki
+  // pages are left out: they document setups such as "token=$ZACK_TOKEN".
+  if (!field.startsWith("doc") && !field.startsWith("idea"))
+    rejectCredential(value, field);
 }
 
 export function workspaceUrl(ctx: Pick<OpContext, "origin">, path: string) {
@@ -251,7 +245,13 @@ export async function notify(
   kind:
     | Exclude<
         (typeof s.inboxKind.enumValues)[number],
-        "time_submitted" | "time_rejected" | "request"
+        | "time_submitted"
+        | "time_rejected"
+        | "time_reminder"
+        | "time_runaway"
+        | "time_budget"
+        | "notice"
+        | "request"
       >
     | "declined"
     | "unblocked"
@@ -266,12 +266,19 @@ export async function notify(
     push &&
     actorId !== initiatorId &&
     kind !== "expiry" &&
-    kind !== "answer"
+    kind !== "answer" &&
+    // A record is listed for its person but never pushed: nobody waits.
+    !(kind === "draft" && (await taskIsRecord(ctx.db, task)))
   ) {
     ctx.afterCommit.push((db) =>
       sendPush(db, push, actorId, {
         title: pushTitles[kind],
-        body: `Z-${task.num} · ${task.title}`,
+        body: [
+          `Z-${task.num} · ${task.title}`,
+          ...(kind === "assigned" && task.stand
+            ? [task.stand.next, task.stand.open]
+            : []),
+        ].join(" · "),
         path: `/inbox?t=${task.num}`,
         tag: `zack-task-${task.num}`,
       }),

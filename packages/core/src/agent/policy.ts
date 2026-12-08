@@ -1,4 +1,5 @@
 import type { ManifestEntry } from "../contract.ts";
+import { datesInText } from "../time/parse-date.ts";
 import type { AuthorizedWrite, DirectOp } from "./authorize.ts";
 
 /**
@@ -47,6 +48,8 @@ export const maxWritesPerTurn = 3;
 // Operations the agent never gets: identity, tokens, maintenance, raw ingest,
 // a browser's push devices, a runner's leases.
 const refused = new Set([
+  "area.set",
+  "area.list",
   "actor.update",
   "person.remove",
   "agent.delete",
@@ -57,10 +60,15 @@ const refused = new Set([
   "token.create",
   "token.list",
   "token.revoke",
+  "invite.create",
+  "invite.list",
+  "invite.resend",
+  "invite.withdraw",
   "sweep",
   "source.ingest",
   "source.retry",
   "source.voice",
+  "source.transcribe",
   "push.list",
   "push.subscribe",
   "push.unsubscribe",
@@ -257,46 +265,9 @@ const fromTable = (
   request: string,
 ) => !!table[value]?.some((phrase) => word(request, phrase));
 
-const weekdays = [
-  "sonntag",
-  "montag",
-  "dienstag",
-  "mittwoch",
-  "donnerstag",
-  "freitag",
-  "samstag",
-];
 /** Every date the message's own words can mean, relative to `today`. */
 export function datesIn(request: string, today: string) {
-  const base = new Date(`${today}T00:00:00Z`);
-  const day = (offset: number) =>
-    new Date(base.getTime() + offset * 86_400_000).toISOString().slice(0, 10);
-  const dates = new Set<string>();
-  for (const [, y, m, d] of request.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g))
-    dates.add(`${y}-${m}-${d}`);
-  for (const [, d, m, y] of request.matchAll(
-    /(?<!\d)(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?!\d)/g,
-  )) {
-    const pad = (value: string) => value.padStart(2, "0");
-    const year = y
-      ? y.length === 2
-        ? `20${y}`
-        : y
-      : base.getUTCFullYear().toString();
-    let date = `${year}-${pad(m)}-${pad(d)}`;
-    if (!y && date < today) date = `${Number(year) + 1}-${pad(m)}-${pad(d)}`;
-    dates.add(date);
-  }
-  if (word(request, "heute")) dates.add(day(0));
-  if (word(request, "morgen")) dates.add(day(1));
-  if (word(request, "übermorgen")) dates.add(day(2));
-  for (const [index, name] of weekdays.entries())
-    if (word(request, name)) {
-      const ahead = (index - base.getUTCDay() + 7) % 7;
-      dates.add(day(ahead));
-      if (ahead === 0) dates.add(day(7));
-    }
-  return dates;
+  return datesInText(request, today);
 }
 
 // Per operation: the entry fields it needs and the ones it may carry.

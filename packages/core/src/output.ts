@@ -65,7 +65,11 @@ function requestRow(row: RecordValue) {
     row.createdAt ? `since ${row.createdAt}` : "",
     row.decision,
     row.autonomy ? `owner preset: ${row.autonomy}` : "",
-    row.stoppedAt ? "stopped" : "",
+    isRecord(question.withdrawal)
+      ? `withdrawn by @${question.withdrawal.by}: ${question.withdrawal.reason}`
+      : row.stoppedAt
+        ? "stopped"
+        : "",
     handoff?.slot ? `destination: ${handoff.slot}` : "",
     row.closedAt ? "closed with trashed task" : "",
     row.verdict,
@@ -376,7 +380,7 @@ export function formatResult(
       if (compact && isRecord(rest.ideen))
         rest.ideen = {
           ...rest.ideen,
-          note: 'Use zack_idea, zack_experiment or zack_playbook with action "list".',
+          note: 'Use zack_idea or zack_experiment with action "list". For templates use playbook.list in Code Mode or the CLI.',
         };
       if (compact && rest.portfolio)
         rest.portfolio = 'Use zack_asset with action "overview" or "map".';

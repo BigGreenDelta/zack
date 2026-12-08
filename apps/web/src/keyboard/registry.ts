@@ -29,7 +29,10 @@ function typingIn(target: EventTarget | null) {
   return (
     target instanceof HTMLElement &&
     (target.isContentEditable ||
-      target.matches("input, textarea, select, [role='combobox']"))
+      // An Inbox checkbox owns Space and leaves the other keys to its card.
+      target.matches(
+        "input:not([data-inbox-choice]), textarea, select, [role='combobox']",
+      ))
   );
 }
 
@@ -90,8 +93,9 @@ function watchTyping() {
 }
 
 /**
- * Enter on a focused control inside a task row belongs to that control: it
- * cancels the run, ticks the ring or opens the row's menu. Only the row's own
+ * Enter on a focused control inside the Inbox or a task row belongs to that
+ * control (it presses the focused button): it cancels the run, ticks the ring,
+ * opens the row's menu, sends the answer. Only the row's own
  * button (`data-row-open`) leaves Enter to the list, which opens the selected
  * row.
  */
@@ -100,7 +104,15 @@ function rowControl(event: KeyboardEvent) {
     event.key === "Enter" &&
     event.target instanceof Element &&
     event.target.matches(
-      "[data-task] :is(button, a[href]):not([data-row-open])",
+      [
+        "[data-task] :is(button, a[href]):not([data-row-open])",
+        // A view tab, a menu trigger, or anything marked `data-own-enter`
+        // (or inside something marked so) acts on its own Enter.
+        ":is([role=tab], [aria-haspopup], [data-own-enter])",
+        "[data-own-enter] :is(button, a[href], summary, [role=tab])",
+        // A control inside the Inbox stack or list acts on its own Enter.
+        "[data-inbox] :is(button, a[href], summary)",
+      ].join(", "),
     )
   );
 }
@@ -108,6 +120,8 @@ function rowControl(event: KeyboardEvent) {
 /** Runs the active handler of a shortcut; false when none took the event. */
 function dispatch(id: ShortcutId, event: KeyboardEvent) {
   const def: ShortcutDef = shortcuts[id];
+  // A field that handled the key itself (⌘K for a link in the wiki editor) keeps it.
+  if (event.defaultPrevented) return false;
   if (event.repeat && !def.repeat) return false;
   if (rowControl(event)) return false;
   if (!def.inInputs && typingIn(event.target)) return false;
