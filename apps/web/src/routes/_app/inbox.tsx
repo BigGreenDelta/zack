@@ -6,7 +6,7 @@ import { PushHint } from "../../inbox/PushHint";
 import { shellQueries } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { taskQuery } from "../../tasks/queries";
-import { InboxTime } from "../../time/InboxTime";
+import { isTimeCard, TimeCards } from "../../time/InboxCards";
 
 export const Route = createFileRoute("/_app/inbox")({
   // The first cards render complete, without a second round trip.
@@ -40,8 +40,12 @@ function Inbox() {
       />
       <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
         <PushHint unread={items.length} />
-        <InboxTime items={items} />
-        <CardStack items={items} />
+        {/* Time cards come first in the one stack; then the task cards. */}
+        {items.some(isTimeCard) ? (
+          <TimeCards items={items} />
+        ) : (
+          <CardStack items={items} />
+        )}
       </div>
     </PageColumn>
   );
