@@ -97,6 +97,7 @@ export {
 } from "./ops/requests.ts";
 export { sendWorkNotices, type WorkNotice } from "./ops/runner-delivery.ts";
 export { resumeSources } from "./ops/sources.ts";
+export type { SlackReceipt } from "./slack-health.ts";
 export {
   GERMAN_STATE_NAMES,
   GERMAN_STATES,
