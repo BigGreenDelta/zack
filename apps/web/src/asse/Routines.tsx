@@ -19,6 +19,7 @@ import { AgentMark, Field, Heading, Select } from "./Parts";
 type Run = Routine["recent"][number];
 const weights = { easy: "Einfach", hard: "Anspruchsvoll", big: "Groß" };
 const skipLabel = {
+  reverted: "Rückgängig gemacht",
   "previous-open": "Übersprungen · Aufgabe noch offen",
   unavailable: "Übersprungen · Ziel nicht verfügbar",
 };

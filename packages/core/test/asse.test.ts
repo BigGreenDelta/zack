@@ -423,6 +423,63 @@ it("applies only the changed fields from a routine suggestion", async () => {
   );
 });
 
+it.each(["created", "skipped"])(
+  "keeps a %s scheduled slot consumed after undo",
+  async (outcome) => {
+    const before = context(owner, "2026-03-26T06:00:00Z");
+    const project = await callOp(before, "project.create", {
+      slug: `lauf-${outcome}`,
+      name: "Laufprobe",
+      tier: "firma",
+    });
+    const routine = await callOp(before, "routine.create", {
+      title: "Laufbericht sammeln",
+      project: project.slug,
+      assignee: owner.handle,
+      time: "09:00",
+    });
+    const manual =
+      outcome === "skipped"
+        ? await callOp(before, "routine.run", { id: routine.id })
+        : null;
+    const due = context(owner, "2026-03-26T08:01:00Z");
+    await callOp(due, "sweep", {});
+    const [run] = await callOp(due, "routine.runs", { id: routine.id });
+    expect(run.scheduledOn).toBe("2026-03-26");
+    expect(run.skipped).toBe(outcome === "skipped" ? "previous-open" : null);
+    const events = await callOp(
+      due,
+      "history.list",
+      run.task
+        ? { task: run.task }
+        : {
+            entity: "routine_run",
+            entityId: run.id,
+          },
+    );
+    const event = events.find(({ op }) => op === "routine.run");
+    expect(event).toBeDefined();
+    await callOp(due, "history.revert", { id: event?.id ?? "" });
+    if (manual && "task" in manual)
+      await callOp(due, "task.status", { id: manual.task, status: "done" });
+    await callOp(due, "sweep", {});
+    const occurrences = (
+      await callOp(due, "routine.runs", { id: routine.id })
+    ).filter(({ scheduledOn }) => scheduledOn === "2026-03-26");
+    expect(occurrences).toEqual([
+      expect.objectContaining({ id: run.id, task: null, skipped: "reverted" }),
+    ]);
+    const next = context(owner, "2026-03-27T08:01:00Z");
+    await callOp(next, "sweep", {});
+    expect(
+      (await callOp(next, "routine.runs", { id: routine.id }))[0],
+    ).toMatchObject({
+      scheduledOn: "2026-03-27",
+      taskStatus: "todo",
+    });
+  },
+);
+
 it("includes idea nodes and connects to them when the optional table is installed", async () => {
   const id = crypto.randomUUID();
   await database.db.execute(

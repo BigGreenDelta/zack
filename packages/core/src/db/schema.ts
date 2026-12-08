@@ -1469,7 +1469,9 @@ export const routineRun = pgTable(
     taskId: uuid("task_id")
       .unique()
       .references(() => task.id),
-    skipped: text("skipped").$type<"previous-open" | "unavailable">(),
+    skipped: text("skipped").$type<
+      "previous-open" | "unavailable" | "reverted"
+    >(),
   },
   (t) => [
     uniqueIndex().on(t.routineId, t.scheduledOn),

@@ -282,6 +282,12 @@ export class Audit {
           .where(eq(s.file.id, id))
           .returning();
         this.remember(entity, actual, row);
+      } else if (entity === "routine_run" && actual?.scheduledOn) {
+        // Keep the Berlin slot consumed while undoing the task and its assignment.
+        await this.update("routine_run", current as Row<"routine_run">, {
+          taskId: null,
+          skipped: "reverted",
+        });
       } else {
         await assertNoDependents(this.db, entity, id);
         await this.db.delete(table).where(eq(table.id, id));
