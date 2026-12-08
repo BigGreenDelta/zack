@@ -602,6 +602,7 @@ async function activeHuman(
 
 const personRemove = defineOp({
   name: "person.remove",
+  mcp: "code-only",
   summary:
     "Owner only. Remove a member, revoke credentials, and reassign open tasks to assignee (default: Pinnwand). Transfer agents with transferAgentsTo. Preview with dryRun.",
   kind: "destructive",
@@ -710,6 +711,7 @@ const personRemove = defineOp({
 
 const agentDelete = defineOp({
   name: "agent.delete",
+  mcp: "code-only",
   summary:
     "Remove an agent you own, revoke its tokens and return open tasks to the Pinnwand. Preview with dryRun.",
   kind: "destructive",

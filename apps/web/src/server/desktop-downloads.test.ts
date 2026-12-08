@@ -9,6 +9,7 @@ const mac = {
   file: "Zack-0.1.0-macos-universal.zip",
   size: 404,
   sha256: "ab".repeat(32),
+  signature: "cd".repeat(64),
 };
 const manifest = {
   version: "0.1.0",

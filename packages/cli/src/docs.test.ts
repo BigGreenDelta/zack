@@ -1,5 +1,6 @@
 import { fromJsonSchema } from "@modelcontextprotocol/server";
 import { manifest, operations } from "@zack/core";
+import { groupedMcpManifest } from "@zack/core/mcp";
 import { describe, expect, it } from "vitest";
 import { bundledDocs, readSetupPage } from "../../core/src/docs.ts";
 import { groupedTools } from "../../core/src/tools.ts";
@@ -9,7 +10,9 @@ import { commandTree, parseInput } from "./commands.ts";
 const docs = bundledDocs();
 const commands = commandTree(manifest);
 const ops = new Map(operations.map((op) => [op.name as string, op]));
-const tools = new Map(groupedTools(manifest).map((tool) => [tool.name, tool]));
+const tools = new Map(
+  groupedTools(groupedMcpManifest(manifest)).map((tool) => [tool.name, tool]),
+);
 const words = (value: string) =>
   [...value.matchAll(/"([^"]*)"|'([^']*)'|([^\s]+)/g)].map(
     ([, double, single, plain]) => double ?? single ?? plain,

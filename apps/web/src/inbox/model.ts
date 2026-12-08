@@ -44,9 +44,17 @@ export function buildCards(items: InboxItem[]): InboxCard[] {
   const groups = new Map<string, InboxItem[]>();
   for (const item of items) {
     if (item.kind === "request") continue;
-    if (item.task == null && item.idea == null && !item.portfolioSuggestionId)
+    const notice = item.kind === "agent_connected";
+    if (
+      !notice &&
+      item.task == null &&
+      item.idea == null &&
+      !item.portfolioSuggestionId
+    )
       continue;
-    const key = item.portfolioSuggestionId
+    const key = notice
+      ? `agent_connected:${item.id}`
+      : item.portfolioSuggestionId
       ? `portfolio:${item.portfolioSuggestionId}`
       : item.kind === "suggestion" || item.kind === "mention"
         ? `${item.kind}:${item.commentId}`
@@ -111,7 +119,12 @@ export const directionLabels: Record<
   request: { later: null, accept: null, pass: null, drop: null },
   time_submitted: { later: null, accept: null, pass: null, drop: null },
   time_rejected: { later: null, accept: null, pass: null, drop: null },
-  agent_connected: { later: null, accept: null, pass: null, drop: null },
+  agent_connected: {
+    later: { label: "Überspringen", hint: "kommt wieder" },
+    accept: { label: "Gelesen" },
+    pass: null,
+    drop: null,
+  },
   assigned: {
     later: { label: "Backlog", hint: "für später" },
     accept: { label: "Annehmen", hint: "Heute" },

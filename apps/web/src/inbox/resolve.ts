@@ -43,6 +43,22 @@ export function useResolveCard() {
   return useCallback(
     async (card: InboxCard, dir: Direction | "answer", extra: ResolveExtra) => {
       const id = card.num;
+      if (id === null && card.kind === "agent_connected") {
+        // A new or cut connection: reading it is all; /agents has the rest.
+        if (dir !== "accept") return false;
+        cache(card.items, "hide");
+        try {
+          await actions.run({
+            name: "inbox.clear",
+            input: { id: card.row.id, action: "read" },
+            undoLabel: "Gelesen",
+          });
+          return true;
+        } catch {
+          cache(card.items, "show");
+          return false;
+        }
+      }
       if (id === null) {
         const proposal = card.row.portfolioSuggestionId;
         if (!proposal || (dir !== "accept" && dir !== "drop")) return false;

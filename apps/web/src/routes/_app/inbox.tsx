@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { InboxConnections } from "../../agents/InboxConnections";
 import { CardStack } from "../../inbox/CardStack";
 import { buildCards } from "../../inbox/model";
 import { PushHint } from "../../inbox/PushHint";
@@ -47,7 +46,6 @@ function Inbox() {
       />
       <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
         <PushHint unread={items.length} />
-        <InboxConnections items={items} />
         <InboxTime items={items} />
         <RequestCards items={items} selected={r} />
         {((!r && !items.some((item) => item.requestId)) ||

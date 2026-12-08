@@ -38,13 +38,14 @@ export function snippetsFrom(setup: string): Snippet[] {
 const setupQuery = {
   queryKey: ["setup.md"] as const,
   queryFn: async () => {
-    const pages = await Promise.all(
-      ["/setup.md", "/setup/mcp.md"].map(async (path) => {
-        const response = await fetch(path);
-        if (!response.ok) throw new Error("setup");
-        return response.text();
-      }),
-    );
+    const text = async (response: Response) => {
+      if (!response.ok) throw new Error("setup");
+      return response.text();
+    };
+    const pages = await Promise.all([
+      fetch("/setup.md").then(text),
+      fetch("/setup/mcp.md").then(text),
+    ]);
     return snippetsFrom(pages.join("\n"));
   },
   staleTime: Number.POSITIVE_INFINITY,
