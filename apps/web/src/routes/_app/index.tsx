@@ -79,6 +79,7 @@ function Heute() {
       <TaskList
         sections={sections}
         hideAssignee
+        empty="Nichts offen für heute."
         emptyHint="Neue Aufgaben für dich landen hier. Was liegen bleibt, wandert nach einem Tag in den Backlog."
       />
     </PageColumn>
