@@ -64,6 +64,8 @@ const guideAreas: Record<string, Area> = {
   "skill/asse": "asse",
   "skill/wiki": "wiki",
   slack: "slack",
+  runner: "runner",
+  "skill/runner": "runner",
 };
 
 export function guideArea(name: string): Area | undefined {

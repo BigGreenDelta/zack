@@ -35,6 +35,9 @@ export function publicActor(actor: Actor, money: boolean) {
     costRateCents,
     inviteEmail,
     removedAt: _removedAt,
+    workerDelivery: _delivery,
+    runDefault: _run,
+    workspaceRunDefault: _workspaceRun,
     ...profile
   } = actor;
   return {

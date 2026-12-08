@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
+import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { getFile } from "../files.ts";
@@ -106,7 +107,10 @@ function checkSources(sources: (typeof s.source.$inferSelect)[]) {
 }
 
 function checkRuns(runs: (typeof s.agentRun.$inferSelect)[]) {
-  const active = runs.filter(({ state }) => state === "running");
+  const active = runs.filter(
+    ({ state, workerId, endedAt }) =>
+      state === "running" || (workerId && state === "needs_input" && !endedAt),
+  );
   if (active.length)
     blocked(
       "Cancel or finish active runs before changing their tasks.",
@@ -168,13 +172,27 @@ function templatePlan(
   );
 }
 
-function taskGraphPlan(
+async function taskGraphPlan(
   ctx: RunContext,
   plan: Deletion,
   tasks: Task[],
   deps: Awaited<ReturnType<typeof taskDependencies>>,
   timeline: (typeof s.timelineEntry.$inferSelect)[],
 ) {
+  const areas = await readAreas(ctx.db);
+  if (!areas.runner) {
+    const receipts = await ctx.db.query.workerDelivery.findMany({
+      where: inArray(s.workerDelivery.taskId, ids(tasks)),
+    });
+    for (const row of receipts)
+      await requireRecordChange(
+        ctx.db,
+        async () => areas,
+        "worker_delivery",
+        row,
+        null,
+      );
+  }
   plan.remove(
     "inbox_item",
     deps.inbox.filter((item) => item.requestId),
@@ -450,7 +468,7 @@ const projectDelete = defineOp({
       ];
       plan.remove("time_entry", time);
       templatePlan(ctx, plan, deps.templates, ids(tasks), projectIds);
-      taskGraphPlan(
+      await taskGraphPlan(
         ctx,
         plan,
         tasks,
@@ -645,7 +663,7 @@ const taskDelete = defineOp({
       });
     else plan.remove("time_entry", time);
     templatePlan(ctx, plan, deps.templates, [task.id], []);
-    taskGraphPlan(ctx, plan, [task], deps, deps.timeline);
+    await taskGraphPlan(ctx, plan, [task], deps, deps.timeline);
     return plan.finish(`Deleted task ${taskLabel(task)}.`, {
       entity: "task",
       id: task.id,

@@ -521,6 +521,10 @@ async function removeActor(
       items.map((row) => recordIsVisible(ctx.db, areas, "inbox_item", row)),
     )
   ).some((visible) => !visible);
+  const worker = await ctx.db.query.worker.findFirst({
+    where: eq(s.worker.agentId, actor.id),
+    columns: { id: true },
+  });
   if (
     history.some(
       (group) =>
@@ -528,6 +532,7 @@ async function removeActor(
     ) ||
     retainedIntegration ||
     hiddenInbox ||
+    worker ||
     actor.id === ctx.actor.id
   ) {
     plan.add("kept", "former actor", [actor.handle], async () => {

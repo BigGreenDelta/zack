@@ -8,6 +8,7 @@ import {
   areaIds,
   callOp,
   EventBus,
+  invokeOp,
   invokeOpWithEvents,
   manifest,
   namespaceArea,
@@ -15,6 +16,7 @@ import {
   provisionActor,
   readAreas,
   schema,
+  sendWorkNotices,
   visibleManifest,
 } from "../src/index.ts";
 
@@ -631,6 +633,87 @@ it.each([
               newSlug: "rename-hidden-link",
             }),
           ).rejects.toMatchObject(disabledArea);
+        },
+      };
+    },
+  },
+  {
+    label: "runner worker operations and delivery respect the area switch",
+    area: "runner",
+    async prepare() {
+      const agent = await boundaryAgent("boundary-worker");
+      const workerId = crypto.randomUUID();
+      await callOp(ctx(agent), "worker.pulse", {
+        workerId,
+        machine: "Fixture",
+        platform: "linux",
+        version: "fixture",
+        harnesses: ["fixture"],
+        dailyCap: 20,
+        concurrency: 1,
+        allowedDirectories: 0,
+      });
+      const task = await callOp(ctx(), "task.create", {
+        title: "Keep worker records",
+        assignee: agent.handle,
+      });
+      const preference = { agentId: agent.id, harness: "fixture", workerId };
+      await database.db
+        .update(schema.task)
+        .set({ runPreference: preference })
+        .where(eq(schema.task.id, task.id));
+      await database.db
+        .insert(schema.workerDelivery)
+        .values({
+          scope: workerId,
+          taskId: task.id,
+          nextAt: ctx().now.toISOString(),
+        });
+      const snapshot = () =>
+        Promise.all([
+          database.db.query.worker.findFirst({
+            where: eq(schema.worker.id, workerId),
+          }),
+          database.db.query.workerDelivery.findFirst({
+            where: eq(schema.workerDelivery.scope, workerId),
+          }),
+          database.db
+            .select({ runPreference: schema.task.runPreference })
+            .from(schema.task)
+            .where(eq(schema.task.id, task.id)),
+        ]);
+      return {
+        snapshot,
+        async call() {
+          const operations = manifest.filter(
+            ({ name }) => name.startsWith("worker.") || name.startsWith("run."),
+          );
+          const visible = visibleManifest(
+            manifest,
+            await readAreas(database.db),
+          );
+          expect(operations.length).toBeGreaterThan(10);
+          for (const { name } of operations) {
+            expect(namespaceArea(name)).toBe("runner");
+            expect(visible.some((operation) => operation.name === name)).toBe(
+              false,
+            );
+            await expect(invokeOp(ctx(), name, {})).rejects.toMatchObject(
+              disabledArea,
+            );
+          }
+          await expect(
+            callOp(ctx(), "task.get", { id: task.num }),
+          ).resolves.toMatchObject({ runPreference: null });
+          await expect(
+            callOp(ctx(), "task.assign", {
+              id: task.num,
+              assignee: owner.handle,
+            }),
+          ).rejects.toMatchObject(disabledArea);
+          const send = vi.fn(async () => {});
+          await sendWorkNotices(database.db, ctx().now, send);
+          expect(send).not.toHaveBeenCalled();
         },
       };
     },

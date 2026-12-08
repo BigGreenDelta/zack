@@ -67,6 +67,12 @@ export const builtins = {
     summary: "Update the CLI from the configured Zack server.",
     example: "zack update",
   },
+  runner: {
+    usage:
+      "runner install | status | remove | start [--once] | desktop-stop | desktop-resume",
+    summary: "Run an agent worker as a per-user background service.",
+    example: "zack runner install",
+  },
   run: {
     usage: "run [<file>|-] [--dry-run] [--json]",
     summary: "Execute a JavaScript or TypeScript program on Zack.",
@@ -115,6 +121,7 @@ export function availableBuiltins(manifest: ManifestEntry[]) {
     ...builtins,
   };
   if (!has("run.list")) delete items.work;
+  if (!has("worker.list")) delete items.runner;
   const imports = [
     ...(has("doc.create") ? ["outline"] : []),
     ...(has("time.import") ? ["clockify"] : []),

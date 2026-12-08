@@ -184,6 +184,20 @@ export async function requireRecordChange(
     (before?.assetId ?? null) !== (after?.assetId ?? null)
   )
     affected.add("asse");
+  const runnerFields =
+    entity === "task"
+      ? ["runPreference", "uncertainRunId"]
+      : entity === "actor"
+        ? ["workerDelivery", "runDefault", "workspaceRunDefault"]
+        : [];
+  if (
+    runnerFields.some(
+      (field) =>
+        JSON.stringify(before?.[field] ?? null) !==
+        JSON.stringify(after?.[field] ?? null),
+    )
+  )
+    affected.add("runner");
   for (const area of affected) if (area) requireEnabled(await areas(), area);
 }
 
@@ -195,7 +209,24 @@ export function visibleRecordFields(
   if (!row) return null;
   if (entity === "routine" && !areas.asse && "assetId" in row)
     return { ...row, assetId: null };
-  if (entity === "task" && !areas.ideas)
-    return { ...row, ideaId: null, experimentId: null };
+  if (entity === "task")
+    return {
+      ...row,
+      ...(!areas.ideas ? { ideaId: null, experimentId: null } : {}),
+      ...(!areas.runner
+        ? {
+            runPreference: null,
+            uncertainRunId: null,
+            ...("agentDelivery" in row ? { agentDelivery: null } : {}),
+          }
+        : {}),
+    };
+  if (entity === "actor" && !areas.runner)
+    return {
+      ...row,
+      workerDelivery: null,
+      runDefault: null,
+      workspaceRunDefault: null,
+    };
   return row;
 }

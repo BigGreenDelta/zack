@@ -24,6 +24,7 @@ import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { AgentProfile } from "./AgentProfile";
 import { Tokens } from "./Tokens";
+import { WorkerDelivery } from "./Workers";
 
 /**
  * My agents (the owner sees every agent), each with its tokens, plus an
@@ -169,6 +170,7 @@ export function AgentList({ requested }: { requested: boolean }) {
               />
             )}
             <Tokens actor={agent.handle} />
+            <WorkerDelivery agent={agent.handle} />
           </article>
         );
       })}

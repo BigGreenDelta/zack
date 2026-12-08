@@ -7,7 +7,6 @@ pub fn view(state: &State, data: &crate::Snapshot, show_title: bool) -> El {
         .key("workspace-areas")
         .w_full()
         .gap(4.0)
-        .children(show_title.then(|| label("Bereiche", EYEBROW, text_2())))
         .child(label(
             if owner {
                 "Gilt für alle im Workspace. Beim Ausschalten bleiben alle Daten erhalten."
