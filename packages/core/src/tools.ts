@@ -22,6 +22,7 @@ const groups = {
   run: "Agent execution leases and results",
   client: "Time tracking clients",
   time: "Timers, timesheets, reports and billing",
+  docs: "Zack guides and operation reference",
 };
 
 function address(name: string) {
