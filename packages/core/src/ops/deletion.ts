@@ -9,7 +9,7 @@ import { authorizeActionDispatch } from "./requests.ts";
 export const dryRun = z
   .boolean()
   .optional()
-  .describe("Preview counts and examples without writing or creating history.");
+  .describe("Preview counts and examples. No writes or history.");
 
 type Effect = "deleted" | "moved" | "kept";
 type AuditPrimary = NonNullable<Parameters<RunContext["audit"]["flush"]>[2]>;
