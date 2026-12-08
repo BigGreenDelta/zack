@@ -50,9 +50,23 @@ export function SettingsDialog() {
       title="Einstellungen"
       className="w-[min(460px,calc(100vw-32px))]"
     >
-      {isOpen && <SettingsForm close={() => setOpen(false)} />}
+      {isOpen && (
+        <>
+          <OwnerAreas />
+          <SettingsForm close={() => setOpen(false)} />
+        </>
+      )}
     </Dialog>
   );
+}
+
+function OwnerAreas() {
+  const me = useMe();
+  return me.kind === "human" && me.role === "owner" ? (
+    <div className="px-6 pt-5">
+      <Areas />
+    </div>
+  ) : null;
 }
 
 function SettingsForm({ close }: { close: () => void }) {
@@ -154,8 +168,6 @@ function SettingsForm({ close }: { close: () => void }) {
           </Button>
         </div>
       </form>
-
-      <Areas />
 
       <section aria-labelledby="sound" className="flex flex-col gap-1">
         <h3 id="sound" className="pb-1 text-eyebrow font-semibold text-text-3">

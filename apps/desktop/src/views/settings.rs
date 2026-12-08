@@ -347,7 +347,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                     ),
                 ),
         )
-        .children(state.model.data.as_ref().filter(|data| !data.areas.is_empty())
+        .children(state.model.data.as_ref().filter(|data| data.me.role == "owner" && !data.areas.is_empty())
             .map(|data| col().w_full().gap(4.0)
                 .child(label("Bereiche", EYEBROW, text_2()))
                 .child(super::areas::view(state, data, true))))
