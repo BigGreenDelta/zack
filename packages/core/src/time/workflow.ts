@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, max, sum } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
@@ -15,6 +15,7 @@ import {
 } from "./access.ts";
 import {
   dayAt,
+  iso,
   midnight,
   monday,
   plusDays,
@@ -283,6 +284,31 @@ const uninvoice = defineOp({
     return { ref: ref ?? null, ids: changed, count: changed.length };
   },
 });
+const invoices = defineOp({
+  name: "time.invoices",
+  kind: "read",
+  summary: "List complete frozen totals by invoice reference.",
+  input: z.strictObject({}),
+  async handler(ctx) {
+    await timeOwner(ctx);
+    const latest = max(s.timeEntry.invoicedAt);
+    const rows = await ctx.db
+      .select({
+        ref: s.timeEntry.invoiceRef,
+        invoicedAt: latest,
+        amount: sum(s.timeEntry.invoiceAmountCents),
+      })
+      .from(s.timeEntry)
+      .where(isNotNull(s.timeEntry.invoiceRef))
+      .groupBy(s.timeEntry.invoiceRef)
+      .orderBy(desc(latest), s.timeEntry.invoiceRef);
+    return rows.flatMap(({ ref, invoicedAt, amount }) =>
+      ref && invoicedAt
+        ? [{ ref, invoicedAt: iso(invoicedAt), amountCents: Number(amount) }]
+        : [],
+    );
+  },
+});
 const rerate = defineOp({
   name: "time.rerate",
   kind: "write",
@@ -331,5 +357,6 @@ export const workflowOps = [
   reopen,
   invoice,
   uninvoice,
+  invoices,
   rerate,
 ] as const;

@@ -18,6 +18,7 @@ const timeScopes = [
   "time.report",
   "time.audit",
   "time.overview",
+  "time.invoices",
   "time.settings",
   "client.list",
   "task.get",

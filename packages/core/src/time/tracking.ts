@@ -410,17 +410,30 @@ const list = defineOp({
       .optional()
       .describe("Filter by this invoice reference."),
     invoiced: z.boolean().optional().describe("Filter by invoiced status."),
+    finishedOnly: z.boolean().optional().describe("Exclude running timers."),
     tag: z.string().optional().describe("Filter by exact tag."),
     limit,
     before: id.optional().describe("Continue after this entry UUID."),
   }),
   async handler(
     ctx,
-    { actor, from, to, project, client, task, ids, limit = 100, ...filters },
+    {
+      actor,
+      from,
+      to,
+      project,
+      client,
+      task,
+      ids,
+      finishedOnly,
+      limit = 100,
+      ...filters
+    },
   ) {
     const rows = await queryEntries(ctx, {
       ...filters,
       entryIds: ids,
+      onlyFinished: finishedOnly,
       ...range(timezone(ctx), from, to),
       limit: limit + 1,
       actors: actor ? [actor] : undefined,

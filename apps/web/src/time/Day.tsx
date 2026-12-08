@@ -197,6 +197,7 @@ export function EntryLine({
   lock,
   onOptimisticDelete,
   onEditChange,
+  clip,
   canEdit = true,
 }: {
   entry: Entry;
@@ -205,6 +206,7 @@ export function EntryLine({
   onOptimisticDelete?: () => () => void;
   onEditChange?: (open: boolean) => void;
   canEdit?: boolean;
+  clip?: { start: number; end: number };
 }) {
   const [edit, setEdit] = useState(false);
   const changeEdit = (open: boolean) => {
@@ -221,6 +223,22 @@ export function EntryLine({
     .filter((item) => item.severity !== "info" || item.kind === "agent_written")
     .slice(0, 3);
   const project = entry.project?.name ?? "Ohne Projekt";
+  const displayStart = clip
+    ? new Date(Math.max(clip.start, Date.parse(entry.startedAt))).toISOString()
+    : entry.startedAt;
+  const displayEnd =
+    clip && entry.endedAt
+      ? new Date(Math.min(clip.end, Date.parse(entry.endedAt))).toISOString()
+      : entry.endedAt;
+  const displaySeconds =
+    clip && displayEnd
+      ? Math.max(
+          0,
+          Math.floor(
+            (Date.parse(displayEnd) - Date.parse(displayStart)) / 1000,
+          ),
+        )
+      : entry.seconds;
   const label = entryLabel(entry);
   return (
     <article id={`entry-${entry.id}`} className="py-2.5">
@@ -262,8 +280,8 @@ export function EntryLine({
                 </button>
               )}
               <span className="font-mono text-[12px]">
-                {clockTime(entry.startedAt, zone)}–
-                {entry.endedAt ? clockTime(entry.endedAt, zone) : "läuft"}
+                {clockTime(displayStart, zone)}–
+                {displayEnd ? clockTime(displayEnd, zone) : "läuft"}
               </span>
               {entry.billable && (
                 <span className="text-text-3">Abrechenbar</span>
@@ -272,7 +290,7 @@ export function EntryLine({
           </div>
           <div className="flex items-center gap-1">
             <span className="font-mono text-meta tabular-nums text-text">
-              {entry.endedAt ? duration(entry.seconds) : "Läuft"}
+              {entry.endedAt ? duration(displaySeconds) : "Läuft"}
             </span>
             <Menu
               label="Eintragaktionen"

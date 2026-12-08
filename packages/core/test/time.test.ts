@@ -937,3 +937,43 @@ it("S11 completes a task when its timer still needs a description", async () => 
   ).toMatchObject({ description: task.title, seconds: 10800 });
   await callOp(ctx(), "time.settings_update", { requireDescription: false });
 });
+
+it("S26 totals every entry of an invoice independently of the entry cursor", async () => {
+  const values = {
+    project: "time-test",
+    date: "2026-04-04",
+    duration: "1h",
+    description: "Billing pagination",
+    billable: true,
+  };
+  const entry = await callOp(ctx(), "time.add", values);
+  const [stored] = await database.db
+    .select()
+    .from(schema.timeEntry)
+    .where(eq(schema.timeEntry.id, entry.id));
+  const { id: _, ...fields } = stored;
+  const copies = await database.db
+    .insert(schema.timeEntry)
+    .values(Array.from({ length: 201 }, () => fields))
+    .returning({ id: schema.timeEntry.id });
+  const ids = [entry.id, ...copies.map(({ id }) => id)];
+  await callOp(ctx(), "time.invoice", { ref: "PAGED-INVOICE", ids });
+  const first = await callOp(ctx(), "time.list", {
+    invoiceRef: "PAGED-INVOICE",
+    finishedOnly: true,
+    limit: 200,
+  });
+  const rest = await callOp(ctx(), "time.list", {
+    invoiceRef: "PAGED-INVOICE",
+    finishedOnly: true,
+    before: first.before ?? undefined,
+  });
+  expect(first.entries).toHaveLength(200);
+  expect(rest.entries).toHaveLength(2);
+  expect(await callOp(ctx(), "time.invoices", {})).toContainEqual(
+    expect.objectContaining({ ref: "PAGED-INVOICE", amountCents: 202 * 12000 }),
+  );
+  await expect(callOp(ctx(member), "time.invoices", {})).rejects.toThrow(
+    "workspace owner",
+  );
+});

@@ -1,6 +1,6 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { errorText, op, opKey, opQuery } from "../lib/api";
+import { errorText, opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
@@ -26,6 +26,20 @@ export function BillingView({ today }: { today: string }) {
   const range = useRange(today, "month");
   const [customer, setCustomer] = useState("");
   const [selection, setSelection] = useState<string[]>([]);
+  const filterKey = JSON.stringify([
+    range.range.from,
+    range.range.to,
+    customer,
+  ]);
+  const [paging, setPaging] = useState<{
+    filter: string;
+    cursors: (string | undefined)[];
+  }>();
+  const cursors = paging?.filter === filterKey ? paging.cursors : [undefined];
+  function page(cursors: (string | undefined)[]) {
+    setPaging({ filter: filterKey, cursors });
+    setSelection([]);
+  }
   const [checked, setChecked] = useState<string>();
   const [amounts, setAmounts] = useState(true);
   const [ref, setRef] = useState("");
@@ -41,11 +55,13 @@ export function BillingView({ today }: { today: string }) {
       billable: true,
       invoiced: false,
       client: customer || undefined,
-      limit: 500,
+      finishedOnly: true,
+      limit: 100,
+      before: cursors.at(-1),
     }),
     enabled: range.valid,
   });
-  const pending = query.data?.entries.filter((entry) => entry.endedAt) ?? [];
+  const pending = query.data?.entries ?? [];
   const wanted = new Set(selection);
   const selected = pending.filter((entry) => wanted.has(entry.id));
   const groups = new Map<string, Group>();
@@ -132,7 +148,7 @@ export function BillingView({ today }: { today: string }) {
                   checked={selected.length === pending.length}
                   onChange={(event) => select(pending, event.target.checked)}
                 />{" "}
-                Alle auswählen
+                Diese Seite auswählen
               </label>
             ) : undefined
           }
@@ -199,7 +215,7 @@ export function BillingView({ today }: { today: string }) {
                             select(group.entries, event.target.checked)
                           }
                         />
-                        Projekt auswählen
+                        Projekt auf dieser Seite auswählen
                       </label>
                       {group.entries.map((entry) => (
                         <div
@@ -242,6 +258,35 @@ export function BillingView({ today }: { today: string }) {
                 );
               })}
           </div>
+          {(cursors.length > 1 || query.data?.before) && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-meta">
+              <span>
+                Seite {cursors.length} · {pending.length}{" "}
+                {pending.length === 1 ? "Leistung" : "Leistungen"}
+              </span>
+              <div className="flex gap-1">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={cursors.length === 1}
+                  onClick={() => page(cursors.slice(0, -1))}
+                >
+                  Zurück
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!query.data?.before}
+                  onClick={() => {
+                    if (query.data?.before)
+                      page([...cursors, query.data.before]);
+                  }}
+                >
+                  Weitere Leistungen
+                </Button>
+              </div>
+            </div>
+          )}
         </TimeSection>
         <TimeSection title="Leistungsnachweis">
           <div className="space-y-3">
@@ -332,32 +377,17 @@ export function BillingView({ today }: { today: string }) {
 
 function PastInvoices({ amounts }: { amounts: boolean }) {
   const { zone, config } = useTimeSettings();
-  const params = { invoiced: true, limit: 200 };
-  const query = useInfiniteQuery({
-    queryKey: opKey("time.list", params),
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
-      op("time.list", { ...params, before: pageParam }),
-    getNextPageParam: (page) => page.before ?? undefined,
-  });
-  const refs = new Map<string, Entry[]>();
-  for (const page of query.data?.pages ?? [])
-    for (const entry of page.entries) {
-      if (!entry.invoiceRef) continue;
-      const rows = refs.get(entry.invoiceRef) ?? [];
-      rows.push(entry);
-      refs.set(entry.invoiceRef, rows);
-    }
+  const query = useQuery(opQuery("time.invoices", {}));
   const { write, busy } = useTimeWrite();
   const download = useDownload();
   const [undo, setUndo] = useState<string>();
   return (
     <TimeSection title="Abgerechnete Zeiten">
       {query.isError && <FieldMessage>{errorText(query.error)}</FieldMessage>}
-      {query.isSuccess && !refs.size && (
+      {query.isSuccess && !query.data.length && (
         <Quiet>Noch keine Zeiten abgerechnet.</Quiet>
       )}
-      {[...refs].map(([ref, rows]) => (
+      {query.data?.map(({ ref, invoicedAt, amountCents }) => (
         <div
           key={ref}
           className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2.5 last:border-0"
@@ -365,14 +395,8 @@ function PastInvoices({ amounts }: { amounts: boolean }) {
           <div className="min-w-0">
             <p className="font-semibold">{ref}</p>
             <p className="text-meta text-text-3">
-              {rows[0].invoicedAt
-                ? dayLabel(localDate(rows[0].invoicedAt, zone))
-                : ""}{" "}
-              ·{" "}
-              {money(
-                rows.reduce((sum, row) => sum + (row.amountCents ?? 0), 0),
-                config?.currency,
-              )}
+              {dayLabel(localDate(invoicedAt, zone))} ·{" "}
+              {money(amountCents, config?.currency)}
             </p>
           </div>
           <Menu
@@ -414,15 +438,6 @@ function PastInvoices({ amounts }: { amounts: boolean }) {
           />
         </div>
       ))}
-      {query.hasNextPage && (
-        <Button
-          variant="ghost"
-          disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
-        >
-          Ältere Abrechnungen laden
-        </Button>
-      )}
       <Dialog
         open={Boolean(undo)}
         onOpenChange={(open) => {

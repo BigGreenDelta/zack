@@ -12,6 +12,7 @@ import { toast } from "../ui/Toast";
 import { useTimeSettings, useTimeWrite } from "./actions";
 import { EntryLine } from "./Day";
 import {
+  dateTime,
   dayLabel,
   decimal,
   duration,
@@ -640,22 +641,34 @@ function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
         -1,
       )
     : undefined;
-  const lower = day ?? week ?? (month ? `${month}-01` : input.from);
-  const upper = day ?? (week ? plusDays(week, 6) : (endOfMonth ?? input.to));
-  const result = useQuery(
-    opQuery("time.list", {
-      from: [lower, input.from].sort().at(-1),
-      to: [upper, input.to].sort()[0],
+  const from =
+    [input.from, day, week, month && `${month}-01`]
+      .filter((bound): bound is string => Boolean(bound))
+      .sort()
+      .at(-1) ?? input.from;
+  const to = [input.to, day, week && plusDays(week, 6), endOfMonth]
+    .filter((bound): bound is string => Boolean(bound))
+    .sort()[0];
+  const clip = {
+    start: Date.parse(dateTime(`${from}T00:00`, zone)),
+    end: Date.parse(dateTime(`${plusDays(to, 1)}T00:00`, zone)),
+  };
+  const result = useQuery({
+    ...opQuery("time.list", {
+      from,
+      to,
       actor,
       project,
       client,
       task,
       billable: key("billable") ? key("billable") === "true" : input.billable,
       invoiced: input.invoiced,
+      finishedOnly: true,
       tag: key("tag") ?? undefined,
       limit: 500,
     }),
-  );
+    enabled: from <= to,
+  });
   const description = drill.path.find((row) => row.groupBy === "description");
   const rows =
     result.data?.entries.filter(
@@ -683,6 +696,7 @@ function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
             entry={entry}
             canEdit={me.role === "owner" || entry.person.handle === me.handle}
             lock={freezeReason(entry, config, zone)}
+            clip={clip}
           />
         ))}
       </div>
