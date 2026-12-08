@@ -30,7 +30,7 @@ pub fn help(look: Look, (width, height): (f32, f32)) -> El {
         }
         groups = groups.child(group);
     }
-    let sheet = theme::sheet(
+    let sheet = theme::overlay_sheet(
         col()
             .key("keyboard-help")
             .role("dialog")
@@ -42,7 +42,6 @@ pub fn help(look: Look, (width, height): (f32, f32)) -> El {
             .gap(12.0)
             .radius(24.0)
             .modal_trap(),
-        look.blur,
     )
     .child(
         row()
@@ -70,7 +69,7 @@ pub fn help(look: Look, (width, height): (f32, f32)) -> El {
             })
             .child(groups),
     );
-    sheets::scrim("help-overlay", look).child(
+    sheets::scrim("help-overlay").child(
         col()
             .pin(Some(12.0), Some(20.0), Some(12.0), Some(20.0))
             .center()

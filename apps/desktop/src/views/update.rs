@@ -17,7 +17,7 @@ pub fn settings_line(state: &State) -> El {
 
 pub fn notice(state: &State) -> Option<El> {
     let update = &state.update;
-    let mut group = col().key("desktop-update").gap(6.0);
+    let mut group = overlay_sheet(col().key("desktop-update").gap(6.0).padding(10.0).radius(14.0));
     if let Some(version) = &update.version {
         let caption = format!("Update verfügbar · {version}");
         group = match update.status {

@@ -2,7 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useSignOut } from "../lib/auth-client";
+import { buildLabel } from "../lib/build-info";
 import { openSettings } from "../settings/Settings";
+import { copyVersion } from "../settings/VersionLine";
 import { type Project, tierLabel, tiers } from "../tasks/model";
 import { ShellTimer } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
@@ -10,6 +12,7 @@ import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import {
   IconChevron,
+  IconCopy,
   IconDownload,
   IconKeyboard,
   IconLogout,
@@ -254,6 +257,12 @@ function CurrentUser() {
           label: "Abmelden",
           icon: <IconLogout />,
           onSelect: signOut,
+        },
+        "separator",
+        {
+          label: `Zack ${buildLabel}`,
+          icon: <IconCopy />,
+          onSelect: () => void copyVersion(),
         },
       ]}
     />
