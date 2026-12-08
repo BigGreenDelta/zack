@@ -1,0 +1,124 @@
+// Short German labels for progress lines and buttons.
+const statusName: Record<string, string> = {
+  draft: "Entwurf",
+  backlog: "Backlog",
+  todo: "To-do",
+  doing: "in Arbeit",
+  review: "zur Freigabe",
+  done: "erledigt",
+  trash: "Papierkorb",
+};
+
+const reading: Record<string, string> = {
+  prime: "Lese deinen Stand",
+  search: "Suche",
+  me: "Lese dein Profil",
+  "actor.list": "Lese das Team",
+  "task.get": "Lese Aufgabe",
+  "task.list": "Lese Aufgaben",
+  "task.links": "Lese Abhängigkeiten",
+  "task.tags": "Lese Tags",
+  "task.next": "Suche nächste Aufgabe",
+  "comment.list": "Lese Kommentare",
+  "inbox.list": "Lese Posteingang",
+  "project.list": "Lese Projekte",
+  "project.get": "Lese Projekt",
+  "timeline.list": "Lese Timeline",
+  "doc.list": "Lese Wiki",
+  "doc.get": "Lese Wiki-Seite",
+  "doc.history": "Lese Wiki-Verlauf",
+  "source.list": "Lese Quellen",
+  "source.get": "Lese Quelle",
+  "history.list": "Lese Verlauf",
+};
+
+const ref = (value: unknown) =>
+  value === undefined || value === null
+    ? ""
+    : `Z-${String(value).replace(/^z-/i, "")}`;
+const clip = (value: unknown, max = 60) => {
+  const text = String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return Array.from(text).length > max
+    ? `${Array.from(text)
+        .slice(0, max - 1)
+        .join("")}…`
+    : text;
+};
+
+export function describeOp(name: string, input: Record<string, unknown>) {
+  const id = ref(input.id);
+  switch (name) {
+    case "task.create":
+      return `Aufgabe anlegen: ${clip(input.title)}${input.assignee ? ` (@${input.assignee})` : ""}`;
+    case "task.update":
+      return `${id} ändern`;
+    case "task.status":
+      return `${id} → ${statusName[String(input.status)] ?? input.status}`;
+    case "task.claim":
+      return `${id} übernehmen`;
+    case "task.assign":
+      return input.assignee
+        ? `${id} an @${input.assignee}`
+        : `${id} Zuweisung entfernen`;
+    case "task.decline":
+      return `${id} zurückgeben`;
+    case "task.block":
+      return `${id} blockiert: ${clip(input.text, 40)}`;
+    case "task.unblock":
+      return `${id} Blocker lösen`;
+    case "task.answer":
+      return `${id} beantworten: ${clip(input.answer, 40)}`;
+    case "task.approve":
+      return `${id} freigeben`;
+    case "task.reject":
+      return `${id} ablehnen`;
+    case "task.extend":
+      return `${id} um 7 Tage verlängern`;
+    case "task.restore":
+      return `${id} wiederherstellen`;
+    case "task.link":
+      return `${id} mit ${ref(input.to)} verknüpfen`;
+    case "task.unlink":
+      return `Verknüpfung ${id} – ${ref(input.to)} lösen`;
+    case "comment.add":
+      return `Kommentar an ${id}: ${clip(input.text, 40)}`;
+    case "suggestion.apply":
+      return "Vorschlag übernehmen";
+    case "suggestion.dismiss":
+      return "Vorschlag verwerfen";
+    case "inbox.clear":
+      return "Posteingang aufräumen";
+    case "project.status":
+      return `Projektstand ${input.slug ?? input.project ?? ""}`.trim();
+    case "timeline.add":
+      return `Timeline: ${clip(input.title)}`;
+    case "history.revert":
+      return "Änderung rückgängig machen";
+    case "doc.create":
+    case "doc.update":
+    case "doc.edit":
+      return `Wiki-Seite ${input.slug ?? clip(input.title)} schreiben`;
+    case "doc.archive":
+      return `Wiki-Seite ${input.slug ?? ""} archivieren`.trim();
+    case "project.archive":
+      return `Projekt ${input.slug ?? ""} archivieren`.trim();
+  }
+  if (reading[name]) {
+    const detail =
+      name === "search"
+        ? clip(input.query, 40)
+        : name === "task.get"
+          ? id
+          : name === "task.list" && input.assignee
+            ? `@${input.assignee}`
+            : name === "task.list" && input.project
+              ? String(input.project)
+              : "";
+    return detail ? `${reading[name]}: ${detail}` : reading[name];
+  }
+  return name;
+}
+
+export { statusName };

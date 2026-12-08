@@ -494,9 +494,89 @@ export const slackJob = pgTable(
     id: text("id").primaryKey(),
     availableAt: time("available_at").notNull().defaultNow(),
     createdAt: created(),
-    payload: jsonb("payload").$type<Record<string, string>>(),
+    payload: jsonb("payload").$type<Record<string, unknown>>(),
     taskNum: integer("task_num"),
     attempts: integer("attempts").notNull().default(0),
+    // Progress that must survive a restart (stream ts, delivery phase).
+    state: jsonb("state").$type<Record<string, unknown>>(),
   },
   (t) => [index().on(t.availableAt).where(sql`${t.payload} is not null`)],
 );
+
+// ---- Agent sessions and pending actions (surface-neutral) ----
+
+export type AgentTurnRecord = {
+  start: number;
+  requesterId: string;
+  done?: boolean;
+  stopped?: boolean;
+  answer?: string;
+  cards?: unknown[];
+};
+export type AgentJournal = {
+  turns: Record<string, AgentTurnRecord>;
+  // Write tool calls by tool_use id: "started" until the result is stored.
+  calls: Record<string, { status: "started" | "done"; result?: string }>;
+};
+export const agentSession = pgTable("agent_session", {
+  id: id(),
+  createdAt: created(),
+  // Surface key, e.g. slack:<team>:<channel>:<thread_ts>.
+  key: text("key").notNull().unique(),
+  messages: jsonb("messages")
+    .$type<unknown[]>()
+    .notNull()
+    .default(sql`'[]'::jsonb`),
+  journal: jsonb("journal")
+    .$type<AgentJournal>()
+    .notNull()
+    .default(sql`'{"turns":{},"calls":{}}'::jsonb`),
+  lockedBy: text("locked_by"),
+  lockedAt: time("locked_at"),
+  stopRequestedAt: time("stop_requested_at"),
+  meta: jsonb("meta").$type<Record<string, unknown>>(),
+  updatedAt: time("updated_at").notNull().defaultNow(),
+});
+export const agentAction = pgTable(
+  "agent_action",
+  {
+    id: id(),
+    createdAt: created(),
+    sessionId: uuid("session_id").references(() => agentSession.id),
+    // confirm | propose | undo | draft | inbox
+    kind: text("kind").notNull(),
+    // Only this human may decide. Null: any mapped human, as themselves.
+    actorId: uuid("actor_id").references(() => actor.id),
+    op: text("op").notNull(),
+    input: jsonb("input").$type<Record<string, unknown>>().notNull(),
+    declineOp: text("decline_op"),
+    declineInput: jsonb("decline_input").$type<Record<string, unknown>>(),
+    label: text("label").notNull(),
+    // pending | running | done | declined | failed
+    status: text("status").notNull().default("pending"),
+    result: text("result"),
+    decidedBy: uuid("decided_by").references(() => actor.id),
+    decidedAt: time("decided_at"),
+    // Surface details, e.g. the inbox item a notification button resolves.
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
+  },
+  (t) => [index().on(t.sessionId)],
+);
+
+// ---- Slack integration state ----
+
+// Outbox: one row per message Zack intends to post, so retries never post twice.
+export const slackPost = pgTable("slack_post", {
+  key: text("key").primaryKey(),
+  createdAt: created(),
+  channel: text("channel").notNull(),
+  ts: text("ts"),
+});
+export const slackMember = pgTable("slack_member", {
+  actorId: uuid("actor_id")
+    .primaryKey()
+    .references(() => actor.id),
+  slackUserId: text("slack_user_id").notNull().unique(),
+  digest: boolean("digest").notNull().default(false),
+  updatedAt: time("updated_at").notNull().defaultNow(),
+});

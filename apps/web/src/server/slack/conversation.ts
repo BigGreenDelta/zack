@@ -1,0 +1,663 @@
+import {
+  type Actor,
+  type Db,
+  type EventBus,
+  type Extractor,
+  schema,
+} from "@zack/core";
+import {
+  type AgentAttachment,
+  type AgentModel,
+  type AgentProgress,
+  composeUserMessage,
+  openSession,
+  requestStop,
+  resetSession,
+  runAgentTurn,
+  startTurn,
+} from "@zack/core/agent";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import {
+  answerBlocks,
+  cardBlocks,
+  linkTasks,
+  plainText,
+  retryBlocks,
+} from "./blocks";
+import {
+  type Block,
+  SlackApiError,
+  type SlackClient,
+  type SlackFile,
+  type SlackMessage,
+  type StreamChunk,
+  slackClient,
+} from "./client";
+import type { SlackConfig } from "./config";
+import { createUserLookup, unmappedHint } from "./identity";
+import { once, postOnce, RetryLater } from "./outbox";
+
+export type Runtime = { db: Db; bus: EventBus };
+export type SlackDeps = { model?: AgentModel; extractor?: Extractor };
+export type Job = typeof schema.slackJob.$inferSelect;
+export type TurnPayload = {
+  kind: "turn";
+  team: string;
+  channel: string;
+  channelType: string;
+  user: string;
+  ts: string;
+  root: string;
+  text: string;
+  files?: SlackFile[];
+  botUser?: string;
+  retry?: number;
+};
+
+const shared = globalThis as typeof globalThis & {
+  zackSlackAborts?: Map<string, AbortController>;
+};
+shared.zackSlackAborts ??= new Map();
+const aborts = shared.zackSlackAborts;
+
+export const sessionKey = (team: string, channel: string, root: string) =>
+  `slack:${team}:${channel}:${root}`;
+
+/** Stop control: flags the session (any process) and aborts a local run at once. */
+export async function stopSession(db: Db, key: string) {
+  const session = await requestStop(db, key);
+  aborts.get(key)?.abort(new Error("stopped"));
+  return session;
+}
+
+export async function hasSession(db: Db, key: string) {
+  const [row] = await db
+    .select({ id: schema.agentSession.id })
+    .from(schema.agentSession)
+    .where(eq(schema.agentSession.key, key));
+  return !!row;
+}
+
+function decode(text: string) {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+/** Slack markup to plain text: mentions become names, links keep label and URL. */
+function readable(text: string, labels: Map<string, string>, botUser?: string) {
+  return decode(
+    text
+      .replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (mention, id: string) =>
+        id === botUser ? "" : (labels.get(id) ?? mention),
+      )
+      .replace(/<(https?:[^>|]+)\|([^>]+)>/g, "$2 ($1)")
+      .replace(/<(https?:[^>]+)>/g, "$1")
+      .replace(/<#[A-Z0-9]+\|([^>]*)>/g, "#$1"),
+  ).trim();
+}
+
+function vttText(vtt: string) {
+  return vtt
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim() &&
+        !/^WEBVTT/.test(line) &&
+        !/-->/.test(line) &&
+        !/^\d+$/.test(line.trim()),
+    )
+    .join("\n");
+}
+
+const textual = new Set(["text", "markdown", "md", "vtt", "srt", "csv"]);
+async function fileAttachment(
+  client: SlackClient,
+  file: SlackFile,
+): Promise<AgentAttachment | undefined> {
+  const title = file.title || file.name || "Datei";
+  const media =
+    file.mimetype?.startsWith("audio/") || file.mimetype?.startsWith("video/");
+  if (media || file.transcription) {
+    let text = file.transcription?.preview?.content ?? "";
+    if (file.transcription?.preview?.has_more && file.vtt)
+      text = vttText(await client.download(file.vtt));
+    return text.trim()
+      ? { id: file.id, kind: "voice", title, text }
+      : undefined;
+  }
+  if (
+    (file.mimetype?.startsWith("text/") || textual.has(file.filetype ?? "")) &&
+    (file.size ?? 0) <= 1_000_000 &&
+    file.url_private_download
+  ) {
+    const raw = await client.download(file.url_private_download);
+    const text =
+      file.filetype === "vtt" || file.filetype === "srt" ? vttText(raw) : raw;
+    return text.trim()
+      ? { id: file.id, kind: "transcript", title, text: text.slice(0, 400_000) }
+      : undefined;
+  }
+}
+
+function waitingTranscription(files: SlackFile[] | undefined) {
+  return (files ?? []).some(
+    (file) =>
+      (file.mimetype?.startsWith("audio/") ||
+        file.mimetype?.startsWith("video/")) &&
+      file.transcription?.status !== "complete" &&
+      file.transcription?.status !== "failed" &&
+      file.transcription?.status !== "none",
+  );
+}
+
+/** Live progress in one streamed message: a task line per tool call. */
+class StreamWriter {
+  ts?: string;
+  disabled = false;
+  private pending: StreamChunk[] = [];
+  private timer?: ReturnType<typeof setTimeout>;
+  private chain: Promise<void> = Promise.resolve();
+
+  constructor(
+    private db: Db,
+    private client: SlackClient,
+    private job: Job,
+    private turnId: string,
+    private target: {
+      channel: string;
+      thread_ts: string;
+      user: string;
+      team: string;
+    },
+  ) {
+    const ts = job.state?.streamTs;
+    if (typeof ts === "string") this.ts = ts;
+  }
+
+  progress(update: AgentProgress) {
+    if (this.disabled) return;
+    const chunk: StreamChunk = {
+      type: "task_update",
+      id: update.id.slice(0, 64),
+      title: update.title.slice(0, 150),
+      status: update.status,
+      ...(update.output ? { output: update.output.slice(0, 200) } : {}),
+    };
+    this.chain = this.chain.then(async () => {
+      if (this.disabled) return;
+      if (!this.ts) {
+        try {
+          const ts = await once(
+            this.db,
+            `stream:${this.turnId}`,
+            this.target.channel,
+            () =>
+              this.client.startStream({
+                channel: this.target.channel,
+                thread_ts: this.target.thread_ts,
+                recipient_user_id: this.target.user,
+                recipient_team_id: this.target.team,
+                chunks: [chunk],
+              }),
+          );
+          this.ts = ts;
+          await this.db
+            .update(schema.slackJob)
+            .set({ state: { ...this.job.state, streamTs: ts } })
+            .where(eq(schema.slackJob.id, this.job.id));
+        } catch {
+          this.disabled = true;
+        }
+        return;
+      }
+      this.pending.push(chunk);
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => void this.flush(), 700);
+    });
+    return this.chain;
+  }
+
+  private async flush() {
+    if (!this.ts || !this.pending.length) return;
+    const chunks = this.pending.splice(0);
+    try {
+      await this.client.appendStream(this.target.channel, this.ts, chunks);
+    } catch (error) {
+      if (error instanceof SlackApiError && error.code === "ratelimited") {
+        this.pending.unshift(...chunks);
+        this.timer = setTimeout(
+          () => void this.flush(),
+          error.retryAfter * 1000,
+        );
+      }
+      // Progress is best effort; the final message carries the answer.
+    }
+  }
+
+  async finish(markdown: string, blocks: Block[]) {
+    await this.chain;
+    clearTimeout(this.timer);
+    if (!this.ts) throw new Error("No stream.");
+    const ts = this.ts;
+    const chunks = this.pending.splice(0);
+    await this.client.stopStream({
+      channel: this.target.channel,
+      ts,
+      chunks: [...chunks, { type: "markdown_text", text: markdown }],
+      ...(blocks.length ? { blocks } : {}),
+    });
+  }
+}
+
+async function lock(db: Db, sessionId: string, jobId: string) {
+  const now = new Date();
+  const rows = await db
+    .update(schema.agentSession)
+    .set({ lockedBy: jobId, lockedAt: now.toISOString() })
+    .where(
+      and(
+        eq(schema.agentSession.id, sessionId),
+        or(
+          isNull(schema.agentSession.lockedBy),
+          eq(schema.agentSession.lockedBy, jobId),
+          lt(
+            schema.agentSession.lockedAt,
+            new Date(now.getTime() - 10 * 60_000).toISOString(),
+          ),
+        ),
+      ),
+    )
+    .returning({ id: schema.agentSession.id });
+  return rows.length > 0;
+}
+async function unlock(db: Db, sessionId: string, jobId: string) {
+  await db
+    .update(schema.agentSession)
+    .set({ lockedBy: null, lockedAt: null })
+    .where(
+      and(
+        eq(schema.agentSession.id, sessionId),
+        eq(schema.agentSession.lockedBy, jobId),
+      ),
+    );
+}
+
+export async function privateReply(
+  db: Db,
+  client: SlackClient,
+  key: string,
+  payload: Pick<TurnPayload, "channel" | "channelType" | "user" | "root">,
+  text: string,
+) {
+  if (payload.channelType === "im")
+    await postOnce(db, client, key, {
+      channel: payload.channel,
+      thread_ts: payload.root,
+      text,
+    });
+  else
+    await once(db, key, payload.channel, () =>
+      client.ephemeral({
+        channel: payload.channel,
+        user: payload.user,
+        ...(payload.root ? { thread_ts: payload.root } : {}),
+        text,
+      }),
+    );
+}
+
+const restartWords = /^\s*(?:!restart|neu starten|neue sitzung)\s*$/i;
+
+export async function runTurn(
+  runtime: Runtime,
+  config: SlackConfig,
+  deps: SlackDeps,
+  job: Job,
+  payload: TurnPayload,
+): Promise<boolean> {
+  const { db } = runtime;
+  const client = slackClient(config);
+  const lookup = createUserLookup(db, client, config, payload.team);
+  const { actor: requester } = await lookup(payload.user);
+  if (!requester) {
+    await privateReply(db, client, `hint:${job.id}`, payload, unmappedHint);
+    return true;
+  }
+  const key = sessionKey(payload.team, payload.channel, payload.root);
+  const session = await openSession(db, key, {
+    team: payload.team,
+    channel: payload.channel,
+    root: payload.root,
+    channelType: payload.channelType,
+  });
+  if (restartWords.test(payload.text.replace(/<@[A-Z0-9]+>/g, ""))) {
+    await resetSession(db, session.id);
+    await postOnce(db, client, `answer:${job.id}`, {
+      channel: payload.channel,
+      thread_ts: payload.root,
+      text: "Neue Sitzung. Ich habe den bisherigen Verlauf vergessen.",
+    });
+    return true;
+  }
+  if (!deps.model) {
+    await postOnce(db, client, `answer:${job.id}`, {
+      channel: payload.channel,
+      thread_ts: payload.root,
+      text: "Die KI ist nicht eingerichtet: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
+    });
+    return true;
+  }
+  if (!(await lock(db, session.id, job.id))) throw new RetryLater(2);
+  const turnId = `${payload.channel}:${payload.ts}`;
+  const controller = new AbortController();
+  aborts.set(key, controller);
+  try {
+    if (!session.journal.turns[turnId]) {
+      // A voice message is transcribed by Slack shortly after upload.
+      const waits = Number(job.state?.waits ?? 0);
+      if (waitingTranscription(payload.files) && waits < 6) {
+        const refreshed = await Promise.all(
+          (payload.files ?? []).map((file) =>
+            client
+              .call<{ file: SlackFile }>("files.info", { file: file.id })
+              .then((result) => result.file)
+              .catch(() => file),
+          ),
+        );
+        payload.files = refreshed;
+        if (waitingTranscription(refreshed)) {
+          await db
+            .update(schema.slackJob)
+            .set({ state: { ...job.state, waits: waits + 1 }, payload })
+            .where(eq(schema.slackJob.id, job.id));
+          throw new RetryLater(5);
+        }
+      }
+      await db
+        .update(schema.agentSession)
+        .set({ stopRequestedAt: null })
+        .where(eq(schema.agentSession.id, session.id));
+      await acknowledge(client, payload);
+      await startTurn(
+        db,
+        session.id,
+        turnId,
+        requester.id,
+        await buildMessage(client, lookup, payload, requester, session.meta),
+      );
+      await db
+        .update(schema.agentSession)
+        .set({
+          meta: sql`coalesce(${schema.agentSession.meta}, '{}'::jsonb) || ${JSON.stringify({ lastTs: payload.ts })}::jsonb`,
+        })
+        .where(eq(schema.agentSession.id, session.id));
+    }
+    const attachments = await collectAttachments(client, lookup, payload);
+    const attempt = `${turnId}:${payload.retry ?? 0}`;
+    const writer = new StreamWriter(db, client, job, attempt, {
+      channel: payload.channel,
+      thread_ts: payload.root,
+      user: payload.user,
+      team: payload.team,
+    });
+    const result = await runAgentTurn({
+      runtime: { ...runtime, extractor: deps.extractor },
+      model: deps.model,
+      sessionId: session.id,
+      turnId,
+      requester,
+      via: "slack",
+      request: await requestText(lookup, payload),
+      attachments,
+      signal: controller.signal,
+      onProgress: (update) => writer.progress(update),
+    });
+    const answer = linkTasks(result.answer, config);
+    if (writer.ts) {
+      const stopKey = `stop:${attempt}`;
+      const [prior] = await db
+        .select()
+        .from(schema.slackPost)
+        .where(eq(schema.slackPost.key, stopKey));
+      try {
+        await once(db, stopKey, payload.channel, () =>
+          writer.finish(answer, cardBlocks(result.cards, config)),
+        );
+        return true;
+      } catch (error) {
+        const ended =
+          error instanceof SlackApiError &&
+          ["message_not_in_streaming_state", "message_not_found"].includes(
+            error.code,
+          );
+        // Timeouts and 5xx: retry the same stop. An earlier stop that Slack
+        // applied without us hearing back means the answer is already there.
+        if (!ended) throw error;
+        if (prior) {
+          await db
+            .update(schema.slackPost)
+            .set({ ts: writer.ts })
+            .where(eq(schema.slackPost.key, stopKey));
+          return true;
+        }
+        // The stream expired or the person stopped it: post the answer instead.
+      }
+    }
+    await postOnce(db, client, `answer:${turnId}`, {
+      channel: payload.channel,
+      thread_ts: payload.root,
+      // `text` is mrkdwn and only the notification fallback; the markdown block
+      // renders the answer's Markdown links.
+      text: plainText(answer),
+      blocks: answerBlocks(result.answer, result.cards, config),
+    });
+    await client
+      .setStatus(payload.channel, payload.root, "active")
+      .catch(() => undefined);
+    return true;
+  } finally {
+    aborts.delete(key);
+    await unlock(db, session.id, job.id);
+  }
+}
+
+async function acknowledge(client: SlackClient, payload: TurnPayload) {
+  try {
+    await client.setStatus(payload.channel, payload.root, "processing");
+  } catch {
+    await client
+      .react(payload.channel, payload.ts, "eyes")
+      .catch(() => undefined);
+  }
+}
+
+/** The requester's own words, with other people's mentions as "Name (@handle)". */
+async function requestText(lookup: Lookup, payload: TurnPayload) {
+  const labels = await labelsFor(lookup, [
+    { ts: payload.ts, text: payload.text },
+  ]);
+  const text = readable(payload.text, labels, payload.botUser);
+  if (text) return text;
+  return payload.files?.length
+    ? "Mach aus dem Anhang Aufgaben."
+    : "Was steht für mich an?";
+}
+
+type Lookup = ReturnType<typeof createUserLookup>;
+
+async function readThread(client: SlackClient, payload: TurnPayload) {
+  if (payload.root === payload.ts) return [];
+  try {
+    return await client.thread(payload.channel, payload.root);
+  } catch (error) {
+    if (
+      error instanceof SlackApiError &&
+      ["not_in_channel", "missing_scope", "thread_not_found"].includes(
+        error.code,
+      )
+    )
+      return [];
+    throw error;
+  }
+}
+
+function human(message: SlackMessage, botUser?: string) {
+  return (
+    !message.bot_id &&
+    (!message.subtype || message.subtype === "file_share") &&
+    message.user &&
+    message.user !== botUser
+  );
+}
+
+async function labelsFor(lookup: Lookup, messages: SlackMessage[]) {
+  const ids = [
+    ...new Set(
+      messages.flatMap((message) => [
+        ...(message.user ? [message.user] : []),
+        ...[...(message.text ?? "").matchAll(/<@([A-Z0-9]+)/g)].map(
+          (match) => match[1],
+        ),
+      ]),
+    ),
+  ].slice(0, 30);
+  const labels = new Map<string, string>();
+  await Promise.all(
+    ids.map(async (id) => {
+      const { name, actor } = await lookup(id).catch(() => ({
+        name: id,
+        actor: undefined,
+      }));
+      labels.set(id, actor ? `${actor.name} (@${actor.handle})` : name);
+    }),
+  );
+  return labels;
+}
+
+function format(
+  messages: SlackMessage[],
+  labels: Map<string, string>,
+  botUser?: string,
+) {
+  return messages
+    .map((message) => {
+      const time = new Date(Number(message.ts) * 1000).toLocaleTimeString(
+        "de-DE",
+        {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZone: process.env.ZACK_TZ ?? "Europe/Berlin",
+        },
+      );
+      const files = message.files?.length
+        ? ` [Datei: ${message.files.map((file) => file.title || file.name).join(", ")}]`
+        : "";
+      return `[${time}] ${labels.get(message.user ?? "") ?? "Jemand"}: ${readable(message.text ?? "", labels, botUser)}${files}`;
+    })
+    .join("\n");
+}
+
+async function buildMessage(
+  client: SlackClient,
+  lookup: Lookup,
+  payload: TurnPayload,
+  requester: Actor,
+  meta: Record<string, unknown> | null,
+) {
+  const thread = (await readThread(client, payload)).filter(
+    (message) => human(message, payload.botUser) && message.ts !== payload.ts,
+  );
+  const lastTs = typeof meta?.lastTs === "string" ? meta.lastTs : "0";
+  const fresh = thread.filter(
+    (message) =>
+      Number(message.ts) > Number(lastTs) &&
+      Number(message.ts) < Number(payload.ts),
+  );
+  const labels = await labelsFor(lookup, fresh);
+  let text = format(fresh, labels, payload.botUser);
+  if (text.length > 12_000) text = `…\n${text.slice(-12_000)}`;
+  const attachments = await collectAttachments(client, lookup, payload);
+  return composeUserMessage({
+    requester,
+    now: new Date(),
+    place:
+      payload.channelType === "im"
+        ? "Direktnachricht an Zack in Slack"
+        : "Slack-Thread in einem Kanal; andere lesen mit",
+    request: await requestText(lookup, payload),
+    thread: text,
+    attachments,
+  });
+}
+
+const attachmentCache = new WeakMap<TurnPayload, Promise<AgentAttachment[]>>();
+function collectAttachments(
+  client: SlackClient,
+  lookup: Lookup,
+  payload: TurnPayload,
+) {
+  let pending = attachmentCache.get(payload);
+  if (!pending) {
+    pending = (async () => {
+      const thread = (await readThread(client, payload)).filter((message) =>
+        human(message, payload.botUser),
+      );
+      const attachments: AgentAttachment[] = [];
+      if (thread.length >= 2) {
+        const labels = await labelsFor(lookup, thread);
+        attachments.push({
+          id: "thread",
+          kind: "thread",
+          title: "Dieser Slack-Thread",
+          text: format(thread, labels, payload.botUser).slice(0, 200_000),
+          occurredAt: new Date(Number(payload.root) * 1000).toISOString(),
+        });
+      }
+      const files = new Map<string, SlackFile>();
+      for (const file of [
+        ...(payload.files ?? []),
+        ...thread.flatMap((message) => message.files ?? []),
+      ])
+        if (!files.has(file.id)) files.set(file.id, file);
+      for (const file of [...files.values()].slice(0, 3)) {
+        const attachment = await fileAttachment(client, file).catch(
+          () => undefined,
+        );
+        if (attachment) attachments.push(attachment);
+      }
+      return attachments;
+    })();
+    attachmentCache.set(payload, pending);
+  }
+  return pending;
+}
+
+/** The visible failure: one message with a retry button, posted once per attempt. */
+export async function failTurn(
+  runtime: Runtime,
+  config: SlackConfig,
+  job: Job,
+  payload: TurnPayload,
+) {
+  const client = slackClient(config);
+  const streamTs = job.state?.streamTs;
+  if (typeof streamTs === "string")
+    await client
+      .stopStream({
+        channel: payload.channel,
+        ts: streamTs,
+        chunks: [{ type: "markdown_text", text: "Abgebrochen." }],
+      })
+      .catch(() => undefined);
+  await postOnce(runtime.db, client, `fail:${job.id}:${payload.retry ?? 0}`, {
+    channel: payload.channel,
+    thread_ts: payload.root,
+    text: "Das hat nicht geklappt.",
+    blocks: retryBlocks(job.id),
+  });
+  await client
+    .setStatus(payload.channel, payload.root, "active")
+    .catch(() => undefined);
+}

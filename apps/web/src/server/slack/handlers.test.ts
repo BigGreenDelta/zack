@@ -83,6 +83,6 @@ it("acknowledges concurrently replayed Slack event IDs with only one persisted i
   ]);
   expect(responses.map((response) => response.status)).toEqual([200, 200]);
   expect(await database.db.select().from(schema.slackJob)).toMatchObject([
-    { id: "T111:event:EV111" },
+    { id: "T111:turn:C111:123.456" },
   ]);
 });
