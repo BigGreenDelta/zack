@@ -22,6 +22,14 @@ function render(value: unknown, compact: boolean, depth = 0): string {
     return `${"stage" in value ? "I" : "Z"}-${value.num} [${value.stage ?? value.status ?? ""}] ${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}`;
   if (
     depth &&
+    typeof value.id === "string" &&
+    typeof value.title === "string" &&
+    typeof value.state === "string" &&
+    typeof value.threshold === "string"
+  )
+    return `${value.id} [${value.state}] ${value.title}${value.dueOn ? ` · due ${value.dueOn}` : ""} · threshold: ${value.threshold}${value.url ? ` · ${value.url}` : ""}`;
+  if (
+    depth &&
     ("slug" in value || "id" in value) &&
     ("title" in value || "name" in value)
   )
