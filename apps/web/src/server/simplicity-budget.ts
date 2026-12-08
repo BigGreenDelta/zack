@@ -261,7 +261,8 @@ function pageTabs() {
   const ids = (tabs: readonly ts.Expression[]) =>
     tabs.map((tab) => literal(property(tab, "id")));
   const pages = {
-    "alle.tsx": ids(array(parse("views/registry.ts"), "views")),
+    "alle.tsx": array(parse("views/pageTabs.ts"), "alleTabs").map(literal),
+    "backlog.tsx": array(parse("views/pageTabs.ts"), "backlogTabs").map(literal),
     "asse.tsx": array(parse("routes/_app/asse.tsx"), "asseTabs").map((tab) =>
       literal(ts.isArrayLiteralExpression(tab) ? tab.elements[0] : undefined),
     ),
@@ -272,7 +273,8 @@ function pageTabs() {
     "zeit.tsx": ids(zeitTabs),
   };
   const tabProps: Record<string, string> = {
-    "alle.tsx": "{views.map((v)=>({id:v.idasAlleView,label:v.label}))}",
+    "backlog.tsx":
+      '{[{id:"meine",label:"Meine",count:mine.length},{id:"alle",label:"Alle",count:tasks.length},{id:"papierkorb",label:"Papierkorb",count:trashed.length},]}',
     "asse.tsx":
       "{asseTabs.map(([id,label])=>({id,label,hint:asseTabHint[id]}))}",
     "ideen.index.tsx":

@@ -38,7 +38,6 @@ const groups = {
   win: "Portfolio proof points",
   request: "Questions and replies. See docs.get requests",
   routine: "Recurring tasks and run evidence",
-  todo: "Task day planning",
 };
 
 export function groupedAddress(name: string) {
