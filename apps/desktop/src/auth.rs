@@ -217,8 +217,11 @@ impl State {
     }
 
     pub fn sign_out(&mut self, _: &mut Tx) {
-        // Wiki text still on its way is saved (or kept on disk) while the token still works.
-        self.wiki_settle();
+        // Wiki text still on its way is saved (or kept on disk) while the token still works;
+        // the wiki takes no new edits until the session ends or stays.
+        if !self.wiki_sign_out() {
+            return;
+        }
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
                 if revoke(&config).is_err() {
@@ -235,19 +238,27 @@ impl State {
                 Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
             });
         }
+        if self.sign_in.job.is_none() {
+            self.wiki_unlock();
+        }
     }
 
     pub fn sign_out_locally(&mut self, _: &mut Tx) {
-        self.wiki_settle();
         if let Some(config) = self
             .config
             .clone()
             .filter(|_| self.sign_in.local_sign_out_available)
         {
+            if !self.wiki_sign_out() {
+                return;
+            }
             self.auth_job(move || {
                 config.remove()?;
                 Ok(Outcome::SignedOut { local_only: true, cleanup_error: None })
             });
+            if self.sign_in.job.is_none() {
+                self.wiki_unlock();
+            }
         }
     }
 
@@ -275,6 +286,7 @@ impl State {
                 tx.focus("login-code", true);
             }
             Ok(Outcome::RevocationUnconfirmed) => {
+                self.wiki_unlock();
                 self.sign_in.local_sign_out_available = true;
                 self.error = Some("Zum Abmelden braucht Zack eine Verbindung zum Server.".into());
             }
@@ -315,6 +327,7 @@ impl State {
             }
             Ok(Outcome::Loaded(None)) => self.focus_login(tx),
             Err(error) => {
+                self.wiki_unlock();
                 self.error = Some(error);
                 if self.onboarding() && self.sign_in.sent_to.is_none() {
                     self.focus_login(tx);

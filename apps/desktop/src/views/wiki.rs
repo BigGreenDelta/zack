@@ -673,7 +673,7 @@ fn top_bar(state: &State, page: &Page, wide: bool) -> El {
                 .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx)),
         );
     }
-    let edit_button = if page.preview.is_some() {
+    let edit_button = if page.preview.is_some() || state.wiki.locked {
         el()
     } else if page.editing {
         ghost("wiki-done", "Fertig", Some(&icons::CHECK), |s: &mut State, tx| s.wiki_edit(false, tx))
@@ -788,7 +788,10 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             .pt(20.0)
             .pb(20.0)
             .gap(8.0)
-            .child(
+            .child(if state.wiki.locked {
+                // Signing out: the title shows, but takes no more edits.
+                label(page.title.text.clone(), PAGE, text_1()).key("wiki-title").wrap().w_full()
+            } else {
                 text_input(&page.title, PAGE)
                     .key("wiki-title")
                     .label("Titel")
@@ -812,8 +815,8 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                         if !focused {
                             s.wiki_flush(tx);
                         }
-                    }),
-            )
+                    })
+            })
             .child(label(meta, META, text_2()).wrap()),
     );
     let body = if page.editing { editor(state, page, split) } else { reading(state, page) };

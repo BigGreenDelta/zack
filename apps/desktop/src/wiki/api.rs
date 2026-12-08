@@ -216,8 +216,8 @@ impl<R: Send + 'static> Worker<R> {
 
 /// Saves one document right now on the calling thread: the last chance before the window
 /// closes, when the worker's answer would arrive too late.
-pub fn save_blocking<T: serde::de::DeserializeOwned>(config: &Config, body: Value) -> Result<T> {
-    let mut http = Http::new(config.clone(), Duration::from_secs(6))?;
+pub fn save_blocking<T: serde::de::DeserializeOwned>(config: &Config, body: Value, timeout: Duration) -> Result<T> {
+    let mut http = Http::new(config.clone(), timeout)?;
     call(&mut http, "doc.update", body)
 }
 
