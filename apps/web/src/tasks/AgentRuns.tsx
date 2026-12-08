@@ -3,9 +3,11 @@ import type { OpOutput } from "@zack/core";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
 import { toast } from "../ui/Toast";
-import { timeAgo } from "./model";
+import { taskId, timeAgo } from "./model";
 
 type AgentRun = OpOutput<"run.list">[number];
 
@@ -14,16 +16,31 @@ const activeRuns = {
   refetchInterval: 30_000,
 };
 
-const outcome: Record<AgentRun["state"], string> = {
-  running: "Lease abgelaufen",
-  succeeded: "Zur Freigabe",
-  blocked: "Blockiert",
-  needs_input: "Wartet auf Antwort",
-  cancelled: "Abgebrochen",
-  lost: "Verbindung verloren",
+/** How a run ended, and the light that says so: Glut needs you, Bernstein is stuck. */
+const outcome: Record<AgentRun["state"], { label: string; light: string }> = {
+  running: { label: "Lease abgelaufen", light: "bg-text-3" },
+  succeeded: { label: "Zur Freigabe", light: "bg-glut" },
+  blocked: { label: "Blockiert", light: "bg-bernstein" },
+  needs_input: { label: "Wartet auf Antwort", light: "bg-glut" },
+  cancelled: { label: "Abgebrochen", light: "bg-text-3" },
+  lost: { label: "Verbindung verloren", light: "bg-text-3" },
 };
 
-function RunStatus({ run }: { run: AgentRun }) {
+const dot = (
+  <span aria-hidden="true" className="text-text-3">
+    ·
+  </span>
+);
+
+const agentOf = (run: AgentRun) =>
+  ({ kind: "agent", handle: run.handle, name: run.handle }) as const;
+
+/**
+ * A live run in one line: the Schimmer bar, who, since when, and the way to
+ * stop it. `bare` is for a task row, which already names the agent and shows
+ * the bar.
+ */
+function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
   const me = useMe();
   const client = useQueryClient();
   const cancel = useMutation({
@@ -33,19 +50,36 @@ function RunStatus({ run }: { run: AgentRun }) {
   });
   const canCancel = me.kind === "human" || me.handle === run.handle;
   return (
-    <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-text-2">
-      <span className="min-w-0 break-words">
-        {run.cancelRequestedAt
-          ? run.executor === "t3"
+    <div className="relative z-10 flex min-h-[30px] min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-text-2">
+      {run.cancelRequestedAt ? (
+        <span className="min-w-0 break-words text-bernstein">
+          {run.executor === "t3"
             ? "Abbruch angefordert – in T3 stoppen"
-            : "Abbruch angefragt"
-          : "Läuft"}{" "}
-        · @{run.handle} · {timeAgo(run.startedAt)}
+            : "Abbruch angefragt"}
+        </span>
+      ) : bare ? (
+        "Gestartet"
+      ) : (
+        <span className="flex items-center gap-2 text-[#cfe0ff]">
+          <span className="livebar" aria-hidden="true" />
+          Läuft
+        </span>
+      )}
+      {!bare && (
+        <>
+          {dot}
+          <ActorName actor={agentOf(run)} />
+        </>
+      )}
+      {(!bare || run.cancelRequestedAt) && dot}
+      <span className="tabular" suppressHydrationWarning>
+        {timeAgo(run.startedAt)}
       </span>
       {canCancel && !run.cancelRequestedAt && (
         <Button
           size="sm"
           variant="ghost"
+          className={cx("-my-1 pointer-coarse:h-9", !bare && "ml-auto")}
           disabled={cancel.isPending}
           onClick={() => cancel.mutate()}
         >
@@ -56,14 +90,16 @@ function RunStatus({ run }: { run: AgentRun }) {
   );
 }
 
+/** Under a task's row while an agent runs it. */
 export function TaskRunStatus({ task }: { task: number }) {
   const { data: run } = useQuery({
     ...activeRuns,
     select: (data) => data.find((candidate) => candidate.task === task),
   });
-  return run && <RunStatus run={run} />;
+  return run && <RunStatus run={run} bare />;
 }
 
+/** In the task panel: every run of this task, newest first. */
 export function TaskRunHistory({ task }: { task: number }) {
   const { data } = useQuery({
     ...opQuery("run.list", { task }),
@@ -71,26 +107,46 @@ export function TaskRunHistory({ task }: { task: number }) {
   });
   if (!data?.length) return null;
   return (
-    <section className="flex flex-col gap-2" aria-label="Agent-Läufe">
-      <h3 className="text-eyebrow font-medium text-text-3 uppercase">
+    <section className="flex flex-col gap-1.5" aria-labelledby="runs-heading">
+      <h3 id="runs-heading" className="text-meta font-semibold text-text-2">
         Agent-Läufe
       </h3>
-      <ul className="space-y-2">
+      <ul className="flex flex-col gap-2.5">
         {data.map((run) => (
           <li
             key={run.id}
-            className="rounded-card border border-line p-2 text-meta text-text-2"
+            className="relative pl-3.5 text-meta text-text-2 before:absolute before:inset-y-0.5 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]"
           >
             {run.active ? (
               <RunStatus run={run} />
             ) : (
-              <span>
-                {outcome[run.state]} · @{run.handle} · {timeAgo(run.startedAt)}
-              </span>
+              <p className="flex min-h-[30px] flex-wrap items-center gap-x-2">
+                <span
+                  aria-hidden="true"
+                  className={cx(
+                    "size-[7px] shrink-0 rounded-full",
+                    outcome[run.state].light,
+                  )}
+                />
+                <span className="font-medium text-text">
+                  {outcome[run.state].label}
+                </span>
+                {dot}
+                <ActorName actor={agentOf(run)} />
+                {dot}
+                <span className="tabular" suppressHydrationWarning>
+                  {timeAgo(run.startedAt)}
+                </span>
+              </p>
             )}
-            {run.evidence && <p className="mt-1 break-words">{run.evidence}</p>}
+            {run.evidence && (
+              <p className="break-words text-text">{run.evidence}</p>
+            )}
             {run.url && (
-              <a className="underline" href={run.url}>
+              <a
+                className="mt-1 inline-block rounded-[4px] text-text underline decoration-white/35 underline-offset-2 outline-none hover-fine:decoration-text focus-visible:outline-solid"
+                href={run.url}
+              >
                 Pull Request
               </a>
             )}
@@ -101,27 +157,37 @@ export function TaskRunHistory({ task }: { task: number }) {
   );
 }
 
+/** On the team page: what agents are running right now. */
 export function TeamRuns() {
   const { data } = useQuery(activeRuns);
   const open = useOpenTask();
   if (!data?.length) return null;
   return (
     <section
-      className="mb-4 rounded-card border border-line p-3"
-      aria-label="Aktive Agent-Läufe"
+      className="glass-tile relative mb-4 overflow-hidden rounded-[22px] px-5 pt-4 pb-3 before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:[background:var(--schimmer-line)]"
+      aria-labelledby="team-runs-heading"
     >
-      <h2 className="text-eyebrow font-medium text-text-3 uppercase">
+      <h2
+        id="team-runs-heading"
+        className="pb-1 text-eyebrow font-semibold text-text-2"
+      >
         Aktive Agent-Läufe
       </h2>
-      <ul className="mt-2 flex flex-col gap-2">
+      <ul className="flex flex-col divide-y divide-line">
         {data.map((run) => (
-          <li key={run.id}>
+          <li
+            key={run.id}
+            className="grid items-center gap-x-6 py-2 sm:grid-cols-[minmax(0,1fr)_auto]"
+          >
             <button
               type="button"
-              className="text-left text-body text-text underline"
+              className="min-w-0 truncate rounded-[4px] text-left text-body font-medium text-text outline-none hover-fine:underline focus-visible:outline-solid max-sm:whitespace-normal"
               onClick={() => open(run.task)}
             >
-              Z-{run.task} · {run.title}
+              <span className="mr-2 font-mono text-[12px] font-normal text-text-3">
+                {taskId(run.task)}
+              </span>
+              {run.title}
             </button>
             <RunStatus run={run} />
           </li>

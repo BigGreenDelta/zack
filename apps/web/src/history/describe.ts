@@ -58,6 +58,7 @@ const entityLabel: Record<string, string> = {
   task_link: "eine Verknüpfung",
   inbox_item: "einen Inbox-Eintrag",
   api_token: "einen Token",
+  agent_run: "einen Agent-Lauf",
   file: "eine Datei",
 };
 
@@ -223,6 +224,25 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         row.taskId,
         (r) => `hat einen Vorschlag zu ${r} verworfen`,
       );
+    case "run.start":
+    case "run.heartbeat":
+    case "run.finish":
+    case "run.cancel": {
+      const id = event.entity === "task" ? row.id : row.taskId;
+      const text: Record<string, string> = {
+        "run.start": "hat die Arbeit an",
+        "run.heartbeat": "arbeitet weiter an",
+        "run.finish": "hat die Arbeit an",
+        "run.cancel": "hat den Abbruch der Arbeit an",
+      };
+      const end: Record<string, string> = {
+        "run.start": " begonnen",
+        "run.heartbeat": "",
+        "run.finish": " beendet",
+        "run.cancel": " angefordert",
+      };
+      return viaTask(id, (r) => `${text[event.op]} ${r}${end[event.op]}`);
+    }
     case "push.subscribe":
       return { text: "hat Benachrichtigungen für ein Gerät aktiviert" };
     case "push.unsubscribe":

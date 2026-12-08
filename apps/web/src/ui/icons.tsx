@@ -270,3 +270,8 @@ export const IconArrowUp = (p: IconProps) => (
     <path d="M8 12.8V3.6M4 7.4l4-4 4 4" />
   </Icon>
 );
+export const IconDownload = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M8 2.6v7.6M4.6 6.9 8 10.3l3.4-3.4M3 13.2h10" />
+  </Icon>
+);

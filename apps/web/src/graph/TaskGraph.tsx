@@ -3,6 +3,8 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { opQuery } from "../lib/api";
 import { openTasksQuery } from "../projects/data";
 import { EmptyState } from "../ui/EmptyState";
+import { usePhone } from "../ui/media";
+import { LinkList } from "./LinkList";
 
 /** React Flow and dagre load only when a graph is actually shown. */
 const GraphCanvas = lazy(() => import("./GraphCanvas"));
@@ -30,13 +32,14 @@ export function useGraphSize(project: string | undefined, enabled: boolean) {
 /**
  * Tasks as nodes, `task.links` as edges. Pass `project` to show one
  * project's tasks; without it, every linked open task. Without links there is
- * no canvas, just one line.
+ * no canvas, just one line. A phone gets the links as a list.
  */
 export function TaskGraph({ project }: { project?: string }) {
   const { data: links } = useQuery(
     opQuery("task.links", project ? { project } : {}),
   );
   // The canvas measures the DOM, so it renders after hydration only.
+  const phone = usePhone();
   const [client, setClient] = useState(false);
   useEffect(() => setClient(true), []);
 
@@ -51,6 +54,7 @@ export function TaskGraph({ project }: { project?: string }) {
     );
   const frame = <div className={graphFrame} />;
   if (!client) return frame;
+  if (phone) return <LinkList links={links} />;
   return (
     <Suspense fallback={frame}>
       <GraphCanvas project={project} links={links} />

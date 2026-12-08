@@ -7,9 +7,11 @@ import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { projectHue } from "../ui/hue";
 import {
+  IconDownload,
   IconKeyboard,
   IconLogout,
   IconMore,
+  IconPlus,
   IconSearch,
   IconSettings,
   IconSidebar,
@@ -20,6 +22,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
 import { useInboxCount, useMe, useProjects } from "./data";
 import { type NavItem, primaryNav, projectsNav, secondaryNav } from "./nav";
+import { useNewTask, useNewTaskPlace } from "./new-task";
 import { useShell } from "./shell-state";
 
 export function toggleRail() {
@@ -170,6 +173,7 @@ function CurrentUser() {
         },
         {
           label: "Desktop-App",
+          icon: <IconDownload />,
           onSelect: () => void navigate({ to: "/desktop-app" }),
         },
         "separator",
@@ -180,6 +184,34 @@ function CurrentUser() {
         },
       ]}
     />
+  );
+}
+
+/**
+ * "Neue Aufgabe" on pages that are for reading: the same chrome orb as the
+ * floating pill, parked in the rail so it never lies over content.
+ */
+function RailNewTask() {
+  const newTask = useNewTask();
+  const place = useNewTaskPlace();
+  if (place !== "rail") return null;
+  return (
+    <Tooltip content="Neue Aufgabe" shortcut="newTask" side="right">
+      <button
+        type="button"
+        onClick={newTask}
+        aria-label="Neue Aufgabe"
+        className="press group mt-2 flex h-[46px] w-full shrink-0 items-center gap-2.5 rounded-full bg-[rgb(26_30_52/0.5)] pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-[rgb(36_41_70/0.6)] focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
+      >
+        <span className="chrome-orb grid size-9 shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
+          <IconPlus size={17} strokeWidth={1.8} />
+        </span>
+        <span className="flex-1 truncate text-[14.5px] font-medium text-white/90 rail-collapsed:sr-only">
+          Neue Aufgabe
+        </span>
+        <Kbd shortcut="newTask" className="rail-collapsed:hidden" />
+      </button>
+    </Tooltip>
   );
 }
 
@@ -265,6 +297,7 @@ export function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
         </ul>
       </div>
 
+      {!inDrawer && <RailNewTask />}
       <div className={inDrawer ? "mt-3" : "mt-2"}>
         <CurrentUser />
       </div>

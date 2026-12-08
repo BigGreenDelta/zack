@@ -90,6 +90,14 @@ function describe(event: Event, byId: Map<string, Actor>) {
       return "hat einen Vorschlag übernommen";
     case "suggestion.dismiss":
       return "hat einen Vorschlag verworfen";
+    case "run.start":
+      return "hat die Arbeit begonnen";
+    case "run.heartbeat":
+      return "arbeitet weiter";
+    case "run.finish":
+      return "hat die Arbeit beendet";
+    case "run.cancel":
+      return "hat den Abbruch angefordert";
     case "history.revert":
       return "hat eine Änderung rückgängig gemacht";
     case "sweep":

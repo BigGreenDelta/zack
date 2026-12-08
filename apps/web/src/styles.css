@@ -250,7 +250,7 @@
   background-color: rgb(7 8 17 / 0.64);
   /* Denser toward the bottom, where the backdrop is brightest behind rows. */
   background-image:
-    linear-gradient(180deg, transparent 52%, rgb(4 5 14 / 0.52)), var(--grain);
+    linear-gradient(180deg, transparent 44%, rgb(4 5 14 / 0.66)), var(--grain);
 }
 @utility glass-sheet {
   background-color: rgb(17 20 34 / 0.8);

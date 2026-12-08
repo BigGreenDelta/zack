@@ -98,22 +98,30 @@ const orbSizes = {
 } as const;
 
 /**
- * The orb: a drop of chrome. Reserved for "new" and for the voice memo;
- * `aria-label` is required.
+ * The orb: a drop of chrome. Reserved for "new", send and play; `glass` is
+ * the same shape for a second round control next to a primary action (the
+ * microphone in the composer). `aria-label` is required.
  */
 export function Orb({
   size = "md",
+  glass = false,
   className,
   type = "button",
   ref,
   ...props
-}: ComponentProps<"button"> & { size?: keyof typeof orbSizes }) {
+}: ComponentProps<"button"> & {
+  size?: keyof typeof orbSizes;
+  glass?: boolean;
+}) {
   return (
     <button
       ref={ref}
       type={type}
       className={cx(
-        "chrome-orb relative inline-grid shrink-0 place-items-center rounded-full transition-[transform,filter] duration-150 ease-out select-none hover-fine:brightness-[1.08] active:scale-[0.93] disabled:pointer-events-none disabled:opacity-45 disabled:saturate-50",
+        "relative inline-grid shrink-0 place-items-center rounded-full transition-[transform,filter,background-color] duration-150 ease-out select-none active:scale-[0.93] disabled:pointer-events-none disabled:opacity-45 disabled:saturate-50",
+        glass
+          ? "bg-[rgb(40_46_78/0.55)] text-text shadow-[inset_0_0_0_1px_var(--color-line-strong),inset_0_1px_0_rgb(255_255_255/0.18)] hover-fine:bg-[rgb(58_66_104/0.62)]"
+          : "chrome-orb hover-fine:brightness-[1.08]",
         orbSizes[size],
         className,
       )}

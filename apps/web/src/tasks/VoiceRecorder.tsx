@@ -219,14 +219,15 @@ export function VoiceRecorder({
           />
         )}
         <Orb
-          size={phone ? "xl" : "sm"}
+          glass
+          size={phone ? "lg" : "sm"}
           aria-label={live ? "Aufnahme stoppen" : "Sprachnotiz aufnehmen"}
           aria-pressed={live}
           disabled={busy || stage === "requesting" || stage === "stopping"}
           onClick={stage === "recording" ? stop : () => void start()}
           className={cx(
             live &&
-              "shadow-[inset_0_1px_0_#fff,0_0_0_2px_var(--color-glut),0_0_22px_rgb(255_111_74/0.6)]",
+              "bg-[rgb(60_24_22/0.7)] shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_2px_var(--color-glut),0_0_22px_rgb(255_111_74/0.6)]",
           )}
         >
           {live ? (

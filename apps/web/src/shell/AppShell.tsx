@@ -26,8 +26,9 @@ import {
   IconToday,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
-import { useInboxCount, useProjects } from "./data";
+import { useInboxCount } from "./data";
 import { allNav, type NavItem } from "./nav";
+import { useNewTask, useNewTaskPlace } from "./new-task";
 import { Rail, toggleRail } from "./Rail";
 import { ShellProvider, useShell } from "./shell-state";
 
@@ -83,24 +84,6 @@ const tabs = [
   { to: "/inbox", label: "Inbox", icon: IconInbox },
   { to: "/backlog", label: "Backlog", icon: IconBacklog },
 ] as const;
-
-/**
- * Opens the composer the way `C` does on this page: on a project page the
- * new task starts in that project.
- */
-function useNewTask() {
-  const { openComposer } = useShell();
-  const { bySlug } = useProjects();
-  const slug = useLocation({
-    select: (location) => location.pathname.match(/^\/projekte\/([^/]+)/)?.[1],
-  });
-  return () => {
-    const project = slug ? bySlug.get(decodeURIComponent(slug)) : undefined;
-    openComposer(
-      project ? { project: project.slug, side: project.focus } : undefined,
-    );
-  };
-}
 
 const tabItem =
   "relative z-10 flex flex-col items-center justify-center gap-[3px] rounded-full text-[11px] leading-none font-semibold text-white/85 outline-none transition-[color,transform] duration-150 ease-out active:scale-[0.94] focus-visible:outline-solid aria-[current=page]:text-white";
@@ -186,22 +169,17 @@ function MoreSheet({
   );
 }
 
-/** Pages that are lists of tasks show the wide "Neue Aufgabe" pill. */
-const listPage = (path: string) =>
-  path === "/" ||
-  path === "/backlog" ||
-  path === "/pinnwand" ||
-  path.startsWith("/projekte/");
-
 /**
  * The primary action on a wide screen: a drop of glass at the bottom centre
- * of the work surface, always in the same place. The composer rises from it.
+ * of the work surface. The composer rises from it. On pages that are for
+ * reading it is not here but in the rail (see `useNewTaskPlace`).
  */
 function NewTaskPill() {
   const { composer } = useShell();
   const newTask = useNewTask();
-  const path = useLocation({ select: (location) => location.pathname });
-  const wide = listPage(path);
+  const place = useNewTaskPlace();
+  if (place === "rail") return null;
+  const wide = place === "pill";
   return (
     <button
       type="button"
@@ -271,7 +249,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </aside>
         <main
           id="main"
-          className="md:glass-smoke fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)] md:[--fade:110px]"
+          className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
         >
           {children}
         </main>
