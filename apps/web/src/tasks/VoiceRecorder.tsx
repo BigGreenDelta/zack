@@ -188,9 +188,11 @@ export function VoiceRecorder({
     }
   };
 
+  // On a phone the preview takes a row of its own (the composer's footer
+  // wraps); "Verwerfen" then shares the next one with the primary action.
   if (file)
     return (
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:contents">
         {preview && (
           <AudioPlayer src={preview} label="Vorschau der Sprachnotiz" />
         )}
@@ -210,12 +212,13 @@ export function VoiceRecorder({
   return (
     <div className="flex min-w-0 flex-1 items-center gap-3">
       <span className="relative grid shrink-0 place-items-center max-sm:order-2">
-        {/* The halo breathes with the microphone level. */}
+        {/* The halo breathes with the microphone level; with reduced motion
+            it holds still, and the timer shows that the recording runs. */}
         {live && (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-full bg-glut/35 transition-transform duration-100 ease-out"
-            style={{ transform: `scale(${1.12 + level * 0.5})` }}
+            className="pointer-events-none absolute inset-0 scale-(--halo) rounded-full bg-glut/35 transition-[scale] duration-100 ease-out motion-reduce:scale-[1.12] motion-reduce:transition-none"
+            style={{ ["--halo" as string]: 1.12 + level * 0.5 }}
           />
         )}
         <Orb

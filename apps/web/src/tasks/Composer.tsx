@@ -131,6 +131,10 @@ function OptionList({
   );
 }
 
+/** Brings a picker's options into view where the sheet scrolls (phones). */
+const reveal = (element: HTMLElement | null) =>
+  element?.scrollIntoView({ block: "nearest" });
+
 /**
  * New task: a single input over glass. Enter creates, Ctrl/⌘+Enter creates
  * and stays open. Tab walks Wer, Projekt, Seite, Gewicht, Prio. Inline tokens
@@ -148,7 +152,9 @@ export function Composer() {
       title="Neue Aufgabe"
       hideTitle
       placement="dock"
-      className="w-[min(680px,calc(100vw-32px))] rounded-[28px] sm:bottom-6"
+      // On a phone the sheet ends below the status bar and above the
+      // keyboard; the fields scroll inside it.
+      className="w-[min(680px,calc(100vw-32px))] rounded-[28px] max-sm:flex max-sm:max-h-[calc(100dvh-var(--keyboard)-var(--safe-top)-16px)] max-sm:flex-col sm:bottom-6"
     >
       {composer && (
         <ComposerForm
@@ -476,229 +482,234 @@ function ComposerForm({
 
   const optionBox = "well mx-4 mt-2 rounded-[16px]";
   return (
-    <div className="flex flex-col">
+    <div className="flex min-h-0 flex-col">
       <span
         aria-hidden="true"
         className="mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-white/30 sm:hidden"
       />
-      <div className="px-6 pt-5 max-sm:px-5">
-        <Textarea
-          ref={titleRef}
-          bare
-          autoFocus
-          data-own-size
-          aria-label="Titel der Aufgabe"
-          role="combobox"
-          aria-expanded={!!token}
-          aria-controls={token ? listId : undefined}
-          aria-activedescendant={
-            token && options.length ? `${listId}-${highlight}` : undefined
-          }
-          aria-invalid={!!error}
-          placeholder="Was steht an?"
-          value={title}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            setCaret(event.target.selectionStart);
-            setError(null);
-          }}
-          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-          onKeyDown={onTitleKey}
-          onFocus={() => setActive(null)}
-          className="text-[21px] leading-[27px] font-semibold tracking-[-0.015em] max-sm:text-[25px] max-sm:leading-[31px]"
-        />
-        <Textarea
-          bare
-          aria-label="Beschreibung"
-          placeholder="Details (optional)"
-          value={body}
-          onChange={(event) => setBody(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              void submit(true);
+      <div className="min-h-0 max-sm:overflow-y-auto max-sm:overscroll-contain">
+        <div className="px-6 pt-5 max-sm:px-5">
+          <Textarea
+            ref={titleRef}
+            bare
+            autoFocus
+            data-own-size
+            aria-label="Titel der Aufgabe"
+            role="combobox"
+            aria-expanded={!!token}
+            aria-controls={token ? listId : undefined}
+            aria-activedescendant={
+              token && options.length ? `${listId}-${highlight}` : undefined
             }
-          }}
-          onFocus={() => setActive(null)}
-          tabIndex={-1}
-          className="mt-1 max-h-40 overflow-y-auto text-body text-text-2"
-        />
-        <FieldMessage>{error}</FieldMessage>
-      </div>
-
-      {token && (
-        <div className={optionBox}>
-          <OptionList
-            id={listId}
-            options={options}
-            highlight={highlight}
-            onPick={acceptToken}
-          />
-        </div>
-      )}
-
-      <div className="no-scrollbar flex items-center gap-1.5 px-6 pt-3.5 max-sm:overflow-x-auto max-sm:px-5 sm:flex-wrap">
-        {tabFields.map((field) => {
-          const disabled = field === "side" && !product;
-          const focused = active === field;
-          return (
-            <div key={field} className="relative shrink-0">
-              <input
-                aria-label={fieldLabel[field]}
-                role="combobox"
-                aria-expanded={focused}
-                aria-controls={focused ? listId : undefined}
-                aria-activedescendant={
-                  focused && options.length
-                    ? `${listId}-${highlight}`
-                    : undefined
-                }
-                disabled={disabled}
-                value={focused ? query : ""}
-                onFocus={() => {
-                  setActive(field);
-                  setQuery("");
-                }}
-                onBlur={() =>
-                  setActive((current) => (current === field ? null : current))
-                }
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === "Enter" &&
-                    (event.metaKey || event.ctrlKey)
-                  ) {
-                    event.preventDefault();
-                    void submit(true);
-                    return;
-                  }
-                  const advance = () => {
-                    const order = [...tabFields].filter(
-                      (f) => f !== "side" || product,
-                    );
-                    const next = order[order.indexOf(field) + 1];
-                    if (next)
-                      document
-                        .querySelector<HTMLInputElement>(
-                          `[data-composer-field="${next}"]`,
-                        )
-                        ?.focus();
-                    else titleRef.current?.focus();
-                  };
-                  if (
-                    listKeys(event, (option) => {
-                      pick(field, option.value === NONE ? null : option.value);
-                      setQuery("");
-                      advance();
-                    })
-                  )
-                    return;
-                  if (
-                    event.key === "Backspace" &&
-                    !query &&
-                    field === "project"
-                  ) {
-                    pick("project", null);
-                  }
-                  if (event.key === "Escape" && query) {
-                    event.stopPropagation();
-                    setQuery("");
-                  }
-                }}
-                data-composer-field={field}
-                placeholder={focused ? "Suchen …" : undefined}
-                className={cx(
-                  "peer h-[30px] rounded-full px-3 text-meta outline-none pointer-coarse:h-[38px]",
-                  focused
-                    ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)] placeholder:text-text-2"
-                    : "absolute inset-0 w-full cursor-pointer text-transparent caret-transparent opacity-0",
-                  disabled && "cursor-not-allowed",
-                )}
-              />
-              {!focused && (
-                <span
-                  aria-hidden="true"
-                  className={cx(
-                    "pointer-events-none flex h-[30px] items-center gap-1.5 rounded-full bg-fill-1 px-3 text-meta font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] transition-colors duration-150 peer-hover:bg-fill-3 pointer-coarse:h-[38px] pointer-coarse:px-4 pointer-coarse:text-body",
-                    disabled && "opacity-40",
-                    fieldDisplay[field] ? "text-text" : "text-text-2",
-                  )}
-                >
-                  {fieldDisplay[field] ?? fieldLabel[field]}
-                </span>
-              )}
-            </div>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setWithOptions(!withOptions)}
-          aria-pressed={withOptions}
-          className={cx(
-            "press flex h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 text-meta font-medium whitespace-nowrap outline-none focus-visible:outline-solid pointer-coarse:h-[38px]",
-            withOptions ? "text-text" : "text-text-2 hover-fine:text-text",
-          )}
-        >
-          <IconPlus size={12} />
-          Antwortoptionen
-        </button>
-      </div>
-
-      {active && (
-        <div className={optionBox}>
-          <OptionList
-            id={listId}
-            options={options}
-            highlight={highlight}
-            current={
-              active === "assignee"
-                ? effective.assignee === null
-                  ? NONE
-                  : (effective.assignee ?? me.handle)
-                : (effective[active] ?? NONE)
-            }
-            onPick={(option) => {
-              pick(active, option.value === NONE ? null : option.value);
-              setQuery("");
+            aria-invalid={!!error}
+            placeholder="Was steht an?"
+            value={title}
+            onChange={(event) => {
+              setTitle(event.target.value);
+              setCaret(event.target.selectionStart);
+              setError(null);
             }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+            onKeyDown={onTitleKey}
+            onFocus={() => setActive(null)}
+            className="text-[21px] leading-[27px] font-semibold tracking-[-0.015em] max-sm:text-[25px] max-sm:leading-[31px]"
           />
+          <Textarea
+            bare
+            aria-label="Beschreibung"
+            placeholder="Details (optional)"
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                void submit(true);
+              }
+            }}
+            onFocus={() => setActive(null)}
+            tabIndex={-1}
+            className="mt-1 max-h-40 overflow-y-auto text-body text-text-2"
+          />
+          <FieldMessage>{error}</FieldMessage>
         </div>
-      )}
 
-      {withOptions && (
-        <div className="grid gap-1.5 px-6 pt-3 max-sm:px-5 sm:grid-cols-2">
-          {answers.map((answer, index) => (
-            <input
-              // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots
-              key={index}
-              aria-label={`Option ${index + 1}`}
-              placeholder={`Option ${index + 1}`}
-              maxLength={120}
-              value={answer}
-              onChange={(event) => {
-                const next = [...answers];
-                next[index] = event.target.value;
-                if (
-                  index === next.length - 1 &&
-                  next.length < 4 &&
-                  event.target.value
-                )
-                  next.push("");
-                setAnswers(next);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void submit(event.metaKey || event.ctrlKey);
-                }
-              }}
-              className={cx(fieldStyle, "h-10 rounded-[12px]")}
+        {token && (
+          <div className={optionBox}>
+            <OptionList
+              id={listId}
+              options={options}
+              highlight={highlight}
+              onPick={acceptToken}
             />
-          ))}
-        </div>
-      )}
+          </div>
+        )}
 
-      <div className="flex items-center gap-3 px-6 pt-4 pb-5 max-sm:px-5 max-sm:pt-6 max-sm:pb-[max(20px,var(--safe-bottom))]">
+        <div className="no-scrollbar flex items-center gap-1.5 px-6 pt-3.5 max-sm:overflow-x-auto max-sm:px-5 sm:flex-wrap">
+          {tabFields.map((field) => {
+            const disabled = field === "side" && !product;
+            const focused = active === field;
+            return (
+              <div key={field} className="relative shrink-0">
+                <input
+                  aria-label={fieldLabel[field]}
+                  role="combobox"
+                  aria-expanded={focused}
+                  aria-controls={focused ? listId : undefined}
+                  aria-activedescendant={
+                    focused && options.length
+                      ? `${listId}-${highlight}`
+                      : undefined
+                  }
+                  disabled={disabled}
+                  value={focused ? query : ""}
+                  onFocus={() => {
+                    setActive(field);
+                    setQuery("");
+                  }}
+                  onBlur={() =>
+                    setActive((current) => (current === field ? null : current))
+                  }
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      (event.metaKey || event.ctrlKey)
+                    ) {
+                      event.preventDefault();
+                      void submit(true);
+                      return;
+                    }
+                    const advance = () => {
+                      const order = [...tabFields].filter(
+                        (f) => f !== "side" || product,
+                      );
+                      const next = order[order.indexOf(field) + 1];
+                      if (next)
+                        document
+                          .querySelector<HTMLInputElement>(
+                            `[data-composer-field="${next}"]`,
+                          )
+                          ?.focus();
+                      else titleRef.current?.focus();
+                    };
+                    if (
+                      listKeys(event, (option) => {
+                        pick(
+                          field,
+                          option.value === NONE ? null : option.value,
+                        );
+                        setQuery("");
+                        advance();
+                      })
+                    )
+                      return;
+                    if (
+                      event.key === "Backspace" &&
+                      !query &&
+                      field === "project"
+                    ) {
+                      pick("project", null);
+                    }
+                    if (event.key === "Escape" && query) {
+                      event.stopPropagation();
+                      setQuery("");
+                    }
+                  }}
+                  data-composer-field={field}
+                  placeholder={focused ? "Suchen …" : undefined}
+                  className={cx(
+                    "peer h-[30px] rounded-full px-3 text-meta outline-none pointer-coarse:h-[38px]",
+                    focused
+                      ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)] placeholder:text-text-2"
+                      : "absolute inset-0 w-full cursor-pointer text-transparent caret-transparent opacity-0",
+                    disabled && "cursor-not-allowed",
+                  )}
+                />
+                {!focused && (
+                  <span
+                    aria-hidden="true"
+                    className={cx(
+                      "pointer-events-none flex h-[30px] items-center gap-1.5 rounded-full bg-fill-1 px-3 text-meta font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] transition-colors duration-150 peer-hover:bg-fill-3 pointer-coarse:h-[38px] pointer-coarse:px-4 pointer-coarse:text-body",
+                      disabled && "opacity-40",
+                      fieldDisplay[field] ? "text-text" : "text-text-2",
+                    )}
+                  >
+                    {fieldDisplay[field] ?? fieldLabel[field]}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setWithOptions(!withOptions)}
+            aria-pressed={withOptions}
+            className={cx(
+              "press flex h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 text-meta font-medium whitespace-nowrap outline-none focus-visible:outline-solid pointer-coarse:h-[38px]",
+              withOptions ? "text-text" : "text-text-2 hover-fine:text-text",
+            )}
+          >
+            <IconPlus size={12} />
+            Antwortoptionen
+          </button>
+        </div>
+
+        {active && (
+          <div key={active} ref={reveal} className={optionBox}>
+            <OptionList
+              id={listId}
+              options={options}
+              highlight={highlight}
+              current={
+                active === "assignee"
+                  ? effective.assignee === null
+                    ? NONE
+                    : (effective.assignee ?? me.handle)
+                  : (effective[active] ?? NONE)
+              }
+              onPick={(option) => {
+                pick(active, option.value === NONE ? null : option.value);
+                setQuery("");
+              }}
+            />
+          </div>
+        )}
+
+        {withOptions && (
+          <div className="grid gap-1.5 px-6 pt-3 max-sm:px-5 sm:grid-cols-2">
+            {answers.map((answer, index) => (
+              <input
+                // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots
+                key={index}
+                aria-label={`Option ${index + 1}`}
+                placeholder={`Option ${index + 1}`}
+                maxLength={120}
+                value={answer}
+                onChange={(event) => {
+                  const next = [...answers];
+                  next[index] = event.target.value;
+                  if (
+                    index === next.length - 1 &&
+                    next.length < 4 &&
+                    event.target.value
+                  )
+                    next.push("");
+                  setAnswers(next);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void submit(event.metaKey || event.ctrlKey);
+                  }
+                }}
+                className={cx(fieldStyle, "h-10 rounded-[12px]")}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-3 px-6 pt-4 pb-5 max-sm:flex-wrap max-sm:px-5 max-sm:pt-6 max-sm:pb-[max(20px,var(--safe-bottom))]">
         <VoiceRecorder
           key={incomingAudio.revision}
           file={audio}

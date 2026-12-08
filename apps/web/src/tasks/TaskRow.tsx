@@ -143,6 +143,7 @@ export const TaskRow = memo(function TaskRow({
             type="button"
             tabIndex={selected ? 0 : -1}
             aria-current={selected || undefined}
+            data-row-open
             onClick={() => onOpen(task)}
             className={cx(
               "block max-w-full truncate text-left text-title outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17.5px] max-sm:leading-[22px] max-sm:break-words max-sm:whitespace-normal max-sm:text-pretty",
