@@ -4,7 +4,6 @@ import { CardStack } from "../../inbox/CardStack";
 import { buildCards } from "../../inbox/model";
 import { PushHint } from "../../inbox/PushHint";
 import { RequestCards } from "../../inbox/RequestCards";
-import { InboxMeetings } from "../../meetings/InboxMeetings";
 import { shellQueries } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { taskQuery } from "../../tasks/queries";
@@ -49,7 +48,6 @@ function Inbox() {
         <PushHint unread={items.length} />
         <InboxTime items={items} />
         <RequestCards items={items} selected={r} />
-        <InboxMeetings items={items} />
         {((!r && !items.some((item) => item.requestId)) ||
           buildCards(items).length > 0) && <CardStack items={items} />}
       </div>

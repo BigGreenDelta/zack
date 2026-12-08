@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
 import { useCallback } from "react";
 import { ideaId } from "../ideas/model";
+import { isMeetingCard, resolveMeetingCard } from "../meetings/cards";
 import { shellQueries } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
@@ -43,6 +44,16 @@ export function useResolveCard() {
   return useCallback(
     async (card: InboxCard, dir: Direction | "answer", extra: ResolveExtra) => {
       const id = card.num;
+      if (isMeetingCard(card)) {
+        cache(card.items, "hide");
+        try {
+          await resolveMeetingCard(card, dir, actions);
+          return true;
+        } catch {
+          cache(card.items, "show");
+          return false;
+        }
+      }
       if (id === null) {
         const proposal = card.row.portfolioSuggestionId;
         if (!proposal || (dir !== "accept" && dir !== "drop")) return false;

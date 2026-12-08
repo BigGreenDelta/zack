@@ -259,6 +259,9 @@ const inboxList = defineOp({
         patch: s.comment.patch,
         ideaId: s.inboxItem.ideaId,
         meetingId: s.inboxItem.meetingId,
+        meetingState: s.meeting.state,
+        // Your drafts and the unassigned ones: what "Alle annehmen" takes.
+        meetingProposals: sql<number>`(select count(*)::int from "task" mt where mt."source_id" = ${s.meeting.sourceId} and mt."status" = 'draft' and (mt."assignee_id" = ${ctx.actor.id} or mt."assignee_id" is null))`,
         calendarEventId: s.inboxItem.calendarEventId,
         idea: s.idea.num,
         ideaStage: s.idea.stage,
@@ -294,6 +297,7 @@ const inboxList = defineOp({
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
       .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
       .leftJoin(author, eq(author.id, s.comment.authorId))
+      .leftJoin(s.meeting, eq(s.meeting.id, s.inboxItem.meetingId))
       .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
       .leftJoin(ideaCreator, eq(ideaCreator.id, s.idea.creatorId))
       .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))

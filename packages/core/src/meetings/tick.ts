@@ -18,6 +18,13 @@ export async function meetingTick(env: MeetingEnv) {
   if (running) return;
   running = true;
   try {
+    // Nothing runs before Google or Slack was connected once. After a
+    // disconnect the rows stay, so retention keeps purging old transcripts.
+    const [connected] = await env.db
+      .select({ id: s.meetingConnection.id })
+      .from(s.meetingConnection)
+      .limit(1);
+    if (!connected) return;
     const now = env.now.getTime();
     if (now - lastGoogle >= googleEvery) {
       lastGoogle = now;

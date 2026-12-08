@@ -175,19 +175,29 @@ function SettingsForm({ close }: { close: () => void }) {
 
       <PushSettings />
 
-      <Link
-        to="/meetings"
-        onClick={close}
-        className="flex min-h-12 items-center justify-between gap-4 rounded-control border-t border-line pt-4 text-body"
-      >
-        <span>
-          <span className="block font-medium text-text">Meetings</span>
-          <span className="block text-meta text-text-2">
-            Google Meet und Slack-Huddles verbinden, Regeln, KI-Budget.
-          </span>
-        </span>
-        <IconChevron className="shrink-0 text-text-2" />
-      </Link>
+      {me.role === "owner" && (
+        <section aria-labelledby="workspace" className="flex flex-col gap-1">
+          <h3
+            id="workspace"
+            className="pb-1 text-eyebrow font-semibold text-text-3"
+          >
+            Workspace
+          </h3>
+          <Link
+            to="/meetings"
+            onClick={close}
+            className="flex min-h-12 items-center justify-between gap-4 rounded-control text-body"
+          >
+            <span>
+              <span className="block font-medium text-text">Meetings</span>
+              <span className="block text-meta text-text-2">
+                Google Meet und Slack-Huddles verbinden, Regeln.
+              </span>
+            </span>
+            <IconChevron className="shrink-0 text-text-2" />
+          </Link>
+        </section>
+      )}
 
       <div className="flex items-center justify-between border-t border-line pt-4">
         <span className="min-w-0 truncate text-meta text-text-3">

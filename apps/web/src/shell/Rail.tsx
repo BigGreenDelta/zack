@@ -11,7 +11,6 @@ import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import {
-  IconCalendar,
   IconChevron,
   IconCopy,
   IconDownload,
@@ -241,11 +240,6 @@ function CurrentUser() {
           label: "Einstellungen",
           icon: <IconSettings />,
           onSelect: openSettings,
-        },
-        {
-          label: "Meetings",
-          icon: <IconCalendar />,
-          onSelect: () => void navigate({ to: "/meetings" }),
         },
         {
           label: "Tastenkürzel",
