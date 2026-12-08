@@ -4,6 +4,8 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import { type DispatchDeadline, remainingTime } from "../deadline.ts";
+import { OpError } from "../errors.ts";
 import { installBuiltInPlaybooks } from "../ops/playbooks-builtin.ts";
 import * as schema from "./schema.ts";
 
@@ -33,10 +35,41 @@ export function createDb(url: string) {
   };
 }
 
-export async function writeTransaction<T>(db: Db, run: (tx: Db) => Promise<T>) {
+export async function writeTransaction<T>(
+  db: Db,
+  run: (tx: Db) => Promise<T>,
+  deadline?: DispatchDeadline,
+) {
+  if (deadline) remainingTime(deadline);
   return db.transaction(async (tx) => {
     // All domain writes share the lock, including the scheduler and auth provisioning.
-    await tx.execute(sql`select pg_advisory_xact_lock(60217002)`);
+    if (deadline) {
+      const ms = String(remainingTime(deadline));
+      await tx.execute(
+        sql`select set_config('statement_timeout', ${ms}, true), set_config('lock_timeout', ${ms}, true)`,
+      );
+    }
+    try {
+      await tx.execute(sql`select pg_advisory_xact_lock(60217002)`);
+    } catch (error) {
+      const cause =
+        error && typeof error === "object" && "cause" in error
+          ? error.cause
+          : error;
+      if (
+        deadline &&
+        cause &&
+        typeof cause === "object" &&
+        "code" in cause &&
+        (cause.code === "55P03" || cause.code === "57014")
+      )
+        throw new OpError(
+          "conflict",
+          "Operation timed out waiting for the write lock.",
+        );
+      throw error;
+    }
+    if (deadline) remainingTime(deadline);
     return run(tx);
   });
 }

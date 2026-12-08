@@ -20,7 +20,7 @@ import {
 import { Menu } from "../ui/Menu";
 import { docQuery, takeDocFocus, useWikiActions } from "./actions";
 import { useSections } from "./DocTree";
-import { serializeMarkdown } from "./editor/extensions";
+import { parseMarkdown, serializeMarkdown } from "./editor/extensions";
 import { StaticDoc, useWikiEditor } from "./editor/useWikiEditor";
 import { History, useRestoreVersion, type VersionPreview } from "./History";
 import { ancestors, type DocDetail, editedAt, findNode } from "./model";
@@ -245,8 +245,7 @@ function DocView({
     (next: DocDetail) => {
       if (!editor) return;
       const { from, to } = editor.state.selection;
-      editor.commands.setContent(next.bodyMd, {
-        contentType: "markdown",
+      editor.commands.setContent(parseMarkdown(next.bodyMd), {
         emitUpdate: false,
       });
       const max = editor.state.doc.content.size;

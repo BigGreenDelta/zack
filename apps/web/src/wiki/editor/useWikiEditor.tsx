@@ -85,14 +85,13 @@ export function useWikiEditor({
     {
       immediatelyRender: hydrated,
       shouldRerenderOnTransaction: false,
-      content: markdown,
-      contentType: "markdown",
+      content: parseMarkdown(markdown),
       extensions: [
-        ...documentExtensions(
-          WikiCodeBlock.extend({
+        ...documentExtensions({
+          codeBlock: WikiCodeBlock.extend({
             addNodeView: () => ReactNodeViewRenderer(CodeBlockView),
           }),
-        ),
+        }),
         Placeholder.configure({
           placeholder: ({ editor }) =>
             editor.isEmpty ? "Schreib los, oder / für Blöcke" : "/ für Blöcke",
