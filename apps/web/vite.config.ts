@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import { cp, mkdir, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
@@ -8,6 +10,25 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [
+    {
+      name: "zack-code-worker",
+      resolveId: (id) =>
+        id === "virtual:zack-code-worker" ? `\0${id}` : undefined,
+      async load(id) {
+        if (id !== "\0virtual:zack-code-worker") return;
+        const entry = resolve(
+          import.meta.dirname,
+          "../../packages/core/src/code/worker.ts",
+        );
+        this.addWatchFile(entry);
+        const { stdout } = await promisify(execFile)(
+          "bun",
+          ["build", entry, "--target=node", "--format=cjs", "--minify"],
+          { maxBuffer: 8 * 1024 * 1024 },
+        );
+        return `export default ${JSON.stringify(stdout)};`;
+      },
+    },
     nitro({
       plugins: [resolve(import.meta.dirname, "src/server/startup.server.ts")],
       hooks: {
