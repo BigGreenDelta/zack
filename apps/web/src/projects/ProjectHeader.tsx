@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type CSSProperties, useState } from "react";
 import { errorText } from "../lib/api";
+import { useInlineDraft } from "../lib/draft";
 import { useActors, useMe } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
 import { tierHint } from "../shell/terms";
@@ -11,13 +12,14 @@ import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { FieldMessage, Textarea } from "../ui/Input";
-import { IconCheck, IconChevron, IconPencil } from "../ui/icons";
+import { IconCheck, IconChevron, IconClock, IconPencil } from "../ui/icons";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import type { PageTab } from "../ui/PageTabs";
 import { Tooltip } from "../ui/Tooltip";
 import { ViewSwitcher } from "../ui/ViewSwitcher";
 import { docsQuery } from "../wiki/actions";
 import { useProjectActions } from "./data";
+import { ProjectTimeDialog } from "./ProjectGlance";
 import { ProjectSettings } from "./ProjectSettings";
 import { fade } from "./Stand";
 import { ago, freshness } from "./time";
@@ -40,24 +42,15 @@ export function StandCard({
   const actions = useProjectActions();
   const actors = useActors();
   const me = useMe();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const stand = useInlineDraft({
+    save: (text) => actions.setStatus(project, text, me.id),
+    describe: (failure) => `${errorText(failure)} Versuche es noch einmal.`,
+  });
   const author = project.statusBy
     ? actors.byId.get(project.statusBy)
     : undefined;
   const state = project.statusAt ? freshness(project.statusAt) : null;
-  const editing = draft !== null;
-
-  const save = (value: string) => {
-    const text = value.trim();
-    if (text === (project.statusText ?? "")) return setDraft(null);
-    setError(null);
-    setDraft(null);
-    actions.setStatus(project, text, me.id).catch((failure) => {
-      setDraft(text);
-      setError(`${errorText(failure)} Versuche es noch einmal.`);
-    });
-  };
+  const editing = stand.draft !== null;
 
   return (
     <section
@@ -73,15 +66,13 @@ export function StandCard({
         <div className="relative p-2.5">
           <Textarea
             autoFocus
-            value={draft}
+            value={stand.draft ?? ""}
             maxLength={STATUS_MAX}
             aria-label="Stand des Projekts"
-            aria-invalid={error ? true : undefined}
+            aria-invalid={stand.error ? true : undefined}
+            aria-busy={stand.saving || undefined}
             placeholder="Was läuft gerade? Ein, zwei Sätze, für Menschen und Agents."
-            onChange={(event) => {
-              setDraft(event.target.value);
-              setError(null);
-            }}
+            onChange={(event) => stand.change(event.target.value)}
             onFocus={(event) =>
               event.currentTarget.setSelectionRange(
                 event.currentTarget.value.length,
@@ -91,27 +82,24 @@ export function StandCard({
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
-                save(event.currentTarget.value);
+                stand.submit();
               }
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                setError(null);
-                setDraft(null);
+                stand.cancel();
               }
             }}
-            onBlur={(event) => save(event.currentTarget.value)}
+            onBlur={stand.submit}
             className="min-h-[44px] text-body"
           />
-          <FieldMessage>{error}</FieldMessage>
+          <FieldMessage>{stand.error}</FieldMessage>
         </div>
       ) : (
         <button
           type="button"
-          onClick={() => {
-            setError(null);
-            setDraft(project.statusText ?? "");
-          }}
+          onClick={() => stand.open(project.statusText ?? "")}
+          data-own-enter
           title="Stand schreiben"
           className="press relative flex min-h-12 w-full items-start gap-3 rounded-[16px] px-4 py-3 text-left outline-none focus-visible:outline-solid pointer-coarse:min-h-14"
         >
@@ -169,6 +157,7 @@ export function ProjectHeader({
   };
 }) {
   const [editing, setEditing] = useState(false);
+  const [timing, setTiming] = useState(false);
   const actions = useProjectActions();
   // Everything that is not tasks or timeline sits in one menu at the end of
   // the tabs: the graph, the focus of a product, the settings.
@@ -190,13 +179,21 @@ export function ProjectHeader({
       icon: <IconPencil size={14} />,
       onSelect: () => setEditing(true),
     },
+    {
+      label: "Zeit und Abrechnung …",
+      icon: <IconClock size={14} />,
+      onSelect: () => setTiming(true),
+    },
   ];
   return (
     <>
       <PageHeader
         title={project.name}
         meta={
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <span
+            data-own-enter
+            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"
+          >
             <Bead hue={hue} size={10} className="mr-1" />
             <Tooltip content={tierHint[project.tier]}>
               <Link
@@ -241,6 +238,11 @@ export function ProjectHeader({
         project={project}
         open={editing}
         onOpenChange={setEditing}
+      />
+      <ProjectTimeDialog
+        project={project}
+        open={timing}
+        onOpenChange={setTiming}
       />
     </>
   );

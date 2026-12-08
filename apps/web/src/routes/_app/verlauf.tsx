@@ -1,7 +1,8 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { HistoryFeed, HistoryFilter } from "../../history/HistoryFeed";
 import { historyQuery } from "../../history/queries";
+import { useEchoGuard } from "../../lib/draft";
 import { taskIndexQuery } from "../../projects/data";
 import { useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -57,15 +58,20 @@ function SearchField({
   value?: string;
   onChange: (next: string | undefined) => void;
 }) {
-  const [text, setText] = useState(value ?? "");
-  // The address changed from outside (back button, a link): follow it.
-  useEffect(() => setText(value ?? ""), [value]);
+  // Follows the address bar only for changes that did not start here; the
+  // answer to our own search must not overwrite what was typed since.
+  const { text, setText, sending } = useEchoGuard(value);
+  const send = (next: string | undefined) => {
+    sending(next);
+    onChange(next);
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: send is rebuilt every render
   useEffect(() => {
     const next = text.trim() || undefined;
     if (next === value) return;
-    const timer = setTimeout(() => onChange(next), 300);
+    const timer = setTimeout(() => send(next), 300);
     return () => clearTimeout(timer);
-  }, [text, value, onChange]);
+  }, [text, value]);
   return (
     <label className="well flex h-11 min-w-0 flex-[1_1_220px] items-center gap-2 rounded-full px-3.5 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)] max-sm:basis-full">
       <IconSearch size={14} className="shrink-0 text-text-3" />
@@ -78,7 +84,7 @@ function SearchField({
         placeholder="Suchen …"
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") onChange(text.trim() || undefined);
+          if (event.key === "Enter") send(text.trim() || undefined);
         }}
         className="min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-text-3 max-sm:text-[16px]"
       />

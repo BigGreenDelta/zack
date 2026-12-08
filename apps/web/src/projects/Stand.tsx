@@ -1,5 +1,5 @@
-import { useState } from "react";
 import { errorText } from "../lib/api";
+import { useInlineDraft } from "../lib/draft";
 import { useActors, useMe } from "../shell/data";
 import type { Project } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
@@ -74,9 +74,10 @@ export function StandSnippet({
 
 /**
  * The status line of a list row, written in place: click it, type, Enter
- * saves, Esc leaves it as it was, leaving the field saves too. No buttons,
- * nothing opens, the row does not move. A failed save keeps the text and
- * says what to do.
+ * saves, Shift+Enter starts a new line, Esc leaves it as it was, leaving the
+ * field saves too. No buttons, nothing opens, the row does not move. The
+ * text stays in the field until the save is done, so what is typed while it
+ * runs is never lost; a failed save keeps the text and says what to do.
  */
 export function StandInline({
   project,
@@ -87,29 +88,19 @@ export function StandInline({
 }) {
   const actions = useProjectActions();
   const me = useMe();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const stand = useInlineDraft({
+    save: (text) => actions.setStatus(project, text, me.id),
+    describe: (failure) => `${errorText(failure)} Versuche es noch einmal.`,
+  });
 
-  const save = (text: string) => {
-    const value = text.trim();
-    if (value === (project.statusText ?? "")) return setDraft(null);
-    setError(null);
-    actions.setStatus(project, value, me.id).then(
-      () => setDraft(null),
-      (failure) => setError(`${errorText(failure)} Versuche es noch einmal.`),
-    );
-  };
-
-  if (draft === null)
+  if (stand.draft === null)
     return (
       <button
         type="button"
+        data-own-enter
         aria-label={`Stand von ${project.name} schreiben`}
         tabIndex={tabIndex}
-        onClick={() => {
-          setError(null);
-          setDraft(project.statusText ?? "");
-        }}
+        onClick={() => stand.open(project.statusText ?? "")}
         className="press relative z-10 -mx-1.5 block max-w-[calc(100%+12px)] rounded-[8px] px-1.5 text-left outline-none hover-fine:bg-fill-2 focus-visible:outline-solid pointer-coarse:min-h-11 pointer-coarse:py-2"
       >
         <StandSnippet project={project} />
@@ -117,35 +108,33 @@ export function StandInline({
     );
   return (
     <div className="relative z-10">
-      <input
+      <textarea
         // biome-ignore lint/a11y/noAutofocus: opened on purpose to type
         autoFocus
-        value={draft}
+        value={stand.draft}
+        rows={Math.min(4, stand.draft.split("\n").length)}
         maxLength={600}
         aria-label={`Stand von ${project.name}`}
-        aria-invalid={error ? true : undefined}
+        aria-invalid={stand.error ? true : undefined}
+        aria-busy={stand.saving || undefined}
         placeholder="Was läuft gerade? Ein, zwei Sätze."
-        onChange={(event) => {
-          setDraft(event.target.value);
-          setError(null);
-        }}
+        onChange={(event) => stand.change(event.target.value)}
         onFocus={(event) => event.currentTarget.select()}
         onKeyDown={(event) => {
-          if (event.key === "Enter") {
+          if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
-            save(event.currentTarget.value);
+            stand.submit();
           }
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            setError(null);
-            setDraft(null);
+            stand.cancel();
           }
         }}
-        onBlur={(event) => save(event.currentTarget.value)}
-        className="well h-9 w-full rounded-[10px] px-2.5 text-meta text-text outline-none placeholder:text-text-3 focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_3px_rgb(111_157_255/0.22)] pointer-coarse:h-11 pointer-coarse:text-[16px]"
+        onBlur={stand.submit}
+        className="well min-h-9 w-full resize-none rounded-[10px] px-2.5 py-1.5 text-meta text-text outline-none placeholder:text-text-3 focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_3px_rgb(111_157_255/0.22)] pointer-coarse:min-h-11 pointer-coarse:text-[16px]"
       />
-      <FieldMessage>{error}</FieldMessage>
+      <FieldMessage>{stand.error}</FieldMessage>
     </div>
   );
 }

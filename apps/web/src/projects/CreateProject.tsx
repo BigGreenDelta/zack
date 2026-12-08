@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, errorText } from "../lib/api";
+import { useInstanceTickets } from "../lib/draft";
 import { shellQueries, useProjects } from "../shell/data";
 import { tierHint } from "../shell/terms";
 import { type Project, type Tier, tierLabel, tiers } from "../tasks/model";
@@ -99,6 +100,16 @@ export function CreateProject({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existing, setExisting] = useState<Project | null>(null);
+  // An answer only counts for the form that sent the request: not after it
+  // was closed (the person may have a newer form open by then).
+  const ticket = useInstanceTickets(open);
+  useEffect(() => {
+    if (open) return;
+    setPending(false);
+    setName("");
+    setError(null);
+    setExisting(null);
+  }, [open]);
 
   const label = parent
     ? `Unterprojekt von ${parent.name}`
@@ -127,13 +138,18 @@ export function CreateProject({
     // The line stays (disabled) until the server answers, so a failure keeps
     // the name, the message and the way forward.
     setPending(true);
+    const current = ticket();
     actions.create({ name: value, tier, parent }).then(
       (project) => {
+        // The project exists either way; only a form still on screen is
+        // closed, and only then does the page follow it.
+        if (!current()) return;
         setPending(false);
         close();
         onCreated(project.slug);
       },
       async (failure) => {
+        if (!current()) return;
         setPending(false);
         // Someone else may have just created or archived it: fetch both
         // lists again and look in what came back, not in the old ones.
@@ -146,6 +162,7 @@ export function CreateProject({
               ),
             archived.refetch(),
           ]);
+          if (!current()) return;
           const found = existingProject(
             value,
             [...(fresh ?? []), ...(gone.data ?? [])],

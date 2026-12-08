@@ -12,6 +12,35 @@ import { CapacityBar } from "../time/ui";
 import { Dialog } from "../ui/Dialog";
 
 /**
+ * The project's time settings (client, billing default, budget). Reached from
+ * the budget line when there is one and from the project's ⋯ menu always, so
+ * a project without time or budget can still get its first one.
+ */
+export function ProjectTimeDialog({
+  project,
+  open,
+  onOpenChange,
+}: {
+  project: Project;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Zeiteinstellungen des Projekts"
+    >
+      {open && (
+        <div className="p-5">
+          <ProjectForm project={project} onDone={() => onOpenChange(false)} />
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+/**
  * Time and budget of a project in one quiet line under the status, with a
  * thin bar when a budget is set. Nothing is shown for a project without
  * tracked time and without a budget, and money only for projects that are
@@ -39,6 +68,7 @@ export function ProjectBudget({ project }: { project: Project }) {
     <>
       <button
         type="button"
+        data-own-enter
         onClick={() => setOpen(true)}
         title="Zeit und Abrechnung dieses Projekts einstellen"
         className="press group relative mt-2 block w-full rounded-[12px] px-1 py-1.5 text-left outline-none focus-visible:outline-solid pointer-coarse:min-h-11"
@@ -65,17 +95,7 @@ export function ProjectBudget({ project }: { project: Project }) {
           </span>
         )}
       </button>
-      <Dialog
-        open={open}
-        onOpenChange={setOpen}
-        title="Zeiteinstellungen des Projekts"
-      >
-        {open && (
-          <div className="p-5">
-            <ProjectForm project={project} onDone={() => setOpen(false)} />
-          </div>
-        )}
-      </Dialog>
+      <ProjectTimeDialog project={project} open={open} onOpenChange={setOpen} />
     </>
   );
 }
@@ -85,7 +105,10 @@ export function ProjectOrigin({ slug }: { slug: string }) {
   const { data: ideas = [] } = useIdeas({ project: slug });
   if (!ideas.length) return null;
   return (
-    <p className="mt-1 flex min-w-0 flex-col gap-x-3 px-1 text-meta text-text-3">
+    <p
+      data-own-enter
+      className="mt-1 flex min-w-0 flex-col gap-x-3 px-1 text-meta text-text-3"
+    >
       {ideas.map((idea) => (
         <Link
           key={idea.id}
