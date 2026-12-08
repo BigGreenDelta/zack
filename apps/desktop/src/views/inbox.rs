@@ -18,6 +18,8 @@ const THRESHOLD: f32 = 96.0;
 pub fn view(state: &State, look: Look) -> El {
     let cards = state.model.inbox();
     let waiting = cards.len();
+    let unsupported = state.model.data.as_ref().map_or(0, |d| d.unsupported_inbox);
+    let total = waiting + unsupported;
     let mut squares = row().gap(4.0).pb(6.0);
     for index in 0..waiting.min(12) {
         squares = squares.child(
@@ -27,7 +29,7 @@ pub fn view(state: &State, look: Look) -> El {
                 .border(1.0, Color::WHITE.alpha(0.12)),
         );
     }
-    let lede = match waiting {
+    let lede = match total {
         0 => "Nichts wartet auf dich.".to_string(),
         1 => "1 wartet auf dich".into(),
         n => format!("{n} warten auf dich"),
@@ -41,7 +43,15 @@ pub fn view(state: &State, look: Look) -> El {
         .min_h(0.0)
         .child(head);
     let Some(item) = cards.first().copied() else {
-        let mut empty = super::empty("Alles erledigt.", "inbox-empty");
+        let mut empty = if unsupported > 0 {
+            col()
+                .w_full()
+                .grow(1.0)
+                .center()
+                .child(unsupported_notice(unsupported, false))
+        } else {
+            super::empty("Alles erledigt.", "inbox-empty")
+        };
         if let Some(flight) = &state.flight {
             empty = col()
                 .w_full()
@@ -106,7 +116,32 @@ pub fn view(state: &State, look: Look) -> El {
         hints = hints.child(undo());
     }
     column = column.child(stack).child(actions).child(hints);
+    if unsupported > 0 {
+        column = column.child(unsupported_notice(unsupported, true));
+    }
     wrap(column)
+}
+
+fn unsupported_notice(count: usize, any_cards: bool) -> El {
+    let text = match (count, any_cards) {
+        (1, true) => {
+            "1 weiterer ungelesener Eintrag wird in dieser Version noch nicht angezeigt.".into()
+        }
+        (n, true) => {
+            format!("{n} weitere ungelesene Einträge werden in dieser Version noch nicht angezeigt.")
+        }
+        (1, false) => "1 ungelesener Eintrag wird in dieser Version noch nicht angezeigt.".into(),
+        (n, false) => {
+            format!("{n} ungelesene Einträge werden in dieser Version noch nicht angezeigt.")
+        }
+    };
+    row()
+        .key("inbox-unsupported")
+        .role("status")
+        .w_full()
+        .pt(12.0)
+        .justify_center()
+        .child(label(text, META, text_3()).wrap())
 }
 
 fn wrap(column: El) -> El {

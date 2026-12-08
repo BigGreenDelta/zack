@@ -2844,8 +2844,16 @@ mod tests {
         assert!(state.sequence_key('g', &mut tx));
         assert!(state.sequence_key('s', &mut tx));
         assert_eq!(state.model.screen, Screen::Asse);
+        assert!(state.settings.is_none());
         assert_eq!(state.asse.tab, Tab::Overview);
         assert!(state.asse.overview.as_ref().is_some_and(Result::is_ok));
+        let gs_entries: Vec<&str> = crate::shell::SHORTCUTS
+            .iter()
+            .flat_map(|(_, items)| items.iter())
+            .filter(|(k, _)| *k == "G S")
+            .map(|(_, desc)| *desc)
+            .collect();
+        assert_eq!(gs_entries, vec!["Asse öffnen"]);
         state.show_asse_tab(Tab::Karte, &mut tx);
         assert_eq!(state.asse.tab, Tab::Karte);
         assert_eq!(state.asse_path(), "/asse?tab=karte");

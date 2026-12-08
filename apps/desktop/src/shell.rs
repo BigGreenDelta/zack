@@ -47,7 +47,6 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
     (
         "Administration",
         &[
-            ("G S", "Einstellungen öffnen"),
             ("N", "Neuer Agent unter Agents"),
             ("Umschalt+N", "Neues Projekt unter Projekte"),
             ("1–3", "Projektaufgaben, Timeline und Graph"),
@@ -219,10 +218,6 @@ impl State {
             }
             if matches!(key, 'l' | 'o' | 'e' | 'r') {
                 self.alle_view(key, tx);
-                return true;
-            }
-            if key == 's' {
-                self.open_settings(tx);
                 return true;
             }
         }
