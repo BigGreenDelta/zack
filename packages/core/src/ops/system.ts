@@ -45,7 +45,11 @@ import {
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
 import { publicActor } from "./people.ts";
-import { listLinks, listWins } from "./portfolio-evidence.ts";
+import {
+  listLinks,
+  listWins,
+  renamePortfolioProject,
+} from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
 import { sweepRoutines } from "./routines.ts";
@@ -769,6 +773,14 @@ const revert = defineOp({
             .from(s.project)
             .where(eq(s.project.id, String(before.parentId)));
           await validateProjectParent(ctx.db, parent, id);
+        }
+        if (
+          entity === "project" &&
+          typeof before.slug === "string" &&
+          typeof after?.slug === "string" &&
+          before.slug !== after.slug
+        ) {
+          await renamePortfolioProject(ctx, after.slug, before.slug);
         }
         if (entity === "portfolio_link") {
           await validateRef(ctx, String(before.from), true);

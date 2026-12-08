@@ -480,6 +480,67 @@ it.each(["created", "skipped"])(
   },
 );
 
+it.each(["link", "win"])(
+  "moves a %s added after a project rename back on revert",
+  async (kind) => {
+    const ctx = context();
+    const project = await callOp(ctx, "project.create", {
+      slug: `original-${kind}`,
+      name: "Projektprobe",
+      tier: "firma",
+    });
+    const renamed = `umbenannt-${kind}`;
+    const ref = `project:${renamed}`;
+    await callOp(ctx, "project.update", {
+      slug: project.slug,
+      newSlug: renamed,
+    });
+    const [event] = await callOp(ctx, "history.list", {
+      entity: "project",
+      entityId: project.id,
+      limit: 1,
+    });
+    if (kind === "link") {
+      const asset = await callOp(ctx, "asset.create", {
+        kind: "produkt",
+        title: "Testbaustein",
+      });
+      await callOp(ctx, "link.add", {
+        from: `asset:${asset.id}`,
+        to: ref,
+        label: "gehört zu",
+      });
+    } else {
+      await callOp(ctx, "win.add", {
+        of: ref,
+        sentence: "Der Baustein wurde veröffentlicht.",
+      });
+    }
+    await callOp(ctx, "history.revert", { id: event.id });
+    const restored = `project:${project.slug}`;
+    if (kind === "link") {
+      expect(
+        (await callOp(ctx, "asset.map", { focus: restored })).edges,
+      ).toHaveLength(1);
+      expect(await callOp(ctx, "link.list", { of: ref })).toHaveLength(0);
+    } else {
+      expect(await callOp(ctx, "win.list", { of: restored })).toHaveLength(1);
+      expect(await callOp(ctx, "win.list", { of: ref })).toHaveLength(0);
+    }
+    const [undo] = await callOp(ctx, "history.list", {
+      entity: "project",
+      entityId: project.id,
+      limit: 1,
+    });
+    await callOp(ctx, "history.revert", { id: undo.id });
+    if (kind === "link")
+      expect(
+        (await callOp(ctx, "asset.map", { focus: ref })).edges,
+      ).toHaveLength(1);
+    else expect(await callOp(ctx, "win.list", { of: ref })).toHaveLength(1);
+  },
+);
+
 it("includes idea nodes and connects to them when the optional table is installed", async () => {
   const id = crypto.randomUUID();
   await database.db.execute(
