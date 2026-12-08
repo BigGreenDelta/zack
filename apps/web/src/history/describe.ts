@@ -53,7 +53,7 @@ const entityLabel: Record<string, string> = {
   task: "eine Aufgabe",
   comment: "einen Kommentar",
   project: "ein Projekt",
-  doc: "ein Dokument",
+  doc: "eine Wiki-Seite",
   timeline: "einen Timeline-Eintrag",
   actor: "ein Profil",
   source: "eine Quelle",
@@ -374,6 +374,12 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         };
       return { text: `hat das Projekt ${name} geändert`, target };
     }
+    case "doc.pin":
+      return {
+        text: after
+          ? "hat eine Wiki-Seite angeheftet"
+          : "hat eine Wiki-Seite vom Anheften gelöst",
+      };
     case "timeline.add":
     case "timeline.remove": {
       const project = lookup.project(row.projectId);
@@ -395,7 +401,7 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     case "doc.restore": {
       const title = quote(row.title);
       const verbs: Record<string, string> = {
-        "doc.create": `hat das Dokument ${title} angelegt`,
+        "doc.create": `hat die Seite ${title} angelegt`,
         "doc.update": `hat ${title} bearbeitet`,
         "doc.edit": `hat ${title} bearbeitet`,
         "doc.move": `hat ${title} verschoben`,

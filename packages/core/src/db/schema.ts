@@ -192,6 +192,7 @@ export const entity = pgEnum("event_entity", [
   "workspace_area",
   "workspace_setting",
   "ai_tier",
+  "doc_pin",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -991,6 +992,21 @@ export const docVersion = pgTable(
     at: time("at").notNull(),
   },
   (t) => [index().on(t.docId, t.at)],
+);
+// Wiki: pages a person keeps at hand ("Angeheftet"), one row per person and page.
+export const docPin = pgTable(
+  "doc_pin",
+  {
+    id: id(),
+    createdAt: created(),
+    docId: uuid("doc_id")
+      .notNull()
+      .references(() => doc.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [uniqueIndex().on(t.docId, t.actorId), index().on(t.actorId)],
 );
 export const timelineEntry = pgTable(
   "timeline_entry",

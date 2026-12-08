@@ -50,6 +50,7 @@ const tables = {
   task_link: s.taskLink,
   doc: s.doc,
   doc_version: s.docVersion,
+  doc_pin: s.docPin,
   timeline: s.timelineEntry,
   source: s.source,
   file: s.file,
