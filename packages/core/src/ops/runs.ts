@@ -305,7 +305,9 @@ async function checkCapacity(
       ),
     );
   if (active.total >= worker.concurrency)
-    conflict("Worker concurrency limit reached.");
+    conflict(
+      `This worker runs ${worker.concurrency} task(s) at a time, and all are busy.`,
+    );
   if (checkDailyCap) {
     const [day] = await ctx.db
       .select({ total: count() })
@@ -317,7 +319,9 @@ async function checkCapacity(
         ),
       );
     if (day.total >= worker.dailyCap)
-      conflict("Worker daily run limit reached.");
+      conflict(
+        `This worker has started its ${worker.dailyCap} runs for this UTC day. It can start more after 00:00 UTC.`,
+      );
   }
   return worker;
 }

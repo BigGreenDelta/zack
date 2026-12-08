@@ -73,13 +73,16 @@ import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 type Request = typeof request.$inferSelect;
 
 const questionFields = {
-  activity: line(160, "Plain German."),
-  blocker: line(160),
-  question: line(160),
+  activity: line(300, "What you are working on, in plain German."),
+  blocker: line(300, "What stops you, in plain German."),
+  question: line(300, "The one question the person should answer."),
   options,
-  recommended: line(120, "Exact option label."),
-  reason: line(160),
-  fallback: line(160, "Action at the deadline."),
+  recommended: line(120, "The option you recommend, copied exactly."),
+  reason: line(300, "Why you recommend it."),
+  fallback: line(
+    300,
+    "What you will do yourself if nobody answers by the deadline.",
+  ),
 };
 
 function state(row: Request, now: Date) {
@@ -342,7 +345,7 @@ async function requestOwner(ctx: OpContext) {
 
 async function limitRequests(ctx: OpContext) {
   const recent = await ctx.db
-    .select({ id: request.id })
+    .select({ createdAt: request.createdAt })
     .from(request)
     .where(
       and(
@@ -350,17 +353,19 @@ async function limitRequests(ctx: OpContext) {
         gt(request.createdAt, new Date(+ctx.now - 3_600_000).toISOString()),
       ),
     )
+    .orderBy(desc(request.createdAt))
     .limit(6);
   if (recent.length >= 6)
     conflict(
-      "You have sent six requests in the last hour. Decide reversible details yourself or bundle related questions.",
+      `Limit: 6 requests per hour. The next one is possible at ${new Date(Date.parse(recent[5].createdAt) + 3_600_000).toISOString()}. Bundle related questions with request.clarify, or decide reversible details yourself.`,
     );
 }
 
 const ask = defineOp({
   name: "request.ask",
   kind: "write",
-  summary: "One German question.",
+  summary:
+    "Ask your person one question with options and your recommendation; it appears in their Inbox. Up to 6 requests per hour.",
   input: z.strictObject({
     ...questionFields,
     to: actorRef.optional(),
@@ -404,7 +409,8 @@ const reportPrompt = defineOp({
   name: "request.prompt",
   mcp: "code-only",
   kind: "write",
-  summary: "Installed hooks only.",
+  summary:
+    "Report a harness permission prompt. Called by installed hooks, not by agents.",
   input: z.strictObject({
     harness: z.enum(["claude", "codex", "gemini"]),
     machine: line(120),
@@ -907,7 +913,8 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
-  summary: "Wait for a request or addressed events.",
+  summary:
+    "Wait up to 12 seconds (seconds) for an answer or addressed events; call again to keep waiting.",
   positional: ["id"],
   input: z.strictObject({
     id: recordId.optional(),
@@ -945,7 +952,7 @@ const wait = defineOp({
 const acknowledge = defineOp({
   name: "request.ack",
   kind: "write",
-  summary: "Mark outcome read.",
+  summary: "Mark a request's outcome as read.",
   positional: ["id", "outcome"],
   input: z.strictObject({
     id: recordId,
@@ -1184,9 +1191,9 @@ const handoff = defineOp({
   kind: "write",
   summary: "File a need; an exact capability can match an agent later.",
   input: z.strictObject({
-    need: line(160),
-    why: line(160),
-    done: line(160),
+    need: line(300, "What you need, in plain German."),
+    why: line(300, "Why it is needed."),
+    done: line(300, "What shows that it is done."),
     form: z.enum(["text", "credential"]),
     capability: slug.optional().describe("Exact capability tag."),
     target: actorRef.optional(),
@@ -1358,7 +1365,7 @@ const claim = defineOp({
 const decide = defineOp({
   name: "request.decide",
   kind: "write",
-  summary: "Owner approval or denial.",
+  summary: "As owner, allow or deny an agent's handoff.",
   positional: ["id", "decision"],
   input: z.strictObject({
     id: recordId,
@@ -1474,7 +1481,10 @@ const returnHandoff = defineOp({
   kind: "write",
   summary: "Return a routed handoff with a reason.",
   positional: ["id", "reason"],
-  input: z.strictObject({ id: recordId, reason: line(160) }),
+  input: z.strictObject({
+    id: recordId,
+    reason: line(300, "Why you return it."),
+  }),
   async handler(ctx, { id, reason }) {
     const row = await requestById(ctx, id, true);
     if (

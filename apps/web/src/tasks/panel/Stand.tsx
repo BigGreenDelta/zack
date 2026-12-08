@@ -74,7 +74,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
                 id={`${id}-${key}`}
                 name={key}
                 defaultValue={stand?.[key]}
-                maxLength={120}
+                maxLength={300}
                 required
               />
             </label>
@@ -88,7 +88,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
           </Button>
           {save.isError && (
             <p role="alert">
-              Fülle alle Felder aus und kürze auf insgesamt 450 Zeichen.
+              Fülle alle Felder aus und kürze jedes auf höchstens 300 Zeichen.
             </p>
           )}
         </form>

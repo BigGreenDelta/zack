@@ -150,7 +150,7 @@ it("wakes a wait after commit and applies an atomic per-agent rate limit", async
   );
   await expect(
     callOp(ctx(requester, 3), "request.ask", question(3)),
-  ).rejects.toThrow("bundle");
+  ).rejects.toThrow(`The next one is possible at ${at(4).toISOString()}`);
   const id = rows[0].id;
   const waiting = callOp(ctx(requester, 3), "request.wait", { id, seconds: 3 });
   await callOp(ctx(owner, 3), "request.answer", { id, reply: "Erster Weg" });
@@ -419,8 +419,8 @@ it("puts clarification in the task and keeps earlier Stand versions while handin
   ).rejects.toThrow("task.stand");
   const stand = {
     id,
-    goal: "Bericht als PDF",
-    done: "Format geklärt",
+    goal: "B".repeat(300),
+    done: "F".repeat(300),
     next: "Vorlage füllen",
     where: "Aufgabenverlauf",
     open: "Nichts",
