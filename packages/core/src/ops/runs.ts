@@ -686,12 +686,13 @@ const acknowledge = defineOp({
   summary:
     "After checking the previous run's effects, allow its task to be dispatched again.",
   kind: "write",
-  positional: ["task"],
-  input: z.strictObject({ task: taskRef }),
-  async handler(ctx, { task: ref }) {
+  positional: ["task", "uncertainRunId"],
+  input: z.strictObject({ task: taskRef, uncertainRunId: recordId }),
+  async handler(ctx, { task: ref, uncertainRunId }) {
     human(ctx);
     const task = await getTask(ctx, ref);
-    if (!task.uncertainRunId) return task;
+    if (task.uncertainRunId !== uncertainRunId)
+      conflict("The run awaiting acknowledgement has changed.");
     return ctx.audit.update("task", task, {
       uncertainRunId: null,
       blocker: task.blocker === uncertainty ? null : undefined,

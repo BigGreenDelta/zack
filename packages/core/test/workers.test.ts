@@ -316,13 +316,32 @@ it("commits an uncertain receipt after a rejected replacement claim even if the 
   expect(
     await callOp(ctx(owner, 45), "task.get", { id: item.num }),
   ).toMatchObject({ uncertainRunId: run.id });
+  const acknowledgement = { task: item.num, uncertainRunId: run.id };
   await expect(
-    callOp(ctx(agent, 46), "run.acknowledge", { task: item.num }),
+    callOp(ctx(agent, 46), "run.acknowledge", acknowledgement),
   ).rejects.toMatchObject({ code: "forbidden" });
-  await callOp(ctx(owner, 47), "run.acknowledge", { task: item.num });
+  await callOp(ctx(owner, 47), "run.acknowledge", acknowledgement);
+  const next = await callOp(ctx(agent, 48), "run.start", {
+    ...input,
+    project: "moved",
+  });
+  await callOp(ctx(agent, 49), "run.heartbeat", {
+    id: next.id,
+    runner: next.runner,
+    turnLeaseId: next.turnLeaseId ?? undefined,
+    launch: true,
+  });
+  await callOp(ctx(owner, 90), "sweep", {});
   await expect(
-    callOp(ctx(agent, 48), "run.start", { ...input, project: "moved" }),
-  ).resolves.toMatchObject({ state: "running" });
+    callOp(ctx(owner, 91), "run.acknowledge", acknowledgement),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(
+    await callOp(ctx(owner, 92), "task.get", { id: item.num }),
+  ).toMatchObject({ uncertainRunId: next.id });
+  await callOp(ctx(agent, 93), "worker.pulse", worker);
+  await expect(
+    callOp(ctx(agent, 94), "run.start", { ...input, project: "moved" }),
+  ).rejects.toMatchObject({ code: "conflict" });
 });
 
 it("requeues a T3 claim that never launched and refuses an unconfirmed stop", async () => {

@@ -114,7 +114,8 @@ export function RunAcknowledgement({
   const me = useMe();
   const client = useQueryClient();
   const confirm = useMutation({
-    mutationFn: () => op("run.acknowledge", { task }),
+    mutationFn: (uncertainRunId: string) =>
+      op("run.acknowledge", { task, uncertainRunId }),
     onSuccess: () => client.invalidateQueries({ queryKey: opKey("task.get") }),
     onError: (error) => toast.error(errorText(error)),
   });
@@ -130,7 +131,7 @@ export function RunAcknowledgement({
           size="sm"
           variant="ghost"
           disabled={confirm.isPending}
-          onClick={() => confirm.mutate()}
+          onClick={() => confirm.mutate(uncertain)}
         >
           Geprüft – weitere Läufe erlauben
         </Button>
