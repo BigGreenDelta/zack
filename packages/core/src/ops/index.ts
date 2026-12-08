@@ -81,6 +81,7 @@ export const manifest: ManifestEntry[] = operations.map((op) => ({
   name: op.name,
   summary: op.summary,
   kind: op.kind,
+  ...(op.mcp && { mcp: op.mcp }),
   input: z.toJSONSchema(op.input, { io: "input" }),
   cli: { positional: op.positional },
 }));
