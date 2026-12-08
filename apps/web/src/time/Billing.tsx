@@ -8,8 +8,8 @@ import { IconDownload } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { useTimeSettings, useTimeWrite } from "./actions";
-import { BudgetOverview } from "./BudgetWarning";
 import { EntryLine } from "./Day";
+import { Invoice } from "./Invoice";
 import { Money } from "./Money";
 import {
   dayLabel,
@@ -182,289 +182,299 @@ export function BillingView({ today }: { today: string }) {
           setAuto(Boolean(id));
         }}
       />
+      {customer && <Invoice client={customer} />}
       {customer && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <RangePicker model={range} />
-            <ChoiceField
-              label="Kunde"
-              value={customer}
-              onChange={setCustomer}
-              options={[
-                ["", "Alle Kunden"],
-                ...clients.map((client): [string, string] => [
-                  client.id,
-                  client.name,
-                ]),
-              ]}
-            />
-          </div>
-          {!range.valid && (
-            <FieldMessage>Wähle ein Enddatum nach dem Startdatum.</FieldMessage>
-          )}
-          {query.isError && (
-            <FieldMessage>{errorText(query.error)}</FieldMessage>
-          )}
-          <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(290px,1fr)]">
-            <TimeSection
-              title="Offene Leistungen"
-              action={
-                pending.length > 0 ? (
-                  <label className="time-toggle !min-h-8">
+        <details className="group rounded-panel border border-line p-3 sm:p-4">
+          <summary className="cursor-pointer text-meta font-semibold text-text-2 hover-fine:text-text">
+            Einzelne Leistungen auswählen
+          </summary>
+          <div className="mt-4 space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <RangePicker model={range} />
+              <ChoiceField
+                label="Kunde"
+                value={customer}
+                onChange={setCustomer}
+                options={[
+                  ["", "Alle Kunden"],
+                  ...clients.map((client): [string, string] => [
+                    client.id,
+                    client.name,
+                  ]),
+                ]}
+              />
+            </div>
+            {!range.valid && (
+              <FieldMessage>
+                Wähle ein Enddatum nach dem Startdatum.
+              </FieldMessage>
+            )}
+            {query.isError && (
+              <FieldMessage>{errorText(query.error)}</FieldMessage>
+            )}
+            <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(290px,1fr)]">
+              <TimeSection
+                title="Offene Leistungen"
+                action={
+                  pending.length > 0 ? (
+                    <label className="time-toggle !min-h-8">
+                      <input
+                        type="checkbox"
+                        checked={selected.length === pending.length}
+                        onChange={(event) =>
+                          select(pending, event.target.checked)
+                        }
+                      />{" "}
+                      Diese Seite auswählen
+                    </label>
+                  ) : undefined
+                }
+              >
+                {!pending.length && !query.isError && (
+                  <Quiet>
+                    {query.isPending
+                      ? "Leistungen werden geladen …"
+                      : "Keine offenen Leistungen im Zeitraum."}
+                  </Quiet>
+                )}
+                <div className="space-y-3">
+                  {[...groups.values()]
+                    .sort(
+                      (a, b) =>
+                        a.customer.localeCompare(b.customer, "de") ||
+                        a.label.localeCompare(b.label, "de"),
+                    )
+                    .map((group) => {
+                      const total = group.entries.reduce(
+                        (sum, item) => sum + (item.amountCents ?? 0),
+                        0,
+                      );
+                      const seconds = group.entries.reduce(
+                        (sum, item) => sum + item.roundedSeconds,
+                        0,
+                      );
+                      const rounding =
+                        clients.find(
+                          (client) => client.id === group.entries[0].client?.id,
+                        )?.roundingMinutes ??
+                        config?.roundingMinutes ??
+                        0;
+                      return (
+                        <details
+                          key={group.key}
+                          className="rounded-card border border-line p-3"
+                          open
+                        >
+                          <summary className="cursor-pointer">
+                            <span className="font-semibold">{group.label}</span>
+                            <span className="ml-1.5 text-meta text-text-3">
+                              {group.customer}
+                            </span>
+                          </summary>
+                          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-meta text-text-2">
+                            <span className="font-mono">
+                              {decimal(seconds)} Std. · {money(total, currency)}
+                            </span>
+                            <span>
+                              {rounding
+                                ? `${rounding} Min. · ${config?.roundingMode === "nearest" ? "Nächster Schritt" : "Aufrunden"}`
+                                : "Ohne Rundung"}
+                            </span>
+                          </div>
+                          <div className="mt-2 border-t border-line">
+                            <label className="time-toggle !min-h-9">
+                              <input
+                                type="checkbox"
+                                checked={group.entries.every(({ id }) =>
+                                  wanted.has(id),
+                                )}
+                                onChange={(event) =>
+                                  select(group.entries, event.target.checked)
+                                }
+                              />
+                              Projekt auf dieser Seite auswählen
+                            </label>
+                            {group.entries.map((entry) => (
+                              <div
+                                key={entry.id}
+                                className="flex items-center gap-2 border-t border-line py-1"
+                              >
+                                <label className="time-toggle shrink-0 px-1">
+                                  <span className="sr-only">
+                                    Eintrag auswählen
+                                  </span>
+                                  <input
+                                    type="checkbox"
+                                    checked={wanted.has(entry.id)}
+                                    onChange={(event) =>
+                                      select([entry], event.target.checked)
+                                    }
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  className="min-w-0 flex-1 truncate text-left text-meta hover-fine:text-strom"
+                                  onClick={() => setChecked(entry.id)}
+                                >
+                                  {entry.description ||
+                                    entry.task?.title ||
+                                    entry.person.name}
+                                  <span className="block truncate text-[12px] text-text-3">
+                                    {dayLabel(localDate(entry.startedAt, zone))}{" "}
+                                    · {entry.person.name}
+                                  </span>
+                                </button>
+                                <span className="shrink-0 text-right font-mono text-meta">
+                                  {decimal(entry.roundedSeconds)}
+                                  <span className="block text-[12px] text-text-3">
+                                    {money(entry.amountCents ?? 0, currency)}
+                                  </span>
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      );
+                    })}
+                </div>
+                {(cursors.length > 1 || query.data?.before) && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-meta">
+                    <span>
+                      Seite {cursors.length} · {pending.length}{" "}
+                      {pending.length === 1 ? "Leistung" : "Leistungen"}
+                    </span>
+                    <div className="flex gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={cursors.length === 1}
+                        onClick={() => page(cursors.slice(0, -1))}
+                      >
+                        Zurück
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!query.data?.before}
+                        onClick={() => {
+                          if (query.data?.before)
+                            page([...cursors, query.data.before]);
+                        }}
+                      >
+                        Weitere Leistungen
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </TimeSection>
+              <TimeSection title="Leistungsnachweis">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 border-b border-line pb-3 text-meta">
+                    <span className="text-text-2">
+                      {selected.length} ausgewählt
+                    </span>
+                    <span className="text-right font-mono font-semibold">
+                      {money(total, currency)}
+                    </span>
+                  </div>
+                  <label htmlFor={id} className="time-field">
+                    Rechnungsnummer
+                    <Input
+                      id={id}
+                      value={ref}
+                      maxLength={120}
+                      placeholder="z. B. RE-2026-042"
+                      onChange={(event) => {
+                        setRef(event.target.value);
+                        setMessage("");
+                      }}
+                    />
+                  </label>
+                  <label className="time-toggle">
                     <input
                       type="checkbox"
-                      checked={selected.length === pending.length}
-                      onChange={(event) =>
-                        select(pending, event.target.checked)
-                      }
+                      checked={amounts}
+                      onChange={(event) => setAmounts(event.target.checked)}
                     />{" "}
-                    Diese Seite auswählen
+                    Beträge im Nachweis zeigen
                   </label>
-                ) : undefined
-              }
-            >
-              {!pending.length && !query.isError && (
-                <Quiet>
-                  {query.isPending
-                    ? "Leistungen werden geladen …"
-                    : "Keine offenen Leistungen im Zeitraum."}
-                </Quiet>
-              )}
-              <div className="space-y-3">
-                {[...groups.values()]
-                  .sort(
-                    (a, b) =>
-                      a.customer.localeCompare(b.customer, "de") ||
-                      a.label.localeCompare(b.label, "de"),
-                  )
-                  .map((group) => {
-                    const total = group.entries.reduce(
-                      (sum, item) => sum + (item.amountCents ?? 0),
-                      0,
-                    );
-                    const seconds = group.entries.reduce(
-                      (sum, item) => sum + item.roundedSeconds,
-                      0,
-                    );
-                    const rounding =
-                      clients.find(
-                        (client) => client.id === group.entries[0].client?.id,
-                      )?.roundingMinutes ??
-                      config?.roundingMinutes ??
-                      0;
-                    return (
-                      <details
-                        key={group.key}
-                        className="rounded-card border border-line p-3"
-                        open
+                  <Menu
+                    label="Leistungsnachweis herunterladen"
+                    trigger={
+                      <Button
+                        variant="primary"
+                        icon={<IconDownload size={16} />}
+                        disabled={!selected.length || download.busy}
                       >
-                        <summary className="cursor-pointer">
-                          <span className="font-semibold">{group.label}</span>
-                          <span className="ml-1.5 text-meta text-text-3">
-                            {group.customer}
-                          </span>
-                        </summary>
-                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-meta text-text-2">
-                          <span className="font-mono">
-                            {decimal(seconds)} Std. · {money(total, currency)}
-                          </span>
-                          <span>
-                            {rounding
-                              ? `${rounding} Min. · ${config?.roundingMode === "nearest" ? "Nächster Schritt" : "Aufrunden"}`
-                              : "Ohne Rundung"}
-                          </span>
-                        </div>
-                        <div className="mt-2 border-t border-line">
-                          <label className="time-toggle !min-h-9">
-                            <input
-                              type="checkbox"
-                              checked={group.entries.every(({ id }) =>
-                                wanted.has(id),
-                              )}
-                              onChange={(event) =>
-                                select(group.entries, event.target.checked)
-                              }
-                            />
-                            Projekt auf dieser Seite auswählen
-                          </label>
-                          {group.entries.map((entry) => (
-                            <div
-                              key={entry.id}
-                              className="flex items-center gap-2 border-t border-line py-1"
-                            >
-                              <label className="time-toggle shrink-0 px-1">
-                                <span className="sr-only">
-                                  Eintrag auswählen
-                                </span>
-                                <input
-                                  type="checkbox"
-                                  checked={wanted.has(entry.id)}
-                                  onChange={(event) =>
-                                    select([entry], event.target.checked)
-                                  }
-                                />
-                              </label>
-                              <button
-                                type="button"
-                                className="min-w-0 flex-1 truncate text-left text-meta hover-fine:text-strom"
-                                onClick={() => setChecked(entry.id)}
-                              >
-                                {entry.description ||
-                                  entry.task?.title ||
-                                  entry.person.name}
-                                <span className="block truncate text-[12px] text-text-3">
-                                  {dayLabel(localDate(entry.startedAt, zone))} ·{" "}
-                                  {entry.person.name}
-                                </span>
-                              </button>
-                              <span className="shrink-0 text-right font-mono text-meta">
-                                {decimal(entry.roundedSeconds)}
-                                <span className="block text-[12px] text-text-3">
-                                  {money(entry.amountCents ?? 0, currency)}
-                                </span>
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </details>
-                    );
-                  })}
-              </div>
-              {(cursors.length > 1 || query.data?.before) && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-meta">
-                  <span>
-                    Seite {cursors.length} · {pending.length}{" "}
-                    {pending.length === 1 ? "Leistung" : "Leistungen"}
-                  </span>
-                  <div className="flex gap-1">
+                        Leistungsnachweis
+                      </Button>
+                    }
+                    items={[
+                      { label: "PDF", onSelect: () => makeAttachment("pdf") },
+                      {
+                        label: "Excel",
+                        onSelect: () => makeAttachment("xlsx"),
+                      },
+                    ]}
+                  />
+                  <div className="border-t border-line pt-3">
                     <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={cursors.length === 1}
-                      onClick={() => page(cursors.slice(0, -1))}
+                      className="!whitespace-normal"
+                      variant="secondary"
+                      disabled={!selected.length || busy}
+                      onClick={requestMark}
                     >
-                      Zurück
+                      Als abgerechnet markieren
                     </Button>
+                  </div>
+                  {!confirmation && <FieldMessage>{message}</FieldMessage>}
+                </div>
+              </TimeSection>
+            </div>
+            <Dialog
+              open={Boolean(confirmation)}
+              onOpenChange={(open) => {
+                if (!open && !busy) {
+                  setConfirmation(undefined);
+                  setMessage("");
+                }
+              }}
+              title="Als abgerechnet markieren"
+            >
+              {confirmation && (
+                <div className="space-y-3 p-5">
+                  <p className="text-body text-text-2">
+                    {confirmation.ids.length}{" "}
+                    {confirmation.ids.length === 1 ? "Leistung" : "Leistungen"}{" "}
+                    · {money(confirmation.total, currency)} · Rechnung{" "}
+                    {confirmation.ref}
+                  </p>
+                  <FieldMessage>{message}</FieldMessage>
+                  <div className="flex flex-wrap justify-end gap-2">
                     <Button
-                      size="sm"
                       variant="ghost"
-                      disabled={!query.data?.before}
+                      disabled={busy}
                       onClick={() => {
-                        if (query.data?.before)
-                          page([...cursors, query.data.before]);
+                        setConfirmation(undefined);
+                        setMessage("");
                       }}
                     >
-                      Weitere Leistungen
+                      Abbrechen
+                    </Button>
+                    <Button
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => void mark()}
+                    >
+                      Als abgerechnet markieren
                     </Button>
                   </div>
                 </div>
               )}
-            </TimeSection>
-            <TimeSection title="Leistungsnachweis">
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 border-b border-line pb-3 text-meta">
-                  <span className="text-text-2">
-                    {selected.length} ausgewählt
-                  </span>
-                  <span className="text-right font-mono font-semibold">
-                    {money(total, currency)}
-                  </span>
-                </div>
-                <label htmlFor={id} className="time-field">
-                  Rechnungsnummer
-                  <Input
-                    id={id}
-                    value={ref}
-                    maxLength={120}
-                    placeholder="z. B. RE-2026-042"
-                    onChange={(event) => {
-                      setRef(event.target.value);
-                      setMessage("");
-                    }}
-                  />
-                </label>
-                <label className="time-toggle">
-                  <input
-                    type="checkbox"
-                    checked={amounts}
-                    onChange={(event) => setAmounts(event.target.checked)}
-                  />{" "}
-                  Beträge im Nachweis zeigen
-                </label>
-                <Menu
-                  label="Leistungsnachweis herunterladen"
-                  trigger={
-                    <Button
-                      variant="primary"
-                      icon={<IconDownload size={16} />}
-                      disabled={!selected.length || download.busy}
-                    >
-                      Leistungsnachweis
-                    </Button>
-                  }
-                  items={[
-                    { label: "PDF", onSelect: () => makeAttachment("pdf") },
-                    { label: "Excel", onSelect: () => makeAttachment("xlsx") },
-                  ]}
-                />
-                <div className="border-t border-line pt-3">
-                  <Button
-                    className="!whitespace-normal"
-                    variant="secondary"
-                    disabled={!selected.length || busy}
-                    onClick={requestMark}
-                  >
-                    Als abgerechnet markieren
-                  </Button>
-                </div>
-                {!confirmation && <FieldMessage>{message}</FieldMessage>}
-              </div>
-            </TimeSection>
+            </Dialog>
           </div>
-          <Dialog
-            open={Boolean(confirmation)}
-            onOpenChange={(open) => {
-              if (!open && !busy) {
-                setConfirmation(undefined);
-                setMessage("");
-              }
-            }}
-            title="Als abgerechnet markieren"
-          >
-            {confirmation && (
-              <div className="space-y-3 p-5">
-                <p className="text-body text-text-2">
-                  {confirmation.ids.length}{" "}
-                  {confirmation.ids.length === 1 ? "Leistung" : "Leistungen"} ·{" "}
-                  {money(confirmation.total, currency)} · Rechnung{" "}
-                  {confirmation.ref}
-                </p>
-                <FieldMessage>{message}</FieldMessage>
-                <div className="flex flex-wrap justify-end gap-2">
-                  <Button
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => {
-                      setConfirmation(undefined);
-                      setMessage("");
-                    }}
-                  >
-                    Abbrechen
-                  </Button>
-                  <Button
-                    variant="primary"
-                    disabled={busy}
-                    onClick={() => void mark()}
-                  >
-                    Als abgerechnet markieren
-                  </Button>
-                </div>
-              </div>
-            )}
-          </Dialog>
-        </div>
+        </details>
       )}
-      <BudgetOverview today={today} />
       <PastInvoices amounts={amounts} />
       <Dialog
         open={Boolean(active)}
