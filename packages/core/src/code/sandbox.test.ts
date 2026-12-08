@@ -45,6 +45,20 @@ it.each([
   });
 });
 
+it("calls registered hyphenated methods with bracket notation", async () => {
+  const report = await executeCode(
+    'return await zack.agent["action-policy"]()',
+    [
+      provider({
+        name: "agent.action-policy",
+        kind: "read",
+        invoke: async () => ({ data: "ok" }),
+      }),
+    ],
+  );
+  expect(report.result).toBe("ok");
+});
+
 it("has no module loader for path or network imports", async () => {
   for (const specifier of ["node:fs", "https://example.invalid/module.js"]) {
     const source = `return await import(${JSON.stringify(specifier)})`;

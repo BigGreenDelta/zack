@@ -1,0 +1,24 @@
+import { z } from "zod";
+import { validation } from "../errors.ts";
+
+// Reject obvious copied credentials before they reach any audited field.
+const credential =
+  /-----BEGIN [^-\n]*PRIVATE KEY-----|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|:\/\/[^\s/:@]+:[^\s/@]+@/i;
+
+export function requestText(value: string) {
+  if (credential.test(value))
+    validation(
+      "Possible credential in request text. Use the private credential field.",
+    );
+  return value;
+}
+
+export function requestLine(max: number, description?: string) {
+  const shape = z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .regex(/^[^\r\n]+$/, "Use one short line.");
+  return description ? shape.describe(description) : shape;
+}
