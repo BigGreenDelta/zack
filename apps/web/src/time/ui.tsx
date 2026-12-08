@@ -17,7 +17,7 @@ export function TimeSection({
   return (
     <section
       className={cx(
-        "glass-tile rounded-panel border border-line p-4 sm:p-5",
+        "glass-tile min-w-0 rounded-panel border border-line p-4 sm:p-5",
         className,
       )}
     >

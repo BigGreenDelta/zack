@@ -76,7 +76,7 @@ function Zeit() {
       />
       <nav
         aria-label="Zeitansichten"
-        className="mb-5 flex gap-1 overflow-x-auto border-b border-line"
+        className="mb-5 flex gap-1 overflow-x-auto border-b border-line max-sm:justify-between max-sm:gap-0"
       >
         {visible.map(({ id, label }) => (
           <Link
@@ -84,7 +84,7 @@ function Zeit() {
             to="/zeit"
             search={{ tab: id, week: search.week }}
             aria-current={tab === id ? "page" : undefined}
-            className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-[15px] font-medium ${tab === id ? "border-strom text-text" : "border-transparent text-text-2"}`}
+            className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-[15px] font-medium max-sm:px-1 max-sm:text-[13px] ${tab === id ? "border-strom text-text" : "border-transparent text-text-2"}`}
           >
             {label}
           </Link>

@@ -121,7 +121,7 @@ export function BillingView({ today }: { today: string }) {
         <FieldMessage>Wähle ein Enddatum nach dem Startdatum.</FieldMessage>
       )}
       {query.isError && <FieldMessage>{errorText(query.error)}</FieldMessage>}
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(290px,1fr)]">
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(290px,1fr)]">
         <TimeSection
           title="Offene Leistungen"
           action={

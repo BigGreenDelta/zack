@@ -73,6 +73,7 @@ export function TimeSettingsButton() {
         size="sm"
         square
         variant="ghost"
+        className="max-md:!size-11"
         aria-label="Zeiteinstellungen"
         title="Zeiteinstellungen"
         icon={<IconSettings size={19} />}

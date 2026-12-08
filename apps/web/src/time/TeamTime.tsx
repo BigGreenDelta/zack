@@ -86,7 +86,7 @@ export function TeamTime({
       {overview.isError && (
         <FieldMessage>{errorText(overview.error)}</FieldMessage>
       )}
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <TimeSection title="Teamzeit">
           <div className="divide-y divide-line">
             {overview.data?.people.map((person) => {
