@@ -854,7 +854,6 @@ function DocView({
                 {
                   label: "Neue Unterseite",
                   icon: <IconPlus size={14} />,
-                  shortcut: "wiki.newChild",
                   onSelect: () => void newSubpage(),
                 },
                 pinItem,

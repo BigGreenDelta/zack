@@ -156,11 +156,6 @@ export const shortcuts = {
     label: "Neue Seite (im Wiki)",
     group: "Wiki",
   },
-  "wiki.newChild": {
-    keys: ["Shift+n"],
-    label: "Neue Unterseite der offenen Seite",
-    group: "Wiki",
-  },
   "wiki.save": {
     keys: ["$mod+s"],
     label: "Jetzt speichern",

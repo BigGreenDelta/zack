@@ -713,10 +713,7 @@ const docList = defineOp({
   input: z.strictObject({
     project: projectRef.optional(),
     archived: z.boolean().optional().describe("Include archived documents."),
-    pinned: z
-      .boolean()
-      .optional()
-      .describe("Only documents you pinned, in the order you pinned them."),
+    pinned: z.boolean().optional().describe("Only your pins, in pin order."),
     limit,
     offset,
   }),
@@ -886,12 +883,8 @@ const docMove = defineOp({
     parent: docFields.parent,
     project: docFields.project,
     sort: docFields.sort,
-    before: slug
-      .optional()
-      .describe("Place directly before this page, under its parent."),
-    after: slug
-      .optional()
-      .describe("Place directly after this page, under its parent."),
+    before: slug.optional().describe("Place before this sibling."),
+    after: slug.optional().describe("Place after this sibling."),
   }),
   async handler(ctx, { slug, project, parent, sort, before, after }) {
     const doc = await getDoc(ctx, slug);
@@ -975,16 +968,12 @@ async function docDescendants(ctx: RunContext, root: Doc) {
 }
 const docArchive = defineOp({
   name: "doc.archive",
-  summary:
-    "Archive a wiki document; children=true also archives its subpages (one undoable change).",
+  summary: "Archive a wiki document (children: its subpages too).",
   kind: "destructive",
   positional: ["slug"],
   input: z.strictObject({
     slug,
-    children: z
-      .boolean()
-      .optional()
-      .describe("Also archive every subpage that is not archived yet."),
+    children: z.boolean().optional().describe("Archive its subpages too."),
   }),
   async handler(ctx, { slug, children }) {
     const doc = await getDoc(ctx, slug);
@@ -1035,8 +1024,7 @@ const docHistory = defineOp({
 });
 const docRestore = defineOp({
   name: "doc.restore",
-  summary:
-    "Restore a wiki version, or unarchive a document with the subpages archived together with it.",
+  summary: "Restore a wiki version or unarchive a document.",
   kind: "write",
   positional: ["slug", "version"],
   input: z.strictObject({

@@ -307,7 +307,7 @@ export function useWikiActions() {
           pinnedAt: at,
         });
       try {
-        await op(pinned ? "doc.pin" : "doc.unpin", { slug: doc.slug });
+        await op("doc.pin", { slug: doc.slug, pinned });
         toast(pinned ? `„${doc.title}“ angeheftet` : `„${doc.title}“ gelöst`);
       } catch (error) {
         restore();

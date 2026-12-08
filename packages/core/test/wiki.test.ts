@@ -72,8 +72,9 @@ describe("wiki pins", () => {
       (await callOp(context(), "doc.get", { slug: "pin-a" })).pinnedAt,
     ).toBeTruthy();
 
-    const unpin = await invokeOpWithEvents(context(), "doc.unpin", {
+    const unpin = await invokeOpWithEvents(context(), "doc.pin", {
       slug: "pin-b",
+      pinned: false,
     });
     expect(unpin.data).toEqual({ slug: "pin-b", pinnedAt: null });
     expect(

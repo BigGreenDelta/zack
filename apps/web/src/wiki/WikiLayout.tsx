@@ -12,8 +12,8 @@ import { setTreeHidden, useTreeHidden, useWide } from "./layout-state";
 
 /**
  * The wiki frame: the Seitenbaum docked left of the page from 1200 px (it
- * can be hidden), a drawer from the left below that. `N` makes a new page,
- * `⇧N` a new Unterseite of the open page, `/` searches the wiki.
+ * can be hidden), a drawer from the left below that. `N` makes a new page
+ * (in the open page's project), `/` searches the wiki.
  */
 export function WikiLayout({
   current,
@@ -42,13 +42,6 @@ export function WikiLayout({
   useShortcut("wiki.new", () => {
     void actions.create({ project: open?.project ?? null });
   });
-  useShortcut(
-    "wiki.newChild",
-    () => {
-      if (open) void actions.create({ parent: open });
-    },
-    { enabled: !!open },
-  );
 
   const treeButton = (
     <Tooltip content={hidden && wide ? "Seitenbaum zeigen" : "Seitenbaum"}>
