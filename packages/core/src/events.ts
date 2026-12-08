@@ -72,6 +72,13 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  doc_entry: s.docEntry,
+  doc_link: s.docLink,
+  doc_suggestion: s.docSuggestion,
+  memory_settings: s.memorySettings,
+  memory_digest: s.memoryDigest,
+  memory_import: s.memoryImport,
+  memory_upkeep_run: s.memoryUpkeepRun,
 };
 type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -80,7 +87,7 @@ type Identifiable = AnyPgTable & { id: AnyPgColumn };
 
 const revertibleFields = {
   task: new Set(["title", "body", "priority", "tags"]),
-  doc: new Set(["title", "bodyMd"]),
+  doc: new Set(["title", "standMd", "agentNotes", "bodyMd"]),
   idea: new Set([
     "title",
     "summary",
@@ -93,7 +100,7 @@ const revertibleFields = {
     "tags",
   ]),
 };
-const bookkeepingFields = new Set(["updatedAt", "updatedBy"]);
+const bookkeepingFields = new Set(["updatedAt", "updatedBy", "lastActivityAt"]);
 
 function snapshot(entity: Entity, row: s.Snapshot | null) {
   if (!row) return null;

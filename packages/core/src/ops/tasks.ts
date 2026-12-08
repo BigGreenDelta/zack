@@ -38,6 +38,8 @@ import {
   today,
   workspaceUrl,
 } from "./fields.ts";
+import { recordPlaybookLearning } from "./memory.ts";
+import { touchProjectActivity } from "./memory-core.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
   "todo",
@@ -181,6 +183,7 @@ export async function createTask(
       confirmed?: boolean;
       ideaId?: string | null;
       experimentId?: string | null;
+      playbookDocId?: string | null;
     },
   source?: { id: string; draft: boolean; extractorId?: string },
 ) {
@@ -218,6 +221,7 @@ export async function createTask(
     sourceId: source?.id,
     ideaId,
     experimentId,
+    playbookDocId: input.playbookDocId ?? null,
     status: initial,
     assigneeId: assignee?.id,
     creatorId: ctx.actor.id,
@@ -242,6 +246,7 @@ export async function createTask(
   } else {
     await notifyAssignment(ctx, task);
   }
+  await touchProjectActivity(ctx, project?.id);
   return task;
 }
 
@@ -766,6 +771,9 @@ const setStatus = defineOp({
     }
     const result = await transition(ctx, task, status);
     if (note) await addComment(ctx, result, { body: note });
+    if (note && result.playbookDocId)
+      await recordPlaybookLearning(ctx, result, note);
+    await touchProjectActivity(ctx, result.projectId);
     return result;
   },
 });

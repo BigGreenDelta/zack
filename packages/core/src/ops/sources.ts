@@ -590,12 +590,21 @@ const ingest = defineOp({
     project: projectRef.optional(),
     occurredAt: datetime.optional(),
     instruction: z.string().trim().max(4000).optional(),
+    extract: z
+      .enum(["server", "agent"])
+      .optional()
+      .describe(
+        "Use 'agent' to store raw source without server LLM and queue a task for a connected agent to file via doc.import.",
+      ),
     meta: z
       .record(z.string(), z.json())
       .optional()
       .describe("Source metadata."),
   }),
-  async handler(ctx, { project, occurredAt, instruction, meta, ...input }) {
+  async handler(
+    ctx,
+    { project, occurredAt, instruction, extract, meta, ...input },
+  ) {
     const slackJobId =
       ctx.via === "slack" && typeof meta?.slackJobId === "string"
         ? meta.slackJobId
@@ -635,19 +644,56 @@ const ingest = defineOp({
       "timelineSuggestions",
     ])
       delete metadata[key];
+    const agentMode = extract === "agent";
     const source = await ctx.audit.insert("source", {
       ...input,
       projectId,
+      status: agentMode ? "ready" : "processing",
       meta: {
         ...metadata,
         slackJobId,
         meetingDate: occurredAt,
         instruction,
-        ...processingMeta(ctx),
+        ...(agentMode
+          ? { awaitingIntake: true }
+          : processingMeta(ctx)),
       },
       occurredAt: occurredAt ?? stamp(ctx),
       createdBy: ctx.actor.id,
     });
+    if (agentMode) {
+      // Queue a small task for a connected agent to distill this meeting through doc.import.
+      const ownerId =
+        ctx.actor.kind === "agent" && ctx.actor.ownerId
+          ? ctx.actor.ownerId
+          : ctx.actor.id;
+      const [connectedAgent] = await ctx.db
+        .select({ handle: s.actor.handle })
+        .from(s.actor)
+        .where(
+          and(
+            eq(s.actor.kind, "agent"),
+            eq(s.actor.ownerId, ownerId),
+            isNull(s.actor.disabledAt),
+          ),
+        )
+        .limit(1);
+      const task = await createTask(ctx, {
+        title: `Quelle einpflegen: ${input.title}`.slice(0, 100),
+        body: `- Quelle \`${source.id}\` mit \`source.get ${source.id} --text true\` lesen.\n- Verlauf-Einträge, Stand-Vorschläge und Aufgaben-Entwürfe gebündelt über \`doc.import --source-id ${source.id}\` einreichen.`,
+        project,
+        assignee: connectedAgent?.handle ?? null,
+        weight: "easy",
+        tags: ["meeting-intake"],
+        confirmed: true,
+      });
+      return {
+        id: source.id,
+        title: source.title,
+        status: source.status,
+        intakeTask: task.num,
+      };
+    }
     enqueue(ctx, source);
     return { id: source.id, title: source.title, status: source.status };
   },

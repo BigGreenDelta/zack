@@ -3,6 +3,7 @@ import * as s from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
 import type { Actor, RunContext } from "../ops/define.ts";
 import { getProject, getTask, stamp } from "../ops/fields.ts";
+import { touchProjectActivity } from "../ops/memory-core.ts";
 import {
   checkEditable,
   type Entry,
@@ -101,7 +102,7 @@ export async function createEntry(
   validateInterval(ctx, values.startedAt, values.endedAt);
   requirement(config, projectId, values.description, !!values.endedAt);
   await checkEditable(ctx, interval, config);
-  return ctx.audit.insert("time_entry", {
+  const entry = await ctx.audit.insert("time_entry", {
     ...interval,
     ...rates(config, person, project),
     billable: values.billable ?? project?.billable ?? false,
@@ -109,6 +110,8 @@ export async function createEntry(
     updatedAt: stamp(ctx),
     weekId: await linkedWeek(ctx, person.id, values.startedAt),
   });
+  await touchProjectActivity(ctx, projectId);
+  return entry;
 }
 
 export async function stopEntry(

@@ -139,6 +139,7 @@ export const inboxKind = pgEnum("inbox_kind", [
   "idea_revisit",
   "idea_draft",
   "idea_suggestion",
+  "memory_digest",
 ]);
 export const via = pgEnum("event_via", [
   "ui",
@@ -183,6 +184,13 @@ export const entity = pgEnum("event_entity", [
   "portfolio_suggestion",
   "routine",
   "routine_run",
+  "doc_entry",
+  "doc_link",
+  "doc_suggestion",
+  "memory_settings",
+  "memory_digest",
+  "memory_import",
+  "memory_upkeep_run",
 ]);
 export const timelineKind = pgEnum("timeline_kind", [
   "meeting",
@@ -207,6 +215,23 @@ export const sourceStatus = pgEnum("source_status", [
   "ready",
   "failed",
   "untranscribed",
+]);
+export const docKind = pgEnum("doc_kind", ["note", "entity", "playbook"]);
+export const docEntryKind = pgEnum("doc_entry_kind", [
+  "note",
+  "decision",
+  "learning",
+  "correction",
+]);
+export const docEntryReview = pgEnum("doc_entry_review", [
+  "accepted",
+  "pending",
+  "rejected",
+]);
+export const docLinkTargetKind = pgEnum("doc_link_target_kind", [
+  "doc",
+  "project",
+  "task",
 ]);
 
 // Time tracking master data.
@@ -357,6 +382,8 @@ export const project = pgTable(
     budgetMinutes: integer("budget_minutes"),
     externalRef: text("external_ref").unique(),
     note: text("note"),
+    dormantAt: time("dormant_at"),
+    lastActivityAt: time("last_activity_at"),
   },
   (t) => [
     index().on(t.parentId),
@@ -421,6 +448,10 @@ export const task = pgTable(
     experimentId: uuid("experiment_id").references(
       (): AnyPgColumn => experiment.id,
     ),
+    playbookDocId: uuid("playbook_doc_id").references(
+      (): AnyPgColumn => doc.id,
+    ),
+    importId: uuid("import_id").references((): AnyPgColumn => memoryImport.id),
     approvedBy: uuid("approved_by").references(() => actor.id),
     approvedAt: time("approved_at"),
     doneAt: time("done_at"),
@@ -638,6 +669,9 @@ export const inboxItem = pgTable(
     portfolioSuggestionId: uuid("portfolio_suggestion_id").references(
       (): AnyPgColumn => portfolioSuggestion.id,
     ),
+    memoryDigestId: uuid("memory_digest_id").references(
+      (): AnyPgColumn => memoryDigest.id,
+    ),
     clearedAt: time("cleared_at"),
     action: text("action"),
     timeWeekId: uuid("time_week_id").references(() => timeWeek.id),
@@ -720,8 +754,38 @@ export const doc = pgTable(
       .references(() => actor.id),
     updatedAt: time("updated_at").notNull().defaultNow(),
     archivedAt: time("archived_at"),
+    kind: docKind("kind").notNull().default("note"),
+    entityType: text("entity_type"),
+    ownerId: uuid("owner_id").references(() => actor.id),
+    draft: boolean("draft").notNull().default(false),
+    standMd: text("stand_md"),
+    standUpdatedAt: time("stand_updated_at"),
+    standUpdatedBy: uuid("stand_updated_by").references(() => actor.id),
+    standSources: text("stand_sources")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    agentNotes: text("agent_notes"),
+    agentNotesUpdatedAt: time("agent_notes_updated_at"),
+    agentNotesUpdatedBy: uuid("agent_notes_updated_by").references(
+      () => actor.id,
+    ),
+    verifiedAt: time("verified_at"),
+    verifiedBy: uuid("verified_by").references(() => actor.id),
+    verifyEveryDays: integer("verify_every_days"),
+    staleFlaggedAt: time("stale_flagged_at"),
+    fadedAt: time("faded_at"),
+    aliases: text("aliases").array().notNull().default(sql`'{}'::text[]`),
+    playbook: jsonb("playbook").$type<DocPlaybook>(),
+    importId: uuid("import_id").references((): AnyPgColumn => memoryImport.id),
   },
-  (t) => [index().on(t.parentId), index().on(t.projectId)],
+  (t) => [
+    index().on(t.parentId),
+    index().on(t.projectId),
+    index().on(t.ownerId),
+    index().on(t.kind, t.archivedAt, t.fadedAt),
+    index().on(t.importId),
+  ],
 );
 export const docVersion = pgTable(
   "doc_version",
@@ -732,6 +796,8 @@ export const docVersion = pgTable(
       .notNull()
       .references(() => doc.id),
     title: text("title").notNull(),
+    standMd: text("stand_md"),
+    agentNotes: text("agent_notes"),
     bodyMd: text("body_md").notNull(),
     actorId: uuid("actor_id")
       .notNull()
@@ -1450,6 +1516,9 @@ export const routine = pgTable(
     pausedAt: time("paused_at"),
     removedAt: time("removed_at"),
     assetId: uuid("asset_id").references(() => asset.id),
+    playbookDocId: uuid("playbook_doc_id").references(
+      (): AnyPgColumn => doc.id,
+    ),
   },
   (t) => [
     index().on(t.assetId),
@@ -1482,3 +1551,248 @@ export const routineRun = pgTable(
     ),
   ],
 );
+
+// ---- Shared memory, playbooks, upkeep and decay ----
+
+export type DocPlaybookStep = {
+  title: string;
+  body?: string | null;
+  weight?: "big" | "hard" | "easy";
+  defaultAssignee?: "owner" | "agent" | "nobody";
+  dayOffset?: number;
+  requiresApproval?: boolean;
+};
+
+export type DocPlaybook = {
+  purpose: string;
+  whenToUse: string;
+  requires: string[];
+  steps: DocPlaybookStep[];
+};
+
+export type MemoryImportStats = {
+  total: number;
+  filed: number;
+  droppedDuplicates: number;
+  lowConfidence: number;
+  draftPages: number;
+  matchedPages: number;
+  standSuggestions?: number;
+  draftTasks?: number;
+};
+
+export type MemoryImportSidecarItem = {
+  doc?: string;
+  title?: string;
+  text: string;
+  source: string;
+  at?: string;
+  confidence: number;
+  reason: string;
+};
+
+export type MemoryDigestLine = {
+  id: string;
+  kind:
+    | "dormant_project"
+    | "stale_doc"
+    | "doc_suggestion"
+    | "doc_draft"
+    | "lint";
+  label: string;
+  ref: string;
+  actionId: string;
+  resolved?: boolean;
+  resolution?: string;
+};
+
+export const memorySettingsId = "00000000-0000-4000-8000-000000000002";
+export const memorySettings = pgTable(
+  "memory_settings",
+  {
+    id: uuid("id").default(memorySettingsId).primaryKey(),
+    createdAt: created(),
+    projectDormantDays: integer("project_dormant_days").notNull().default(14),
+    pageVerifyDays: integer("page_verify_days").notNull().default(180),
+    playbookVerifyDays: integer("playbook_verify_days").notNull().default(90),
+    staleFadeGraceDays: integer("stale_fade_grace_days").notNull().default(30),
+    draftExpireDays: integer("draft_expire_days").notNull().default(14),
+    agentMaxPagesPerDay: integer("agent_max_pages_per_day")
+      .notNull()
+      .default(5),
+    agentMaxSuggestionsPerDay: integer("agent_max_suggestions_per_day")
+      .notNull()
+      .default(10),
+    standMaxChars: integer("stand_max_chars").notNull().default(1800),
+    agentNotesMaxChars: integer("agent_notes_max_chars")
+      .notNull()
+      .default(4000),
+    oversizedDocChars: integer("oversized_doc_chars").notNull().default(12000),
+    standDriftEntries: integer("stand_drift_entries").notNull().default(3),
+    upkeepHourBerlin: integer("upkeep_hour_berlin").notNull().default(2),
+    digestHourBerlin: integer("digest_hour_berlin").notNull().default(8),
+  },
+  (t) => [
+    check(
+      "memory_settings_singleton",
+      sql`${t.id} = '${sql.raw(memorySettingsId)}'::uuid`,
+    ),
+    check(
+      "memory_settings_bounds",
+      sql`${t.projectDormantDays} between 1 and 365 and ${t.pageVerifyDays} between 7 and 730 and ${t.playbookVerifyDays} between 7 and 365 and ${t.staleFadeGraceDays} between 1 and 180 and ${t.draftExpireDays} between 1 and 180 and ${t.agentMaxPagesPerDay} between 1 and 100 and ${t.agentMaxSuggestionsPerDay} between 1 and 200 and ${t.standMaxChars} between 300 and 4000 and ${t.agentNotesMaxChars} between 500 and 12000 and ${t.oversizedDocChars} between 2000 and 100000 and ${t.standDriftEntries} between 1 and 50 and ${t.upkeepHourBerlin} between 0 and 23 and ${t.digestHourBerlin} between 0 and 23`,
+    ),
+  ],
+);
+
+export const memoryImport = pgTable(
+  "memory_import",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    label: text("label").notNull(),
+    sourceId: uuid("source_id").references(() => source.id),
+    eventId: uuid("event_id").references(() => event.id),
+    stats: jsonb("stats").$type<MemoryImportStats>().notNull(),
+    sidecar: jsonb("sidecar")
+      .$type<MemoryImportSidecarItem[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    revertedAt: time("reverted_at"),
+    revertedBy: uuid("reverted_by").references(() => actor.id),
+  },
+  (t) => [index().on(t.createdAt)],
+);
+
+export const docEntry = pgTable(
+  "doc_entry",
+  {
+    id: id(),
+    createdAt: created(),
+    docId: uuid("doc_id")
+      .notNull()
+      .references(() => doc.id, { onDelete: "cascade" }),
+    at: time("at").notNull(),
+    kind: docEntryKind("kind").notNull().default("note"),
+    text: text("text").notNull(),
+    source: text("source").notNull(),
+    sourceRef: text("source_ref"),
+    quote: text("quote"),
+    saidBy: text("said_by"),
+    status: text("status"),
+    confidence: numeric("confidence", { mode: "number" }),
+    reviewState: docEntryReview("review_state").notNull().default("accepted"),
+    reviewedBy: uuid("reviewed_by").references(() => actor.id),
+    reviewedAt: time("reviewed_at"),
+    importId: uuid("import_id").references(() => memoryImport.id),
+    supersededById: uuid("superseded_by_id").references(
+      (): AnyPgColumn => docEntry.id,
+    ),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+  },
+  (t) => [
+    index().on(t.docId, t.at),
+    index().on(t.importId),
+    index().on(t.reviewState),
+    check("doc_entry_text_length", sql`length(${t.text}) <= 1500`),
+  ],
+);
+
+export const docLink = pgTable(
+  "doc_link",
+  {
+    id: id(),
+    createdAt: created(),
+    fromDocId: uuid("from_doc_id")
+      .notNull()
+      .references(() => doc.id, { onDelete: "cascade" }),
+    targetKind: docLinkTargetKind("target_kind").notNull(),
+    targetDocId: uuid("target_doc_id").references(() => doc.id, {
+      onDelete: "set null",
+    }),
+    targetProjectId: uuid("target_project_id").references(() => project.id, {
+      onDelete: "set null",
+    }),
+    targetTaskId: uuid("target_task_id").references(() => task.id, {
+      onDelete: "set null",
+    }),
+    rawTarget: text("raw_target").notNull(),
+    label: text("label"),
+  },
+  (t) => [
+    index().on(t.fromDocId),
+    index().on(t.targetDocId),
+    index().on(t.targetProjectId),
+    index().on(t.targetTaskId),
+  ],
+);
+
+export const docSuggestion = pgTable(
+  "doc_suggestion",
+  {
+    id: id(),
+    createdAt: created(),
+    docId: uuid("doc_id")
+      .notNull()
+      .references(() => doc.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id")
+      .notNull()
+      .references(() => actor.id),
+    recipientId: uuid("recipient_id")
+      .notNull()
+      .references(() => actor.id),
+    title: text("title"),
+    standMd: text("stand_md"),
+    agentNotes: text("agent_notes"),
+    bodyMd: text("body_md"),
+    kind: docKind("kind"),
+    playbook: jsonb("playbook").$type<DocPlaybook>(),
+    base: jsonb("base")
+      .$type<{
+        title?: string;
+        standMd?: string | null;
+        agentNotes?: string | null;
+        bodyMd?: string;
+        kind?: string;
+        playbook?: DocPlaybook | null;
+      }>()
+      .notNull(),
+    reason: text("reason"),
+    importId: uuid("import_id").references(() => memoryImport.id),
+    resolvedAt: time("resolved_at"),
+    resolvedBy: uuid("resolved_by").references(() => actor.id),
+    resolution: text("resolution").$type<"applied" | "dismissed" | "expired">(),
+  },
+  (t) => [
+    index().on(t.docId, t.resolvedAt),
+    index().on(t.recipientId, t.resolvedAt),
+    index().on(t.authorId, t.createdAt),
+  ],
+);
+
+export const memoryDigest = pgTable(
+  "memory_digest",
+  {
+    id: id(),
+    createdAt: created(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id),
+    dayBerlin: date("day_berlin").notNull(),
+    lines: jsonb("lines").$type<MemoryDigestLine[]>().notNull(),
+    summaryText: text("summary_text").notNull(),
+  },
+  (t) => [uniqueIndex().on(t.actorId, t.dayBerlin)],
+);
+
+export const memoryUpkeepRun = pgTable("memory_upkeep_run", {
+  id: id(),
+  createdAt: created(),
+  dayBerlin: date("day_berlin").notNull().unique(),
+  ranAt: time("ran_at").notNull(),
+  summary: jsonb("summary").$type<Record<string, unknown>>().notNull(),
+});

@@ -23,6 +23,7 @@ export function createDb(url: string) {
       const lockDb = drizzle(connection);
       try {
         await lockDb.execute(sql`select pg_advisory_lock(60217001)`);
+        await db.execute(sql`create extension if not exists pg_trgm`);
         await migrate(db, { migrationsFolder: folder });
         await installBuiltInPlaybooks(db);
       } finally {

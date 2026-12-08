@@ -8,9 +8,11 @@ import {
   actorRef,
   checkText,
   getActor,
+  getDoc,
   getProject,
   projectRef,
   recordId,
+  slug,
   stamp,
 } from "./fields.ts";
 import {
@@ -60,6 +62,10 @@ const fields = z.strictObject({
     .nullable()
     .optional()
     .describe("Lever this routine serves."),
+  playbookDoc: slug
+    .nullable()
+    .optional()
+    .describe("Wiki playbook slug linked to this routine."),
 });
 type Routine = typeof s.routine.$inferSelect;
 export async function getRoutine(ctx: OpContext, id: string) {
@@ -78,6 +84,11 @@ async function checkRoutine(
   checkText(ctx, "body", input.body);
   if (input.assetId && (await getAsset(ctx, input.assetId)).kind !== "hebel")
     validation("A routine can serve a lever.");
+  const playbookDoc = input.playbookDoc
+    ? await getDoc(ctx, input.playbookDoc)
+    : undefined;
+  if (playbookDoc && playbookDoc.kind !== "playbook")
+    validation("Link a wiki page with kind: playbook.");
   const [project, assignee] = await Promise.all([
     input.project ? getProject(ctx, input.project) : undefined,
     input.assignee
@@ -96,7 +107,7 @@ async function checkRoutine(
     (input.weight ?? current?.weight ?? "easy") !== "easy"
   )
     validation("An agent routine must create easy tasks.");
-  return { project, assignee };
+  return { project, assignee, playbookDoc };
 }
 const create = defineOp({
   name: "routine.create",
@@ -104,16 +115,21 @@ const create = defineOp({
   kind: "write",
   positional: ["title"],
   input: fields,
-  async handler(ctx, { project: _project, assignee: _assignee, ...input }) {
-    const { project, assignee } = await checkRoutine(ctx, {
+  async handler(
+    ctx,
+    { project: _project, assignee: _assignee, playbookDoc: _pb, ...input },
+  ) {
+    const { project, assignee, playbookDoc } = await checkRoutine(ctx, {
       ...input,
       project: _project,
       assignee: _assignee,
+      playbookDoc: _pb,
     });
     return ctx.audit.insert("routine", {
       ...input,
       projectId: found(project, "Project").id,
       assigneeId: found(assignee, "Assignee").id,
+      playbookDocId: playbookDoc?.id ?? null,
       anchor: berlinDay(ctx.now),
       scheduledAfter: stamp(ctx),
       scheduledBy: ctx.actor.id,
@@ -145,17 +161,21 @@ export const routineUpdate = defineOp({
   kind: "write",
   positional: ["id"],
   input: fields.partial().extend({ id: recordId }),
-  async handler(ctx, { id, project, assignee, ...input }) {
+  async handler(ctx, { id, project, assignee, playbookDoc, ...input }) {
     const row = await getRoutine(ctx, id);
     const resolved = await checkRoutine(
       ctx,
-      { ...input, project, assignee },
+      { ...input, project, assignee, playbookDoc },
       row,
     );
     const changes = {
       ...input,
       projectId: resolved.project?.id,
       assigneeId: assignee ? resolved.assignee?.id : undefined,
+      playbookDocId:
+        playbookDoc === undefined
+          ? undefined
+          : (resolved.playbookDoc?.id ?? null),
     };
     const keys = changedText(row, changes, Object.keys(changes));
     if (!keys.length) return row;
@@ -271,6 +291,7 @@ async function makeRun(
     assignee: assignee.handle,
     weight: row.weight,
     status: row.agentWritten ? "draft" : "todo",
+    playbookDocId: row.playbookDocId,
   });
   const result = await ctx.audit.insert("routine_run", {
     routineId: row.id,

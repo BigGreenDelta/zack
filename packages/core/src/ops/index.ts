@@ -20,6 +20,7 @@ import type { OpContext } from "./define.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { memoryOps } from "./memory.ts";
 import { peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -53,6 +54,7 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...memoryOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

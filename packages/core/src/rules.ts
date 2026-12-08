@@ -8,7 +8,8 @@ export const writingRules = [
   "Agent task titles: 100 characters and no emoji.",
   agentBodyRule,
   agentCommentRule,
+  "Wiki Stand: short pleasant German (<=1800 chars); dense technical details go in agentNotes (<=4000 chars).",
   "Cut chatbot greetings, closers, filler and decorative formatting. Keep titles emoji-free.",
   "State the cause and next step when blocked. Close work with one line of proof.",
-  "File follow-ups as drafts. Suggest edits to human-written tasks in comments.",
+  "File follow-ups as drafts. Check Zack memory (prime/search) before asking a human, and write back learnings with doc.remember + source.",
 ] as const;

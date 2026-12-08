@@ -44,6 +44,12 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
+import { runMemoryUpkeep } from "./memory.ts";
+import {
+  buildPrimeBrief,
+  searchMemory,
+  syncDocLinks,
+} from "./memory-core.ts";
 import { publicActor } from "./people.ts";
 import {
   listLinks,
@@ -71,15 +77,36 @@ const visibleBallotEvent = sql`(
 )`;
 const prime = defineOp({
   name: "prime",
-  summary: "Load my work, project context and writing rules.",
+  summary:
+    "Load my work, project context, writing rules, and an optional budgeted project/topic brief.",
   kind: "read",
   input: z.strictObject({
     since: z
       .union([z.literal("last"), datetime])
       .optional()
       .describe("Last briefing or ISO timestamp."),
+    project: projectRef
+      .optional()
+      .describe("Project slug to build a budgeted context brief (<=2000 tokens)."),
+    topic: z
+      .string()
+      .trim()
+      .min(1)
+      .max(160)
+      .optional()
+      .describe("Topic to brief from shared memory (<=2000 tokens)."),
+    task: taskRef
+      .optional()
+      .describe("Task number (e.g. Z-12) to include its Stand and project brief."),
+    maxTokens: z
+      .number()
+      .int()
+      .min(200)
+      .max(2000)
+      .optional()
+      .describe("Hard brief token cap (default 2000)."),
   }),
-  async handler(ctx, { since }) {
+  async handler(ctx, { since, project, topic, task, maxTokens }) {
     return writeTransaction(ctx.db, async (db) => {
       const now = ctx.clock?.() ?? ctx.now;
       const at = now.toISOString();
@@ -171,7 +198,7 @@ const prime = defineOp({
             statusAt: s.project.statusAt,
           })
           .from(s.project)
-          .where(isNull(s.project.archivedAt))
+          .where(and(isNull(s.project.archivedAt), isNull(s.project.dormantAt)))
           .orderBy(s.project.sort, s.project.name),
         from ? taskChanges : [],
         db
@@ -219,6 +246,13 @@ const prime = defineOp({
           summary: "",
         });
       }
+      const brief =
+        project || topic || task !== undefined
+          ? await buildPrimeBrief(
+              { ...ctx, db },
+              { project, topic, task, maxTokens },
+            )
+          : undefined;
       return {
         actor: publicActor(ctx.actor, await isTimeOwner({ ...ctx, db })),
         tasks: tasks
@@ -236,6 +270,7 @@ const prime = defineOp({
           inbox.map(({ kind, count }) => [kind, count]),
         ),
         projects,
+        ...(brief ? { brief } : {}),
         ideen: {
           active: openIdeas.length,
           validating: openIdeas.filter((i) => i.stage === "validierung").length,
@@ -256,6 +291,8 @@ const prime = defineOp({
             }
           : {}),
         writingRules,
+        memory:
+          "Call prime with project, topic, or task for a <=2000-token brief. Write back learnings with doc.remember (Zack routes to Verlauf, suggestion, or draft).",
         portfolio: "Portfolio operations: asset.overview and asset.map.",
         skill: { name: "skill", path: "/skills/zack/SKILL.md" },
       };
@@ -265,188 +302,88 @@ const prime = defineOp({
 
 const search = defineOp({
   name: "search",
-  summary: "Search tasks, projects, wiki documents, ideas, assets and wins.",
+  summary:
+    "Full-text and typo-tolerant search over wiki Stand/Verlauf, tasks, projects, ideas, assets and wins.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
     query: z.string().trim().min(1).max(200).describe("Text to find."),
+    includeArchived: z
+      .boolean()
+      .optional()
+      .describe("Include dormant projects and faded/archived pages."),
+    project: projectRef.optional().describe("Restrict results to one project."),
     limit,
   }),
-  async handler(ctx, { query, limit }) {
+  async handler(ctx, { query, includeArchived, project, limit }) {
     const max = limit ?? 20;
-    const ref = /^(?:z-)?\d{1,10}$/i.test(query)
-      ? Number(query.replace(/^z-/i, ""))
-      : 0;
     const ideaNum = /^(?:i-)?\d{1,10}$/i.test(query)
       ? Number(query.replace(/^i-/i, ""))
       : 0;
-    const taskId =
-      ref > 0 && ref <= 2147483647 ? eq(s.task.num, ref) : sql`false`;
     const ideaIdCond =
       ideaNum > 0 && ideaNum <= 2147483647
         ? eq(s.idea.num, ideaNum)
         : sql`false`;
-    const taskTitle = searchLike(s.task.title, query);
     const ideaTitle = searchLike(s.idea.title, query);
-    const projectSlug = eq(s.project.slug, query.toLowerCase());
-    const projectTitle = searchLike(s.project.name, query);
-    const docSlug = eq(s.doc.slug, query.toLowerCase());
-    const docTitle = searchLike(s.doc.title, query);
-    const latestProjectEvent = ctx.db
-      .select({ at: s.event.at })
-      .from(s.event)
-      .where(
-        and(eq(s.event.entity, "project"), eq(s.event.entityId, s.project.id)),
-      )
-      .orderBy(desc(s.event.at))
-      .limit(1);
-    const [tasks, projects, docs, ideas, portfolio, actors] = await Promise.all(
-      [
-        ctx.db
-          .select({
-            num: s.task.num,
-            title: s.task.title,
-            status: s.task.status,
-            project: s.project.slug,
-          })
-          .from(s.task)
-          .leftJoin(s.project, eq(s.task.projectId, s.project.id))
-          .where(
-            and(
-              inArray(s.task.status, [
-                "draft",
-                "backlog",
-                "todo",
-                "doing",
-                "review",
-                "done",
-              ]),
-              or(
-                taskId,
-                taskTitle,
-                searchLike(s.task.body, query),
-                exists(
-                  ctx.db
-                    .select({ id: s.comment.id })
-                    .from(s.comment)
-                    .where(
-                      and(
-                        eq(s.comment.taskId, s.task.id),
-                        searchLike(s.comment.body, query),
-                      ),
-                    ),
-                ),
-              ),
+    const [memory, ideas, portfolio, actors] = await Promise.all([
+      searchMemory(ctx, { query, limit: max, includeArchived, project }),
+      ctx.db
+        .select({
+          num: s.idea.num,
+          title: s.idea.title,
+          stage: s.idea.stage,
+        })
+        .from(s.idea)
+        .where(
+          and(
+            includeArchived ? undefined : isNull(s.idea.archivedAt),
+            eq(s.idea.draft, false),
+            or(
+              ideaIdCond,
+              ideaTitle,
+              searchLike(s.idea.summary, query),
+              searchLike(s.idea.briefProblem, query),
+              searchLike(s.idea.briefSolution, query),
+              searchLike(s.idea.notesMd, query),
             ),
-          )
-          .orderBy(
-            sql`case when ${taskId} then 0
-                   when ${searchLike(s.task.title, query, true)} then 1
-                   when ${taskTitle} then 2 else 3 end`,
-            desc(s.task.updatedAt),
-            s.task.num,
-          )
-          .limit(max),
-        ctx.db
-          .select({
-            slug: s.project.slug,
-            name: s.project.name,
-            tier: s.project.tier,
-          })
-          .from(s.project)
-          .where(
-            and(
-              isNull(s.project.archivedAt),
-              or(
-                projectTitle,
-                searchLike(s.project.slug, query),
-                searchLike(s.project.statusText, query),
-              ),
-            ),
-          )
-          .orderBy(
-            sql`case when ${projectSlug} then 0
-                   when ${searchLike(s.project.name, query, true)} then 1
-                   when ${projectTitle} then 2 else 3 end`,
-            desc(
-              sql`greatest(${s.project.createdAt}, ${s.project.statusAt}, (${latestProjectEvent}))`,
-            ),
-            s.project.slug,
-          )
-          .limit(max),
-        ctx.db
-          .select({ slug: s.doc.slug, title: s.doc.title })
-          .from(s.doc)
-          .where(
-            and(
-              isNull(s.doc.archivedAt),
-              or(
-                docSlug,
-                searchLike(s.doc.slug, query),
-                docTitle,
-                searchLike(s.doc.bodyMd, query),
-              ),
-            ),
-          )
-          .orderBy(
-            sql`case when ${docSlug} then 0
-                   when ${searchLike(s.doc.title, query, true)} then 1
-                   when ${docTitle} then 2 else 3 end`,
-            desc(s.doc.updatedAt),
-            s.doc.slug,
-          )
-          .limit(max),
-        ctx.db
-          .select({
-            num: s.idea.num,
-            title: s.idea.title,
-            stage: s.idea.stage,
-          })
-          .from(s.idea)
-          .where(
-            and(
-              isNull(s.idea.archivedAt),
-              eq(s.idea.draft, false),
-              or(
-                ideaIdCond,
-                ideaTitle,
-                searchLike(s.idea.summary, query),
-                searchLike(s.idea.briefProblem, query),
-                searchLike(s.idea.briefSolution, query),
-                searchLike(s.idea.notesMd, query),
-              ),
-            ),
-          )
-          .orderBy(
-            sql`case when ${ideaIdCond} then 0
+          ),
+        )
+        .orderBy(
+          sql`case when ${ideaIdCond} then 0
                    when ${searchLike(s.idea.title, query, true)} then 1
                    when ${ideaTitle} then 2 else 3 end`,
-            desc(s.idea.updatedAt),
-            s.idea.num,
-          )
-          .limit(max),
-        searchPortfolio(ctx, query, max),
-        ctx.db
-          .select({
-            handle: s.actor.handle,
-            name: s.actor.name,
-            kind: s.actor.kind,
-          })
-          .from(s.actor)
-          .where(
-            and(
-              isNull(s.actor.disabledAt),
-              or(
-                searchLike(s.actor.handle, query.replace(/^@/, "")),
-                searchLike(s.actor.name, query),
-              ),
+          desc(s.idea.updatedAt),
+          s.idea.num,
+        )
+        .limit(max),
+      searchPortfolio(ctx, query, max),
+      ctx.db
+        .select({
+          handle: s.actor.handle,
+          name: s.actor.name,
+          kind: s.actor.kind,
+        })
+        .from(s.actor)
+        .where(
+          and(
+            isNull(s.actor.disabledAt),
+            or(
+              searchLike(s.actor.handle, query.replace(/^@/, "")),
+              searchLike(s.actor.name, query),
             ),
-          )
-          .orderBy(s.actor.handle)
-          .limit(max),
-      ],
-    );
-    return { tasks, projects, docs, ideas, ...portfolio, actors };
+          ),
+        )
+        .orderBy(s.actor.handle)
+        .limit(max),
+    ]);
+    return {
+      tasks: memory.tasks,
+      projects: memory.projects,
+      docs: memory.docs,
+      ideas,
+      ...portfolio,
+      actors,
+    };
   },
 });
 
@@ -811,6 +748,9 @@ const revert = defineOp({
           await validateRef(ctx, String(before.from), true);
           await validateRef(ctx, String(before.to), true);
         }
+        if (entity === "doc") {
+          await syncDocLinks(ctx, id);
+        }
         if (entity === "win" && before.of && !before.removedAt)
           await validateRef(ctx, String(before.of), true);
       } catch (error) {
@@ -918,7 +858,8 @@ const sweep = defineOp({
     result.notified +=
       ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     await sweepRoutines(ctx);
-    return result;
+    const upkeep = await runMemoryUpkeep(ctx, { scheduled: true });
+    return { ...result, upkeep };
   },
 });
 export const systemOps = [prime, search, historyList, revert, sweep] as const;
