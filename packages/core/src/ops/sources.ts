@@ -25,7 +25,12 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import {
+  defineOp,
+  idempotencyKey,
+  type OpContext,
+  type RunContext,
+} from "./define.ts";
 import {
   body,
   checkText,
@@ -577,6 +582,7 @@ const ingest = defineOp({
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     kind: z
       .enum(["transcript", "slack", "mail", "manual"])
       .describe("Source type."),

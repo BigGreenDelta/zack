@@ -18,7 +18,12 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
-import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import {
+  defineOp,
+  idempotencyKey,
+  type OpContext,
+  type RunContext,
+} from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
@@ -412,6 +417,7 @@ const ideaCreate = defineOp({
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     title: z.string().trim().min(1).max(140).describe("Short idea title."),
     summary: shortText.describe("Optional 1–2 sentence problem pitch."),
     briefForWhom: shortText.describe("Für wen?"),
@@ -1323,6 +1329,7 @@ const ideaCommentAdd = defineOp({
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     id: ideaRef,
     text: z.string().trim().min(1).describe(agentCommentRule),
   }),

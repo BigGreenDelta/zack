@@ -1,0 +1,69 @@
+import { and, eq, lt } from "drizzle-orm";
+import type { Db } from "../db/index.ts";
+import { idempotencyKey as keys } from "../db/schema.ts";
+import { conflict, validation } from "../errors.ts";
+import { idempotencyKey } from "./define.ts";
+
+const window = 86_400_000;
+
+/** The key a call carries: from its input, else from the transport. */
+export function requestedKey(input: unknown, transport?: string) {
+  const given =
+    input && typeof input === "object" && "idempotencyKey" in input
+      ? input.idempotencyKey
+      : transport;
+  if (given === undefined) return undefined;
+  const parsed = idempotencyKey.safeParse(given);
+  if (!parsed.success)
+    validation(
+      "idempotencyKey: Send 1 to 200 characters.",
+      "Use one random key per intended write, such as a UUID.",
+    );
+  return parsed.data;
+}
+
+/**
+ * The stored first result for this actor and key, if it is younger than a day.
+ * Runs inside the write transaction, after the shared write lock is held.
+ */
+export async function replay(
+  db: Db,
+  actorId: string,
+  op: string,
+  key: string,
+  now: Date,
+) {
+  const since = new Date(now.getTime() - window).toISOString();
+  // Expired keys of this actor are free to use again.
+  await db
+    .delete(keys)
+    .where(and(eq(keys.actorId, actorId), lt(keys.createdAt, since)));
+  const [row] = await db
+    .select()
+    .from(keys)
+    .where(and(eq(keys.actorId, actorId), eq(keys.key, key)));
+  if (!row) return undefined;
+  if (row.op !== op)
+    conflict(
+      `This idempotencyKey was already used for ${row.op}.`,
+      "Use a new key for each intended write.",
+    );
+  return { data: (row.result as { data: unknown }).data };
+}
+
+export async function remember(
+  db: Db,
+  actorId: string,
+  op: string,
+  key: string,
+  data: unknown,
+  now: Date,
+) {
+  await db.insert(keys).values({
+    actorId,
+    key,
+    op,
+    result: { data: JSON.parse(JSON.stringify(data ?? null)) },
+    createdAt: now.toISOString(),
+  });
+}

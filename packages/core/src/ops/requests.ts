@@ -30,7 +30,7 @@ import { Audit } from "../events.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import type { OpContext, RunContext } from "./define.ts";
-import { defineOp } from "./define.ts";
+import { defineOp, idempotencyKey } from "./define.ts";
 import {
   actorRef,
   datetime,
@@ -225,6 +225,7 @@ const ask = defineOp({
   kind: "write",
   summary: "One German question.",
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     ...questionFields,
     deadline: datetime,
     riskyFallback: z
@@ -949,6 +950,7 @@ const handoff = defineOp({
   kind: "write",
   summary: "File a need; an exact capability can match an agent later.",
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     need: line(160),
     why: line(160),
     done: line(160),

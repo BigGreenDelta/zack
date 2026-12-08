@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import type { Extractor } from "../ai/index.ts";
 import type { Transcriber } from "../ai/transcribe.ts";
 import type { OpKind } from "../contract.ts";
@@ -40,6 +40,11 @@ export type OpContext = {
    * commit (with its own database handle) and drops them on rollback.
    */
   deferred?: ((db: Db) => void)[];
+  /**
+   * Idempotency key sent by the transport (REST `Idempotency-Key` header);
+   * used by idempotent operations when the input carries none.
+   */
+  idempotencyKey?: string;
 };
 
 export type RunContext = OpContext & {
@@ -47,6 +52,19 @@ export type RunContext = OpContext & {
   deletion?: { operation: string; parameters: Record<string, unknown> };
   afterCommit: ((db: Db) => Promise<void>)[];
 };
+export const idempotencyKey = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .describe(
+    "Optional retry key. The same key from you within a day returns the first result instead of creating again.",
+  );
+
+/** An operation that accepts an optional `idempotencyKey` replays its first result. */
+export const idempotent = (op: { input: z.ZodObject }) =>
+  "idempotencyKey" in op.input.shape;
+
 export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
   name: N;
   summary: string;
@@ -56,14 +74,22 @@ export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
   prepare?: (ctx: RunContext, input: z.output<S>) => Promise<void>;
   handler: (ctx: RunContext, input: z.output<S>) => Promise<O>;
 }) {
+  const input = op.input;
   return {
     ...op,
     prepareWrite:
       op.prepare &&
-      ((ctx: RunContext, input: unknown) =>
-        op.prepare?.(ctx, op.input.parse(input))),
-    run: (ctx: RunContext, input: unknown) => {
-      const parsed = op.input.parse(input);
+      ((ctx: RunContext, raw: unknown) => {
+        const parsed = input.parse(raw);
+        if (idempotent(op))
+          delete (parsed as Record<string, unknown>).idempotencyKey;
+        return op.prepare?.(ctx, parsed);
+      }),
+    run: (ctx: RunContext, raw: unknown) => {
+      const parsed = input.parse(raw);
+      // The registry consumes the key (see idempotent); handlers never see it.
+      if (idempotent(op))
+        delete (parsed as Record<string, unknown>).idempotencyKey;
       if (op.kind !== "destructive" || ctx.actor.kind !== "agent")
         return op.handler(ctx, parsed);
       const { dryRun: _dryRun, ...parameters } = parsed;

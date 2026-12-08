@@ -15,13 +15,14 @@ import { workflowOps } from "../time/workflow.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
-import type { OpContext } from "./define.ts";
+import { idempotent, type OpContext } from "./define.ts";
 import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { remember, replay, requestedKey } from "./idempotency.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
@@ -160,6 +161,9 @@ export async function invokeOpWithEvents(
       at,
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
+    const key = idempotent(operation)
+      ? requestedKey(input, ctx.idempotencyKey)
+      : undefined;
     if (operation.kind === "read") {
       const data = await operation.run(
         { ...ctx, audit: new Audit(ctx.db, identity(stamp(ctx))), afterCommit },
@@ -177,6 +181,12 @@ export async function invokeOpWithEvents(
           remainingTime(ctx.deadline);
           ctx.deadline.onWriteStart?.();
         }
+        // A retry with the same key gets the first result; the shared write
+        // lock makes parallel retries wait for the first one's commit.
+        const first = key
+          ? await replay(db, current.id, name, key, now)
+          : undefined;
+        if (first) return { ...first, events: [], liveEvents: [] };
         const prepared = new Audit(db, identity(now.toISOString()));
         await operation.prepareWrite?.(
           { ...opContext, audit: prepared },
@@ -189,6 +199,7 @@ export async function invokeOpWithEvents(
             input,
           );
           await audit.flush(operation.summary);
+          if (key) await remember(tx, current.id, name, key, data, now);
           return { data, events: audit.eventIds, liveEvents: audit.events };
         };
         if (!prepared.eventIds.length) return run(db);
