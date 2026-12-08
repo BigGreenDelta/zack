@@ -4,6 +4,7 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { humanAssignment } from "./dispatch-policy.ts";
 import {
   actorRef,
   addComment,
@@ -244,6 +245,7 @@ export async function listTasks(
         input.dispatchable
           ? and(
               eq(s.task.weight, "easy"),
+              humanAssignment(s.task.id),
               sql`${s.project.id} is not null`,
               isNull(s.project.archivedAt),
               sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,

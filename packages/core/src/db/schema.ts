@@ -318,6 +318,7 @@ export const agentRun = pgTable(
     agentId: uuid("agent_id")
       .notNull()
       .references(() => actor.id),
+    scopeEventId: uuid("scope_event_id"),
     runner: text("runner").notNull(),
     executor: runExecutor("executor").notNull(),
     state: runState("state").notNull().default("running"),

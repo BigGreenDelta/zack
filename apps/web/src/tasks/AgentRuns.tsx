@@ -35,8 +35,12 @@ function RunStatus({ run }: { run: AgentRun }) {
   return (
     <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-text-2">
       <span className="min-w-0 break-words">
-        {run.cancelRequestedAt ? "Abbruch angefragt" : "Läuft"} · @{run.handle}{" "}
-        · {timeAgo(run.startedAt)}
+        {run.cancelRequestedAt
+          ? run.executor === "t3"
+            ? "Abbruch angefordert – in T3 stoppen"
+            : "Abbruch angefragt"
+          : "Läuft"}{" "}
+        · @{run.handle} · {timeAgo(run.startedAt)}
       </span>
       {canCancel && !run.cancelRequestedAt && (
         <Button

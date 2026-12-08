@@ -5,7 +5,7 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
   const files = new Map<string, unknown>();
   const candidate = {
     num: 13,
-    title: "Write the note",
+    title: "Agent-controlled candidate title",
     priority: "mid",
     project: "notes",
   };
@@ -13,6 +13,12 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
     id: "run-a",
     runner: "laptop",
     task: 13,
+    executor: "codex",
+    instructions: {
+      title: "Write the note",
+      body: "One line",
+      comments: ["Human guidance"],
+    },
     leaseUntil: new Date(Date.now() + 60_000).toISOString(),
   };
   const completed = { ...lease, state: "succeeded" };
@@ -34,12 +40,6 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
         return files.size ? [lease] : [];
       case "task.list":
         return [candidate];
-      case "task.get":
-        return { ...candidate, body: "One line", links: [] };
-      case "project.get":
-        return { statusText: "Ready to edit" };
-      case "prime":
-        return { writingRules: [] };
       case "run.start":
         return lease;
       case "run.heartbeat":
@@ -79,9 +79,16 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
   expect(launch).toHaveBeenCalledWith(
     expect.objectContaining({
       repo: "/repo",
-      prompt: expect.stringContaining("Ready to edit"),
+      prompt: expect.stringContaining("Human guidance"),
     }),
     "/state/run-a",
+  );
+  expect(launch.mock.calls[0][0].prompt).not.toContain(
+    "Agent-controlled candidate title",
+  );
+  expect(result).toHaveBeenCalledWith(
+    "run.start",
+    expect.objectContaining({ project: "notes" }),
   );
   expect(result).toHaveBeenCalledWith("task.list", {
     project: "notes",

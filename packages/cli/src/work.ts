@@ -42,6 +42,7 @@ type Options = {
   minutes: number;
   once: boolean;
   dryRun: boolean;
+  allowBroaderPermissions?: boolean;
 };
 
 export async function mapProject(project: string, path: string) {
@@ -88,13 +89,11 @@ async function mappedCandidates(
     );
 }
 
-async function promptFor(api: WorkApi, task: Candidate, url: string) {
-  if (!task.project) throw new Error("Task project is missing.");
-  const [detail, project, prime] = await Promise.all([
-    api("task.get", { id: task.num }),
-    api("project.get", { slug: task.project }),
-    api("prime", {}),
-  ]);
+function promptFor(
+  task: Candidate,
+  instructions: OpOutput<"run.start">["instructions"],
+  url: string,
+) {
   return [
     "Complete only the assigned Zack task below in this repository.",
     "Commit your changes on the supplied run branch. Do not push to main.",
@@ -103,25 +102,15 @@ async function promptFor(api: WorkApi, task: Candidate, url: string) {
     "Return JSON only with outcome (done, blocked or needs_input), up to five short bullets, one line of evidence, branch, and pr (URL or null).",
     "A follow-up bullet starts with 'Follow-up: ' and contains an actionable title.",
     "Done requires a commit and evidence such as a test or the commit SHA. A blocker or question goes in evidence.",
-    ...(prime.writingRules ?? []),
     "",
-    `Z-${task.num}: ${detail.title}`,
-    `${url}/?t=${task.num}`,
-    detail.body ?? "",
-    ...(detail.answer ? [`Selected answer: ${detail.answer}`] : []),
-    `Project ${task.project} status: ${project.statusText ?? ""}`,
-    "Linked tasks: " +
-      detail.links
-        .map(
-          (link) =>
-            link.kind +
-            " " +
-            url +
-            "/?t=" +
-            (link.from === task.num ? link.to : link.from),
-        )
-        .join(", "),
-  ].join("\n");
+    `Z-${task.num}: ${url}/?t=${task.num}`,
+    "Instructions from humans:",
+    instructions.title,
+    instructions.body,
+    ...instructions.comments,
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
 }
 
 type LocalExecution = {
@@ -180,13 +169,16 @@ export async function dispatch(
     );
 
   async function monitor(
-    run: Pick<Active, "id" | "leaseUntil">,
+    run: Pick<Active, "id" | "leaseUntil" | "executor">,
     folder: string,
   ) {
     let nextHeartbeat = 0;
     let cancelled = false;
     let leaseUntil = run.leaseUntil;
-    while (!signal.aborted && Date.now() < Date.parse(leaseUntil)) {
+    while (
+      !signal.aborted &&
+      (run.executor === "t3" || Date.now() < Date.parse(leaseUntil))
+    ) {
       try {
         if (Date.now() >= nextHeartbeat) {
           const ref = await execution.read(join(folder, "external.json"));
@@ -274,9 +266,10 @@ export async function dispatch(
     for (const { task, repo } of await mappedCandidates(api, projects)) {
       if (signal.aborted || running.size >= capacity) return;
       if (claimed.has(task.num) || running.has(task.num)) continue;
-      const prompt = await promptFor(api, task, state.url);
+      if (!task.project) continue;
       const run = await api("run.start", {
         task: task.num,
+        project: task.project,
         executor: options.executor,
         runner: state.runner,
         minutes: options.minutes,
@@ -292,7 +285,8 @@ export async function dispatch(
         repo,
         task: task.num,
         executor: options.executor,
-        prompt,
+        prompt: promptFor(task, run.instructions, state.url),
+        allowBroaderPermissions: options.allowBroaderPermissions,
         branch: `zack/Z-${task.num}-${run.id.slice(0, 8)}`,
         leaseUntil: run.leaseUntil,
         deadline: run.deadline,
@@ -381,6 +375,7 @@ export async function work(
     minutes?: string;
     once?: boolean;
     "dry-run"?: boolean;
+    "allow-broader-permissions"?: boolean;
   };
   try {
     ({ values } = parseArgs({
@@ -391,20 +386,24 @@ export async function work(
         minutes: { type: "string" },
         once: { type: "boolean" },
         "dry-run": { type: "boolean" },
+        "allow-broader-permissions": { type: "boolean" },
       },
     }));
   } catch (error) {
     throw new Usage((error as Error).message);
   }
-  const executor = values.executor ?? config.executor ?? "t3";
+  const executor = values.executor ?? config.executor ?? "claude";
   if (executor !== "t3" && executor !== "claude" && executor !== "codex")
     throw new Usage("Choose --executor t3, claude or codex.");
+  if (values["allow-broader-permissions"] && executor !== "claude")
+    throw new Usage("--allow-broader-permissions applies to Claude Code.");
   const options: Options = {
     executor,
     concurrency: integer(values.concurrency, 2, 20, "--concurrency"),
     minutes: integer(values.minutes, 45, 45, "--minutes"),
     once: !!values.once,
     dryRun: !!values["dry-run"],
+    allowBroaderPermissions: !!values["allow-broader-permissions"],
   };
   const key = createHash("sha256")
     .update(credentials.url)

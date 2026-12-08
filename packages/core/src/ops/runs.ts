@@ -1,14 +1,16 @@
-import { and, desc, eq, gt, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { assignmentScope, runInstructions } from "./dispatch-policy.ts";
 import {
   addComment,
   checkText,
   getTask,
   limit,
   notify,
+  projectRef,
   recordId,
   reviewers,
   stamp,
@@ -19,12 +21,25 @@ import { createTask, transition } from "./tasks.ts";
 
 type Run = typeof s.agentRun.$inferSelect;
 const leaseMs = 120_000;
-const lease = (ctx: RunContext, deadline: string) =>
+const lease = (ctx: RunContext, deadline: string, executor: Run["executor"]) =>
   new Date(
-    Math.min(ctx.now.getTime() + leaseMs, Date.parse(deadline)),
+    Math.min(
+      ctx.now.getTime() + leaseMs,
+      executor === "t3" ? Infinity : Date.parse(deadline),
+    ),
   ).toISOString();
+const leaseExpired = (ctx: RunContext, run: Run) =>
+  Date.parse(run.leaseUntil) <= ctx.now.getTime();
 const live = (ctx: RunContext, run: Run) =>
-  run.state === "running" && Date.parse(run.leaseUntil) > ctx.now.getTime();
+  run.state === "running" && (run.executor === "t3" || !leaseExpired(ctx, run));
+const t3NeedsStop = (ctx: RunContext, run: Run) =>
+  run.executor === "t3" &&
+  (leaseExpired(ctx, run) || Date.parse(run.deadline) <= ctx.now.getTime());
+const activeRun = (ctx: RunContext) =>
+  and(
+    eq(s.agentRun.state, "running"),
+    or(eq(s.agentRun.executor, "t3"), gt(s.agentRun.leaseUntil, stamp(ctx))),
+  );
 const shortLine = (cap: number) =>
   z
     .string()
@@ -40,6 +55,25 @@ const clean = (task: Task, agentId: string) =>
   (!task.options?.length || !!task.answer);
 const stillAssigned = (task: Task, run: Run) =>
   task.status === "doing" && clean(task, run.agentId);
+async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
+  return (
+    !run.scopeEventId ||
+    task.assigneeId !== run.agentId ||
+    (await assignmentScope(ctx, task)).scope !== run.scopeEventId
+  );
+}
+
+async function loseChangedRun(ctx: RunContext, task: Task, run: Run) {
+  const message =
+    "Agent run lost because the task project or assignee changed.";
+  await addComment(ctx, task, { body: message });
+  return ctx.audit.update("agent_run", run, {
+    state: "lost",
+    summary: message,
+    endedAt: stamp(ctx),
+  });
+}
+
 const byRun = z.strictObject({ id: recordId });
 const runnerInput = byRun.extend({ runner: runnerName });
 
@@ -71,11 +105,34 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     .where(
       and(
         eq(s.agentRun.state, "running"),
-        lte(s.agentRun.leaseUntil, stamp(ctx)),
+        or(
+          lte(s.agentRun.leaseUntil, stamp(ctx)),
+          and(
+            eq(s.agentRun.executor, "t3"),
+            isNull(s.agentRun.cancelRequestedAt),
+            lte(s.agentRun.deadline, stamp(ctx)),
+          ),
+        ),
         taskId ? eq(s.agentRun.taskId, taskId) : undefined,
       ),
     );
   for (const run of expired) {
+    if (run.executor === "t3") {
+      // Losing the local waiter or reaching a deadline does not stop a T3 turn.
+      if (!run.cancelRequestedAt) {
+        await ctx.audit.update("agent_run", run, {
+          cancelRequestedAt: stamp(ctx),
+        });
+        await ctx.audit.flush("T3 run needs to be stopped in T3 Code.");
+      }
+      continue;
+    }
+    const task = await taskForRun(ctx, run);
+    if (await scopeChanged(ctx, task, run)) {
+      await loseChangedRun(ctx, task, run);
+      await ctx.audit.flush("Agent run lost because its task changed.");
+      continue;
+    }
     const cancelled = !!run.cancelRequestedAt;
     const message = cancelled
       ? "Agent run cancelled after its lease expired."
@@ -85,7 +142,6 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
       endedAt: stamp(ctx),
       summary: message,
     });
-    const task = await taskForRun(ctx, run);
     if (task.status === "doing" && task.assigneeId === run.agentId) {
       const queued = await transition(ctx, task, "todo");
       if (cancelled)
@@ -105,11 +161,15 @@ const start = defineOp({
   positional: ["task", "executor", "runner"],
   input: z.strictObject({
     task: taskRef,
+    project: projectRef.describe("Expected mapped project slug."),
     executor: z.enum(s.runExecutor.enumValues),
     runner: runnerName,
     minutes: z.number().int().min(1).max(45).default(45),
   }),
-  async handler(ctx, { task: ref, executor, runner, minutes }) {
+  async handler(
+    ctx,
+    { task: ref, project: expectedProject, executor, runner, minutes },
+  ) {
     if (ctx.actor.kind !== "agent") forbidden("An agent token is required.");
     let task = await getTask(ctx, ref);
     // Expiry and claim share the operation registry's write lock.
@@ -130,11 +190,22 @@ const start = defineOp({
       : [];
     if (
       !project ||
+      project.slug !== expectedProject ||
       project.archivedAt ||
       !clean(task, ctx.actor.id) ||
       !["todo", "doing"].includes(task.status)
     )
       conflict("Only assigned, ready easy tasks in an active project can run.");
+    const assignment = await assignmentScope(ctx, task);
+    if (!assignment.human || !assignment.scope)
+      conflict("A human must assign this task to the agent before it can run.");
+    const instructions = await runInstructions(ctx, task);
+    if (
+      !instructions.title &&
+      !instructions.body &&
+      !instructions.comments.length
+    )
+      conflict("A human must write instructions before this task can run.");
     const deadline = new Date(
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
@@ -144,10 +215,11 @@ const start = defineOp({
       executor,
       runner,
       deadline,
-      leaseUntil: lease(ctx, deadline),
+      scopeEventId: assignment.scope,
+      leaseUntil: lease(ctx, deadline, executor),
     });
     await transition(ctx, task, "doing");
-    return run;
+    return { ...run, instructions };
   },
 });
 
@@ -163,9 +235,14 @@ const heartbeat = defineOp({
     if (!live(ctx, run)) conflict("The run lease has ended.");
     const task = await taskForRun(ctx, run);
     const cancelRequestedAt =
-      run.cancelRequestedAt ?? (stillAssigned(task, run) ? null : stamp(ctx));
+      run.cancelRequestedAt ??
+      (t3NeedsStop(ctx, run) ||
+      !stillAssigned(task, run) ||
+      (await scopeChanged(ctx, task, run))
+        ? stamp(ctx)
+        : null);
     return ctx.audit.update("agent_run", run, {
-      leaseUntil: lease(ctx, run.deadline),
+      leaseUntil: lease(ctx, run.deadline, run.executor),
       cancelRequestedAt,
       externalRef,
     });
@@ -197,8 +274,11 @@ const finish = defineOp({
     if (run.state !== "running") return run;
     if (!live(ctx, run)) conflict("The run lease has ended.");
     const task = await taskForRun(ctx, run);
+    if (await scopeChanged(ctx, task, run))
+      return loseChangedRun(ctx, task, run);
     const current = stillAssigned(task, run);
-    const cancelled = !!run.cancelRequestedAt || !current;
+    const cancelled =
+      !!run.cancelRequestedAt || t3NeedsStop(ctx, run) || !current;
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
     const state = cancelled
@@ -303,7 +383,7 @@ const list = defineOp({
     return ctx.db
       .select({
         id: s.agentRun.id,
-        active: sql<boolean>`${s.agentRun.state} = 'running' and ${s.agentRun.leaseUntil} > ${stamp(ctx)}`,
+        active: sql<boolean>`${activeRun(ctx)}`,
         task: s.task.num,
         title: s.task.title,
         handle: s.actor.handle,
@@ -328,12 +408,7 @@ const list = defineOp({
         and(
           task ? eq(s.agentRun.taskId, task.id) : undefined,
           input.mine ? eq(s.agentRun.agentId, ctx.actor.id) : undefined,
-          input.active
-            ? and(
-                eq(s.agentRun.state, "running"),
-                gt(s.agentRun.leaseUntil, stamp(ctx)),
-              )
-            : undefined,
+          input.active ? activeRun(ctx) : undefined,
         ),
       )
       .orderBy(desc(s.agentRun.createdAt), desc(s.agentRun.id))

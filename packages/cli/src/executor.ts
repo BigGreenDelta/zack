@@ -35,6 +35,7 @@ export type Job = {
   branch: string;
   leaseUntil: string;
   deadline: string;
+  allowBroaderPermissions?: boolean;
 };
 
 export const blocked = (evidence: string): RunResult => ({
@@ -161,25 +162,14 @@ export async function repoRoot(repo: string) {
   ]);
 }
 
-const t3Call = async (
-  repo: string,
-  signal: AbortSignal,
-  tool: string,
-  args: object,
-) => {
-  const result = await command(
-    "t3",
-    ["acp-mcp-call", tool, "-"],
-    repo,
-    signal,
-    JSON.stringify(args),
-  );
-  if (result.code !== 0) throw new Error("T3 tool call failed.");
-  const data = JSON.parse(result.stdout);
-  if (data.isError || !data.structuredContent)
-    throw new Error("T3 rejected the tool call.");
-  return data.structuredContent;
-};
+const terminalT3 = new Set([
+  "completed",
+  "failed",
+  "error",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
 
 async function runT3(
   job: Job,
@@ -188,6 +178,7 @@ async function runT3(
   base: string,
   signal: AbortSignal,
 ): Promise<RunResult> {
+  const title = `${job.branch} · Zack dispatch`;
   const env = childEnvironment();
   const launch = await command(
     "t3",
@@ -199,9 +190,10 @@ async function runT3(
       "--branch",
       job.branch,
       "--title",
-      `Z-${job.task} · Zack dispatch`,
+      title,
       "--output-schema",
       schema,
+      "--wait",
       "--json",
       job.repo,
       "-",
@@ -211,97 +203,76 @@ async function runT3(
     job.prompt,
     env,
   );
-  if (launch.code !== 0) {
+  const output = launch.stdout.trim();
+  let response:
+    | { threadId?: string; status?: string; output?: unknown }
+    | undefined;
+  try {
+    response = JSON.parse(output);
+  } catch {
+    /* The waiter may have lost its connection. */
+  }
+  let threadId: string | undefined = response?.threadId;
+  if (threadId) await saveJson(join(folder, "external.json"), { id: threadId });
+  if (response?.status === "completed")
+    return readResult(response.output, job.branch);
+  if (response?.status && terminalT3.has(response.status))
+    return blocked(`The T3 run ended with status ${response.status}.`);
+  if (
+    launch.code !== 0 &&
+    !threadId &&
+    /ServerOwnsDatabaseError|No running T3 Code server|No T3 Code project matches/i.test(
+      launch.stderr + output,
+    )
+  ) {
     return blocked(
-      launch.stderr.includes("ServerOwnsDatabaseError")
-        ? "T3 CLI and running server versions differ. Use the CLI matching the running server."
-        : "T3 could not start a thread. Check that the mapped repository is registered as a project and that T3 is running.",
+      "T3 could not start a thread. Check the registered project and that the CLI matches the running server.",
     );
   }
-  const { threadId, runId } = JSON.parse(launch.stdout);
-  if (typeof threadId !== "string" || typeof runId !== "string")
-    return blocked("T3 did not return a thread and run ID.");
-  await saveJson(join(folder, "external.json"), { id: threadId });
-  const bridged = !!(env.T3_ACP_MCP_ENDPOINT && env.T3_ACP_MCP_AUTHORIZATION);
-  try {
-    while (!signal.aborted) {
-      if (bridged) {
-        const run = await t3Call(job.repo, signal, "t3_thread_wait", {
-          threadId,
-          runId,
-          timeoutMs: 3000,
-        });
-        if (!run.timedOut) {
-          if (run.status !== "completed")
-            return blocked(`The T3 run ended with status ${run.status}.`);
-          if (run.output) return readResult(run.output, job.branch);
-        }
-      }
-      const show = await command(
-        "t3",
-        ["thread", "show", "--messages", "10", "--json", threadId],
-        job.repo,
-        signal,
-        "",
-        env,
-      );
-      if (show.code !== 0) throw new Error("Could not read the T3 thread.");
-      const { thread, messages, error } = JSON.parse(show.stdout);
-      if (thread.pendingRequestCount > 0)
-        return {
-          ...blocked(`T3 is waiting for an answer. Open thread ${threadId}.`),
-          outcome: "needs_input",
-        };
-      if (
-        [
-          "idle",
-          "completed",
-          "failed",
-          "error",
-          "interrupted",
-          "cancelled",
-        ].includes(thread.status)
-      ) {
-        const reply = messages.findLast(
-          (message: { role: string; runId: string }) =>
-            message.role === "assistant" && message.runId === runId,
+
+  // The supported wait exits when input is needed. A dropped connection can
+  // also end the CLI before the turn ends. Confirm liveness without using chat
+  // messages as structured output or mistaking loss of contact for a stop.
+  for (;;) {
+    try {
+      if (!threadId) {
+        const list = await command(
+          "t3",
+          ["thread", "list", "--project", job.repo, "--json"],
+          job.repo,
+          AbortSignal.timeout(10_000),
+          "",
+          env,
         );
-        if (reply) return readResult(reply.text, job.branch);
-        if (error || thread.status !== "idle")
+        threadId = JSON.parse(list.stdout).find(
+          (thread: { title: string }) => thread.title === title,
+        )?.threadId;
+        if (threadId)
+          await saveJson(join(folder, "external.json"), { id: threadId });
+      }
+      if (threadId) {
+        const show = await command(
+          "t3",
+          ["thread", "show", "--messages", "0", "--json", threadId],
+          job.repo,
+          AbortSignal.timeout(10_000),
+          "",
+          env,
+        );
+        const { thread } = JSON.parse(show.stdout);
+        if (
+          terminalT3.has(thread.status) ||
+          (thread.status === "idle" && !thread.pendingRequestCount)
+        )
           return blocked(
-            "The T3 run did not return its result. Open thread " +
-              threadId +
-              ".",
+            `T3 thread ${threadId} ended without a structured result from its waiter.`,
           );
       }
-      await sleep(4000, undefined, { signal });
+    } catch {
+      // The local observer cannot acknowledge cancellation without confirmation.
     }
-    signal.throwIfAborted();
-  } catch {
-    if (!signal.aborted)
-      return blocked(
-        `Could not read the result. Inspect T3 thread ${threadId}.`,
-      );
-    if (bridged) {
-      try {
-        await t3Call(
-          job.repo,
-          AbortSignal.timeout(8000),
-          "t3_thread_interrupt",
-          { threadId, runId, reason: "Zack runner stopped" },
-        );
-        throw signal.reason;
-      } catch (stopError) {
-        if (stopError === signal.reason) throw stopError;
-      }
-    }
-    return blocked(
-      "Stop T3 thread " +
-        threadId +
-        " in T3 Code. Zack could not interrupt it.",
-    );
+    await sleep(4000);
   }
-  return blocked("No T3 result.");
 }
 
 async function execute(job: Job, folder: string, signal: AbortSignal) {
@@ -333,7 +304,15 @@ async function execute(job: Job, folder: string, signal: AbortSignal) {
         "--json-schema",
         JSON.stringify(resultSchema),
         "--permission-mode",
-        "acceptEdits",
+        job.allowBroaderPermissions ? "acceptEdits" : "dontAsk",
+        ...(job.allowBroaderPermissions
+          ? []
+          : [
+              "--safe-mode",
+              "--strict-mcp-config",
+              "--tools",
+              "Read,Glob,Grep,Edit,Write,Bash",
+            ]),
         "--permission-prompts",
         "none",
         "--session-id",
@@ -341,6 +320,9 @@ async function execute(job: Job, folder: string, signal: AbortSignal) {
         "--max-budget-usd",
         "5",
         "--allowedTools",
+        ...(!job.allowBroaderPermissions
+          ? ["Read", "Glob", "Grep", "Edit", "Write"]
+          : []),
         "Bash(git status *)",
         "Bash(git diff *)",
         "Bash(git add *)",
@@ -436,19 +418,23 @@ export async function worker(folder: string) {
     const control = await readJson(join(folder, "control.json"));
     if (control?.cancelled) controller.abort(new Error("Run cancelled."));
     else if (
+      job.executor !== "t3" &&
       Date.now() >=
-      Math.min(
-        Date.parse(control?.leaseUntil ?? job.leaseUntil),
-        Date.parse(job.deadline) - 12_000,
-      )
+        Math.min(
+          Date.parse(control?.leaseUntil ?? job.leaseUntil),
+          Date.parse(job.deadline) - 12_000,
+        )
     )
       controller.abort(new Error("The run lease or time limit ended."));
   };
-  const timer = setInterval(() => {
-    void check().catch(() =>
-      controller.abort(new Error("Cannot read the run lease.")),
-    );
-  }, 1000);
+  const timer =
+    job.executor === "t3"
+      ? undefined
+      : setInterval(() => {
+          void check().catch(() =>
+            controller.abort(new Error("Cannot read the run lease.")),
+          );
+        }, 1000);
   try {
     await check();
     let result: RunResult;

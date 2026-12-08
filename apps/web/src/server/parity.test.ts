@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { type ManifestEntry, manifest, operations } from "@zack/core";
 import { createZackMcp } from "@zack/core/mcp";
@@ -206,19 +209,65 @@ it("advertises and accepts both forms of the source text field", async () => {
   expect(called.structuredContent).toEqual({ data: "source.get" });
 });
 
-it("uses the configured public origin in the onboarding playbook and prompt", async () => {
+it("uses only the configured origin for onboarding and both installers", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zack-origin-"));
+  vi.stubEnv("ZACK_CLI_DIST", dir);
   vi.stubEnv("BETTER_AUTH_URL", "https://zack.example.test");
   try {
-    const request = new Request("http://internal.test/setup.md");
-    const { setup, onboardingPrompt, llms } = await import("./http.server");
-    expect(await setup(request).text()).toContain(
+    await writeFile(
+      join(dir, "manifest.json"),
+      JSON.stringify({
+        bundle: "/cli/zack.mjs",
+        sha256: "a".repeat(64),
+      }),
+    );
+    const request = (path: string) =>
+      new Request(`http://hostile'&.example${path}`, {
+        headers: {
+          host: "hostile'&.example",
+          "x-forwarded-host": "hostile.example",
+          "x-forwarded-proto": "https",
+        },
+      });
+    const { install, setup, onboardingPrompt, llms } = await import(
+      "./http.server"
+    );
+    const playbook = await setup(request("/setup.md")).text();
+    const sh = await (await install(request("/install.sh"), "sh")).text();
+    const ps1 = await (await install(request("/install.ps1"), "ps1")).text();
+    expect(playbook).toContain(
       "curl -fsSL https://zack.example.test/install.sh | sh",
     );
-    expect((await onboardingPrompt(request).json()).data.prompt).toContain(
-      "https://zack.example.test/setup.md",
+    expect(sh).toContain("curl -fsSL 'https://zack.example.test/cli/zack.mjs'");
+    expect(ps1).toContain("-Uri 'https://zack.example.test/cli/zack.mjs'");
+    for (const body of [playbook, sh, ps1])
+      expect(body).not.toContain("hostile");
+    expect(
+      (await onboardingPrompt(request("/api/v1/onboarding.prompt")).json()).data
+        .prompt,
+    ).toContain("https://zack.example.test/setup.md");
+    expect(await llms(request("/llms.txt")).text()).not.toContain("hostile");
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("BETTER_AUTH_URL", undefined);
+    expect(await setup(request("/setup.md")).text()).toContain(
+      "http://localhost:4310/install.sh",
     );
-    expect(await llms(request).text()).not.toContain("internal.test");
+    expect(
+      await (await install(request("/install.sh"), "sh")).text(),
+    ).toContain("http://localhost:4310/cli/zack.mjs");
+    expect(
+      await (await install(request("/install.ps1"), "ps1")).text(),
+    ).toContain("http://localhost:4310/cli/zack.mjs");
+    vi.stubEnv("NODE_ENV", "production");
+    expect(() => setup(request("/setup.md"))).toThrow(
+      "Invalid BETTER_AUTH_URL",
+    );
+    vi.stubEnv("BETTER_AUTH_URL", "https://hostile'&.example");
+    expect(() => setup(request("/setup.md"))).toThrow(
+      "Invalid BETTER_AUTH_URL",
+    );
   } finally {
     vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
   }
 });

@@ -71,11 +71,16 @@ function Agents() {
               Melde dich in der CLI mit dem Agent-Token an. Verknüpfe ein
               Projekt mit{" "}
               <code>zack work map &lt;projekt&gt; &lt;repo&gt;</code> und starte
-              die Ausführung mit <code>zack work --executor claude</code>.
+              die Ausführung mit <code>zack work</code>.
             </p>
             <p className="mt-2">
               Weise dem Agent eine leichte Aufgabe zu. Nach der Ausführung
               landet sie bei dir zur Freigabe.
+            </p>
+            <p className="mt-2">
+              Der Agent arbeitet mit den Rechten des lokalen Kontos, das{" "}
+              <code>zack work</code> startet. Starte den Runner nur mit einem
+              Konto und in Repos, für die das in Ordnung ist.
             </p>
           </div>
         </Section>

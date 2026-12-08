@@ -15,7 +15,7 @@ import {
 } from "@zack/core";
 import { createZackMcp, zackVersion } from "@zack/core/mcp";
 import { getAuth, sessionActor } from "./auth.server";
-import { distributionVersion } from "./cli.server";
+import { distributionVersion, installer } from "./cli.server";
 import { getRuntime } from "./runtime.server";
 
 const status: Record<ErrorCode, number> = {
@@ -58,20 +58,28 @@ async function run(action: () => Promise<Response>) {
   }
 }
 
-export function publicOrigin(request: Request) {
-  if (process.env.BETTER_AUTH_URL) return publicUrl().origin;
-  const url = new URL(request.url);
-  const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  if (proto && /^(http|https)$/.test(proto)) url.protocol = proto;
-  if (host && /^[a-z0-9.:[\]-]+$/i.test(host)) url.host = host;
-  return url.origin;
+function publicUrl() {
+  const configured =
+    process.env.BETTER_AUTH_URL ??
+    (process.env.NODE_ENV === "development"
+      ? "http://localhost:4310"
+      : undefined);
+  const url = configured && URL.parse(configured);
+  if (
+    !url ||
+    !/^https?:\/\/[a-z0-9.:[\]-]+$/i.test(url.origin) ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  )
+    throw new OpError("internal", "Invalid BETTER_AUTH_URL.");
+  return url;
 }
 
-function publicUrl() {
-  const url = URL.parse(process.env.BETTER_AUTH_URL ?? "http://localhost:4310");
-  if (!url) throw new OpError("internal", "Invalid BETTER_AUTH_URL.");
-  return url;
+export function install(_request: Request, type: "sh" | "ps1") {
+  return run(async () => installer(publicUrl().origin, type));
 }
 async function context(
   request: Request,
@@ -323,8 +331,8 @@ export function mcp(request: Request, readonly = false) {
   });
 }
 
-export function onboardingPrompt(request: Request) {
-  const origin = publicOrigin(request);
+export function onboardingPrompt(_request: Request) {
+  const origin = publicUrl().origin;
   return json({
     prompt: [
       `Set me up with Zack by reading ${origin}/setup.md and following the playbook.`,
@@ -340,8 +348,8 @@ function plain(text: string, type = "text/markdown") {
   });
 }
 
-export function setup(request: Request) {
-  const origin = publicOrigin(request);
+export function setup(_request: Request) {
+  const origin = publicUrl().origin;
   return plain(`# Zack setup · v1
 
 ## 1. Read-only preflight
@@ -398,8 +406,8 @@ Ask once before appending the block below to the client's global AGENTS.md or CL
 `);
 }
 
-export function llms(request: Request) {
-  const origin = publicOrigin(request);
+export function llms(_request: Request) {
+  const origin = publicUrl().origin;
   return plain(
     `# Zack
 Team tasks, projects and wiki.
