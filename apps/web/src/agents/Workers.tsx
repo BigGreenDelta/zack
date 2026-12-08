@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
 import { useState } from "react";
 import { errorText, op, opKey, opQuery } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import type { TaskDetail } from "../tasks/model";
@@ -236,7 +237,11 @@ export function WorkerList() {
   );
 }
 
-export function WorkerDelivery({ agent }: { agent: string }) {
+export function WorkerDelivery(props: { agent: string }) {
+  return useAreaOn("runner") ? <WorkerDeliveryContent {...props} /> : null;
+}
+
+function WorkerDeliveryContent({ agent }: { agent: string }) {
   const client = useQueryClient();
   const { data } = useQuery(opQuery("worker.delivery-settings", {}));
   const delivery = data?.find((row) => row.agent === agent)?.delivery;
@@ -315,7 +320,11 @@ export function WorkerDelivery({ agent }: { agent: string }) {
   );
 }
 
-export function TaskDispatch({ task }: { task: TaskDetail }) {
+export function TaskDispatch(props: { task: TaskDetail }) {
+  return useAreaOn("runner") ? <TaskDispatchContent {...props} /> : null;
+}
+
+function TaskDispatchContent({ task }: { task: TaskDetail }) {
   const { data: workers = [] } = useQuery(workerQuery);
   const { data: defaults } = useQuery(defaultsQuery);
   const { data: runs = [] } = useQuery({

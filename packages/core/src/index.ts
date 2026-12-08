@@ -17,6 +17,8 @@ export {
   FakeExtractor,
   registerExtractor,
 } from "./ai/index.ts";
+export * from "./area-definitions.ts";
+export { areaDisabled, isAreaOn, readAreas, visibleManifest } from "./areas.ts";
 export type {
   Envelope,
   ErrorCode,
@@ -31,6 +33,7 @@ export {
   deferredTransaction,
   writeTransaction,
 } from "./db/index.ts";
+export { requestArea } from "./db/record-areas.ts";
 export * as schema from "./db/schema.ts";
 export type {
   PromptBundleEntry,
