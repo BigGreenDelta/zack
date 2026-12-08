@@ -31,6 +31,8 @@ pub struct Question {
     pub recommended: String,
     pub reason: String,
     pub fallback: String,
+    /// Several of the options may be chosen; the server then takes only `selections`.
+    pub multiple: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -566,14 +568,20 @@ pub fn choices(request: &Request, me: &str, picked: &[String]) -> (Vec<Choice>, 
                 .iter()
                 .take(4)
                 .map(|option| {
-                    let mut choice = Choice::new(option, Reply::Text(option.clone()));
+                    // Multiple choice is answered with selections; this version picks one
+                    // (ticking several is an open difference, see the README).
+                    let reply = if q.multiple { Reply::Selections(vec![option.clone()]) } else { Reply::Text(option.clone()) };
+                    let mut choice = Choice::new(option, reply);
                     choice.recommended = *option == q.recommended;
                     choice.hint = choice.recommended.then_some("Empfohlen");
                     choice.side = choice.recommended.then_some(Side::Right);
                     choice
                 })
                 .collect();
-            let fields = if request.prompt.is_some() {
+            let fields = if q.multiple {
+                // The server takes neither free text nor a credential for multiple choice.
+                vec![]
+            } else if request.prompt.is_some() {
                 vec![Field::Reply]
             } else {
                 vec![Field::Reply, Field::Credential]
@@ -802,6 +810,17 @@ mod tests {
             assert!(request.complete_payload().is_none(), "{broken}");
             assert!(!yes(&request), "{broken}");
         }
+    }
+
+    #[test]
+    fn a_multiple_choice_question_is_answered_with_selections_only() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "question": { "question": "Welche Seiten?", "options": ["Start", "Preise"], "recommended": "Start", "multiple": true }
+        }))
+        .unwrap();
+        let (choices, fields) = choices(&request, "me", &[]);
+        assert!(matches!(&choices[1].reply, Reply::Selections(s) if s == &["Preise".to_string()]));
+        assert!(fields.is_empty());
     }
 
     #[test]
