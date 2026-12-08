@@ -1,25 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
-import { peekInvitation } from "@zack/core";
 import { AccessPage } from "../access/AccessPage";
 import { access } from "../access/copy";
-import { invitationSignIn, privatePage } from "../server/auth.server";
-import { getRuntime } from "../server/runtime.server";
+import {
+  invitationSignIn,
+  privatePage,
+  welcomeInvitation,
+} from "../server/auth.server";
 import { Button, ButtonLink } from "../ui/Button";
 
-const readInvitation = createServerFn({ method: "GET" })
+const readInvitation = createServerFn({ method: "POST" })
   .validator((token: unknown) => (typeof token === "string" ? token : ""))
-  .handler(async ({ data: token }) => {
-    const invitation = await peekInvitation((await getRuntime()).db, token);
-    return (
-      invitation && {
-        inviter: invitation.inviter,
-        language: invitation.language,
-        expired: invitation.expired,
-        email: invitation.email,
-      }
-    );
-  });
+  .handler(({ data: token }) => welcomeInvitation(token));
 
 /**
  * The invitation mail's button opens this page. Reading it changes nothing,

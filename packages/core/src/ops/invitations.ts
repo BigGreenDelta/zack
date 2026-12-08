@@ -241,7 +241,8 @@ const withdraw = defineOp({
         plan.add("kept", "invited person", [person.handle]);
       else plan.remove("actor", [person], ({ handle }) => handle);
     }
-    return plan.finish(`Withdrew the invitation for ${invitation.email}.`, {
+    // Members and agents read this summary; the address stays with the owner.
+    return plan.finish("Withdrew an invitation.", {
       entity: "invitation",
       id: invitation.id,
     });

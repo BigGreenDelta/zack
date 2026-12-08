@@ -36,8 +36,10 @@ vi.mock("./mail.server", () => ({
 vi.mock("better-auth/tanstack-start", () => ({
   tanstackStartCookies: () => ({ id: "tanstack-start-cookies" }),
 }));
+/** Headers the server set on the current page response. */
+const pageHeaders = vi.hoisted(() => [] as Headers[]);
 vi.mock("@tanstack/react-start/server", () => ({
-  setResponseHeaders: () => undefined,
+  setResponseHeaders: (headers: Headers) => void pageHeaders.push(headers),
 }));
 
 const origin = "http://localhost:4310";
@@ -302,18 +304,41 @@ it("leaves the desktop app's code sign-in as it was", async () => {
   expect(session(response)).toBe(true);
 });
 
-it("refuses an address that is neither invited nor allowed", async () => {
-  for (const [path, body] of [
-    ["/sign-in/magic-link", { email: "stranger@example.test" }],
-    [
-      "/email-otp/send-verification-otp",
-      { email: "stranger@example.test", type: "sign-in" },
-    ],
-  ] as const) {
-    const response = await api(path, body);
-    expect(response.status).toBe(403);
+it("answers a refused address exactly like an allowed one, and mails it nothing", async () => {
+  /** Everything a caller can observe, with the random values masked. */
+  async function observe(email: string) {
+    const link = await api("/sign-in/magic-link", {
+      email,
+      callbackURL: "/team",
+    });
+    const code = await api("/email-otp/send-verification-otp", {
+      email,
+      type: "sign-in",
+    });
+    const guess = await api("/sign-in/email-otp", { email, otp: "000000" });
+    return [link, code, guess].map(async (response) => ({
+      status: response.status,
+      body: await response.text(),
+      cookies: response.headers
+        .getSetCookie()
+        .map((line) => line.replace(/=[^;]*/, "=*")),
+    }));
   }
+  const allowed = await Promise.all(await observe("allowed@example.test"));
+  mails.length = 0;
+  const stranger = await Promise.all(await observe("stranger@example.test"));
+  expect(stranger).toEqual(allowed);
   expect(mails).toHaveLength(0);
+  // Even a correct code, which a refused address never receives, opens nothing.
+  const otp = await (await auth.getAuth()).api.createVerificationOTP({
+    body: { email: "stranger@example.test", type: "sign-in" },
+  });
+  const forced = await api("/sign-in/email-otp", {
+    email: "stranger@example.test",
+    otp,
+  });
+  expect(session(forced)).toBe(false);
+  expect(await personOf("stranger@example.test")).toBeUndefined();
 });
 
 it("lets an invited address in, once through the link and then as usual, until withdrawn", async () => {
@@ -357,9 +382,11 @@ it("lets an invited address in, once through the link and then as usual, until w
   ).toBe(200);
 
   await withdraw("late@example.test");
+  mails.length = 0;
   expect(
     (await api("/sign-in/magic-link", { email: "late@example.test" })).status,
-  ).toBe(403);
+  ).toBe(200);
+  expect(mails).toHaveLength(0);
 });
 
 it("admits nobody whose invitation is withdrawn while the sign-in is under way", async () => {
@@ -390,4 +417,16 @@ it("retires the invitation link once the person signs in with the code", async (
   const reused = await welcome(token);
   expect(reused.headers.get("location")).toBe("/login?einladung=ungueltig");
   expect(session(reused)).toBe(false);
+});
+
+it("keeps the welcome page's lookup out of caches and referrers", async () => {
+  const token = await invite("lookup@example.test");
+  pageHeaders.length = 0;
+  // The page's own server function, callable on its own.
+  expect(await auth.welcomeInvitation(token)).toMatchObject({
+    email: "lookup@example.test",
+    expired: false,
+  });
+  expect(pageHeaders.at(-1)?.get("cache-control")).toBe("no-store");
+  expect(pageHeaders.at(-1)?.get("referrer-policy")).toBe("no-referrer");
 });

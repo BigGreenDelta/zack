@@ -11,6 +11,7 @@ import {
   invited,
   loginRemoved,
   OpError,
+  peekInvitation,
   provisionActor,
   redeemInvitation,
   schema,
@@ -128,14 +129,10 @@ function createAuth(
         // The link is used only by linkSignIn, which checks the browser.
         if (ctx.path === "/magic-link/verify" && ctx.request)
           throw new APIError("NOT_FOUND");
-        if (
-          ctx.path === "/email-otp/send-verification-otp" ||
-          ctx.path === "/sign-in/email-otp" ||
-          ctx.path === "/sign-in/magic-link"
-        ) {
-          if (typeof ctx.body?.email === "string")
-            await checkLogin(ctx.body.email);
-        }
+        // No admission check here: asking for a mail and trying a code answer
+        // the same for every address, so nobody learns who is invited or
+        // allowed. A refused address simply gets no mail (see the senders),
+        // and creating its user or session is refused below.
       }),
     },
     databaseHooks: {
@@ -180,7 +177,7 @@ function createAuth(
         ...(fixedCode ? { generateOTP: () => fixedCode } : {}),
         async sendVerificationOTP({ email, otp, type }) {
           if (type !== "sign-in") return;
-          await checkLogin(email);
+          if (!(await admitted(db, email))) return;
           if (fixedCode) return;
           // The desktop app asks for the code alone.
           await sendSignIn(db, { to: email, code: otp }).catch(mailFailure);
@@ -195,13 +192,22 @@ function createAuth(
               ? captures.get(metadata.capture)
               : undefined;
           if (capture) return capture(token);
-          await checkLogin(email);
+          // Every address gets the same cookie and the same answer; only an
+          // admitted one gets a mail and a link that can be used.
+          const browser = randomBytes(32).toString("base64url");
+          ctx?.setCookie(linkCookie(), browser, {
+            httpOnly: true,
+            secure: secureCookies(),
+            sameSite: "lax",
+            path: "/",
+            maxAge: linkSeconds,
+          });
+          if (!(await admitted(db, email))) return;
           // One mail, both ways in: the link for this browser, the code for
           // the desktop app and other devices.
           const code = await auth.api.createVerificationOTP({
             body: { email, type: "sign-in" },
           });
-          const browser = randomBytes(32).toString("base64url");
           await db
             .delete(schema.verification)
             .where(
@@ -215,13 +221,6 @@ function createAuth(
             identifier: linkKey(token),
             value: digest(browser),
             expiresAt: new Date(Date.now() + linkSeconds * 1000),
-          });
-          ctx?.setCookie(linkCookie(), browser, {
-            httpOnly: true,
-            secure: secureCookies(),
-            sameSite: "lax",
-            path: "/",
-            maxAge: linkSeconds,
           });
           const next = safeNext(new URL(url).searchParams.get("callbackURL"));
           const link = new URL("/login/link", baseURL);
@@ -316,6 +315,24 @@ const noReferrer = {
 /** For pages whose address carries a token: never sent on, never cached. */
 export function privatePage() {
   setResponseHeaders(new Headers(noReferrer));
+}
+
+/**
+ * What the welcome page shows about an invitation link. Its server function
+ * can be called on its own, so the answer carries the private headers too.
+ */
+export async function welcomeInvitation(token: string) {
+  privatePage();
+  const { db } = await getRuntime();
+  const invitation = await peekInvitation(db, token);
+  return (
+    invitation && {
+      inviter: invitation.inviter,
+      language: invitation.language,
+      expired: invitation.expired,
+      email: invitation.email,
+    }
+  );
 }
 function readCookie(request: Request, name: string) {
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {

@@ -309,3 +309,23 @@ it("picks German for workspaces from before the cut-off and English for new ones
     await fresh.close();
   }
 });
+
+it("keeps the invited address out of the history members and agents read", async () => {
+  await op("invite.create", { email: "quiet@example.test", name: "Quiet" });
+  await op("invite.resend", { email: "quiet@example.test" });
+  await op("invite.withdraw", { email: "quiet@example.test" });
+  // The owner's own agents read what the owner reads; a member's do not.
+  const [helper] = await database.db
+    .insert(s.actor)
+    .values({
+      kind: "agent",
+      name: "Helper",
+      handle: "helper",
+      ownerId: member.id,
+    })
+    .returning();
+  for (const actor of [member, helper]) {
+    const history = await op("history.list", { limit: 100 }, actor);
+    expect(JSON.stringify(history)).not.toContain("quiet@example.test");
+  }
+});

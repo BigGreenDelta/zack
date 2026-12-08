@@ -8,7 +8,8 @@ export const access = {
     title: "Bei Zack anmelden",
     intro: "Wir schicken dir einen Link per E-Mail.",
     send: "Link senden",
-    sent: "Wir haben dir einen Link geschickt. Oder gib den Code ein.",
+    /** Said for every address, so the page never tells who may sign in. */
+    sent: "Falls die Adresse freigeschaltet ist, kommt gleich ein Link. Oder gib den Code aus der Mail ein.",
     linkExpired:
       "Der Link ist abgelaufen oder wurde schon benutzt. Fordere einfach einen neuen an.",
     invitationExpired:

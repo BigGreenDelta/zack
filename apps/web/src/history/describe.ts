@@ -471,16 +471,21 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     }
     case "token.revoke":
       return { text: `hat den Token ${quote(row.name)} widerrufen` };
+    // The address never reaches the history; the invited person's name does.
     case "invite.create":
-      return {
-        text: `hat ${str(row.email) || str(row.inviteEmail)} eingeladen`,
-      };
     case "invite.resend":
-      return { text: `hat die Einladung an ${str(row.email)} erneut gesendet` };
-    case "invite.withdraw":
+    case "invite.withdraw": {
+      const name = lookup.actor(row.actorId)?.name;
+      const to = name ? `die Einladung an ${name}` : "eine Einladung";
       return {
-        text: `hat die Einladung an ${str(row.email)} zurückgezogen`,
+        text:
+          event.op === "invite.create"
+            ? `hat ${name ?? "jemanden"} eingeladen`
+            : event.op === "invite.resend"
+              ? `hat ${to} erneut gesendet`
+              : `hat ${to} zurückgezogen`,
       };
+    }
     case "history.revert": {
       const original = event.revertsId
         ? lookup.event(event.revertsId)
