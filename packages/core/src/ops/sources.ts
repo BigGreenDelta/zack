@@ -138,8 +138,12 @@ async function processSource(ctx: OpContext, source: Source) {
           .from(s.agentSession)
           .where(eq(s.agentSession.id, origin.sessionId))
           .for("update");
+        const stopped = session?.meta?.stopped as
+          | Record<string, unknown>
+          | undefined;
         if (
           !session ||
+          stopped?.[origin.turnId] ||
           (session.at && session.meta?.stopTurn === origin.turnId) ||
           session.journal.turns[origin.turnId]?.stopped
         ) {

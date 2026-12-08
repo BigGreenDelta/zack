@@ -84,10 +84,18 @@ const quote = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 const pattern = (text: string) =>
   text.trim().split(/\s+/).filter(Boolean).map(quote).join("\\s+");
 
-/** The exact span of the message a dictated value stands for, or nothing. */
+// A mention in the message: a Zack handle, or someone outside Zack.
+const mention = /@\(unbekannt\)|(?<![\p{L}\p{N}_.@-])@[a-z0-9][a-z0-9-]*/u;
+/**
+ * The exact span of the message a dictated value stands for, or nothing. It is
+ * found in the message as written; a span never crosses or contains a mention.
+ */
 export function span(request: string, value: string) {
   const body = pattern(value);
-  return body ? new RegExp(body, "iu").exec(request)?.[0] : undefined;
+  if (!body) return undefined;
+  for (const match of request.matchAll(new RegExp(body, "giu")))
+    if (!mention.test(match[0])) return match[0];
+  return undefined;
 }
 /** Whether a word or phrase stands on its own in the message. */
 function word(request: string, value: string) {
@@ -302,13 +310,33 @@ const entryFields = [
   "kind",
 ] as const;
 
-/** Task numbers written in the message: "Z-12", "#12", a Zack link "?t=12". */
-function taskNumbers(request: string) {
-  return new Set(
+const urls = /https?:\/\/[^\s<>()]+/giu;
+/**
+ * Task numbers written in the message: "Z-12" written out, or a task link on
+ * this Zack instance's own origin ("<origin>/?t=12"). Other URLs never count.
+ */
+function taskNumbers(request: string, appUrl?: string) {
+  const numbers = new Set(
     [
-      ...request.matchAll(/(?:(?<![\p{L}\p{N}])z-|#|[?&]t=)(\d{1,9})(?!\d)/giu),
+      ...request
+        .replace(urls, " ")
+        .matchAll(/(?<![\p{L}\p{N}_-])z-(\d{1,9})(?!\d)/giu),
     ].map((match) => Number(match[1])),
   );
+  const origin = appUrl ? new URL(appUrl).origin : undefined;
+  for (const [raw] of request.matchAll(urls)) {
+    const url = URL.canParse(raw) ? new URL(raw) : undefined;
+    const num = url?.searchParams.get("t");
+    if (
+      origin &&
+      url?.origin === origin &&
+      url.pathname === "/" &&
+      num &&
+      /^\d{1,9}$/.test(num)
+    )
+      numbers.add(Number(num));
+  }
+  return numbers;
 }
 
 /**
@@ -323,12 +351,16 @@ export function verifyEntry(
     requester: PersonFacts;
     today: string;
     refs: Refs;
+    /** This Zack instance's public URL: only its task links name a task. */
+    appUrl?: string;
   },
 ): Command | null {
   const shape = shapes[entry.op];
   if (!shape) return null;
-  // A mention of someone outside Zack is no name at all.
-  const request = context.request.split(unresolvedMention).join(" ");
+  // Dictated spans and task numbers are read from the message as written.
+  // For names and words, a mention of someone outside Zack is no name at all.
+  const written = context.request;
+  const request = written.split(unresolvedMention).join(" | ");
   const { refs } = context;
   for (const field of entryFields) {
     const present = entry[field] !== null && entry[field] !== undefined;
@@ -336,12 +368,12 @@ export function verifyEntry(
     if (present && ![...shape.required, ...shape.optional].includes(field))
       return null;
   }
-  const numbers = taskNumbers(request);
+  const numbers = taskNumbers(written, context.appUrl);
   if (entry.op === "task.create") {
     if (entry.task !== null) return null;
   } else if (entry.task === null || !numbers.has(entry.task)) return null;
   const text = (value: string | null) =>
-    value === null ? undefined : span(request, value);
+    value === null ? undefined : span(written, value);
   const input: Record<string, unknown> =
     entry.op === "task.create" ? {} : { id: entry.task };
   for (const field of ["title", "body", "text", "reason"] as const) {

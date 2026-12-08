@@ -20,7 +20,7 @@ import {
   startTurn,
   unresolvedMention,
 } from "@zack/core/agent";
-import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
   answerBlocks,
   cardBlocks,
@@ -450,6 +450,7 @@ export async function runTurn(
       request: await requestText(lookup, payload),
       authorizer: deps.authorizer,
       extractionWait: deps.extractionWait,
+      appUrl: config.appUrl,
       attachments,
       signal: controller.signal,
       onProgress: (update) => writer.progress(update),
@@ -479,6 +480,9 @@ export async function runTurn(
         )
         .onConflictDoNothing();
     const answer = linkTasks(result.answer, config);
+    // An earlier attempt (before a manual retry) may have delivered this
+    // answer in its own stream: reconcile its marker before posting anything.
+    if (await deliveredBefore(db, client, payload, turnId)) return true;
     if (writer.ts) {
       const stopKey = `stop:${attempt}`;
       try {
@@ -525,6 +529,49 @@ export async function runTurn(
     aborts.delete(`${key}|${turnId}`);
     await unlock(db, session.id, job.id);
   }
+}
+
+/**
+ * Whether a stream of an earlier attempt of this turn carries its final
+ * marker. Stream and stop references live in the outbox, which survives
+ * retries; a failed read throws and is retried, never taken as "no".
+ */
+async function deliveredBefore(
+  db: Db,
+  client: SlackClient,
+  payload: TurnPayload,
+  turnId: string,
+) {
+  for (let earlier = 0; earlier < (payload.retry ?? 0); earlier++) {
+    const attempt = `${turnId}:${earlier}`;
+    const rows = await db
+      .select()
+      .from(schema.slackPost)
+      .where(
+        inArray(schema.slackPost.key, [`stream:${attempt}`, `stop:${attempt}`]),
+      );
+    const stop = rows.find((row) => row.key === `stop:${attempt}`);
+    const stream = rows.find((row) => row.key === `stream:${attempt}`);
+    if (stop?.ts) return true;
+    if (
+      stream?.ts &&
+      (await delivered(client, payload, stream.ts, `stop:${attempt}`))
+    ) {
+      await db
+        .insert(schema.slackPost)
+        .values({
+          key: `stop:${attempt}`,
+          channel: payload.channel,
+          ts: stream.ts,
+        })
+        .onConflictDoUpdate({
+          target: schema.slackPost.key,
+          set: { ts: stream.ts },
+        });
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Whether the streamed message carries the final payload's own marker. */
@@ -761,6 +808,8 @@ export type ExtractedPayload = {
   sourceId: string;
   /** Retry round, bound into the retry button. */
   round?: number;
+  /** Set when delivery gave up: the job only posts this notice with a retry. */
+  notice?: string;
 };
 
 /** The thread hears that late results could not be delivered, with a retry. */
@@ -791,10 +840,15 @@ export async function runExtracted(
   payload: ExtractedPayload,
 ) {
   const { db } = runtime;
+  if (payload.notice) {
+    await failExtracted(runtime, config, payload, payload.notice);
+    return true;
+  }
   const [source] = await db
     .select({
       status: schema.source.status,
-      stale: sql<boolean>`${schema.source.createdAt} < now() - interval '30 minutes'`,
+      // Measured from the current attempt's start: a retry starts the clock anew.
+      stale: sql<boolean>`coalesce((${schema.source.meta}->>'processingStartedAt')::timestamptz, ${schema.source.createdAt}) < now() - interval '30 minutes'`,
     })
     .from(schema.source)
     .where(eq(schema.source.id, payload.sourceId));

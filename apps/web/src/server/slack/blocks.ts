@@ -80,16 +80,66 @@ export function actionRow(
   ];
 }
 
+type Inline =
+  | { type: "text"; text: string; style?: { bold?: boolean } }
+  | { type: "link"; url: string; text: string };
+/**
+ * Stored values are shown literally: rich text elements are never read as
+ * mrkdwn, so "*Pflicht*" shows its asterisks, and a preformatted block keeps
+ * line breaks and spacing.
+ */
+function literal(id: string, line: Inline[], detail?: string): Block {
+  return {
+    type: "rich_text",
+    block_id: `txt:${id}`,
+    elements: [
+      { type: "rich_text_section", elements: line },
+      ...(detail
+        ? [
+            {
+              type: "rich_text_preformatted",
+              elements: [{ type: "text", text: detail }],
+            },
+          ]
+        : []),
+    ],
+  };
+}
+function buttonsRow(
+  id: string,
+  yes: string,
+  no?: string,
+  style?: "primary" | "danger",
+): Block {
+  return {
+    type: "actions",
+    block_id: `act:${id}`,
+    elements: [
+      button(yes, "zack:yes", id, style),
+      ...(no ? [button(no, "zack:no", id)] : []),
+    ],
+  };
+}
+
 /** What the click will write, from the stored action, under the card's label. */
-function detailed(label: string, card: AgentCard) {
-  if (card.kind !== "action" || !card.detail)
-    return { text: label, cut: false };
-  const lines = card.detail
-    .split("\n")
-    .map((line) => `> ${escapeSlack(line)}`)
-    .join("\n");
-  const text = `${label}\n${lines}`;
-  return { text: text.slice(0, 2_900), cut: text.length > 2_900 };
+function detailed(
+  prefix: string,
+  card: Extract<AgentCard, { kind: "action" }>,
+) {
+  const room = 2_900 - prefix.length - card.label.length;
+  const detail = card.detail ?? "";
+  const shown = Array.from(detail).slice(0, Math.max(0, room)).join("");
+  return {
+    block: literal(
+      card.action,
+      [
+        { type: "text", text: prefix, style: { bold: true } },
+        { type: "text", text: card.label },
+      ],
+      shown || undefined,
+    ),
+    cut: shown !== detail,
+  };
 }
 
 function itemUrl(config: SlackConfig, target?: string) {
@@ -115,13 +165,9 @@ function reviewRow(
 ): Block[] {
   const shown = detailed(label, card);
   if (!card.large && !card.full && !shown.cut)
-    return actionRow(card.action, shown.text, yes, no, style);
+    return [shown.block, buttonsRow(card.action, yes, no, style)];
   return [
-    {
-      type: "section",
-      block_id: `txt:${card.action}`,
-      text: { type: "mrkdwn", text: shown.text },
-    },
+    shown.block,
     {
       type: "actions",
       block_id: `act:${card.action}`,
@@ -154,23 +200,27 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
   for (const card of cards.slice(0, 12)) {
     if (card.kind === "draft")
       blocks.push(
-        ...actionRow(
-          card.action,
-          `*Entwurf* ${mrkdwnTask(config, card)}`,
-          "Übernehmen",
-          "Verwerfen",
-          "primary",
-        ),
+        literal(card.action, [
+          { type: "text", text: "Entwurf ", style: { bold: true } },
+          {
+            type: "link",
+            url: taskUrl(config, card.num),
+            text: `Z-${card.num}`,
+          },
+          { type: "text", text: ` ${card.title.replace(/\s+/g, " ")}` },
+        ]),
+        buttonsRow(card.action, "Übernehmen", "Verwerfen", "primary"),
       );
     else if (card.mode === "undo")
       blocks.push(
-        ...actionRow(card.action, `✓ ${escapeSlack(card.label)}`, "Rückgängig"),
+        literal(card.action, [{ type: "text", text: `✓ ${card.label}` }]),
+        buttonsRow(card.action, "Rückgängig"),
       );
     else if (card.mode === "confirm")
       blocks.push(
         ...reviewRow(
           card,
-          `*Bestätigen:* ${escapeSlack(card.label)}`,
+          "Bestätigen: ",
           "Bestätigen",
           "Abbrechen",
           "danger",
@@ -181,7 +231,7 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
       blocks.push(
         ...reviewRow(
           card,
-          `*Vorschlag:* ${escapeSlack(card.label)}`,
+          "Vorschlag: ",
           card.mode === "suggestion" ? "Übernehmen" : "Ausführen",
           "Ablehnen",
           "primary",

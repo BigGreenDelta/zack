@@ -61,7 +61,9 @@ export function repairMessages(messages: Message[]) {
 
 /**
  * Appends the requester's message once per turn id, so a retried job resumes
- * the same turn instead of asking twice.
+ * the same turn instead of asking twice. Read, change and the new lease happen
+ * under the session row lock: a later attempt always sees what an earlier one
+ * journalled, and an older run still going can save nothing over it.
  */
 export async function startTurn(
   db: Db,
@@ -70,26 +72,37 @@ export async function startTurn(
   requesterId: string,
   content: string,
 ) {
-  const session = await loadSession(db, sessionId);
-  if (session.journal.turns[turnId]) return session;
-  const messages = session.messages as Message[];
-  repairMessages(messages);
-  if (messages.at(-1)?.role === "user")
-    messages.push({ role: "assistant", content: "(keine Antwort)" });
-  messages.push({ role: "user", content: [{ type: "text", text: content }] });
-  const journal = {
-    ...session.journal,
-    turns: {
-      ...session.journal.turns,
-      [turnId]: { start: messages.length - 1, requesterId },
-    },
-  };
-  const [saved] = await db
-    .update(s.agentSession)
-    .set({ messages, journal, updatedAt: new Date().toISOString() })
-    .where(eq(s.agentSession.id, sessionId))
-    .returning();
-  return saved;
+  return db.transaction(async (tx) => {
+    const [session] = await tx
+      .select()
+      .from(s.agentSession)
+      .where(eq(s.agentSession.id, sessionId))
+      .for("update");
+    if (session.journal.turns[turnId]) return session;
+    const messages = session.messages as Message[];
+    repairMessages(messages);
+    if (messages.at(-1)?.role === "user")
+      messages.push({ role: "assistant", content: "(keine Antwort)" });
+    messages.push({ role: "user", content: [{ type: "text", text: content }] });
+    const journal = {
+      ...session.journal,
+      turns: {
+        ...session.journal.turns,
+        [turnId]: { start: messages.length - 1, requesterId },
+      },
+    };
+    const [saved] = await tx
+      .update(s.agentSession)
+      .set({
+        messages,
+        journal,
+        lease: sql`${s.agentSession.lease} + 1`,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(s.agentSession.id, sessionId))
+      .returning();
+    return saved;
+  });
 }
 
 /** A newer run of the turn took the session over; this run may change nothing. */
@@ -164,14 +177,33 @@ export async function requestStop(
       .at(0) ?? [];
   if (!turnId || !turn || turn.done || turn.requesterId !== by.actorId)
     return undefined;
+  // The cancellation is stored on the turn's own key in the same statement:
+  // a later turn clears the live flag, never this record.
   await db
     .update(s.agentSession)
     .set({
       stopRequestedAt: new Date().toISOString(),
-      meta: sql`coalesce(${s.agentSession.meta}, '{}'::jsonb) || ${JSON.stringify({ stopTurn: turnId })}::jsonb`,
+      meta: sql`coalesce(${s.agentSession.meta}, '{}'::jsonb) || jsonb_build_object('stopTurn', ${turnId}::text, 'stopped', coalesce(${s.agentSession.meta}->'stopped', '{}'::jsonb) || jsonb_build_object(${turnId}::text, true))`,
     })
     .where(eq(s.agentSession.id, session.id));
   return turnId;
+}
+
+/** Whether Stop was pressed on this turn, from the session row. */
+export function turnStopped(
+  row: {
+    stopRequestedAt?: string | null;
+    meta: Record<string, unknown> | null;
+    journal?: { turns: Record<string, { stopped?: boolean }> };
+  },
+  turnId: string,
+) {
+  const stopped = row.meta?.stopped as Record<string, unknown> | undefined;
+  return (
+    !!stopped?.[turnId] ||
+    (!!row.stopRequestedAt && row.meta?.stopTurn === turnId) ||
+    !!row.journal?.turns[turnId]?.stopped
+  );
 }
 
 export async function createAction(

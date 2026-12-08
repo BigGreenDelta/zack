@@ -41,6 +41,7 @@ import {
   type Session,
   Superseded,
   saveSession,
+  turnStopped,
 } from "./session.ts";
 
 type Message = Anthropic.MessageParam;
@@ -347,6 +348,8 @@ export async function runAgentTurn(options: {
   maxSteps?: number;
   /** How long an extraction call waits before its results come later (ms). */
   extractionWait?: number;
+  /** This Zack instance's public URL: only its task links name a task. */
+  appUrl?: string;
   onProgress?: (progress: AgentProgress) => void | Promise<void>;
 }): Promise<AgentTurnResult> {
   const { runtime, model, requester, via } = options;
@@ -421,7 +424,7 @@ export async function runAgentTurn(options: {
   }) =>
     // Stop belongs to the turn it was pressed on.
     !!options.signal?.aborted ||
-    (!!row.at && row.meta?.stopTurn === options.turnId);
+    turnStopped({ stopRequestedAt: row.at, meta: row.meta }, options.turnId);
   const stopped = async () => {
     const [row] = await db
       .select({ at: s.agentSession.stopRequestedAt, meta: s.agentSession.meta })
@@ -539,6 +542,7 @@ export async function runAgentTurn(options: {
         requester: facts.requester,
         today,
         refs,
+        appUrl: options.appUrl,
       }),
     );
     facts.commands = state.commands;
@@ -777,7 +781,18 @@ export async function runAgentTurn(options: {
       status = row.status;
       error = row.error;
     }
-    if (status === "failed") throw new OpError("internal", error ?? "Fehler.");
+    if (status === "failed")
+      // The same durable notice as a late failure: the surface reports it in
+      // the thread, with a retry keyed to the source.
+      return {
+        text: await commit(use.id, async () => {
+          state.pending = [...new Set([...(state.pending ?? []), source.id])];
+          return {
+            text: `Die Auswertung ist fehlgeschlagen (${error ?? "Fehler"}). Ein Hinweis mit „Nochmal versuchen“ kommt in den Thread.`,
+          };
+        }),
+        ok: false,
+      };
     if (status === "processing")
       // Delivered later, once, by the surface's completion job.
       return {
