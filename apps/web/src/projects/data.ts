@@ -150,6 +150,7 @@ export function useProjectActions() {
           note: null,
           externalRef: null,
           budgetMinutes: null,
+          budgetMonthly: false,
           open: { total: 0, sales: 0, produkt: 0 },
         };
         return optimistic(

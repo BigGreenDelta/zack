@@ -65,7 +65,11 @@ function requestRow(row: RecordValue) {
     row.createdAt ? `since ${row.createdAt}` : "",
     row.decision,
     row.autonomy ? `owner preset: ${row.autonomy}` : "",
-    row.stoppedAt ? "stopped" : "",
+    isRecord(question.withdrawal)
+      ? `withdrawn by @${question.withdrawal.by}: ${question.withdrawal.reason}`
+      : row.stoppedAt
+        ? "stopped"
+        : "",
     handoff?.slot ? `destination: ${handoff.slot}` : "",
     row.closedAt ? "closed with trashed task" : "",
     row.verdict,

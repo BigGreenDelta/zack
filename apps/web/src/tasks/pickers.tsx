@@ -1,12 +1,20 @@
+import { useQuery } from "@tanstack/react-query";
 import { Command } from "cmdk";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useDeferredValue, useMemo, useState } from "react";
+import { opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useShell } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
-import { IconCheck, IconClose, IconFlag, WeightGlyph } from "../ui/icons";
+import {
+  IconCalendar,
+  IconCheck,
+  IconClose,
+  IconFlag,
+  WeightGlyph,
+} from "../ui/icons";
 import { listHeading, listItem } from "../ui/Menu";
 import { useTaskActions } from "./actions";
 import {
@@ -31,6 +39,7 @@ export type FieldKind =
   | "side"
   | "weight"
   | "priority"
+  | "plan"
   | "due";
 
 export const fieldLabel: Record<FieldKind, string> = {
@@ -39,6 +48,7 @@ export const fieldLabel: Record<FieldKind, string> = {
   side: "Seite",
   weight: "Gewicht",
   priority: "Prio",
+  plan: "Einplanen",
   due: "Fällig",
 };
 const pickerTitle: Record<FieldKind, string> = {
@@ -47,6 +57,7 @@ const pickerTitle: Record<FieldKind, string> = {
   side: "Seite wählen",
   weight: "Gewicht wählen",
   priority: "Priorität wählen",
+  plan: "Einplanen für",
   due: "Fällig am",
 };
 
@@ -71,6 +82,7 @@ export type PickerValues = {
   side?: Side | null;
   weight?: Weight;
   priority?: Priority;
+  plannedOn?: string | null;
   dueOn?: string | null;
 };
 
@@ -166,27 +178,46 @@ export function usePickerOptions(
           label: priorityLabel[priority],
           icon: priorityIcon[priority],
         }));
+      case "plan":
       case "due": {
         const now = new Date();
         const monday = addDays(now, (8 - now.getDay()) % 7 || 7);
         const friday = addDays(now, (5 - now.getDay() + 7) % 7 || 7);
-        const dates = [
-          ["Heute", now],
-          ["Morgen", addDays(now, 1)],
-          ["Freitag", friday],
-          ["Nächsten Montag", monday],
-          ["In zwei Wochen", addDays(now, 14)],
-        ] as const;
+        const rawDates =
+          kind === "plan"
+            ? ([
+                ["Heute", now],
+                ["Morgen", addDays(now, 1)],
+                ["Freitag", friday],
+                ["Nächsten Montag", monday],
+              ] as const)
+            : ([
+                ["Heute", now],
+                ["Morgen", addDays(now, 1)],
+                ["Freitag", friday],
+                ["Nächsten Montag", monday],
+                ["In zwei Wochen", addDays(now, 14)],
+              ] as const);
+        const seen = new Set<string>();
+        const options = rawDates.flatMap(([label, date]) => {
+          const value = isoDate(date);
+          if (seen.has(value)) return [];
+          seen.add(value);
+          const hint = dueLabel(value, now);
+          return [
+            {
+              value,
+              label,
+              hint: hint === label ? undefined : hint,
+            },
+          ];
+        });
         return [
-          ...dates.map(([label, date]) => ({
-            value: isoDate(date),
-            label,
-            hint:
-              dueLabel(isoDate(date), now) === label
-                ? undefined
-                : dueLabel(isoDate(date), now),
-          })),
-          { value: NONE, label: "Kein Datum" },
+          ...options,
+          {
+            value: NONE,
+            label: kind === "plan" ? "Kein Tag (Backlog)" : "Kein Datum",
+          },
         ];
       }
     }
@@ -206,9 +237,11 @@ export function currentValue(kind: FieldKind, values: PickerValues): string {
   const value =
     kind === "due"
       ? values.dueOn
-      : kind === "assignee"
-        ? values.assignee
-        : values[kind];
+      : kind === "plan"
+        ? values.plannedOn
+        : kind === "assignee"
+          ? values.assignee
+          : values[kind];
   return value ?? NONE;
 }
 
@@ -231,8 +264,27 @@ export function PickerCommand({
   className?: string;
 }) {
   const me = useMe();
+  const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search.trim());
+  const parsedDue = useQuery({
+    ...opQuery("time.parse", { text: deferredSearch }),
+    enabled: kind === "due" && deferredSearch.length > 0,
+    staleTime: 60_000,
+  }).data?.match;
   const all = usePickerOptions(kind, values);
   const options = forward ? all.filter((o) => o.value !== NONE) : all;
+  const parsedOption =
+    kind === "due" &&
+    parsedDue?.date &&
+    !options.some((o) => o.value === parsedDue.date)
+      ? {
+          value: parsedDue.date,
+          label: parsedDue.label,
+          hint: parsedDue.date,
+          icon: <IconCalendar size={14} className="text-strom" />,
+          keywords: [deferredSearch, parsedDue.raw],
+        }
+      : null;
   const current = currentValue(kind, values);
   const groups = [...new Set(options.map((o) => o.group))];
   // Assigning starts on the current assignee (or me), forwarding on the
@@ -258,14 +310,39 @@ export function PickerCommand({
     >
       <Command.Input
         autoFocus
-        placeholder={`${pickerTitle[kind]} …`}
+        value={search}
+        onValueChange={setSearch}
+        placeholder={
+          kind === "due"
+            ? "Fällig am (z. B. morgen, Fr, in 3 Tagen) …"
+            : `${pickerTitle[kind]} …`
+        }
         data-own-size=""
         className="h-[52px] w-full border-b border-line bg-transparent px-[18px] text-[17px] font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
       />
-      <Command.List className="max-h-[min(360px,50vh)] scroll-py-1.5 overflow-y-auto p-1.5">
+      <Command.List className="max-h-[min(360px,50vh)] scroll-py-1.5 overflow-y-auto overscroll-contain p-1.5">
         <Command.Empty className="px-3 py-6 text-center text-meta text-text-2">
           Nichts gefunden.
         </Command.Empty>
+        {parsedOption && (
+          <Command.Group heading="Erkanntes Datum" className={listHeading}>
+            <Command.Item
+              key={`parsed-${parsedOption.value}`}
+              value={`${deferredSearch} ${parsedOption.value} ${parsedOption.label}`}
+              keywords={parsedOption.keywords}
+              onSelect={() => onSelect(parsedOption.value)}
+              className={listItem}
+            >
+              <span className="flex w-5 shrink-0 items-center justify-center">
+                {parsedOption.icon}
+              </span>
+              <span className="flex-1 truncate">{parsedOption.label}</span>
+              <span className="shrink-0 font-mono text-[12px] text-text-2">
+                {parsedOption.hint}
+              </span>
+            </Command.Item>
+          </Command.Group>
+        )}
         {groups.map((group) => (
           <Command.Group
             key={group ?? "none"}
@@ -304,16 +381,18 @@ export function PickerCommand({
           </Command.Group>
         ))}
       </Command.List>
-      {kind === "due" && (
+      {(kind === "due" || kind === "plan") && (
         <label className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-meta text-text-2">
           Datum
           <input
             type="date"
-            defaultValue={values.dueOn ?? ""}
+            defaultValue={
+              (kind === "plan" ? values.plannedOn : values.dueOn) ?? ""
+            }
             onChange={(event) =>
               event.target.value && onSelect(event.target.value)
             }
-            className="well ml-auto h-8 rounded-[10px] px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
+            className="well ml-auto h-9 rounded-[10px] px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
           />
         </label>
       )}
@@ -366,6 +445,8 @@ export function useApplyField() {
             { undoLabel: "Priorität geändert" },
           ),
         );
+      case "plan":
+        return void actions.plan(task, value);
       case "due":
         return quiet(
           actions.update(
@@ -414,7 +495,11 @@ export function QuickPicker() {
           </div>
           <PickerCommand
             kind={picker.kind}
-            values={{ ...task, dueOn: task.dueOn }}
+            values={{
+              ...task,
+              dueOn: task.dueOn,
+              plannedOn: task.plannedOn,
+            }}
             onSelect={(value) => {
               apply(picker.kind, task, value);
               closePicker();

@@ -7,12 +7,21 @@ import { visibleRecordFields } from "../db/record-areas.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { absenceOps } from "../time/absences.ts";
 import { audit, overview } from "../time/audit.ts";
+import { budgetOps } from "../time/budgets.ts";
+import { bulkOps } from "../time/bulk.ts";
 import { timeExport } from "../time/export.ts";
+import { favouriteOps } from "../time/favourites.ts";
 import { gridOps } from "../time/grid.ts";
 import { importOps } from "../time/import.ts";
+import { invoiceOps } from "../time/invoice.ts";
 import { masterOps } from "../time/master.ts";
+import { parseOps } from "../time/parse.ts";
+import { timeParse } from "../time/parse-date.ts";
+import { preferenceOps } from "../time/preferences.ts";
 import { report } from "../time/report.ts";
+import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
 import { aiOps } from "./ai.ts";
@@ -20,17 +29,19 @@ import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
-import type { OpContext } from "./define.ts";
+import { idempotent, type OpContext } from "./define.ts";
 import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
+import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
 import { currentWriteActor, peopleOps } from "./people.ts";
+import { planOps } from "./plan.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
 import { projectOps } from "./projects.ts";
 import { pushOps } from "./push.ts";
@@ -64,12 +75,21 @@ export const operations = [
   ...workerOps,
   ...masterOps,
   ...trackingOps,
+  ...parseOps,
   ...gridOps,
   ...workflowOps,
+  ...invoiceOps,
+  ...preferenceOps,
+  ...favouriteOps,
+  ...bulkOps,
+  ...absenceOps,
+  ...budgetOps,
+  ...signalOps,
   report,
   audit,
   overview,
   timeExport,
+  timeParse,
   ...importOps,
   ...docsOps((): ManifestEntry[] => manifest),
   ...ideaOps,
@@ -77,6 +97,7 @@ export const operations = [
   ...portfolioEvidenceOps,
   ...routineOps,
   ...memoryOps,
+  ...planOps,
   ...aiOps,
   ...requestOps,
   getSecret,
@@ -130,6 +151,22 @@ export function normalizeOpError(error: unknown, name?: string): OpError {
   return new OpError("internal", "An internal error occurred.");
 }
 
+type WaitResult = OpOutput<"request.wait">;
+export function callOp(
+  ctx: OpContext,
+  name: "request.wait",
+  input: { id: string; seconds?: number },
+): Promise<Extract<WaitResult, { id: string }>>;
+export function callOp(
+  ctx: OpContext,
+  name: "request.wait",
+  input: { since?: number; seconds?: number },
+): Promise<Extract<WaitResult, { events: unknown[] }>>;
+export function callOp<N extends OpName>(
+  ctx: OpContext,
+  name: N,
+  input: OpInput<N>,
+): Promise<OpOutput<N>>;
 export function callOp<N extends OpName>(
   ctx: OpContext,
   name: N,
@@ -183,6 +220,12 @@ export async function invokeOpWithEvents(
       at,
     });
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
+    const requested = idempotent(operation)
+      ? requestedKey(input, ctx.idempotencyKey)
+      : undefined;
+    const print = requested ? fingerprint(operation.input, input) : undefined;
+    // An invalid input fails validation below rather than replaying.
+    const key = print ? requested : undefined;
     if (operation.kind === "read") {
       await checkArea(ctx.db);
       const data = await operation.run(
@@ -202,6 +245,12 @@ export async function invokeOpWithEvents(
           remainingTime(ctx.deadline);
           ctx.deadline.onWriteStart?.();
         }
+        // A retry with the same key gets the first result; the shared write
+        // lock makes parallel retries wait for the first one's commit.
+        const first = key
+          ? await replay(db, current.id, name, key, print ?? "", now)
+          : undefined;
+        if (first) return { ...first, events: [], liveEvents: [] };
         const prepared = new Audit(db, identity(now.toISOString()));
         await operation.prepareWrite?.(
           { ...opContext, audit: prepared },
@@ -224,6 +273,8 @@ export async function invokeOpWithEvents(
             "ideaId" in data
               ? visibleRecordFields(await readAreas(tx), "task", data)
               : data;
+          if (key)
+            await remember(tx, current.id, name, key, print ?? "", result, now);
           return {
             data: result,
             events: audit.eventIds,

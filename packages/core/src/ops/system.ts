@@ -4,6 +4,7 @@ import {
   desc,
   eq,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -24,7 +25,6 @@ import {
   operationNamespaces,
 } from "../area-definitions.ts";
 import { assertAreaCanChange, readAreas, requireEnabled } from "../areas.ts";
-import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
   coreRequest,
@@ -38,11 +38,22 @@ import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
+import { waitingCards } from "../inbox-cards.ts";
 import { writingRules } from "../rules.ts";
-import { checkTimeChange, isTimeOwner, settings } from "../time/access.ts";
+import {
+  checkTimeChange,
+  isTimeOwner,
+  personalTimeEntities,
+  personalTimeFilter,
+  settings,
+} from "../time/access.ts";
+import { checkProjectBudgets } from "../time/budgets.ts";
+import { iso, range, timeBound, timezone } from "../time/calendar.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
+import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { searchPortfolio } from "./assets.ts";
+import { listInbox } from "./collaboration.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import {
@@ -69,6 +80,7 @@ import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import { recordDays, recordSql } from "./records.ts";
 import { visibleRequestEvent } from "./request-access.ts";
 import { effectiveActionPolicy } from "./request-policy.ts";
 import { expireCredentials } from "./request-secrets.ts";
@@ -82,9 +94,14 @@ import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import {
   listTasks,
+  moveDraft,
   requireBigTaskDowngradeOwner,
+  settleDraft,
   transition,
 } from "./tasks.ts";
+
+const recordCreator = alias(s.actor, "record_creator");
+const recordAssignee = alias(s.actor, "record_assignee");
 
 function visibleAreaEvents(areas: AreaState) {
   const hidden = areaIds.filter((area) => !areas[area]);
@@ -251,26 +268,8 @@ const prime = defineOp({
         runningExps,
       ] = await Promise.all([
         listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
-        db
-          .select({ kind: s.inboxItem.kind, count: count() })
-          .from(s.inboxItem)
-          .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
-          .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
-          .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
-          .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
-          .leftJoin(
-            s.ideaComment,
-            eq(s.ideaComment.id, s.inboxItem.ideaCommentId),
-          )
-          .where(
-            and(
-              eq(s.inboxItem.actorId, ctx.actor.id),
-              isNull(s.inboxItem.clearedAt),
-              visibleInboxItems(true),
-              visibleInboxAreas(areas),
-            ),
-          )
-          .groupBy(s.inboxItem.kind),
+        // The same cards the person's pile shows; records never count.
+        listInbox({ ...ctx, db }, { includeAllKinds: true }).then(waitingCards),
         db
           .select({
             slug: s.project.slug,
@@ -340,6 +339,24 @@ const prime = defineOp({
           });
         }
       }
+      const takeovers = await db
+        .select({
+          task: s.task.num,
+          by: s.task.assigneeId,
+          at: s.task.assignmentTakenAt,
+        })
+        .from(s.task)
+        .where(
+          and(
+            ne(s.task.status, "trash"),
+            and(
+              isNotNull(s.task.assignmentTakenAt),
+              eq(s.task.assignedBy, ctx.actor.id),
+            ),
+          ),
+        )
+        .orderBy(desc(s.task.assignmentTakenAt))
+        .limit(10);
       const [requests, handoffs, availableNeeds, actionPolicy] =
         ctx.actor.kind === "agent"
           ? await Promise.all([
@@ -352,12 +369,14 @@ const prime = defineOp({
       const { "run-task": runPolicy, ...humanActionPolicy } =
         actionPolicy ?? {};
       return {
+        ...(takeovers.length ? { takeovers } : {}),
         ...(actionPolicy
           ? {
               actionPolicy: {
                 ...humanActionPolicy,
                 ...(areas.runner ? { "run-task": runPolicy } : {}),
               },
+              wait: "After request.ask, start zack request wait <id> --until-answered in the background. For all addressed changes, use zack wait --since last.",
             }
           : {}),
         ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
@@ -397,9 +416,11 @@ const prime = defineOp({
             }),
           ),
         ...(tasks.length > 20 ? { moreTasks: true } : {}),
-        inbox: Object.fromEntries(
-          inbox.map(({ kind, count }) => [kind, count]),
-        ),
+        inbox: inbox.reduce<Record<string, number>>((counts, card) => {
+          const { kind } = card.rows[0];
+          counts[kind] = (counts[kind] ?? 0) + 1;
+          return counts;
+        }, {}),
         projects,
         ...(brief ? { brief } : {}),
         ...(areas.ideas
@@ -508,6 +529,7 @@ const search = defineOp({
         ? []
         : ctx.db
             .select({
+              id: s.actor.id,
               handle: s.actor.handle,
               name: s.actor.name,
               kind: s.actor.kind,
@@ -525,13 +547,85 @@ const search = defineOp({
             .orderBy(s.actor.handle)
             .limit(max),
     ]);
+    const actorIds = actors.map((a) => a.id);
+    const openByActor = new Map<
+      string,
+      {
+        count: number;
+        tasks: {
+          num: number;
+          title: string;
+          status: (typeof s.status.enumValues)[number];
+          project: string | null;
+        }[];
+      }
+    >();
+    if (actorIds.length) {
+      const assigned = await ctx.db
+        .select({
+          assigneeId: s.task.assigneeId,
+          num: s.task.num,
+          title: s.task.title,
+          status: s.task.status,
+          project: s.project.slug,
+        })
+        .from(s.task)
+        .leftJoin(s.project, eq(s.task.projectId, s.project.id))
+        .where(
+          and(
+            inArray(s.task.assigneeId, actorIds),
+            inArray(s.task.status, [
+              "doing",
+              "todo",
+              "review",
+              "backlog",
+              "draft",
+            ]),
+          ),
+        )
+        .orderBy(
+          sql`case ${s.task.status}
+            when 'doing' then 0
+            when 'todo' then 1
+            when 'review' then 2
+            when 'backlog' then 3
+            else 4 end`,
+          desc(s.task.priority),
+          s.task.num,
+        );
+      for (const row of assigned) {
+        if (!row.assigneeId) continue;
+        const bucket = openByActor.get(row.assigneeId) ?? {
+          count: 0,
+          tasks: [],
+        };
+        bucket.count += 1;
+        if (bucket.tasks.length < 4) {
+          bucket.tasks.push({
+            num: row.num,
+            title: row.title,
+            status: row.status,
+            project: row.project,
+          });
+        }
+        openByActor.set(row.assigneeId, bucket);
+      }
+    }
+    const enrichedActors = actors.map(({ id, ...actor }) => {
+      const bucket = openByActor.get(id);
+      return {
+        ...actor,
+        openCount: bucket?.count ?? 0,
+        openTasks: bucket?.tasks ?? [],
+      };
+    });
     return {
       tasks: memory.tasks,
       projects: memory.projects,
       docs: areas.wiki ? memory.docs : [],
       ideas,
       ...portfolio,
-      actors,
+      actors: enrichedActors,
     };
   },
 });
@@ -566,6 +660,12 @@ const historyList = defineOp({
     agentsOnly: z.boolean().optional(),
     project: projectRef.optional(),
     before: recordId.optional().describe("Event ID cursor."),
+    from: timeBound
+      .optional()
+      .describe("Include events from this date or timestamp."),
+    to: timeBound
+      .optional()
+      .describe("Include events up to this date or timestamp."),
     task: taskRef.optional(),
     entity: z.enum(s.entity.enumValues).optional(),
     entityId: recordId.optional().describe("Entity UUID."),
@@ -578,6 +678,8 @@ const historyList = defineOp({
       agentsOnly,
       project,
       before,
+      from,
+      to,
       task,
       entity,
       entityId,
@@ -590,6 +692,10 @@ const historyList = defineOp({
     const author = actor ? await getActor(ctx, actor, false) : undefined;
     const affectedTask = task ? await getTask(ctx, task) : undefined;
     const scope = project ? await getProject(ctx, project) : undefined;
+    const bounds: { start?: number; end?: number } =
+      from !== undefined || to !== undefined
+        ? range(timezone(ctx), from, to)
+        : {};
     const zone = ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
     const monday = sql`date_trunc('week', ${today(ctx)}::date::timestamp)`;
     const rows = await ctx.db
@@ -651,6 +757,12 @@ const historyList = defineOp({
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
+          bounds.start !== undefined
+            ? gte(s.event.at, iso(bounds.start))
+            : undefined,
+          bounds.end !== undefined
+            ? lt(s.event.at, iso(bounds.end))
+            : undefined,
           before
             ? sql`(${s.event.at}, ${s.event.createdAt}, ${s.event.id}) <
                 (${ctx.db
@@ -669,6 +781,7 @@ const historyList = defineOp({
             : undefined,
           entity ? eq(s.event.entity, entity) : undefined,
           entityId ? eq(s.event.entityId, entityId) : undefined,
+          await personalTimeFilter(ctx),
           affectedTask
             ? or(
                 eq(s.event.entityId, affectedTask.id),
@@ -687,10 +800,12 @@ const historyList = defineOp({
       before: publicSnapshot(
         visibleRecordFields(areas, row.entity, before),
         money,
+        row.entity,
       ),
       after: publicSnapshot(
         visibleRecordFields(areas, row.entity, after),
         money,
+        row.entity,
       ),
     }));
   },
@@ -940,12 +1055,20 @@ const revert = defineOp({
       if (
         !money &&
         (["client", "time_settings"].includes(change.entity) ||
+          (personalTimeEntities.includes(change.entity) &&
+            (change.before ?? change.after)?.actorId !==
+              (ctx.actor.ownerId ?? ctx.actor.id)) ||
           (change.entity === "time_week" &&
             ((event.op !== "time.submit" && event.op !== "time.copy_week") ||
               (change.before ?? change.after)?.actorId !==
                 (ctx.actor.ownerId ?? ctx.actor.id))) ||
           (["actor", "project"].includes(change.entity) &&
-            ["hourlyRateCents", "costRateCents", "dailyCapacityMinutes"].some(
+            [
+              "hourlyRateCents",
+              "costRateCents",
+              "dailyCapacityMinutes",
+              "budgetCents",
+            ].some(
               (field) =>
                 (change.before?.[field] ?? null) !==
                 (change.after?.[field] ?? null),
@@ -1133,6 +1256,30 @@ const revert = defineOp({
     if (previous) conflict("This event has already been reverted.");
     if (!event.changes.length)
       conflict("This event changed nothing, so there is nothing to undo.");
+    // Undo moves a draft back under the same rule as assignment: only a
+    // person takes it across the record line, and it takes that role's expiry.
+    const drafts: string[] = [];
+    for (const { entity, id, before } of event.changes) {
+      if (entity !== "task" || before?.status !== "draft") continue;
+      const [current] = await ctx.db
+        .select()
+        .from(s.task)
+        .where(eq(s.task.id, id));
+      if (!current) continue;
+      const assignee =
+        typeof before.assigneeId === "string"
+          ? ((await ctx.db.query.actor.findFirst({
+              columns: { id: true, kind: true, ownerId: true },
+              where: eq(s.actor.id, before.assigneeId),
+            })) ?? null)
+          : null;
+      await moveDraft(ctx, current, {
+        status: "draft",
+        sourceId: typeof before.sourceId === "string" ? before.sourceId : null,
+        assignee,
+      });
+      drafts.push(id);
+    }
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
     // A page's links come from its text and its accepted Verlauf entries.
@@ -1232,6 +1379,7 @@ const revert = defineOp({
         throw error;
       }
     }
+    for (const draft of drafts) await settleDraft(ctx, draft);
     const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
       entity: event.entity,
       id: event.entityId,
@@ -1312,15 +1460,22 @@ const sweep = defineOp({
         result.trashed++;
       }
     }
+    // A record ends at its own deadline (recordDays, set when it became
+    // one); a blocker waits 14 days for its person.
+    const record = recordSql(s.task, recordCreator, recordAssignee);
     const drafts = await ctx.db
-      .select()
+      .select({ task: s.task })
       .from(s.task)
+      .innerJoin(recordCreator, eq(recordCreator.id, s.task.creatorId))
+      .leftJoin(recordAssignee, eq(recordAssignee.id, s.task.assigneeId))
       .where(
         and(
           eq(s.task.status, "draft"),
-          lt(s.task.createdAt, daysAfter(ctx.now, -14).toISOString()),
+          sql`case when ${record} then coalesce(${s.task.expiresAt} < ${stamp(ctx)}, ${s.task.createdAt} < ${daysAfter(ctx.now, -recordDays).toISOString()})
+            else ${s.task.createdAt} < ${daysAfter(ctx.now, -14).toISOString()} end`,
         ),
-      );
+      )
+      .then((rows) => rows.map((row) => row.task));
     for (const task of drafts) {
       await transition(ctx, task, "trash", { action: "sweep" });
       await ctx.audit.flush(`Trashed stale draft Z-${task.num}.`);
@@ -1334,7 +1489,15 @@ const sweep = defineOp({
     await sweepRoutines(ctx);
     await sweepRequests(ctx);
     await expireCredentials(ctx);
-    await runMemoryUpkeep(ctx, { scheduled: true });
+    if (areas.wiki) await runMemoryUpkeep(ctx, { scheduled: true });
+    if (areas.time) {
+      const timeGuardrails = await sweepTimeGuardrails(ctx);
+      const budgetAlerts = await checkProjectBudgets(ctx, undefined, true);
+      result.notified +=
+        timeGuardrails.remindersSent +
+        timeGuardrails.runawayAlertsSent +
+        budgetAlerts.alertsSent;
+    }
     return result;
   },
 });

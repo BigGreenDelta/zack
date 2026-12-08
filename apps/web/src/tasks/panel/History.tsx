@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
 import { useState } from "react";
 import { ChangeDetail } from "../../history/ChangeDetail";
-import { fieldChange } from "../../history/describe";
+import { excerpt, fieldChange } from "../../history/describe";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useProjects } from "../../shell/data";
 import { ActorName } from "../../ui/Avatar";
@@ -27,82 +27,141 @@ const viaLabel: Partial<Record<Event["via"], string>> = {
   api: "API",
 };
 
-/** One German line per audited change. */
-function describe(event: Event, byId: Map<string, Actor>) {
+const dateFormat = new Intl.DateTimeFormat("de-DE", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+type TaskHistoryLine = {
+  text: string;
+  detail?: string;
+};
+
+/** One German summary + optional quoted first line per audited change. */
+export function describeTaskEvent(
+  event: Event,
+  byId: Map<string, Actor>,
+): TaskHistoryLine {
   const after = (event.after ?? {}) as Record<string, unknown>;
   const before = (event.before ?? {}) as Record<string, unknown>;
+  const str = (value: unknown) => (typeof value === "string" ? value : "");
   switch (event.op) {
     case "task.create":
-      return "hat die Aufgabe angelegt";
+      return { text: "hat die Aufgabe angelegt" };
     case "task.status":
     case "task.claim":
-      return `Status: ${statusLabel[after.status as keyof typeof statusLabel] ?? after.status}`;
+      return {
+        text: `Status: ${statusLabel[after.status as keyof typeof statusLabel] ?? after.status}`,
+      };
     case "task.approve":
-      return "hat freigegeben";
+      return { text: "hat freigegeben" };
     case "task.reject":
-      return "hat abgelehnt";
+      return { text: "hat abgelehnt" };
     case "task.decline":
-      return "hat zurückgegeben";
+      return { text: "hat zurückgegeben" };
     case "task.assign": {
       const who = byId.get(String(after.assigneeId));
-      return who
-        ? `hat zugewiesen an ${who.kind === "agent" ? who.handle : who.name}`
-        : "hat die Zuweisung entfernt";
+      return {
+        text: who
+          ? `hat zugewiesen an ${who.kind === "agent" ? who.handle : who.name}`
+          : "hat die Zuweisung entfernt",
+      };
+    }
+    case "todo.plan": {
+      const on = str(after.plannedOn);
+      return {
+        text: on
+          ? `hat für den ${dateFormat.format(new Date(`${on}T12:00:00`))} eingeplant`
+          : "hat die Tagesplanung entfernt",
+      };
     }
     case "task.update": {
+      if (event.entity === "comment") {
+        return {
+          text: "hat eine Änderung vorgeschlagen",
+          detail: excerpt(after.body),
+        };
+      }
       const changed = Object.keys(after).filter(
         (key) =>
           key !== "updatedAt" &&
           JSON.stringify(after[key]) !== JSON.stringify(before[key]),
       );
       if (changed.includes("priority"))
-        return `Priorität: ${priorityLabel[after.priority as keyof typeof priorityLabel]}`;
+        return {
+          text: `Priorität: ${priorityLabel[after.priority as keyof typeof priorityLabel]}`,
+        };
       if (changed.includes("weight"))
-        return `Gewicht: ${weightLabel[after.weight as keyof typeof weightLabel]}`;
-      if (changed.includes("title")) return "hat den Titel geändert";
-      if (changed.includes("body")) return "hat die Beschreibung geändert";
-      if (changed.includes("projectId")) return "hat das Projekt geändert";
-      if (changed.includes("dueOn")) return "hat die Fälligkeit geändert";
+        return {
+          text: `Gewicht: ${weightLabel[after.weight as keyof typeof weightLabel]}`,
+        };
+      if (changed.includes("title"))
+        return { text: "hat den Titel geändert", detail: excerpt(after.title) };
+      if (changed.includes("body"))
+        return { text: "hat die Beschreibung geändert" };
+      if (changed.includes("projectId"))
+        return { text: "hat das Projekt geändert" };
+      if (changed.includes("dueOn"))
+        return {
+          text: str(after.dueOn)
+            ? `Fällig: ${dateFormat.format(new Date(`${str(after.dueOn)}T12:00:00`))}`
+            : "hat die Fälligkeit entfernt",
+        };
       if (changed.includes("options"))
-        return "hat die Antwortoptionen geändert";
-      return event.entity === "comment"
-        ? "hat eine Änderung vorgeschlagen"
-        : "hat Details geändert";
+        return { text: "hat die Antwortoptionen geändert" };
+      return { text: "hat Details geändert" };
     }
     case "task.block":
-      return "hat einen Blocker gesetzt";
+      return {
+        text: "hat blockiert",
+        detail: excerpt(after.blocker),
+      };
     case "task.unblock":
-      return "hat den Blocker aufgehoben";
+      return { text: "hat den Blocker aufgehoben" };
     case "task.answer":
-      return `hat geantwortet: ${after.answer ?? ""}`;
+      return {
+        text: "hat geantwortet",
+        detail: excerpt(after.answer),
+      };
     case "task.link":
-      return "hat eine Verknüpfung hinzugefügt";
+      return { text: "hat eine Verknüpfung hinzugefügt" };
     case "task.unlink":
-      return "hat eine Verknüpfung entfernt";
+      return { text: "hat eine Verknüpfung entfernt" };
     case "task.extend":
-      return "hat die Frist verlängert";
+      return { text: "hat 7 Tage verlängert" };
     case "task.restore":
-      return "hat aus dem Papierkorb geholt";
+      return { text: "hat aus dem Papierkorb geholt" };
     case "comment.add":
-      return "hat kommentiert";
+      return {
+        text: "hat kommentiert",
+        detail: excerpt(after.body),
+      };
     case "suggestion.apply":
-      return "hat einen Vorschlag übernommen";
+      return { text: "hat einen Vorschlag übernommen" };
     case "suggestion.dismiss":
-      return "hat einen Vorschlag verworfen";
+      return { text: "hat einen Vorschlag verworfen" };
     case "run.start":
-      return "hat die Arbeit begonnen";
+      return { text: "hat die Arbeit begonnen" };
     case "run.heartbeat":
-      return "arbeitet weiter";
+      return { text: "arbeitet weiter" };
     case "run.finish":
-      return "hat die Arbeit beendet";
+      return {
+        text: "hat die Arbeit beendet",
+        detail:
+          excerpt(after.evidence) ??
+          (Array.isArray(after.bullets)
+            ? excerpt(after.bullets[0])
+            : undefined),
+      };
     case "run.cancel":
-      return "hat den Abbruch angefordert";
+      return { text: "hat den Abbruch angefordert" };
     case "history.revert":
-      return "hat eine Änderung rückgängig gemacht";
+      return { text: "hat eine Änderung rückgängig gemacht" };
     case "sweep":
-      return "Automatisch aufgeräumt";
+      return { text: "Automatisch aufgeräumt" };
     default:
-      return event.op;
+      return { text: event.op };
   }
 }
 
@@ -143,7 +202,7 @@ export function History({ num }: { num: number }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="press -mx-2 flex items-center gap-1.5 rounded-control px-2 py-1 text-meta font-semibold text-text-2 outline-none hover-fine:text-text-2 focus-visible:outline-solid"
+        className="press -mx-2 flex items-center gap-1.5 rounded-control px-2 py-1 text-meta font-semibold text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid max-sm:min-h-11 pointer-coarse:min-h-11"
       >
         <IconChevron
           size={12}
@@ -169,41 +228,47 @@ export function History({ num }: { num: number }) {
               event.op !== "history.revert" && !reverted.has(event.id);
             const change = fieldChange(event, lookup);
             const isOpen = expanded.has(event.id);
+            const summary = describeTaskEvent(event, actors.byId);
             const line = (
               <>
-                {actor ? (
-                  <ActorName actor={actor} className="mr-1 text-text" />
-                ) : (
-                  <span className="mr-1 text-text">System</span>
-                )}
-                {describe(event, actors.byId)}
-                {viaLabel[event.via] && (
-                  <span className="ml-1.5 rounded-[4px] border border-line px-1 font-mono text-[10px] text-text-3">
-                    {viaLabel[event.via]}
+                <span className="block">
+                  {actor ? (
+                    <ActorName actor={actor} className="mr-1 text-text" />
+                  ) : (
+                    <span className="mr-1 text-text">System</span>
+                  )}
+                  {summary.text}
+                  {viaLabel[event.via] && (
+                    <span className="ml-1.5 rounded-[4px] border border-line px-1 font-mono text-[10px] text-text-3">
+                      {viaLabel[event.via]}
+                    </span>
+                  )}
+                </span>
+                {summary.detail && (
+                  <span className="mt-0.5 block line-clamp-2 text-[12px] text-text-3">
+                    {summary.detail}
                   </span>
                 )}
               </>
             );
             return (
               <li key={event.id} className="group rounded-control text-meta">
-                <div className="flex min-h-8 items-center gap-2">
+                <div className="flex min-h-8 items-start gap-2 py-1">
                   {change ? (
                     <button
                       type="button"
                       aria-expanded={isOpen}
                       onClick={() => toggle(event.id)}
-                      className="min-w-0 flex-1 truncate rounded-[4px] text-left text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid"
+                      className="min-w-0 flex-1 rounded-[4px] text-left text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid max-sm:py-1 pointer-coarse:py-1"
                     >
                       {line}
                     </button>
                   ) : (
-                    <span className="min-w-0 flex-1 truncate text-text-2">
-                      {line}
-                    </span>
+                    <span className="min-w-0 flex-1 text-text-2">{line}</span>
                   )}
                   <time
                     dateTime={event.at}
-                    className="shrink-0 text-[12px] text-text-3"
+                    className="mt-0.5 shrink-0 text-[12px] text-text-3"
                   >
                     {timeAgo(event.at)}
                   </time>
@@ -216,7 +281,7 @@ export function History({ num }: { num: number }) {
                       title="Rückgängig machen"
                       disabled={revert.isPending}
                       onClick={() => revert.mutate(event.id)}
-                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
+                      className="-my-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:size-11 max-sm:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"
                       icon={<IconUndo size={14} />}
                     />
                   )}

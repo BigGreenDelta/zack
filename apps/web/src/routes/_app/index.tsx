@@ -6,9 +6,13 @@ import { useAreaOn } from "../../shell/areas";
 import { FirstSteps } from "../../shell/FirstSteps";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
-import { TranscriptButton } from "../../sources/TranscriptDrop";
 import { DayBar } from "../../tasks/DayBar";
-import { isoDate, type TaskCard, type TaskFilter } from "../../tasks/model";
+import {
+  isoDate,
+  plannedLater,
+  type TaskCard,
+  type TaskFilter,
+} from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
 import { TodayTime } from "../../time/Timer";
@@ -57,10 +61,15 @@ const longDate = new Intl.DateTimeFormat("de-DE", {
 });
 
 function Heute() {
-  const { tasks } = useTasks(heute);
   const { routinen } = Route.useSearch();
   const openTask = useOpenTask();
   const today = isoDate(new Date());
+  const all = useTasks(heute).tasks;
+  // Planned for a later day: it shows up on that day, not before.
+  const tasks = useMemo(
+    () => all.filter((task) => !plannedLater(task, today)),
+    [all, today],
+  );
   const sections = useMemo(() => heuteSections(tasks, today), [tasks, today]);
   const open = useMemo(
     () => tasks.filter((t) => t.status !== "draft"),
@@ -71,19 +80,16 @@ function Heute() {
       <PageHeader
         title="Heute"
         actions={
-          <div className="flex items-center gap-3">
-            <Link
-              to="/"
-              search={(previous) => ({
-                ...previous,
-                routinen: routinen ? undefined : true,
-              })}
-              className="text-meta text-text-2"
-            >
-              {routinen ? "Zu Heute" : "Routinen"}
-            </Link>
-            <TranscriptButton />
-          </div>
+          <Link
+            to="/"
+            search={(previous) => ({
+              ...previous,
+              routinen: routinen ? undefined : true,
+            })}
+            className="text-meta text-text-2"
+          >
+            {routinen ? "Zu Heute" : "Routinen"}
+          </Link>
         }
         meta={
           // Server and browser may sit in different time zones around midnight.

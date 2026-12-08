@@ -66,17 +66,17 @@ export async function placement(
   return { task, project };
 }
 
+/**
+ * What an entry needs while it is written. A project is never required here:
+ * starting work must not wait for one. `requireProject` is checked when the
+ * week is handed in (`time.submit`).
+ */
 export function requirement(
   config: Settings,
-  projectId: string | null,
+  _projectId: string | null,
   description: string,
   finished: boolean,
 ) {
-  if (config.requireProject && !projectId)
-    validation(
-      "Choose a project or a task in a project.",
-      "Use project.list to find a project slug, or task.get to check the task’s project.",
-    );
   if (config.requireDescription && finished && !description.trim())
     validation("Add a description of the work.");
 }

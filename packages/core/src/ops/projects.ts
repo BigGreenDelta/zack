@@ -24,7 +24,7 @@ import {
 } from "../project-identity.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
-import { defineOp, type RunContext } from "./define.ts";
+import { defineOp, idempotencyKey, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
@@ -65,8 +65,8 @@ import { memoryVisibility } from "./memory-visibility.ts";
 
 type Project = typeof s.project.$inferSelect;
 function publicProject<T extends Project>(project: T, money: boolean) {
-  const { hourlyRateCents, ...values } = project;
-  return { ...values, ...(money ? { hourlyRateCents } : {}) };
+  const { hourlyRateCents, budgetCents, ...values } = project;
+  return { ...values, ...(money ? { hourlyRateCents, budgetCents } : {}) };
 }
 function withoutProjectTime<T extends Project>(project: T) {
   return {
@@ -75,6 +75,8 @@ function withoutProjectTime<T extends Project>(project: T) {
     billable: false,
     hourlyRateCents: null,
     budgetMinutes: null,
+    budgetCents: null,
+    budgetMonthly: false,
   };
 }
 
@@ -112,6 +114,11 @@ const fields = {
     .nullable()
     .optional()
     .describe("Project time budget in minutes."),
+  budgetCents: cents
+    .nullable()
+    .optional()
+    .describe("Money budget in cents, owner only."),
+  budgetMonthly: z.boolean().optional().describe("Reset budgets monthly."),
   note: z.string().max(2000).nullable().optional().describe("Project note."),
   name: z.string().trim().min(1).max(120).describe("Project name."),
   tier: z.enum(s.tier.enumValues).describe("Project tier."),
@@ -335,10 +342,16 @@ const create = defineOp({
         values.billable,
         values.budgetMinutes,
         values.hourlyRateCents,
+        values.budgetCents,
+        values.budgetMonthly,
       ].some((value) => value !== undefined)
     )
       requireEnabled(await readAreas(ctx.db), "time");
-    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
+    if (
+      values.hourlyRateCents !== undefined ||
+      values.budgetCents !== undefined
+    )
+      await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
     const parentProject = parent ? await validParent(ctx, parent) : null;
@@ -387,10 +400,16 @@ const update = defineOp({
         values.billable,
         values.budgetMinutes,
         values.hourlyRateCents,
+        values.budgetCents,
+        values.budgetMonthly,
       ].some((value) => value !== undefined)
     )
       requireEnabled(await readAreas(ctx.db), "time");
-    if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
+    if (
+      values.hourlyRateCents !== undefined ||
+      values.budgetCents !== undefined
+    )
+      await timeOwner(ctx);
     const project = await getProject(ctx, slug);
     if (newSlug && newSlug !== project.slug) {
       const [holder] = await ctx.db
@@ -587,7 +606,10 @@ const timelineAdd = defineOp({
   summary: "Add an entry to a project timeline.",
   kind: "write",
   positional: ["project", "title"],
-  input: z.strictObject(timelineFields),
+  input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
+    ...timelineFields,
+  }),
   handler: addTimeline,
 });
 const timelineList = defineOp({
@@ -1117,7 +1139,11 @@ const docCreate = defineOp({
   summary: "Create a page (an agent's page is a draft).",
   kind: "write",
   positional: ["slug", "title"],
-  input: z.strictObject({ slug, ...docFields }),
+  input: z.strictObject({
+    slug,
+    ...docFields,
+    idempotencyKey: idempotencyKey.optional(),
+  }),
   async handler(ctx, { project, parent, ...input }) {
     const settings = await getMemorySettings(ctx);
     checkDocPatch(ctx, input, settings);
