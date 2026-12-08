@@ -184,6 +184,38 @@ export async function planProjectReferences(
     target && `project:${target.slug}`,
   );
   await removePendingSuggestions(ctx, plan, deps.suggestions);
+  // Meetings stay; their filing follows the move or is cleared.
+  const projectIds = [...slugs.keys()];
+  const [meetings, series] = await Promise.all([
+    ctx.db.query.meeting.findMany({
+      where: inArray(s.meeting.projectId, projectIds),
+    }),
+    ctx.db.query.meetingSeries.findMany({
+      where: inArray(s.meetingSeries.projectId, projectIds),
+    }),
+  ]);
+  plan.add(
+    "moved",
+    target ? "meetings" : "meetings unfiled",
+    meetings.map(({ title }) => title),
+    async () => {
+      for (const meeting of meetings)
+        await ctx.audit.update("meeting", meeting, {
+          projectId: target?.id ?? null,
+        });
+    },
+  );
+  plan.add(
+    "moved",
+    target ? "meeting series" : "meeting series unfiled",
+    series.map(({ id }) => id),
+    async () => {
+      for (const row of series)
+        await ctx.audit.update("meeting_series", row, {
+          projectId: target?.id ?? null,
+        });
+    },
+  );
   if (target) {
     plan.add(
       "moved",
@@ -241,6 +273,23 @@ export async function planSourceReferences(
       ),
     }),
   ]);
+  const meetings = await ctx.db.query.meeting.findMany({
+    where: inArray(s.meeting.sourceId, sourceIds),
+  });
+  plan.add(
+    "moved",
+    "meetings detached from source",
+    meetings.map(({ title }) => title),
+    async () => {
+      for (const meeting of meetings) {
+        const current = await ctx.db.query.meeting.findFirst({
+          where: eq(s.meeting.id, meeting.id),
+        });
+        if (current)
+          await ctx.audit.update("meeting", current, { sourceId: null });
+      }
+    },
+  );
   plan.add(
     "moved",
     "ideas detached from source",

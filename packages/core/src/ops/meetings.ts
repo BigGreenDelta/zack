@@ -924,9 +924,11 @@ const submit = defineOp({
       .array(z.string().trim().min(1).max(160))
       .max(2)
       .describe("Open questions, German."),
-    tasks: extractionResultSchema.shape.tasks.describe(
-      "Tasks: title, assignee handle, dueOn and a verbatim quote from the meeting text as evidence.",
-    ),
+    tasks: extractionResultSchema.shape.tasks
+      .default([])
+      .describe(
+        "Tasks: title, assignee handle, dueOn and a verbatim quote from the meeting text as evidence. Empty when the meeting agreed on nothing.",
+      ),
   }),
   async handler(ctx, input) {
     const meeting = await visibleMeeting(ctx, input.id);

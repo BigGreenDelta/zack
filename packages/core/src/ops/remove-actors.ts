@@ -417,6 +417,14 @@ export async function actorHistory(
         eq(s.portfolioSuggestion.resolvedBy, id),
       ),
     }),
+    ctx.db.query.meetingConnection.findMany({
+      columns: { id: true },
+      where: eq(s.meetingConnection.createdBy, id),
+    }),
+    ctx.db.query.meetingSeries.findMany({
+      columns: { id: true },
+      where: eq(s.meetingSeries.filedBy, id),
+    }),
   ]);
   const [tasks, ...rest] = rows;
   const refs = [
@@ -450,6 +458,8 @@ export async function actorHistory(
     "portfolio_link",
     "request",
     "portfolio_suggestion",
+    "meeting_connection",
+    "meeting_series",
   ];
   return [
     {
@@ -549,6 +559,20 @@ async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
   plan.remove("push_subscription", devices, undefined, true);
   if (devices.length)
     plan.irreversible("Push devices must be registered again.");
+  // Their calendar copies only feed their own briefings.
+  const events = await ctx.db.query.calendarEvent.findMany({
+    where: eq(s.calendarEvent.actorId, actor.id),
+  });
+  plan.remove(
+    "inbox_item",
+    await ctx.db.query.inboxItem.findMany({
+      where: inArray(
+        s.inboxItem.calendarEventId,
+        events.map(({ id }) => id),
+      ),
+    }),
+  );
+  plan.remove("calendar_event", events, ({ title }) => title);
   if (slack) {
     plan.add("deleted", "Slack preferences", [actor.handle], () =>
       ctx.db.delete(s.slackMember).where(eq(s.slackMember.actorId, actor.id)),
