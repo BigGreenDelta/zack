@@ -1731,7 +1731,8 @@ fn entries_fold(state: &State) -> El {
     let page = b.open_page.as_ref().and_then(|r| r.as_ref().ok());
     let pending: &[TimeEntry] = page.map(|p| &p.entries[..]).unwrap_or(&[]);
     let selected: Vec<&TimeEntry> = pending.iter().filter(|e| b.selection.contains(&e.id)).collect();
-    let total: i64 = selected.iter().map(|e| e.amount_cents.unwrap_or(0)).sum();
+    // Hours only: money for a selection would be a sum made here, not the server's figure.
+    let selected_secs: i64 = selected.iter().map(|e| e.rounded_seconds).sum();
 
     // Offene Leistungen, by client and project
     let mut groups: Vec<((String, String), Vec<&TimeEntry>)> = Vec::new();
@@ -1757,7 +1758,6 @@ fn entries_fold(state: &State) -> El {
     let settings = state.time.settings.as_ref();
     for ((customer, project), list) in groups {
         let secs: i64 = list.iter().map(|e| e.rounded_seconds).sum();
-        let cents: i64 = list.iter().map(|e| e.amount_cents.unwrap_or(0)).sum();
         let rounding = list[0]
             .client
             .as_ref()
@@ -1793,7 +1793,7 @@ fn entries_fold(state: &State) -> El {
                     .w_full()
                     .flex_wrap()
                     .gap(8.0)
-                    .child(label(format!("{} Std. · {}", format_decimal_hours(secs), format_money(cents, Some(currency))), MONO, text_2()).grow(1.0))
+                    .child(label(format!("{} Std.", format_decimal_hours(secs)), MONO, text_2()).grow(1.0))
                     .child(label(rounding_text, META, text_2())),
             )
             .child(checkbox(
@@ -1912,7 +1912,7 @@ fn entries_fold(state: &State) -> El {
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], line())
                 .child(label(format!("{} ausgewählt", selected.len()), META, text_2()).grow(1.0))
-                .child(label(format_money(total, Some(currency)), MONO, text_1())),
+                .child(label(format!("{} Std.", format_decimal_hours(selected_secs)), MONO, text_1())),
         )
         .child(
             input(&b.invoice_ref, "billing-ref-input", "Rechnungsnummer", "z. B. RE-2026-042")
@@ -2117,12 +2117,6 @@ fn past_invoices(state: &State) -> El {
 }
 
 pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -> El {
-    let currency = state
-        .time
-        .settings
-        .as_ref()
-        .map(|s| s.currency.as_str())
-        .unwrap_or("EUR");
     let word = if conf.ids.len() == 1 { "Leistung" } else { "Leistungen" };
     let body = col()
         .w_full()
@@ -2130,13 +2124,22 @@ pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -
         .child(
             label(
                 format!(
-                    "{} {word} · {} · Rechnung {}",
+                    "{}: {} {word} · {} Std. · Rechnung {}",
+                    conf.client,
                     conf.ids.len(),
-                    format_money(conf.total_cents, Some(currency)),
+                    format_decimal_hours(conf.rounded_seconds),
                     conf.r#ref
                 ),
                 BODY,
-                text_2(),
+                text_1(),
+            )
+            .wrap(),
+        )
+        .child(
+            label(
+                "Den Betrag rechnet Zack beim Markieren; er steht danach unter „Abgerechnete Zeiten“.",
+                META,
+                text_3(),
             )
             .wrap(),
         )
