@@ -668,7 +668,9 @@ function Palette({ close }: { close: () => void }) {
               ? ["historie", "aktivität", "änderungen", "log", "history"]
               : item.to === "/backlog"
                 ? ["später", "parken"]
-                : undefined,
+                : item.to === "/schluessel"
+                  ? ["keys", "api", "token", "passwort", "env", "geheim"]
+                  : undefined,
         category: "destination",
         icon: <item.icon size={14} />,
         shortcut: item.shortcut,

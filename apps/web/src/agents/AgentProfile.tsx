@@ -31,6 +31,7 @@ function AgentActionPolicy({
   preset: NonNullable<Actor["autonomyPreset"]>;
 }) {
   const runner = useAreaOn("runner");
+  const keys = useAreaOn("keys");
   const client = useQueryClient();
   const save = useMutation({
     mutationFn: (
@@ -80,6 +81,13 @@ function AgentActionPolicy({
             </select>
           </label>
         ))}
+      {keys && (
+        <p className="text-meta text-text-3">
+          Schlüssel: Dieser Agent fragt für jeden Schlüssel, du gibst ihn in der
+          Inbox frei. Mit „Nie“ bei den sonstigen Schritten fragt er gar nicht
+          erst.
+        </p>
+      )}
       {save.isError && (
         <p role="alert">Aktionsregel konnte nicht gespeichert werden.</p>
       )}

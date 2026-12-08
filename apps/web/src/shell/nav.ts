@@ -10,6 +10,7 @@ import {
   IconFolder,
   IconHistory,
   IconInbox,
+  IconKey,
   IconPin,
   IconSpark,
   IconTeam,
@@ -64,6 +65,7 @@ export const navGroups: NavGroup[] = [
       { to: "/wiki", label: "Wiki", icon: IconWiki, shortcut: "nav.wiki", hint: terms.wiki },
       { to: "/verlauf", label: "Verlauf", icon: IconHistory, shortcut: "nav.verlauf", hint: terms.verlauf },
       { to: "/agents", label: "Agents", icon: IconSpark, shortcut: "nav.agents", hint: terms.agents },
+      { to: "/schluessel", label: "Schlüssel", icon: IconKey, hint: terms.schluessel },
     ],
   },
 ];

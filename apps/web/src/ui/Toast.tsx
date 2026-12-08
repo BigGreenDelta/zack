@@ -40,6 +40,16 @@ export function takePanel() {
     notify();
   };
 }
+/** A modal dialog is open: on a phone, where it rises from the bottom, toasts move to the top. */
+let modalOpen = 0;
+export function takeModal() {
+  modalOpen += 1;
+  notify();
+  return () => {
+    modalOpen -= 1;
+    notify();
+  };
+}
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -78,6 +88,11 @@ export function Toaster() {
     () => bottomTaken > 0,
     () => false,
   );
+  const modal = useSyncExternalStore(
+    subscribe,
+    () => modalOpen > 0,
+    () => false,
+  );
 
   useEffect(() => {
     if (prevPath.current === pathname) return;
@@ -87,7 +102,7 @@ export function Toaster() {
     newestUndo = undefined;
   }, [pathname]);
 
-  const topOnPhone = phone && docked;
+  const topOnPhone = phone && (docked || modal);
   return (
     <SonnerToaster
       position={

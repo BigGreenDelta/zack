@@ -1,0 +1,362 @@
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  type ClipboardEvent,
+  type FormEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { errorText, op } from "../lib/api";
+import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
+import { Dialog } from "../ui/Dialog";
+import { field, FieldMessage, Input } from "../ui/Input";
+import { toast } from "../ui/Toast";
+import {
+  bundleSlug,
+  type EnvBlock,
+  isEnvBlock,
+  keyName,
+  normalizeName,
+  parseEnvBlock,
+} from "./env";
+import { bundleLabel, listNames, type Overview } from "./model";
+
+const NEW = "\u0000new";
+
+/**
+ * Adding keys: a name and a masked value, or a pasted .env block that shows
+ * the names it found (never the values). Names that exist already are
+ * listed as such and left alone unless their value should be replaced.
+ */
+export function AddKeys({
+  open,
+  onOpenChange,
+  overview,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  overview: Overview;
+  onSaved: (name: string | null, bundle: string) => void;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Schlüssel hinzufügen"
+      description="Name und Wert. Eine ganze .env-Datei kannst du auch einfügen."
+    >
+      {open && (
+        <Form
+          overview={overview}
+          onDone={(name, bundle) => {
+            onOpenChange(false);
+            onSaved(name, bundle);
+          }}
+        />
+      )}
+    </Dialog>
+  );
+}
+
+function Form({
+  overview,
+  onDone,
+}: {
+  overview: Overview;
+  onDone: (name: string | null, bundle: string) => void;
+}) {
+  const client = useQueryClient();
+  const own = overview.bundles.filter((b) => b.mine && !b.personal);
+  const personal = overview.bundles.find((b) => b.mine && b.personal);
+  const [name, setName] = useState("");
+  const [hasValue, setHasValue] = useState(false);
+  const [target, setTarget] = useState("");
+  const [fresh, setFresh] = useState({ name: "", purpose: "" });
+  const [block, setBlock] = useState<EnvBlock | null>(null);
+  const [replace, setReplace] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const value = useRef<HTMLInputElement>(null);
+  // Values of a pasted block wait here for the one save; never in state.
+  const pasted = useRef<Map<string, string>>(new Map());
+  useEffect(() => () => pasted.current.clear(), []);
+
+  // Where each name lives already, among the bundles I can see.
+  const holder = (key: string) =>
+    overview.bundles.find((b) => b.keys.some((k) => k.name === key));
+  const holderOf = holder(name);
+
+  const onPaste = (event: ClipboardEvent<HTMLInputElement>, from: "name" | "value") => {
+    const text = event.clipboardData.getData("text");
+    const multi = /\n/.test(text.trim());
+    if (!(multi || (from === "name" && isEnvBlock(text)))) return;
+    const parsed = parseEnvBlock(text);
+    if (!parsed.entries.length && !parsed.invalid.length) return;
+    event.preventDefault();
+    pasted.current = new Map(parsed.entries.map((e) => [e.name, e.value]));
+    setBlock({
+      entries: parsed.entries.map((e) => ({ name: e.name, value: "" })),
+      invalid: parsed.invalid,
+    });
+    setReplace([]);
+    setError(null);
+  };
+
+  const bundleName = async () => {
+    if (target !== NEW) return target || undefined;
+    const slug = bundleSlug(fresh.name);
+    if (!slug) throw new Error("Gib der neuen Sammlung einen Namen.");
+    return slug;
+  };
+  const createBundle = async (slug: string, names: string[]) => {
+    await op("key.create", {
+      bundle: slug,
+      purpose: fresh.purpose.trim() || fresh.name.trim(),
+      variables: names,
+    });
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const bundle = await bundleName();
+      if (block) {
+        const fresh = block.entries.filter((e) => !holder(e.name));
+        const replaced = block.entries.filter(
+          (e) => holder(e.name) && replace.includes(e.name),
+        );
+        const entries = (list: { name: string }[]) =>
+          list.map((e) => ({
+            name: e.name,
+            credential: pasted.current.get(e.name) ?? "",
+          }));
+        if (!fresh.length && !replaced.length)
+          throw new Error("Es gibt nichts Neues zu speichern.");
+        if (bundle && target === NEW && fresh.length)
+          await createBundle(
+            bundle,
+            fresh.map((e) => e.name),
+          );
+        if (fresh.length)
+          await op("key.import", { entries: entries(fresh), bundle });
+        // Existing names stay where they are; only their value changes.
+        if (replaced.length)
+          await op("key.import", {
+            entries: entries(replaced),
+            overwrite: true,
+          });
+        pasted.current.clear();
+        toast(
+          `${listNames([...fresh, ...replaced].map((e) => e.name))} gespeichert.`,
+        );
+        await client.invalidateQueries({ queryKey: ["op"] });
+        onDone(null, bundle ?? personal?.name ?? "");
+        return;
+      }
+      const key = normalizeName(name);
+      const input = value.current;
+      if (!keyName.test(key))
+        throw new Error(
+          "Der Name braucht Großbuchstaben, Ziffern oder _, zum Beispiel OPENAI_API_KEY.",
+        );
+      if (!input?.value) throw new Error("Füg den Wert ein.");
+      if (holderOf)
+        throw new Error(
+          `${key} gibt es schon in ${bundleLabel(holderOf)}. Öffne ihn dort, um den Wert zu wechseln.`,
+        );
+      if (bundle && target === NEW) await createBundle(bundle, [key]);
+      // Straight from the masked field to the server, never into React state.
+      await op("key.set", { name: key, bundle, credential: input.value });
+      input.value = "";
+      toast(`${key} gespeichert.`);
+      await client.invalidateQueries({ queryKey: ["op"] });
+      onDone(key, bundle ?? personal?.name ?? "");
+    } catch (failure) {
+      setError(
+        failure instanceof Error && !("code" in failure)
+          ? failure.message
+          : errorText(failure),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const ready = block
+    ? block.entries.some((e) => !holder(e.name) || replace.includes(e.name))
+    : !!name.trim() && hasValue;
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-4 px-6 pt-4 pb-6">
+      {block ? (
+        <div className="flex flex-col gap-2">
+          <p className="text-body text-text-2">
+            {block.entries.length === 1
+              ? "1 Name gefunden."
+              : `${block.entries.length} Namen gefunden.`}{" "}
+            Die Werte bleiben verdeckt.
+          </p>
+          <ul className="well flex max-h-[40vh] flex-col overflow-y-auto rounded-[14px] px-3.5 py-1.5">
+            {block.entries.map((entry) => {
+              const at = holder(entry.name);
+              return (
+                <li
+                  key={entry.name}
+                  className="flex min-h-10 items-center gap-3 border-b border-line py-1 last:border-0 max-sm:flex-wrap"
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono text-[13.5px] text-text">
+                    {entry.name}
+                  </span>
+                  {at ? (
+                    <label className="flex shrink-0 items-center gap-2 text-meta text-text-2 max-sm:basis-full">
+                      <input
+                        type="checkbox"
+                        className="size-[18px] accent-[var(--color-strom)]"
+                        checked={replace.includes(entry.name)}
+                        onChange={(event) =>
+                          setReplace((current) =>
+                            event.target.checked
+                              ? [...current, entry.name]
+                              : current.filter((n) => n !== entry.name),
+                          )
+                        }
+                      />
+                      gibt es schon in {bundleLabel(at)} · Wert ersetzen
+                    </label>
+                  ) : (
+                    <span className="shrink-0 text-meta text-minze">neu</span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {block.invalid.length > 0 && (
+            <p className="text-meta text-text-3">
+              Übersprungen: {block.invalid.join(", ")}. Namen bestehen aus
+              Großbuchstaben, Ziffern und _.
+            </p>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={() => {
+              pasted.current.clear();
+              setBlock(null);
+            }}
+          >
+            Doch nur einen Schlüssel
+          </Button>
+        </div>
+      ) : (
+        <>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-meta font-medium text-text-2">Name</span>
+            <Input
+              autoFocus
+              value={name}
+              maxLength={80}
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="characters"
+              placeholder="OPENAI_API_KEY"
+              onPaste={(event) => onPaste(event, "name")}
+              onChange={(event) => {
+                setName(event.target.value);
+                setError(null);
+              }}
+              onBlur={() => setName((current) => normalizeName(current))}
+              className="font-mono text-[14px] pointer-coarse:text-base"
+            />
+            {holderOf && (
+              <span className="text-meta text-text-3">
+                {normalizeName(name)} gibt es schon in {bundleLabel(holderOf)}.
+              </span>
+            )}
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-meta font-medium text-text-2">Wert</span>
+            <Input
+              ref={value}
+              type="password"
+              autoComplete="new-password"
+              spellCheck={false}
+              maxLength={8192}
+              placeholder="Einfügen"
+              onPaste={(event) => onPaste(event, "value")}
+              onChange={(event) => {
+                setHasValue(!!event.target.value);
+                setError(null);
+              }}
+              className="font-mono text-[14px] pointer-coarse:text-base"
+            />
+          </label>
+        </>
+      )}
+      <label className="flex flex-col gap-1.5">
+        <span className="text-meta font-medium text-text-2">Wo</span>
+        <select
+          className={cx(field, "select-field h-11")}
+          value={target}
+          onChange={(event) => setTarget(event.target.value)}
+        >
+          <option value="">Nur für dich</option>
+          {own.map((b) => (
+            <option key={b.name} value={b.name}>
+              Sammlung {b.name}
+            </option>
+          ))}
+          <option value={NEW}>Neue Sammlung für das Team …</option>
+        </select>
+        <span className="text-meta text-text-3">
+          {target === ""
+            ? "Nur du siehst ihn. Teilen kannst du ihn später."
+            : target === NEW
+              ? "Eine Sammlung teilst du mit Personen, Rollen oder Gruppen."
+              : `Nutzen dürfen, wer Zugriff auf ${target} hat.`}
+        </span>
+      </label>
+      {target === NEW && (
+        <div className="flex gap-2 max-sm:flex-col">
+          <Input
+            value={fresh.name}
+            maxLength={60}
+            placeholder="Name, z. B. Staging"
+            aria-label="Name der neuen Sammlung"
+            onChange={(event) =>
+              setFresh((f) => ({ ...f, name: event.target.value }))
+            }
+            className="pointer-coarse:text-base sm:max-w-[40%]"
+          />
+          <Input
+            value={fresh.purpose}
+            maxLength={160}
+            placeholder="Wofür, z. B. Sprach- und Suchtests"
+            aria-label="Wofür die Sammlung ist"
+            onChange={(event) =>
+              setFresh((f) => ({ ...f, purpose: event.target.value }))
+            }
+            className="min-w-0 flex-1 pointer-coarse:text-base"
+          />
+        </div>
+      )}
+      <FieldMessage>{error}</FieldMessage>
+      <div className="flex justify-end">
+        <Button type="submit" variant="primary" disabled={!ready || busy}>
+          {block
+            ? `${
+                block.entries.filter(
+                  (e) => !holder(e.name) || replace.includes(e.name),
+                ).length
+              } speichern`
+            : "Speichern"}
+        </Button>
+      </div>
+    </form>
+  );
+}

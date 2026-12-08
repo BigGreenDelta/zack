@@ -125,6 +125,7 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       ? ({ slug: row.slug, name: str(row.name) } as Project)
       : undefined);
 
+  if (event.keys) return describeKey(event, event.keys, lookup);
   if (
     event.entity === "workspace_area" &&
     typeof row.area === "string" &&
@@ -613,4 +614,118 @@ export function fieldChange(
     after: show(after[field]),
     long: field === "body",
   };
+}
+
+type KeyFacts = NonNullable<HistoryEvent["keys"]>;
+
+const clock = new Intl.DateTimeFormat("de-DE", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "Europe/Berlin",
+});
+const pgTime = (at: string) =>
+  new Date(at.replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00"));
+
+function names(list: string[]) {
+  if (list.length < 2) return list.join("") || "einen Schlüssel";
+  return `${list.slice(0, -1).join(", ")} und ${list.at(-1)}`;
+}
+
+/**
+ * Key events in words: "hat SPEECH_KEY für @funke bis 20:39 freigegeben".
+ * Names come from the server's facts about the event, never values.
+ */
+function describeKey(
+  event: HistoryEvent,
+  facts: KeyFacts,
+  lookup: Lookup,
+): Description {
+  const keys = names(facts.names);
+  const bundle = facts.bundle?.startsWith("personal-")
+    ? "deine eigenen Schlüssel"
+    : facts.bundle
+      ? `„${facts.bundle}“`
+      : "eine Sammlung";
+  const to = facts.to ? lookup.actor(facts.to) : undefined;
+  const whom = to ? (to.kind === "agent" ? `@${to.handle}` : to.name) : "";
+  const subject = (entry: string) => {
+    if (entry === "role:member") return "allen Mitgliedern";
+    if (entry === "role:owner") return "der Workspace-Leitung";
+    if (entry.startsWith("group:")) return `der Gruppe ${entry.slice(6)}`;
+    const person = lookup.actor(entry);
+    return person ? person.name : "jemandem";
+  };
+  const after = event.after as Snapshot | null;
+  const until = facts.until ? ` bis ${clock.format(pgTime(facts.until))}` : "";
+  if (facts.action === "attempt")
+    return { text: "hat versucht, einen Schlüssel abzurufen" };
+  switch (event.op) {
+    case "key.create":
+      return { text: `hat die Sammlung ${bundle} angelegt` };
+    case "key.update":
+      return { text: `hat die Sammlung ${bundle} geändert` };
+    case "key.archive":
+      return { text: `hat die Sammlung ${bundle} archiviert` };
+    case "key.set":
+      return {
+        text:
+          typeof after?.version === "number" && after.version > 1
+            ? `hat einen neuen Wert für ${keys} gespeichert`
+            : `hat ${keys} gespeichert`,
+      };
+    case "key.import":
+      return { text: `hat ${keys} gespeichert` };
+    case "key.restore":
+      return { text: `hat einen früheren Wert von ${keys} zurückgeholt` };
+    case "key.erase":
+      return { text: `hat ${keys} gelöscht` };
+    case "key.move":
+      return { text: `hat ${keys} verschoben` };
+    case "key.grant":
+      return {
+        text: `hat ${facts.granted.map(subject).join(", ") || "jemandem"} Zugriff auf ${bundle} gegeben`,
+      };
+    case "key.revoke":
+      return {
+        text: `hat ${facts.revoked.map(subject).join(", ") || "jemandem"} den Zugriff auf ${bundle} entzogen`,
+      };
+    case "key.rule":
+      return { text: `hat eine Regel für ${bundle} gesetzt` };
+    case "key.group":
+      return { text: "hat eine Schlüssel-Gruppe geändert" };
+    case "key.request":
+      return { text: `hat ${keys} angefragt` };
+    case "key.end":
+      return { text: `hat die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} beendet` };
+    case "key.reveal":
+      return {
+        text:
+          facts.action === "copy" ? `hat ${keys} kopiert` : `hat ${keys} angezeigt`,
+      };
+    case "key.fetch":
+      return { text: `hat ${keys} abgerufen` };
+    case "key.rewrap":
+      return { text: "hat die Schlüssel neu verschlüsselt" };
+    case "key.ssh-register":
+      return { text: "hat einen SSH-Schlüssel hinterlegt" };
+    case "request.answer": {
+      const answered = (event.after ?? {}) as Snapshot;
+      const selections = Array.isArray(answered.selections)
+        ? answered.selections
+        : [];
+      if (answered.verdict !== "yes" || !selections.length)
+        return {
+          text: `hat die Anfrage${whom ? ` von ${whom}` : ""} nach ${keys} abgelehnt`,
+        };
+      return {
+        text: `hat ${names(selections.map(String))}${whom ? ` für ${whom}` : ""}${until} freigegeben`,
+      };
+    }
+    case "sweep":
+      return {
+        text: `Die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} ist abgelaufen`,
+      };
+    default:
+      return { text: `hat ${keys} geändert` };
+  }
 }

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { cx } from "../ui/cx";
 
 export function Toggle({
@@ -8,16 +9,19 @@ export function Toggle({
   disabled,
   busy,
   onChange,
+  after,
 }: {
   label: string;
   hint: string;
   checked: boolean;
   detail?: string;
+  /** Shown under the row, outside the label (a link to what was switched on). */
+  after?: ReactNode;
   disabled?: boolean;
   busy?: boolean;
   onChange: (value: boolean) => void;
 }) {
-  return (
+  const row = (
     <label className="flex min-h-12 cursor-default items-center gap-4 rounded-control py-1.5">
       <span className="min-w-0 flex-1">
         <span className="block text-body font-medium text-text">{label}</span>
@@ -60,5 +64,13 @@ export function Toggle({
         />
       </span>
     </label>
+  );
+  return after ? (
+    <div>
+      {row}
+      {after}
+    </div>
+  ) : (
+    row
   );
 }

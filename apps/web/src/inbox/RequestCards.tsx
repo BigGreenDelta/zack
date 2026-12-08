@@ -9,6 +9,7 @@ import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
+import { KeyReviewCard } from "./KeyReview";
 import type { InboxItem } from "./model";
 
 type Request = OpOutput<"request.list">["requests"][number];
@@ -385,15 +386,23 @@ function RequestResponse({ row }: { row: Request }) {
   return <QuestionReply row={row} />;
 }
 
-function RequestCard({ row }: { row: Request }) {
+function RequestCard({ row, first }: { row: Request; first: boolean }) {
   const openTask = useOpenTask();
+  const me = useMe();
   const task = row.task;
   const question = row.question;
+  const review = row.approval?.review;
+  if (review?.card)
+    return (
+      <KeyReviewCard row={row} review={{ ...review, card: review.card }} first={first} />
+    );
   return (
     <article className="glass-tile my-3 grid gap-3 rounded-[22px] p-4 wrap-anywhere">
       <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-text-2">
         <span>
-          @{row.from} · {fullDate(row.createdAt)}
+          {/* A note Zack leaves for me names no sender. */}
+          {row.from === me.handle ? "" : `@${row.from} · `}
+          {fullDate(row.createdAt)}
         </span>
         {task !== null && (
           <Button size="sm" onClick={() => openTask(task)}>
@@ -408,6 +417,9 @@ function RequestCard({ row }: { row: Request }) {
       </h2>
       <div className="grid gap-1 text-text-2">
         {!row.approval && question.activity && <p>{question.activity}</p>}
+        {row.action && question.reason && (
+          <p className="text-meta">{question.reason}</p>
+        )}
         {!row.approval && question.blocker && <p>{question.blocker}</p>}
       </div>
       {row.handoff && (
@@ -528,7 +540,11 @@ export function RequestCards({
         <p className="my-4 text-text-2">Anfrage nicht verfügbar.</p>
       )}
       {rows.map((row) => (
-        <RequestCard key={row.id} row={row} />
+        <RequestCard
+          key={row.id}
+          row={row}
+          first={row === rows.find((r) => r.approval?.review?.card)}
+        />
       ))}
     </>
   );
