@@ -103,10 +103,16 @@ type PaletteEntry = {
   onSelect: () => void;
 };
 
-function ItemRow({ entry }: { entry: PaletteEntry }) {
+function ItemRow({
+  entry,
+  value,
+}: {
+  entry: PaletteEntry;
+  value: PaletteEntry["id"];
+}) {
   return (
     <Command.Item
-      value={entry.id}
+      value={value}
       onSelect={entry.onSelect}
       className={cx(
         "group/item flex h-[42px] items-center gap-3 rounded-[12px] px-3.5 text-[14.5px] font-medium text-text outline-none select-none data-[selected=true]:bg-[linear-gradient(180deg,rgb(140_175_255/0.24),rgb(111_157_255/0.12))] data-[selected=true]:shadow-[inset_0_0_0_1px_rgb(150_185_255/0.34),inset_0_1px_0_rgb(255_255_255/0.2)] pointer-coarse:h-12",
@@ -375,7 +381,7 @@ function Palette({ close }: { close: () => void }) {
           } else {
             pushVerb({
               id: "verb:block",
-              label: "Blockieren …",
+              label: "Blocker setzen …",
               keywords: ["blocker", "blockiert", "wartet", "block"],
               icon: <IconBlock size={14} />,
               onSelect: run(() => {
@@ -833,7 +839,7 @@ function Palette({ close }: { close: () => void }) {
         id: "action:transcript",
         groupId: "actions",
         groupLabel: "Aktionen",
-        label: "Transkript / Audio ablegen",
+        label: "Transkript hier ablegen",
         keywords: ["meeting", "protokoll", "datei", "sprachnotiz", "audio"],
         category: "action",
         icon: <IconTranscript size={14} />,
@@ -1213,7 +1219,7 @@ function Palette({ close }: { close: () => void }) {
             )}
           >
             {section.items.map((entry) => (
-              <ItemRow key={entry.id} entry={entry} />
+              <ItemRow key={entry.id} entry={entry} value={entry.id} />
             ))}
           </Command.Group>
         ))}
