@@ -9,13 +9,7 @@ export {
   FakeExtractor,
   registerExtractor,
 } from "./ai/index.ts";
-export type { MemoryAssistant } from "./ai/memory.ts";
-export {
-  createMemoryAssistant,
-  estimateMemoryCostCents,
-  FakeMemoryAssistant,
-  registerMemoryAssistant,
-} from "./ai/memory.ts";
+export type { MemoryModel } from "./ai/memory.ts";
 export type {
   Envelope,
   ErrorCode,

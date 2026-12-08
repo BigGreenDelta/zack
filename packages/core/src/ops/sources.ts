@@ -25,6 +25,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
   body,
@@ -51,9 +52,6 @@ import {
 
 type Source = typeof s.source.$inferSelect;
 const openStates = ["draft", "backlog", "todo", "doing", "review"] as const;
-const systemHandle = "zack-ki";
-const systemName = "Zack KI";
-const aiIdentity = sql`(${s.actor.kind} = 'agent' and ${s.actor.name} = ${systemName} and ${s.actor.ownerId} is null)`;
 const activeJobs = new Set<string>();
 
 /** The agent turn a source was ingested for: its drafts become that turn's buttons. */
@@ -266,25 +264,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           }
         let aiActor: { id: string } | undefined;
         if (drafts.length || ideaDrafts.length || suggestedWins.size) {
-          [aiActor] = await db
-            .select({ id: s.actor.id })
-            .from(s.actor)
-            .where(aiIdentity)
-            .limit(1);
-          if (!aiActor) {
-            const [existing] = await db
-              .select({ id: s.actor.id })
-              .from(s.actor)
-              .where(eq(s.actor.handle, systemHandle));
-            aiActor = await audit.insert("actor", {
-              handle: existing
-                ? `${systemHandle}-${randomUUID()}`
-                : systemHandle,
-              name: systemName,
-              kind: "agent",
-            });
-          }
-          await audit.flush("KI-Autor eingerichtet.");
+          aiActor = await ensureAiActor(db, audit);
         }
         for (const win of suggestedWins.values()) {
           const project =
