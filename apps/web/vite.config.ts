@@ -56,7 +56,7 @@ export default defineConfig({
             /^[a-z][a-z0-9-]*\.md$/.test(file),
           );
           await Promise.all([
-            ...[...guides, "integrations", "agents/skill"].map((file) =>
+            ...[...guides, "integrations", "agents"].map((file) =>
               cp(resolve(sourceDocs, file), resolve(docs, file), {
                 recursive: true,
               }),
