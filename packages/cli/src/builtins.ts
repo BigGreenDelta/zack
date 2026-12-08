@@ -1,3 +1,5 @@
+import type { ManifestEntry } from "@zack/core/contract";
+
 export const builtins = {
   hook: {
     usage: "hook install | hook remove",
@@ -15,9 +17,10 @@ export const builtins = {
     example: "zack doctor --json",
   },
   skills: {
-    usage: "skills install|update|remove [--client claude-code|codex|cursor]",
+    usage:
+      "skills install|update|uninstall|remove|list|doctor [--client claude-code|codex|cursor|gemini] [--all] [--only <names>] [--list] [--hooks] [--dry-run]",
     summary:
-      "Manage Zack's agent skill in supported clients' home directories.",
+      "Manage Zack's bundled agent skills and optional session-start hooks.",
     example: "zack skills install",
   },
   commands: {
@@ -111,4 +114,35 @@ export function isBuiltin(
       action.startsWith("-") ||
       isFileTransfer(action))
   );
+}
+
+export function availableBuiltins(manifest: ManifestEntry[]) {
+  const has = (name: string) => manifest.some((op) => op.name === name);
+  const items: Record<string, (typeof builtins)[keyof typeof builtins]> = {
+    ...builtins,
+  };
+  if (!has("run.list")) delete items.work;
+  if (!has("worker.list")) delete items.runner;
+  const imports = [
+    ...(has("doc.create") ? ["outline"] : []),
+    ...(has("time.import") ? ["clockify"] : []),
+  ];
+  if (!imports.length) delete items.import;
+  else if (imports.length === 1) {
+    items.import =
+      imports[0] === "outline"
+        ? {
+            usage:
+              "import outline <export.zip|dir> [--project-map file] [--dry-run] [--json]",
+            summary: "Import Outline documents.",
+            example: "zack import outline export.zip --dry-run",
+          }
+        : {
+            usage:
+              "import clockify --fetch-to <dir> | <dir> [--map file] [--dry-run] [--json]",
+            summary: "Import Clockify time.",
+            example: "zack import clockify export --dry-run",
+          };
+  }
+  return { items, imports };
 }

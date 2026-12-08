@@ -7,6 +7,7 @@ import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
+import { useAreaOn, usePlaceVisible } from "../shell/areas";
 import { useProjects } from "../shell/data";
 import { allNav } from "../shell/nav";
 import { toggleRail } from "../shell/Rail";
@@ -114,6 +115,10 @@ export function CommandPalette() {
 function Palette({ close }: { close: () => void }) {
   const shell = useShell();
   const timer = useTimer();
+  const visible = usePlaceVisible();
+  const ideas = useAreaOn("ideas");
+  const asse = useAreaOn("asse");
+  const wiki = useAreaOn("wiki");
   const projects = useProjects();
   const navigate = useNavigate();
   const signOut = useSignOut();
@@ -376,7 +381,7 @@ function Palette({ close }: { close: () => void }) {
                 ))}
               </Command.Group>
             )}
-            {results.assets.length + results.wins.length > 0 && (
+            {asse && results.assets.length + results.wins.length > 0 && (
               <Command.Group heading="Asse" className={group}>
                 {results.assets.map((asset) => (
                   <Item
@@ -412,7 +417,7 @@ function Palette({ close }: { close: () => void }) {
                 ))}
               </Command.Group>
             )}
-            {results.docs.length > 0 && (
+            {wiki && results.docs.length > 0 && (
               <Command.Group heading="Wiki" className={group}>
                 {results.docs.map((doc) => (
                   <Item
@@ -484,23 +489,27 @@ function Palette({ close }: { close: () => void }) {
           >
             Neue Aufgabe
           </Item>
-          <Item
-            value="Idee festhalten"
-            keywords={["ideen", "ideenboerse", "brainstorm", "funke"]}
-            icon={<IconBulb size={14} />}
-            shortcut="idea.new"
-            onSelect={run(openQuickIdea)}
-          >
-            Idee festhalten
-          </Item>
-          <Item
-            value="Erfolg festhalten"
-            keywords={["Asse", "Lob", "Anhaltspunkt"]}
-            icon={<IconFlag size={14} />}
-            onSelect={run(() => shell.setWinCaptureOpen(true))}
-          >
-            Erfolg festhalten
-          </Item>
+          {ideas && (
+            <Item
+              value="Idee festhalten"
+              keywords={["ideen", "ideenboerse", "brainstorm", "funke"]}
+              icon={<IconBulb size={14} />}
+              shortcut="idea.new"
+              onSelect={run(openQuickIdea)}
+            >
+              Idee festhalten
+            </Item>
+          )}
+          {asse && (
+            <Item
+              value="Erfolg festhalten"
+              keywords={["Asse", "Lob", "Anhaltspunkt"]}
+              icon={<IconFlag size={14} />}
+              onSelect={run(() => shell.setWinCaptureOpen(true))}
+            >
+              Erfolg festhalten
+            </Item>
+          )}
           <Item
             value="Neues Projekt"
             icon={<IconFolder size={14} />}
@@ -510,15 +519,17 @@ function Palette({ close }: { close: () => void }) {
           >
             Neues Projekt
           </Item>
-          <Item
-            value="Neues Dokument"
-            icon={<IconWiki size={14} />}
-            onSelect={run(
-              () => void navigate({ to: "/wiki", search: { neu: true } }),
-            )}
-          >
-            Neues Dokument
-          </Item>
+          {wiki && (
+            <Item
+              value="Neue Seite im Wiki"
+              icon={<IconWiki size={14} />}
+              onSelect={run(
+                () => void navigate({ to: "/wiki", search: { neu: true } }),
+              )}
+            >
+              Neue Seite im Wiki
+            </Item>
+          )}
           <Item
             value="Neuer Agent"
             icon={<IconUser size={14} />}
@@ -558,17 +569,19 @@ function Palette({ close }: { close: () => void }) {
         </Command.Group>
 
         <Command.Group heading="Gehe zu" className={group}>
-          {allNav.map((item) => (
-            <Item
-              key={item.to}
-              value={`Gehe zu ${item.label}`}
-              icon={<item.icon size={14} />}
-              shortcut={item.shortcut}
-              onSelect={run(() => void navigate({ to: item.to }))}
-            >
-              {item.label}
-            </Item>
-          ))}
+          {allNav
+            .filter((item) => visible(item.to))
+            .map((item) => (
+              <Item
+                key={item.to}
+                value={`Gehe zu ${item.label}`}
+                icon={<item.icon size={14} />}
+                shortcut={item.shortcut}
+                onSelect={run(() => void navigate({ to: item.to }))}
+              >
+                {item.label}
+              </Item>
+            ))}
           {alleViews.map((view) => {
             const id = `alle.${view}` as const;
             return (

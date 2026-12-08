@@ -1,0 +1,165 @@
+export const areaIds = [
+  "time",
+  "ideas",
+  "asse",
+  "wiki",
+  "runner",
+  "slack",
+  "privat",
+  "meetings",
+  "hub",
+  "profile",
+] as const;
+export const defaultAreaIds = ["wiki", "runner"] as const;
+export const areaReviewAction = "review-areas";
+
+export type Area = (typeof areaIds)[number];
+export type AreaState = Record<Area, boolean>;
+
+export const areaDefinitions = {
+  time: {
+    name: "Zeit",
+    description: "Erfasst Arbeitszeit und bereitet die Abrechnung vor.",
+    hides: "Timer, Stundenzettel, Berichte und Abrechnung werden ausgeblendet.",
+  },
+  ideas: {
+    name: "Ideen",
+    description: "Sammelt, bewertet und erprobt Ideen im Team.",
+    hides:
+      "Ideen, Abstimmungen, Experimente und Erinnerungen werden ausgeblendet.",
+  },
+  asse: {
+    name: "Asse",
+    description: "Zeigt, was die Firma aufgebaut hat.",
+    hides: "Landkarte, Asse und Wins werden ausgeblendet.",
+  },
+  wiki: {
+    name: "Wiki",
+    description: "Hält das Wissen des Teams in gemeinsamen Dokumenten fest.",
+    hides: "Dokumente, Wiki-Suche und Projektverweise werden ausgeblendet.",
+  },
+  runner: {
+    name: "Agent-Ausführung",
+    description: "Lässt verbundene Agenten Aufgaben automatisch übernehmen.",
+    hides: "Ausführungen werden ausgeblendet und neue Starts gesperrt.",
+  },
+  slack: {
+    name: "Slack",
+    description: "Verbindet Slack mit Aufgaben, Inbox und dem Zack-Agenten.",
+    hides:
+      "Der Slack-Agent, Slack-Nachrichten und Zusammenfassungen pausieren.",
+  },
+  privat: {
+    name: "Privat",
+    description: "Hält persönliche Arbeit im eigenen Bereich.",
+    hides: "Persönliche Ansichten werden ausgeblendet.",
+  },
+  meetings: {
+    name: "Meetings",
+    description: "Übernimmt Besprechungen und ihre Ergebnisse.",
+    hides: "Automatische Übernahme und Besprechungsansichten pausieren.",
+  },
+  hub: {
+    name: "Hub",
+    description: "Verbindet externe Dienste mit Zack.",
+    hides: "Verbundene Dienste stehen in Zack nicht zur Verfügung.",
+  },
+  profile: {
+    name: "Profil und Bibliothek",
+    description: "Teilt Arbeitspräferenzen und Vorlagen mit Agents.",
+    hides: "Profile und Vorlagen werden ausgeblendet.",
+  },
+} satisfies Record<Area, { name: string; description: string; hides: string }>;
+
+export function disabledAreaMessage(area: Area) {
+  return `${areaDefinitions[area].name} ist in diesem Workspace ausgeschaltet. Ein Owner kann es unter Einstellungen → Bereiche einschalten.`;
+}
+
+// The namespace is the first segment, including for single-word operations.
+export const operationNamespaces = {
+  core: [
+    "actor",
+    "agent",
+    "ai",
+    "area",
+    "comment",
+    "docs",
+    "file",
+    "history",
+    "inbox",
+    "invite",
+    "me",
+    "person",
+    "prime",
+    "project",
+    "request",
+    "routine",
+    "push",
+    "search",
+    "secret",
+    "source",
+    "suggestion",
+    "sweep",
+    "tag",
+    "task",
+    "timeline",
+    "todo",
+    "token",
+  ],
+  time: ["client", "time"],
+  ideas: ["assumption", "evidence", "experiment", "idea", "playbook"],
+  asse: ["asset", "link", "win"],
+  wiki: ["doc"],
+  runner: ["run", "worker"],
+  slack: [],
+  privat: ["privat", "private"],
+  meetings: ["meeting"],
+  hub: ["hub"],
+  profile: ["library", "profile"],
+} satisfies Record<"core" | Area, string[]>;
+
+const byNamespace = new Map(
+  Object.entries(operationNamespaces).flatMap(([area, entries]) =>
+    entries.map((namespace) => [namespace, area as "core" | Area] as const),
+  ),
+);
+
+export function namespaceArea(name: string) {
+  return byNamespace.get(name.split(".", 1)[0]);
+}
+
+const places: Record<string, Area> = {
+  "/zeit": "time",
+  "/ideen": "ideas",
+  "/asse": "asse",
+  "/wiki": "wiki",
+};
+
+export function placeArea(path: string) {
+  return places[`/${path.split("/")[1]}`];
+}
+
+// Cross-area records that can appear in the core audit trail.
+export const areaEntities = {
+  time: ["client", "time_settings", "time_week", "time_entry"],
+  ideas: [
+    "idea",
+    "assumption",
+    "experiment",
+    "evidence",
+    "playbook",
+    "idea_vote",
+    "idea_rating",
+    "idea_round",
+    "idea_round_vote",
+    "idea_comment",
+  ],
+  asse: ["asset", "asset_metric", "portfolio_link", "win"],
+  wiki: ["doc", "doc_pin", "doc_version"],
+  runner: ["agent_run", "worker", "worker_delivery"],
+  slack: [],
+  privat: [],
+  meetings: [],
+  hub: [],
+  profile: [],
+} satisfies Record<Area, readonly string[]>;

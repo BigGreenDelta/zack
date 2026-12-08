@@ -33,6 +33,7 @@ function makeEvent(overrides: Partial<HistoryEvent>): HistoryEvent {
     before: null,
     after: null,
     revertsId: null,
+    reverted: false,
     ...overrides,
   };
 }

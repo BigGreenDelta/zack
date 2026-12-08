@@ -4,6 +4,7 @@ import { TaskDispatch } from "../agents/Workers";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { TaskTime } from "../time/TaskTime";
@@ -614,12 +615,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
           </span>
           {task.routine && (
             <Link
-              to="/asse"
-              search={
-                task.routine.assetId
-                  ? { tab: "hebel", ass: task.routine.assetId, t: undefined }
-                  : { tab: "routinen", t: undefined }
-              }
+              to="/"
+              search={{ routinen: true, t: undefined }}
               className="truncate text-meta text-text-2 underline decoration-line-strong underline-offset-4"
             >
               Aus Routine {task.routine.title}
@@ -898,7 +895,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   : undefined,
               )}
             {showWeight && chip("weight", weightLabel[task.weight], null)}
-            <TaskTime task={task} />
+            <EnabledTaskTime task={task} />
             <TaskTags
               task={task}
               readOnly={draft}
@@ -1489,4 +1486,8 @@ function Choice({
       )}
     </section>
   );
+}
+
+function EnabledTaskTime(props: Parameters<typeof TaskTime>[0]) {
+  return useAreaOn("time") ? <TaskTime {...props} /> : null;
 }

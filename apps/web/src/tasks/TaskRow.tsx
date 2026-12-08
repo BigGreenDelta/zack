@@ -1,4 +1,5 @@
 import { memo, type ReactNode } from "react";
+import { useAreaOn } from "../shell/areas";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
@@ -100,6 +101,7 @@ export const TaskRow = memo(function TaskRow({
   onHover,
   actions,
 }: TaskRowProps) {
+  const time = useAreaOn("time");
   const draft = task.status === "draft";
   const high = task.priority === "high" && !draft;
   const agentMade = creator?.kind === "agent";
@@ -132,7 +134,7 @@ export const TaskRow = memo(function TaskRow({
     task.blocker ||
     working ||
     planned ||
-    (timingActors?.length ?? 0) > 0;
+    (time && (timingActors?.length ?? 0) > 0);
   const showMobileSecond =
     showDesktopSecond ||
     !hideAssignee ||
@@ -273,16 +275,17 @@ export const TaskRow = memo(function TaskRow({
                   {due === "Heute" ? "Fällig heute" : `Fällig ${due}`}
                 </span>
               )}
-              {timingActors?.map((actor) => (
-                <span
-                  key={actor.id}
-                  title={`Timer läuft · ${actor.name}`}
-                  className="inline-flex shrink-0 items-center gap-1 text-strom"
-                >
-                  <span className="size-1.5 rounded-full bg-strom" />
-                  <Avatar actor={actor} size="xs" />
-                </span>
-              ))}
+              {time &&
+                timingActors?.map((actor) => (
+                  <span
+                    key={actor.id}
+                    title={`Timer läuft · ${actor.name}`}
+                    className="inline-flex shrink-0 items-center gap-1 text-strom"
+                  >
+                    <span className="size-1.5 rounded-full bg-strom" />
+                    <Avatar actor={actor} size="xs" />
+                  </span>
+                ))}
               {task.blocker && (
                 <span className="min-w-0 truncate text-bernstein max-sm:whitespace-normal">
                   <span className="sr-only">Blockiert: </span>

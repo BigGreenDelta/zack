@@ -47,6 +47,8 @@ export const maxWritesPerTurn = 3;
 // Operations the agent never gets: identity, tokens, maintenance, raw ingest,
 // a browser's push devices, a runner's leases.
 const refused = new Set([
+  "area.set",
+  "area.list",
   "actor.update",
   "person.remove",
   "agent.delete",
@@ -57,6 +59,10 @@ const refused = new Set([
   "token.create",
   "token.list",
   "token.revoke",
+  "invite.create",
+  "invite.list",
+  "invite.resend",
+  "invite.withdraw",
   "sweep",
   "source.ingest",
   "source.retry",

@@ -18,7 +18,7 @@ import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import { FieldMessage } from "../ui/Input";
-import { IconChevron, IconHistory, IconSpark, IconUndo } from "../ui/icons";
+import { IconChevron, IconHistory, IconUndo } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { ChangeDetail } from "./ChangeDetail";
 import {
@@ -95,6 +95,7 @@ const Entry = memo(function Entry({
   // by one instead). No button that can only fail.
   const canRevert =
     !reverted &&
+    (event.entity !== "workspace_area" || me.role === "owner") &&
     event.op !== "actor.provision" &&
     event.entity !== "push_subscription" &&
     event.entity !== "agent_run" &&
@@ -193,7 +194,7 @@ const Entry = memo(function Entry({
             title="Rückgängig machen"
             icon={<IconUndo size={14} />}
             onClick={() => onRevert(event)}
-            className="relative z-10 -my-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:size-11 max-sm:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"
+            className="relative z-10 -my-0.5 max-sm:min-h-11 pointer-coarse:min-h-11"
           />
         )}
       </span>
@@ -275,7 +276,7 @@ const ideaIndexQuery = opQuery("idea.list", {
  * The audit trail, newest first, grouped by day. Humans and agents look
  * different; every entry can be opened and reverted.
  */
-export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
+export function HistoryFeed(filters: HistoryFilters) {
   const {
     data,
     isPending,
@@ -284,7 +285,7 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
-  } = useInfiniteQuery(historyQuery({ actor, project, agentsOnly }));
+  } = useInfiniteQuery(historyQuery(filters));
   const actors = useActors();
   const { byId: projects } = useProjects();
   const tasks = useTaskIndex();
@@ -315,10 +316,6 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
       event: (id) => byId.get(id),
     };
   }, [events, tasks, projects, actors, ideas]);
-  const revertedIds = useMemo(
-    () => new Set(events.map((e) => e.revertsId).filter(Boolean)),
-    [events],
-  );
   const days = useMemo(() => {
     const groups = new Map<string, HistoryEvent[]>();
     for (const event of events) {
@@ -347,7 +344,11 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
   if (!days.length)
     return (
       <EmptyState hint="Jede Änderung, auch von Agents, landet hier. Fast alles lässt sich zurücknehmen.">
-        {agentsOnly ? "Keine Änderungen von Agents." : "Noch nichts passiert."}
+        {filters.query || filters.lastWeek
+          ? "Keine passenden Änderungen. Ändere die Suche oder den Zeitraum."
+          : filters.agentsOnly
+            ? "Keine Änderungen von Agents."
+            : "Noch nichts passiert."}
       </EmptyState>
     );
 
@@ -380,7 +381,7 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
                   key={event.id}
                   event={event}
                   description={describe(event, lookup)}
-                  reverted={revertedIds.has(event.id)}
+                  reverted={event.reverted}
                   onOpen={onOpen}
                   onRevert={setReverting}
                 />
@@ -409,7 +410,12 @@ export function HistoryFeed({ actor, project, agentsOnly }: HistoryFilters) {
   );
 }
 
-/** Avatar toggles for every actor, plus "Nur Agents". */
+const agentsValue = "__agents";
+
+/**
+ * One select for "whose changes": everyone, only agents, one person or one
+ * agent. Agents are listed by their handle, never by a shared glyph.
+ */
 export function HistoryFilter({
   actor,
   agentsOnly,
@@ -420,77 +426,36 @@ export function HistoryFilter({
   onChange: (next: { actor?: string; agentsOnly: boolean }) => void;
 }) {
   const actors = useActors();
-  const me = useMe();
-  const people = [...actors.humans, ...actors.agents].filter(
-    (a) => !agentsOnly || a.kind === "agent",
-  );
-  const chip =
-    "press flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-meta font-medium outline-none transition-colors duration-150 focus-visible:outline-solid pointer-coarse:h-[38px]";
+  const value = actor ?? (agentsOnly ? agentsValue : "");
   return (
-    <div className="mb-6 flex flex-wrap items-center gap-2 px-3.5 max-sm:px-0">
-      <button
-        type="button"
-        aria-pressed={!actor && !agentsOnly}
-        onClick={() => onChange({ agentsOnly: false })}
-        className={cx(
-          chip,
-          !actor && !agentsOnly
-            ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
-            : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:text-text",
-        )}
-      >
-        Alle
-      </button>
-      <button
-        type="button"
-        aria-pressed={agentsOnly}
-        onClick={() =>
-          onChange({
-            agentsOnly: !agentsOnly,
-            actor:
-              actor && actors.byHandle.get(actor)?.kind === "agent"
-                ? actor
-                : undefined,
-          })
-        }
-        className={cx(
-          chip,
-          agentsOnly
-            ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
-            : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:text-text",
-        )}
-      >
-        <IconSpark size={12} className="text-[#b9a8ff]" />
-        Nur Agents
-      </button>
-      <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
-      <fieldset className="flex flex-wrap items-center gap-1">
-        <legend className="sr-only">Nach Person filtern</legend>
-        {people.map((person) => {
-          const on = actor === person.handle;
-          return (
-            <button
-              key={person.id}
-              type="button"
-              aria-pressed={on}
-              title={person.kind === "agent" ? person.handle : person.name}
-              onClick={() =>
-                onChange({ actor: on ? undefined : person.handle, agentsOnly })
-              }
-              className={cx(
-                "press flex size-[34px] items-center justify-center rounded-full outline-none transition-[opacity,background-color,box-shadow] duration-150 focus-visible:outline-solid pointer-coarse:size-[38px]",
-                on
-                  ? "bg-strom/20 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
-                  : actor
-                    ? "opacity-45 hover-fine:opacity-100"
-                    : "hover-fine:bg-fill-2",
-              )}
-            >
-              <Avatar actor={person} size="sm" me={person.id === me.id} />
-            </button>
-          );
-        })}
-      </fieldset>
-    </div>
+    <select
+      aria-label="Nach Person filtern"
+      value={value}
+      className="select-capsule max-w-full"
+      onChange={(event) => {
+        const next = event.currentTarget.value;
+        if (next === agentsValue) onChange({ agentsOnly: true });
+        else onChange({ actor: next || undefined, agentsOnly: false });
+      }}
+    >
+      <option value="">Alle Personen</option>
+      <option value={agentsValue}>Nur Agents</option>
+      <optgroup label="Menschen">
+        {actors.humans.map((person) => (
+          <option key={person.id} value={person.handle}>
+            {person.name}
+          </option>
+        ))}
+      </optgroup>
+      {actors.agents.length > 0 && (
+        <optgroup label="Agents">
+          {actors.agents.map((agent) => (
+            <option key={agent.id} value={agent.handle}>
+              {agent.handle}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </select>
   );
 }

@@ -134,36 +134,53 @@ export function freeSlug(title: string, taken: ReadonlySet<string>) {
   return slug;
 }
 
-export type SortChange = { slug: string; sort: number };
+/** Lowercase, umlauts spelled out, accents dropped: for matching titles. */
+function fold(text: string) {
+  return text
+    .toLowerCase()
+    .replace(/[äöüß]/g, (char) => umlauts[char])
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
 
-/**
- * Sort values that put a document at `index` among its new siblings (the
- * moved document excluded). Uses a free value between the neighbours when
- * there is one, otherwise renumbers the siblings in steps of 1024.
- */
-export function placeAt(
-  siblings: Pick<DocItem, "slug" | "sort">[],
-  index: number,
-  slug: string,
-): SortChange[] {
-  const before = siblings[index - 1]?.sort;
-  const after = siblings[index]?.sort;
-  if (before === undefined && after === undefined) return [{ slug, sort: 0 }];
-  if (before === undefined && after !== undefined)
-    return [{ slug, sort: after - 1024 }];
-  if (after === undefined && before !== undefined)
-    return [{ slug, sort: before + 1024 }];
-  if (before !== undefined && after !== undefined && after - before > 1)
-    return [{ slug, sort: Math.floor((before + after) / 2) }];
-  const order = [...siblings.map((s) => s.slug)];
-  order.splice(index, 0, slug);
-  return order
-    .map((item, i) => ({ slug: item, sort: (i + 1) * 1024 }))
-    .filter(
-      (change) =>
-        change.slug === slug ||
-        siblings.find((s) => s.slug === change.slug)?.sort !== change.sort,
+/** Every word of the query starts a word of the title (`rel pro` finds "Release-Prozess"). */
+export function matchesTitle(title: string, query: string) {
+  const words = fold(title)
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const haystack = fold(title);
+  return fold(query)
+    .split(/\s+/)
+    .filter(Boolean)
+    .every(
+      (part) =>
+        words.some((word) => word.startsWith(part)) || haystack.includes(part),
     );
+}
+
+export type Heading = { level: number; text: string; index: number };
+
+/** The headings of a document (levels 1–3), for "Auf dieser Seite". */
+export function outline(doc: {
+  content?: {
+    type?: string;
+    attrs?: Record<string, unknown>;
+    content?: unknown[];
+  }[];
+}): Heading[] {
+  const text = (node: unknown): string => {
+    const n = node as { text?: string; content?: unknown[] };
+    return n.text ?? (n.content ?? []).map(text).join("");
+  };
+  const headings: Heading[] = [];
+  let index = 0;
+  for (const node of doc.content ?? []) {
+    if (node.type !== "heading") continue;
+    const level = Number(node.attrs?.level ?? 1);
+    if (level <= 3) headings.push({ level, text: text(node).trim(), index });
+    index++;
+  }
+  return headings.filter((heading) => heading.text);
 }
 
 /**

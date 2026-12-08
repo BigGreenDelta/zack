@@ -2,26 +2,27 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { ProjectAssets } from "../../asse/Overview";
 import { TaskGraph } from "../../graph/TaskGraph";
-import { ideaId } from "../../ideas/model";
-import { useIdeas } from "../../ideas/queries";
 import { useShortcut } from "../../keyboard/registry";
+import { ProjectBudget, ProjectOrigin } from "../../projects/ProjectGlance";
 import { ProjectHeader, StandCard } from "../../projects/ProjectHeader";
 import { ProjectTasks, projectTasksQuery } from "../../projects/ProjectTasks";
+import { areasQuery, useAreaOn } from "../../shell/areas";
 import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
-import { ProjectTime } from "../../time/TimeSettings";
+import { areaViews, type ProjectView } from "../../shell/views";
 import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
-import { PageTabs } from "../../ui/PageTabs";
 import { docsQuery } from "../../wiki/actions";
 
-export const projectTabs = [
-  { id: "aufgaben", label: "Aufgaben" },
-  { id: "timeline", label: "Timeline" },
-  { id: "graph", label: "Graph" },
-] as const;
-type Tab = (typeof projectTabs)[number]["id"];
+const viewLabel: Record<ProjectView, string> = {
+  aufgaben: "Aufgaben",
+  timeline: "Timeline",
+  graph: "Graph",
+};
+/** Keys 1, 2, 3 follow the tabs, then the menu's views. */
+const viewOrder = [...areaViews.projekt.tabs, ...areaViews.projekt.more];
+type Tab = ProjectView;
 type ProjectSearch = { tab?: Exclude<Tab, "aufgaben"> };
 
 export const Route = createFileRoute("/_app/projekte/$slug")({
@@ -35,7 +36,13 @@ export const Route = createFileRoute("/_app/projekte/$slug")({
       queryClient.query(shellQueries.projects),
       queryClient.query(projectTasksQuery(params.slug)).catch(() => null),
       // The header links the project's documents; no line growing later.
-      queryClient.query(docsQuery).catch(() => null),
+      queryClient
+        .query(areasQuery)
+        .then((areas) =>
+          areas.some((area) => area.id === "wiki" && area.enabled)
+            ? queryClient.query(docsQuery).catch(() => null)
+            : null,
+        ),
     ]);
     const project = projects.find((p) => p.slug === params.slug);
     return { name: project?.name };
@@ -53,7 +60,9 @@ function ProjectPage() {
   const { list, bySlug, byId, hue } = useProjects();
   const { openComposer } = useShell();
   const project = bySlug.get(slug);
-  const { data: linkedIdeas = [] } = useIdeas({ project: slug });
+  const time = useAreaOn("time");
+  const asse = useAreaOn("asse");
+  const ideas = useAreaOn("ideas");
   const children = useMemo(
     () => (project ? list.filter((p) => p.parentId === project.id) : []),
     [list, project],
@@ -69,8 +78,8 @@ function ProjectPage() {
       resetScroll: false,
     });
   useShortcut("project.tab", (event) => {
-    const next = projectTabs[Number(event.key) - 1];
-    if (next) show(next.id);
+    const next = viewOrder[Number(event.key) - 1];
+    if (next) show(next);
   });
   useShortcut(
     "newTask",
@@ -107,49 +116,29 @@ function ProjectPage() {
           children.reduce((n, child) => n + child.open.total, 0)
         }
         hue={hue(project.slug)}
-        tabs={
-          <PageTabs
-            label="Ansicht"
-            tabs={projectTabs}
-            value={tab}
-            onChange={show}
-          />
-        }
+        views={{
+          describe: (view) => ({ label: viewLabel[view] }),
+          value: tab,
+          onChange: show,
+        }}
       />
-      <div className="mb-6">
-        <StandCard project={project} hue={hue(project.slug)} />
-        <ProjectTime project={project} />
-        {linkedIdeas.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
-            <span className="text-text-3">Herkunft aus Ideenbörse:</span>
-            {linkedIdeas.map((idea) => (
-              <Link
-                key={idea.id}
-                to="/ideen/$ref"
-                params={{ ref: ideaId(idea.num) }}
-                className="glass-tile inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] text-text transition-colors hover-fine:brightness-120"
-              >
-                <span className="font-mono text-[12px] text-text-3">
-                  {ideaId(idea.num)}
-                </span>
-                <span className="max-w-[260px] truncate font-medium">
-                  {idea.title}
-                </span>
-                <span className="text-[12px] text-minze">
-                  {idea.evidence.einsatz} Einsatz · {idea.evidence.total} Belege
-                </span>
-              </Link>
-            ))}
-          </div>
-        )}
-        <ProjectAssets slug={slug} />
-      </div>
-      <div
-        role="tabpanel"
-        aria-label={projectTabs.find((t) => t.id === tab)?.label}
-      >
+      {tab === "aufgaben" && (
+        <div className="mb-6">
+          <StandCard project={project} hue={hue(project.slug)} />
+          {time && <ProjectBudget project={project} />}
+          {ideas && <ProjectOrigin slug={slug} />}
+        </div>
+      )}
+      <div role="tabpanel" aria-label={viewLabel[tab]}>
         {tab === "aufgaben" && (
-          <ProjectTasks project={project} subprojects={children} />
+          <>
+            <ProjectTasks project={project} subprojects={children} />
+            {asse && (
+              <div className="mt-8 empty:hidden">
+                <ProjectAssets slug={slug} />
+              </div>
+            )}
+          </>
         )}
         {tab === "timeline" && (
           <Timeline project={project} subprojects={children} />

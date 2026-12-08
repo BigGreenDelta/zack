@@ -1,13 +1,13 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useGraphSize } from "../../graph/TaskGraph";
 import { type AlleView, alleViews } from "../../keyboard/shortcuts";
 import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { areaViews } from "../../shell/views";
 import { useTasks } from "../../tasks/queries";
-import { IconCheck, IconChevron } from "../../ui/icons";
-import { Menu } from "../../ui/Menu";
+import { ViewSwitcher } from "../../ui/ViewSwitcher";
 import { FilterBar } from "../../views/FilterBar";
 import {
   type AlleSearch,
@@ -15,6 +15,7 @@ import {
   toTaskFilter,
 } from "../../views/filters";
 import { viewById, views } from "../../views/registry";
+import { readFilters, writeFilters } from "../../views/remember";
 
 export const Route = createFileRoute("/_app/alle")({
   validateSearch: (
@@ -94,15 +95,30 @@ function Alle() {
   const count = view.id === "graph" ? graphed : listed;
   const filtered = Object.keys(search).length > 0;
 
-  const update = (patch: Partial<AlleSearch>) =>
+  const update = (patch: Partial<AlleSearch>) => {
+    const next = parseAlleSearch({ ...search, ...patch });
+    writeFilters(me.id, "alle", next);
     void navigate({
       search: (previous) => ({
         ...parseAlleSearch({ ...previous, ...patch }),
-        ansicht,
+        ansicht: previous.ansicht ?? ansicht,
       }),
       replace: true,
       resetScroll: false,
     });
+  };
+  // Coming in with no filters in the address: the ones this person chose last.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, on arrival
+  useEffect(() => {
+    if (Object.keys(search).length) return;
+    const remembered = readFilters(me.id, "alle");
+    if (!Object.keys(remembered).length) return;
+    void navigate({
+      search: (previous) => ({ ...previous, ...remembered }),
+      replace: true,
+      resetScroll: false,
+    });
+  }, []);
 
   const View = view.component;
   const fullWidth = view.id === "board" || view.id === "table";
@@ -111,39 +127,32 @@ function Alle() {
       <PageHeader
         title="Alle"
         meta={
-          <span className="tabular">
-            {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
-            {view.id === "board" && " offen"}
-            {view.id === "graph" && " im Graph"}
-          </span>
+          <>
+            <span className="tabular">
+              {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
+              {view.id === "board" && " offen"}
+              {view.id === "graph" && " im Graph"}
+            </span>
+            <span className="px-1.5 text-text-3">·</span>
+            {/* Recurring tasks live under Asse; the way there starts here. */}
+            <Link
+              to="/asse"
+              search={{ tab: "routinen" }}
+              className="rounded-[4px] underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid pointer-coarse:py-3"
+            >
+              Routinen
+            </Link>
+          </>
         }
-        actions={
-          <Menu
-            align="end"
-            label="Ansicht wechseln"
-            trigger={
-              <button
-                type="button"
-                aria-label={`Ansicht: ${view.label}`}
-                className="press flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 pr-3 pl-3.5 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.1)] outline-none transition-[background-color,transform] duration-150 ease-out hover-fine:bg-fill-3 focus-visible:outline-solid max-sm:h-11 max-sm:pr-3.5 max-sm:pl-4 pointer-coarse:h-11"
-              >
-                <span>{view.label}</span>
-                <IconChevron
-                  size={12}
-                  className="shrink-0 rotate-90 opacity-65"
-                />
-              </button>
-            }
-            items={views.map((item) => ({
-              label: item.label,
-              icon:
-                item.id === view.id ? (
-                  <IconCheck size={14} />
-                ) : (
-                  <span className="block size-3.5" aria-hidden="true" />
-                ),
-              onSelect: () => chooseView(item.id as AlleView),
-            }))}
+        tabs={
+          <ViewSwitcher
+            views={areaViews.alle}
+            label="Ansicht"
+            describe={(id) => ({
+              label: views.find((v) => v.id === id)?.label ?? id,
+            })}
+            value={view.id as AlleView}
+            onChange={chooseView}
           />
         }
       />
@@ -152,6 +161,7 @@ function Alle() {
           search={search}
           onChange={update}
           showStatus={!view.ownsStatus}
+          showSort={view.id !== "table"}
         />
       </div>
       <View

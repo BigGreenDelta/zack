@@ -6,12 +6,12 @@ import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
+import { type BacklogTab, backlogTabs } from "../../shell/views";
 import { useTaskActions } from "../../tasks/actions";
 import type { TaskCard, TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
 import { PageTabs } from "../../ui/PageTabs";
-import { type BacklogTab, backlogTabs } from "../../views/pageTabs";
 import { TrashList, trashFilter } from "../../views/Trash";
 
 const backlog: TaskFilter = { statuses: ["backlog"], limit: 500 };

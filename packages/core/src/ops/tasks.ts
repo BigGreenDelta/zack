@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -105,16 +106,25 @@ const listInput = z.strictObject({
   mine: z.boolean().optional().describe("Only tasks assigned to me."),
   project: projectRef.optional(),
   subprojects: z.boolean().optional().describe("Include active subprojects."),
-  tier: z.enum(s.tier.enumValues).optional().describe("Project tier."),
+  tier: z.enum(s.tier.enumValues).optional(),
   status: status.optional(),
-  statuses: z.array(status).optional().describe("Only these statuses."),
+  statuses: z.array(status).optional(),
   weight: details.weight,
   priority: details.priority,
-  tag: z.string().optional().describe("Only tasks with this tag."),
-  idea: ideaRef.optional().describe("Only tasks linked to this idea."),
-  experiment: recordId
+  tag: z.string().optional(),
+  idea: ideaRef.optional(),
+  experiment: recordId.optional(),
+  blocked: z
+    .boolean()
     .optional()
-    .describe("Only tasks linked to this experiment."),
+    .describe("Only tasks with a blocker (true) or without one (false)."),
+  creatorKind: z.enum(["human", "agent"]).optional(),
+  sort: z
+    .enum(["priority", "due", "changed"])
+    .optional()
+    .describe(
+      "Order: priority (default), due date (undated last) or last change.",
+    ),
   limit,
   offset,
 });
@@ -153,6 +163,13 @@ async function resolveTaskIdeaLinks(
     experimentId?: string | null;
   },
 ): Promise<{ ideaId: string | null; experimentId: string | null }> {
+  if (
+    [input.idea, input.ideaId, input.experiment, input.experimentId].some(
+      (value) => value !== undefined,
+    )
+  )
+    requireEnabled(await readAreas(ctx.db), "ideas");
+  else return current;
   const hasExplicitIdea =
     input.idea !== undefined || input.ideaId !== undefined;
   let ideaId =
@@ -299,6 +316,9 @@ export async function listTasks(
   input: z.output<typeof listInput>,
   next = false,
 ) {
+  const areas = await readAreas(ctx.db);
+  if (input.dispatchable) requireEnabled(areas, "runner");
+  if (input.idea || input.experiment) requireEnabled(areas, "ideas");
   const statuses = input.dispatchable
     ? (["todo", "doing"] as const)
     : (input.statuses ??
@@ -353,7 +373,12 @@ export async function listTasks(
         input.weight ? eq(s.task.weight, input.weight) : undefined,
         input.priority ? eq(s.task.priority, input.priority) : undefined,
         input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
-        next || input.dispatchable ? isNull(s.task.blocker) : undefined,
+        next || input.dispatchable || input.blocked === false
+          ? isNull(s.task.blocker)
+          : input.blocked
+            ? isNotNull(s.task.blocker)
+            : undefined,
+        input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
           ? and(
               dispatchableTask(ctx.actor.id),
@@ -364,20 +389,23 @@ export async function listTasks(
       ),
     )
     .orderBy(
-      // Closed work reads newest first, before the limit cuts it.
-      ...(closedOnly
-        ? [desc(s.task.updatedAt)]
-        : [
-            desc(s.task.priority),
-            ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
-          ]),
+      ...(input.sort === "due"
+        ? [sql`${s.task.dueOn} asc nulls last`]
+        : // Closed work reads newest first, before the limit cuts it.
+          input.sort === "changed" || closedOnly
+          ? [desc(s.task.updatedAt)]
+          : []),
+      desc(s.task.priority),
+      ...(next ? [desc(sql`${s.task.status} = 'doing'`)] : []),
       s.task.num,
     )
     .limit(input.limit ?? 100)
     .offset(input.offset ?? 0);
-  const entries = await queryEntries(ctx, {
-    taskIds: cards.map((card) => card.id),
-  });
+  const entries = areas.time
+    ? await queryEntries(ctx, {
+        taskIds: cards.map((card) => card.id),
+      })
+    : [];
   const time = new Map<string, { trackedSeconds: number; timing: string[] }>();
   for (const { entry, person } of entries) {
     if (!entry.taskId) continue;
@@ -392,6 +420,7 @@ export async function listTasks(
   }
   return cards.map((card) => ({
     ...card,
+    ...(!areas.ideas ? { idea: null, experimentId: null } : {}),
     ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
   }));
 }
@@ -444,7 +473,8 @@ export async function transition(
     });
     if (former) assigneeId = null;
   }
-  if (next === "done") await stopTaskTimer(ctx, task);
+  if (next === "done" && (await isAreaOn(ctx.db, "time")))
+    await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
     assigneeId,
     runPreference:
@@ -559,6 +589,7 @@ const get = defineOp({
   input: byId,
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
+    const areas = await readAreas(ctx.db);
     const [card] = await ctx.db
       .select({
         ...taskCardFields,
@@ -590,7 +621,9 @@ const get = defineOp({
       .innerJoin(from, eq(from.id, s.taskLink.fromId))
       .innerJoin(to, eq(to.id, s.taskLink.toId))
       .where(or(eq(s.taskLink.fromId, task.id), eq(s.taskLink.toId, task.id)));
-    const entries = await queryEntries(ctx, { taskIds: [task.id] });
+    const entries = areas.time
+      ? await queryEntries(ctx, { taskIds: [task.id] })
+      : [];
     const byActor: Record<string, number> = Object.create(null);
     const running = [];
     let seconds = 0;
@@ -631,8 +664,14 @@ const get = defineOp({
     return {
       ...task,
       ...card,
+      ...(!areas.ideas ? { idea: null, ideaId: null, experimentId: null } : {}),
+      ...(!areas.runner
+        ? { runPreference: null, uncertainRunId: null, agentDelivery: null }
+        : {}),
       links,
-      routine: routine ?? null,
+      routine: routine
+        ? { ...routine, assetId: areas.asse ? routine.assetId : null }
+        : null,
       comments,
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),
@@ -993,7 +1032,7 @@ const decline = defineOp({
 const block = defineOp({
   name: "task.block",
   summary:
-    "Record a blocker without changing status. Mention a person to notify them.",
+    "Say why you are stuck, a broken environment included. Status stays; mention a person to notify them.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
