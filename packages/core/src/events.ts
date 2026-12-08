@@ -5,6 +5,7 @@ import {
   type InferSelectModel,
   is,
   SQL,
+  sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import type { LiveEvent } from "./contract.ts";
@@ -353,6 +354,14 @@ async function assertNoDependents(db: Db, entity: Entity, id: string) {
   const found: string[] = [];
   for (const [label, table, column] of checks) {
     if (await hasRow(db, table, column, id)) found.push(label);
+  }
+  if (entity === "assumption") {
+    const [linkedExp] = await db
+      .select({ id: s.experiment.id })
+      .from(s.experiment)
+      .where(sql`${id} = any(${s.experiment.assumptionIds})`)
+      .limit(1);
+    if (linkedExp) found.push("experiments");
   }
   if (found.length > 0) {
     conflict(
