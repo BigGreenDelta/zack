@@ -106,72 +106,81 @@ export const directionLabels: Record<
   time_submitted: { later: null, accept: null, pass: null, drop: null },
   time_rejected: { later: null, accept: null, pass: null, drop: null },
   assigned: {
-    later: { label: "Später", hint: "Backlog" },
+    later: { label: "Backlog", hint: "für später" },
     accept: { label: "Annehmen", hint: "Heute" },
     pass: { label: "Weitergeben …" },
     drop: { label: "Zurückgeben", hint: "an Absender" },
   },
   answer: {
-    later: { label: "Später", hint: "Backlog" },
+    later: { label: "Backlog", hint: "für später" },
     accept: { label: "Annehmen", hint: "Heute" },
     pass: { label: "Weitergeben …" },
     drop: { label: "Zurückgeben", hint: "an Absender" },
   },
   draft: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Freigeben" },
     pass: { label: "Weitergeben …" },
     drop: { label: "Verwerfen" },
   },
   approval: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Freigeben", hint: "Erledigt" },
     pass: null,
     drop: { label: "Zurückgeben" },
   },
   expiry: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Verlängern", hint: "7 Tage" },
     pass: null,
     drop: { label: "Weg damit" },
   },
   suggestion: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Übernehmen" },
     pass: null,
     drop: { label: "Verwerfen" },
   },
   mention: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Öffnen" },
     pass: null,
     drop: { label: "Gelesen" },
   },
   experiment_due: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Öffnen", hint: "Auswerten" },
     pass: null,
     drop: { label: "Erledigt" },
   },
   idea_revisit: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Wieder öffnen", hint: "Auswahl" },
     pass: null,
     drop: { label: "Weiter parken" },
   },
   idea_draft: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Übernehmen", hint: "Funke" },
     pass: null,
     drop: { label: "Verwerfen" },
   },
   idea_suggestion: {
-    later: { label: "Später", hint: "Überspringen" },
+    later: { label: "Überspringen", hint: "kommt wieder" },
     accept: { label: "Übernehmen" },
     pass: null,
     drop: { label: "Verwerfen" },
   },
 };
+
+/**
+ * What each direction does for this card. A question with answer options
+ * is never accepted blind: you pick an answer (buttons or keys 1–n).
+ */
+export function cardLabels(card: Pick<InboxCard, "kind" | "options">) {
+  const labels = directionLabels[card.kind];
+  return card.options?.length ? { ...labels, accept: null } : labels;
+}
 
 /** Kinds whose "Später" only moves the card to the back of the stack. */
 export const skipsOnLater = (kind: InboxKind) =>
