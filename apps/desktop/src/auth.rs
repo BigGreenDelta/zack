@@ -228,6 +228,15 @@ impl State {
         }
     }
 
+    pub fn finish_device_revocation(&mut self) {
+        if let Some(config) = self.config.clone() {
+            self.auth_job(move || {
+                config.remove()?;
+                Ok(Outcome::SignedOut { local_only: false })
+            });
+        }
+    }
+
     pub fn sign_out_locally(&mut self, _: &mut Tx) {
         if let Some(config) = self
             .config
@@ -287,11 +296,13 @@ impl State {
                 self.history = None;
                 self.docs = None;
                 self.doc = None;
+                self.agents = crate::views::agents::Agents::default();
+                self.notice = None;
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);
                 self.error =
-                    local_only.then(|| "Widerrufe den Geräte-Token im Web unter Agents.".into());
+                    local_only.then(|| "Widerrufe den Geräte-Token unter Agents.".into());
                 self.focus_login(tx);
             }
             Ok(Outcome::Loaded(None)) => self.focus_login(tx),
