@@ -43,6 +43,21 @@ export function useResolveCard() {
   return useCallback(
     async (card: InboxCard, dir: Direction | "answer", extra: ResolveExtra) => {
       const id = card.num;
+      if (id === null && card.kind === "memory_digest") {
+        if (dir !== "drop") return false;
+        cache(card.items, "hide");
+        try {
+          await actions.run({
+            name: "inbox.clear",
+            input: { id: card.row.id, action: "done" },
+            undoLabel: "Tagesübersicht erledigt",
+          });
+          return true;
+        } catch {
+          cache(card.items, "show");
+          return false;
+        }
+      }
       if (id === null) {
         const proposal = card.row.portfolioSuggestionId;
         if (!proposal || (dir !== "accept" && dir !== "drop")) return false;

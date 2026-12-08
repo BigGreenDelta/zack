@@ -386,6 +386,7 @@ const docVerify = defineOp({
   name: "doc.verify",
   summary: "Confirm a page is current.",
   kind: "write",
+  mcp: "code-only",
   positional: ["slug"],
   input: z.strictObject({
     slug,
@@ -411,6 +412,7 @@ const docApprove = defineOp({
   name: "doc.approve",
   summary: "Publish an agent's draft page.",
   kind: "write",
+  mcp: "code-only",
   positional: ["slug"],
   input: z.strictObject({ slug }),
   async handler(ctx, { slug }) {
@@ -433,6 +435,7 @@ const docReject = defineOp({
   name: "doc.reject",
   summary: "Reject (archive) an agent's draft page.",
   kind: "destructive",
+  mcp: "code-only",
   positional: ["slug"],
   input: z.strictObject({ slug }),
   async handler(ctx, { slug }) {
@@ -538,6 +541,7 @@ const projectWake = defineOp({
   name: "project.wake",
   summary: "Wake a dormant project.",
   kind: "write",
+  mcp: "code-only",
   positional: ["slug"],
   input: z.strictObject({ slug: projectRef }),
   async handler(ctx, { slug }) {
@@ -571,6 +575,7 @@ const docSettingsGet = defineOp({
   name: "doc.settings_get",
   summary: "Read memory settings.",
   kind: "read",
+  mcp: "code-only",
   input: z.strictObject({}),
   handler: (ctx) => getMemorySettings(ctx),
 });
@@ -579,6 +584,7 @@ const docSettingsSet = defineOp({
   name: "doc.settings_set",
   summary: "Change memory settings.",
   kind: "write",
+  mcp: "code-only",
   input: z.strictObject(settingFields).partial(),
   async handler(ctx, input) {
     owner(ctx);
@@ -1299,6 +1305,7 @@ const docUpkeep = defineOp({
   name: "doc.upkeep",
   summary: "Run the nightly memory upkeep now.",
   kind: "write",
+  mcp: "code-only",
   input: z.strictObject({
     force: z.boolean().optional().describe("Run again today."),
   }),
@@ -1565,6 +1572,7 @@ const docImport = defineOp({
   name: "doc.import",
   summary: "Import facts for review, as one revertable batch.",
   kind: "write",
+  mcp: "code-only",
   input: z.strictObject({
     label: z.string().trim().min(1).max(120),
     sourceId: recordId.optional(),
@@ -1628,6 +1636,7 @@ const docImportList = defineOp({
   name: "doc.import_list",
   summary: "List import batches by page.",
   kind: "read",
+  mcp: "code-only",
   input: z.strictObject({
     importId: recordId.optional(),
     includeReverted: z.boolean().optional(),
@@ -1772,6 +1781,7 @@ const docImportReview = defineOp({
   name: "doc.import_review",
   summary: "Review a batch page by page.",
   kind: "write",
+  mcp: "code-only",
   input: z.strictObject({
     importId: recordId,
     doc: slug,
@@ -1974,6 +1984,7 @@ const docImportRevert = defineOp({
   name: "doc.import_revert",
   summary: "Revert an import batch.",
   kind: "destructive",
+  mcp: "code-only",
   positional: ["importId"],
   input: z.strictObject({ importId: recordId }),
   handler: (ctx, { importId }) => revertImportBatch(ctx, importId),

@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { CardStack } from "../../inbox/CardStack";
-import { DigestCard, latestDigest } from "../../inbox/InboxDigest";
 import { buildCards } from "../../inbox/model";
 import { PushHint } from "../../inbox/PushHint";
 import { RequestCards } from "../../inbox/RequestCards";
@@ -35,7 +34,6 @@ export const Route = createFileRoute("/_app/inbox")({
 function Inbox() {
   const { r } = Route.useSearch();
   const items = useQuery(shellQueries.inbox).data ?? [];
-  const digest = latestDigest(items);
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
       <PageHeader
@@ -49,7 +47,6 @@ function Inbox() {
       <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
         <PushHint unread={items.length} />
         <InboxTime items={items} />
-        {digest && !r && <DigestCard item={digest} />}
         <RequestCards items={items} selected={r} />
         {((!r && !items.some((item) => item.requestId)) ||
           buildCards(items).length > 0) && <CardStack items={items} />}

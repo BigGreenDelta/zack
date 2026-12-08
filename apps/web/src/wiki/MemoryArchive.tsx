@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { toast } from "../ui/Toast";
+import { MemoryPeriods } from "./MemoryPeriods";
 import { parseTime } from "./model";
 
 export function MemoryArchive() {
@@ -288,6 +289,7 @@ export function MemoryArchive() {
           </ul>
         </section>
       )}
+      <MemoryPeriods />
     </div>
   );
 }

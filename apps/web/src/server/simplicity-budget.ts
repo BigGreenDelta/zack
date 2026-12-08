@@ -1,0 +1,504 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { type ManifestEntry, manifest } from "@zack/core";
+import { createZackMcp, zackVersion } from "@zack/core/mcp";
+import ts from "typescript";
+import { groupedAddress } from "../../../../packages/core/src/tools";
+import { shortcuts } from "../keyboard/shortcuts";
+import { allNav, type NavItem } from "../shell/nav";
+import { createCodeMcp } from "./code.server";
+import { setup } from "./http.server";
+
+type Contributors = Record<string, number>;
+type Measure = { now: number; names: Contributors };
+type Budget = {
+  limit: number;
+  target: number;
+  why: string;
+  baseline?: Contributors;
+};
+
+export const budget: Record<string, Budget> = JSON.parse(
+  readFileSync(
+    new URL("../../../../simplicity-budget.json", import.meta.url),
+    "utf8",
+  ),
+);
+
+function count(names: readonly string[]): Measure {
+  const counts = new Map<string, number>();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return { now: names.length, names: Object.fromEntries(counts) };
+}
+
+const sourceRoot = new URL("../", import.meta.url);
+function parse(path: string) {
+  return ts.createSourceFile(
+    path,
+    readFileSync(new URL(path, sourceRoot), "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+}
+
+function jsx(node: ts.Node): ts.JsxOpeningLikeElement[] {
+  const elements: ts.JsxOpeningLikeElement[] = [];
+  function visit(child: ts.Node) {
+    if (ts.isJsxSelfClosingElement(child) || ts.isJsxOpeningElement(child))
+      elements.push(child);
+    ts.forEachChild(child, visit);
+  }
+  visit(node);
+  return elements;
+}
+
+const tag = (element: ts.JsxOpeningLikeElement) => element.tagName.getText();
+
+// Resolve the actual arrays used by JSX without loading page components.
+function array(source: ts.SourceFile, name: string) {
+  const declaration = source.statements
+    .filter(ts.isVariableStatement)
+    .flatMap((node) => [...node.declarationList.declarations])
+    .find((node) => node.name.getText() === name);
+  let value = declaration?.initializer;
+  while (value && (ts.isAsExpression(value) || ts.isSatisfiesExpression(value)))
+    value = value.expression;
+  if (!value || !ts.isArrayLiteralExpression(value))
+    throw new Error(
+      `Update the simplicity counter for ${name} in ${source.fileName}.`,
+    );
+  return value.elements;
+}
+
+function literal(node: ts.Node | undefined) {
+  if (!node || !ts.isStringLiteral(node))
+    throw new Error("Expected a literal name in a simplicity source.");
+  return node.text;
+}
+
+function property(node: ts.Expression, key: string) {
+  if (!ts.isObjectLiteralExpression(node)) return undefined;
+  return node.properties.find(
+    (prop): prop is ts.PropertyAssignment =>
+      ts.isPropertyAssignment(prop) && prop.name.getText() === key,
+  )?.initializer;
+}
+
+function componentMarkup(source: ts.SourceFile, component: string) {
+  const declaration = source.statements.find(
+    (node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && node.name?.text === component,
+  );
+  const returned = declaration?.body?.statements.find(ts.isReturnStatement);
+  if (!returned?.expression)
+    throw new Error(
+      `Update the simplicity counter for ${component} in ${source.fileName}.`,
+    );
+  let markup = returned.expression;
+  while (ts.isParenthesizedExpression(markup)) markup = markup.expression;
+  return markup;
+}
+
+function jsxAttribute(element: ts.JsxOpeningLikeElement, key: string) {
+  return element.attributes.properties.find(
+    (attr): attr is ts.JsxAttribute =>
+      ts.isJsxAttribute(attr) && attr.name.getText() === key,
+  )?.initializer;
+}
+
+const compactSource = (source: string) => source.replace(/\s+|,(?=\s*})/g, "");
+
+function railDestinations(destinations: readonly NavItem[]) {
+  const source = parse("shell/Rail.tsx");
+  const links = jsx(source).filter((element) =>
+    /^(a|Link|NavLink)$/.test(tag(element)),
+  );
+  const entries = links.map((element) =>
+    jsxAttribute(
+      element,
+      tag(element) === "NavLink" ? "item" : "to",
+    )?.getText(),
+  );
+  if (
+    entries.join("|") !== '{item.to}|"/projekte/$slug"|"/"|{item}' ||
+    !source.text.includes("navGroups.map(") ||
+    !source.text.includes("group.items.map(")
+  )
+    throw new Error(
+      "Count new Rail links through navGroups or update the rail counter.",
+    );
+  return count(destinations.map(({ to }) => to));
+}
+
+function jsxName(element: ts.JsxOpeningLikeElement) {
+  for (const key of ["aria-label", "aria-labelledby", "label", "id"]) {
+    const attribute = jsxAttribute(element, key);
+    if (attribute && ts.isStringLiteral(attribute)) return attribute.text;
+  }
+  if (ts.isJsxOpeningElement(element)) {
+    const text = element.parent.children
+      .filter(ts.isJsxText)
+      .map((child) => child.getText().trim())
+      .filter(Boolean)
+      .join(" ");
+    if (text) return text;
+  }
+  return tag(element);
+}
+
+function composerControls() {
+  const source = parse("tasks/Composer.tsx");
+  const markup = componentMarkup(source, "ComposerForm");
+  // The field pickers and visible toggle buttons share the same JSX row.
+  const usesFields = (child: ts.Node) =>
+    ts.isJsxExpression(child) &&
+    child.expression?.getText().startsWith("primaryComposerFields");
+  const row = jsx(markup).find(
+    (opening): opening is ts.JsxOpeningElement =>
+      ts.isJsxOpeningElement(opening) &&
+      opening.parent.children.some(usesFields),
+  );
+  if (!row)
+    throw new Error(
+      "Update the simplicity counter for the composer metadata row.",
+    );
+  const extraMarkup = row.parent.children
+    .filter((child) => !usesFields(child))
+    .flatMap(jsx);
+  if (
+    extraMarkup.some(
+      (element) =>
+        !/^(Tooltip|IconPlus|IconBacklog|button|Button|input|Switch|Toggle)$/.test(
+          tag(element),
+        ),
+    )
+  )
+    throw new Error(
+      "Count the new capture-row control or wrapper in the simplicity budget.",
+    );
+  const extraControls = extraMarkup
+    .filter((element) =>
+      /^(button|Button|input|Switch|Toggle)$/.test(tag(element)),
+    )
+    .map(jsxName);
+  return count([
+    ...array(source, "primaryComposerFields").map(literal),
+    ...extraControls,
+  ]);
+}
+
+function inboxBoxes() {
+  const markup = componentMarkup(parse("routes/_app/inbox.tsx"), "Inbox");
+  const html = jsx(markup)
+    .map(tag)
+    .filter((name) => /^[a-z]/.test(name));
+  if (
+    html.filter((name) => name === "div").length !== 1 ||
+    html.some((name) => !["div", "section", "aside", "article"].includes(name))
+  )
+    throw new Error(
+      "Count new Inbox boxes as sections or extend the Inbox counter.",
+    );
+  const boxes: string[] = [];
+  function visit(node: ts.Node) {
+    const opening = ts.isJsxElement(node) ? node.openingElement : node;
+    if (
+      ts.isJsxOpeningElement(opening) ||
+      ts.isJsxSelfClosingElement(opening)
+    ) {
+      const name = tag(opening);
+      if (name === "PageHeader") return;
+      if (
+        name !== "PageColumn" &&
+        /^[A-Z]|^(section|aside|article)$/.test(name)
+      ) {
+        boxes.push(jsxName(opening));
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(markup);
+  return count(boxes);
+}
+
+function memberSettings() {
+  const markup = componentMarkup(
+    parse("settings/Settings.tsx"),
+    "SettingsForm",
+  );
+  if (!ts.isJsxElement(markup))
+    throw new Error(
+      "Update the simplicity counter for the member settings container.",
+    );
+
+  // SettingsForm renders the same panels for members and owners.
+  // Look through layout divs. Footer actions and version text do not add panels.
+  const sections: string[] = [];
+  function visit(node: ts.Node) {
+    const opening = ts.isJsxElement(node) ? node.openingElement : node;
+    if (
+      ts.isJsxOpeningElement(opening) ||
+      ts.isJsxSelfClosingElement(opening)
+    ) {
+      const name = tag(opening);
+      if (name === "form") sections.push("Profile");
+      else if (
+        !["Button", "VersionLine"].includes(name) &&
+        /^[A-Z]|^section$/.test(name)
+      )
+        sections.push(jsxName(opening));
+      if (name !== "div") return;
+    }
+    ts.forEachChild(node, visit);
+  }
+  for (const child of markup.children) visit(child);
+  return count(sections);
+}
+
+function pageTabs() {
+  const zeitTabs = array(parse("routes/_app/zeit.tsx"), "zeitTabs");
+  const ids = (tabs: readonly ts.Expression[]) =>
+    tabs.map((tab) => literal(property(tab, "id")));
+  const pages = {
+    "alle.tsx": ids(array(parse("views/registry.ts"), "views")),
+    "asse.tsx": array(parse("routes/_app/asse.tsx"), "asseTabs").map((tab) =>
+      literal(ts.isArrayLiteralExpression(tab) ? tab.elements[0] : undefined),
+    ),
+    "ideen.index.tsx": array(parse("ideas/model.ts"), "ideaViews").map(literal),
+    "projekte.$slug.tsx": ids(
+      array(parse("routes/_app/projekte.$slug.tsx"), "projectTabs"),
+    ),
+    "zeit.tsx": ids(zeitTabs),
+  };
+  const tabProps: Record<string, string> = {
+    "alle.tsx": "{views.map((v)=>({id:v.idasAlleView,label:v.label}))}",
+    "asse.tsx":
+      "{asseTabs.map(([id,label])=>({id,label,hint:asseTabHint[id]}))}",
+    "ideen.index.tsx":
+      "{ideaViews.map((view)=>({id:view,label:ideaViewLabel[view],hint:ideaViewHint[view]}))}",
+    "projekte.$slug.tsx": "{projectTabs}",
+    "zeit.tsx": "{visible.map(({id,label})=>({id,label}))}",
+  };
+  const routes = new URL("routes/_app/", sourceRoot);
+  for (const file of readdirSync(routes, {
+    recursive: true,
+    encoding: "utf8",
+  })) {
+    if (!file.endsWith(".tsx")) continue;
+    const source = readFileSync(new URL(file, routes), "utf8");
+    if (!source.includes("<PageTabs") && !Object.hasOwn(tabProps, file))
+      continue;
+    const tabs = jsx(parse(`routes/_app/${file}`)).filter(
+      (element) => tag(element) === "PageTabs",
+    );
+    if (
+      tabs.length !== 1 ||
+      compactSource(jsxAttribute(tabs[0], "tabs")?.getText() ?? "") !==
+        tabProps[file]
+    )
+      throw new Error(`Update the simplicity tab sources for ${file}.`);
+    if (
+      file === "zeit.tsx" &&
+      !compactSource(source).includes(
+        'constvisible=zeitTabs.filter((item)=>!("owner"initem)||owner);',
+      )
+    )
+      throw new Error("Update the member and owner time tab counts.");
+  }
+  return (owner: boolean): Measure => {
+    const byPage = {
+      ...pages,
+      "zeit.tsx": ids(
+        zeitTabs.filter((tab) => owner || !property(tab, "owner")),
+      ),
+    };
+    return {
+      now: Math.max(...Object.values(byPage).map((tabs) => tabs.length)),
+      names: Object.fromEntries(
+        Object.entries(byPage).flatMap(([page, tabs]) =>
+          tabs.map((tab) => [`${page.replace(/\.tsx$/, "")}/${tab}`, 1]),
+        ),
+      ),
+    };
+  };
+}
+
+function helpShortcuts() {
+  const source = parse("keyboard/HelpOverlay.tsx");
+  const groups = array(source, "groups").map(literal);
+  const registry = Object.entries(shortcuts)
+    .filter(([, shortcut]) => groups.includes(shortcut.group))
+    .map(([id]) => id);
+  const inMarkup = jsx(componentMarkup(source, "HelpOverlay"))
+    .filter(
+      (element) =>
+        tag(element) === "Kbd" &&
+        jsxAttribute(element, "shortcut")?.getText() !== "{id}",
+    )
+    .map(
+      (element) =>
+        jsxAttribute(element, "keys")?.getText() ??
+        jsxAttribute(element, "shortcut")?.getText() ??
+        "Kbd",
+    );
+  return count([...registry, ...inMarkup]);
+}
+
+const origin = "https://zack.example.test";
+function setupText() {
+  // Always render the production route with the same origin length.
+  const previous = process.env.BETTER_AUTH_URL;
+  process.env.BETTER_AUTH_URL = origin;
+  try {
+    return setup(new Request(`${origin}/setup.md`)).text();
+  } finally {
+    if (previous === undefined) delete process.env.BETTER_AUTH_URL;
+    else process.env.BETTER_AUTH_URL = previous;
+  }
+}
+
+async function listTools(
+  factory: Parameters<typeof createMcpHandler>[0],
+  path: string,
+) {
+  const response = await createMcpHandler(factory).fetch(
+    new Request(`${origin}${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2025-11-25",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    }),
+  );
+  const payload = (await response.text()).match(/^data: (.*)$/m)?.[1];
+  if (!response.ok || !payload)
+    throw new Error(
+      `Cannot measure ${path} tools/list (HTTP ${response.status}).`,
+    );
+  const {
+    result,
+  }: {
+    result: {
+      tools: {
+        name: string;
+        inputSchema: { properties?: { action?: { enum: string[] } } };
+      }[];
+    };
+  } = JSON.parse(payload);
+  return result;
+}
+
+const bytes = (value: string) => Buffer.byteLength(value, "utf8");
+function toolListBytes(list: Awaited<ReturnType<typeof listTools>>): Measure {
+  return {
+    now: bytes(JSON.stringify(list)),
+    names: Object.fromEntries(
+      list.tools.flatMap((tool) => [
+        [tool.name, bytes(JSON.stringify(tool))],
+        ...(tool.inputSchema.properties?.action?.enum ?? []).map((action) => [
+          `${tool.name}/${action}`,
+          0,
+        ]),
+      ]),
+    ),
+  };
+}
+
+function unexpectedCall(): never {
+  throw new Error("A budget check only lists tools.");
+}
+
+export async function measureSimplicity(
+  operations: readonly ManifestEntry[],
+  destinations: readonly NavItem[],
+) {
+  const [grouped, code, setupMarkdown] = await Promise.all([
+    listTools(() => createZackMcp(operations, unexpectedCall), "/mcp"),
+    listTools(
+      () => createCodeMcp(unexpectedCall, zackVersion, unexpectedCall),
+      "/mcp/code",
+    ),
+    setupText(),
+  ]);
+  const tabs = pageTabs();
+  // Main renders the same destination links in both rail widths.
+  const links = railDestinations(destinations);
+  const measures: Record<string, Measure> = {
+    "Rail destinations": links,
+    "Compact rail icons": links,
+    "Page tabs (member)": tabs(false),
+    "Page tabs (owner)": tabs(true),
+    "Capture meta controls": composerControls(),
+    "Keyboard help shortcuts": helpShortcuts(),
+    "Inbox stacks and boxes": inboxBoxes(),
+    "Member settings sections": memberSettings(),
+    Operations: count(operations.map(({ name }) => name)),
+    "Grouped MCP tools": count(grouped.tools.map(({ name }) => name)),
+    "Grouped MCP bytes": toolListBytes(grouped),
+    "Code Mode MCP bytes": toolListBytes(code),
+    "Agent setup bytes": {
+      now: bytes(setupMarkdown),
+      names: Object.fromEntries(
+        setupMarkdown
+          .split(/(?=^## )/m)
+          .map((section) => [
+            section.split("\n", 1)[0].replace(/^#+ /, ""),
+            bytes(section),
+          ]),
+      ),
+    },
+  };
+  const groups = new Map<string, string[]>();
+  for (const { name } of operations) {
+    const [group] = groupedAddress(name);
+    const names = groups.get(group) ?? [];
+    names.push(name);
+    groups.set(group, names);
+  }
+  for (const [group, names] of groups)
+    measures[`Operations / ${group}`] = count(names);
+
+  return measures;
+}
+
+export function measureDefaults() {
+  return measureSimplicity(manifest, allNav);
+}
+
+export function budgetFailures(measures: Record<string, Measure>) {
+  const operationsBaseline = Object.assign(
+    {},
+    ...Object.entries(budget)
+      .filter(([name]) => name.startsWith("Operations / "))
+      .map(([, rule]) => rule.baseline),
+  ) as Contributors;
+  const failures = Object.entries(measures).flatMap(
+    ([name, { now, names }]) => {
+      const rule = Object.hasOwn(budget, name) ? budget[name] : undefined;
+      if (rule && now <= rule.limit) return [];
+      const baseline =
+        rule?.baseline ?? (name === "Operations" ? operationsBaseline : {});
+      const changed = Object.entries(names).flatMap(([key, weight]) =>
+        !Object.hasOwn(baseline, key)
+          ? [key]
+          : weight > baseline[key]
+            ? [
+                `${key} (+${weight - baseline[key]}${name.endsWith("bytes") ? " bytes" : ""})`,
+              ]
+            : [],
+      );
+      return [
+        `${name}: ${now} exceeds limit ${rule?.limit ?? 0}${rule ? "" : " (new measure)"}.
+New or expanded: ${changed.join(", ") || "no new names (check the existing UI or payload)."}`,
+      ];
+    },
+  );
+  if (failures.length)
+    failures.push(
+      'Fold it behind "more", make it a tab of an existing place, or mark the operation code-only.',
+    );
+  return failures;
+}

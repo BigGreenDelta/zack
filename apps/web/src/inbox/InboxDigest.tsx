@@ -40,11 +40,11 @@ function formatBerlinDay(day: string | null) {
 }
 
 /**
- * The daily memory digest as one card of the Inbox: up to 15 lines that each
- * link to their page or project, one quiet action where the line can be
- * settled in place, and "Erledigt" to clear the card.
+ * The body of the daily memory digest, one card in the Inbox stack: up to 15
+ * lines that each link to their page or project, with one quiet action where
+ * the line can be settled in place. The stack's "Erledigt" clears the card.
  */
-export function DigestCard({ item }: { item: InboxItem }) {
+export function DigestBody({ item }: { item: InboxItem }) {
   const client = useQueryClient();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [doneIds, setDoneIds] = useState<Record<string, string>>({});
@@ -73,26 +73,9 @@ export function DigestCard({ item }: { item: InboxItem }) {
     }
   };
 
-  const clearDigest = async (inboxId: string) => {
-    setBusyId(inboxId);
-    try {
-      await op("inbox.clear", { id: inboxId, action: "done" });
-      toast("Tagesübersicht erledigt.");
-      refresh();
-    } catch (error) {
-      toast.error(errorText(error));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const lines = item.digestLines ?? [];
   return (
-    <article
-      aria-label="Gedächtnis-Tagesübersicht"
-      data-memory-digest=""
-      className="glass-tile my-4 rounded-panel border border-line p-4 sm:p-5"
-    >
+    <div data-memory-digest="">
       <div className="flex flex-wrap items-start gap-3">
         <span className="mt-0.5 text-strom">
           <IconWiki size={18} />
@@ -110,14 +93,6 @@ export function DigestCard({ item }: { item: InboxItem }) {
             <p className="mt-1 text-meta text-text-2">{item.digestSummary}</p>
           )}
         </div>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busyId === item.id}
-          onClick={() => void clearDigest(item.id)}
-        >
-          Erledigt
-        </Button>
       </div>
 
       {lines.length > 0 && (
@@ -220,13 +195,6 @@ export function DigestCard({ item }: { item: InboxItem }) {
           })}
         </ul>
       )}
-    </article>
+    </div>
   );
-}
-
-/** The newest digest; each one lists what is open now, so older ones add nothing. */
-export function latestDigest(items: InboxItem[]) {
-  return items
-    .filter((item) => item.kind === "memory_digest" && item.memoryDigestId)
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
 }
