@@ -478,6 +478,11 @@ const historyList = defineOp({
   summary: "Read the audit trail.",
   kind: "read",
   input: z.strictObject({
+    query: z.string().trim().max(160).optional(),
+    lastWeek: z
+      .boolean()
+      .optional()
+      .describe("Previous calendar week in the workspace timezone."),
     actor: actorRef.optional(),
     agentsOnly: z.boolean().optional().describe("Only agent events."),
     project: projectRef.optional(),
@@ -489,11 +494,24 @@ const historyList = defineOp({
   }),
   async handler(
     ctx,
-    { actor, agentsOnly, project, before, task, entity, entityId, limit },
+    {
+      actor,
+      agentsOnly,
+      project,
+      before,
+      task,
+      entity,
+      entityId,
+      limit,
+      query,
+      lastWeek,
+    },
   ) {
     const author = actor ? await getActor(ctx, actor, false) : undefined;
     const affectedTask = task ? await getTask(ctx, task) : undefined;
     const scope = project ? await getProject(ctx, project) : undefined;
+    const zone = ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
+    const monday = sql`date_trunc('week', ${today(ctx)}::date::timestamp)`;
     const rows = await ctx.db
       .select({
         id: s.event.id,
@@ -518,6 +536,23 @@ const historyList = defineOp({
         and(
           ne(s.event.op, primeCheckpoint),
           visibleBallotEvent,
+          lastWeek
+            ? sql`${s.event.at} >= ((${monday} - interval '7 days') at time zone ${zone}) and ${s.event.at} < (${monday} at time zone ${zone})`
+            : undefined,
+          query
+            ? or(
+                ...[
+                  s.event.summary,
+                  s.event.op,
+                  s.actor.name,
+                  s.actor.handle,
+                  ...[s.event.before, s.event.after].flatMap((snapshot) => [
+                    sql`${snapshot}->>'title'`,
+                    sql`${snapshot}->>'name'`,
+                  ]),
+                ].map((field) => searchLike(field, query)),
+              )
+            : undefined,
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,
