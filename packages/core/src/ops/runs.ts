@@ -604,7 +604,7 @@ const heartbeat = defineOp({
           isNull(s.request.wokeAt),
         ),
       });
-      if (row && (row.answeredAt || row.fallbackAt))
+      if (row && (row.answeredAt || row.fallbackAt || row.question.withdrawal))
         await ctx.audit.update("request", row, { wokeAt: launchedAt });
     }
     if (

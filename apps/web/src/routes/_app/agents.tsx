@@ -70,7 +70,7 @@ function Agents() {
           <Autonomy />
           <AgentList requested={neu === true} />
         </Section>
-        <Section id="agent-handoffs" title="Übergaben">
+        <Section id="agent-handoffs" title="Anfragen und Übergaben">
           <HandoffLog />
         </Section>
         <Section

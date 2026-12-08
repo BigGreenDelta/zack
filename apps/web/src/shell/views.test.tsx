@@ -22,7 +22,7 @@ describe("area views", () => {
         <ViewSwitcher
           views={views as { tabs: readonly string[]; more: readonly string[] }}
           describe={(id) => ({ label: id })}
-          value={views.tabs[0]}
+          value={views.tabs[0] ?? views.more[0]}
           onChange={() => {}}
           label="Ansicht"
         />,
