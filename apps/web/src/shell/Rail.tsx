@@ -24,7 +24,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
 import { shellQueries, useInboxCount, useMe, useProjects } from "./data";
 import { type NavItem, navGroups } from "./nav";
-import { useNewTask, useNewTaskPlace } from "./new-task";
+import { useNewTask } from "./new-task";
 import { useShell } from "./shell-state";
 
 export function toggleRail() {
@@ -236,10 +236,13 @@ function CurrentUser() {
  * "Neue Aufgabe" on pages that are for reading: the same chrome orb as the
  * floating pill, parked in the rail so it never lies over content.
  */
+/**
+ * "Neue Aufgabe" on a wide screen: always here, at the foot of the rail,
+ * outside the scrolling list, so it never covers a row (on a phone it is the
+ * orb beside the dock). The composer opens at the bottom of the work surface.
+ */
 function RailNewTask() {
   const newTask = useNewTask();
-  const place = useNewTaskPlace();
-  if (place !== "rail") return null;
   return (
     <Tooltip content="Neue Aufgabe" shortcut="newTask" side="right">
       <button

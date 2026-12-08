@@ -22,23 +22,3 @@ export function useNewTask() {
     );
   };
 }
-
-/**
- * Where the "Neue Aufgabe" control sits on a wide screen. Lists of tasks get
- * the wide pill, other task pages the orb alone; both float at the bottom
- * centre. Everywhere else the page is for reading, so the control waits in
- * the rail and nothing floats over the content.
- */
-export function useNewTaskPlace(): "pill" | "orb" | "rail" {
-  return useLocation({
-    select: ({ pathname: path }) =>
-      path === "/" ||
-      path === "/backlog" ||
-      path === "/pinnwand" ||
-      path.startsWith("/projekte/")
-        ? "pill"
-        : path === "/alle" || path === "/inbox" || path === "/projekte"
-          ? "orb"
-          : "rail",
-  });
-}
