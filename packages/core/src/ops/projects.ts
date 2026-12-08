@@ -6,6 +6,7 @@ import {
   getTableColumns,
   inArray,
   isNull,
+  like,
   lte,
   sql,
 } from "drizzle-orm";
@@ -13,6 +14,7 @@ import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
+import { freeSlug, sameProjectName, slugify } from "../project-identity.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -170,21 +172,65 @@ export async function validateProjectParent(
       validation("Move the subprojects before nesting this project.");
   }
 }
+/** Why `slug` cannot be used, phrased so an agent knows the next call. */
+function slugTaken(holder: typeof s.project.$inferSelect): never {
+  return holder.archivedAt
+    ? conflict(
+        `Project slug "${holder.slug}" belongs to the archived project "${holder.name}".`,
+        `Restore it with project.restore ${holder.slug}, or choose another slug.`,
+      )
+    : conflict(
+        `Project slug "${holder.slug}" is already used by "${holder.name}".`,
+        `Use project.get ${holder.slug}, or choose another slug.`,
+      );
+}
+
+/**
+ * The slug for a new project. Given explicitly it must be free. Derived from
+ * the name, the same name (archived or not) is a conflict that points at the
+ * existing project; a different name that happens to map to a taken slug gets
+ * the next free one ("mueller-2").
+ */
+async function newProjectSlug(ctx: RunContext, name: string, given?: string) {
+  const base = given ?? slugify(name);
+  const rows = await ctx.db
+    .select()
+    .from(s.project)
+    .where(like(s.project.slug, `${base}%`));
+  const holder = rows.find((row) => row.slug === base);
+  if (!holder) return base;
+  if (given || sameProjectName(holder.name, name)) slugTaken(holder);
+  return freeSlug(base, new Set(rows.map((row) => row.slug)));
+}
+
 const create = defineOp({
   name: "project.create",
   summary: "Create a project.",
   kind: "write",
   positional: ["slug", "name"],
-  input: z.strictObject({ slug, ...fields }),
-  async handler(ctx, { parent, client, ...values }) {
+  input: z.strictObject({
+    slug: slug
+      .optional()
+      .describe(
+        "Lowercase slug with hyphens. Derived from the name when omitted.",
+      ),
+    ...fields,
+  }),
+  async handler(ctx, { parent, client, slug: given, ...values }) {
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
     const parentId = parent ? await validParent(ctx, parent) : null;
     const clientId = client ? (await getClient(ctx, client)).id : null;
+    const slug = await newProjectSlug(ctx, values.name, given);
     return projectView(
       ctx,
-      await ctx.audit.insert("project", { ...values, parentId, clientId }),
+      await ctx.audit.insert("project", {
+        ...values,
+        slug,
+        parentId,
+        clientId,
+      }),
     );
   },
 });
@@ -203,6 +249,13 @@ const update = defineOp({
   async handler(ctx, { slug, newSlug, parent, client, ...values }) {
     if (values.hourlyRateCents !== undefined) await timeOwner(ctx);
     const project = await getProject(ctx, slug);
+    if (newSlug && newSlug !== project.slug) {
+      const [holder] = await ctx.db
+        .select()
+        .from(s.project)
+        .where(eq(s.project.slug, newSlug));
+      if (holder) slugTaken(holder);
+    }
     const tier = values.tier ?? project.tier;
     const focus = values.focus === undefined ? project.focus : values.focus;
     if (focus && tier !== "produkt")
@@ -285,6 +338,22 @@ const archive = defineOp({
         : await ctx.audit.update("project", project, {
             archivedAt: stamp(ctx),
           }),
+    );
+  },
+});
+const restore = defineOp({
+  name: "project.restore",
+  summary: "Restore an archived project.",
+  kind: "write",
+  positional: ["slug"],
+  input: z.strictObject({ slug: projectRef }),
+  async handler(ctx, { slug }) {
+    const project = await getProject(ctx, slug);
+    return projectView(
+      ctx,
+      project.archivedAt
+        ? await ctx.audit.update("project", project, { archivedAt: null })
+        : project,
     );
   },
 });
@@ -723,6 +792,7 @@ export const projectOps = [
   update,
   status,
   archive,
+  restore,
   timelineAdd,
   timelineList,
   timelineRemove,

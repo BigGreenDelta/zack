@@ -77,6 +77,7 @@ const alwaysConfirm = new Set([
   "project.create",
   "project.update",
   "project.status",
+  "project.restore",
   "doc.create",
   "doc.update",
   "doc.edit",
