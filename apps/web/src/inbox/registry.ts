@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { useActors } from "../shell/data";
+import { isRecord, type Roster } from "./classify";
 import type { Card, CardEnv, CardType } from "./contract";
 import type { InboxItem } from "./model";
 
@@ -24,15 +26,32 @@ export function cardKeyOf(item: InboxItem) {
   return null;
 }
 
-/** How many cards these rows make: what the counter and the badge show. */
-export function countCards(items: readonly InboxItem[]) {
-  return new Set(items.map(cardKeyOf).filter(Boolean)).size;
+/**
+ * How many cards wait for a person: what the counter and the badge show.
+ * Records (see `classify.ts`) are not waiting and are not counted.
+ */
+export function countCards(items: readonly InboxItem[], roster: Roster) {
+  return new Set(
+    items
+      .filter((item) => !isRecord(item, roster))
+      .map(cardKeyOf)
+      .filter(Boolean),
+  ).size;
 }
 
 /** Every card of every type. The registry is constant, so the hooks never change order. */
 export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
+  const { byHandle } = useActors();
   const cards: Card[] = [];
   // biome-ignore lint/correctness/useHookAtTopLevel: the list of card types is a constant
   for (const type of cardTypes) cards.push(...type.useCards(items, env));
-  return cards;
+  // A card of records only is "noted", not a blocker; a type may say so itself.
+  return cards.map((card) => ({
+    ...card,
+    group:
+      card.group ??
+      (card.items.length && card.items.every((item) => isRecord(item, byHandle))
+        ? "noted"
+        : "pile"),
+  }));
 }

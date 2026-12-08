@@ -60,6 +60,28 @@ const text = {
     other: "Sonstige Aktion",
     "run-task": "Aufgabe per Runner starten",
   },
+  why: {
+    ask: (who: string, meanwhile?: string) =>
+      `${who} wartet auf deine Antwort.${meanwhile ? ` Währenddessen: ${meanwhile}` : ""}`,
+    approval: (who: string) =>
+      `${who} will einen Schritt tun, der sich nicht zurücknehmen lässt, und wartet auf dich.`,
+    action: (who: string) => `${who} braucht kurz deine Hände.`,
+    clarify: (who: string) =>
+      `${who} braucht eine Entscheidung, bevor es weitergeht.`,
+    handoff: (who: string) => `${who} übergibt dir diese Aufgabe zur Prüfung.`,
+    prompt: (who: string) =>
+      `${who}: eine Sitzung läuft. Nichts wartet auf dich.`,
+  },
+  detail: {
+    why: "Warum du das siehst",
+    question: "Die Frage",
+    reason: "Warum gefragt",
+    blocker: "Was blockiert ist",
+    activity: "Was der Agent währenddessen tut",
+    fallback: "Ohne Antwort",
+    deadline: "Bis",
+    task: "Aufgabe",
+  },
   noPayload: "Bitte lass die Freigabe erneut anfragen.",
   expiredApproval: "Freigabe abgelaufen. Der Schritt bleibt angehalten.",
   expiredHandoff: (fallback: string) => `Frist abgelaufen · ${fallback}`,
@@ -129,6 +151,34 @@ function settledLines(row: Request) {
       : "",
     row.answeredAt ? fullDate(row.answeredAt) : "",
   ].filter(Boolean);
+}
+
+function RequestDetail({ row, why }: { row: Request; why: string }) {
+  const q = row.question;
+  const parts: [string, string | null | undefined][] = [
+    [text.detail.why, why],
+    [text.detail.question, q.question],
+    [text.detail.reason, q.reason],
+    [text.detail.blocker, q.blocker],
+    [text.detail.activity, q.activity],
+    [text.detail.fallback, q.fallback],
+    [text.detail.deadline, fullDate(row.deadline)],
+    [text.detail.task, row.task == null ? null : taskId(row.task)],
+  ];
+  return (
+    <dl className="grid gap-3 text-[15px] leading-[22px]">
+      {parts.map(([name, value]) =>
+        value ? (
+          <div key={name} className="grid gap-0.5">
+            <dt className="text-meta font-semibold text-text-2">{name}</dt>
+            <dd className="break-words whitespace-pre-line text-text">
+              {value}
+            </dd>
+          </div>
+        ) : null,
+      )}
+    </dl>
+  );
 }
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
@@ -222,6 +272,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: row.createdAt,
       eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
       chip: kind === "approval" ? ("gold" as const) : undefined,
+      why: text.why[kind](row.from, q.activity),
+      detail: (
+        <RequestDetail row={row} why={text.why[kind](row.from, q.activity)} />
+      ),
       from: { handle: row.from, kind: "agent" as const },
       meta: [row.task == null ? "" : taskId(row.task)].filter(Boolean),
       open: row.task == null ? undefined : () => openTask(row.task as number),
@@ -308,6 +362,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       const last = step === clarify.length - 1;
       cards.push({
         ...base,
+        question: true,
         title: current.question,
         body: lines(q.question, q.activity),
         ask:
@@ -382,31 +437,32 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       });
     } else {
       const terminalOnly = !!row.prompt && (!row.prompt.interactive || expired);
-      const secretReply = !row.prompt
-        ? [
-            {
-              ...text.secret,
-              secret: true,
-              maxLength: 8192,
-              undo: "none" as const,
-              // Straight to the server: the raw value never lives in a cache.
-              run: async (credential: string) => {
-                try {
-                  await op("request.answer", { id: row.id, credential });
-                  await client.invalidateQueries({ queryKey: ["op"] });
-                } catch (error) {
-                  toast.error(errorText(error));
-                  throw error;
-                }
+      const secretReply =
+        !row.prompt && q.options.length === 0
+          ? [
+              {
+                ...text.secret,
+                secret: true,
+                maxLength: 8192,
+                undo: "none" as const,
+                // Straight to the server: the raw value never lives in a cache.
+                run: async (credential: string) => {
+                  try {
+                    await op("request.answer", { id: row.id, credential });
+                    await client.invalidateQueries({ queryKey: ["op"] });
+                  } catch (error) {
+                    toast.error(errorText(error));
+                    throw error;
+                  }
+                },
               },
-            },
-          ]
-        : [];
+            ]
+          : [];
       cards.push({
         ...base,
+        question: !terminalOnly && q.options.length > 0,
         title: q.question,
         body: lines(
-          q.activity,
           q.blocker,
           q.reason,
           ...promptLines(row),
@@ -442,6 +498,16 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       });
     }
   }
+
+  // A card whose only option is to take note of it is a record, not a blocker.
+  for (const card of cards)
+    if (
+      card.options.length === 1 &&
+      !card.replies?.length &&
+      !card.facts &&
+      card.options[0].label === text.seen
+    )
+      card.group = "noted";
 
   // A request opened from a link that is no longer in the inbox: shown as it ended.
   const settled = focusId && !focusInStack ? byId.get(focusId) : undefined;

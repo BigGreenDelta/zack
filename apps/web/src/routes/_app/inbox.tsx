@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { countCards } from "../../inbox/registry";
 import { Stack } from "../../inbox/Stack";
 import { opQuery } from "../../lib/api";
-import { shellQueries } from "../../shell/data";
+import { shellQueries, useInboxCount } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 const text = {
@@ -34,7 +33,7 @@ export const Route = createFileRoute("/_app/inbox")({
 function Inbox() {
   const { r } = Route.useSearch();
   const items = useQuery(shellQueries.inbox).data ?? [];
-  const count = countCards(items);
+  const count = useInboxCount();
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
       <PageHeader

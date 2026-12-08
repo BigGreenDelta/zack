@@ -1,13 +1,17 @@
 import type { Card } from "./contract";
 
 /**
- * The one order of the stack. What blocks someone else comes first (an agent
- * waiting for an answer or an approval, a colleague waiting for a week to be
+ * The one order of the stack. What people want comes before what agents
+ * want. Inside each, what blocks someone else comes first (an agent waiting
+ * for an answer or an approval, a colleague waiting for a week to be
  * approved), then what is due, then the rest. Inside a tier the earlier
  * deadline goes first, then the older arrival. Never by kind: a kind is
  * something the stack does not know.
  */
 export function compareCards(a: Card, b: Card) {
+  // People before agents: what a colleague wants matters most.
+  const from = (card: Card) => (card.from?.kind === "agent" ? 1 : 0);
+  if (from(a) !== from(b)) return from(a) - from(b);
   if (a.tier !== b.tier) return a.tier - b.tier;
   if (a.due !== b.due) {
     if (!a.due) return 1;

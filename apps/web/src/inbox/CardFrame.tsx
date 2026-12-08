@@ -6,6 +6,7 @@ import { Bead } from "../ui/Bead";
 import { kbdOnChrome } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
+import { IconSpark } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import type { Card, CardOption, CardReply } from "./contract";
 
@@ -17,6 +18,14 @@ const text = {
   again: "Nochmal",
   noOptions: "Dazu gibt es hier nichts zu entscheiden.",
   secret: "Wird nicht gespeichert, nur übergeben.",
+  source: {
+    person: (name: string) => `Von ${name}`,
+    you: "Von dir",
+    own: "Dein Agent",
+    other: (owner: string) => `Agent von ${owner}`,
+    system: "Zack",
+  },
+  noProject: "Ohne Projekt",
 };
 
 /**
@@ -55,14 +64,54 @@ export function CardFrame({
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
   const hue = card.project ? projects.hue(card.project) : undefined;
   const hasDetail = !!card.detail;
+  const owner = sender?.ownerId ? actors.byId.get(sender.ownerId) : undefined;
+  const source: Source = !card.from
+    ? "system"
+    : !agent
+      ? "person"
+      : !owner || owner.id === me.id
+        ? "own"
+        : "other";
+  const ribbon =
+    source === "person"
+      ? card.from?.handle === me.handle
+        ? text.source.you
+        : text.source.person(sender?.name ?? card.from?.handle ?? "")
+      : source === "own"
+        ? text.source.own
+        : source === "other"
+          ? text.source.other(owner?.name ?? "")
+          : text.source.system;
 
   return (
-    <div className="relative flex h-full flex-col gap-3 px-[22px] pt-5 pb-[18px]">
+    <div
+      className="relative flex h-full flex-col gap-3 px-[22px] pt-4 pb-[18px]"
+      data-form={card.question ? "question" : undefined}
+    >
       <span
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(90%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_44%,transparent),transparent_70%)]"
-        style={{ ["--h" as string]: hue ?? "var(--color-silber)" }}
+        style={{
+          ["--h" as string]: card.question
+            ? "var(--color-glut)"
+            : (hue ?? "var(--color-silber)"),
+        }}
       />
+
+      <div className="relative flex shrink-0 items-center justify-between gap-2">
+        <SourceRibbon source={source} label={ribbon} />
+        {project && (
+          <span
+            className="flex min-w-0 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-2 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_rgb(255_255_255/0.14)]"
+            style={{
+              background: `color-mix(in oklab, ${hue ?? "var(--color-silber)"} 26%, transparent)`,
+            }}
+          >
+            <Bead hue={hue} />
+            <span className="truncate">{project.name}</span>
+          </span>
+        )}
+      </div>
 
       <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px]">
         {card.from ? (
@@ -85,12 +134,12 @@ export function CardFrame({
               >
                 {sender?.kind === "human" ? sender.name : card.from.handle}
               </span>
-              <Sub card={card} projectName={project?.name} hue={hue} />
+              <Sub card={card} />
             </span>
           </span>
         ) : (
           <span className="min-w-0">
-            <Sub card={card} projectName={project?.name} hue={hue} />
+            <Sub card={card} />
           </span>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-2 self-start pt-1.5">
@@ -111,6 +160,12 @@ export function CardFrame({
       <h2 className="relative shrink-0 line-clamp-3 text-[25px] leading-[29px] font-semibold tracking-[-0.024em] text-balance break-words text-text">
         {card.title}
       </h2>
+
+      {card.why && !detailOpen && (
+        <p className="relative -mt-1 shrink-0 line-clamp-2 text-[14px] leading-5 text-text-2">
+          {card.why}
+        </p>
+      )}
 
       {/* The one part that gives way. Facts (what is approved) and open
           details scroll; a plain body is cut with a fade. */}
@@ -190,6 +245,7 @@ export function CardFrame({
             key={option.label}
             option={option}
             index={index}
+            tall={!!card.question}
             armed={armed === option.label}
             disabled={!active}
             onChoose={() => onChoose(option)}
@@ -213,25 +269,10 @@ export function CardFrame({
   );
 }
 
-function Sub({
-  card,
-  projectName,
-  hue,
-}: {
-  card: Card;
-  projectName?: string;
-  hue?: string;
-}) {
+function Sub({ card }: { card: Card }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-meta text-text-2">
       <span className="shrink-0">{timeAgo(card.at)}</span>
-      {projectName && (
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span aria-hidden="true">·</span>
-          <Bead hue={hue} />
-          <span className="truncate">{projectName}</span>
-        </span>
-      )}
       {card.meta?.map((piece, index) => (
         <span
           key={piece}
@@ -250,6 +291,36 @@ function Sub({
   );
 }
 
+type Source = "person" | "own" | "other" | "system";
+
+/**
+ * Who it comes from, as a form and not a line of grey text: a person is a
+ * solid silver plate, your own agent a blue one with the spark, another
+ * person's agent the same spark on a dashed outline.
+ */
+function SourceRibbon({ source, label }: { source: Source; label: string }) {
+  return (
+    <span
+      data-source={source}
+      className={cx(
+        "flex min-w-0 shrink items-center gap-1.5 rounded-full py-1 pr-3 pl-2.5 text-meta font-semibold",
+        source === "person" &&
+          "bg-silber/90 text-[#0b0e1a] shadow-[inset_0_1px_0_rgb(255_255_255/0.6)]",
+        source === "own" &&
+          "bg-strom/25 text-[#cfdfff] shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]",
+        source === "other" &&
+          "text-[#cfdfff] shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.55)] [background-image:repeating-linear-gradient(135deg,rgb(111_157_255/0.16)_0_6px,transparent_6px_12px)]",
+        source === "system" && "bg-fill-2 text-text-2",
+      )}
+    >
+      {(source === "own" || source === "other") && (
+        <IconSpark size={13} aria-hidden="true" />
+      )}
+      <span className="truncate">{label}</span>
+    </span>
+  );
+}
+
 const optionTone = {
   plain:
     "bg-fill-2 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.1)] hover-fine:bg-fill-3 active:bg-fill-3",
@@ -264,12 +335,14 @@ const optionTone = {
 function OptionRow({
   option,
   index,
+  tall,
   armed,
   disabled,
   onChoose,
 }: {
   option: CardOption;
   index: number;
+  tall: boolean;
   armed: boolean;
   disabled: boolean;
   onChoose: () => void;
@@ -282,7 +355,8 @@ function OptionRow({
       onClick={onChoose}
       aria-keyshortcuts={String(index + 1)}
       className={cx(
-        "press flex h-12 w-full items-center gap-3 rounded-[15px] px-4 text-left text-title font-medium outline-none transition-[background-color,filter,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-strom",
+        "press flex w-full items-center gap-3 rounded-[15px] px-4 text-left text-title font-medium outline-none transition-[background-color,filter,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-strom",
+        tall ? "h-14" : "h-12",
         optionTone[option.tone ?? "plain"],
         armed && "outline-2 outline-offset-2 outline-strom",
       )}

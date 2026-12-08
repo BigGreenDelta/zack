@@ -31,6 +31,11 @@ const text = {
     open: "Woche öffnen",
     undo: "Gelesen",
   },
+  why: {
+    submitted: (who: string) =>
+      `${who} hat die Woche eingereicht und wartet auf dich.`,
+    rejected: "Du hast diese Woche abgelehnt. Sie braucht eine Überarbeitung.",
+  },
   fallbackTitle: "Stundenzettel",
   week: (n: number) => `KW ${n}`,
   hours: (value: string) => `${value} Std. gebucht`,
@@ -78,6 +83,7 @@ function useCards(items: InboxItem[]): Card[] {
       at: item.createdAt,
       title: item.title ?? text.fallbackTitle,
       from: actor ? { handle: actor, kind: "human" as const } : null,
+      why: submitted ? text.why.submitted(actor) : text.why.rejected,
       meta: [text.week(weekNumber(week))],
       open,
       items: [item],

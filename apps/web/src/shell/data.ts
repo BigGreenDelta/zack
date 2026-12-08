@@ -73,5 +73,6 @@ export function useProjects() {
 /** Cards waiting in the Inbox: what the stack counts, not raw rows. */
 export function useInboxCount() {
   const { data } = useQuery(shellQueries.inbox);
-  return countCards(data ?? []);
+  const { byHandle } = useActors();
+  return countCards(data ?? [], byHandle);
 }

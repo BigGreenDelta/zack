@@ -2,9 +2,16 @@ import { expect, it } from "vitest";
 import type { Card } from "./contract";
 import { compareCards, reconcile } from "./order";
 
-const card = (key: string, tier: 0 | 1 | 2, at: string, due?: string) =>
+const card = (
+  key: string,
+  tier: 0 | 1 | 2,
+  at: string,
+  due?: string,
+  kind: "human" | "agent" = "human",
+) =>
   ({
     key,
+    from: { handle: key, kind },
     tier,
     at,
     due,
@@ -52,4 +59,17 @@ it("lets new cards join the end and never reorders the ones in hand", () => {
   expect(next.map((c) => c.key)).toEqual(["a", "b", "urgent"]);
   const left = reconcile(["a", "b", "urgent"], [urgent, b]);
   expect(left.map((c) => c.key)).toEqual(["b", "urgent"]);
+});
+
+it("puts what people want before what agents want", () => {
+  const cards = [
+    card("agent-blocks", 0, "2026-12-08T07:00:00Z", undefined, "agent"),
+    card("person-rest", 2, "2026-12-08T09:00:00Z"),
+    card("person-blocks", 0, "2026-12-08T10:00:00Z"),
+  ];
+  expect(cards.toSorted(compareCards).map((c) => c.key)).toEqual([
+    "person-blocks",
+    "person-rest",
+    "agent-blocks",
+  ]);
 });

@@ -12,8 +12,10 @@ import {
   taskId,
   timeAgo,
 } from "../../tasks/model";
+import { isRecord } from "../classify";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import type { InboxItem, InboxKind } from "../model";
+import { TaskDetail } from "../TaskDetail";
 
 /**
  * Cards about a task, an idea or a portfolio proposal: new for you, a
@@ -42,7 +44,8 @@ const text = {
   },
   ask: {
     assigned: "Übernimmst du das?",
-    draft: "Vorgeschlagen. Freigeben?",
+    draft: "Auf deinen Plan setzen?",
+    note: "Festschreiben oder verwerfen",
     approval: "Als fertig gemeldet. Freigeben?",
     suggestion: "Änderung übernehmen?",
     proof: "Als Erfolg festhalten?",
@@ -53,6 +56,24 @@ const text = {
     idea_draft_source: "Idee aus Transkript übernehmen?",
     idea_suggestion: "Änderung an der Idee übernehmen?",
     question: "Welche Option?",
+  },
+  why: {
+    draft: (who: string) => `${who} schlägt dir diese Aufgabe vor.`,
+    note: (who: string) =>
+      `${who} hat das für die eigene Arbeit notiert. Nichts wartet auf dich.`,
+    assigned: (who: string) => `${who} hat dir diese Aufgabe gegeben.`,
+    answer: (who: string) => `${who} wartet auf deine Antwort.`,
+    approval: (who: string) => `${who} meldet das als fertig.`,
+    expiry: "Liegt im Backlog und läuft ab, wenn du nichts tust.",
+    suggestion: (who: string) => `${who} schlägt eine Änderung vor.`,
+    mention: (who: string) =>
+      `${who} hat dich erwähnt. Nichts wartet auf dich.`,
+    experiment_due: "Das Experiment ist fällig.",
+    idea_revisit: "Du wolltest diese Idee wieder ansehen.",
+    idea_draft: (who: string) => `${who} schlägt eine neue Idee vor.`,
+    idea_suggestion: (who: string) =>
+      `${who} schlägt eine Änderung an der Idee vor.`,
+    proof: (who: string) => `${who} schlägt vor, das als Erfolg festzuhalten.`,
   },
   expiry: (left: number | null) =>
     left === null
@@ -65,8 +86,9 @@ const text = {
     backlog: ["Backlog", "für später"],
     pass: ["Weitergeben …", undefined],
     decline: ["Zurückgeben", "an Absender"],
-    approve: ["Freigeben", undefined],
-    approveDone: ["Freigeben", "Erledigt"],
+    approve: ["Auf den Plan setzen", "Startet nichts"],
+    keep: ["Festschreiben", "Bleibt als Eintrag"],
+    approveDone: ["Abnehmen", "Wird erledigt"],
     reject: ["Verwerfen", undefined],
     giveBack: ["Zurückgeben", undefined],
     extend: ["Verlängern", "7 Tage"],
@@ -158,7 +180,6 @@ function groupKey(item: InboxItem) {
   }
 }
 
-type Run = ReturnType<typeof useTaskActions>["run"];
 type ClearStep = { name: "inbox.clear"; input: OpInput<"inbox.clear"> };
 
 function bodyOf(item: InboxItem, kind: InboxKind, title: string) {
@@ -253,10 +274,16 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     /** Only inbox rows change: the first clear leads, the rest follow. */
     const clearOnly = (steps: ClearStep[], undoLabel: string) => {
       const [first, ...chain] = steps;
-      return actions.run({ task, ...first, chain, undoLabel });
+      return actions.run({
+        task,
+        name: "inbox.clear",
+        input: first.input,
+        chain,
+        undoLabel,
+      });
     };
-    const write: Run = (args) => actions.run({ task, ...args });
     const own = kind === "assigned" || kind === "answer";
+    const noted = isRecord(lead, actors.byHandle);
 
     const option = (
       [label, hint]: readonly (string | undefined)[],
@@ -271,7 +298,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "primary",
           swipe: "right",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "suggestion.apply",
               input: { id: proposal },
               undoLabel: text.undo.applied,
@@ -281,7 +309,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "danger",
           swipe: "left",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "suggestion.dismiss",
               input: { id: proposal },
               undoLabel: text.undo.dismissed,
@@ -292,7 +321,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       options = question.map((answer) => ({
         label: answer,
         run: () =>
-          write({
+          actions.run({
+            task,
             name: "task.answer",
             input: { id, answer },
             patch: { answer },
@@ -309,7 +339,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           swipe: "right",
           run: () =>
             lead.status === "backlog"
-              ? write({
+              ? actions.run({
+                  task,
                   name: "task.status",
                   input: { id, status: "todo" },
                   patch: { status: "todo" },
@@ -322,7 +353,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           swipe: "left",
           run: () =>
             lead.status !== "backlog"
-              ? write({
+              ? actions.run({
+                  task,
                   name: "task.status",
                   input: { id, status: "backlog" },
                   patch: { status: "backlog" },
@@ -338,7 +370,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           ask: () => env.pickAssignee(lead.assignee),
           run: (value) => {
             const assignee = (value as string | null) ?? null;
-            return write({
+            return actions.run({
+              task,
               name: "task.assign",
               input: { id, assignee },
               patch: { assignee },
@@ -348,7 +381,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         }),
         option(text.option.decline, {
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "task.decline",
               input: { id },
               patch: creator ? { assignee: creator } : undefined,
@@ -358,11 +392,12 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ];
     } else if (kind === "draft") {
       options = [
-        option(text.option.approve, {
+        option(noted ? text.option.keep : text.option.approve, {
           tone: "primary",
           swipe: "right",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "task.approve",
               input: { id },
               patch: { status: "todo" },
@@ -373,25 +408,31 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "danger",
           swipe: "left",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "task.reject",
               input: { id },
               patch: { status: "trash" },
               undoLabel: text.undo.rejected,
             }),
         }),
-        option(text.option.pass, {
-          ask: () => env.pickAssignee(lead.assignee),
-          run: (value) => {
-            const assignee = (value as string | null) ?? null;
-            return write({
-              name: "task.assign",
-              input: { id, assignee },
-              patch: { assignee },
-              undoLabel: text.undo.passed(assignee),
-            });
-          },
-        }),
+        ...(noted
+          ? []
+          : [
+              option(text.option.pass, {
+                ask: () => env.pickAssignee(lead.assignee),
+                run: (value) => {
+                  const assignee = (value as string | null) ?? null;
+                  return actions.run({
+                    task,
+                    name: "task.assign",
+                    input: { id, assignee },
+                    patch: { assignee },
+                    undoLabel: text.undo.passed(assignee),
+                  });
+                },
+              }),
+            ]),
       ];
     } else if (kind === "approval") {
       options = [
@@ -399,7 +440,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "primary",
           swipe: "right",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "task.approve",
               input: { id },
               patch: { status: "done" },
@@ -409,7 +451,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         option(text.option.giveBack, {
           swipe: "left",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "task.reject",
               input: { id },
               patch: { status: "todo" },
@@ -423,7 +466,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "primary",
           swipe: "right",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "task.extend",
               input: { id },
               undoLabel: text.undo.extended,
@@ -433,7 +477,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "danger",
           swipe: "left",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "task.status",
               input: { id, status: "trash" },
               patch: { status: "trash" },
@@ -448,7 +493,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "primary",
           swipe: "right",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "suggestion.apply",
               input: { id: commentId },
               undoLabel: text.undo.applied,
@@ -458,7 +504,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "danger",
           swipe: "left",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "suggestion.dismiss",
               input: { id: commentId },
               undoLabel: text.undo.dismissed,
@@ -506,7 +553,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "primary",
           swipe: "right",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "idea.reopen",
               input: { id },
               undoLabel: text.undo.reopened,
@@ -527,7 +575,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "primary",
           swipe: "right",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "idea.approve",
               input: { id },
               undoLabel: text.undo.ideaApproved,
@@ -537,7 +586,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "danger",
           swipe: "left",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "idea.reject",
               input: { id },
               undoLabel: text.undo.ideaRejected,
@@ -551,7 +601,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "primary",
           swipe: "right",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "idea.suggestion.apply",
               input: { id: commentId },
               undoLabel: text.undo.ideaSuggestionApplied,
@@ -561,7 +612,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           tone: "danger",
           swipe: "left",
           run: () =>
-            write({
+            actions.run({
+              task,
               name: "idea.suggestion.dismiss",
               input: { id: commentId },
               undoLabel: text.undo.ideaSuggestionDismissed,
@@ -574,17 +626,19 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       kind === "expiry" && lead.expiresAt ? daysLeft(lead.expiresAt) : null;
     const ask = question?.length
       ? text.ask.question
-      : kind === "expiry"
-        ? text.expiry(left)
-        : kind === "assigned" || kind === "answer"
-          ? text.ask.assigned
-          : proposal && proof
-            ? text.ask.proof
-            : proposal
-              ? text.ask.suggestion
-              : kind === "idea_draft" && lead.sourceId
-                ? text.ask.idea_draft_source
-                : text.ask[kind as keyof typeof text.ask];
+      : noted && kind === "draft"
+        ? text.ask.note
+        : kind === "expiry"
+          ? text.expiry(left)
+          : kind === "assigned" || kind === "answer"
+            ? text.ask.assigned
+            : proposal && proof
+              ? text.ask.proof
+              : proposal
+                ? text.ask.suggestion
+                : kind === "idea_draft" && lead.sourceId
+                  ? text.ask.idea_draft_source
+                  : text.ask[kind as keyof typeof text.ask];
     const dueOn = lead.dueOn ?? lead.experimentDueOn ?? lead.revisitOn;
     const due = kind === "expiry" ? lead.expiresAt?.slice(0, 10) : dueOn;
     const handle =
@@ -601,6 +655,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const blocks =
       !!question?.length || kind === "approval" || kind === "answer";
     const dueSoon = !!due && due <= soon;
+    const who = sender?.kind === "human" ? sender.name : (handle ?? "");
+    const whyOf = text.why[proof ? "proof" : (kind as keyof typeof text.why)];
+    const why =
+      kind === "draft" && noted
+        ? text.why.note(who)
+        : typeof whyOf === "function"
+          ? whyOf(who)
+          : whyOf;
     const draft = kind === "draft" || kind === "idea_draft" || proof;
 
     return {
@@ -625,6 +687,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       title: kind === "suggestion" && patch?.title ? patch.title : title,
       body: body || undefined,
       ask,
+      why,
       askTone: left !== null && left <= 1 ? "danger" : undefined,
       meta: [
         kind === "expiry" ? `Im Backlog seit ${timeAgo(oldest.createdAt)}` : "",
@@ -633,7 +696,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ].filter(Boolean),
       project: lead.project ?? undefined,
       options,
-      detail: undefined,
+      detail:
+        num == null || isIdea || proposal ? undefined : (
+          <TaskDetail num={num} why={why} body={body || undefined} />
+        ),
       open:
         num == null
           ? undefined

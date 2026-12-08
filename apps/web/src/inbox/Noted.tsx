@@ -1,0 +1,166 @@
+import { useActors, useProjects } from "../shell/data";
+import { timeAgo } from "../tasks/model";
+import { Avatar } from "../ui/Avatar";
+import { Bead } from "../ui/Bead";
+import { cx } from "../ui/cx";
+import type { Card, CardOption } from "./contract";
+
+const text = {
+  title: "Notiert",
+  sentence:
+    "Das haben deine Agents für ihre eigene Arbeit festgehalten, dazu kommen Hinweise. Nichts davon wartet auf dich.",
+  keepAll: "Alle festschreiben",
+  readAll: "Alle abhaken",
+  open: "Öffnen",
+  agent: "Agent",
+};
+
+/** The option a row's main button runs: the card's right-hand one. */
+const keepOf = (card: Card): CardOption | undefined =>
+  card.options.find((option) => option.swipe === "right");
+const dropOf = (card: Card): CardOption | undefined =>
+  card.options.find((option) => option.swipe === "left");
+
+/**
+ * Records and notes: things nobody waits for. A different form from the
+ * pile on purpose: flat rows, grouped by who wrote them, with a sentence that
+ * says what this is, one action for all and one per row. It sits under the
+ * pile, never in it, and is not counted.
+ */
+export function Noted({
+  cards,
+  onChoose,
+  onKeepAll,
+}: {
+  cards: Card[];
+  onChoose: (card: Card, option: CardOption) => void;
+  onKeepAll: () => void;
+}) {
+  const actors = useActors();
+  const projects = useProjects();
+  if (!cards.length) return null;
+  const groups = new Map<string, Card[]>();
+  for (const card of cards) {
+    const key = card.from?.handle ?? "";
+    groups.set(key, [...(groups.get(key) ?? []), card]);
+  }
+  const keepsOnly = cards.every(
+    (card) => keepOf(card)?.label === "Festschreiben",
+  );
+  return (
+    <section
+      aria-label={text.title}
+      data-noted
+      className="mt-10 w-full rounded-[18px] max-md:mb-24 border border-dashed border-line p-4"
+    >
+      <header className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="flex items-center gap-2 text-title font-semibold text-text">
+            <span className="font-mono text-[12px] tracking-[0.08em] text-text-2 uppercase">
+              {text.title}
+            </span>
+            <span className="rounded-full bg-fill-2 px-2 py-0.5 text-meta text-text-2">
+              {cards.length}
+            </span>
+          </h2>
+          <p className="mt-1 text-meta text-text-2">{text.sentence}</p>
+        </div>
+        <button
+          type="button"
+          onClick={onKeepAll}
+          className="press min-h-11 shrink-0 rounded-control bg-fill-2 px-3 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom"
+        >
+          {keepsOnly ? text.keepAll : text.readAll}
+        </button>
+      </header>
+      <div className="mt-3 grid gap-3">
+        {[...groups].map(([handle, rows]) => {
+          const actor = actors.byHandle.get(handle);
+          return (
+            <div key={handle}>
+              <p className="flex items-center gap-2 py-1 font-mono text-[12.5px] text-text-2">
+                {actor && <Avatar actor={actor} size="xs" />}
+                {handle || text.title}
+              </p>
+              <ul className="grid">
+                {rows.map((card) => {
+                  const keep = keepOf(card);
+                  const drop = dropOf(card);
+                  const project = card.project
+                    ? projects.bySlug.get(card.project)
+                    : undefined;
+                  return (
+                    <li
+                      key={card.key}
+                      className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/60 py-2 first:border-t-0"
+                    >
+                      <div className="min-w-0 flex-1 basis-48">
+                        <p className="truncate text-[15px] leading-5 text-text">
+                          {card.title}
+                        </p>
+                        <p className="flex items-center gap-1.5 text-meta text-text-2">
+                          {timeAgo(card.at)}
+                          {project && (
+                            <>
+                              <Bead hue={projects.hue(project.slug)} />
+                              <span className="truncate">{project.name}</span>
+                            </>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {card.open && (
+                          <RowButton onClick={() => card.open?.()}>
+                            {text.open}
+                          </RowButton>
+                        )}
+                        {drop && (
+                          <RowButton onClick={() => onChoose(card, drop)}>
+                            {drop.label}
+                          </RowButton>
+                        )}
+                        {keep && (
+                          <RowButton
+                            strong
+                            onClick={() => onChoose(card, keep)}
+                          >
+                            {keep.label}
+                          </RowButton>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function RowButton({
+  children,
+  strong,
+  onClick,
+}: {
+  children: React.ReactNode;
+  strong?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cx(
+        "press min-h-11 rounded-control px-3 text-meta font-semibold outline-none focus-visible:outline-2 focus-visible:outline-strom",
+        strong
+          ? "text-strom hover-fine:bg-fill-2"
+          : "text-text-2 hover-fine:bg-fill-2",
+      )}
+    >
+      {children}
+    </button>
+  );
+}

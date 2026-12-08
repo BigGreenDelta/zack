@@ -17,6 +17,7 @@ import { CardFrame } from "./CardFrame";
 import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
 import type { InboxItem } from "./model";
+import { Noted } from "./Noted";
 import { reconcile } from "./order";
 import { useAllCards } from "./registry";
 import { useInboxCache } from "./resolve";
@@ -109,7 +110,10 @@ export function Stack({
     [focus, pickAssignee],
   );
 
-  const all = useAllCards(items, env);
+  const everything = useAllCards(items, env);
+  // Blockers are the pile; records and notes sit under it and never block.
+  const all = everything.filter((card) => card.group !== "noted");
+  const noted = everything.filter((card) => card.group === "noted");
   // The order a person is working in: new cards join the end.
   const [order, setOrder] = useState<string[]>(() =>
     focus ? [`request:${focus}`] : [],
@@ -293,6 +297,16 @@ export function Stack({
     actions.undo();
   };
 
+  /** A row of the Notiert list: one click, optimistic, Z takes it back. */
+  const takeNote = (card: Card, option: CardOption) =>
+    decide(card, { undo: option.undo }, () => option.run());
+  const keepAll = () => {
+    for (const card of noted) {
+      const option = card.options.find((entry) => entry.swipe === "right");
+      if (option) takeNote(card, option);
+    }
+  };
+
   const toggleDetail = (card: Card) => {
     if (card.detail) setDetail((open) => (open === card.key ? null : card.key));
     else card.open?.();
@@ -322,7 +336,14 @@ export function Stack({
     if (card) toggleDetail(card);
   });
   useShortcut("inbox.open", () => current()?.open?.());
-  useShortcut("close", () => setOpened(null), { enabled: !!opened });
+  useShortcut(
+    "close",
+    () => {
+      if (opened) setOpened(null);
+      else setDetail(null);
+    },
+    { enabled: !!opened || detailOpen },
+  );
 
   // Progress of this sitting: every card decided turns a block to chrome.
   const most = useRef(0);
@@ -349,30 +370,37 @@ export function Stack({
     push.local.isSuccess &&
     !push.current;
 
+  const notedList = (
+    <Noted cards={noted} onChoose={takeNote} onKeepAll={keepAll} />
+  );
+
   if (!head && !selectedCard && !leaving.length)
     return (
-      <EmptyState
-        className="min-h-[50vh]"
-        hint={text.emptyHint}
-        action={
-          canSetUpPush ? (
-            <button
-              type="button"
-              onClick={() => openSettings()}
-              className="press min-h-11 rounded-control px-3 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
-            >
-              {text.push}
-            </button>
-          ) : undefined
-        }
-      >
-        <span className="mb-3 flex justify-center">
-          <StateRing state="done" size={44} />
-        </span>
-        <span className="block text-[22px] leading-7 font-semibold text-text">
-          {text.empty}
-        </span>
-      </EmptyState>
+      <>
+        <EmptyState
+          className="min-h-[50vh]"
+          hint={text.emptyHint}
+          action={
+            canSetUpPush ? (
+              <button
+                type="button"
+                onClick={() => openSettings()}
+                className="press min-h-11 rounded-control px-3 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
+              >
+                {text.push}
+              </button>
+            ) : undefined
+          }
+        >
+          <span className="mb-3 flex justify-center">
+            <StateRing state="done" size={44} />
+          </span>
+          <span className="block text-[22px] leading-7 font-semibold text-text">
+            {text.empty}
+          </span>
+        </EmptyState>
+        {notedList}
+      </>
     );
 
   const labelOf = (card: Card, dir: Swipe) => {
@@ -431,7 +459,7 @@ export function Stack({
         />
       ) : (
         // One size for every card, so nothing moves between kinds.
-        <div className="relative h-[clamp(470px,calc(100dvh-340px),600px)] w-full">
+        <div className="relative h-[clamp(540px,calc(100dvh-300px),660px)] w-full">
           {[
             ...leaving.map((entry) => ({
               card: entry.card,
@@ -457,7 +485,7 @@ export function Stack({
               reduced={reduced}
               settling={leaving.length > 0}
               onSwipe={(dir, velocity) => direct(dir, velocity)}
-              onTap={() => card.open?.()}
+              onTap={() => toggleDetail(card)}
               onGone={() =>
                 setLeaving((l) =>
                   l.filter((entry) => entry.card.key !== card.key),
@@ -541,6 +569,8 @@ export function Stack({
           />
         )}
       </Dialog>
+
+      {notedList}
     </div>
   );
 }
