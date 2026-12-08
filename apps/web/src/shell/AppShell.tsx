@@ -29,6 +29,7 @@ import {
   IconToday,
 } from "../ui/icons";
 import { undoVisibleToast } from "../ui/Toast";
+import { useAreaOn, usePlaceVisible } from "./areas";
 import { useInboxCount } from "./data";
 import { allNav, type NavItem } from "./nav";
 import { useNewTask } from "./new-task";
@@ -46,6 +47,7 @@ function GlobalShortcuts() {
   const shell = useShell();
   const actions = useTaskActions();
   const newTask = useNewTask();
+  const visible = usePlaceVisible();
   const both = { scope: "app" } as const;
   useShortcut("palette", () => shell.setPaletteOpen(!shell.paletteOpen), {
     scope: "*",
@@ -66,11 +68,13 @@ function GlobalShortcuts() {
       {alleViews.map((view) => (
         <AlleShortcut key={view} view={view} />
       ))}
-      {allNav.map((item) =>
-        item.shortcut ? (
-          <NavShortcut key={item.to} id={item.shortcut} to={item.to} />
-        ) : null,
-      )}
+      {allNav
+        .filter((item) => visible(item.to))
+        .map((item) =>
+          item.shortcut ? (
+            <NavShortcut key={item.to} id={item.shortcut} to={item.to} />
+          ) : null,
+        )}
     </>
   );
 }
@@ -219,6 +223,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   useLiveInvalidation();
   useKeyboardInset();
   const [more, setMore] = useState(false);
+  const ideas = useAreaOn("ideas");
+  const asse = useAreaOn("asse");
   return (
     <ShellProvider>
       <TimeProvider>
@@ -242,9 +248,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         <MoreSheet open={more} onOpenChange={setMore} />
         <TaskPanel />
         <Composer />
-        <QuickIdeaDialog />
+        {ideas && <QuickIdeaDialog />}
         <CommandPalette />
-        <PortfolioCapture />
+        {asse && <PortfolioCapture />}
         <HelpOverlay />
         <QuickPicker />
         <TranscriptDrop />

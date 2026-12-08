@@ -3,6 +3,8 @@ import { op, opKey } from "../lib/api";
 
 const PAGE = 100;
 export type HistoryFilters = {
+  query?: string;
+  lastWeek?: boolean;
   actor?: string;
   project?: string;
   agentsOnly?: boolean;

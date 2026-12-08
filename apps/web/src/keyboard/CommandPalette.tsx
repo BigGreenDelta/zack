@@ -14,6 +14,7 @@ import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
 import { openSettings } from "../settings/Settings";
+import { useAreaOn, usePlaceVisible } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { allNav } from "../shell/nav";
 import { toggleRail } from "../shell/Rail";
@@ -162,6 +163,10 @@ function Palette({ close }: { close: () => void }) {
   const me = useMe();
   const actors = useActors();
   const timer = useTimer();
+  const visible = usePlaceVisible();
+  const ideas = useAreaOn("ideas");
+  const asse = useAreaOn("asse");
+  const wiki = useAreaOn("wiki");
   const projects = useProjects();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -505,6 +510,10 @@ function Palette({ close }: { close: () => void }) {
           if (item.kind === "project" && item.slug === currentProject?.slug)
             return false;
           if (item.kind === "task" && item.num === t) return false;
+          // A switched-off area takes its places out of the palette.
+          if (item.kind === "page") return visible(item.to);
+          if (item.kind === "doc") return wiki;
+          if (item.kind === "idea") return ideas;
           return true;
         })
         .slice(0, 5);
@@ -646,7 +655,7 @@ function Palette({ close }: { close: () => void }) {
     }
 
     // 7. Destinations (all pages + Papierkorb + Alle views + Einstellungen)
-    for (const item of allNav) {
+    for (const item of allNav.filter((item) => visible(item.to))) {
       entries.push({
         id: `dest:${item.to}`,
         groupId: "destinations",
@@ -776,8 +785,8 @@ function Palette({ close }: { close: () => void }) {
         ),
       });
     }
-    entries.push(
-      {
+    if (ideas)
+      entries.push({
         id: "action:idea",
         groupId: "actions",
         groupLabel: "Aktionen",
@@ -787,8 +796,9 @@ function Palette({ close }: { close: () => void }) {
         icon: <IconBulb size={14} />,
         shortcut: "idea.new",
         onSelect: run(openQuickIdea),
-      },
-      {
+      });
+    if (asse)
+      entries.push({
         id: "action:win",
         groupId: "actions",
         groupLabel: "Aktionen",
@@ -797,31 +807,33 @@ function Palette({ close }: { close: () => void }) {
         category: "action",
         icon: <IconFlag size={14} />,
         onSelect: run(() => shell.setWinCaptureOpen(true)),
-      },
-      {
-        id: "action:project-new",
-        groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Neues Projekt",
-        keywords: ["projekt"],
-        category: "action",
-        icon: <IconFolder size={14} />,
-        onSelect: run(
-          () => void navigate({ to: "/projekte", search: { neu: true } }),
-        ),
-      },
-      {
+      });
+    entries.push({
+      id: "action:project-new",
+      groupId: "actions",
+      groupLabel: "Aktionen",
+      label: "Neues Projekt",
+      keywords: ["projekt"],
+      category: "action",
+      icon: <IconFolder size={14} />,
+      onSelect: run(
+        () => void navigate({ to: "/projekte", search: { neu: true } }),
+      ),
+    });
+    if (wiki)
+      entries.push({
         id: "action:doc-new",
         groupId: "actions",
         groupLabel: "Aktionen",
-        label: "Neues Dokument",
+        label: "Neue Seite im Wiki",
         keywords: ["wiki", "seite", "notiz"],
         category: "action",
         icon: <IconWiki size={14} />,
         onSelect: run(
           () => void navigate({ to: "/wiki", search: { neu: true } }),
         ),
-      },
+      });
+    entries.push(
       {
         id: "action:agent-new",
         groupId: "actions",
@@ -945,7 +957,7 @@ function Palette({ close }: { close: () => void }) {
         });
       }
 
-      for (const idea of results.ideas ?? []) {
+      for (const idea of ideas ? (results.ideas ?? []) : []) {
         const isIdMatch = exactIdeaNum && Number(exactIdeaNum) === idea.num;
         entries.push({
           id: `idea:${idea.num}`,
@@ -975,7 +987,7 @@ function Palette({ close }: { close: () => void }) {
         });
       }
 
-      for (const asset of results.assets) {
+      for (const asset of asse ? results.assets : []) {
         entries.push({
           id: `asset:${asset.id}`,
           groupId: "asse",
@@ -994,7 +1006,7 @@ function Palette({ close }: { close: () => void }) {
         });
       }
 
-      for (const win of results.wins) {
+      for (const win of asse ? results.wins : []) {
         entries.push({
           id: `win:${win.id}`,
           groupId: "asse",
@@ -1013,7 +1025,7 @@ function Palette({ close }: { close: () => void }) {
         });
       }
 
-      for (const doc of results.docs) {
+      for (const doc of wiki ? results.docs : []) {
         entries.push({
           id: `doc:${doc.slug}`,
           groupId: "wiki",
@@ -1123,6 +1135,10 @@ function Palette({ close }: { close: () => void }) {
     me.id,
     projects,
     timer,
+    visible,
+    ideas,
+    asse,
+    wiki,
     actions,
     shell,
     navigate,

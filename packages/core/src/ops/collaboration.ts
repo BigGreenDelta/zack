@@ -1,7 +1,10 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { visibleInboxItems } from "../db/inbox.ts";
+import { areaReviewAction } from "../area-definitions.ts";
+import { readAreas } from "../areas.ts";
+import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
+import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -122,6 +125,13 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       if (portfolio) {
         if (portfolio.recipientId !== ctx.actor.id)
           forbidden("This proposal belongs to another inbox.");
+        await requireRecordChange(
+          ctx.db,
+          () => readAreas(ctx.db),
+          "portfolio_suggestion",
+          portfolio,
+          portfolio,
+        );
         if (portfolio.resolvedAt)
           conflict("This suggestion has already been resolved.");
         if (apply && portfolio.op === "win.add")
@@ -233,6 +243,7 @@ const inboxList = defineOp({
       .select({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
+        reviewAreas: sql<boolean>`coalesce(${s.inboxItem.action} = ${areaReviewAction}, false)`,
         taskId: s.inboxItem.taskId,
         requestId: s.inboxItem.requestId,
         task: s.task.num,
@@ -318,7 +329,11 @@ const inboxList = defineOp({
       .where(
         and(
           eq(s.inboxItem.actorId, ctx.actor.id),
+          ctx.actor.role === "owner"
+            ? undefined
+            : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
           visibleInboxItems(true),
+          visibleInboxAreas(await readAreas(ctx.db)),
           includeAllKinds
             ? undefined
             : inArray(s.inboxItem.kind, defaultInboxKinds),
@@ -369,6 +384,13 @@ const inboxClear = defineOp({
         and(eq(s.inboxItem.id, id), eq(s.inboxItem.actorId, ctx.actor.id)),
       );
     const item = found(row, "Inbox item");
+    await requireRecordChange(
+      ctx.db,
+      () => readAreas(ctx.db),
+      "inbox_item",
+      item,
+      item,
+    );
     if (item.kind === "expiry" && !item.clearedAt)
       conflict(
         "Use task.extend or task.status trash to answer an expiry notice.",

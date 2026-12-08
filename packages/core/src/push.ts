@@ -1,7 +1,8 @@
 import { createECDH, createHash } from "node:crypto";
 import { and, count, eq, isNull } from "drizzle-orm";
 import { sendNotification, WebPushError } from "web-push";
-import { visibleInboxItems } from "./db/inbox.ts";
+import { readAreas } from "./areas.ts";
+import { visibleInboxAreas, visibleInboxItems } from "./db/inbox.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 
@@ -151,6 +152,7 @@ export async function sendPush(
         eq(s.inboxItem.actorId, actorId),
         isNull(s.inboxItem.clearedAt),
         visibleInboxItems(),
+        visibleInboxAreas(await readAreas(db)),
       ),
     );
   const payload = JSON.stringify({

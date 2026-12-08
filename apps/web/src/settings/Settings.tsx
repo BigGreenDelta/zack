@@ -4,14 +4,15 @@ import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
 import { shellQueries, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
-import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconLogout } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { Areas } from "./Areas";
 import { PushSettings } from "./PushSettings";
 import { type Prefs, setPref, usePrefs } from "./prefs";
 import { completeTick, copyTick } from "./sound";
+import { Toggle } from "./Toggle";
 import { VersionLine } from "./VersionLine";
 
 /** The server's rule for handles (`slug` in packages/core). */
@@ -39,7 +40,7 @@ function useOpen() {
   );
 }
 
-/** Settings: name and handle (stored on the actor), sounds (this device), sign out. */
+/** Settings: name and handle (stored on the actor), sounds (this device), push, sign out. */
 export function SettingsDialog() {
   const isOpen = useOpen();
   return (
@@ -49,9 +50,23 @@ export function SettingsDialog() {
       title="Einstellungen"
       className="w-[min(460px,calc(100vw-32px))]"
     >
-      {isOpen && <SettingsForm close={() => setOpen(false)} />}
+      {isOpen && (
+        <>
+          <OwnerAreas />
+          <SettingsForm close={() => setOpen(false)} />
+        </>
+      )}
     </Dialog>
   );
+}
+
+function OwnerAreas() {
+  const me = useMe();
+  return me.kind === "human" && me.role === "owner" ? (
+    <div className="px-6 pt-5">
+      <Areas />
+    </div>
+  ) : null;
 }
 
 function SettingsForm({ close }: { close: () => void }) {
@@ -191,50 +206,5 @@ function SettingsForm({ close }: { close: () => void }) {
       </div>
       <VersionLine />
     </div>
-  );
-}
-
-function Toggle({
-  label,
-  hint,
-  checked,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  checked: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  return (
-    <label className="flex min-h-12 cursor-default items-center gap-4 rounded-control py-1.5">
-      <span className="min-w-0 flex-1">
-        <span className="block text-body font-medium text-text">{label}</span>
-        <span className="block text-meta text-text-2">{hint}</span>
-      </span>
-      <input
-        type="checkbox"
-        role="switch"
-        aria-checked={checked}
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-        className="peer sr-only"
-      />
-      <span
-        aria-hidden="true"
-        className={cx(
-          "relative h-[26px] w-[44px] shrink-0 rounded-full transition-[background-color,box-shadow] duration-200 ease-[var(--ease-out)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-strom",
-          checked
-            ? "bg-strom shadow-[inset_0_1px_0_rgb(255_255_255/0.3),0_0_14px_rgb(111_157_255/0.45)]"
-            : "bg-fill-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
-        )}
-      >
-        <span
-          className={cx(
-            "absolute top-[3px] left-[3px] size-5 rounded-full shadow-[0_1px_3px_rgb(0_0_12/0.5)] transition-[translate,background-color] duration-200 ease-[var(--ease-out)]",
-            checked ? "translate-x-[18px] bg-white" : "bg-text-2",
-          )}
-        />
-      </span>
-    </label>
   );
 }

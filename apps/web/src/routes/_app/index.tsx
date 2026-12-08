@@ -1,8 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo } from "react";
+import { RoutinesPage } from "../../asse/Routines";
 import { opQuery } from "../../lib/api";
+import { useAreaOn } from "../../shell/areas";
 import { FirstSteps } from "../../shell/FirstSteps";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { useOpenTask } from "../../shell/shell-state";
 import { DayBar } from "../../tasks/DayBar";
 import { isoDate, type TaskCard, type TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
@@ -16,6 +19,8 @@ const heute: TaskFilter = {
 };
 
 export const Route = createFileRoute("/_app/")({
+  validateSearch: (search: Record<string, unknown>): { routinen?: true } =>
+    search.routinen === true ? { routinen: true } : {},
   loader: ({ context }) =>
     context.queryClient.query(opQuery("task.list", heute)),
   head: () => ({ meta: [{ title: "Heute · Zack" }] }),
@@ -52,6 +57,8 @@ const longDate = new Intl.DateTimeFormat("de-DE", {
 
 function Heute() {
   const { tasks } = useTasks(heute);
+  const { routinen } = Route.useSearch();
+  const openTask = useOpenTask();
   const today = isoDate(new Date());
   const sections = useMemo(() => heuteSections(tasks, today), [tasks, today]);
   const open = useMemo(
@@ -62,6 +69,18 @@ function Heute() {
     <PageColumn>
       <PageHeader
         title="Heute"
+        actions={
+          <Link
+            to="/"
+            search={(previous) => ({
+              ...previous,
+              routinen: routinen ? undefined : true,
+            })}
+            className="text-meta text-text-2"
+          >
+            {routinen ? "Zu Heute" : "Routinen"}
+          </Link>
+        }
         meta={
           // Server and browser may sit in different time zones around midnight.
           <time suppressHydrationWarning>{longDate.format(new Date())}</time>
@@ -69,17 +88,29 @@ function Heute() {
         aside={
           <div className="flex flex-wrap items-center gap-3">
             <DayBar open={open} />
-            <TodayTime />
+            <EnabledTodayTime />
           </div>
         }
       />
-      <FirstSteps />
-      <TaskList
-        sections={sections}
-        hideAssignee
-        empty="Nichts offen für heute."
-        emptyHint="Neue Aufgaben für dich landen hier. Was liegen bleibt, wandert nach einem Tag in den Backlog."
-      />
+      {routinen ? (
+        <div className="asse">
+          <RoutinesPage openTask={openTask} />
+        </div>
+      ) : (
+        <>
+          <FirstSteps />
+          <TaskList
+            sections={sections}
+            hideAssignee
+            empty="Nichts offen für heute."
+            emptyHint="Neue Aufgaben für dich landen hier. Was liegen bleibt, wandert nach einem Tag in den Backlog."
+          />
+        </>
+      )}
     </PageColumn>
   );
+}
+
+function EnabledTodayTime() {
+  return useAreaOn("time") ? <TodayTime /> : null;
 }

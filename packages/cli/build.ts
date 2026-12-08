@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { manifest } from "@zack/core";
+import { manifest, skillSetBundle } from "@zack/core";
 import pkg from "./package.json";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
@@ -30,6 +30,16 @@ const bundle = `zack-${version}.mjs`;
 const tarball = `zack-${version}.tgz`;
 await mkdir(dist, { recursive: true });
 
+// The bundled agent skills adapt MIT-licensed passages; their copyright and
+// permission notices travel inside the executable that install.sh downloads.
+const credits = await readFile(
+  new URL("../../docs/agents/CREDITS.md", import.meta.url),
+  "utf8",
+);
+const notice = credits.slice(credits.indexOf("## MIT License"));
+if (!notice.startsWith("## MIT License") || notice.includes("*/"))
+  throw new Error("docs/agents/CREDITS.md lacks a usable MIT notice block.");
+
 const stage = await mkdtemp(join(tmpdir(), "zack-package-"));
 try {
   const built = await Bun.build({
@@ -37,6 +47,7 @@ try {
     target: "node",
     outdir: stage,
     naming: "zack.mjs",
+    banner: `/*! Third-party notices for Zack's bundled agent skills\n${notice}*/`,
     plugins: [
       {
         name: "embed-zack-catalog",
@@ -44,6 +55,10 @@ try {
           build.onLoad({ filter: /[/\\]embedded\.ts$/ }, () => ({
             contents: `export const embeddedManifest = ${JSON.stringify(manifest)};
 export const embeddedVersion = ${JSON.stringify(version)};`,
+            loader: "js",
+          }));
+          build.onLoad({ filter: /[/\\]embedded-skills\.ts$/ }, () => ({
+            contents: `export const embeddedSkillSet = ${JSON.stringify(skillSetBundle(version))};`,
             loader: "js",
           }));
         },
