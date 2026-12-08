@@ -298,6 +298,7 @@ impl State {
                 self.doc = None;
                 self.agents = crate::views::agents::Agents::default();
                 self.notice = None;
+                self.settings = None;
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);

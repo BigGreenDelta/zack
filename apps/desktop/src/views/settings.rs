@@ -1,0 +1,457 @@
+use super::*;
+use crate::{
+    Submitted,
+    api::{
+        Edit,
+        agents::{HANDLE_RULE, valid_handle},
+        profile::ProfileEdit,
+    },
+    preferences::{Preferences, Sound},
+};
+use rune_notify::{Notification, Permission};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver};
+
+#[derive(Default)]
+pub struct Settings {
+    name: TextEdit,
+    handle: TextEdit,
+    error: Option<String>,
+}
+
+pub enum NotificationReply {
+    Permission(Permission),
+    Test(bool),
+}
+
+impl Settings {
+    pub fn failed(&mut self, error: String) {
+        self.error = Some(error);
+    }
+}
+
+impl State {
+    pub fn open_settings(&mut self, tx: &mut Tx) {
+        let Some(data) = self.model.data.as_ref() else {
+            return;
+        };
+        let mut settings = Settings::default();
+        settings.name.text.clone_from(&data.me.name);
+        settings.handle.text.clone_from(&data.me.handle);
+        self.close_overlays(tx);
+        self.settings = Some(settings);
+        self.refresh_notification_permission(false);
+        tx.focus("settings-name", true);
+    }
+
+    pub fn close_settings(&mut self, tx: &mut Tx) {
+        self.settings = None;
+        tx.focus("settings-open", true);
+    }
+
+    fn save_profile(&mut self, tx: &mut Tx) {
+        let Some((settings, me)) = self
+            .settings
+            .as_mut()
+            .zip(self.model.data.as_ref().map(|d| &d.me))
+        else {
+            return;
+        };
+        let handle = settings.handle.text.trim();
+        let name = settings.name.text.trim();
+        let edit = ProfileEdit {
+            handle: me.handle.clone(),
+            new_handle: (handle != me.handle).then(|| handle.to_owned()),
+            name: (name != me.name).then(|| name.to_owned()),
+        };
+        if edit.name.is_none() && edit.new_handle.is_none() {
+            return;
+        }
+        if !valid_handle(handle) {
+            settings.failed(HANDLE_RULE.into());
+            return;
+        }
+        settings.error = None;
+        self.submit(Edit::Profile(edit), Submitted::Profile, tx);
+    }
+
+    fn update_prefs(&mut self, next: Preferences) -> bool {
+        if self.mock.is_none() && next.save().is_err() {
+            if let Some(settings) = &mut self.settings {
+                settings.failed("Die Einstellungen konnten nicht gespeichert werden.".into());
+            }
+            return false;
+        }
+        self.preferences = next;
+        self.notifications_enabled
+            .store(next.notifications, Ordering::Relaxed);
+        if let Some(settings) = &mut self.settings {
+            settings.error = None;
+        }
+        true
+    }
+
+    pub fn play_feedback(&self, sound: Sound) {
+        let enabled = match sound {
+            Sound::Completion => self.preferences.completion_sound,
+            Sound::Copy => self.preferences.copy_sound,
+        };
+        if enabled && self.mock.is_none() {
+            sound.play();
+        }
+    }
+
+    fn notification_job(
+        &mut self,
+        start: impl FnOnce(Box<dyn FnOnce(NotificationReply) + Send>) + Send + 'static,
+    ) {
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let (sender, receiver) = mpsc::channel();
+        self.notification_job = Some(receiver);
+        let _ = rune::task::spawn("zack-notification-settings", move || {
+            start(Box::new(move |reply| {
+                let _ = sender.send(reply);
+                waker();
+            }));
+        });
+    }
+
+    fn refresh_notification_permission(&mut self, request: bool) {
+        if self.mock.is_some() {
+            self.notification_permission = Some(Permission::Allowed);
+            return;
+        }
+        self.notification_job(move |reply| {
+            let callback = |permission| reply(NotificationReply::Permission(permission));
+            if request {
+                rune_notify::request_permission(callback);
+            } else {
+                rune_notify::permission(callback);
+            }
+        });
+    }
+
+    fn test_notification(&mut self, tx: &mut Tx) {
+        if self.mock.is_some() {
+            self.notice("Test gesendet.".into(), tx);
+            return;
+        }
+        self.notification_job(|reply| {
+            let success = rune_notify::post(
+                &Notification::new("zack-desktop-test", "Zack")
+                    .body("Das ist eine Testbenachrichtigung."),
+            );
+            reply(NotificationReply::Test(success));
+        });
+    }
+
+    pub fn poll_notification_settings(&mut self, tx: &mut Tx) -> bool {
+        let Some(reply) = self
+            .notification_job
+            .as_ref()
+            .and_then(|job: &Receiver<_>| job.try_recv().ok())
+        else {
+            return false;
+        };
+        self.notification_job = None;
+        match reply {
+            NotificationReply::Permission(permission) => {
+                self.notification_permission = Some(permission)
+            }
+            NotificationReply::Test(true) => self.notice("Test gesendet.".into(), tx),
+            NotificationReply::Test(false) => {
+                if let Some(settings) = &mut self.settings {
+                    settings
+                        .failed("Die Testbenachrichtigung konnte nicht gesendet werden.".into());
+                }
+            }
+        }
+        true
+    }
+}
+
+fn toggle(
+    key: &str,
+    name: &str,
+    hint: &str,
+    on: bool,
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("switch")
+        .label(name)
+        .checked(on)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 3.0, strom().alpha(0.8))
+        .on_press_tx(action)
+        .w_full()
+        .min_h(44.0)
+        .center_y()
+        .gap(10.0)
+        .radius(10.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(name, STRONG, text_1()).wrap())
+                .child(label(hint, META, text_2()).wrap()),
+        )
+        .child(
+            (if on {
+                row().justify_end()
+            } else {
+                row().justify_start()
+            })
+            .size(43.0, 25.0)
+            .px(3.0)
+            .center_y()
+            .radius(999.0)
+            .fill(if on { strom().alpha(0.55) } else { fill_2() })
+            .border(1.0, if on { strom() } else { line_strong() })
+            .child(el().size(19.0, 19.0).radius(999.0).fill(text_1())),
+        )
+}
+
+pub fn view(state: &State, settings: &Settings, look: Look) -> El {
+    let me = &state.model.data.as_ref().unwrap().me;
+    let dirty = me.name != settings.name.text.trim() || me.handle != settings.handle.text.trim();
+    let perms = match state.notification_permission {
+        Some(Permission::Allowed) => "Vom System erlaubt.",
+        Some(Permission::Provisional) => "Das System stellt sie leise zu.",
+        Some(Permission::Denied) => "In den Systemeinstellungen ausgeschaltet.",
+        Some(Permission::NotDetermined) => "Die Systemberechtigung wurde noch nicht erteilt.",
+        Some(_) => "Auf diesem Gerät ist kein Benachrichtigungsdienst verfügbar.",
+        None => "Systemberechtigung wird geprüft …",
+    };
+    let can_test = state.preferences.notifications
+        && state
+            .notification_permission
+            .is_some_and(Permission::is_allowed)
+        && state.notification_job.is_none();
+
+    let mut notification_buttons = row().gap(8.0);
+    if state.notification_permission == Some(Permission::NotDetermined)
+        && state.preferences.notifications
+    {
+        notification_buttons = notification_buttons.child(ghost(
+            "notification-permission",
+            "Erlauben",
+            None,
+            |s, _| s.refresh_notification_permission(true),
+        ));
+    }
+    notification_buttons = notification_buttons.child(
+        ghost(
+            "notification-test",
+            "Test senden",
+            None,
+            State::test_notification,
+        )
+        .disabled(!can_test),
+    );
+
+    let content = col()
+        .key("settings-content")
+        .w_full()
+        .min_h(0.0)
+        .gap(16.0)
+        .padding(2.0)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(label("Name", META_STRONG, text_2()))
+                .child(
+                    input(&settings.name, "settings-name", "Name", "")
+                        .max_len(120)
+                        .on_edit(|s: &mut State| &mut s.settings.as_mut().unwrap().name)
+                        .on_submit(State::save_profile),
+                )
+                .child(label("Kürzel", META_STRONG, text_2()))
+                .child(
+                    input(&settings.handle, "settings-handle", "Kürzel", "")
+                        .on_edit(|s: &mut State| &mut s.settings.as_mut().unwrap().handle)
+                        .on_input_change(|s: &mut State, _| {
+                            if let Some(settings) = &mut s.settings {
+                                settings.handle.text = settings
+                                    .handle
+                                    .text
+                                    .to_lowercase()
+                                    .chars()
+                                    .filter(|c| !c.is_whitespace())
+                                    .collect();
+                            }
+                        })
+                        .on_submit(State::save_profile),
+                )
+                .child(
+                    label(
+                        "Damit erwähnen und weisen dich andere zu, auch Agents.",
+                        META,
+                        text_3(),
+                    )
+                    .wrap(),
+                )
+                .child(
+                    row().w_full().justify_end().child(
+                        primary(
+                            state,
+                            "settings-save",
+                            if state.pending.is_some() {
+                                "Speichert …"
+                            } else {
+                                "Speichern"
+                            },
+                            112.0,
+                            State::save_profile,
+                        )
+                        .disabled(!dirty || state.pending.is_some())
+                        .opacity(if dirty && state.pending.is_none() {
+                            1.0
+                        } else {
+                            0.55
+                        }),
+                    ),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Töne auf diesem Gerät", EYEBROW, text_2()))
+                .child(toggle(
+                    "complete-sound",
+                    "Ton beim Erledigen",
+                    "Ein leiser Klick, wenn du eine Aufgabe abhakst.",
+                    state.preferences.completion_sound,
+                    |s, _| {
+                        let next = Preferences {
+                            completion_sound: !s.preferences.completion_sound,
+                            ..s.preferences
+                        };
+                        if s.update_prefs(next) {
+                            s.play_feedback(Sound::Completion);
+                        }
+                    },
+                ))
+                .child(toggle(
+                    "copy-sound",
+                    "Ton beim Prompt kopieren",
+                    "Der kurze Klick auf der Agents-Seite.",
+                    state.preferences.copy_sound,
+                    |s, _| {
+                        let next = Preferences {
+                            copy_sound: !s.preferences.copy_sound,
+                            ..s.preferences
+                        };
+                        if s.update_prefs(next) {
+                            s.play_feedback(Sound::Copy);
+                        }
+                    },
+                )),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .child(label("Benachrichtigungen", EYEBROW, text_2()))
+                .child(toggle(
+                    "notifications-enabled",
+                    "Benachrichtigungen auf diesem Gerät",
+                    perms,
+                    state.preferences.notifications,
+                    |s, _| {
+                        let next = Preferences {
+                            notifications: !s.preferences.notifications,
+                            ..s.preferences
+                        };
+                        if s.update_prefs(next) && next.notifications {
+                            s.refresh_notification_permission(true);
+                        }
+                    },
+                ))
+                .child(notification_buttons),
+        )
+        .children(
+            settings
+                .error
+                .as_ref()
+                .map(|e| label(e, META, glut()).wrap().role("status")),
+        )
+        .children(
+            state
+                .notice
+                .as_ref()
+                .map(|(notice, _)| label(notice, META, minze()).wrap().role("status")),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .pt(10.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], line())
+                .child(
+                    label(format!("Angemeldet als @{}", me.handle), META, text_2())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                )
+                .child(
+                    ghost(
+                        "settings-sign-out",
+                        "Abmelden",
+                        Some(&icons::LOGOUT),
+                        |s, tx| {
+                            s.settings = None;
+                            s.sign_out(tx);
+                        },
+                    )
+                    .disabled(state.auth_busy()),
+                ),
+        );
+
+    let dialog = theme::sheet(
+        col()
+            .key("settings")
+            .role("dialog")
+            .label("Einstellungen")
+            .modal_tx(true, State::close_settings)
+            .w_full()
+            .max_w(460.0)
+            .min_h(0.0)
+            .shrink()
+            .padding(20.0)
+            .gap(12.0)
+            .radius(24.0),
+        look.blur,
+    )
+    .child(
+        row()
+            .w_full()
+            .center_y()
+            .child(label("Einstellungen", PANEL, text_1()).grow(1.0))
+            .child(round(
+                "settings-close",
+                "Schließen",
+                &icons::CLOSE,
+                State::close_settings,
+            )),
+    )
+    .child(content);
+    super::sheets::scrim("settings-overlay", look).child(
+        col()
+            .pin(Some(0.0), Some(36.0), Some(0.0), Some(18.0))
+            .padding(12.0)
+            .center()
+            .child(super::sheets::rise(dialog, look, 16.0)),
+    )
+}
