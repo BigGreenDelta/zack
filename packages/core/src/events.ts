@@ -76,6 +76,9 @@ const tables = {
   routine_run: s.routineRun,
   request: s.request,
   request_secret: s.requestSecret,
+  key_bundle: s.keyBundle,
+  key_lease: s.keyLease,
+  ssh_registration: s.sshRegistration,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -101,6 +104,10 @@ const bookkeepingFields = new Set(["updatedAt", "updatedBy"]);
 
 function snapshot(entity: Entity, row: s.Snapshot | null) {
   if (!row) return null;
+  if (entity === "ssh_registration") {
+    const { publicKey: _key, ...rest } = row;
+    return rest;
+  }
   if (entity === "api_token") {
     const { lastUsedAt: _lastUsedAt, ...rest } = row;
     return rest;
@@ -283,6 +290,18 @@ export class Audit {
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
     if (change.irreversible) return;
+    if (
+      entity === "key_bundle" ||
+      entity === "key_lease" ||
+      entity === "ssh_registration" ||
+      (entity === "request" &&
+        [change.before, change.after].some((row) =>
+          Boolean(
+            (row?.approval as { resource?: string } | undefined)?.resource,
+          ),
+        ))
+    )
+      conflict("Manage key access through key operations.");
     if (
       entity === "request" &&
       change.after?.consumedAt &&

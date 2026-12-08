@@ -150,6 +150,9 @@ export const via = pgEnum("event_via", [
   "system",
 ]);
 export const entity = pgEnum("event_entity", [
+  "key_bundle",
+  "key_lease",
+  "ssh_registration",
   "request_secret",
   "request",
   "task",
@@ -778,6 +781,7 @@ export const request = pgTable(
     promptKey: text("prompt_key"),
     approval: jsonb("approval").$type<{
       fingerprint: string;
+      resource?: "bundle" | "ssh";
       // Rows issued before payload binding are visible in history and cannot authorize execution.
       payload?: {
         kind: RequestActionKind;
@@ -1720,3 +1724,58 @@ export const routineRun = pgTable(
     ),
   ],
 );
+
+export const keyBundle = pgTable("key_bundle", {
+  id: id(),
+  createdAt: created(),
+  ownerId: uuid("owner_id")
+    .notNull()
+    .references(() => actor.id),
+  name: text("name").notNull().unique(),
+  purpose: text("purpose").notNull(),
+  vault: text("vault").notNull().unique(),
+  variables: text("variables").array().notNull(),
+  rotationUrl: text("rotation_url").notNull(),
+  machines: text("machines").array().notNull(),
+  lowRisk: boolean("low_risk").notNull().default(false),
+  revision: integer("revision").notNull().default(1),
+  standing: uuid("standing").array().notNull().default(sql`'{}'`),
+  rules: jsonb("rules").$type<Record<string, number>>().notNull().default({}),
+  archivedAt: time("archived_at"),
+});
+
+export const keyLease = pgTable("key_lease", {
+  // The provider account and its cleanup deadline survive permanent task/request deletion.
+  id: uuid("id").primaryKey(),
+  scope: jsonb("scope")
+    .$type<{ vault: string; variables: string[]; rotationUrl: string }>()
+    .notNull(),
+  createdAt: created(),
+  bundleId: uuid("bundle_id")
+    .references(() => keyBundle.id)
+    .notNull(),
+  personId: uuid("person_id")
+    .references(() => actor.id)
+    .notNull(),
+  revision: integer("revision").notNull(),
+  device: text("device").notNull(),
+  machine: text("machine").notNull(),
+  minutes: integer("minutes").notNull(),
+  automatic: boolean("automatic").notNull(),
+  store: text("store").notNull(),
+  expiresAt: time("expires_at"),
+  releasedAt: time("released_at"),
+  revokedAt: time("revoked_at"),
+  remindedAt: time("reminded_at"),
+});
+export const sshRegistration = pgTable("ssh_registration", {
+  id: uuid("id")
+    .primaryKey()
+    .references(() => actor.id),
+  createdAt: created(),
+  publicKey: text("public_key").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  requestId: uuid("request_id")
+    .notNull()
+    .references(() => request.id, { onDelete: "cascade" }),
+});
