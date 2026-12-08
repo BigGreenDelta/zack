@@ -1,4 +1,9 @@
-import { Link } from "@tanstack/react-router";
+import {
+  type ErrorComponentProps,
+  Link,
+  useRouter,
+} from "@tanstack/react-router";
+import { ApiError, errorText } from "../lib/api";
 import { EmptyState } from "../ui/EmptyState";
 
 const linkClass =
@@ -34,5 +39,47 @@ export function BareNotFound() {
         Diese Seite gibt es nicht.
       </EmptyState>
     </main>
+  );
+}
+
+/**
+ * A page that could not load (a loader or render failed): German, with the
+ * way forward. Signed out: sign in again. Otherwise: try again, or go home.
+ */
+export function RouteError({ error }: ErrorComponentProps) {
+  const router = useRouter();
+  const signedOut = error instanceof ApiError && error.code === "unauthorized";
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center px-4">
+      <EmptyState
+        hint={
+          signedOut
+            ? "Deine Sitzung ist abgelaufen."
+            : "Vielleicht ist die Verbindung kurz weg gewesen."
+        }
+        action={
+          signedOut ? (
+            <a href="/login" className={linkClass}>
+              Neu anmelden
+            </a>
+          ) : (
+            <span className="flex gap-4">
+              <button
+                type="button"
+                className={linkClass}
+                onClick={() => void router.invalidate()}
+              >
+                Noch mal laden
+              </button>
+              <a href="/" className={linkClass}>
+                Zu Heute
+              </a>
+            </span>
+          )
+        }
+      >
+        {signedOut ? "Bitte neu anmelden." : errorText(error)}
+      </EmptyState>
+    </div>
   );
 }

@@ -187,9 +187,19 @@ const byCode: Record<ErrorCode, string> = {
   internal: "Etwas ist schiefgelaufen. Versuch es gleich noch mal.",
 };
 
-/** Messages the server or the client already writes in German. */
-const german =
-  /[äöüÄÖÜß„]|^(Du |Nur |Diese |Wähle |Keine |Bitte |Hochladen |Die |Der |Das )/;
+/*
+ * Messages the server or the client already writes in German pass through.
+ * Decided by words, not letters: an English sentence that quotes a German
+ * name ("Project slug „mueller“ is used by „Müller“") is still English.
+ */
+const germanWords =
+  /(^|[\s„(])(der|die|das|dem|den|des|ist|sind|nicht|kein|keine|nur|bitte|du|dich|dir|dein|deine|wähle|diese|dieser|dieses|schon|gibt|noch|mit|und|oder|zu|im|ein|eine|einen|kann|darf|wurde|für|über|höchstens)(?=$|[\s.,:;!?)“])/i;
+const englishWords =
+  /\b(the|is|are|was|were|not|cannot|can't|must|only|already|use|uses|with|this|that|these|to|of|for|be|has|have|please|choose|failed|invalid|required|too)\b/i;
+const german = {
+  test: (message: string) =>
+    germanWords.test(message) && !englishWords.test(message),
+};
 
 /** German text for any error, by message where it is known, else by code. */
 export function translateError(

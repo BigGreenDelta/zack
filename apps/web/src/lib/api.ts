@@ -105,11 +105,7 @@ export const opQuery = <N extends OpName>(name: N, input: OpInput<N>) =>
 export function errorText(error: unknown) {
   if (error instanceof ApiError)
     return translateError(error.code, error.message, error.hint);
-  if (
-    error instanceof Error &&
-    /[äöüß]|^(Nichts|Keine|Hochladen)/.test(error.message)
-  )
-    return error.message;
+  if (error instanceof Error) return translateError("internal", error.message);
   return "Etwas ist schiefgelaufen. Versuch es gleich noch mal.";
 }
 
