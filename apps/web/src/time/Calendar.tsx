@@ -12,6 +12,7 @@ import {
   type CalendarBlock,
   type CalendarDay,
   calendarLayout,
+  calendarTicks,
   moveCalendar,
   quarter,
   snapCalendar,
@@ -19,6 +20,7 @@ import {
 import { EntryLine } from "./Day";
 import {
   clockTime,
+  dateTime,
   dayLabel,
   entryLabel,
   freezeReason,
@@ -102,10 +104,12 @@ export function CalendarView({
       date: day.date,
       start: localInput(new Date(start).toISOString(), zone),
       end: localInput(new Date(end).toISOString(), zone),
+      startInstant: new Date(start).toISOString(),
+      endInstant: new Date(end).toISOString(),
     });
   }
-  function blankClick(date: CalendarDay, hour = 9) {
-    const start = Math.min(date.end - quarter, date.start + hour * 3600000);
+  function blankClick(date: CalendarDay) {
+    const start = Date.parse(dateTime(`${date.date}T09:00`, zone));
     seed(date, start, Math.min(date.end, start + 3600000));
   }
   function begin(
@@ -189,12 +193,15 @@ export function CalendarView({
           )
         : 0;
       const date = days[column] ?? state.day;
-      const timeline = snap
-        ? moveCalendar(start, end, state.day, date, offset)
-        : {
-            start: date.start + (start - state.day.start) + offset,
-            end: date.start + (end - state.day.start) + offset,
-          };
+      const timeline = moveCalendar(
+        start,
+        end,
+        state.day,
+        date,
+        offset,
+        zone,
+        snap,
+      );
       return { ...timeline, day: date };
     }
     return {
@@ -341,19 +348,23 @@ export function CalendarView({
           className="h-[min(60vh,570px)] overflow-y-auto overscroll-contain"
         >
           <div className="relative pl-12" style={{ height }}>
-            {Array.from(
-              { length: Math.ceil(height / (60 * pixelPerMinute)) },
-              (_, hour) => (
-                <span
-                  // biome-ignore lint/suspicious/noArrayIndexKey: the ruler tick is identified by its hour
-                  key={hour}
-                  className="pointer-events-none absolute left-2 -translate-y-1/2 font-mono text-[10px] text-text-3"
-                  style={{ top: hour * 60 * pixelPerMinute }}
-                >
-                  {hour === 0 ? "" : `${String(hour).padStart(2, "0")}:00`}
-                </span>
-              ),
-            )}
+            {days.length > 0 &&
+              (() => {
+                const ruler =
+                  days.find((day) => day.end - day.start === 86400000) ??
+                  days[0];
+                return calendarTicks(ruler, zone)
+                  .slice(1)
+                  .map(({ at, label }) => (
+                    <span
+                      key={at}
+                      className="pointer-events-none absolute left-2 -translate-y-1/2 font-mono text-[10px] text-text-3"
+                      style={{ top: toPixels(at - ruler.start) }}
+                    >
+                      {label}
+                    </span>
+                  ));
+              })()}
             <div
               className="relative grid h-full"
               ref={columns}
@@ -364,7 +375,7 @@ export function CalendarView({
               {days.map((date) => (
                 <div
                   key={date.date}
-                  data-calendar-day
+                  data-calendar-day={date.date}
                   className="relative min-w-0 border-l border-line"
                   style={{
                     height: toPixels(date.end - date.start),
@@ -373,6 +384,19 @@ export function CalendarView({
                       "linear-gradient(to bottom, var(--color-line) 1px, transparent 1px)",
                   }}
                 >
+                  {days.length > 1 &&
+                    date.end - date.start !== 86400000 &&
+                    calendarTicks(date, zone)
+                      .slice(1)
+                      .map(({ at, label }) => (
+                        <span
+                          key={at}
+                          className="pointer-events-none absolute right-0.5 z-10 rounded bg-ink px-0.5 font-mono text-[10px] text-text-3"
+                          style={{ top: toPixels(at - date.start) }}
+                        >
+                          {label}
+                        </span>
+                      ))}
                   <button
                     type="button"
                     className="absolute inset-0 w-full touch-pan-y"

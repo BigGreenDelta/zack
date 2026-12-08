@@ -1,4 +1,4 @@
-import { dateTime, type Entry, plusDays } from "./model";
+import { clockTime, dateTime, type Entry, localInput, plusDays } from "./model";
 
 export type CalendarBlock = {
   entry: Entry;
@@ -73,13 +73,38 @@ export function moveCalendar(
   from: CalendarDay,
   to: CalendarDay,
   shift: number,
+  zone: string,
+  snap: boolean,
 ) {
   const length = end - start;
-  const next = snapCalendar(to.start + (start - from.start) + shift);
+  let anchor = start;
+  if (from.date !== to.date) {
+    const local = localInput(new Date(start).toISOString(), zone);
+    const later = start - Date.parse(dateTime(local, zone)) >= 60_000;
+    anchor =
+      Date.parse(
+        dateTime(`${to.date}${local.slice(10)}`, zone, {
+          later,
+          shiftPastGap: true,
+        }),
+      ) +
+      (start % 60_000);
+  }
+  const next = snap ? snapCalendar(anchor + shift) : anchor + shift;
   // A moved multi-day entry keeps its original elapsed length.
   const at = Math.max(
     to.start,
     Math.min(to.end - Math.min(quarter, length), next),
   );
   return { start: at, end: at + length };
+}
+
+export function calendarTicks(day: CalendarDay, zone: string) {
+  return Array.from(
+    { length: Math.ceil((day.end - day.start) / 3600000) },
+    (_, hour) => {
+      const at = day.start + hour * 3600000;
+      return { at, label: clockTime(new Date(at).toISOString(), zone) };
+    },
+  );
 }

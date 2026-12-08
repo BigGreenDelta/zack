@@ -40,7 +40,11 @@ export function localInput(at: string, zone: string) {
 export function clockTime(at: string, zone: string) {
   return parts(at, zone).slice(11, 16);
 }
-export function dateTime(local: string, zone: string) {
+export function dateTime(
+  local: string,
+  zone: string,
+  { later = false, shiftPastGap = false } = {},
+) {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(local))
     throw new Error("Gib ein Datum mit Uhrzeit ein.");
   const clock = local.length === 16 ? `${local}:00` : local;
@@ -49,12 +53,15 @@ export function dateTime(local: string, zone: string) {
   const offsets = [utc - 86400000, utc, utc + 86400000].map(
     (at) => Date.parse(`${parts(at, zone)}Z`) - at,
   );
-  const candidates = offsets
-    .map((offset) => utc - offset)
-    .filter((at) => parts(at, zone) === clock);
+  const possible = offsets.map((offset) => utc - offset);
+  const candidates = possible.filter((at) => parts(at, zone) === clock);
+  if (!candidates.length && shiftPastGap)
+    candidates.push(...possible.filter((at) => parts(at, zone) > clock));
   if (!candidates.length)
     throw new Error("Diese Uhrzeit gibt es wegen der Zeitumstellung nicht.");
-  return new Date(Math.min(...candidates)).toISOString();
+  return new Date(
+    later ? Math.max(...candidates) : Math.min(...candidates),
+  ).toISOString();
 }
 export const plusDays = (date: string, days: number) =>
   new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
