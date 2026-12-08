@@ -66,7 +66,8 @@ impl Timeline {
         self.requested.clear();
     }
 
-    pub fn reset_title(&mut self) {
+    pub fn entry_added(&mut self, level: u8) {
+        self.zoom = self.zoom.max(level);
         if let Some(form) = &mut self.form {
             form.title.clear();
         }
@@ -157,17 +158,18 @@ impl State {
             return;
         };
         let (kind, _, default, _) = KINDS[form.kind];
+        let level = form.level.unwrap_or(default);
         let entry = NewTimelineEntry {
             title: title.into(),
             kind: kind.into(),
-            level: form.level.unwrap_or(default),
+            level,
             at,
             project: project.slug.clone(),
         };
         self.timeline.error = None;
         self.submit(
             Edit::AddTimeline(entry),
-            Submitted::Project(Action::TimelineAdded),
+            Submitted::Project(Action::TimelineAdded(level)),
             tx,
         );
     }

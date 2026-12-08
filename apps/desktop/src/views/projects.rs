@@ -47,7 +47,7 @@ pub enum Action {
     Stand,
     Focus,
     Archive(String),
-    TimelineAdded,
+    TimelineAdded(u8),
     TimelineRemoved(String),
     Undo,
 }
@@ -207,8 +207,8 @@ impl State {
                 self.projects.menu = None;
                 self.offer_admin_undo(format!("„{name}“ archiviert"), undo, tx);
             }
-            Action::TimelineAdded => {
-                self.timeline.reset_title();
+            Action::TimelineAdded(level) => {
+                self.timeline.entry_added(level);
                 tx.focus("timeline-title", true);
             }
             Action::TimelineRemoved(title) => {
