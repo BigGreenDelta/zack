@@ -684,7 +684,9 @@ export function BundleSheet({
             <p className="-mt-1 px-6 pb-4 text-meta text-text-2">
               {bundle.personal
                 ? "Deine eigenen Schlüssel. Niemand sonst sieht sie."
-                : `Sammlung von ${personName(bundle.owner, me.id)}`}
+                : bundle.owner.id === me.id
+                  ? "Deine Sammlung"
+                  : `Sammlung von ${personName(bundle.owner, me.id)}`}
             </p>
             {!bundle.personal && (
               <Section title="Wofür">
