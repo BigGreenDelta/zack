@@ -204,9 +204,12 @@ function asked(ctx: OpContext, row: Request) {
  * app, `slack`, `api`, `cli`, `mcp`): read from the answer's history event,
  * so the request needs no column of its own.
  */
+/** The door an answer came through: the audit `via`, or the desktop app. */
+type AnsweredVia = (typeof event.$inferSelect)["via"] | "desktop";
+
 async function answerOrigins(ctx: OpContext, rows: Request[]) {
   const answered = rows.filter((row) => row.answeredAt);
-  const origins = new Map<string, { by: string | null; via: string }>();
+  const origins = new Map<string, { by: string | null; via: AnsweredVia }>();
   if (!answered.length) return origins;
   const events = await ctx.db
     .select({ via: event.via, changes: event.changes, by: actor.handle })
@@ -221,13 +224,17 @@ async function answerOrigins(ctx: OpContext, rows: Request[]) {
       ),
     );
   for (const row of answered)
-    for (const entry of events)
-      if (
-        entry.changes.some(
-          (change) => change.entity === "request" && change.id === row.id,
-        )
-      )
-        origins.set(row.id, { by: entry.by, via: entry.via });
+    for (const entry of events) {
+      const change = entry.changes.find(
+        (item) => item.entity === "request" && item.id === row.id,
+      );
+      // Older answers from the desktop app carry no mark and read as "api".
+      if (change)
+        origins.set(row.id, {
+          by: entry.by,
+          via: change.app ? "desktop" : entry.via,
+        });
+    }
   return origins;
 }
 
@@ -827,9 +834,7 @@ const list = defineOp({
           ? availablePresentation(row, ctx)
           : presentation(row, ctx.now)),
         answeredBy: (origins.get(row.id)?.by ?? null) as string | null,
-        answeredVia: (origins.get(row.id)?.via ?? null) as
-          | (typeof event.$inferSelect)["via"]
-          | null,
+        answeredVia: origins.get(row.id)?.via ?? null,
         from,
         to,
         task:

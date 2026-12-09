@@ -1965,3 +1965,26 @@ it("says who answered a request, when and through which door", async () => {
     });
   }
 });
+
+it("tells the desktop app's answer from a plain API call", async () => {
+  const doors: string[] = [];
+  for (const [index, app] of [false, true].entries()) {
+    const hour = 5040 + index;
+    const asked = await callOp(
+      ctx(requester, hour),
+      "request.ask",
+      question(hour),
+    );
+    // The desktop app's own sign-in arrives as "api", like any token.
+    await callOp(
+      { ...ctx(owner, hour + 0.01), via: "api", app },
+      "request.answer",
+      { id: asked.id, reply: "Erster Weg" },
+    );
+    const [row] = (
+      await callOp(ctx(owner, hour + 0.02), "request.list", { id: asked.id })
+    ).requests;
+    doors.push(String(row.answeredVia));
+  }
+  expect(doors).toEqual(["api", "desktop"]);
+});

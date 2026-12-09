@@ -3,8 +3,9 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
 import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
+import { formatDate, type Language, type Translate } from "@zack/i18n";
 import { useState } from "react";
-import { useLanguage } from "../../i18n";
+import { useLanguage, useT } from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
@@ -115,20 +116,7 @@ const text = {
     answer: "Antwort",
     evidence: "Beleg",
     credential: "Zugangsdaten",
-    keys: "Schlüssel",
     close: "Zurück zum Stapel",
-    by: (who: string | null, at: string, door: string) =>
-      `Beantwortet${who ? ` von @${who}` : ""} · ${at}${door ? ` · ${door}` : ""}`,
-    doors: {
-      ui: "in der Web-App",
-      slack: "in Slack",
-      api: "über die API oder die Desktop-App",
-      cli: "über die CLI",
-      mcp: "über MCP",
-      system: "von Zack",
-    } as Record<string, string>,
-    fallback: (at: string, fallback: string) =>
-      `Ohne Antwort bis ${at} · ${fallback}`,
   },
   from: "@",
 };
@@ -164,7 +152,34 @@ function promptLines(row: Request) {
   ];
 }
 
-function settledLines(row: Request) {
+/** Who answered, when and through which door, in the viewer's language. */
+function answeredLine(row: Request, t: Translate, language: Language) {
+  const at = (value: string) =>
+    formatDate(language, value, {
+      dateStyle: "short",
+      timeStyle: "short",
+      timeZone: "Europe/Berlin",
+    });
+  if (row.answeredAt) {
+    const when = row.answeredBy
+      ? t("inboxWaiting.answeredBy", {
+          who: row.answeredBy,
+          at: at(row.answeredAt),
+        })
+      : t("inboxWaiting.answered", { at: at(row.answeredAt) });
+    return row.answeredVia
+      ? `${when} · ${t("inboxWaiting.door", { door: row.answeredVia })}`
+      : when;
+  }
+  return row.state === "fallback"
+    ? t("inboxWaiting.noAnswer", {
+        at: at(row.deadline),
+        fallback: row.question.fallback,
+      })
+    : "";
+}
+
+function settledLines(row: Request, t: Translate, language: Language) {
   return [
     row.closedAt ? text.settled.closed : "",
     row.question.withdrawal
@@ -174,7 +189,7 @@ function settledLines(row: Request) {
         : "",
     row.verdict ? text.verdicts[row.verdict] : "",
     row.approval?.review && row.verdict === "yes" && row.selections?.length
-      ? `${text.settled.keys} · ${row.selections.join(", ")}`
+      ? t("inboxWaiting.keys", { keys: row.selections.join(", ") })
       : "",
     row.question.multiple
       ? row.selections?.join(" · ")
@@ -188,16 +203,7 @@ function settledLines(row: Request) {
     row.credentialRef
       ? `${text.settled.credential} · ${row.credentialRef}`
       : "",
-    // Where it went: who answered, when, through which door.
-    row.answeredAt
-      ? text.settled.by(
-          row.answeredBy,
-          fullDate(row.answeredAt),
-          (row.answeredVia && text.settled.doors[row.answeredVia]) ?? "",
-        )
-      : row.state === "fallback"
-        ? text.settled.fallback(fullDate(row.deadline), row.question.fallback)
-        : "",
+    answeredLine(row, t, language),
   ].filter(Boolean);
 }
 
@@ -243,6 +249,7 @@ function RequestDetail({
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const me = useMe();
   const language = useLanguage();
+  const t = useT();
   const actors = useActors();
   const actions = useTaskActions();
   const client = useQueryClient();
@@ -745,7 +752,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       title: settled.question.withdrawal
         ? `Zurückgezogen · ${settled.question.question} · @${settled.question.withdrawal.by}: ${settled.question.withdrawal.reason}`
         : settled.question.question,
-      body: settledLines(settled).join("\n") || undefined,
+      body: settledLines(settled, t, language).join("\n") || undefined,
       options: [
         {
           label: text.settled.close,

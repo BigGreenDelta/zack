@@ -776,10 +776,7 @@ fn waiting(state: &State, me: &str) -> Option<El> {
         return None;
     }
     items.sort_by(|a, b| crate::requests::compare(a, b, data));
-    let heading = match items.len() {
-        1 => "Eine Schlüssel-Anfrage wartet auf dich".to_string(),
-        n => format!("{n} Schlüssel-Anfragen warten auf dich"),
-    };
+    let heading = crate::i18n::messages::web_keys_waiting_for_you(items.len() as i64);
     let mut section = col().key("keys-waiting").w_full().gap(12.0).pb(20.0)
         .child(label(heading, META_STRONG, text_2()).px(4.0));
     for item in items {
@@ -797,14 +794,14 @@ fn waiting(state: &State, me: &str) -> Option<El> {
         let mut actions = row().gap(8.0).center_y();
         for (index, choice) in choices.into_iter().enumerate() {
             let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
-            let caption = if armed { "Nochmal zum Bestätigen".to_string() } else { choice.label.clone() };
+            let caption = if armed { crate::i18n::messages::inbox_waiting_confirm_again().to_string() } else { choice.label.clone() };
             let (id, shown) = (item.id.clone(), choice.label.clone());
             actions = actions.child(ghost(&format!("keys-waiting-{}-{index}", item.id), &caption, None, move |s, tx| {
                 s.key_page_choice(&id, index, &shown, tx);
             }));
         }
         let id = item.id.clone();
-        actions = actions.child(ghost(&format!("keys-waiting-{}-inbox", item.id), "In der Inbox", None, move |s, tx| {
+        actions = actions.child(ghost(&format!("keys-waiting-{}-inbox", item.id), crate::i18n::messages::inbox_waiting_to_inbox(), None, move |s, tx| {
             s.show(Screen::Inbox, tx);
             s.bring_card(&id);
         }));

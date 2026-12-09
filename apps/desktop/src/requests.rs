@@ -215,7 +215,10 @@ pub struct Request {
     pub autonomy: Option<String>,
     /// What the agent that did a hand-over showed for it.
     pub evidence: Option<String>,
-    /// Who answered, when and through which door (`ui`, `slack`, `api`, `cli`, `mcp`).
+    /// A key request's answer: the verdict and the keys released.
+    pub verdict: Option<String>,
+    pub selections: Option<Vec<String>>,
+    /// Who answered, when and through which door (`ui`, `desktop`, `slack`, `api`, `cli`, `mcp`).
     pub answered_by: Option<String>,
     pub answered_at: Option<String>,
     pub answered_via: Option<String>,
@@ -224,21 +227,37 @@ pub struct Request {
 /// Where an answered request went, as the web's settled card says it: "Beantwortet von @mara ·
 /// 09.12.26, 14:03 · in Slack". `None` while nobody answered.
 pub fn settled_line(request: &Request) -> Option<String> {
-    let at = request.answered_at.as_deref()?;
-    let when = crate::api::parse_time(at)
-        .map(|t| t.with_timezone(&chrono::Local).format("%d.%m.%y, %H:%M").to_string())
-        .unwrap_or_else(|| at.to_string());
-    let door = match request.answered_via.as_deref() {
-        Some("ui") => " · in der Web-App",
-        Some("slack") => " · in Slack",
-        Some("api") => " · über die API oder die Desktop-App",
-        Some("cli") => " · über die CLI",
-        Some("mcp") => " · über MCP",
-        Some("system") => " · von Zack",
-        _ => "",
+    settled_line_in(request, crate::i18n::lang())
+}
+
+/// [`settled_line`] in a given language: the released keys, then who answered, when and through
+/// which door; a request nobody answered says what happened by its deadline.
+pub fn settled_line_in(request: &Request, l: crate::i18n::Lang) -> Option<String> {
+    use crate::i18n::{messages as m, Lang};
+    // The web's short date and time (en-GB, de-DE).
+    let pattern = match l { Lang::En => "%d/%m/%Y, %H:%M", Lang::De => "%d.%m.%y, %H:%M" };
+    let date = |at: &str| {
+        crate::api::parse_time(at)
+            .map(|t| t.with_timezone(&chrono::Local).format(pattern).to_string())
+            .unwrap_or_else(|| at.to_string())
     };
-    let who = request.answered_by.as_deref().map(|h| format!(" von @{h}")).unwrap_or_default();
-    Some(format!("Beantwortet{who} · {when}{door}"))
+    let mut parts = Vec::new();
+    let released = request.selections.as_deref().unwrap_or_default();
+    if request.approval.as_ref().is_some_and(|a| a.review.is_some()) && request.verdict.as_deref() == Some("yes") && !released.is_empty() {
+        parts.push(m::inbox_waiting_keys_in(l, released.join(", ")));
+    }
+    if let Some(at) = request.answered_at.as_deref() {
+        parts.push(match request.answered_by.as_deref() {
+            Some(who) => m::inbox_waiting_answered_by_in(l, date(at), who),
+            None => m::inbox_waiting_answered_in(l, date(at)),
+        });
+        if let Some(door) = request.answered_via.as_deref() {
+            parts.push(m::inbox_waiting_door_in(l, door));
+        }
+    } else if request.state == RequestState::Fallback {
+        parts.push(m::inbox_waiting_no_answer_in(l, date(&request.deadline), &request.question.fallback));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1312,13 +1331,27 @@ mod tests {
 
     #[test]
     fn a_settled_request_says_who_answered_when_and_through_which_door() {
+        use crate::i18n::Lang;
         let answered = request(json!({
-            "id": "r1", "state": "answered", "answeredBy": "mara", "answeredVia": "slack",
-            "answeredAt": "2026-12-09 13:03:00+00"
+            "id": "r1", "state": "answered", "answeredBy": "mara", "answeredVia": "desktop",
+            "answeredAt": "2026-12-09 13:03:00+00", "verdict": "yes", "selections": ["praxis/MAIL_TOKEN"],
+            "approval": {"review": {"batch": "b", "stage": "person", "keys": ["praxis/MAIL_TOKEN"]}}
         }));
-        let line = settled_line(&answered).unwrap();
-        assert!(line.starts_with("Beantwortet von @mara · 09.12.26, "), "{line}");
-        assert!(line.ends_with(" · in Slack"), "{line}");
+        let de = settled_line_in(&answered, Lang::De).unwrap();
+        assert!(de.starts_with("Schlüssel · praxis/MAIL_TOKEN · Beantwortet von @mara · 09.12.26, "), "{de}");
+        assert!(de.ends_with(" · in der Desktop-App"), "{de}");
+        let en = settled_line_in(&answered, Lang::En).unwrap();
+        assert!(en.starts_with("Keys · praxis/MAIL_TOKEN · Answered by @mara · 09/12/2026, "), "{en}");
+        assert!(en.ends_with(" · in the desktop app"), "{en}");
+        // An older answer from the desktop app reads as a plain API call.
+        let api = request(json!({ "id": "r3", "state": "answered", "answeredVia": "api", "answeredAt": "2026-12-09 13:03:00+00" }));
+        assert!(settled_line_in(&api, Lang::En).unwrap().ends_with(" · via the API"));
+        let missed = request(json!({
+            "id": "r4", "state": "fallback", "deadline": "2026-12-09 13:03:00+00",
+            "question": {"question": "Welche?", "fallback": "Ich nehme CSV."}
+        }));
+        let line = settled_line_in(&missed, Lang::De).unwrap();
+        assert!(line.starts_with("Ohne Antwort bis 09.12.26, ") && line.ends_with(" · Ich nehme CSV."), "{line}");
         assert_eq!(settled_line(&request(json!({ "id": "r2" }))), None);
     }
 

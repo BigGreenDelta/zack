@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
@@ -41,8 +42,6 @@ const text = {
   list: "Liste",
   toList: "Zur Liste",
   armed: "Nochmal, dann geschieht es",
-  waits: (who: string, title: string) => `${who} wartet auf dich: ${title}`,
-  forward: "Nach vorn",
 };
 
 /** Cards drawn: the top one and two hinted behind it. */
@@ -89,6 +88,7 @@ export function Stack({
   items: InboxItem[];
   focus?: string;
 }) {
+  const t = useT();
   const reduced = useReducedMotion();
   const actions = useTaskActions();
   const cache = useInboxCache();
@@ -630,11 +630,14 @@ export function Stack({
             className="size-1.5 shrink-0 rounded-full bg-gold"
           />
           <span className="min-w-0 flex-1 truncate">
-            {text.waits(behind.waiting ?? "", behind.title)}
+            {t("inboxWaiting.line", {
+              who: behind.waiting ?? "",
+              title: behind.title,
+            })}
           </span>
           <span className="flex shrink-0 items-center gap-1.5 font-medium">
             <Kbd keys={["F"]} />
-            {text.forward}
+            {t("inboxWaiting.forward")}
           </span>
         </button>
       )}
