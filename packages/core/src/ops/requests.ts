@@ -219,17 +219,19 @@ async function answerOrigins(ctx: OpContext, rows: Request[]) {
     .from(event)
     .leftJoin(actor, eq(actor.id, event.actorId))
     .where(
-      and(
-        eq(event.op, "request.answer"),
-        inArray(event.at, [
-          ...new Set(answered.map((row) => row.answeredAt as string)),
-        ]),
-      ),
+      inArray(event.at, [
+        ...new Set(answered.map((row) => row.answeredAt as string)),
+      ]),
     );
   for (const row of answered)
     for (const entry of events) {
+      // The change that set `answeredAt`, whichever op it was: an answer, a denial.
       const change = entry.changes.find(
-        (item) => item.entity === "request" && item.id === row.id,
+        (item) =>
+          item.entity === "request" &&
+          item.id === row.id &&
+          !item.before?.answeredAt &&
+          item.after?.answeredAt === row.answeredAt,
       );
       // Older answers from the desktop app carry no mark and read as "api".
       if (change)
@@ -1850,8 +1852,12 @@ const handoff = defineOp({
  * card's link and what to do with it, like any request to a person.
  */
 function handedOff(ctx: OpContext, row: Request) {
+  // A person decides: one was asked, or no agent took it and it went to the owner.
   const person =
-    !row.decision && (row.targetId !== null || !row.handoff?.capability);
+    !row.decision &&
+    (row.targetId !== null ||
+      !row.handoff?.capability ||
+      !!row.handoff.ownerNotifiedAt);
   return person ? asked(ctx, row) : presentation(row, ctx.now);
 }
 

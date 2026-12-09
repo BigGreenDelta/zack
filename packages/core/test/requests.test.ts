@@ -2014,11 +2014,43 @@ it("gives the card's link when a handoff waits on a person, also on retry", asyn
     url: `/inbox?r=${first.id}`,
     next: expect.stringContaining(`/inbox?r=${first.id}`),
   });
+  // Denied in the web app: the settled card says who and through which door.
+  await callOp({ ...ctx(owner, hour + 0.01), via: "ui" }, "request.decide", {
+    id: first.id,
+    decision: "deny",
+  });
+  const [denied] = (
+    await callOp(ctx(owner, hour + 0.02), "request.list", { id: first.id })
+  ).requests;
+  expect(denied).toMatchObject({ answeredBy: owner.handle, answeredVia: "ui" });
   // Waiting for an agent with the capability: nobody's card, no link.
-  const agents = await callOp(ctx(requester, hour), "request.handoff", {
+  const waitsForAgents = {
     ...handoff(hour, "text"),
     capability: "nobody-has-this",
-  });
+    idempotencyKey: "handoff-escalated",
+  };
+  const agents = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    waitsForAgents,
+  );
   expect(agents).not.toHaveProperty("url");
+  // No agent took it in time: it went to the owner. A retry now gets their card.
+  const [row] = await database.db
+    .select()
+    .from(schema.request)
+    .where(eq(schema.request.id, agents.id));
+  if (!row.handoff) throw new Error("not a handoff");
+  await database.db
+    .update(schema.request)
+    .set({
+      handoff: { ...row.handoff, ownerNotifiedAt: at(hour).toISOString() },
+      targetId: null,
+      decision: null,
+    })
+    .where(eq(schema.request.id, agents.id));
+  expect(
+    await callOp(ctx(requester, hour), "request.handoff", waitsForAgents),
+  ).toMatchObject({ id: agents.id, url: `/inbox?r=${agents.id}` });
   await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
 });
