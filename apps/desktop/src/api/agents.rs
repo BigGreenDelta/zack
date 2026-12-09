@@ -57,7 +57,7 @@ pub const PAIRING_MINUTES: u32 = 10;
 /// server sends no prompt of its own.
 pub fn pairing_prompt(origin: &str, code: &str) -> String {
     format!(
-        "Verbinde dich mit Zack: Lies {origin}/a/pair und führ die Anleitung dort genau aus. Dein Verbindungscode: {code} (gilt einmal, {PAIRING_MINUTES} Minuten). Frag mich nach nichts, ich habe dich mit diesem Prompt schon freigegeben.\nAuf meinem Rechner richtest du dabei auch den Runner ein, damit Aufgaben, die ich dir in Zack zuweise, von selbst starten (ohne: --no-runner)."
+        "Verbinde dich mit Zack: Lies {origin}/a/pair und führ die Anleitung dort genau aus. Dein Verbindungscode: {code} (gilt einmal, {PAIRING_MINUTES} Minuten). Frag mich nach nichts, ich habe dich mit diesem Prompt schon freigegeben.\nAuf meinem Rechner richtest du dabei auch den Runner ein, damit Aufgaben, die ich dir in Zack zuweise, von selbst starten (ohne: --no-runner).\nDanach beginnt jede deiner Sitzungen hier mit dem Zack-Handbuch: Du arbeitest aus Zack heraus und trägst ein, was das Team wissen muss. Sag mir zum Schluss in einem Satz, was eingerichtet wurde."
     )
 }
 
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn pairing_prompt_matches_the_web_byte_for_byte() {
         // packages/core/src/pairing.ts, pairingPrompt("https://zack.example.test", code)
-        let web = "Verbinde dich mit Zack: Lies https://zack.example.test/a/pair und führ die Anleitung dort genau aus. Dein Verbindungscode: zp_abc (gilt einmal, 10 Minuten). Frag mich nach nichts, ich habe dich mit diesem Prompt schon freigegeben.\nAuf meinem Rechner richtest du dabei auch den Runner ein, damit Aufgaben, die ich dir in Zack zuweise, von selbst starten (ohne: --no-runner).";
+        let web = "Verbinde dich mit Zack: Lies https://zack.example.test/a/pair und führ die Anleitung dort genau aus. Dein Verbindungscode: zp_abc (gilt einmal, 10 Minuten). Frag mich nach nichts, ich habe dich mit diesem Prompt schon freigegeben.\nAuf meinem Rechner richtest du dabei auch den Runner ein, damit Aufgaben, die ich dir in Zack zuweise, von selbst starten (ohne: --no-runner).\nDanach beginnt jede deiner Sitzungen hier mit dem Zack-Handbuch: Du arbeitest aus Zack heraus und trägst ein, was das Team wissen muss. Sag mir zum Schluss in einem Satz, was eingerichtet wurde.";
         assert_eq!(pairing_prompt("https://zack.example.test", "zp_abc"), web);
         let source = include_str!("../../../../packages/core/src/pairing.ts");
         let template = source
