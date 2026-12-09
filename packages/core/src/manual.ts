@@ -111,7 +111,8 @@ function builtIn(input: ManualInput) {
   ].filter(Boolean);
   const requests = [
     asks.length && `to a person: ${asks.join(", ")}`,
-    has("request.handoff") && "to another agent: `request.handoff`",
+    has("request.handoff") &&
+      "to the agent that has it (`actor.list --query`): `request.handoff`",
   ].filter(Boolean);
   if (requests.length)
     holds.push(
