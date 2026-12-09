@@ -158,6 +158,13 @@ export function slackClient(config: SlackConfig) {
         })
       ).channel.id;
     },
+    async rootMessage(channel: string, ts: string) {
+      const { messages } = await call<{ messages: SlackMessage[] }>(
+        "conversations.history",
+        { channel, oldest: ts, latest: ts, inclusive: "true", limit: "1" },
+      );
+      return messages.find((message) => message.ts === ts);
+    },
     async history(channel: string, oldest: string) {
       return (
         await call<{ messages: SlackMessage[] }>("conversations.history", {
