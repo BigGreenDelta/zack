@@ -14,10 +14,10 @@ use crate::i18n::messages;
 use crate::{
     Submitted,
     api::{
-        Edit, Loaded, Outcome, Page, Result,
+        Edit, InboxItem, Loaded, Outcome, Page, Result,
         keys::{self, Bundle, Grant, KeysData, KeysEdit, KeysPage, Overview, Subject, Version, Who, list_names},
     },
-    requests::Secret,
+    requests::{Field, Secret},
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -796,7 +796,7 @@ fn waiting(state: &State, me: &str) -> Option<El> {
             card = card.child(label(ask, BODY, text_1()).wrap());
         }
         card = card.children(super::inbox_cards::key_body(state, item, true));
-        let (choices, _) = state.request_choices(item);
+        let (choices, fields) = state.request_choices(item);
         let mut actions = row().gap(8.0).center_y();
         for (index, choice) in choices.into_iter().enumerate() {
             let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
@@ -811,9 +811,30 @@ fn waiting(state: &State, me: &str) -> Option<El> {
             s.show(Screen::Inbox, tx);
             s.bring_card(&id);
         }));
-        section = section.child(card.child(actions));
+        card = card.child(actions);
+        if fields.contains(&Field::Decline) {
+            card = card.child(decline_note(state, item));
+        }
+        section = section.child(card);
     }
     Some(section)
+}
+
+/// The Inbox card's "Mit Nachricht ablehnen": a quiet button that opens the note, Enter sends.
+fn decline_note(state: &State, item: &InboxItem) -> El {
+    let (id, key) = (item.id.clone(), format!("keys-decline-{}", item.id));
+    if state.inbox_ui.key_note.as_deref() != Some(item.id.as_str()) {
+        let caption = format!("{} …", Field::Decline.caption());
+        return ghost(&format!("{key}-open"), &caption, None, move |s, tx| {
+            s.inbox_ui.key_note = Some(id.clone());
+            s.inbox_ui.key_decline.replace_text("");
+            tx.focus_when_shown(format!("keys-decline-{id}"), true);
+        });
+    }
+    input(&state.inbox_ui.key_decline, &key, Field::Decline.caption(), Field::Decline.hint())
+        .max_len(crate::text_limits::REQUEST_REPLY)
+        .on_edit(|s: &mut State| &mut s.inbox_ui.key_decline)
+        .on_submit(move |s: &mut State, tx| s.key_page_decline(&id, tx))
 }
 
 fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, filtered: bool) -> El {

@@ -64,6 +64,9 @@ pub struct InboxUi {
     pub decline: TextEdit,
     /// The reason a hand-over the person took over goes back with.
     pub give_back: TextEdit,
+    /// The Keys page's key request whose "Mit Nachricht ablehnen" is open, and its note.
+    pub key_note: Option<String>,
+    pub key_decline: TextEdit,
     /// Debug scenes only: three cards side by side.
     pub gallery: bool,
 }
@@ -477,6 +480,24 @@ impl State {
         self.submit(Edit::Request(Box::new(edit)), Submitted::Keys(crate::views::keys::Action::Write), tx);
     }
 
+    /// "Mit Nachricht ablehnen" on the Keys page: the Inbox card's refusal with a note, the same
+    /// write; the overview reloads as after any answer there.
+    pub fn key_page_decline(&mut self, id: &str, tx: &mut Tx) {
+        if self.pending.is_some() || self.inbox_ui.key_note.as_deref() != Some(id) {
+            return;
+        }
+        let Some(item) = self.model.data.as_ref().and_then(|d| d.inbox.iter().find(|i| i.id == id)).cloned() else { return };
+        let text = self.inbox_ui.key_decline.text.trim().to_string();
+        if text.is_empty() || !self.request_choices(&item).1.contains(&Field::Decline) {
+            return;
+        }
+        self.inbox_ui.key_decline.replace_text("");
+        self.inbox_ui.key_note = None;
+        tx.blur();
+        let edit = RequestEdit { item, reply: Reply::KeysDeclined(Some(text)) };
+        self.submit(Edit::Request(Box::new(edit)), Submitted::Keys(crate::views::keys::Action::Write), tx);
+    }
+
     /// Whether the card left the pile (a step of a clarification keeps it).
     fn run_choice(&mut self, item: InboxItem, choice: Choice, tx: &mut Tx) -> bool {
         if self.pending.is_some() || self.answerable().is_none_or(|card| card.id != item.id) {
@@ -838,6 +859,23 @@ mod tests {
         state.open_card("in-gone", Some("r-gone".into()));
         let (notice, _) = state.activity.notice.clone().expect("a notice");
         assert!(notice.contains("@mara") && notice.contains("Slack"), "{notice}");
+    }
+
+    #[test]
+    fn a_key_request_on_the_keys_page_can_be_declined_with_a_note() {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        crate::mock::inbox::stapel(&mut mock);
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.keys.overview = None;
+        state.inbox_ui.key_note = Some("in-k1".into());
+        state.inbox_ui.key_decline.replace_text("Bitte erst nächste Woche");
+        state.key_page_decline("in-k1", &mut tx);
+        assert!(state.model.inbox().iter().all(|c| c.id != "in-k1"));
+        assert!(state.inbox_ui.key_decline.text.is_empty() && state.inbox_ui.key_note.is_none());
+        assert!(state.keys.overview.is_some());
     }
 
     #[test]
