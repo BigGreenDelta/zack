@@ -1,20 +1,16 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import {
-  type ReactNode,
-  useEffect,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { WinCapture } from "../asse/Wins";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { useT } from "../i18n";
 import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
-import { useShortcut } from "../keyboard/registry";
+import { useActiveScope, useShortcut } from "../keyboard/registry";
 import {
   type AlleView,
   alleViews,
+  bindTaskCopy,
   type ShortcutId,
 } from "../keyboard/shortcuts";
 import { useLiveInvalidation } from "../lib/api";
@@ -49,57 +45,17 @@ function PortfolioCapture() {
   );
 }
 
-function watchSelection(change: () => void) {
-  document.addEventListener("selectionchange", change);
-  return () => document.removeEventListener("selectionchange", change);
-}
-
 function GlobalShortcuts() {
   const shell = useShell();
   const actions = useTaskActions();
   const newTask = useNewTask();
+  const scope = useActiveScope();
   const t = useT();
   const selected = shell.selected;
-  const hasSelection = useSyncExternalStore(
-    watchSelection,
-    () => !!window.getSelection()?.toString(),
-    () => false,
-  );
-  useShortcut(
-    "list.copy",
-    async () => {
-      if (!selected) return;
-      const url = new URL(location.href);
-      url.searchParams.set("t", String(selected.num));
-      const link = document.createElement("a");
-      link.href = url.href;
-      link.textContent = `Z-${selected.num} ${selected.title}`;
-      const plain = `${link.textContent} ${link.href}`;
-      try {
-        if (
-          typeof ClipboardItem === "undefined" ||
-          !navigator.clipboard.write
-        ) {
-          await navigator.clipboard.writeText(plain);
-        } else {
-          try {
-            await navigator.clipboard.write([
-              new ClipboardItem({
-                "text/plain": new Blob([plain], { type: "text/plain" }),
-                "text/html": new Blob([link.outerHTML], { type: "text/html" }),
-              }),
-            ]);
-          } catch {
-            await navigator.clipboard.writeText(plain);
-          }
-        }
-        toast(t("webWiki.kopiert"));
-      } catch {
-        toast.error(t("webWiki.kopierenGingNichtMarkiere"));
-      }
-    },
-    { enabled: !!selected && !hasSelection },
-  );
+  useEffect(() => {
+    if (!selected || scope !== "app") return;
+    return bindTaskCopy(selected, () => toast(t("webWiki.kopiert")));
+  }, [scope, selected, t]);
   const visible = usePlaceVisible();
   const both = { scope: "app" } as const;
   useShortcut("palette", () => shell.setPaletteOpen(!shell.paletteOpen), {

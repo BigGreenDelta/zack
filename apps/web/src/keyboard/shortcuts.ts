@@ -81,7 +81,6 @@ export const shortcuts = {
     group: "list",
     repeat: true,
   },
-  "list.copy": { keys: ["$mod+c"], label: "webWiki.kopieren", group: "list" },
   "list.open": { keys: ["Enter"], label: "webKeyboard.open", group: "list" },
   "list.left": {
     keys: ["ArrowLeft"],
@@ -252,4 +251,46 @@ export function keyCaps(id: ShortcutId, mac: boolean): string[][] {
       return [...mods, cap].join(mac ? "" : "+");
     }),
   );
+}
+
+/** Handle the platform Copy command for a selected task. Native copy events
+ * supply the writable clipboard for keyboard and browser-menu activation. */
+export function bindTaskCopy(
+  task: { num: number; title: string },
+  copied: () => void,
+) {
+  function copy(event: ClipboardEvent) {
+    if (
+      !event.clipboardData ||
+      event.defaultPrevented ||
+      window.getSelection()?.toString()
+    )
+      return;
+    if (
+      event.target instanceof HTMLElement &&
+      (event.target.isContentEditable ||
+        event.target.closest(
+          "input,textarea,select,[role=combobox],[role=menu]",
+        ))
+    )
+      return;
+    const url = new URL(location.href);
+    url.searchParams.set("t", String(task.num));
+    const link = document.createElement("a");
+    link.href = url.href;
+    link.textContent = taskReference(task);
+    event.clipboardData.setData(
+      "text/plain",
+      `${link.textContent} ${link.href}`,
+    );
+    event.clipboardData.setData("text/html", link.outerHTML);
+    event.preventDefault();
+    copied();
+  }
+  document.addEventListener("copy", copy);
+  return () => document.removeEventListener("copy", copy);
+}
+
+export function taskReference(task: { num: number; title: string }) {
+  return `Z-${task.num} ${task.title}`;
 }
