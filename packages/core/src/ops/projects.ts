@@ -950,7 +950,15 @@ async function updateDoc(
         `reason too long: ${Array.from(reason).length}/300 characters.`,
         "Say in one sentence why the page should change.",
       );
-    return createDocSuggestion(ctx, doc, patch, reason);
+    const suggestion = await createDocSuggestion(ctx, doc, patch, reason);
+    // An agent rewriting a page's text to record a fact or decision waits
+    // for the owner; said here, it does not record the thing again elsewhere.
+    return patch.bodyMd === undefined && patch.standMd === undefined
+      ? suggestion
+      : {
+          ...suggestion,
+          message: `${suggestion.message} A fact or decision goes on the page now as a Verlauf entry: doc.remember {doc: "${doc.slug}", text, source, kind}. Record it once.`,
+        };
   }
   checkDocPatch(ctx, patch, settings, doc);
   const now = new Date(
