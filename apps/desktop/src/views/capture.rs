@@ -1,0 +1,393 @@
+use super::*;
+use crate::{Pick, Picker, transcripts::Form};
+use rune::ScrollSpec;
+
+const TITLE: &str = "Transkript oder Audio ablegen";
+
+pub fn scene(state: &mut State) {
+    state.open_transcripts(&mut Tx::default());
+}
+
+pub fn paste_scene(state: &mut State) {
+    scene(state);
+    if let Some(form) = &mut state.capture.form {
+        form.paste = true;
+        form.text.text =
+            "Robin: Wir testen die Audioaufnahme.\nMara: Ich schaue mir das Transkript an.".into();
+        form.title.text = "Besprechung zum Desktop".into();
+    }
+}
+
+pub fn button() -> El {
+    ghost(
+        "open-transcript",
+        "Transkript / Audio",
+        None,
+        State::open_transcripts,
+    )
+}
+
+pub fn drop_target(element: El) -> El {
+    element
+        .on_drop_files(|state: &mut State, files, tx| {
+            state.capture.hover = false;
+            if let Some(path) = files.first() {
+                state.source_file(path, tx);
+            }
+        })
+        .on_drop_hover(|state: &mut State, hover, _| state.capture.hover = hover)
+}
+
+pub fn window_drop(state: &State, root: El, look: Look) -> El {
+    let root = drop_target(root);
+    if !state.capture.hover {
+        return root;
+    }
+    root.child(
+        col()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .fill(shade(0.55))
+            .child(
+                theme::sheet(
+                    col().padding(32.0).gap(8.0).radius(26.0).items_center(),
+                    look.blur,
+                )
+                .child(label(TITLE, PANEL, text_1()))
+                .child(label(
+                    ".txt, .md, .vtt, .srt oder Audiodatei",
+                    BODY,
+                    text_2(),
+                )),
+            ),
+    )
+}
+
+pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
+    let mut fields = col().w_full().gap(12.0);
+    if let Some(file) = &form.file {
+        fields = fields.child(
+            tile(
+                row()
+                    .w_full()
+                    .radius(16.0)
+                    .padding(10.0)
+                    .gap(8.0)
+                    .center_y(),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(label(file, META_STRONG, text_1()).truncate())
+                    .child(label(
+                        format!("{} Wörter", form.text.text.split_whitespace().count()),
+                        META,
+                        text_2(),
+                    )),
+            )
+            .child(ghost(
+                "transcript-file",
+                "Andere Datei",
+                None,
+                State::choose_source_file,
+            )),
+        );
+    } else {
+        fields = fields.child(
+            row()
+                .gap(8.0)
+                .child(ghost(
+                    "transcript-file",
+                    "Datei wählen",
+                    None,
+                    State::choose_source_file,
+                ))
+                .child(ghost(
+                    "transcript-paste",
+                    if form.paste {
+                        "Texteingabe schließen"
+                    } else {
+                        "Text einfügen"
+                    },
+                    None,
+                    |state, tx| {
+                        if let Some(form) = &mut state.capture.form {
+                            form.paste = !form.paste;
+                            form.error = None;
+                            if form.paste {
+                                tx.focus("transcript-text", true);
+                            }
+                        }
+                    },
+                )),
+        );
+    }
+    if form.paste && form.file.is_none() {
+        fields = fields.child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .child(label("Transkript", META_STRONG, text_2()))
+                .child(well(
+                    text_input(&form.text, BODY)
+                        .key("transcript-text")
+                        .label("Transkript")
+                        .w_full()
+                        .h(104.0)
+                        .padding(12.0)
+                        .radius(12.0)
+                        .color(text_1())
+                        .return_inserts_newline(true)
+                        .on_edit(|state: &mut State| {
+                            &mut state.capture.form.as_mut().unwrap().text
+                        }),
+                )),
+        );
+    }
+    let editing = form.file.is_some() || form.paste;
+    if editing {
+        let project = state
+            .model
+            .data
+            .as_ref()
+            .and_then(|data| {
+                data.projects
+                    .iter()
+                    .find(|p| Some(&p.slug) == form.project.as_ref())
+            })
+            .map_or("Kein Projekt", |p| p.name.as_str());
+        fields = fields
+            .child(
+                col()
+                    .w_full()
+                    .gap(5.0)
+                    .child(label("Titel", META_STRONG, text_2()))
+                    .child(
+                        input(&form.title, "transcript-title", "Titel", "Transkript")
+                            .on_edit(|state: &mut State| {
+                                &mut state.capture.form.as_mut().unwrap().title
+                            }),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(5.0)
+                            .child(label("Projekt (optional)", META_STRONG, text_2()))
+                            .child(ghost("transcript-project", project, None, |state, tx| {
+                                state.picker = Some(Picker {
+                                    pick: Pick::TranscriptProject,
+                                    selected: 0,
+                                });
+                                tx.blur();
+                            })),
+                    )
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(5.0)
+                            .child(label("Datum des Treffens", META_STRONG, text_2()))
+                            .child(
+                                input(
+                                    &form.date,
+                                    "transcript-date",
+                                    "Datum des Treffens (optional)",
+                                    "JJJJ-MM-TT",
+                                )
+                                .max_len(10)
+                                .on_edit(|state: &mut State| {
+                                    &mut state.capture.form.as_mut().unwrap().date
+                                }),
+                            ),
+                    ),
+            )
+            .children((!state.area_on("meetings")).then(|| {
+                col()
+                    .w_full()
+                    .gap(5.0)
+                    .child(label("Hinweis an die KI (optional)", META_STRONG, text_2()))
+                    .child(
+                        input(
+                            &form.instruction,
+                            "transcript-instruction",
+                            "Hinweis an die KI",
+                            "z. B. Nur Aufgaben für Jonas",
+                        )
+                        .max_len(crate::text_limits::SOURCE_INSTRUCTION)
+                        .on_edit(|state: &mut State| {
+                            &mut state.capture.form.as_mut().unwrap().instruction
+                        }),
+                    )
+            }));
+    }
+    if let Some(error) = &form.error {
+        fields = fields.child(label(error, META, glut()).wrap().role("status"));
+    }
+    if editing {
+        fields = fields.child(
+            row()
+                .w_full()
+                .justify_end()
+                .child(if state.pending.is_some() {
+                    label("Wird gesendet …", META, text_2()).role("status")
+                } else {
+                    primary(
+                        state,
+                        "transcript-submit",
+                        "Auswerten",
+                        124.0,
+                        State::send_transcript,
+                    )
+                }),
+        );
+    }
+    fields = fields.child(recent(state));
+    let sheet = theme::overlay_sheet(
+        col().key("transcript-dialog").role("dialog").label(TITLE)
+            .w(540.0).max_h(640.0).min_h(0.0).padding(20.0).radius(26.0).gap(12.0),
+    )
+    .child(row().w_full().gap(8.0).center_y()
+        .child(label(TITLE, PANEL, text_1()).grow(1.0))
+        .child(ghost("close-transcript", "Schließen", None, |state, tx| { state.back(tx); })))
+    .child(label(if state.area_on("meetings") {
+        "Ein Transkript wird dein Meeting: nur du siehst es, bis du es teilst, und seine Vorschläge kommen als eine Karte zu dir. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt."
+    } else {
+        "Transkripte liefern Entwürfe und einen Timeline-Eintrag. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt."
+    }, META, text_2()).wrap())
+    .child(col().key("transcript-scroll").w_full().min_h(0.0).shrink()
+        .scroll(ScrollSpec { stick_bottom: false }).child(fields))
+;
+    drop_target(sheets::scrim("transcript-overlay").modal_trap()).child(
+        col()
+            .pin(Some(16.0), Some(18.0), Some(16.0), Some(18.0))
+            .center()
+            .child(sheets::rise(sheet, look, 22.0)),
+    )
+}
+
+fn recent(state: &State) -> El {
+    let mut list = col().w_full().gap(6.0);
+    let Some(result) = &state.capture.recent else {
+        return list;
+    };
+    let sources = match result {
+        Ok(sources) if !sources.is_empty() => sources,
+        Ok(_) => return list,
+        Err(error) => return list.child(label(error.one_line(), META, glut()).wrap()),
+    };
+    let owner = state
+        .model
+        .data
+        .as_ref()
+        .is_some_and(|data| data.me.role == "owner");
+    list = list.child(section("Zuletzt abgelegt", None));
+    for source in sources {
+        let id = source.id.clone();
+        let watch = source.kind != "voice";
+        let failed = source.status == "failed";
+        let mut status = if failed {
+            source.reason(owner)
+        } else {
+            source.status_label()
+        }
+        .to_string();
+        if source.status == "ready" && watch && source.drafts.total > 0 {
+            status.push_str(&format!(
+                " · {} erstellt, {} offen",
+                source.drafts.total, source.drafts.pending
+            ));
+        }
+        if let Some(date) = crate::api::parse_time(&source.occurred_at) {
+            status.push_str(&format!(" · {}", date.format("%d.%m.")));
+        }
+        let color = match source.status.as_str() {
+            "ready" => minze(),
+            "processing" => strom(),
+            "failed" => glut(),
+            _ => bernstein(),
+        };
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(bead(color, 7.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(label(&source.title, META_STRONG, text_1()).truncate())
+                        .child(label(status, META, text_2()).wrap()),
+                )
+                .children(failed.then(|| {
+                    ghost(
+                        &format!("source-retry-{id}"),
+                        "Nochmal",
+                        None,
+                        move |state, tx| {
+                            state.retry_source(id.clone(), watch, tx);
+                        },
+                    )
+                })),
+        );
+    }
+    list
+}
+
+pub fn toasts(state: &State) -> El {
+    let mut list = col().gap(6.0).items_end();
+    for watch in &state.capture.watches {
+        let mut notice = floating_overlay(
+            row()
+                .key(format!("source-toast-{}", watch.id))
+                .role("status")
+                .max_w(440.0)
+                .padding(10.0)
+                .gap(8.0)
+                .center_y()
+                .radius(16.0),
+        );
+        let (caption, color) = match &watch.result {
+            Some(source) => (
+                source.result_label(),
+                if source.status == "failed" {
+                    glut()
+                } else {
+                    minze()
+                },
+            ),
+            None => ("Transkript wird ausgewertet …".into(), strom()),
+        };
+        notice = notice
+            .child(bead(color, 7.0))
+            .child(label(caption, META, text_1()).wrap().min_w(0.0));
+        if let Some(source) = &watch.result {
+            if source.status == "failed" {
+                let id = watch.id.clone();
+                notice = notice.child(ghost(
+                    &format!("toast-retry-{id}"),
+                    "Nochmal",
+                    None,
+                    move |state, tx| state.retry_source(id.clone(), true, tx),
+                ));
+            } else if source.drafts.pending > 0 {
+                notice = notice.child(ghost(
+                    &format!("toast-inbox-{}", watch.id),
+                    "Ansehen",
+                    None,
+                    |state, tx| state.show(Screen::Inbox, tx),
+                ));
+            }
+        }
+        list = list.child(notice);
+    }
+    list
+}
