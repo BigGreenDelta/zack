@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -65,6 +65,22 @@ function powerShell(program: string, signal?: AbortSignal) {
   );
 }
 
+/** SSH shells can lack the runtime variable even while logind keeps the user's bus alive. */
+export async function linuxServiceEnv(env = process.env) {
+  if (env.DBUS_SESSION_BUS_ADDRESS || env.XDG_RUNTIME_DIR) return env;
+  const uid = process.getuid?.();
+  if (uid === undefined) return env;
+  const runtime = `/run/user/${uid}`;
+  const bus = await stat(join(runtime, "bus")).catch(() => undefined);
+  return bus?.isSocket() && bus.uid === uid
+    ? {
+        ...env,
+        XDG_RUNTIME_DIR: runtime,
+        DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus`,
+      }
+    : env;
+}
+
 async function managerStatus(signal?: AbortSignal) {
   switch (process.platform) {
     case "linux": {
@@ -77,7 +93,7 @@ async function managerStatus(signal?: AbortSignal) {
           "--property=ActiveState,SubState,Result,MainPID",
           "--no-pager",
         ],
-        { signal },
+        { signal, env: await linuxServiceEnv() },
       );
       return stdout.trim().split("\n").join(", ");
     }
@@ -131,8 +147,10 @@ export async function inspectRunner(signal?: AbortSignal) {
 }
 
 async function install(signal?: AbortSignal) {
+  const serviceEnv =
+    process.platform === "linux" ? await linuxServiceEnv() : process.env;
   const command = (file: string, args: string[], timeout?: number) =>
-    exec(file, args, { timeout, signal });
+    exec(file, args, { timeout, signal, env: serviceEnv });
   signal?.throwIfAborted();
   const env = environment();
   const config = await runnerConfig();

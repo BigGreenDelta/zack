@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import type { Credentials } from "./client.ts";
+import { type Credentials, localSessionId } from "./client.ts";
 
 /** Code runs on the server; give it as long as the server allows. */
 const timeout = 5 * 60_000;
@@ -30,6 +30,7 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
       });
     try {
       const { url, token } = await current();
+      const session = localSessionId();
       const response = await fetch(`${url}/mcp/code`, {
         method: "POST",
         headers: {
@@ -37,6 +38,7 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
           "x-zack-via": "mcp",
+          ...(session ? { "x-zack-session": session } : {}),
           ...(protocol ? { "mcp-protocol-version": protocol } : {}),
         },
         body: line,

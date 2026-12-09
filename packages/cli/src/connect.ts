@@ -36,7 +36,11 @@ import {
   type Harness,
 } from "./hook-events.ts";
 import { update } from "./local.ts";
-import { inspectRunner, manageRunner } from "./runner-service.ts";
+import {
+  inspectRunner,
+  linuxServiceEnv,
+  manageRunner,
+} from "./runner-service.ts";
 
 /**
  * Browser-approved sign-in for agents (OAuth device authorization grant,
@@ -914,8 +918,10 @@ export async function ownMachine(env = process.env) {
     );
   if ((await exists("/.dockerenv")) || (await exists("/run/.containerenv")))
     return false;
-  if (process.platform === "linux")
-    return !!(env.XDG_RUNTIME_DIR || env.DBUS_SESSION_BUS_ADDRESS);
+  if (process.platform === "linux") {
+    const service = await linuxServiceEnv(env);
+    return !!(service.XDG_RUNTIME_DIR || service.DBUS_SESSION_BUS_ADDRESS);
+  }
   return process.platform === "darwin" || process.platform === "win32";
 }
 

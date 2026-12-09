@@ -9,6 +9,7 @@ import {
   suggestedCapabilities,
 } from "@zack/core/access";
 import { useId, useState } from "react";
+import { useFormat, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
@@ -28,6 +29,23 @@ type Connection = {
   lastUsedAt: string | null;
   expiresAt: string | null;
   capabilities: string[];
+  wakeEnabled?: boolean;
+  agentWakeEnabled?: boolean;
+  sessions?: {
+    id: string;
+    harness: string;
+    machine: string;
+    state: string;
+    lastSeen: string;
+    taskNum?: number | null;
+    wakes?: {
+      cursor: number;
+      at: string;
+      kind: string;
+      status: string;
+      reason: string | null;
+    }[];
+  }[];
   hooks: Partial<Record<string, HookState>>;
   workFrom: "owner" | "anyone";
 };
@@ -56,6 +74,8 @@ const until = (iso: string) =>
  */
 export function Connections() {
   const me = useMe();
+  const t = useT();
+  const format = useFormat();
   const client = useQueryClient();
   const { data } = useQuery(opQuery("connection.list", {}));
   const [confirmAll, setConfirmAll] = useState(false);
@@ -104,6 +124,52 @@ export function Connections() {
                 {row.expiresAt ? ` · bis ${until(row.expiresAt)}` : ""}
                 {row.owner !== me.handle ? ` · von @${row.owner}` : ""}
               </p>
+              {row.sessions?.map((session) => (
+                <div key={session.id} className="text-meta text-text-2">
+                  {t("agentsConnect.session", {
+                    harness: session.harness,
+                    machine: session.machine,
+                    state: session.state,
+                    seen: format.clock(session.lastSeen),
+                  })}
+                  {session.taskNum ? ` · Z-${session.taskNum}` : ""}
+                  {session.wakes?.map((wake) => (
+                    <p key={wake.cursor} title={wake.reason ?? undefined}>
+                      {t("agentsConnect.wake", {
+                        at: format.clock(wake.at),
+                        kind: wake.kind,
+                        status: wake.status,
+                      })}
+                      {wake.reason ? ` · ${wake.reason}` : ""}
+                    </p>
+                  ))}
+                </div>
+              ))}
+              {row.owner === me.handle &&
+                (["agentWakeEnabled", "wakeEnabled"] as const).map((field) => (
+                  <label
+                    key={field}
+                    className="flex items-center gap-2 text-meta text-text-2"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={row[field] ?? true}
+                      onChange={(event) =>
+                        void run(
+                          op("connection.update", {
+                            id: row.id,
+                            [field]: event.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                    {t(
+                      field === "wakeEnabled"
+                        ? "agentsConnect.machineWakes"
+                        : "agentsConnect.agentWakes",
+                    )}
+                  </label>
+                ))}
               {Object.entries(row.hooks ?? {}).map(([harness, state]) =>
                 state && state !== "ready" ? (
                   <p key={harness} className="text-meta text-text">

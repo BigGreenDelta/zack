@@ -57,7 +57,12 @@ import { getSecret, revokeSecret } from "./request-secrets.ts";
 import { requestOps } from "./requests.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
-import { sessionOps } from "./sessions.ts";
+import { deliveryOps } from "./session-delivery.ts";
+import {
+  recordSessionSubjects,
+  sessionOps,
+  writingSession,
+} from "./sessions.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
@@ -79,6 +84,7 @@ export const operations = [
   ...deletePortfolioOps,
   ...connectionOps,
   ...sessionOps,
+  ...deliveryOps,
   ...pushOps,
   ...languageOps,
   ...systemOps((): ManifestEntry[] => manifest),
@@ -250,12 +256,16 @@ export async function invokeOpWithEvents(
   const own = input as Record<string, unknown> | null;
   const aboutItself =
     !!ctx.connectionId &&
-    own?.id === ctx.connectionId &&
-    (name === "connection.revoke" ||
-      (name === "connection.update" &&
-        Object.keys(own).every(
-          (key) => key === "id" || key === "capabilities" || key === "hooks",
-        )));
+    (name === "session.touch" ||
+      name === "session.receive" ||
+      name === "session.receipt" ||
+      (own?.id === ctx.connectionId &&
+        (name === "connection.revoke" ||
+          (name === "connection.update" &&
+            Object.keys(own).every(
+              (key) =>
+                key === "id" || key === "capabilities" || key === "hooks",
+            )))));
   if (!aboutItself) requireAccess(ctx, name, operation.kind);
   try {
     if (ctx.deadline) remainingTime(ctx.deadline);
@@ -318,6 +328,7 @@ export async function invokeOpWithEvents(
         );
         const run = async (tx: OpContext["db"]) => {
           const audit = new Audit(tx, identity(now.toISOString()));
+          const session = await writingSession({ ...opContext, db: tx });
           const data = await operation.run(
             { ...opContext, db: tx, audit },
             input,
@@ -326,10 +337,12 @@ export async function invokeOpWithEvents(
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
             await recordProjectActivity(tx, audit, now.toISOString());
           await audit.flush(operation.summary);
+          await recordSessionSubjects({ ...opContext, db: tx }, audit, session);
           const result =
             name.startsWith("task.") &&
             data &&
             typeof data === "object" &&
+            !Array.isArray(data) &&
             "ideaId" in data
               ? visibleRecordFields(await readAreas(tx), "task", data)
               : data;

@@ -839,6 +839,15 @@ pub fn connections(state: &State) -> El {
                     .child(label(format!("@{}", conn.agent), MONO, text_2())),
             )
             .child(line(meta))
+            .children(conn.sessions.iter().map(|session| {
+                col().child(line(messages::agents_connect_session(
+                    &session.harness, &session.machine, &session.last_seen, &session.state,
+                ))).children(session.task_num.map(|n| line(format!("Z-{n}")))).children(session.wakes.iter().map(|wake| {
+                    let mut summary = messages::agents_connect_wake(&wake.at, &wake.kind, &wake.status);
+                    if let Some(reason) = &wake.reason { summary.push_str(" · "); summary.push_str(reason); }
+                    line(summary)
+                }))
+            }))
             .children(conn.hooks.iter().filter_map(|(harness, state)| {
                 hook_note(state).map(|note| {
                     label(format!("{}: {note}", hook_harness(harness)), META, text_1())
@@ -848,6 +857,16 @@ pub fn connections(state: &State) -> El {
             }))
             .child(capabilities(state, conn, editable))
             .children(editable.then_some(work_from))
+            .children([
+                ("wakeEnabled", messages::agents_connect_machine_wakes(), conn.wake_enabled),
+                ("agentWakeEnabled", messages::agents_connect_agent_wakes(), conn.agent_wake_enabled),
+            ].into_iter().filter(|_| conn.owner == me).map(|(field, title, enabled)| {
+                let target = conn.clone();
+                let enabled = enabled.unwrap_or(true);
+                super::time::checkbox(&format!("{field}-{}", conn.id), title, enabled, move |s, tx| {
+                    s.update_connection(&target, json!({(field): !enabled}), None, tx);
+                })
+            }))
             .child(
                 row()
                     .w_full()

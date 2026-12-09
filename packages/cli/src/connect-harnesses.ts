@@ -234,7 +234,8 @@ export function hookEntries(harness: Harness): HookEntry[] {
       "--profile",
       profile(),
     ]);
-    const timeout = harness === "gemini" ? 5000 : 5;
+    const seconds = event === "session-start" || event === "stop" ? 12 : 5;
+    const timeout = harness === "gemini" ? 1000 * seconds : seconds;
     const model = { type: "command", timeout, command };
     const handler =
       harness === "gemini" ? { ...model, name: `zack-${event}` } : model;

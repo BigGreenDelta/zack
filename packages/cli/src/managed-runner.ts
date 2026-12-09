@@ -34,6 +34,7 @@ import { mkdir, writeFile } from "./home-fs.ts";
 import { streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
+import { wakeLocalSessions } from "./session-wake.ts";
 import { changeSkillSet, inspectSkillSet } from "./skill-set.ts";
 import { runT3Turn, stopT3Turn, t3Client } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
@@ -433,6 +434,7 @@ export async function runManaged(
       };
       if (t3) await beforeLaunch();
       const env = childEnvironment();
+      env.ZACK_MANAGED_RUN = run.id;
       delete env.ZACK_TOKEN_FILE;
       delete env.ZACK_PROFILE;
       const { session } = prepared;
@@ -826,6 +828,7 @@ export async function runManaged(
       backoff = Math.min(30_000, backoff * 2);
     }
   };
+  let waking: Promise<void> | undefined;
   async function pulse() {
     if (!status.agent) {
       const actor = await api("me", {});
@@ -859,6 +862,13 @@ export async function runManaged(
     const changed = status.state !== worker.state;
     await mark(worker.state);
     if (changed) wake();
+    if (worker.state === "ready" && !waking) {
+      waking = wakeLocalSessions(api, stopping)
+        .catch(() => undefined)
+        .finally(() => {
+          waking = undefined;
+        });
+    }
   }
   async function pulseLoop() {
     let delay = 1000;
@@ -891,8 +901,10 @@ export async function runManaged(
     for (const [name, harness] of Object.entries(config.harnesses))
       if (name === "t3" ? config.t3 : await resolveExecutable(harness.command))
         discovered.push(name);
-    if (once) await pulse();
-    else {
+    if (once) {
+      await pulse();
+      await waking;
+    } else {
       pulseTask = pulseLoop();
       void listen();
     }
@@ -998,6 +1010,7 @@ export async function runManaged(
   } finally {
     controller.abort();
     await pulseTask;
+    await waking;
     await Promise.all([...running.values()].map(({ work }) => work));
     lock.close();
   }
