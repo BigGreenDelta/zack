@@ -72,10 +72,8 @@ const cursorPermissions = () => join(cursorHome(), "permissions.json");
 export const cursorMcpAdvice = "Allow Zack once in Cursor.";
 export async function cursorHasFileAllowlist() {
   const raw = await readLocal(cursorPermissions());
-  return (
-    !!raw &&
-    findNodeAtLocation(parseTree(raw), ["mcpAllowlist"])?.type === "array"
-  );
+  const root = raw && parseTree(raw);
+  return !!root && findNodeAtLocation(root, ["mcpAllowlist"])?.type === "array";
 }
 
 async function codexAddMcp(
