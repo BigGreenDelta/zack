@@ -104,6 +104,23 @@ export const suggestedCapabilities = [
 ] as const;
 export const capabilityLimit = { items: 12, length: 80 } as const;
 
+/** The harnesses `zack connect` installs hooks for, by display name. */
+export const hookHarnesses = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  cursor: "Cursor",
+  gemini: "Gemini CLI",
+  antigravity: "Antigravity",
+} as const;
+/**
+ * Whether a harness will run Zack's hooks, as the CLI found it: `ready`
+ * installed with nothing pending, `review` installed but skipped until the
+ * person approves them in the harness (Codex: /hooks), `unknown` the CLI
+ * could not ask the harness.
+ */
+export const hookStates = ["ready", "review", "unknown"] as const;
+export type HookState = (typeof hookStates)[number];
+
 /**
  * The one access check for anything an agent does: operations and the file
  * upload endpoint. Read-only MCP and the connection's level both apply.

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import type { HookState } from "@zack/core/access";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
 import {
@@ -544,6 +545,7 @@ export type ConnectReport = {
   skills: { client: string; state: string; path: string; error?: string }[];
   mcp: Awaited<ReturnType<typeof installConnection>>["mcp"];
   changes: string[];
+  hooks: Awaited<ReturnType<typeof installConnection>>["hooks"];
   memory: Awaited<ReturnType<typeof localMemoryInventory>>;
   memoryOps: string[];
   bridge: { ok: boolean; tools: number; detail: string };
@@ -586,6 +588,32 @@ async function declare(
     capabilities: next,
   }).catch(() => undefined);
   return next;
+}
+
+/**
+ * Tells Zack whether each harness here will run Zack's hooks, so the
+ * Agents row says when one still waits for the person's approval. Sends
+ * only what changed and never fails the caller.
+ */
+export async function reportHooks(
+  credentials: Credentials,
+  actor: unknown,
+  hooks: Partial<Record<Harness, HookState | undefined>>,
+) {
+  const connection = (actor as { connection?: unknown } | null)?.connection as
+    | { id?: string; hooks?: Partial<Record<string, HookState>> }
+    | null
+    | undefined;
+  const changed = Object.fromEntries(
+    Object.entries(hooks).filter(
+      ([harness, state]) => state && connection?.hooks?.[harness] !== state,
+    ),
+  );
+  if (!connection?.id || !Object.keys(changed).length) return;
+  await invoke(credentials, "connection.update", {
+    id: connection.id,
+    hooks: changed,
+  }).catch(() => undefined);
 }
 
 /**
@@ -682,7 +710,7 @@ export async function finishConnect(
   const person = Array.isArray(people)
     ? people.find((row) => row.id === actor.ownerId)?.name
     : undefined;
-  const { skills, mcp, changes } = await installConnection(
+  const { skills, mcp, changes, hooks } = await installConnection(
     {
       url,
       handle: actor.handle,
@@ -706,6 +734,13 @@ export async function finishConnect(
   const checked = await checkBridge();
   const saved = await readProfile();
   const capabilities = await declare(credentials, actor, harnesses, saved.can);
+  await reportHooks(
+    credentials,
+    actor,
+    Object.fromEntries(
+      Object.entries(hooks).map(([harness, status]) => [harness, status.state]),
+    ),
+  );
   const runner = await setUpRunner(options.runner ?? true);
   const prime = await invoke(credentials, "prime", { since: "last" }).catch(
     (error) => ({ error: error instanceof Error ? error.message : error }),
@@ -729,6 +764,7 @@ export async function finishConnect(
     skills,
     mcp,
     changes,
+    hooks,
     memory,
     memoryOps,
     bridge: checked,

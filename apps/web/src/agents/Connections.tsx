@@ -4,6 +4,8 @@ import {
   accessLabels,
   accessLevels,
   capabilityLimit,
+  type HookState,
+  hookHarnesses,
   suggestedCapabilities,
 } from "@zack/core/access";
 import { useId, useState } from "react";
@@ -26,7 +28,16 @@ type Connection = {
   lastUsedAt: string | null;
   expiresAt: string | null;
   capabilities: string[];
+  hooks: Partial<Record<string, HookState>>;
   workFrom: "owner" | "anyone";
+};
+
+/** What a harness that does not run Zack's hooks yet needs from the person. */
+const hookNotes: Record<Exclude<HookState, "ready">, string> = {
+  review:
+    "Hooks noch nicht freigegeben. Wähle dort „Trust all and continue“ oder tippe /hooks und drück t.",
+  unknown:
+    "Ob die Hooks laufen, ließ sich nicht prüfen. Sieh dort unter /hooks nach.",
 };
 
 /** Fits three segments at 390 px; the full wording is the tooltip. */
@@ -93,6 +104,15 @@ export function Connections() {
                 {row.expiresAt ? ` · bis ${until(row.expiresAt)}` : ""}
                 {row.owner !== me.handle ? ` · von @${row.owner}` : ""}
               </p>
+              {Object.entries(row.hooks ?? {}).map(([harness, state]) =>
+                state && state !== "ready" ? (
+                  <p key={harness} className="text-meta text-text">
+                    {hookHarnesses[harness as keyof typeof hookHarnesses] ??
+                      harness}
+                    : {hookNotes[state]}
+                  </p>
+                ) : null,
+              )}
               <Capabilities
                 row={row}
                 save={(capabilities) =>
