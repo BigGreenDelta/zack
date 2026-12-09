@@ -371,9 +371,10 @@ it.each(["answer", "deliver"])(
       await callOp(ctx(owner, 42), "request.list", { task: child })
     ).requests.find((r) => r.recoveryRunId === turn.id);
     if (!card) throw Error("missing recovery");
+    expect(card.question.recommended).toBe("Take over yourself");
     await callOp(ctx(owner, 43), "request.answer", {
       id: card.id,
-      reply: "Selbst übernehmen",
+      reply: card.question.recommended,
     });
     await callOp(ctx(owner, 44), "sweep", {});
     expect(

@@ -9,7 +9,8 @@ export async function uploadFile(file: File): Promise<Uploaded> {
   if (file.size > maxFileSize)
     throw new ApiError(
       "validation",
-      "Dateien dürfen höchstens 10 MB groß sein.",
+      // i18n-ignore: mapped to errors.fileTooLarge in lib/errors.ts
+      "Files must be 10 MB or smaller.",
     );
   const body = new FormData();
   body.append("file", file, file.name);
@@ -22,7 +23,8 @@ export async function uploadFile(file: File): Promise<Uploaded> {
       ? new ApiError(result.error.code, result.error.message, result.error.hint)
       : new ApiError(
           "internal",
-          "Hochladen fehlgeschlagen. Prüf die Verbindung und versuch es noch mal.",
+          // i18n-ignore: mapped to errors.uploadFailed in lib/errors.ts
+          "Upload failed.",
         );
   return result.data;
 }

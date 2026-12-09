@@ -1,15 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type CSSProperties, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useFocusBack, useInlineDraft } from "../lib/draft";
 import { inputLimit } from "../lib/limits";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
-import { tierHint } from "../shell/terms";
+import { tierHintKey } from "../shell/terms";
 import { areaViews, type ProjectView } from "../shell/views";
-import { type Project, sideLabel, tierLabel } from "../tasks/model";
+import { sideKey, tierKey } from "../tasks/labels";
+import type { Project } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
@@ -39,12 +41,15 @@ export function StandCard({
   project: Project;
   hue?: string;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const actions = useProjectActions();
   const actors = useActors();
   const me = useMe();
   const stand = useInlineDraft({
     save: (text) => actions.setStatus(project, text, me.id),
-    describe: (failure) => `${errorText(failure)} Versuche es noch einmal.`,
+    describe: (failure) =>
+      t("webProjects.retryError", { error: errorText(failure, language) }),
   });
   const author = project.statusBy
     ? actors.byId.get(project.statusBy)
@@ -56,7 +61,7 @@ export function StandCard({
 
   return (
     <section
-      aria-label="Stand"
+      aria-label={t("webProjects.statusLabel")}
       style={{ "--h": hue } as CSSProperties}
       className="glass-tile relative overflow-hidden rounded-[16px]"
     >
@@ -70,10 +75,10 @@ export function StandCard({
             autoFocus
             value={stand.draft ?? ""}
             maxLength={inputLimit("status", me.kind)}
-            aria-label="Stand des Projekts"
+            aria-label={t("webProjects.statusAria")}
             aria-invalid={stand.error ? true : undefined}
             aria-busy={stand.saving || undefined}
-            placeholder="Was läuft gerade? Ein, zwei Sätze, für Menschen und Agents."
+            placeholder={t("webProjects.statusPlaceholderLong")}
             onChange={(event) => stand.change(event.target.value)}
             onFocus={(event) =>
               event.currentTarget.setSelectionRange(
@@ -103,7 +108,7 @@ export function StandCard({
           type="button"
           onClick={() => stand.open(project.statusText ?? "")}
           data-own-enter
-          title="Stand schreiben"
+          title={t("webProjects.writeStatus")}
           className="press relative flex min-h-12 w-full items-start gap-3 rounded-[16px] px-4 py-3 text-left outline-none focus-visible:outline-solid pointer-coarse:min-h-14"
         >
           {project.statusText && project.statusAt && state ? (
@@ -121,13 +126,15 @@ export function StandCard({
                   <Avatar actor={author} size="xs" me={author.id === me.id} />
                 )}
                 <time dateTime={project.statusAt} suppressHydrationWarning>
-                  {ago(project.statusAt)}
-                  {state === "stale" && " · veraltet"}
+                  {ago(project.statusAt, undefined, language)}
+                  {state === "stale" && t("webProjects.staleSuffix")}
                 </time>
               </span>
             </>
           ) : (
-            <span className="text-body text-text-3">Stand schreiben …</span>
+            <span className="text-body text-text-3">
+              {t("webProjects.writeStatusEllipsis")}
+            </span>
           )}
         </button>
       )}
@@ -159,6 +166,7 @@ export function ProjectHeader({
     onChange: (view: ProjectView) => void;
   };
 }) {
+  const t = useT();
   const [editing, setEditing] = useState(false);
   const [timing, setTiming] = useState(false);
   const actions = useProjectActions();
@@ -167,7 +175,7 @@ export function ProjectHeader({
   const menu: MenuEntry[] = [
     ...(project.tier === "produkt"
       ? (["sales", "produkt"] as const).map((side) => ({
-          label: `Fokus auf ${sideLabel[side]}`,
+          label: t("webProjects.focusOn", { side: t(sideKey[side]) }),
           icon: project.focus === side ? <IconCheck size={14} /> : undefined,
           onSelect: () =>
             void actions.setFocus(
@@ -178,12 +186,12 @@ export function ProjectHeader({
       : []),
     ...(project.tier === "produkt" ? (["separator"] as const) : []),
     {
-      label: "Bearbeiten",
+      label: t("webProjects.edit"),
       icon: <IconPencil size={14} />,
       onSelect: () => setEditing(true),
     },
     {
-      label: "Zeit und Abrechnung …",
+      label: t("webProjects.timeAndBilling"),
       icon: <IconClock size={14} />,
       onSelect: () => setTiming(true),
     },
@@ -198,12 +206,12 @@ export function ProjectHeader({
             className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"
           >
             <Bead hue={hue} size={10} className="mr-1" />
-            <Tooltip content={tierHint[project.tier]}>
+            <Tooltip content={t(tierHintKey[project.tier])}>
               <Link
                 to="/projekte"
                 className="rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
               >
-                {tierLabel[project.tier]}
+                {t(tierKey[project.tier])}
               </Link>
             </Tooltip>
             {parent && (
@@ -220,14 +228,16 @@ export function ProjectHeader({
             )}
             <span className="px-1 text-text-3">·</span>
             <span className="tabular">
-              {open === 0 ? "Nichts offen" : `${open} offen`}
+              {open === 0
+                ? t("webProjects.noneOpen")
+                : t("webProjects.openCount", { count: open })}
             </span>
             <ProjectDocs project={project} />
           </span>
         }
         tabs={
           <ViewSwitcher
-            label="Ansicht"
+            label={t("webUi.view")}
             views={areaViews.projekt}
             describe={views.describe}
             value={views.value}
@@ -253,6 +263,7 @@ export function ProjectHeader({
 
 /** The project's wiki documents, one click from its page. */
 function ProjectDocs({ project }: { project: Project }) {
+  const t = useT();
   const navigate = useNavigate();
   const wiki = useAreaOn("wiki");
   const docs = (useQuery({ ...docsQuery, enabled: wiki }).data ?? []).filter(
@@ -267,15 +278,15 @@ function ProjectDocs({ project }: { project: Project }) {
       <span className="px-1 text-text-3">·</span>
       {docs.length === 1 && first ? (
         <Link to="/wiki/$slug" params={{ slug: first.slug }} className={link}>
-          Dokument: {first.title}
+          {t("webProjects.documentPrefix")} {first.title}
         </Link>
       ) : (
         <Menu
           align="start"
-          label={`Dokumente zu ${project.name}`}
+          label={t("webProjects.documentsFor", { name: project.name })}
           trigger={
             <button type="button" className={cx("tabular", link)}>
-              {docs.length} Dokumente
+              {t("webProjects.documentsCount", { count: docs.length })}
             </button>
           }
           items={docs.map((doc) => ({

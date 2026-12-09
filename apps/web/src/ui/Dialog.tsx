@@ -1,6 +1,7 @@
 import { Dialog as Base } from "@base-ui/react/dialog";
 import { Drawer } from "@base-ui/react/drawer";
 import { type ReactNode, type RefObject, useEffect } from "react";
+import { useT } from "../i18n";
 import { type Scope, useScope } from "../keyboard/registry";
 import { Button } from "./Button";
 import { cx } from "./cx";
@@ -63,6 +64,7 @@ export function Dialog({
   animated = true,
   placement = "center",
 }: DialogProps) {
+  const t = useT();
   useScope("modal", open);
   useEffect(() => (open ? takeModal() : undefined), [open]);
   return (
@@ -107,8 +109,8 @@ export function Dialog({
                   <Button
                     variant="ghost"
                     square
-                    aria-label="Schließen"
-                    title="Schließen (Esc)"
+                    aria-label={t("common.close")}
+                    title={t("webUi.closeEsc")}
                     icon={<IconClose />}
                   />
                 }

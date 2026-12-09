@@ -1,3 +1,5 @@
+import { type Language, t } from "@zack/i18n";
+
 export const areaIds = [
   "time",
   "ideas",
@@ -78,8 +80,77 @@ export const areaDefinitions = {
   },
 } satisfies Record<Area, { name: string; description: string; hides: string }>;
 
-export function disabledAreaMessage(area: Area) {
-  return `${areaDefinitions[area].name} ist in diesem Workspace ausgeschaltet. Die Workspace-Leitung kann es unter Einstellungen → Bereiche einschalten.`;
+const areaKeys = {
+  time: {
+    name: "areas.timeName",
+    description: "areas.timeDescription",
+    hides: "areas.timeHides",
+  },
+  ideas: {
+    name: "areas.ideasName",
+    description: "areas.ideasDescription",
+    hides: "areas.ideasHides",
+  },
+  asse: {
+    name: "areas.asseName",
+    description: "areas.asseDescription",
+    hides: "areas.asseHides",
+  },
+  wiki: {
+    name: "areas.wikiName",
+    description: "areas.wikiDescription",
+    hides: "areas.wikiHides",
+  },
+  runner: {
+    name: "areas.runnerName",
+    description: "areas.runnerDescription",
+    hides: "areas.runnerHides",
+  },
+  slack: {
+    name: "areas.slackName",
+    description: "areas.slackDescription",
+    hides: "areas.slackHides",
+  },
+  privat: {
+    name: "areas.privatName",
+    description: "areas.privatDescription",
+    hides: "areas.privatHides",
+  },
+  meetings: {
+    name: "areas.meetingsName",
+    description: "areas.meetingsDescription",
+    hides: "areas.meetingsHides",
+  },
+  hub: {
+    name: "areas.hubName",
+    description: "areas.hubDescription",
+    hides: "areas.hubHides",
+  },
+  keys: {
+    name: "areas.keysName",
+    description: "areas.keysDescription",
+    hides: "areas.keysHides",
+  },
+  profile: {
+    name: "areas.profileName",
+    description: "areas.profileDescription",
+    hides: "areas.profileHides",
+  },
+} as const;
+
+export function areaDefinition(area: Area, language: Language = "de") {
+  const keys = areaKeys[area];
+  return {
+    name: t(language, keys.name),
+    description: t(language, keys.description),
+    hides: t(language, keys.hides),
+  };
+}
+
+export function disabledAreaMessage(area: Area, language: Language = "de") {
+  return t(language, "serverErrors.areaDisabledNamed", {
+    area: t(language, areaKeys[area].name),
+  });
 }
 
 // The namespace is the first segment, including for single-word operations.

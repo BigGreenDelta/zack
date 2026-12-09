@@ -77,6 +77,7 @@ beforeAll(async () => {
     .returning();
   owner = await provisionActor(database.db, a);
   member = await provisionActor(database.db, b);
+  await client(owner)("language.set", { language: "de", workspace: true });
   await expect(client(owner)("key.list", {})).rejects.toMatchObject({
     code: "area_disabled",
   });

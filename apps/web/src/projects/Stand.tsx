@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useFocusBack, useInlineDraft } from "../lib/draft";
 import { inputLimit } from "../lib/limits";
@@ -19,7 +20,7 @@ export const fade: Record<Freshness, string> = {
 
 /**
  * The project status in one line, for lists: the text, who set it and how
- * old it is. Stale text dims and says "veraltet".
+ * old it is. Stale text dims and says "outdated"/"veraltet".
  */
 export function StandSnippet({
   project,
@@ -28,11 +29,13 @@ export function StandSnippet({
   project: Project;
   className?: string;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const actors = useActors();
   if (!project.statusText || !project.statusAt)
     return (
       <span className={cx("truncate text-meta text-text-3", className)}>
-        Stand schreiben …
+        {t("webProjects.writeStatusEllipsis")}
       </span>
     );
   const state = freshness(project.statusAt);
@@ -67,8 +70,8 @@ export function StandSnippet({
           state === "fresh" ? "text-text-3" : "text-text-2",
         )}
       >
-        {ago(project.statusAt)}
-        {state === "stale" && " · veraltet"}
+        {ago(project.statusAt, undefined, language)}
+        {state === "stale" && t("webProjects.staleSuffix")}
       </time>
     </span>
   );
@@ -88,11 +91,14 @@ export function StandInline({
   project: Project;
   tabIndex?: number;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const actions = useProjectActions();
   const me = useMe();
   const stand = useInlineDraft({
     save: (text) => actions.setStatus(project, text, me.id),
-    describe: (failure) => `${errorText(failure)} Versuche es noch einmal.`,
+    describe: (failure) =>
+      t("webProjects.retryError", { error: errorText(failure, language) }),
   });
 
   const trigger = useRef<HTMLButtonElement>(null);
@@ -104,7 +110,7 @@ export function StandInline({
         ref={trigger}
         type="button"
         data-own-enter
-        aria-label={`Stand von ${project.name} schreiben`}
+        aria-label={t("webProjects.writeStatusFor", { name: project.name })}
         tabIndex={tabIndex}
         onClick={() => stand.open(project.statusText ?? "")}
         className="press relative z-10 -mx-1.5 block max-w-[calc(100%+12px)] rounded-[8px] px-1.5 text-left outline-none hover-fine:bg-fill-2 focus-visible:outline-solid pointer-coarse:min-h-11 pointer-coarse:py-2"
@@ -120,10 +126,10 @@ export function StandInline({
         value={stand.draft}
         rows={Math.min(4, stand.draft.split("\n").length)}
         maxLength={inputLimit("status", me.kind)}
-        aria-label={`Stand von ${project.name}`}
+        aria-label={t("webProjects.statusFor", { name: project.name })}
         aria-invalid={stand.error ? true : undefined}
         aria-busy={stand.saving || undefined}
-        placeholder="Was läuft gerade? Ein, zwei Sätze."
+        placeholder={t("webProjects.statusPlaceholderShort")}
         onChange={(event) => stand.change(event.target.value)}
         onFocus={(event) => event.currentTarget.select()}
         onKeyDown={(event) => {

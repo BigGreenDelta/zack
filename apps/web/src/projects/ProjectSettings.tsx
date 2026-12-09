@@ -1,10 +1,12 @@
 import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useState } from "react";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useProjects } from "../shell/data";
-import { tierHint } from "../shell/terms";
-import { type Project, type Tier, tierLabel, tiers } from "../tasks/model";
+import { tierHintKey } from "../shell/terms";
+import { tierKey } from "../tasks/labels";
+import { type Project, type Tier, tiers } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -14,16 +16,16 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconArchive, IconCheck } from "../ui/icons";
 import { useProjectActions } from "./data";
 
-const colorNames: Record<string, string> = {
-  "#a78bfa": "Violett",
-  "#5fd4f5": "Cyan",
-  "#ff8fb1": "Rosa",
-  "#c8e870": "Limette",
-  "#8fa8ff": "Taubenblau",
-  "#62e6b4": "Minze",
-  "#f0d9a8": "Sand",
-  "#e58cf0": "Orchidee",
-  "#dfe6f5": "Silber",
+const colorKeys: Record<string, PlainKey> = {
+  "#a78bfa": "webProjects.colorViolet",
+  "#5fd4f5": "webProjects.colorCyan",
+  "#ff8fb1": "webProjects.colorRose",
+  "#c8e870": "webProjects.colorLime",
+  "#8fa8ff": "webProjects.colorPeriwinkle",
+  "#62e6b4": "webProjects.colorMint",
+  "#f0d9a8": "webProjects.colorSand",
+  "#e58cf0": "webProjects.colorOrchid",
+  "#dfe6f5": "webProjects.colorSilver",
 };
 
 /**
@@ -40,11 +42,12 @@ export function ProjectSettings({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const t = useT();
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={`${project.name} bearbeiten`}
+      title={t("webProjects.editTitle", { name: project.name })}
       className="w-[min(560px,calc(100vw-32px))]"
     >
       {open && (
@@ -65,6 +68,8 @@ function SettingsForm({
   project: Project;
   onDone: () => void;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const actions = useProjectActions();
   const navigate = useNavigate();
   const { hue, list } = useProjects();
@@ -92,7 +97,7 @@ function SettingsForm({
 
   const save = async () => {
     const trimmed = name.trim();
-    if (!trimmed) return setError("Ein Projekt braucht einen Namen.");
+    if (!trimmed) return setError(t("webProjects.nameRequired"));
     setBusy(true);
     setError(null);
     try {
@@ -104,7 +109,7 @@ function SettingsForm({
       });
       onDone();
     } catch (failure) {
-      setError(errorText(failure));
+      setError(errorText(failure, language));
     } finally {
       setBusy(false);
     }
@@ -120,7 +125,7 @@ function SettingsForm({
     >
       <div className="flex flex-col gap-1.5">
         <label htmlFor={nameId} className="text-meta font-medium text-text-2">
-          Name
+          {t("webProjects.nameLabel")}
         </label>
         <Input
           id={nameId}
@@ -137,11 +142,11 @@ function SettingsForm({
 
       <fieldset className="flex flex-col gap-1.5" disabled={child}>
         <legend className="mb-1.5 text-meta font-medium text-text-2">
-          Bereich
+          {t("webProjects.areaLabel")}
           {child && (
             <span className="font-normal text-text-3">
               {" "}
-              · wie das übergeordnete Projekt
+              {t("webProjects.sameAsParent")}
             </span>
           )}
         </legend>
@@ -174,10 +179,10 @@ function SettingsForm({
             </span>
             <span className="min-w-0">
               <span className="block text-body font-medium text-text">
-                {tierLabel[value]}
+                {t(tierKey[value])}
               </span>
               <span className="block text-meta text-text-2">
-                {tierHint[value]}
+                {t(tierHintKey[value])}
               </span>
             </span>
           </label>
@@ -186,23 +191,26 @@ function SettingsForm({
 
       <fieldset>
         <legend className="mb-2 text-meta font-medium text-text-2">
-          Farbe
+          {t("webProjects.colorLabel")}
           {child && !project.color && (
             <span className="font-normal text-text-3">
               {" "}
-              · jetzt ein Ton des übergeordneten Projekts
+              {t("webProjects.shadeOfParent")}
             </span>
           )}
         </legend>
         <div className="flex flex-wrap gap-1.5">
           {projectColors.map((value) => {
             const on = shown?.toLowerCase() === value;
+            const colorName = colorKeys[value] ? t(colorKeys[value]) : value;
             return (
               <label
                 key={value}
-                title={`${colorNames[value] ?? value}${
-                  !on && taken.has(value) ? " · schon vergeben" : ""
-                }`}
+                title={
+                  !on && taken.has(value)
+                    ? t("webProjects.colorTaken", { color: colorName })
+                    : colorName
+                }
                 className={cx(
                   "relative grid size-11 cursor-pointer place-items-center rounded-full transition-[background-color] duration-150 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-strom",
                   on ? "glass-lit" : "hover-fine:bg-fill-2",
@@ -215,7 +223,7 @@ function SettingsForm({
                   checked={on}
                   onChange={() => setColor(value)}
                   className="sr-only"
-                  aria-label={colorNames[value] ?? value}
+                  aria-label={colorName}
                 />
                 <Bead hue={value} size={14} />
                 {!on && taken.has(value) && (
@@ -229,7 +237,7 @@ function SettingsForm({
           })}
         </div>
         <p className="mt-1.5 text-meta text-text-3">
-          Ein Punkt heißt: Diese Farbe trägt schon ein anderes Projekt.
+          {t("webProjects.colorTakenHint")}
         </p>
       </fieldset>
 
@@ -244,14 +252,14 @@ function SettingsForm({
             void navigate({ to: "/projekte" });
           }}
         >
-          Archivieren
+          {t("webProjects.archiveAction")}
         </Button>
         <span className="flex-1 max-sm:hidden" />
         <Button variant="ghost" onClick={onDone} className="max-sm:ml-auto">
-          Abbrechen
+          {t("webUi.cancel")}
         </Button>
         <Button type="submit" variant="primary" disabled={busy}>
-          Speichern
+          {t("webTasks.save")}
         </Button>
       </div>
     </form>
