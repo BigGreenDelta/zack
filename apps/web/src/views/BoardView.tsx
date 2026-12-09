@@ -158,12 +158,14 @@ export function BoardView({ filter }: ViewProps) {
 
   const selected = tasks.find((task) => task.num === selectedNum) ?? null;
 
-  const move = (task: TaskCard, status: Column) => {
+  const move = (task: TaskCard, status: Column, fromDrop = false) => {
     if (task.status === status) return;
     if (status === "draft") return;
     if (task.status === "draft") {
       if (status === "todo" || status === "doing" || status === "backlog") {
-        void actions.approve(task);
+        void actions.approve(task).then((data) => {
+          if (fromDrop && data !== undefined) playSound("drop");
+        });
       }
       return;
     }
@@ -171,11 +173,11 @@ export function BoardView({ filter }: ViewProps) {
       void actions.complete(task);
       return;
     }
-    void actions.setStatus(
-      task,
-      status,
-      `Nach „${columnLabel[status]}“ verschoben`,
-    );
+    void actions
+      .setStatus(task, status, `Nach „${columnLabel[status]}“ verschoben`)
+      .then((data) => {
+        if (fromDrop && data !== undefined) playSound("drop");
+      });
   };
   const moveRef = useRef(move);
   moveRef.current = move;
@@ -191,15 +193,8 @@ export function BoardView({ filter }: ViewProps) {
           const status = target?.status;
           const task = tasksRef.current.find((t) => t.num === source.data.num);
           if (task && isColumn(status)) {
-            if (
-              task.status !== status &&
-              status !== "done" &&
-              status !== "draft"
-            ) {
-              playSound("drop");
-            }
             setSelectedNum(task.num);
-            moveRef.current(task, status);
+            moveRef.current(task, status, true);
           }
         },
       }),

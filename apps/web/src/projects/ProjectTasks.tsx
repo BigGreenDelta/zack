@@ -7,6 +7,7 @@ import { useId, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { opKey, opQuery } from "../lib/api";
+import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { useShell } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
@@ -97,7 +98,7 @@ export function ProjectTasks({
     placeholderData: project.tier === "produkt" ? keepPreviousData : undefined,
   });
   const loading = isPending || isPlaceholderData;
-  const moveSide = (task: TaskCard, side: Side) => {
+  const moveSide = (task: TaskCard, side: Side, playDrop = false) => {
     if (pendingRef.current) return;
     const move = { task, side };
     pendingRef.current = move;
@@ -115,6 +116,7 @@ export function ProjectTasks({
         inline: true,
       })
       .then(() => {
+        if (playDrop) playSound("drop");
         const queryKey = opKey("task.list");
         // Keep the committed side in cached rows if the refresh fails.
         client.setQueriesData<TaskCard[]>({ queryKey }, (rows) =>
@@ -207,7 +209,11 @@ function ProductTaskSides({
   filtered: boolean;
   loading: boolean;
   pending?: SideMove;
-  moveSide: (task: TaskCard, side: Side) => Promise<void> | undefined;
+  moveSide: (
+    task: TaskCard,
+    side: Side,
+    playDrop?: boolean,
+  ) => Promise<void> | undefined;
 }) {
   const t = useT();
   const me = useMe();
@@ -240,7 +246,7 @@ function ProductTaskSides({
   const move = (num: number, side: Side, focusRow = false) => {
     const task = tasks.find((task) => task.num === num);
     if (!task || !editable(task) || (task.side ?? "produkt") === side) return;
-    const saving = moveSide(task, side);
+    const saving = moveSide(task, side, !focusRow);
     if (!saving) return;
     setActive(side);
     setSelection(focusRow ? { side, num } : undefined);
@@ -248,6 +254,7 @@ function ProductTaskSides({
       const original = task.side ?? "produkt";
       setActive(original);
       setSelection(focusRow ? { side: original, num } : undefined);
+      playSound("error");
       toast.error(t("projectTaskSide.moveFailed"));
     });
   };
