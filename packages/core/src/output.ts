@@ -264,6 +264,35 @@ export function formatResult(
           `@${handle} · ${singleLine(name)} · ${kind}`,
       )
       .join("\n");
+  if (Array.isArray(data) && name === "key.list") {
+    const rows = recordRows(data);
+    if (!rows.length) return "No collections.";
+    return rows
+      .map((b) => {
+        const flags = [
+          b.personal ? "personal" : "",
+          b.alwaysAsk ? "always-ask" : "",
+          b.lowRisk ? "low-risk" : "",
+          b.archived ? "archived" : "",
+        ].filter(Boolean);
+        const vars = Array.isArray(b.variables) ? b.variables.join(", ") : "";
+        const aliasEntries = isRecord(b.aliases)
+          ? Object.entries(b.aliases).map(([k, v]) => `${k}=${v}`)
+          : [];
+        const access = Array.isArray(b.access) ? b.access.join(", ") : "";
+        return [
+          `${b.collection}${flags.length ? ` [${flags.join(", ")}]` : ""}`,
+          b.purpose ? singleLine(b.purpose) : "",
+          b.owner ? `owner @${b.owner}` : "",
+          access ? `access: ${access}` : "",
+          vars ? `keys: ${vars}` : "keys: none",
+          aliasEntries.length ? `aliases: ${aliasEntries.join(", ")}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      })
+      .join("\n");
+  }
   if (isRecord(data)) {
     if (
       (name === "key.request" || name === "key.status") &&

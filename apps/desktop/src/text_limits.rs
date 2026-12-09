@@ -11,6 +11,7 @@ pub const INVOICE_REF: usize = 120;
 pub const ANSWER_OPTION: usize = 120;
 pub const CREDENTIAL: usize = 8192;
 pub const KEY_PURPOSE: usize = 160;
+pub const KEY_QUERY: usize = 200;
 pub const SLUG: usize = 80;
 pub const REQUEST_REPLY: usize = 240;
 pub const TIME_DESCRIPTION: usize = 600;

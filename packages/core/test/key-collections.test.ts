@@ -369,7 +369,9 @@ it("reserves personal for each person's own collection, and nothing else", async
     machines: [],
   });
   const listed = await d("key.list", {});
-  expect(listed.find((l) => l.name === "personal")?.personal).toBe(false);
+  expect(listed.some((l) => l.collection === "personal" && !l.personal)).toBe(
+    true,
+  );
   const own = await b("key.request", {
     name: "personal",
     reason: "Eigene Schlüssel",
@@ -596,4 +598,75 @@ it("says a whole-collection request expired once its deadline passed unanswered"
   await expect(b("key.fetch", { names: ["kasse"] })).rejects.toThrow(
     /^The request for kasse expired at .+ without an answer\. Request it with key\.request kasse, a reason and minutes\.$/,
   );
+});
+
+it("filters key.list by query and returns only the fields an agent decides with", async () => {
+  const d = client(dev);
+  const all = await d("key.list", {});
+  expect(all.length).toBeGreaterThan(0);
+  const expectedKeys = [
+    "access",
+    "aliases",
+    "alwaysAsk",
+    "archived",
+    "collection",
+    "lowRisk",
+    "owner",
+    "personal",
+    "purpose",
+    "variables",
+  ];
+  for (const row of all) {
+    expect(Object.keys(row).sort()).toEqual(expectedKeys);
+    expect(row.archived).toBe(false);
+  }
+  // Collection name
+  expect(
+    (await d("key.list", { query: "praxis" })).map((b) => b.collection),
+  ).toEqual(["praxis"]);
+  // Purpose (case-insensitive)
+  expect(
+    (await d("key.list", { query: "KANZLEI-PROJEKT" })).map(
+      (b) => b.collection,
+    ),
+  ).toEqual(["kanzlei"]);
+  // Key name
+  expect(
+    (await d("key.list", { query: "STRIPE_SECRET_KEY" })).map(
+      (b) => b.collection,
+    ),
+  ).toEqual(["kanzlei"]);
+  // Service alias (and key names containing "db")
+  expect(
+    (await d("key.list", { query: "db" })).map((b) => b.collection).sort(),
+  ).toEqual(["atelier", "kanzlei", "kueche", "praxis"]);
+  // Service alias that appears neither in collection name, purpose nor variable name
+  expect(
+    (await d("key.list", { query: "atelier" })).map((b) => b.collection).sort(),
+  ).toEqual(["atelier", "werkstatt"]);
+  // Multi-term AND across collection + key/alias
+  expect(
+    (await d("key.list", { query: "praxis db" })).map((b) => b.collection),
+  ).toEqual(["praxis"]);
+  // Qualified collection/KEY
+  expect(
+    (await d("key.list", { query: "kanzlei/RESEND_API_KEY" })).map(
+      (b) => b.collection,
+    ),
+  ).toEqual(["kanzlei"]);
+  // Archived collections stay hidden unless archived: true
+  expect(await d("key.list", { query: "garten" })).toEqual([
+    expect.objectContaining({ collection: "hof" }),
+  ]);
+  expect(
+    (await d("key.list", { query: "garten", archived: true })).map((b) => [
+      b.collection,
+      b.archived,
+    ]),
+  ).toEqual([
+    ["garten", true],
+    ["hof", false],
+  ]);
+  // No match
+  expect(await d("key.list", { query: "gibt-es-nicht-999" })).toEqual([]);
 });
