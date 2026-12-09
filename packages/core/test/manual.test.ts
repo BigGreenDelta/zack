@@ -486,6 +486,32 @@ describe("names for a per-turn hook", () => {
     await setAreas(["wiki", "runner"]);
   });
 
+  it("leaves out pages that are unpublished or faded", async () => {
+    await database.db.insert(schema.doc).values([
+      {
+        slug: "entwurf-preisliste",
+        title: "Entwurf Preisliste",
+        draft: true,
+        createdBy: agent.id,
+        updatedBy: agent.id,
+      },
+      {
+        slug: "alte-ablage",
+        title: "Alte Ablage",
+        fadedAt: new Date(),
+        createdBy: owner.id,
+        updatedBy: owner.id,
+      },
+    ]);
+    const { names } = (await primeAs(agent, { names: true })) as {
+      names: { ref: string }[];
+    };
+    const refs = names.map(({ ref }) => ref);
+    expect(refs).toContain("rechnungen");
+    expect(refs).not.toContain("entwurf-preisliste");
+    expect(refs).not.toContain("alte-ablage");
+  });
+
   it("stops at 500", async () => {
     await database.db.insert(schema.doc).values(
       Array.from({ length: 520 }, (_, i) => ({

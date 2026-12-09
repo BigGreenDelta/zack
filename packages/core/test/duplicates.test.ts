@@ -325,6 +325,44 @@ describe("an agent looks before it records a timeline entry", () => {
   });
 });
 
+describe("timeline entries in search", () => {
+  it("finds an entry on no project and hides a dormant project's until asked", async () => {
+    // Extraction files an entry on no project when the meeting names none.
+    await database.db.insert(schema.timelineEntry).values({
+      title: "Gespräch Bürogemeinschaft",
+      body: "Die Bürogemeinschaft teilt sich künftig den Laminierer.",
+      kind: "call",
+      at: start,
+      actorId: nela.id,
+    });
+    await as(nela)("project.create", { name: "Schlummerhaus", tier: "firma" });
+    await as(nela)("timeline.add", {
+      project: "schlummerhaus",
+      title: "Notiz Laminierer",
+      body: "Der Laminierer bleibt im Lager.",
+      kind: "note",
+    });
+    await database.db
+      .update(schema.project)
+      .set({ dormantAt: start })
+      .where(eq(schema.project.slug, "schlummerhaus"));
+    const { timeline } = await as(takt)("search", { query: "Laminierer" });
+    expect(timeline).toEqual([
+      expect.objectContaining({
+        title: "Gespräch Bürogemeinschaft",
+        project: null,
+      }),
+    ]);
+    const all = await as(takt)("search", {
+      query: "Laminierer",
+      includeArchived: true,
+    });
+    expect(
+      all.timeline.map(({ title }: { title: string }) => title).sort(),
+    ).toEqual(["Gespräch Bürogemeinschaft", "Notiz Laminierer"]);
+  });
+});
+
 describe("what one agent may leave waiting for one person", () => {
   const items = [
     "Lieferantenliste aktualisieren",

@@ -86,6 +86,7 @@ import { keyFacts, touchesKeys } from "./key-history.ts";
 import { expireKeyLeases } from "./keys.ts";
 import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
 import { buildPrimeBrief, searchMemory, syncDocLinks } from "./memory-core.ts";
+import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
@@ -578,7 +579,7 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
       ? ctx.db
           .select({ name: s.doc.title, ref: s.doc.slug })
           .from(s.doc)
-          .where(isNull(s.doc.archivedAt))
+          .where(discoverableDoc(memoryVisibility(ctx.actor)))
           .orderBy(desc(s.doc.updatedAt))
           .limit(primeNameLimit)
       : [],
@@ -687,7 +688,8 @@ const search = defineOp({
             )
             .orderBy(s.actor.handle)
             .limit(max),
-      // Meetings, calls, decisions and notes on project timelines.
+      // Meetings, calls, decisions and notes, on a project's timeline or on
+      // none; a dormant or archived project's only with includeArchived.
       ctx.db
         .select({
           id: s.timelineEntry.id,
@@ -698,12 +700,14 @@ const search = defineOp({
           project: s.project.slug,
         })
         .from(s.timelineEntry)
-        .innerJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
+        .leftJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
         .where(
           and(
             ne(s.timelineEntry.kind, "done"),
             project ? eq(s.project.slug, project) : undefined,
-            includeArchived ? undefined : isNull(s.project.archivedAt),
+            includeArchived
+              ? undefined
+              : and(isNull(s.project.archivedAt), isNull(s.project.dormantAt)),
             or(timelineTitle, searchLike(s.timelineEntry.body, query)),
           ),
         )
