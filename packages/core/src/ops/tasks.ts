@@ -1557,7 +1557,7 @@ const release = defineOp({
 });
 export const assignTask = defineOp({
   name: "task.assign",
-  summary: "Assign or unassign. Agents hand off after Stand.",
+  summary: "Stand first. For your owner, name someone else.",
   kind: "write",
   positional: ["id", "assignee"],
   input: z.strictObject({ id, assignee: actorRef.nullable() }),
@@ -1574,14 +1574,17 @@ export const assignTask = defineOp({
       validation("Nur Menschen können große Aufgaben von der Pinnwand nehmen.");
     const assigneeId = person?.id ?? null;
     if (task.assigneeId === assigneeId) return task;
-    const forOwnerId = ownerAssignee(ctx, task);
+    const forOwnerId = await ownerAssignee(ctx, task);
+    if (forOwnerId && (!assigneeId || assigneeId === ctx.actor.id))
+      forbidden("Assign your owner's task to another person or agent.");
     const role = await moveDraft(ctx, task, {
       status: task.status,
       sourceId: task.sourceId,
       assignee: person,
     });
     // Claiming an unassigned task begins work. Any other agent reassignment leaves work behind.
-    if (task.assigneeId || assigneeId !== ctx.actor.id) requireStand(ctx, task);
+    if (task.assigneeId || assigneeId !== ctx.actor.id)
+      requireStand(ctx, task, { forOwnerId });
     const changed = await ctx.audit.update("task", task, {
       assigneeId,
       expiresAt: role.expiresAt,
@@ -1597,13 +1600,18 @@ export const assignTask = defineOp({
             : null,
       updatedAt: stamp(ctx),
     });
-    for (const kind of ["assigned", "answer", "draft"] as const)
+    const draftReviewer =
+      task.status === "draft" ? await draftRecipient(ctx, changed) : null;
+    // The owner already reviews a draft assigned to them.
+    const keepDraft = forOwnerId && draftReviewer === forOwnerId;
+    for (const kind of ["assigned", "answer", "draft"] as const) {
+      if (kind === "draft" && keepDraft) continue;
       await clearTaskInbox(ctx, task, kind, "reassigned");
+    }
     await transferExpiryCards(ctx, changed);
-    if (task.status === "draft") {
-      const recipient = await draftRecipient(ctx, changed);
-      if (!forOwnerId || recipient !== forOwnerId)
-        await notify(ctx, changed, "draft", recipient, undefined, {
+    if (draftReviewer) {
+      if (!keepDraft)
+        await notify(ctx, changed, "draft", draftReviewer, undefined, {
           forOwnerId,
         });
     } else if (!["done", "trash"].includes(task.status)) {

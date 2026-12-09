@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { agentRun } from "../db/schema.ts";
+import { actor, agentRun } from "../db/schema.ts";
 import { forbidden, validation } from "../errors.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type OpContext } from "./define.ts";
@@ -25,26 +25,38 @@ const stand = z.strictObject({
   ),
 });
 
-/** Agent ownership is set by the human-only agent and connection operations. */
-export function ownerAssignee(ctx: OpContext, task: Task) {
-  const { actor } = ctx;
-  return actor.kind === "agent" &&
-    actor.ownerId &&
-    task.assigneeId === actor.ownerId &&
-    task.status !== "trash"
-    ? actor.ownerId
-    : undefined;
+/** Resolve delegation inside the write transaction. Classic tokens can outlive the owner. */
+export async function ownerAssignee(ctx: OpContext, task: Task) {
+  const agent = ctx.actor;
+  if (
+    agent.kind !== "agent" ||
+    !agent.ownerId ||
+    task.assigneeId !== agent.ownerId ||
+    task.status === "trash"
+  )
+    return undefined;
+  const owner = await ctx.db.query.actor.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(actor.id, agent.ownerId),
+      eq(actor.kind, "human"),
+      isNull(actor.disabledAt),
+      isNull(actor.removedAt),
+    ),
+  });
+  if (!owner) forbidden("Only an active human owner can delegate task writes.");
+  return owner.id;
 }
 
 export const taskStand = defineOp({
   name: "task.stand",
   kind: "write",
-  summary: "Update Stand on tasks assigned to you or your owner.",
+  summary: "Write Stand on your task or your active owner’s.",
   positional: ["id"],
   input: stand,
   async handler(ctx, { id, ...notes }) {
     const task = await getTask(ctx, id);
-    const forOwnerId = ownerAssignee(ctx, task);
+    const forOwnerId = await ownerAssignee(ctx, task);
     if (
       ctx.actor.kind === "agent" &&
       task.assigneeId !== ctx.actor.id &&
@@ -92,13 +104,16 @@ export const taskStand = defineOp({
   },
 });
 
-export function requireStand(ctx: OpContext, task: Task, runId?: string) {
+export function requireStand(
+  ctx: OpContext,
+  task: Task,
+  { runId, forOwnerId }: { runId?: string; forOwnerId?: string } = {},
+) {
   if (ctx.actor.kind !== "agent") return;
   if (
     !task.stand?.current ||
     task.stand.by !== ctx.actor.id ||
-    (task.stand.forOwnerId &&
-      task.stand.forOwnerId !== ownerAssignee(ctx, task)) ||
+    task.stand.forOwnerId !== forOwnerId ||
     (runId && task.stand.runId !== runId)
   )
     validation(

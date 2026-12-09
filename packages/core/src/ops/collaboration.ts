@@ -293,9 +293,8 @@ export async function listInbox(
   const role = inboxRoleSql(s.inboxItem, s.task, creator, assignee);
   const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
   const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
-  const fromKind = sql<
-    "human" | "agent" | null
-  >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assignmentOwner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
   const rows = await ctx.db
     .select({
       id: s.inboxItem.id,
@@ -320,8 +319,10 @@ export async function listInbox(
       blocker: s.task.blocker,
       from: sql<
         string | null
-      >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${assignmentOwner.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
-      fromKind,
+      >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
+      fromKind: sql<
+        "human" | "agent" | null
+      >`case when ${delegated} then ${assignmentOwner.kind} else ${sortFromKind} end`,
       assignmentAgent: assignmentAgent.handle,
       project: s.project.slug,
       weight: s.task.weight,
@@ -435,7 +436,7 @@ export async function listInbox(
     // What people put on this person's plate comes before agents' items.
     .orderBy(
       sql`${role} = 'record'`,
-      sql`${fromKind} = 'agent' nulls first`,
+      sql`${sortFromKind} = 'agent' nulls first`,
       desc(s.inboxItem.createdAt),
     )
     .limit(limit ?? 100);
