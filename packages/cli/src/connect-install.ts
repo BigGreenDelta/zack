@@ -1,4 +1,4 @@
-import { readdir, rm, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { profile, saveJson } from "./client.ts";
@@ -24,6 +24,7 @@ import {
   saveConnectLedger,
   withConnectLock,
 } from "./connect-ledger.ts";
+import { rm } from "./home-fs.ts";
 import {
   antigravityHome,
   claudeHome,

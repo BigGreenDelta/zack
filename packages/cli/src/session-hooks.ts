@@ -1,18 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { guardHomeWrite } from "./home-guard.ts";
+import { chmod, mkdir, rename, rm, writeFile } from "./home-fs.ts";
 import { type SkillSetClient, skillSetClients } from "./skill-set.ts";
 
 /** Hard byte budget (<1.5 KiB) for the compact base rules + live prime headlines injected by the hook. */
@@ -621,7 +611,6 @@ async function writeJsonAtomic(
   data: Record<string, unknown>,
   mode: number,
 ) {
-  guardHomeWrite(path);
   await mkdir(dirname(path), { recursive: true });
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
@@ -776,7 +765,6 @@ export async function installSessionHooks(
   // Only write or replace session-start.sh if missing or untouched by the user.
   let scriptModified = false;
   let trackedScriptHash = nextScriptHash;
-  guardHomeWrite(scriptPath);
   const scriptInfo = await lstat(scriptPath).catch(
     (err: NodeJS.ErrnoException) =>
       err.code === "ENOENT" ? null : Promise.reject(err),

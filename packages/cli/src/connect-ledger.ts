@@ -1,14 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   applyEdits,
@@ -22,7 +13,7 @@ import {
 } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { directory, saveJson } from "./client.ts";
-import { guardHomeWrite } from "./home-guard.ts";
+import { mkdir, rename, rm, writeFile } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
 import type { StandingIdentity } from "./standing-block.ts";
 
@@ -91,7 +82,6 @@ export async function saveConnectLedger(ledger: ConnectLedger | null) {
 }
 
 export async function withConnectLock<T>(callback: () => Promise<T>) {
-  guardHomeWrite(directory);
   const lock = join(directory, "connect-install.lock");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   try {
@@ -150,7 +140,6 @@ async function writeLocal(
   value: string | null,
   expected: string | null,
 ) {
-  guardHomeWrite(path);
   validateConfig(path, value);
   if (value === null) {
     if ((await readLocal(path)) !== expected) throw new ConfigChanged(path);

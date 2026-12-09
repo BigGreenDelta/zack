@@ -1,20 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { fetchApi } from "./client.ts";
 import { embeddedSkillSet } from "./embedded-skills.ts";
-import { guardHomeWrite } from "./home-guard.ts";
+import { mkdir, rename, rm, rmdir, writeFile } from "./home-fs.ts";
 
 export type SkillSetClient = "claude-code" | "codex" | "cursor" | "gemini";
 
@@ -322,7 +312,6 @@ async function writeAtomicSafe(
   relParts: readonly string[],
   contents: string,
 ) {
-  guardHomeWrite(realRoot);
   const checked = await assertSafeDescendant(realRoot, relParts);
   if (!checked.ok) {
     throw new Error(
@@ -796,7 +785,6 @@ export async function changeSkillSet(
     clients.map(async (client): Promise<SkillSetClientResult> => {
       const configuredRoot = options.root ?? (await skillsRootFor(client));
       try {
-        guardHomeWrite(configuredRoot);
         const realRoot = await resolveRoot(configuredRoot, !removing);
         if (!realRoot)
           return { client, path: configuredRoot, state: "missing" };

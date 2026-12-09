@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -13,7 +13,7 @@ import {
   ledgerEntryPresent,
   readLocal,
 } from "./connect-ledger.ts";
-import { guardHomeWrite } from "./home-guard.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "./home-fs.ts";
 import {
   antigravityHome,
   claudeHome,
@@ -85,7 +85,6 @@ async function codexAddMcp(
   raw: string,
   wanted: Awaited<ReturnType<typeof bridgeCommand>>,
 ) {
-  guardHomeWrite(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const staging = await mkdtemp(join(directory, "codex-mcp-"));
   try {

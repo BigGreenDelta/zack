@@ -1,18 +1,9 @@
 import { createHash } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fetchApi } from "./client.ts";
-import { guardHomeWrite } from "./home-guard.ts";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "./home-fs.ts";
 
 const roots = {
   "claude-code": ".claude/skills",
@@ -152,7 +143,6 @@ export async function changeSkills(
       try {
         const bundle = await bundleRequest;
         path = await location(client);
-        guardHomeWrite(path);
         const parent = dirname(path);
         if (!bundle && action !== "remove")
           throw new Error("Set ZACK_URL or sign in first.");
