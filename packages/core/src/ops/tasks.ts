@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import {
   and,
   desc,
@@ -16,6 +17,7 @@ import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import {
@@ -1663,7 +1665,10 @@ const decline = defineOp({
     requireStand(ctx, task);
     const note = reason || undefined;
     checkText(ctx, "declineReason", note);
-    const comment = note ? `Zurückgegeben: ${note}` : "Zurückgegeben.";
+    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+    const comment = note
+      ? t(wsLanguage, "serverErrors.taskDeclinedNote", { note })
+      : t(wsLanguage, "serverErrors.taskDeclined");
     checkText(ctx, "comment", comment);
     const changed =
       task.status === "doing"

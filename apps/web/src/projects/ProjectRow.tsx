@@ -1,7 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { memo } from "react";
+import { useT } from "../i18n";
 import { useProjects } from "../shell/data";
-import { type Project, sideLabel } from "../tasks/model";
+import { sideKey } from "../tasks/labels";
+import type { Project } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -17,10 +19,13 @@ function SideSplit({
   count: Project["open"];
   focus: Project["focus"];
 }) {
+  const t = useT();
   return (
     <>
       <span className="text-meta tabular whitespace-nowrap text-text-2 sm:hidden">
-        {count.total ? `${count.total} offen` : "nichts offen"}
+        {count.total
+          ? t("webProjects.openCount", { count: count.total })
+          : t("webProjects.noneOpenLower")}
       </span>
       <span className="flex items-center gap-4 text-meta tabular max-sm:hidden">
         {(["sales", "produkt"] as const).map((side) => (
@@ -31,7 +36,7 @@ function SideSplit({
               focus === side || !focus ? "text-text-2" : "text-text-3",
             )}
           >
-            {sideLabel[side]}
+            {t(sideKey[side])}
             <span
               className={cx(
                 "font-semibold",
@@ -73,6 +78,7 @@ export const ProjectRow = memo(function ProjectRow({
   onArchive,
   onEdit,
 }: ProjectRowProps) {
+  const t = useT();
   const count = project.open;
   const product = project.tier === "produkt";
   const pending = project.id.startsWith("temp-");
@@ -105,7 +111,7 @@ export const ProjectRow = memo(function ProjectRow({
           </Link>
           {product && project.focus && (
             <span className="shrink-0 text-[12.5px] font-medium whitespace-nowrap text-text-2 max-sm:hidden">
-              Fokus {sideLabel[project.focus]}
+              {t("webProjects.focusSide", { side: t(sideKey[project.focus]) })}
             </span>
           )}
         </div>
@@ -121,39 +127,41 @@ export const ProjectRow = memo(function ProjectRow({
               count.total ? "text-text-2" : "text-text-3",
             )}
           >
-            {count.total ? `${count.total} offen` : "nichts offen"}
+            {count.total
+              ? t("webProjects.openCount", { count: count.total })
+              : t("webProjects.noneOpenLower")}
           </span>
         )}
         <Menu
-          label={`Aktionen für ${project.name}`}
+          label={t("webProjects.actionsFor", { name: project.name })}
           trigger={
             <Button
               variant="ghost"
               size="sm"
               square
               disabled={pending}
-              aria-label={`Aktionen für ${project.name}`}
+              aria-label={t("webProjects.actionsFor", { name: project.name })}
               icon={<IconMore size={14} />}
               className="relative z-10 ml-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
             />
           }
           items={[
             {
-              label: "Bearbeiten",
+              label: t("webProjects.edit"),
               icon: <IconPencil size={14} />,
               onSelect: () => onEdit(project),
             },
             ...(canNest
               ? [
                   {
-                    label: "Unterprojekt anlegen",
+                    label: t("webProjects.createSubproject"),
                     icon: <IconPlus size={14} />,
                     onSelect: () => onAddChild(project),
                   },
                 ]
               : []),
             {
-              label: "Archivieren",
+              label: t("webProjects.archiveAction"),
               icon: <IconArchive size={14} />,
               onSelect: () => onArchive(project),
             },

@@ -32,10 +32,13 @@ async function pdf(sheet: Sheet, wide: boolean) {
         return {
           text:
             typeof cell === "object"
-              ? cell.value.toLocaleString("de-DE", {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })
+              ? cell.value.toLocaleString(
+                  sheet.language === "de" ? "de-DE" : "en-GB",
+                  {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  },
+                )
               : String(cell),
           alignment: numeric ? "right" : "left",
           ...(strong ? { bold: true, fillColor: palette.strong } : {}),
@@ -63,7 +66,7 @@ async function pdf(sheet: Sheet, wide: boolean) {
         headerRows: 1,
         dontBreakRows: true,
         widths: columns.map((col, index) =>
-          col === "Tätigkeit"
+          col === "Tätigkeit" || col === "Activity"
             ? "*"
             : sheet.table.widths
               ? (["auto", "auto", "*"][index] ?? "auto")
@@ -122,7 +125,7 @@ async function pdf(sheet: Sheet, wide: boolean) {
 async function xlsx(sheet: Sheet) {
   const { columns, rows, widths } = sheet.table;
   const preamble =
-    sheet.header?.length && sheet.title === "Leistungsnachweis"
+    sheet.header?.length && (sheet.proof || sheet.title === "Leistungsnachweis")
       ? [
           [sheet.title],
           ...sheet.header.flatMap((text) =>

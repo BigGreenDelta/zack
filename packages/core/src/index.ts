@@ -80,6 +80,7 @@ export {
   languageOfEmail,
   languages,
   recipientLanguage,
+  resolvedWorkspaceLanguage,
   workspaceLanguage,
 } from "./language.ts";
 export type { InvitationMail, Mailer } from "./mail.ts";

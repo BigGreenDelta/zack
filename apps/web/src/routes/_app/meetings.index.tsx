@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import type { OpInput, OpOutput } from "@zack/core";
+import { meetingHealthText } from "@zack/core/meeting-health-copy";
 import { t as translate } from "@zack/i18n";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import {
@@ -64,6 +65,7 @@ const stateLabel: Partial<Record<string, PlainKey>> = {
 
 /** The one sentence about a platform: what is wrong, or when the last meeting came. */
 function sentence(platform: Platform, t: Translate, language: Language) {
+  if (platform.health) return meetingHealthText(platform.health, language);
   if (platform.problem)
     return meetingReason(
       platform.problem,

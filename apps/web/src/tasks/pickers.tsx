@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { formatWeekday, t as translate } from "@zack/i18n";
+import { formatWeekday } from "@zack/i18n";
 import { Command } from "cmdk";
 import { type ReactNode, useDeferredValue, useMemo, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
@@ -20,7 +20,6 @@ import {
 import { listHeading, listItem } from "../ui/Menu";
 import { useTaskActions } from "./actions";
 import {
-  fieldKey,
   priorityKey,
   sideKey,
   tierKey,
@@ -47,10 +46,6 @@ export type FieldKind =
   | "plan"
   | "due";
 
-// Legacy task views keep their wording until converted.
-export const fieldLabel = Object.fromEntries(
-  Object.entries(fieldKey).map(([field, key]) => [field, translate("de", key)]),
-) as Record<FieldKind, string>;
 const pickerTitle: Record<FieldKind, PlainKey> = {
   assignee: "capture.assignTo",
   project: "capture.chooseProject",

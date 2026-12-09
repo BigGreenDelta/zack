@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
+import { useLanguage, useT } from "../i18n";
 import { useProjects } from "../shell/data";
-import { type Project, tierLabel } from "../tasks/model";
+import { tierKey } from "../tasks/labels";
+import type { Project } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { projectHues } from "../ui/hue";
@@ -20,6 +22,8 @@ function ArchivedRow({
   project: Project;
   fallback?: string;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const actions = useProjectActions();
   const { hue } = useProjects();
   return (
@@ -30,13 +34,13 @@ function ArchivedRow({
           {project.name}
         </span>
         <span className="block text-meta text-text-3">
-          {tierLabel[project.tier]}
+          {t(tierKey[project.tier])}
           {project.archivedAt && (
             <>
-              {" "}
-              · archiviert{" "}
+              {" · "}
+              {t("webProjects.archivedPrefix")}{" "}
               <time dateTime={project.archivedAt} suppressHydrationWarning>
-                {ago(project.archivedAt)}
+                {ago(project.archivedAt, undefined, language)}
               </time>
             </>
           )}
@@ -47,7 +51,7 @@ function ArchivedRow({
         variant="ghost"
         onClick={() => void actions.restore(project).catch(() => {})}
       >
-        Wiederherstellen
+        {t("webViews.restore")}
       </Button>
     </li>
   );
@@ -64,6 +68,7 @@ export function ProjectArchive({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const t = useT();
   const archived = useArchivedProjects();
   const active = useProjects();
   // Same rule as everywhere: a stored colour, else a bead in list order. A
@@ -96,7 +101,7 @@ export function ProjectArchive({
                 : "transition-transform duration-150 ease-[var(--ease-out)]"
             }
           />
-          Archiv
+          {t("webProjects.archive")}
           <span className="tabular font-normal text-text-3">
             {archived.length}
           </span>
@@ -105,8 +110,7 @@ export function ProjectArchive({
       {open && (
         <>
           <p className="px-4 pb-2 text-meta text-text-3">
-            Archivierte Projekte sind überall sonst ausgeblendet. Ihre Aufgaben
-            und ihr Verlauf bleiben erhalten.
+            {t("webProjects.archiveHint")}
           </p>
           <ul id="archiv-list" className="flex flex-col gap-0.5">
             {archived.map((project) => (

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { uploadFile } from "../lib/upload";
 import { cx } from "../ui/cx";
@@ -49,6 +50,8 @@ export function DictateButton({
   disabled?: boolean;
   className?: string;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const [writing, setWriting] = useState(false);
   // Where the caret was when recording started: focus moves to the button.
   const selection = useRef<[number, number] | null>(null);
@@ -64,7 +67,7 @@ export function DictateButton({
           const { text } = await op("source.transcribe", { fileId: id });
           const element = field.current;
           if (!text.trim()) {
-            toast("Nichts verstanden. Sprich es noch mal ein.");
+            toast(t("webTasks.dictateNothingHeard"));
             return;
           }
           if (!element) return;
@@ -79,7 +82,7 @@ export function DictateButton({
             element.setSelectionRange(next.caret, next.caret);
           });
         } catch (failure) {
-          toast(errorText(failure));
+          toast(errorText(failure, language));
         } finally {
           setWriting(false);
         }
@@ -95,10 +98,10 @@ export function DictateButton({
   const live = voice.stage === "recording" || voice.stage === "stopping";
   const seconds = Math.floor(voice.elapsed / 1_000);
   const label = writing
-    ? "Wird abgeschrieben …"
+    ? t("webTasks.dictateTranscribing")
     : live
-      ? `Diktat beenden (${seconds} s)`
-      : "Diktieren";
+      ? t("webTasks.dictateStop", { seconds })
+      : t("webTasks.dictate");
 
   return (
     <span className={cx("relative inline-grid shrink-0", className)}>

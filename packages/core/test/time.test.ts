@@ -51,6 +51,7 @@ beforeAll(async () => {
       },
     ])
     .returning();
+  await callOp(ctx(), "language.set", { language: "de", workspace: true });
   await callOp(ctx(), "project.create", {
     slug: "time-test",
     name: "Time Test",

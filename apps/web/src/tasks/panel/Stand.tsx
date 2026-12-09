@@ -1,19 +1,23 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useRef, useState } from "react";
+import { type PlainKey, useT } from "../../i18n";
 import { op } from "../../lib/api";
 import { Button } from "../../ui/Button";
 import { FieldMessage, Input } from "../../ui/Input";
 import { DictateButton } from "../Dictate";
 import type { TaskDetail } from "../model";
 
-const fields = {
-  goal: { label: "Ziel", hint: "Wozu das Ganze?" },
-  done: { label: "Erledigt", hint: "Was ist schon fertig?" },
-  next: { label: "Nächster Schritt", hint: "Was kommt als Nächstes?" },
-  where: { label: "Ablage", hint: "Wo liegt es? Link oder Ordner" },
-  open: { label: "Offen", hint: "Was ist noch unklar?" },
-} as const;
+const fields: Record<
+  "goal" | "done" | "next" | "where" | "open",
+  { label: PlainKey; hint: PlainKey }
+> = {
+  goal: { label: "webTasks.standGoal", hint: "webTasks.standGoalHint" },
+  done: { label: "webTasks.standDone", hint: "webTasks.standDoneHint" },
+  next: { label: "webTasks.standNext", hint: "webTasks.standNextHint" },
+  where: { label: "webTasks.standWhere", hint: "webTasks.standWhereHint" },
+  open: { label: "webTasks.standOpen", hint: "webTasks.standOpenHint" },
+};
 type Key = keyof typeof fields;
 const keys = Object.keys(fields) as Key[];
 
@@ -27,6 +31,7 @@ export const hasStand = (task: TaskDetail) =>
  * quiet line that says what it is; with one it reads like a card.
  */
 export function TaskStand({ task }: { task: TaskDetail }) {
+  const t = useT();
   const client = useQueryClient();
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -65,11 +70,11 @@ export function TaskStand({ task }: { task: TaskDetail }) {
           htmlFor={`${id}-${key}`}
           className="grid gap-1 text-meta text-text-2"
         >
-          {fields[key].label}
+          {t(fields[key].label)}
           <StandLine
             id={`${id}-${key}`}
             value={draft[key]}
-            hint={fields[key].hint}
+            hint={t(fields[key].hint)}
             onChange={(value) =>
               setDraft((current) => ({
                 ...current,
@@ -82,7 +87,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
       ))}
       <FieldMessage>
         {save.isError
-          ? `Füll alle fünf Zeilen aus, jede höchstens ${fieldLimits.standLine} Zeichen.`
+          ? t("webTasks.standValidation", { limit: fieldLimits.standLine })
           : null}
       </FieldMessage>
       <div className="flex gap-2">
@@ -93,7 +98,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
           disabled={save.isPending}
           className="max-sm:h-11 pointer-coarse:h-11"
         >
-          Stand speichern
+          {t("webTasks.standSave")}
         </Button>
         <Button
           size="sm"
@@ -101,7 +106,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
           className="max-sm:h-11 pointer-coarse:h-11"
           onClick={() => setOpen(false)}
         >
-          Abbrechen
+          {t("webTasks.cancel")}
         </Button>
       </div>
     </form>
@@ -110,10 +115,8 @@ export function TaskStand({ task }: { task: TaskDetail }) {
   if (!hasStand(task))
     return open ? (
       <section className="glass-tile grid gap-2 rounded-[18px] p-3.5">
-        <h3 className="font-semibold">Stand festhalten</h3>
-        <p className="text-meta text-text-2">
-          Wo steht das? In fünf Zeilen, für wen auch immer weitermacht.
-        </p>
+        <h3 className="font-semibold">{t("webTasks.standRecord")}</h3>
+        <p className="text-meta text-text-2">{t("webTasks.standPrompt")}</p>
         {form}
       </section>
     ) : (
@@ -122,8 +125,10 @@ export function TaskStand({ task }: { task: TaskDetail }) {
         onClick={begin}
         className="press -mx-2 flex min-h-9 items-center gap-2 rounded-control px-2 text-left text-meta text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid max-sm:min-h-11"
       >
-        <span className="font-semibold text-text">Stand festhalten</span>
-        <span className="truncate">· wo steht das, für wen weitermacht</span>
+        <span className="font-semibold text-text">
+          {t("webTasks.standRecord")}
+        </span>
+        <span className="truncate">{t("webTasks.standShortHint")}</span>
       </button>
     );
 
@@ -131,7 +136,8 @@ export function TaskStand({ task }: { task: TaskDetail }) {
     <section className="glass-tile grid gap-2 rounded-[18px] p-3.5 wrap-anywhere">
       <div className="flex items-center justify-between gap-2">
         <h3 className="font-semibold">
-          Stand{stand?.current && stand.takenOverAt && " · übernommen"}
+          {t("webTasks.standHeading")}
+          {stand?.current && stand.takenOverAt && t("webTasks.standTakenOver")}
         </h3>
         {!open && (
           <Button
@@ -140,7 +146,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
             className="-my-1 max-sm:h-11 pointer-coarse:h-11"
             onClick={begin}
           >
-            Überarbeiten
+            {t("webTasks.standRevise")}
           </Button>
         )}
       </div>
@@ -152,7 +158,9 @@ export function TaskStand({ task }: { task: TaskDetail }) {
             <dl className="grid gap-1">
               {keys.map((key) => (
                 <div key={key} className="flex flex-wrap gap-x-2">
-                  <dt className="text-meta text-text-2">{fields[key].label}</dt>
+                  <dt className="text-meta text-text-2">
+                    {t(fields[key].label)}
+                  </dt>
                   <dd>{stand[key]}</dd>
                 </div>
               ))}

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
+import { slot, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { Areas } from "../settings/Areas";
 import { Dialog } from "../ui/Dialog";
@@ -75,6 +76,7 @@ const linkClass =
  * state; the card is gone when all are done or it is put away.
  */
 export function FirstSteps() {
+  const t = useT();
   const { list: projects } = useProjects();
   const { humans, agents } = useActors();
   const tasks = useQuery(anyTask);
@@ -121,6 +123,17 @@ export function FirstSteps() {
     save(me.id, next);
     setSaved(next);
   };
+  const splitSlot = (text: string, element: ReactNode) => {
+    const [before, after] = text.split(slot);
+    return (
+      <>
+        {before}
+        {element}
+        {after}
+      </>
+    );
+  };
+  const showWiki = wikiOn && (wiki.data?.length ?? 0) > 0;
   return (
     <section
       aria-labelledby="first-steps"
@@ -128,20 +141,18 @@ export function FirstSteps() {
     >
       <div className="flex items-baseline gap-3">
         <h2 id="first-steps" className="flex-1 text-title font-semibold">
-          Willkommen bei Zack
+          {t("webShell.welcome")}
         </h2>
         <button
           type="button"
           onClick={hide}
           className="press -mr-2 h-8 rounded-full px-3 text-meta text-text-2 outline-none hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
         >
-          Ausblenden
+          {t("webShell.dismiss")}
         </button>
       </div>
       <p className="mt-1 max-w-[62ch] text-body text-text-2">
-        Hier liegen die Aufgaben und das Wissen des Teams, für Menschen und
-        Agents. Eine Aufgabe ist eine Überschrift und zwei Sätze. Was du für
-        heute vorhast, steht auf dieser Seite.
+        {t("webShell.intro")}
       </p>
       {chooseAreas && (
         <>
@@ -150,12 +161,12 @@ export function FirstSteps() {
             className={`mt-2 text-meta ${linkClass}`}
             onClick={() => setAreaChoice(true)}
           >
-            Bereiche anpassen
+            {t("webShell.customizeAreas")}
           </button>
           <Dialog
             open={areaChoice}
             onOpenChange={setAreaChoice}
-            title="Was braucht ihr?"
+            title={t("webShell.whatDoYouNeed")}
           >
             <div className="px-6 pt-2 pb-5">
               <Areas
@@ -171,53 +182,72 @@ export function FirstSteps() {
         </>
       )}
       <ol className="mt-2 flex flex-col">
-        <Step done={steps.project} title="Ein Projekt anlegen">
-          Unter{" "}
-          <Link to="/projekte" search={{ neu: true }} className={linkClass}>
-            Projekte
-          </Link>
-          , nach Firma, Produkten oder Beratung geordnet.
+        <Step done={steps.project} title={t("webShell.stepProjectTitle")}>
+          {splitSlot(
+            t("webShell.stepProjectBody", { link: slot }),
+            <Link to="/projekte" search={{ neu: true }} className={linkClass}>
+              {t("nav.projects")}
+            </Link>,
+          )}
         </Step>
-        <Step done={steps.task} title="Die erste Aufgabe schreiben">
-          <button type="button" onClick={newTask} className={linkClass}>
-            Neue Aufgabe
-          </button>{" "}
-          oder die Taste C. Überschrift reicht, der Rest ist freiwillig.
+        <Step done={steps.task} title={t("webShell.stepTaskTitle")}>
+          {splitSlot(
+            t("webShell.stepTaskBody", { action: slot }),
+            <button type="button" onClick={newTask} className={linkClass}>
+              {t("shell.newTask")}
+            </button>,
+          )}
         </Step>
-        <Step done={steps.team} title="Das Team dazuholen">
-          Wer freigeschaltet ist, meldet sich mit der eigenen E-Mail-Adresse an
-          und steht dann unter{" "}
-          <Link to="/team" className={linkClass}>
-            Team
-          </Link>
-          .
+        <Step done={steps.team} title={t("webShell.stepTeamTitle")}>
+          {splitSlot(
+            t("webShell.stepTeamBody", { link: slot }),
+            <Link to="/team" className={linkClass}>
+              {t("nav.team")}
+            </Link>,
+          )}
         </Step>
-        <Step done={steps.agent} title="Einen Agent verbinden">
-          Unter{" "}
-          <Link to="/agents" className={linkClass}>
-            Agents
-          </Link>{" "}
-          den Prompt kopieren und in Claude Code, Codex oder T3 Code einfügen.
+        <Step done={steps.agent} title={t("webShell.stepAgentTitle")}>
+          {splitSlot(
+            t("webShell.stepAgentBody", { link: slot }),
+            <Link to="/agents" className={linkClass}>
+              {t("nav.agents")}
+            </Link>,
+          )}
         </Step>
       </ol>
       <p className="mt-1 border-t border-line pt-3 text-meta text-text-2">
-        Für den Schreibtisch gibt es die{" "}
-        <Link to="/desktop-app" className={linkClass}>
-          Desktop-App
-        </Link>
-        {wikiOn && (wiki.data?.length ?? 0) > 0 ? (
-          <>
-            , und im{" "}
-            <Link to="/wiki" className={linkClass}>
-              Wiki
-            </Link>{" "}
-            steht schon, was das Team weiß.
-          </>
-        ) : (
-          "."
-        )}{" "}
+        {showWiki
+          ? (() => {
+              const parts = t("webShell.footerDesktopAndWiki", {
+                desktop: `${slot}desktop${slot}`,
+                wiki: `${slot}wiki${slot}`,
+              }).split(slot);
+              return parts.map((part, index) =>
+                part === "desktop" ? (
+                  <Link key="desktop" to="/desktop-app" className={linkClass}>
+                    {t("shell.desktopApp")}
+                  </Link>
+                ) : part === "wiki" ? (
+                  <Link key="wiki" to="/wiki" className={linkClass}>
+                    {t("nav.wiki")}
+                  </Link>
+                ) : (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: static template fragments
+                  <span key={`p-${index}`}>{part}</span>
+                ),
+              );
+            })()
+          : splitSlot(
+              t("webShell.footerDesktopOnly", { desktop: slot }),
+              <Link to="/desktop-app" className={linkClass}>
+                {t("shell.desktopApp")}
+              </Link>,
+            )}{" "}
         <span className="max-md:hidden">
-          Alle Tasten zeigt <kbd className="font-mono">?</kbd>.
+          {splitSlot(
+            t("webShell.footerShortcuts", { key: slot }),
+            <kbd className="font-mono">?</kbd>,
+          )}
         </span>
       </p>
     </section>
