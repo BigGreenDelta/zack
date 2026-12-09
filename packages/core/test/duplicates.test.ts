@@ -372,4 +372,47 @@ describe("what one agent may leave waiting for one person", () => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
   });
+
+  it("holds back what an import with a source cannot file, and keeps it on the source", async () => {
+    // Nela's pile from Takt is full (the test above ends there).
+    const [source] = await database.db
+      .insert(schema.source)
+      .values({
+        kind: "transcript",
+        title: "Jour fixe Papierstern",
+        text: "Wir müssen die Lieferantenliste aktualisieren und den Messestand reservieren.",
+        status: "ready",
+        occurredAt: start.toISOString(),
+        createdBy: takt.id,
+        meta: {},
+      })
+      .returning();
+    const result = await as(takt)("doc.import", {
+      label: "Jour fixe Papierstern",
+      sourceId: source.id,
+      tasks: [
+        { title: "Lieferantenliste aktualisieren" },
+        { title: "Messestand reservieren" },
+      ],
+    });
+    const note = `2 not filed as drafts: @nela already has ${draftLimit} open drafts from this agent. They stay here (source.get ${source.id}): Lieferantenliste aktualisieren; Messestand reservieren`;
+    expect(result).toMatchObject({ tasks: [], heldBack: note });
+    expect(result.stats.heldBackTasks).toBe(2);
+    const [stored] = await database.db
+      .select()
+      .from(schema.source)
+      .where(eq(schema.source.id, source.id));
+    expect(stored.meta?.heldBack).toBe(note);
+    const waiting = await database.db
+      .select()
+      .from(schema.task)
+      .where(
+        and(
+          eq(schema.task.creatorId, takt.id),
+          eq(schema.task.status, "draft"),
+          eq(schema.task.sourceId, source.id),
+        ),
+      );
+    expect(waiting).toEqual([]);
+  });
 });

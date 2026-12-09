@@ -14,7 +14,7 @@ import { z } from "zod";
 import { requireAccess } from "../access.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
 import {
   differentLabels,
@@ -260,7 +260,9 @@ export async function createTask(
   const weight = input.weight ?? "easy";
   checkAssignee(weight, assignee);
   const arrives = arrival(ctx, source, input.confirmed, assignee, input.status);
-  if (arrives === "blocker" && !source) await draftCeiling(ctx, assignee);
+  // Before anything is written, so a caller that catches DraftCeiling can
+  // keep the item elsewhere and go on.
+  if (arrives === "blocker") await draftCeiling(ctx, assignee);
   const initial = arrives === "open" ? (input.status ?? "todo") : "draft";
   // An agent's note for its own work (or its owner's other agents) is a
   // record: nobody waits for it and it expires when abandoned.
@@ -350,10 +352,28 @@ async function draftCeiling(ctx: RunContext, assignee: Who | null) {
     .from(s.actor)
     .where(eq(s.actor.id, recipientId));
   const who = person ? `@${person.handle}` : "This person";
-  conflict(
+  throw new DraftCeiling(
+    who,
+    waiting,
     `${who} already has ${waiting} open drafts from you. Nothing created.`,
     `Put further items where they belong instead: what was decided into the meeting entry on the project timeline, facts into the page they concern, your own work into your own task. Or wait until ${who} has looked at the drafts.`,
   );
+}
+
+/**
+ * The refusal when an agent's drafts for one person reach draftLimit. Bulk
+ * paths (extraction, import, a run's follow-ups) catch it and keep the
+ * remaining items where they came from instead of failing half-way.
+ */
+export class DraftCeiling extends OpError {
+  constructor(
+    public who: string,
+    public waiting: number,
+    message: string,
+    hint: string,
+  ) {
+    super("conflict", message, hint);
+  }
 }
 
 /**
@@ -1854,3 +1874,17 @@ export const taskOps = [
   tags,
   next,
 ] as const;
+
+/**
+ * What an extraction or import kept back because one agent's drafts for a
+ * person reached draftLimit: how many, for whom, which, and where they are.
+ */
+export function heldBackNote(
+  items: readonly { title: string; for: string }[],
+  where: string,
+) {
+  const people = [...new Set(items.map((item) => item.for))].join(", ");
+  return `${items.length} not filed as drafts: ${people} already has ${draftLimit} open drafts from this agent. They stay here (${where}): ${items
+    .map((item) => item.title.replace(/\s+/gu, " "))
+    .join("; ")}`;
+}

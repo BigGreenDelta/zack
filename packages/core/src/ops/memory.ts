@@ -65,7 +65,7 @@ import {
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import { berlinDay } from "./routine-schedule.ts";
-import { createTask } from "./tasks.ts";
+import { createTask, DraftCeiling, heldBackNote } from "./tasks.ts";
 
 export { docPlaybookSchema, docPlaybookStepSchema } from "./memory-core.ts";
 
@@ -1438,16 +1438,41 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
   }
 
   const taskNums: number[] = [];
+  const heldBack: { title: string; for: string }[] = [];
   for (const t of input.tasks) {
-    const task = await createTask(
-      ctx,
-      { ...t, weight: "easy", status: "draft" },
-      input.sourceId ? { id: input.sourceId, draft: true } : undefined,
-    );
+    let task: Awaited<ReturnType<typeof createTask>>;
+    try {
+      task = await createTask(
+        ctx,
+        { ...t, weight: "easy", status: "draft" },
+        input.sourceId ? { id: input.sourceId, draft: true } : undefined,
+      );
+    } catch (error) {
+      // A full pile keeps the item with the import (and its source).
+      if (!(error instanceof DraftCeiling)) throw error;
+      heldBack.push({ title: t.title, for: error.who });
+      sidecar.push({
+        title: t.title,
+        text: t.body ?? t.title,
+        source: input.sourceId ? `source:${input.sourceId}` : input.label,
+        confidence: 1,
+        reason: `task held back: ${error.who} already has ${error.waiting} open drafts from this agent`,
+      });
+      continue;
+    }
     await ctx.audit.update("task", task, { importId: batch.id });
     taskNums.push(task.num);
     stats.draftTasks = (stats.draftTasks ?? 0) + 1;
   }
+  const held = heldBack.length
+    ? heldBackNote(
+        heldBack,
+        input.sourceId
+          ? `source.get ${input.sourceId}`
+          : `memory import ${batch.id}`,
+      )
+    : undefined;
+  if (held) stats.heldBackTasks = heldBack.length;
 
   if (input.sourceId) {
     const [source] = await ctx.db
@@ -1456,7 +1481,12 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       .where(eq(s.source.id, input.sourceId));
     if (source)
       await ctx.audit.update("source", source, {
-        meta: { ...source.meta, awaitingIntake: false, importId: batch.id },
+        meta: {
+          ...source.meta,
+          awaitingIntake: false,
+          importId: batch.id,
+          ...(held ? { heldBack: held } : {}),
+        },
       });
   }
   stats.matchedPages = matched.size;
@@ -1469,6 +1499,7 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
     sidecarCount: sidecar.length,
     pages: [...pages.values()],
     tasks: taskNums,
+    ...(held ? { heldBack: held } : {}),
   };
 }
 
