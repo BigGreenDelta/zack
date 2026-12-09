@@ -8,12 +8,9 @@ import { type TaskCard, type TaskFilter, timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
-import { Input } from "../ui/Input";
 import { IconChevron, IconTrash, IconUndo } from "../ui/icons";
 
 export const trashFilter: TaskFilter = { statuses: ["trash"], limit: 200 };
-/** Restoring needs a reason of at least this many characters. */
-const MIN_REASON = 3;
 
 /** Full, directly visible trash list for /backlog?tab=papierkorb. */
 export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {
@@ -27,7 +24,7 @@ export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {
   );
   if (!tasks.length)
     return (
-      <EmptyState hint="Verworfene und abgelaufene Aufgaben landen hier und lassen sich mit einem kurzen Grund zurückholen.">
+      <EmptyState hint="Verworfene und abgelaufene Aufgaben landen hier und lassen sich mit einem Klick zurückholen.">
         Der Papierkorb ist leer.
       </EmptyState>
     );
@@ -83,23 +80,36 @@ export function Trash({ defaultOpen = false }: { defaultOpen?: boolean }) {
   );
 }
 
+/** One click restores a task, undoable like any other action. */
 function TrashRow({ task }: { task: TaskCard }) {
   const projects = useProjects();
   const actions = useTaskActions();
   const openTask = useOpenTask();
-  const [asking, setAsking] = useState(false);
-  const [reason, setReason] = useState("");
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
-  const ready = reason.trim().length >= MIN_REASON;
-  const reasonId = useId();
-
-  const restore = (status: "backlog" | "todo" = "backlog") => {
-    if (!ready) return;
-    setAsking(false);
-    void actions
-      .restore(task, reason.trim(), status)
-      .catch(() => setAsking(true));
-  };
+  // Errors are shown as a toast by the action runner.
+  const restore = (status: "backlog" | "todo") =>
+    void actions.restore(task, "", status).catch(() => undefined);
+  const buttons = (
+    <>
+      <Button
+        size="sm"
+        variant="secondary"
+        icon={<IconUndo size={14} />}
+        className="max-sm:h-11 pointer-coarse:h-11"
+        onClick={() => restore("backlog")}
+      >
+        Zurückholen
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="max-sm:h-11 pointer-coarse:h-11"
+        onClick={() => restore("todo")}
+      >
+        In Heute
+      </Button>
+    </>
+  );
 
   return (
     <div className="rounded-card px-3.5 py-2.5 hover-fine:bg-fill-1">
@@ -123,88 +133,10 @@ function TrashRow({ task }: { task: TaskCard }) {
                 : "Weggeworfen"}
             </span>
           </button>
-          {!asking && (
-            <div className="mt-2 hidden max-sm:flex">
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<IconUndo size={14} />}
-                className="h-11 px-4"
-                onClick={() => setAsking(true)}
-              >
-                Zurückholen
-              </Button>
-            </div>
-          )}
+          <div className="mt-2 hidden gap-2 max-sm:flex">{buttons}</div>
         </div>
-        {!asking && (
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<IconUndo size={14} />}
-            className="max-sm:hidden pointer-coarse:h-11"
-            onClick={() => setAsking(true)}
-          >
-            Zurückholen
-          </Button>
-        )}
+        <div className="flex shrink-0 gap-2 max-sm:hidden">{buttons}</div>
       </div>
-      {asking && (
-        <form
-          className="mt-2 flex items-center gap-2 py-1 pl-[30px] max-sm:flex-col max-sm:items-stretch max-sm:pl-0"
-          onSubmit={(event) => {
-            event.preventDefault();
-            restore("backlog");
-          }}
-        >
-          <label htmlFor={reasonId} className="sr-only">
-            Warum soll die Aufgabe zurück?
-          </label>
-          <Input
-            id={reasonId}
-            autoFocus
-            value={reason}
-            maxLength={1500}
-            placeholder="Warum soll sie zurück?"
-            onChange={(event) => setReason(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setAsking(false);
-              }
-            }}
-            className="h-9 text-meta max-sm:h-11"
-          />
-          <div className="flex shrink-0 flex-wrap gap-2">
-            <Button
-              size="md"
-              variant="secondary"
-              type="submit"
-              disabled={!ready}
-              className="max-sm:h-11 pointer-coarse:h-11"
-            >
-              In den Backlog
-            </Button>
-            <Button
-              size="md"
-              variant="ghost"
-              disabled={!ready}
-              className="max-sm:h-11 pointer-coarse:h-11"
-              onClick={() => restore("todo")}
-            >
-              In Heute
-            </Button>
-            <Button
-              size="md"
-              variant="ghost"
-              className="max-sm:h-11 pointer-coarse:h-11"
-              onClick={() => setAsking(false)}
-            >
-              Abbrechen
-            </Button>
-          </div>
-        </form>
-      )}
     </div>
   );
 }
