@@ -1574,6 +1574,9 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
 // ============================================================================
 
 fn archive_view(state: &State, content_w: f32) -> El {
+    const EVIDENCE_WIDTH: f32 = 116.0;
+    const RATING_WIDTH: f32 = 124.0;
+    const TABLE_MIN_WIDTH: f32 = 750.0;
     let all = state.ideas.all_ideas();
     if all.is_empty() {
         return col()
@@ -1664,6 +1667,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
         col()
             .key("archive-table")
             .w_full()
+            .min_w(TABLE_MIN_WIDTH)
             .padding(8.0)
             .gap(2.0)
             .radius(18.0),
@@ -1679,8 +1683,8 @@ fn archive_view(state: &State, content_w: f32) -> El {
             .child(sort_hdr("arch-sort-num", messages::desktop_ideas_id(), ArchiveSort::Num, 46.0))
             .child(el().w(0.0).grow(1.0).min_w(140.0).px(6.0).child(label(messages::desktop_ideas_idea_and_decision(), EYEBROW, text_3())))
             .child(sort_hdr("arch-sort-stage", messages::desktop_ideas_stage(), ArchiveSort::Stage, 96.0))
-            .child(el().w(86.0).px(4.0).child(label(messages::desktop_ideas_evidence(), EYEBROW, text_3())))
-            .child(sort_hdr("arch-sort-wert", messages::web_ideas_rating_initials(), ArchiveSort::Wert, 94.0))
+            .child(el().w(EVIDENCE_WIDTH).px(4.0).child(label(messages::desktop_ideas_evidence(), EYEBROW, text_3())))
+            .child(sort_hdr("arch-sort-wert", messages::web_ideas_rating_initials(), ArchiveSort::Wert, RATING_WIDTH))
             .child(sort_hdr("arch-sort-votes", messages::desktop_ideas_votes(), ArchiveSort::Votes, 66.0))
             .child(sort_hdr("arch-sort-upd", messages::desktop_ideas_status(), ArchiveSort::UpdatedAt, 94.0)),
     );
@@ -1724,7 +1728,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
         } else {
             messages::desktop_ideas_no_commitments().into()
         };
-        let was = match item.avg_wert {
+        let ratings = match item.avg_wert {
             Some(w) => format!(
                 "{w:.1} / {:.1} / {:.1}",
                 item.avg_aufwand.unwrap_or(0.0),
@@ -1757,13 +1761,15 @@ fn archive_view(state: &State, content_w: f32) -> El {
                         .child(super::lists::capsule(stage_label(&item.stage), stage_tone_color(&item.stage))),
                 )
                 .child(
-                    el().w(86.0).px(4.0).child(label(
-                        evidence_text,
-                        META,
-                        if item.evidence.einsatz > 0 { minze() } else { text_3() },
-                    )),
+                    el().w(EVIDENCE_WIDTH).px(4.0).child(
+                        label(evidence_text, META, if item.evidence.einsatz > 0 { minze() } else { text_3() })
+                            .key(format!("archive-evidence-{num}"))
+                            .wrap(),
+                    ),
                 )
-                .child(el().w(94.0).px(6.0).child(label(was, MONO, text_2())))
+                .child(el().w(RATING_WIDTH).px(6.0).child(
+                    label(ratings, MONO, text_2()).key(format!("archive-ratings-{num}")),
+                ))
                 .child(el().w(66.0).px(6.0).child(label(item.votes.to_string(), MONO, text_2())))
                 .child(
                     row()
@@ -1777,7 +1783,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
         );
     }
 
-    page.child(table)
+    page.child(col().key("archive-table-viewport").w_full().scroll_x().child(table))
 }
 
 // ============================================================================
