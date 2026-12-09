@@ -8,7 +8,7 @@ import {
 } from "@zack/core";
 import { isBurstCard, waitingCards } from "@zack/core/inbox-cards";
 import { createTestDb, enableTestAreas } from "@zack/core/testing";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { SlackConfig } from "./slack/config";
 import { today, todayBlocks } from "./slack/notify";
@@ -155,7 +155,46 @@ it("shows one number for the pile everywhere", async () => {
       sourceId: source.id,
     })
     .returning();
+  // 9. The daily wiki digest: one with a suggestion still to settle waits,
+  // yesterday's with every line settled is a record.
+  const digestLine = (resolved: boolean) => ({
+    id: crypto.randomUUID(),
+    kind: "doc_suggestion" as const,
+    label: "Vorschlag zu Export-Handbuch",
+    ref: "export-handbuch",
+    actionId: crypto.randomUUID(),
+    ...(resolved ? { resolved: true, resolution: "applied" } : {}),
+  });
+  const [openDigest, settledDigest] = await db
+    .insert(schema.memoryDigest)
+    .values([
+      {
+        actorId: owner.id,
+        dayBerlin: "2026-06-02",
+        lines: [digestLine(false), digestLine(true)],
+        summaryText: "• Vorschlag zu Export-Handbuch",
+      },
+      {
+        actorId: owner.id,
+        dayBerlin: "2026-06-01",
+        lines: [digestLine(true)],
+        summaryText: "• Vorschlag zu Export-Handbuch",
+      },
+    ])
+    .returning();
   await db.insert(schema.inboxItem).values([
+    {
+      actorId: owner.id,
+      kind: "memory_digest",
+      memoryDigestId: openDigest.id,
+      title: "Gedächtnis: 1 Punkt für dich",
+    },
+    {
+      actorId: owner.id,
+      kind: "memory_digest",
+      memoryDigestId: settledDigest.id,
+      title: "Gedächtnis: erledigt",
+    },
     { actorId: owner.id, kind: "request", requestId: prompt.id },
     { actorId: owner.id, kind: "request", requestId: returned.id },
     // 6. An informational notice from the background AI.
@@ -185,14 +224,17 @@ it("shows one number for the pile everywhere", async () => {
   });
   const pile = waitingCards(rows);
   // The draft from another person's agent, the task with answers, the
-  // standalone question and the harvest wait; the rest is Notiert.
-  expect(pile).toHaveLength(4);
+  // standalone question, the harvest and the open digest wait; the rest is
+  // Notiert.
+  expect(pile).toHaveLength(5);
   const role = (match: (row: (typeof rows)[number]) => boolean) =>
     rows.find(match)?.role;
   expect(role((row) => row.requestId === prompt.id)).toBe("record");
   expect(role((row) => row.requestId === returned.id)).toBe("record");
   expect(role((row) => row.kind === "notice")).toBe("record");
   expect(role((row) => row.kind === "time_budget")).toBe("record");
+  expect(role((row) => row.memoryDigestId === openDigest.id)).toBe("blocker");
+  expect(role((row) => row.memoryDigestId === settledDigest.id)).toBe("record");
   expect(role((row) => row.kind === "agent_connected")).toBe("record");
   const answer = rows.filter((row) => row.title === "Pick the export format");
   expect(answer.map((row) => row.kind).sort()).toEqual(["answer", "assigned"]);
@@ -222,7 +264,11 @@ it("shows one number for the pile everywhere", async () => {
   for (const card of pile) {
     const [first] = card.rows;
     const ref =
-      first.task != null ? `Z-${first.task}>` : `r=${first.requestId}`;
+      first.task != null
+        ? `Z-${first.task}>`
+        : first.requestId
+          ? `r=${first.requestId}`
+          : `|${first.title}>`;
     expect(lines.filter((line) => line.includes(ref))).toHaveLength(1);
   }
   expect(waitingCards(data.inbox)).toHaveLength(pile.length);
@@ -275,6 +321,112 @@ it("counts a burst of drafts as one card on every surface", async () => {
   expect(heading).toBe(`*Wartet auf dich (${pile.length})*`);
   expect(lines).toHaveLength(pile.length);
   expect(lines.filter((line) => line.includes("12 Entwürfe"))).toHaveLength(1);
+});
+
+it("keeps the wiki digest apart from a burst by the same agent on the same day", async () => {
+  const { db } = database;
+  // Each day's digest replaces the older digest cards, so start from none.
+  await db
+    .delete(schema.inboxItem)
+    .where(
+      and(
+        eq(schema.inboxItem.actorId, owner.id),
+        eq(schema.inboxItem.kind, "memory_digest"),
+      ),
+    );
+  const before = waitingCards(
+    await callOp(context(owner), "inbox.list", { includeAllKinds: true }),
+  );
+  // One agent turns a meeting into five task drafts for the owner and writes
+  // a wiki page draft and a suggestion; the day's digest lists the two wiki
+  // items as lines.
+  const scribe = await agent("scribe", colleague);
+  for (let n = 1; n <= 5; n++)
+    await callOp(context(scribe), "task.create", {
+      title: `Protokoll ${n}`,
+      assignee: owner.handle,
+    });
+  const [digest] = await db
+    .insert(schema.memoryDigest)
+    .values({
+      actorId: owner.id,
+      dayBerlin: "2026-06-03",
+      lines: [
+        {
+          id: "doc_draft:protokoll",
+          kind: "doc_draft",
+          label: "Entwurf „Protokoll“ von @scribe freigeben?",
+          ref: "protokoll",
+          actionId: "protokoll",
+        },
+        {
+          id: "doc_suggestion:export-handbuch",
+          kind: "doc_suggestion",
+          label: "Neuer Stand für „Export-Handbuch“ von @scribe übernehmen?",
+          ref: "export-handbuch",
+          actionId: crypto.randomUUID(),
+        },
+      ],
+      summaryText: "• Entwurf „Protokoll“\n• Neuer Stand für „Export-Handbuch“",
+    })
+    .returning();
+  await db.insert(schema.inboxItem).values({
+    actorId: owner.id,
+    kind: "memory_digest",
+    memoryDigestId: digest.id,
+    title: "Gedächtnis: 2 Punkte für dich",
+  });
+
+  const rows = await callOp(context(owner), "inbox.list", {
+    includeAllKinds: true,
+  });
+  const burst = rows.filter((row) => row.title?.startsWith("Protokoll"));
+  expect(burst).toHaveLength(5);
+  expect(new Set(burst.map((row) => row.card)).size).toBe(1);
+  expect(isBurstCard(burst[0].card)).toBe(true);
+  const digestRow = rows.find((row) => row.memoryDigestId === digest.id);
+  expect(digestRow?.card).toBe(`memory_digest:${digest.id}`);
+  expect(digestRow?.role).toBe("blocker");
+  // Two cards: the burst with its five drafts and the digest with its two
+  // wiki lines. Neither swallows the other, nothing is counted twice.
+  const pile = waitingCards(rows);
+  expect(pile).toHaveLength(before.length + 2);
+  expect(pile.find((card) => card.key === burst[0].card)?.rows).toHaveLength(5);
+  expect(
+    pile
+      .find((card) => card.key === digestRow?.card)
+      ?.rows.map((row) => row.id),
+  ).toEqual([digestRow?.id]);
+
+  const data = await today({ db, bus: new EventBus() }, owner);
+  expect(waitingCards(data.inbox)).toHaveLength(pile.length);
+  const [, waiting] = todayBlocks(config, data);
+  const [heading, ...lines] = (
+    waiting as { text: { text: string } }
+  ).text.text.split("\n");
+  expect(heading).toBe(`*Wartet auf dich (${pile.length})*`);
+  expect(lines).toHaveLength(pile.length);
+  expect(lines.filter((line) => line.includes("5 Entwürfe"))).toHaveLength(1);
+  expect(
+    lines.filter((line) => line.includes("Gedächtnis: 2 Punkte")),
+  ).toHaveLength(1);
+
+  // Settling the digest's lines takes only the digest card off the pile.
+  await db
+    .update(schema.memoryDigest)
+    .set({
+      lines: digest.lines.map((line) => ({
+        ...line,
+        resolved: true,
+        resolution: "applied",
+      })),
+    })
+    .where(eq(schema.memoryDigest.id, digest.id));
+  const settled = waitingCards(
+    await callOp(context(owner), "inbox.list", { includeAllKinds: true }),
+  );
+  expect(settled).toHaveLength(before.length + 1);
+  expect(settled.some((card) => card.key === burst[0].card)).toBe(true);
 });
 
 it("does not count what an agent put on its own person's list, on any surface", async () => {

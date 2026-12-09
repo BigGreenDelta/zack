@@ -3,14 +3,14 @@ import type { ManifestEntry } from "@zack/core/contract";
 export const builtins = {
   connect: {
     usage:
-      "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--new] [--no-runner]",
+      "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--new] [--no-runner] | connect --remove",
     summary:
-      "Connect this agent after one browser approval, then set up skill and MCP and print prime.",
+      "Connect this agent after one browser approval, then install its standing instructions, hooks, skill and MCP.",
     example: "zack connect --url https://zack.example.com",
   },
   hook: {
-    usage: "hook install | hook remove",
-    summary: "Install or remove local prompt notifications.",
+    usage: "hook install | hook remove | hook <event> <harness>",
+    summary: "Run a harness hook or manage local request notifications.",
     example: "zack hook install",
   },
   login: {

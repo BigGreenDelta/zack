@@ -3,7 +3,6 @@ import {
   count,
   desc,
   eq,
-  exists,
   gt,
   gte,
   inArray,
@@ -75,6 +74,8 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
+import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
+import { buildPrimeBrief, searchMemory, syncDocLinks } from "./memory-core.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
@@ -165,15 +166,30 @@ const visiblePinEvent = (actorId: string) => sql`(
 )`;
 const prime = defineOp({
   name: "prime",
-  summary: "Load my work, project context and writing rules.",
+  summary: "Load my work, rules and an optional project/topic/task brief.",
   kind: "read",
   input: z.strictObject({
     since: z
       .union([z.literal("last"), datetime])
       .optional()
       .describe("Last briefing or ISO timestamp."),
+    project: projectRef.optional(),
+    topic: z.string().trim().min(1).max(160).optional(),
+    task: taskRef.optional(),
+    maxTokens: z
+      .number()
+      .int()
+      .min(200)
+      .max(2000)
+      .optional()
+      .describe("Brief cap, default 2000."),
   }),
-  async handler(ctx, { since }) {
+  async handler(ctx, { since, project, topic, task, maxTokens }) {
+    // The brief only reads, so it is built outside the workspace write lock.
+    const brief =
+      (project || topic || task !== undefined) && (await readAreas(ctx.db)).wiki
+        ? await buildPrimeBrief(ctx, { project, topic, task, maxTokens })
+        : undefined;
     const snapshot = async (db: RunContext["db"]) => {
       const areas = await readAreas(db);
       const now = ctx.clock?.() ?? ctx.now;
@@ -264,7 +280,7 @@ const prime = defineOp({
             statusAt: s.project.statusAt,
           })
           .from(s.project)
-          .where(isNull(s.project.archivedAt))
+          .where(and(isNull(s.project.archivedAt), isNull(s.project.dormantAt)))
           .orderBy(s.project.sort, s.project.name),
         from ? taskChanges : [],
         db
@@ -406,6 +422,7 @@ const prime = defineOp({
           return counts;
         }, {}),
         projects,
+        ...(brief ? { brief } : {}),
         ...(areas.ideas
           ? {
               ideen: {
@@ -449,194 +466,88 @@ const search = defineOp({
   positional: ["query"],
   input: z.strictObject({
     query: z.string().trim().min(1).max(200).describe("Text to find."),
+    includeArchived: z
+      .boolean()
+      .optional()
+      .describe("Include dormant and archived."),
+    project: projectRef.optional(),
     limit,
   }),
-  async handler(ctx, { query, limit }) {
+  async handler(ctx, { query, includeArchived, project, limit }) {
     const max = limit ?? 20;
-    const ref = /^(?:z-)?\d{1,10}$/i.test(query)
-      ? Number(query.replace(/^z-/i, ""))
-      : 0;
     const ideaNum = /^(?:i-)?\d{1,10}$/i.test(query)
       ? Number(query.replace(/^i-/i, ""))
       : 0;
-    const taskId =
-      ref > 0 && ref <= 2147483647 ? eq(s.task.num, ref) : sql`false`;
     const ideaIdCond =
       ideaNum > 0 && ideaNum <= 2147483647
         ? eq(s.idea.num, ideaNum)
         : sql`false`;
-    const taskTitle = searchLike(s.task.title, query);
     const ideaTitle = searchLike(s.idea.title, query);
-    const projectSlug = eq(s.project.slug, query.toLowerCase());
-    const projectTitle = searchLike(s.project.name, query);
-    const docSlug = eq(s.doc.slug, query.toLowerCase());
-    const docTitle = searchLike(s.doc.title, query);
-    const latestProjectEvent = ctx.db
-      .select({ at: s.event.at })
-      .from(s.event)
-      .where(
-        and(eq(s.event.entity, "project"), eq(s.event.entityId, s.project.id)),
-      )
-      .orderBy(desc(s.event.at))
-      .limit(1);
     const areas = await readAreas(ctx.db);
-    const [tasks, projects, docs, ideas, portfolio, actors] = await Promise.all(
-      [
-        ctx.db
-          .select({
-            num: s.task.num,
-            title: s.task.title,
-            status: s.task.status,
-            project: s.project.slug,
-          })
-          .from(s.task)
-          .leftJoin(s.project, eq(s.task.projectId, s.project.id))
-          .where(
-            and(
-              inArray(s.task.status, [
-                "draft",
-                "backlog",
-                "todo",
-                "doing",
-                "review",
-                "done",
-              ]),
-              or(
-                taskId,
-                taskTitle,
-                searchLike(s.task.body, query),
-                exists(
-                  ctx.db
-                    .select({ id: s.comment.id })
-                    .from(s.comment)
-                    .where(
-                      and(
-                        eq(s.comment.taskId, s.task.id),
-                        searchLike(s.comment.body, query),
-                      ),
-                    ),
+    const memory = await searchMemory(ctx, {
+      query,
+      limit: max,
+      includeArchived,
+      project,
+    });
+    // Ideas, portfolio and people belong to no project.
+    const [ideas, portfolio, actors] = await Promise.all([
+      project || !areas.ideas
+        ? []
+        : ctx.db
+            .select({
+              num: s.idea.num,
+              title: s.idea.title,
+              stage: s.idea.stage,
+            })
+            .from(s.idea)
+            .where(
+              and(
+                includeArchived ? undefined : isNull(s.idea.archivedAt),
+                eq(s.idea.draft, false),
+                or(
+                  ideaIdCond,
+                  ideaTitle,
+                  searchLike(s.idea.summary, query),
+                  searchLike(s.idea.briefProblem, query),
+                  searchLike(s.idea.briefSolution, query),
+                  searchLike(s.idea.notesMd, query),
                 ),
               ),
-            ),
-          )
-          .orderBy(
-            sql`case when ${taskId} then 0
-                   when ${searchLike(s.task.title, query, true)} then 1
-                   when ${taskTitle} then 2 else 3 end`,
-            desc(s.task.updatedAt),
-            s.task.num,
-          )
-          .limit(max),
-        ctx.db
-          .select({
-            slug: s.project.slug,
-            name: s.project.name,
-            tier: s.project.tier,
-          })
-          .from(s.project)
-          .where(
-            and(
-              isNull(s.project.archivedAt),
-              or(
-                projectTitle,
-                searchLike(s.project.slug, query),
-                searchLike(s.project.statusText, query),
-              ),
-            ),
-          )
-          .orderBy(
-            sql`case when ${projectSlug} then 0
-                   when ${searchLike(s.project.name, query, true)} then 1
-                   when ${projectTitle} then 2 else 3 end`,
-            desc(
-              sql`greatest(${s.project.createdAt}, ${s.project.statusAt}, (${latestProjectEvent}))`,
-            ),
-            s.project.slug,
-          )
-          .limit(max),
-        areas.wiki
-          ? ctx.db
-              .select({
-                slug: s.doc.slug,
-                title: s.doc.title,
-                snippet: docSnippet(query),
-              })
-              .from(s.doc)
-              .where(
-                and(
-                  isNull(s.doc.archivedAt),
-                  or(
-                    docSlug,
-                    searchLike(s.doc.slug, query),
-                    docTitle,
-                    searchLike(s.doc.bodyMd, query),
-                  ),
-                ),
-              )
-              .orderBy(
-                sql`case when ${docSlug} then 0
-                   when ${searchLike(s.doc.title, query, true)} then 1
-                   when ${docTitle} then 2 else 3 end`,
-                desc(s.doc.updatedAt),
-                s.doc.slug,
-              )
-              .limit(max)
-          : [],
-        areas.ideas
-          ? ctx.db
-              .select({
-                num: s.idea.num,
-                title: s.idea.title,
-                stage: s.idea.stage,
-              })
-              .from(s.idea)
-              .where(
-                and(
-                  isNull(s.idea.archivedAt),
-                  eq(s.idea.draft, false),
-                  or(
-                    ideaIdCond,
-                    ideaTitle,
-                    searchLike(s.idea.summary, query),
-                    searchLike(s.idea.briefProblem, query),
-                    searchLike(s.idea.briefSolution, query),
-                    searchLike(s.idea.notesMd, query),
-                  ),
-                ),
-              )
-              .orderBy(
-                sql`case when ${ideaIdCond} then 0
+            )
+            .orderBy(
+              sql`case when ${ideaIdCond} then 0
                    when ${searchLike(s.idea.title, query, true)} then 1
                    when ${ideaTitle} then 2 else 3 end`,
-                desc(s.idea.updatedAt),
-                s.idea.num,
-              )
-              .limit(max)
-          : [],
-        areas.asse
-          ? searchPortfolio(ctx, query, max)
-          : { assets: [], wins: [] },
-        ctx.db
-          .select({
-            id: s.actor.id,
-            handle: s.actor.handle,
-            name: s.actor.name,
-            kind: s.actor.kind,
-          })
-          .from(s.actor)
-          .where(
-            and(
-              isNull(s.actor.disabledAt),
-              or(
-                searchLike(s.actor.handle, query.replace(/^@/, "")),
-                searchLike(s.actor.name, query),
+              desc(s.idea.updatedAt),
+              s.idea.num,
+            )
+            .limit(max),
+      project || !areas.asse
+        ? { assets: [], wins: [] }
+        : searchPortfolio(ctx, query, max),
+      project
+        ? []
+        : ctx.db
+            .select({
+              id: s.actor.id,
+              handle: s.actor.handle,
+              name: s.actor.name,
+              kind: s.actor.kind,
+            })
+            .from(s.actor)
+            .where(
+              and(
+                isNull(s.actor.disabledAt),
+                or(
+                  searchLike(s.actor.handle, query.replace(/^@/, "")),
+                  searchLike(s.actor.name, query),
+                ),
               ),
-            ),
-          )
-          .orderBy(s.actor.handle)
-          .limit(max),
-      ],
-    );
+            )
+            .orderBy(s.actor.handle)
+            .limit(max),
+    ]);
     const actorIds = actors.map((a) => a.id);
     const openByActor = new Map<
       string,
@@ -710,32 +621,15 @@ const search = defineOp({
       };
     });
     return {
-      tasks,
-      projects,
-      docs: docs.map((doc) => ({ ...doc, snippet: snippetText(doc.snippet) })),
+      tasks: memory.tasks,
+      projects: memory.projects,
+      docs: areas.wiki ? memory.docs : [],
       ideas,
       ...portfolio,
       actors: enrichedActors,
     };
   },
 });
-
-/** Up to 200 characters of a page body around the first match, or null. */
-function docSnippet(query: string) {
-  const at = sql`strpos(lower(${s.doc.bodyMd}), ${query.toLowerCase()})`;
-  return sql<string | null>`case when ${at} > 0 then
-    substring(${s.doc.bodyMd} from greatest(1, ${at} - 60) for 200) end`;
-}
-/** The snippet as plain text: Markdown syntax and line breaks removed. */
-function snippetText(snippet: string | null) {
-  if (!snippet) return null;
-  return snippet
-    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)?/g, "$1")
-    .replace(/^\s*(?:[#>]+|[-*+]|\d+[.)]|- \[[ xX]\])\s+/gm, "")
-    .replace(/[*_`~=]{1,3}|<\/?[A-Za-z][^>]*>/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
 
 const cursor = alias(s.event, "cursor");
 /** The snapshot fields the history feed prints, so search finds what it shows. */
@@ -1012,6 +906,28 @@ const revert = defineOp({
         "Agent connections cannot be changed through history.",
         "Change or disconnect the agent under Agents.",
       );
+    if (event.op === "doc.import" && event.entity === "memory_import") {
+      // A batch is undone as a whole, without deleting anything.
+      const outcome = await revertImportBatch(ctx, event.entityId);
+      const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
+        entity: "memory_import",
+        id: event.entityId,
+      });
+      if (!result) throw new Error("Missing revert audit record.");
+      return { id: result.id, revertsId: id, ...outcome };
+    }
+    if (ctx.actor.kind === "agent")
+      for (const change of event.changes) {
+        if (change.entity !== "doc") continue;
+        const [page] = await ctx.db
+          .select({ draft: s.doc.draft, createdBy: s.doc.createdBy })
+          .from(s.doc)
+          .where(eq(s.doc.id, change.id));
+        if (page && !(page.draft && page.createdBy === ctx.actor.id))
+          forbidden(
+            "Only a human can revert changes to a published page. Propose the old text with doc.update instead.",
+          );
+      }
     if (
       ctx.actor.kind === "agent" &&
       (author !== "agent" ||
@@ -1374,6 +1290,15 @@ const revert = defineOp({
     }
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
+    // A page's links come from its text and its accepted Verlauf entries.
+    const linkedDocs = new Set<string>();
+    for (const { entity, id, before, after } of event.changes) {
+      if (entity === "doc") linkedDocs.add(id);
+      const entryDoc = (before ?? after)?.docId;
+      if (entity === "doc_entry" && typeof entryDoc === "string")
+        linkedDocs.add(entryDoc);
+    }
+    for (const docId of linkedDocs) await syncDocLinks(ctx, docId);
     for (const { entity, id, before, after } of event.changes) {
       if (!before) continue;
       if (
@@ -1572,6 +1497,7 @@ const sweep = defineOp({
     await sweepRoutines(ctx);
     await sweepRequests(ctx);
     await expireCredentials(ctx);
+    if (areas.wiki) await runMemoryUpkeep(ctx, { scheduled: true });
     if (areas.time) {
       const timeGuardrails = await sweepTimeGuardrails(ctx);
       const budgetAlerts = await checkProjectBudgets(ctx, undefined, true);

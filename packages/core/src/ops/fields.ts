@@ -247,6 +247,7 @@ export async function notify(
         (typeof s.inboxKind.enumValues)[number],
         | "time_submitted"
         | "time_rejected"
+        | "memory_digest"
         | "time_reminder"
         | "time_runaway"
         | "time_budget"

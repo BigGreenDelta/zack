@@ -38,6 +38,7 @@ import {
   type Target,
   useWikiActions,
 } from "./actions";
+import { MemoryViewLinks } from "./MemoryViews";
 import { MovePicker } from "./MovePicker";
 import {
   ancestors,
@@ -609,15 +610,14 @@ export function DocTree({
           </div>
         )}
       </div>
-      {/* Quiet links at the end of the tree (Archiv; later e.g. Import),
-          never tabs. The docked tree adds its hide button here. */}
-      {(archived.length > 0 || footer) && (
-        <div className="flex min-h-12 items-center gap-1 border-t border-line px-3 py-2">
-          {archived.length > 0 && <ArchiveLink count={archived.length} />}
-          <span className="flex-1" />
-          {footer}
-        </div>
-      )}
+      {/* Quiet links at the end of the tree (Archiv, Ruhend & Verblasst,
+          Import-Prüfung), never tabs. The docked tree adds its hide button here. */}
+      <div className="flex min-h-12 flex-wrap items-center gap-1 border-t border-line px-3 py-2">
+        {archived.length > 0 && <ArchiveLink count={archived.length} />}
+        <MemoryViewLinks />
+        <span className="flex-1" />
+        {footer}
+      </div>
       <MovePicker
         node={moving}
         onClose={() => setMoving(null)}
