@@ -52,6 +52,7 @@ pub enum Scope {
     Keys,
     /// On one screen, not while typing.
     On(Screen),
+    TaskColumns,
     /// On one screen, also while typing.
     OnAlways(Screen),
     /// Only while a text field has focus.
@@ -128,11 +129,8 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "task.today", keys: &["h"], label: "In Heute holen", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
     Binding { id: "task.extend", keys: &["v"], label: "Verlängern", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
     Binding { id: "task.drop", keys: &["w"], label: "Weg damit", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
-    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: "In vorige Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Alle) },
-    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: "In nächste Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Alle) },
-    // The Ideen pipeline moves a card between its columns with the same keys (the web's PipelineView).
-    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: "In vorige Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) },
-    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: "In nächste Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) },
+    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: "In vorige Spalte", group: Group::Aufgabe, scope: Scope::TaskColumns },
+    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: "In nächste Spalte", group: Group::Aufgabe, scope: Scope::TaskColumns },
     Binding { id: "task.answer", keys: &["1", "2", "3", "4"], label: "Antwortoption wählen", group: Group::Aufgabe, scope: Scope::Keys },
     // Inbox
     Binding { id: "inbox.option", keys: &["1", "2", "3", "4"], label: "Option der Karte wählen", group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
@@ -309,6 +307,8 @@ pub fn in_scope(scope: Scope, state: &State, tx: &Tx) -> bool {
         Scope::Always => true,
         Scope::Keys => !tx.text_focused(),
         Scope::On(screen) => state.model.screen == screen && !tx.text_focused(),
+        Scope::TaskColumns => !tx.text_focused()
+            && matches!(state.model.screen, Screen::Alle | Screen::Ideen | Screen::Project),
         Scope::OnAlways(screen) => state.model.screen == screen,
         Scope::Text => tx.text_focused(),
     }

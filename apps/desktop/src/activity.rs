@@ -73,6 +73,8 @@ impl Edit {
                     Field::Weight(_) => "Gewicht geändert",
                     Field::Due(_) => "Fälligkeit geändert",
                     Field::Project(_) => "Projekt geändert",
+                    Field::Side("sales") => crate::i18n::messages::project_task_side_moved_sales(),
+                    Field::Side(_) => crate::i18n::messages::project_task_side_moved_product(),
                 }
                 .into(),
             ),

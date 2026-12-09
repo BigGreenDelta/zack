@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
 import { useRef, useState } from "react";
+import { useT } from "../../i18n";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors } from "../../shell/data";
 import { ActorName, Avatar } from "../../ui/Avatar";
@@ -23,6 +24,7 @@ const kindText: Partial<Record<Comment["kind"], string>> = {
 
 /** Pending agent edits on a task, applied or dismissed by a human. */
 export function Suggestions({ task }: { task: TaskDetail }) {
+  const t = useT();
   const { data } = useQuery(commentsQuery(task.num));
   const actors = useActors();
   const client = useQueryClient();
@@ -76,6 +78,15 @@ export function Suggestions({ task }: { task: TaskDetail }) {
             {suggestion.patch?.body !== undefined && (
               <p className="mt-1.5 text-meta whitespace-pre-wrap text-text-2">
                 {suggestion.patch.body || "Beschreibung leeren"}
+              </p>
+            )}
+            {suggestion.patch?.side && (
+              <p className="mt-1.5 text-meta text-text-2">
+                {t(
+                  suggestion.patch.side === "sales"
+                    ? "projectTaskSide.moveSales"
+                    : "projectTaskSide.moveProduct",
+                )}
               </p>
             )}
             <div className="mt-3 flex flex-wrap gap-2">
