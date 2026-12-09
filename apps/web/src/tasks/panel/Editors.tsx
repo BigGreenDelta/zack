@@ -23,24 +23,29 @@ export function pendingText(text: string, base: string, multiline: boolean) {
 }
 
 /**
- * `base`: what the server confirmed; `draft`: what is in the field. A field
- * is clean when `draft` equals `base` and nothing is on its way; only a field
- * that is not clean is ever written. `sent`: its own text not yet confirmed.
+ * `base`: the server's value; `draft`: what is in the field; `edited`: the
+ * person changed it, and that is not saved yet. A clean field (not edited,
+ * nothing on its way) follows the server; only an edited one is written.
  */
 type Field = {
   base: string;
   draft: string;
+  edited: boolean;
   multiline: boolean;
   error: unknown;
   save: (text: string) => Promise<unknown>;
   writing?: { text: string; done: Promise<boolean> };
   followUp?: Promise<boolean>;
-  sent?: string;
 };
 type Own = Pick<Field, "multiline" | "save">;
 /** A field with nothing of its own on the way. */
-const idle = { error: null, writing: undefined, followUp: undefined };
-const clean = (field: Field) => field.draft === field.base && !field.writing;
+const idle = {
+  edited: false,
+  error: null,
+  writing: undefined,
+  followUp: undefined,
+};
+const clean = (field: Field) => !field.edited && !field.writing;
 
 /**
  * A panel's text fields and its one leave guard. One write at a time per
@@ -70,7 +75,8 @@ export function textFields(failed: (error: unknown) => void) {
     const done = field.save(text).then(
       () => {
         if (at !== generation) return false;
-        set(field, { ...idle, base: text, sent: undefined });
+        const edited = pendingText(field.draft, text, field.multiline) !== null;
+        set(field, { base: text, edited, error: null, writing: undefined });
         return true;
       },
       (error: unknown) => {
@@ -80,7 +86,7 @@ export function textFields(failed: (error: unknown) => void) {
         return false;
       },
     );
-    Object.assign(field, { writing: { text, done }, sent: text });
+    field.writing = { text, done };
     return done;
   };
   const flush = (field?: Field): Promise<boolean> => {
@@ -94,14 +100,15 @@ export function textFields(failed: (error: unknown) => void) {
         field.followUp = undefined;
         if (at !== generation) return false;
         // Still the text that just got its answer: no second request for it.
-        return pending() === writing.text ? ok : flush(field);
+        const same = pendingText(field.draft, writing.text, field.multiline);
+        return same === null ? ok : flush(field);
       });
       return field.followUp;
     }
     const text = pending();
-    if (text !== null) return write(field, text);
+    if (field.edited && text !== null) return write(field, text);
     // Nothing to write: back to what the server has (an emptied title, too).
-    if (!clean(field)) set(field, { ...idle, draft: field.base });
+    if (field.edited) set(field, { ...idle, draft: field.base });
     return Promise.resolve(true);
   };
   const ask = (reason: unknown) =>
@@ -129,16 +136,17 @@ export function textFields(failed: (error: unknown) => void) {
       fields.set(name, Object.assign(field, own));
       return fields.get(name) as Field;
     },
-    /** A value from the server: `base` follows it; a clean draft too. */
+    /** A value from the server: `base` follows it, a clean draft too. */
     receive(name: string, value: string) {
       const field = fields.get(name);
-      // Its own write, shown before the server confirmed it, is not news.
-      if (!field || value === field.base || value === field.sent) return;
-      const draft = field.draft === field.base ? value : field.draft;
-      set(field, { base: value, draft });
+      if (field)
+        set(
+          field,
+          clean(field) ? { base: value, draft: value } : { base: value },
+        );
     },
     type: (name: string, draft: string) =>
-      set(fields.get(name) as Field, { draft, error: null }),
+      set(fields.get(name) as Field, { draft, edited: true, error: null }),
     flush: (name: string) => flush(fields.get(name)),
     edited,
     /** True keeps the panel open. */
@@ -160,8 +168,7 @@ export function textFields(failed: (error: unknown) => void) {
     stay: () => answer(true),
     discard() {
       generation++;
-      for (const field of each())
-        set(field, { ...idle, draft: field.base, sent: undefined });
+      for (const field of each()) set(field, { ...idle, draft: field.base });
       answer(false);
     },
   };
