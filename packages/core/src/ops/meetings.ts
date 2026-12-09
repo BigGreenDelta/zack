@@ -7,7 +7,7 @@ import { extractionResultSchema } from "../ai/index.ts";
 import { translateAiProblem } from "../ai/run.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
-import { languageOfActor } from "../language.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import {
   arriveIn,
   removeSource,
@@ -115,7 +115,6 @@ const status = defineOp({
         createdAt: s.meetingConnection.createdAt,
       })
       .from(s.meetingConnection);
-    const language = await languageOfActor(ctx.db, ctx.actor);
     const health = new Map<string, string | null>();
     for (const row of connections)
       if (row.enabled && row.provider !== "upload")
@@ -127,7 +126,7 @@ const status = defineOp({
             String(row.config.connectedAt ?? row.createdAt),
             ctx.now,
             viewer(ctx),
-            language,
+            "en",
           ),
         );
     const last = await ctx.db
@@ -162,11 +161,11 @@ const status = defineOp({
               ? ((connection?.config.admin as string | undefined) ?? null)
               : null,
           problem: connection?.enabled
-            ? (translateGoogleProblem(connection.problem, language) ??
+            ? (translateGoogleProblem(connection.problem, "en") ??
               health.get(name) ??
               null)
             : name === "slack" && !process.env.SLACK_BOT_TOKEN
-              ? t(language, "serverErrors.meetingSlackNotConfiguredShort")
+              ? t("en", "serverErrors.meetingSlackNotConfiguredShort")
               : null,
           checkedAt: connection?.checkedAt ?? null,
           lastMeetingAt: arrival?.at ?? null,
@@ -177,7 +176,7 @@ const status = defineOp({
       model: {
         jobs: [meetingJob],
         problem:
-          "reason" in model ? translateAiProblem(model.reason, language) : null,
+          "reason" in model ? translateAiProblem(model.reason, "en") : null,
         waitingForAgent: waitingForAgent[0]?.count ?? 0,
       },
       settings: {
@@ -237,9 +236,7 @@ const connect = defineOp({
       try {
         members = (await googleApi(key, input.admin).users()).length;
       } catch (error) {
-        validation(
-          googleProblem(error, await languageOfActor(ctx.db, ctx.actor)),
-        );
+        validation(googleProblem(error, "en"));
       }
       values = {
         enabled: true,
@@ -1048,7 +1045,7 @@ const remove = defineOp({
       .from(s.meeting)
       .where(eq(s.meeting.id, id));
     // A tombstone keeps the platform ID, so the next sync does not bring it back.
-    const deletedLanguage = await languageOfActor(ctx.db, ctx.actor);
+    const deletedLanguage = await resolvedWorkspaceLanguage(ctx.db);
     await saveMeeting(ctx, current, {
       title: t(deletedLanguage, "serverErrors.meetingDeletedTitle"),
       participants: [],

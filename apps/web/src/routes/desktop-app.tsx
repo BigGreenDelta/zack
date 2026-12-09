@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { formatDate, t as translate } from "@zack/i18n";
+import { formatDate, type Language, t as translate } from "@zack/i18n";
 import { type ReactNode, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { getDesktopRelease, useDesktopPlatform } from "../lib/desktop-release";
@@ -40,8 +40,8 @@ type Platform = keyof typeof platforms;
 const megabytes = (bytes: number) =>
   `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
 
-const macCommand = (origin: string) =>
-  `curl -fsSL ${origin}/install-app.sh | sh`;
+const macCommand = (origin: string, language: Language) =>
+  `curl -fsSL '${origin}/install-app.sh?lang=${language}' | sh`;
 
 const installers: Record<
   Platform,
@@ -49,7 +49,7 @@ const installers: Record<
     title: PlainKey;
     shell: PlainKey;
     prompt: string;
-    command: (origin: string) => string;
+    command: (origin: string, language: Language) => string;
   } | null
 > = {
   "macos-universal": {
@@ -62,7 +62,8 @@ const installers: Record<
     title: "webAccess.desktopInstallWinTitle",
     shell: "webAccess.desktopInstallWinShell",
     prompt: ">",
-    command: (origin: string) => `irm '${origin}/install-app.ps1' | iex`,
+    command: (origin: string, language: Language) =>
+      `irm '${origin}/install-app.ps1?lang=${language}' | iex`,
   },
   "linux-x64": null,
 };
@@ -205,7 +206,7 @@ function Downloads() {
   const macHelp = mac && (
     <MacDownloadHelp
       preferred={preferred === "macos-universal"}
-      command={origin && macCommand(origin)}
+      command={origin && macCommand(origin, language)}
     />
   );
 
@@ -296,7 +297,7 @@ function Downloads() {
                     <InstallerCommand
                       shell={t(installer.shell)}
                       prompt={installer.prompt}
-                      command={installer.command(origin)}
+                      command={installer.command(origin, language)}
                     />
                     <Divider>{t("webAccess.desktopOrArchive")}</Divider>
                     <ButtonLink href={primary.url} size="lg">

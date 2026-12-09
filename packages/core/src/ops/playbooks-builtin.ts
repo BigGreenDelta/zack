@@ -567,6 +567,46 @@ export function resolvePlaybookForLanguage<
 }
 
 /**
+ * Resolves an experiment field submitted alongside a built-in playbook:
+ * if a client submits the untouched German or English built-in default as an
+ * explicit value, normalize it into the workspace's resolved language; custom
+ * edits are kept verbatim.
+ */
+export function resolveBuiltInExperimentField(
+  pb: {
+    slug: string;
+    builtIn: boolean;
+    name: string;
+    hypothesisTemplate: string;
+    metric: string;
+    defaultThreshold: string;
+  },
+  field: "name" | "hypothesisTemplate" | "metric" | "defaultThreshold",
+  submitted: string | undefined,
+  language: Language,
+): string {
+  const resolved = resolvePlaybookForLanguage(
+    {
+      ...pb,
+      whenToUse: "",
+      durationLabel: "",
+      notice: null,
+      steps: [],
+    },
+    language,
+  );
+  if (submitted === undefined) return resolved[field];
+  if (!pb.builtIn) return submitted;
+  const de = builtInPlaybookIn(pb.slug, "de");
+  const en = builtInPlaybookIn(pb.slug, "en");
+  if (!de || !en) return submitted;
+  if (submitted === de[field] || submitted === en[field]) {
+    return resolved[field];
+  }
+  return submitted;
+}
+
+/**
  * The nine built-in validation playbooks shipped with Zack (canonical German
  * seed rows for database installation).
  */

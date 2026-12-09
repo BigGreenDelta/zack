@@ -160,6 +160,10 @@ const known: Known[] = [
     /^(?:Google ist gerade nicht erreichbar|Google is unreachable)/,
     "serverErrors.googleUnreachable",
   ],
+  [
+    /^(?:Check whether anyone wants it first\?|Erst prüfen, ob es jemand will\?)/,
+    "serverPlaybooks.prototypeDemandWarning",
+  ],
   // Keys: what a person meets on the Schlüssel page and the Inbox card.
   [/^Key changes cannot be undone from history/, "errors.keyUndo"],
   [

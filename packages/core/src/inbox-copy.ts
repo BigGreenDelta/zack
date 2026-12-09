@@ -46,8 +46,20 @@ export type TimeRunawayData = {
 export type NoticeEntry =
   | { kind: "ai_budget_hard"; spentMicros: number; budgetCents: number }
   | { kind: "ai_budget_soft"; spentMicros: number; budgetCents: number }
+  | {
+      kind: "ai_tier_changed";
+      tier: "fast" | "balanced" | "deep";
+      model: string;
+      previous: string;
+    }
   | { kind: "fact_checks_waiting"; count: number; hasWorker: boolean }
   | { kind: "text"; text: string };
+
+const aiTierKeys = {
+  fast: "serverAi.tierFast",
+  balanced: "serverAi.tierBalanced",
+  deep: "serverAi.tierDeep",
+} as const;
 
 const accessTitleKeys: Record<
   Access,
@@ -291,6 +303,12 @@ export function formatNoticeEntry(entry: NoticeEntry, language: Language) {
       return t(language, "serverInbox.aiBudgetSoft", {
         spent: formatAiDollars(entry.spentMicros, language),
         limit: formatAiDollars(entry.budgetCents * 10_000, language),
+      });
+    case "ai_tier_changed":
+      return t(language, "serverAi.noticeTierChanged", {
+        model: entry.model,
+        tier: t(language, aiTierKeys[entry.tier]),
+        previous: entry.previous,
       });
     case "fact_checks_waiting":
       return t(

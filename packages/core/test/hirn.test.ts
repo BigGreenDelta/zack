@@ -568,7 +568,7 @@ describe("upkeep checks facts against their sources", () => {
     );
     expect(run.factCheck?.unchecked).toBeGreaterThan(0);
     expect(run.factCheck?.note).toMatch(
-      /^\d+ Seiten? warte.* kein Modell eingerichtet und kein Agent verbunden/,
+      /^\d+ pages? (?:is|are) waiting.* no model is set up and no agent is connected/,
     );
   });
 

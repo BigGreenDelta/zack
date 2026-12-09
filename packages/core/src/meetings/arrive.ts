@@ -5,7 +5,7 @@ import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit, type Entity } from "../events.ts";
-import { workspaceLanguage } from "../language.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs } from "../ops/sources.ts";
@@ -515,7 +515,7 @@ export async function arriveIn(
       arrivedAt: meeting.arrivedAt ?? ctx.now.toISOString(),
     });
   }
-  const wsLanguage = await workspaceLanguage(ctx.db);
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   const sections = [
     ...fresh.filter((document) => document.kind === "transcript"),
     ...fresh.filter((document) => document.kind === "notes"),

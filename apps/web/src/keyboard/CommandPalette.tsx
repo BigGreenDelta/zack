@@ -64,6 +64,7 @@ import { ringState, StateRing } from "../ui/StateRing";
 import {
   chooseSelectedId,
   type PaletteCategory,
+  quickAssignQuery,
   scorePaletteItem,
 } from "./palette-rank";
 import { type RecentPlace, useRecents, useTrackRecents } from "./recents";
@@ -506,13 +507,7 @@ function Palette({ close }: { close: () => void }) {
 
       // Dynamic quick-assign when typing a person name (or "an <name>" / "to <name>") with a focused task
       if (trimmed && card && task.status !== "draft") {
-        const cleanPersonQuery = trimmed
-          .replace(
-            /^(?:an|für|zuweisen(?:\s+an)?|to|for|assign(?:\s+to)?|@)\s*/i,
-            "",
-          )
-          .trim()
-          .toLowerCase();
+        const cleanPersonQuery = quickAssignQuery(trimmed);
         if (cleanPersonQuery.length >= 2) {
           const matchedPeople = actors.list.filter(
             (a) =>

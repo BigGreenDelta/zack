@@ -36,7 +36,7 @@ import {
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { formatRequestWithdrawn } from "../inbox-copy.ts";
-import { languageOfActor, workspaceLanguage } from "../language.ts";
+import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
@@ -984,7 +984,7 @@ const answer = defineOp({
     if (review && keySelection)
       await applyKeyReview(ctx, row, keySelection, text ?? undefined);
     if (row.handoff) {
-      const wsLanguage = await workspaceLanguage(ctx.db);
+      const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
       await taskReceipt(
         ctx,
         row,
@@ -1013,7 +1013,7 @@ const answer = defineOp({
           clarifications: [...previous, ...answered].slice(-6),
           updatedAt: ctx.now.toISOString(),
         });
-        const wsLanguage = await workspaceLanguage(ctx.db);
+        const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
         for (const entry of answered)
           await ctx.audit.insert("comment", {
             taskId: linked.id,
@@ -1874,10 +1874,6 @@ const decide = defineOp({
         }
       }
     }
-    const ownerLanguage =
-      decision === "deny"
-        ? await languageOfActor(ctx.db, row.ownerId)
-        : undefined;
     const result = await ctx.audit.update("request", row, {
       decision:
         decision === "deny"
@@ -1888,7 +1884,7 @@ const decide = defineOp({
       decidedAt: ctx.now.toISOString(),
       ...(decision === "deny"
         ? {
-            answer: t(ownerLanguage ?? "en", "serverInbox.handoffDenied"),
+            answer: t("en", "serverInbox.handoffDenied"),
             answeredAt: ctx.now.toISOString(),
           }
         : {}),
@@ -1924,6 +1920,61 @@ export async function routeWorkerNeeds(ctx: RunContext) {
   for (const row of open) await claim.handler(ctx, row);
 }
 
+type HandoffReturnReason =
+  | string
+  | { key: "serverInbox.handoffPrivateChannel" };
+
+async function returnHandoffWithReason(
+  ctx: RunContext,
+  id: string,
+  reason: HandoffReturnReason,
+) {
+  const row = await requestById(ctx, id, true);
+  if (
+    !row.handoff ||
+    row.targetId !== ctx.actor.id ||
+    !releasedRequestDecisions.some((value) => value === row.decision)
+  )
+    forbidden("Only the released recipient can return this handoff.");
+  if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
+  const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+  const ownerReason =
+    typeof reason === "string"
+      ? requestText(reason)
+      : t(ownerLanguage, reason.key);
+  const wsReason =
+    typeof reason === "string" ? ownerReason : t(wsLanguage, reason.key);
+  const answer = typeof reason === "string" ? reason : t("en", reason.key);
+  const blocker = t(ownerLanguage, "serverInbox.handoffReturned", {
+    reason: ownerReason,
+  });
+  const receipt = t(wsLanguage, "serverInbox.handoffReturned", {
+    reason: wsReason,
+  });
+  const returned = await ctx.audit.update("request", row, {
+    answer,
+    answeredAt: ctx.now.toISOString(),
+    handoff: {
+      ...row.handoff,
+      returnedAt: ctx.now.toISOString(),
+      ownerNotifiedAt: ctx.now.toISOString(),
+      returnedBy: [...(row.handoff.returnedBy ?? []), ctx.actor.id],
+    },
+    decision: null,
+    targetId: null,
+    reviewerId: null,
+    routedAt: null,
+    decidedAt: null,
+    autonomy: null,
+    question: { ...row.question, blocker },
+  });
+  await queueRequestOutcome(ctx, returned);
+  await taskReceipt(ctx, row, receipt);
+  await notifyOwner(ctx, returned, true);
+  return presentation(returned, ctx.now);
+}
+
 const returnHandoff = defineOp({
   name: "request.return",
   kind: "write",
@@ -1933,46 +1984,7 @@ const returnHandoff = defineOp({
     id: recordId,
     reason: line(fieldLimits.requestReturnReason, "Why you return it."),
   }),
-  async handler(ctx, { id, reason }) {
-    const row = await requestById(ctx, id, true);
-    if (
-      !row.handoff ||
-      row.targetId !== ctx.actor.id ||
-      !releasedRequestDecisions.some((value) => value === row.decision)
-    )
-      forbidden("Only the released recipient can return this handoff.");
-    if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
-    const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
-    const wsLanguage = await workspaceLanguage(ctx.db);
-    const reasonText = requestText(reason);
-    const blocker = t(ownerLanguage, "serverInbox.handoffReturned", {
-      reason: reasonText,
-    });
-    const receipt = t(wsLanguage, "serverInbox.handoffReturned", {
-      reason: reasonText,
-    });
-    const returned = await ctx.audit.update("request", row, {
-      answer: reason,
-      answeredAt: ctx.now.toISOString(),
-      handoff: {
-        ...row.handoff,
-        returnedAt: ctx.now.toISOString(),
-        ownerNotifiedAt: ctx.now.toISOString(),
-        returnedBy: [...(row.handoff.returnedBy ?? []), ctx.actor.id],
-      },
-      decision: null,
-      targetId: null,
-      reviewerId: null,
-      routedAt: null,
-      decidedAt: null,
-      autonomy: null,
-      question: { ...row.question, blocker },
-    });
-    await queueRequestOutcome(ctx, returned);
-    await taskReceipt(ctx, row, receipt);
-    await notifyOwner(ctx, returned, true);
-    return presentation(returned, ctx.now);
-  },
+  handler: (ctx, { id, reason }) => returnHandoffWithReason(ctx, id, reason),
 });
 
 const deliver = defineOp({
@@ -2018,7 +2030,7 @@ const deliver = defineOp({
       secretRef,
       answeredAt: ctx.now.toISOString(),
     });
-    const wsLanguage = await workspaceLanguage(ctx.db);
+    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
     await taskReceipt(
       ctx,
       row,
@@ -2043,10 +2055,8 @@ export async function finishHandoffWork(
 ) {
   if (!row.handoff || !row.decision || row.decision === "denied") return;
   if (row.handoff.form === "credential") {
-    const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
-    await returnHandoff.handler(ctx, {
-      id: row.id,
-      reason: t(ownerLanguage, "serverInbox.handoffPrivateChannel"),
+    await returnHandoffWithReason(ctx, row.id, {
+      key: "serverInbox.handoffPrivateChannel",
     });
     return;
   }
@@ -2161,7 +2171,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     stoppedAt: ctx.now.toISOString(),
     question: { ...row.question, withdrawal },
   });
-  const wsLanguage = await workspaceLanguage(ctx.db);
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   await taskReceipt(
     ctx,
     row,

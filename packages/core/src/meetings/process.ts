@@ -21,7 +21,7 @@ import * as s from "../db/schema.ts";
 import { conflict, OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { formatMeetingAddendum } from "../inbox-copy.ts";
-import { languageOfActor } from "../language.ts";
+import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { checkText, daysAfter, today } from "../ops/fields.ts";
 import { catalog, startJobs } from "../ops/sources.ts";
@@ -141,7 +141,7 @@ export async function extractMeeting(
         project: projects.find((project) => project.id === meeting.projectId)
           ?.slug,
         uploader: "zack-ki",
-        recipientLanguage: await languageOfActor(ctx.db, meeting.ownerId),
+        recipientLanguage: await resolvedWorkspaceLanguage(ctx.db),
         meetingDate: meeting.startedAt,
         meeting: {
           participants: meeting.participants.map((person) => ({
@@ -200,9 +200,12 @@ export async function finishMeeting(
     run = { ...ctx, db, now, audit, afterCommit };
     // A source without its meeting is nobody's to read about.
     audit.restrictTo(meeting ? meetingEvents(meeting) : []);
+    const wsLanguage = await resolvedWorkspaceLanguage(db);
     if (!meeting || meeting.meta.deletedAt) {
       await audit.update("source", source, { status: "ready" });
-      await audit.flush("Quelle ohne Meeting abgeschlossen.");
+      await audit.flush(
+        t(wsLanguage, "serverErrors.auditMeetingCompletedNoRow"),
+      );
       return audit.events;
     }
     const meta = { ...source.meta };
@@ -214,7 +217,7 @@ export async function finishMeeting(
       if (result)
         await applyResult(run, meeting, source, result, { waiting: true });
       await audit.update("source", source, { status: "held", meta });
-      await audit.flush("Meeting wartet auf das neuere Dokument.");
+      await audit.flush(t(wsLanguage, "serverErrors.auditMeetingWaitingNewer"));
       return audit.events;
     }
     if (!result) {
@@ -224,7 +227,7 @@ export async function finishMeeting(
         error: reason ?? null,
         meta,
       });
-      await audit.flush("Meeting an einen Agenten übergeben.");
+      await audit.flush(t(wsLanguage, "serverErrors.auditMeetingHandedOff"));
       return audit.events;
     }
     await applyResult(run, meeting, source, result);
@@ -233,7 +236,7 @@ export async function finishMeeting(
       error: null,
       meta,
     });
-    await audit.flush("Meeting ausgewertet.");
+    await audit.flush(t(wsLanguage, "serverErrors.auditMeetingProcessed"));
     return audit.events;
   });
   if (outcome) ctx.bus?.publish(outcome);

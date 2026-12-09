@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import { z } from "zod";
 import {
   monthKey,
@@ -16,10 +17,14 @@ import {
 } from "../ai/models.ts";
 import { priceOf } from "../ai/prices.ts";
 import { aiProvider } from "../ai/provider.ts";
-import { aiProblemText, translateAiProblem } from "../ai/run.ts";
+import {
+  aiProblemText,
+  detectAiProblem,
+  translateAiProblem,
+} from "../ai/run.ts";
 import * as s from "../db/schema.ts";
 import { validation } from "../errors.ts";
-import { languageOfActor } from "../language.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { owner } from "./fields.ts";
 
@@ -34,7 +39,6 @@ async function usage(ctx: RunContext) {
     (await spendByJob(ctx.db, ctx.now)).map((row) => [row.job, row]),
   );
   const configured = !!aiProvider();
-  const language = await languageOfActor(ctx.db, ctx.actor);
   return {
     month: monthKey(ctx.now),
     budgetUsd: settings.aiBudgetCents / 100,
@@ -47,8 +51,11 @@ async function usage(ctx: RunContext) {
           ? ("soft" as const)
           : ("ok" as const),
     problem: configured
-      ? translateAiProblem(settings.aiProblem, language)
-      : aiProblemText("no_key", language),
+      ? translateAiProblem(settings.aiProblem, "en")
+      : aiProblemText("no_key", "en"),
+    problemCode: configured
+      ? detectAiProblem(settings.aiProblem)
+      : ("no_key" as const),
     problemAt: configured ? settings.aiProblemAt : null,
     tiers: allTiers.map((tier) => {
       const row = rows.find((item) => item.tier === tier);
@@ -152,7 +159,12 @@ const aiSettings = defineOp({
           ? {}
           : { aiProblem: null, aiProblemAt: null }),
       });
-      await ctx.audit.flush("KI-Einstellungen geändert.");
+      await ctx.audit.flush(
+        t(
+          await resolvedWorkspaceLanguage(ctx.db),
+          "serverAi.auditSettingsChanged",
+        ),
+      );
     }
     if (refresh) await refreshTiers(ctx.db);
     return usage(ctx);

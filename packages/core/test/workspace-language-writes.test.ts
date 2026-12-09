@@ -260,7 +260,7 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
       slug: "markt-wettbewerbscheck",
       newSlug: "markt-check-en-copy",
     });
-    expect(copiedEn.name).toBe(`${enPb.name} (Copy)`);
+    expect(copiedEn.name).toBe(`${enPb.name} (copy)`);
     expect(copiedEn.whenToUse).toBe(enPb.whenToUse);
     expect(copiedEn.hypothesisTemplate).toBe(enPb.hypothesisTemplate);
     expect(copiedEn.metric).toBe(enPb.metric);
@@ -307,6 +307,6 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
       slug: "bekannte-fragen",
       newSlug: "custom-interviews",
     });
-    expect(copiedCustom.name).toBe("Our own interview script (Copy)");
+    expect(copiedCustom.name).toBe("Our own interview script (copy)");
   });
 });

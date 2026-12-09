@@ -5,7 +5,6 @@ const clip = {
   data: Buffer.from([1, 2, 3]),
   mime: "audio/webm;codecs=opus",
   name: "memo.webm",
-  language: "de" as const,
 };
 
 it("sends a base64 audio object to the Workers AI model", async () => {
@@ -90,23 +89,6 @@ it.each([
     else expect(form.get("language")).toBe("de");
   },
 );
-
-it("defaults transcription language to English when omitted", async () => {
-  const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
-    async () => Response.json({ text: "Check the update." }),
-  );
-  await expect(
-    createTranscriber({ MISTRAL_API_KEY: "dummy" }, fetcher)?.transcribe({
-      data: Buffer.from([1, 2, 3]),
-      mime: "audio/webm;codecs=opus",
-      name: "memo.webm",
-    }),
-  ).resolves.toBe("Check the update.");
-  const [, options] = fetcher.mock.calls[0];
-  expect(options?.body).toBeInstanceOf(FormData);
-  const form = options?.body as FormData;
-  expect(form.get("language")).toBe("en");
-});
 
 it("requires the selected provider's credentials", () => {
   expect(createTranscriber({})).toBeUndefined();

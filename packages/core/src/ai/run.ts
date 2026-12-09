@@ -15,6 +15,7 @@ export {
   type AiProblem,
   AiUnavailable,
   aiProblemText,
+  detectAiProblem,
   problemText,
   translateAiProblem,
 } from "./problem.ts";

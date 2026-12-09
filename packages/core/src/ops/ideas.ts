@@ -18,7 +18,7 @@ import { isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
-import { languageOfActor, workspaceLanguage } from "../language.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
 import { textLimits } from "../text-limits.ts";
@@ -52,6 +52,7 @@ import {
 import { handleBase } from "./people.ts";
 import {
   builtInPlaybooks,
+  resolveBuiltInExperimentField,
   resolvePlaybookForLanguage,
 } from "./playbooks-builtin.ts";
 import { createTask } from "./tasks.ts";
@@ -611,7 +612,7 @@ const ideaUpdate = defineOp({
           waiting.push(key);
         }
       }
-      const wsLanguage = await workspaceLanguage(ctx.db);
+      const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
       const comment = await ctx.audit.insert("idea_comment", {
         ideaId: currentIdea.id,
         authorId: ctx.actor.id,
@@ -805,7 +806,7 @@ const ideaReopen = defineOp({
       updatedAt: stamp(ctx),
     });
     if (reason) {
-      const wsLanguage = await workspaceLanguage(ctx.db);
+      const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
       await ctx.audit.insert("idea_comment", {
         ideaId: existing.id,
         authorId: ctx.actor.id,
@@ -1123,7 +1124,7 @@ const ideaPromote = defineOp({
               .where(eq(s.project.id, existing.projectId))
           )[0]?.slug
         : undefined;
-      const wsLanguage = await workspaceLanguage(ctx.db);
+      const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
       const fromIdea = t(wsLanguage, "serverPlaybooks.ideaPromoteSource", {
         num: existing.num,
       });
@@ -2298,8 +2299,7 @@ async function activateExperiment(
     !overrideWarning &&
     shouldWarnPrototype(assumptionRows, evidenceRows)
   ) {
-    const actorLanguage = await languageOfActor(ctx.db, ctx.actor);
-    conflict(t(actorLanguage, "serverPlaybooks.prototypeDemandWarning"));
+    conflict(t("en", "serverPlaybooks.prototypeDemandWarning"));
   }
 
   const dueOn =
@@ -2336,7 +2336,7 @@ async function activateExperiment(
   }
 
   // Generate real Zack tasks from playbook steps (state transition above prevents double generation).
-  const wsLanguage = await workspaceLanguage(ctx.db);
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   const resolvedPb = pb ? resolvePlaybookForLanguage(pb, wsLanguage) : null;
   const createdTasks: (typeof s.task.$inferSelect)[] = [];
   if (resolvedPb && resolvedPb.steps.length > 0) {
@@ -2468,12 +2468,29 @@ const experimentCreate = defineOp({
   async handler(ctx, input) {
     const ideaRow = await getIdea(ctx, input.idea);
     const pb = input.playbook ? await getPlaybook(ctx, input.playbook) : null;
-    const wsLanguage = await workspaceLanguage(ctx.db);
-    const resolvedPb = pb ? resolvePlaybookForLanguage(pb, wsLanguage) : null;
-    const title = input.title ?? resolvedPb?.name;
-    const hypothesis = input.hypothesis ?? resolvedPb?.hypothesisTemplate;
-    const metric = input.metric ?? resolvedPb?.metric;
-    const threshold = input.threshold ?? resolvedPb?.defaultThreshold;
+    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+    const title = pb
+      ? resolveBuiltInExperimentField(pb, "name", input.title, wsLanguage)
+      : input.title;
+    const hypothesis = pb
+      ? resolveBuiltInExperimentField(
+          pb,
+          "hypothesisTemplate",
+          input.hypothesis,
+          wsLanguage,
+        )
+      : input.hypothesis;
+    const metric = pb
+      ? resolveBuiltInExperimentField(pb, "metric", input.metric, wsLanguage)
+      : input.metric;
+    const threshold = pb
+      ? resolveBuiltInExperimentField(
+          pb,
+          "defaultThreshold",
+          input.threshold,
+          wsLanguage,
+        )
+      : input.threshold;
     if (!title || !hypothesis || !metric || !threshold) {
       validation(
         "Provide a playbook or specify title, hypothesis, metric and threshold.",
@@ -2584,7 +2601,7 @@ const experimentUpdate = defineOp({
       updates.thresholdChangeReason =
         thresholdChangeReason ??
         t(
-          await workspaceLanguage(ctx.db),
+          await resolvedWorkspaceLanguage(ctx.db),
           "serverPlaybooks.thresholdChangedDefault",
         );
     }
@@ -2690,19 +2707,34 @@ const experimentStart = defineOp({
       const { riskiestId } = rankAssumptions(openAssumptions);
       if (riskiestId) assumptionIds = [riskiestId];
     }
-    const wsLanguage = await workspaceLanguage(ctx.db);
-    const resolvedPb = pb ? resolvePlaybookForLanguage(pb, wsLanguage) : null;
+    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
     const created = await ctx.audit.insert("experiment", {
       ideaId: ideaRow.id,
       playbookId: pb?.id ?? null,
       playbookSlug: pb?.slug ?? null,
-      title:
-        input.title ??
-        resolvedPb?.name ??
-        t(wsLanguage, "serverPlaybooks.defaultExperimentTitle"),
-      hypothesis: input.hypothesis ?? resolvedPb?.hypothesisTemplate ?? "",
-      metric: input.metric ?? resolvedPb?.metric ?? "",
-      threshold: input.threshold ?? resolvedPb?.defaultThreshold ?? "",
+      title: pb
+        ? resolveBuiltInExperimentField(pb, "name", input.title, wsLanguage)
+        : (input.title ??
+          t(wsLanguage, "serverPlaybooks.defaultExperimentTitle")),
+      hypothesis: pb
+        ? resolveBuiltInExperimentField(
+            pb,
+            "hypothesisTemplate",
+            input.hypothesis,
+            wsLanguage,
+          )
+        : (input.hypothesis ?? ""),
+      metric: pb
+        ? resolveBuiltInExperimentField(pb, "metric", input.metric, wsLanguage)
+        : (input.metric ?? ""),
+      threshold: pb
+        ? resolveBuiltInExperimentField(
+            pb,
+            "defaultThreshold",
+            input.threshold,
+            wsLanguage,
+          )
+        : (input.threshold ?? ""),
       assumptionIds,
       state: "entwurf",
       dueOn: input.dueOn ?? null,
@@ -3259,7 +3291,7 @@ const playbookCreate = defineOp({
   async handler(ctx, input) {
     human(ctx);
     checkSteps(ctx, input.steps);
-    const wsLanguage = await workspaceLanguage(ctx.db);
+    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
     const row = await ctx.audit.insert("playbook", {
       slug: input.slug,
       name: input.name,
@@ -3326,7 +3358,7 @@ const playbookCopy = defineOp({
   async handler(ctx, { slug: sourceSlug, newSlug, name }) {
     human(ctx);
     const source = await getPlaybook(ctx, sourceSlug);
-    const wsLanguage = await workspaceLanguage(ctx.db);
+    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
     const resolved = resolvePlaybookForLanguage(source, wsLanguage);
     const row = await ctx.audit.insert("playbook", {
       slug: newSlug,

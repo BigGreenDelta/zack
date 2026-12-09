@@ -13,7 +13,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import { getFile } from "../files.ts";
-import { languageOfActor, workspaceLanguage } from "../language.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import type { OpContext } from "./define.ts";
 import { checkText } from "./fields.ts";
 
@@ -73,7 +73,12 @@ export async function processVoice(ctx: OpContext, source: Source) {
               body,
               updatedAt: now.toISOString(),
             });
-            await audit.flush("Aufgabentext aus Sprachnotiz erstellt.");
+            await audit.flush(
+              t(
+                await resolvedWorkspaceLanguage(db),
+                "serverErrors.auditVoiceTaskCreated",
+              ),
+            );
           }
         }
       }
@@ -104,8 +109,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
     return events !== null;
   }
 
-  const speakerLanguage = await languageOfActor(ctx.db, source.createdBy);
-  const wsLanguage = await workspaceLanguage(ctx.db);
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   let { text } = source;
   if (!text) {
     const provider = transcriberFor(ctx);
@@ -118,23 +122,30 @@ export async function processVoice(ctx: OpContext, source: Source) {
     }
     try {
       const file = await getFile(ctx, source.voiceFileId ?? "");
-      text = (
-        await provider.transcribe({ ...file, language: speakerLanguage })
-      ).trim();
+      text = (await provider.transcribe(file)).trim();
       if (!text) throw new Error("Empty transcript.");
     } catch {
       const failedMessage = t(wsLanguage, "serverErrors.voiceFailed");
       await save({ status: "failed", error: failedMessage }, failedMessage);
       return;
     }
-    if (!(await save({ text }, "Sprachnotiz transkribiert."))) return;
+    if (
+      !(await save(
+        { text },
+        t(wsLanguage, "serverErrors.auditVoiceTranscribed"),
+      ))
+    )
+      return;
   }
 
   if (
     source.meta?.generateTitle === false &&
     source.meta?.generateBody === false
   ) {
-    await save({ status: "ready", error: null }, "Sprachnotiz ausgewertet.");
+    await save(
+      { status: "ready", error: null },
+      t(wsLanguage, "serverErrors.auditVoiceProcessed"),
+    );
     return;
   }
 
@@ -145,6 +156,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
       {
         source: { ...source, text },
         uploader: ctx.actor.handle,
+        recipientLanguage: wsLanguage,
         projects: [],
         actors: [],
         openTasks: [],
@@ -172,8 +184,8 @@ export async function processVoice(ctx: OpContext, source: Source) {
   } catch (error) {
     const message =
       error instanceof AiUnavailable
-        ? aiProblemText(error.problem, speakerLanguage)
-        : t(speakerLanguage, "serverErrors.voiceSummaryFailed");
+        ? aiProblemText(error.problem, wsLanguage)
+        : t(wsLanguage, "serverErrors.voiceSummaryFailed");
     await save(
       { status: "failed", error: message },
       message,
@@ -184,7 +196,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
   }
   await save(
     { status: "ready", error: null },
-    "Sprachnotiz ausgewertet.",
+    t(wsLanguage, "serverErrors.auditVoiceProcessed"),
     generated,
   );
 }

@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, validation } from "../errors.ts";
-import { languageOfActor } from "../language.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date, getActor, recordId } from "../ops/fields.ts";
 import { createTask } from "../ops/tasks.ts";
@@ -277,7 +277,7 @@ const draft = defineOp({
             },
       },
       title: await (async () => {
-        const language = await languageOfActor(ctx.db, ctx.actor);
+        const language = await resolvedWorkspaceLanguage(ctx.db);
         const span = range(set.from, set.to, language);
         return client
           ? t(language, "serverErrors.invoiceTitleWithClient", {
@@ -357,7 +357,7 @@ const handoff = defineOp({
       locked.some((entry) => entry.invoiceClaim || entry.invoicedAt)
     )
       conflict("These entries were just handed off or invoiced. Look again.");
-    const language = await languageOfActor(ctx.db, ctx.actor);
+    const language = await resolvedWorkspaceLanguage(ctx.db);
     const span = range(set.from, set.to, language);
     const project = set.figures.lines.find((line) => line.project)?.project;
     const task = await createTask(ctx, {

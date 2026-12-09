@@ -3,7 +3,7 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import { formatNoticeEntry, type NoticeEntry } from "../inbox-copy.ts";
-import { languageOfActor } from "../language.ts";
+import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 
 /** Identity of the background AI module in the audit history. */
 export function systemAudit(db: Db, at: Date, op: string) {
@@ -87,5 +87,7 @@ export async function noticeOwners(
       });
     }
   }
-  await audit.flush(formatNoticeEntry(entry, "en"));
+  await audit.flush(
+    formatNoticeEntry(entry, await resolvedWorkspaceLanguage(db)),
+  );
 }

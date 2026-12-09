@@ -26,11 +26,10 @@ export type Sheet = {
   signature?: string[];
 };
 const number = (value: number, format = "0.00") => ({ value, format });
-const localizedDecimal = (language: Language) =>
-  new Intl.NumberFormat(language === "de" ? "de-DE" : "en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+const german = new Intl.NumberFormat("de-DE", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 const pad = (n: number) => String(n).padStart(2, "0");
 const hms = (seconds: number) =>
   `${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
@@ -57,28 +56,25 @@ function csvCell(cell: Cell) {
     text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
-export function csv(sheet: Sheet, proofFormat = false) {
-  if (!proofFormat)
+export function csv(sheet: Sheet, germanNumbers = false) {
+  if (!germanNumbers)
     return `${[
       sheet.table.columns,
       ...sheet.table.rows.map(({ cells }) => cells),
     ]
       .map((row) => row.map(csvCell).join(","))
       .join("\r\n")}\r\n`;
-  const language = sheet.language ?? "de";
-  const sep = language === "de" ? ";" : ",";
-  const formatter = localizedDecimal(language);
   const values = (cells: Cell[]) =>
     cells
       .map((cell) => {
         const value =
-          typeof cell === "object" ? formatter.format(cell.value) : cell;
+          typeof cell === "object" ? german.format(cell.value) : cell;
         const escaped = csvCell(value);
-        return escaped.includes(sep) && !escaped.startsWith('"')
+        return escaped.includes(";") && !escaped.startsWith('"')
           ? `"${escaped}"`
           : escaped;
       })
-      .join(sep);
+      .join(";");
   return `${[
     values([sheet.title]),
     ...(sheet.header ?? []).map((text) => values([text])),
@@ -225,7 +221,8 @@ export const timeExport = defineOp({
         };
       })
       .filter(({ end, start }) => end > start);
-    const language = await languageOfActor(ctx.db, ctx.actor);
+    const language: Language =
+      format === "csv" ? "de" : await languageOfActor(ctx.db, ctx.actor);
     const differs = data.some((row) => row.roundedSeconds !== row.seconds);
     const currency = config.currency;
     const metadata = [

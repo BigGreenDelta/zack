@@ -18,7 +18,7 @@ import { z } from "zod";
 import { latestSignal, wakeTaskSession } from "../agent-signals.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
-import { workspaceLanguage } from "../language.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
@@ -125,7 +125,7 @@ async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
 }
 
 async function runLanguage(ctx: RunContext, _run?: Run): Promise<Language> {
-  return workspaceLanguage(ctx.db);
+  return resolvedWorkspaceLanguage(ctx.db);
 }
 
 const uncertaintyFor = (language: Language) =>
@@ -206,14 +206,15 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
     );
   for (const run of expired) {
     let task = await taskForRun(ctx, run);
+    const language = await runLanguage(ctx, run);
     if (suspendedT3(run) && run.cancelRequestedAt) {
       await requestRunCancellation(ctx, run);
-      await ctx.audit.flush("T3 muss den Stopp bestätigen.");
+      await ctx.audit.flush(t(language, "serverErrors.auditRunT3StopConfirm"));
       continue;
     }
     if (await scopeChanged(ctx, task, run)) {
       await loseChangedRun(ctx, task, run);
-      await ctx.audit.flush("Lauf beendet: Die Aufgabe hat sich geändert.");
+      await ctx.audit.flush(t(language, "serverErrors.auditRunScopeChanged"));
       continue;
     }
     if (
@@ -227,10 +228,9 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
       await ctx.audit.update("agent_run", run, {
         state: "needs_input",
       });
-      await ctx.audit.flush("Antwort wartet auf den nächsten Start.");
+      await ctx.audit.flush(t(language, "serverErrors.auditRunAnswerWaiting"));
       continue;
     }
-    const language = await runLanguage(ctx, run);
     const uncertainty = uncertaintyFor(language);
     const t3 = !run.workerId && run.executor === "t3";
     const uncertain = !!run.workerId && !!run.launchedAt;

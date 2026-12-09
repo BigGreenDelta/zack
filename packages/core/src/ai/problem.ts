@@ -52,20 +52,29 @@ export function aiProblemText(
   return t(language, problemKey[problem]);
 }
 
-/** Localizes a persisted AI problem string into the reader's language. */
-export function translateAiProblem(
+/** Identifies a known AI problem code from a stored German or English message. */
+export function detectAiProblem(
   message: string | null | undefined,
-  language: Language,
-): string | null {
+): AiProblem | null {
   if (!message) return null;
   for (const problem of Object.keys(problemKey) as AiProblem[]) {
     if (
       message === aiProblemText(problem, "de") ||
       message === aiProblemText(problem, "en")
     )
-      return aiProblemText(problem, language);
+      return problem;
   }
-  return message;
+  return null;
+}
+
+/** Localizes a persisted AI problem string into the reader's language. */
+export function translateAiProblem(
+  message: string | null | undefined,
+  language: Language,
+): string | null {
+  if (!message) return null;
+  const code = detectAiProblem(message);
+  return code ? aiProblemText(code, language) : message;
 }
 
 /** Shown on shared surfaces (sources, tasks, Slack): no amounts. */

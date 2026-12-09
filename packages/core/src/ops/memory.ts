@@ -34,7 +34,7 @@ import {
   formatDigestTitle,
   formatNoticeEntry,
 } from "../inbox-copy.ts";
-import { languageOfActor, workspaceLanguage } from "../language.ts";
+import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { docImportExample } from "../rules.ts";
 import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
 import { fieldLimits, textLimit } from "../text-limits.ts";
@@ -814,7 +814,7 @@ async function writeFactCheck(
     await checked();
     return "supported";
   }
-  const wsLanguage = await workspaceLanguage(run.db);
+  const wsLanguage = await resolvedWorkspaceLanguage(run.db);
   const reason = guarded({ reason: result.reason, passage: result.passage })
     ? result.reason
     : t(wsLanguage, "serverInbox.factFlagUnverified");
@@ -1459,7 +1459,7 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
               count: factChecksUnchecked,
               hasWorker: Boolean(model || agentsConnected),
             },
-            await languageOfActor(ctx.db, ctx.actor),
+            "en",
           )
         : null,
       // Filled in as the queued checks finish (writeFactCheck).
