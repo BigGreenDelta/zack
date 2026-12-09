@@ -38,17 +38,21 @@ export function watchDragEscape(
       target.releasePointerCapture(pointerId);
     onCancel();
   });
+  // A click without a pointer id (older browsers) counts as this pointer's.
+  const ours = (event: Event) =>
+    ((event as PointerEvent).pointerId ?? pointerId) === pointerId;
   const release = (event: Event) => {
-    if ((event as PointerEvent).pointerId !== pointerId) return;
+    if (!ours(event)) return;
     stop();
-    // The click the browser sends with this release, in the same task.
-    if (cancelled && event.type === "pointerup") {
-      listen("click", (click) => {
-        click.preventDefault();
-        click.stopImmediatePropagation();
-      });
-      setTimeout(stop, 0);
-    }
+    if (!cancelled || event.type !== "pointerup") return;
+    // Only the click of this release; gone with it, or with the next press.
+    listen("click", (click) => {
+      if (!ours(click)) return;
+      click.preventDefault();
+      click.stopImmediatePropagation();
+      stop();
+    });
+    listen("pointerdown", stop);
   };
   listen("pointerup", release);
   listen("pointercancel", release);

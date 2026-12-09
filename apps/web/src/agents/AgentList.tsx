@@ -15,7 +15,7 @@ import { errorText, op, opKey, opQuery } from "../lib/api";
 import { slugify } from "../projects/data";
 import { handlePattern, handleRule } from "../settings/Settings";
 import { useActors, useMe } from "../shell/data";
-import { InlineText } from "../tasks/panel/Editors";
+import { InlineText, useTextFields } from "../tasks/panel/Editors";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -43,6 +43,8 @@ export function AgentList({ requested }: { requested: boolean }) {
   const { byId } = useActors();
   const agents = useQuery(allAgentsQuery).data ?? [];
   const client = useQueryClient();
+  // One leave guard for every agent's name on the page.
+  const names = useTextFields();
   const update = async (
     handle: string,
     change: { name?: string; disabled?: boolean },
@@ -83,6 +85,7 @@ export function AgentList({ requested }: { requested: boolean }) {
 
   return (
     <div className="flex flex-col gap-3">
+      {names.dialog}
       {visible.length === 0 && !adding && (
         <EmptyState
           className="min-h-32 rounded-[18px] border border-dashed border-line-strong"
@@ -130,6 +133,8 @@ export function AgentList({ requested }: { requested: boolean }) {
                   </span>
                 </p>
                 <InlineText
+                  fields={names.fields}
+                  name={agent.handle}
                   label={`Name von ${agent.handle}`}
                   value={agent.name}
                   placeholder="Name"

@@ -53,9 +53,11 @@ export function untilNow(
   end: number,
   now: number,
 ): Range {
+  // Whole minutes, like the line it fills: 30 s after 14:00 is not a range yet.
+  const minute = (at: number) => Math.floor(at / 60000) * 60000;
   return {
-    start: Math.max(day.start, start),
-    end: Math.min(end, day.end, now),
+    start: minute(Math.max(day.start, start)),
+    end: minute(Math.min(end, day.end, now)),
   };
 }
 /**
@@ -71,11 +73,12 @@ export function keyboardSlot(day: CalendarDay, nine: number, now: number) {
   return { start: Math.max(day.start, end - 3600000), end };
 }
 /**
- * A moved block ends by now: one that runs past now slides earlier on its
- * day and keeps its length. Null when it does not fit on that day by now.
+ * A moved block stays on the day it was dropped on and ends by the end of
+ * that day and by now: it slides earlier and keeps its length. Null when it
+ * does not fit there.
  */
 export function fitMove(range: Range, day: CalendarDay, now: number) {
-  const late = Math.max(0, range.end - now);
+  const late = Math.max(0, range.end - Math.min(day.end, now));
   return range.start - late < day.start
     ? null
     : { start: range.start - late, end: range.end - late };
@@ -274,11 +277,7 @@ export function CalendarView({
             ),
           )
         : 0;
-      // A day that has not begun yet takes no time.
-      const date =
-        days[column] && days[column].start < now
-          ? days[column]
-          : (days.filter((day) => day.start < now).at(-1) ?? state.day);
+      const date = days[column] ?? state.day;
       const timeline = moveCalendar(
         start,
         end,

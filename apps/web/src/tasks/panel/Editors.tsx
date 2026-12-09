@@ -1,99 +1,238 @@
-import { onlineManager } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
 import {
-  type FocusEvent,
   type KeyboardEvent,
-  useCallback,
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useLanguage, useT } from "../../i18n";
-import { ApiError, errorText } from "../../lib/api";
+import { errorText } from "../../lib/api";
 import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { Dialog } from "../../ui/Dialog";
 import { FieldMessage, Textarea } from "../../ui/Input";
 import { toast } from "../../ui/Toast";
 
-/** The text to save on leaving, or null when there is nothing to save. */
-export function pendingText(
-  text: string,
-  start: string,
-  value: string,
-  multiline: boolean,
-) {
+/** The text to write, or null: nothing changed, or a title left empty. */
+export function pendingText(text: string, base: string, multiline: boolean) {
   const next = multiline ? text.trim() : text.replace(/\s+/g, " ").trim();
-  if (text === start || next === value.trim()) return null;
-  if (!multiline && !next) return null;
+  if (text === base || next === base.trim() || (!multiline && !next))
+    return null;
   return next;
 }
 
+/** `base`: what the server confirmed; `draft`: what is in the field;
+ * `edited`: changed since `base`, the only state that is ever written. */
+type Field = {
+  base: string;
+  draft: string;
+  edited: boolean;
+  multiline: boolean;
+  error: unknown;
+  save: (text: string) => Promise<unknown>;
+  writing?: { text: string; done: Promise<boolean> };
+  followUp?: Promise<boolean>;
+};
+type Own = Pick<Field, "multiline" | "save">;
+/** A field with nothing of its own on the way. */
+const idle = {
+  edited: false,
+  error: null,
+  writing: undefined,
+  followUp: undefined,
+};
+
 /**
- * One field's writes, one at a time. Every save of the field (leaving it, a
- * close, unmount) goes through `flush`: it waits for the write before it,
- * then saves the newest pending text. `saved` is true only when that went
- * through and nothing newer waits, so an older save that lands late never
- * ends an edit that went on meanwhile.
+ * A panel's text fields and its one leave guard. One write at a time per
+ * field; leaving waits for them, and asks (stay, or discard and leave) when
+ * one fails or the person tries again. A discard bumps `generation`: nothing
+ * on its way touches a field or writes after it.
  */
-export function draftWrites(
-  save: (text: string) => Promise<unknown>,
-  pending: () => string | null,
-) {
-  let tail: Promise<unknown> = Promise.resolve(null);
-  let open = 0;
+export function textFields(failed: (error: unknown) => void) {
+  const fields = new Map<string, Field>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+  let generation = 0;
+  let attempt = 0;
+  let waiting = false;
+  let asking: { reason: unknown; answer: (stay: boolean) => void } | null =
+    null;
+  const changed = () => {
+    version++;
+    for (const listener of listeners) listener();
+  };
+  const set = (field: Field, patch: Partial<Field>) => {
+    Object.assign(field, patch);
+    changed();
+  };
+  const write = (field: Field, text: string) => {
+    const at = generation;
+    const done = field.save(text).then(
+      () => {
+        if (at !== generation) return false;
+        const edited = pendingText(field.draft, text, field.multiline) !== null;
+        set(field, { base: text, edited, error: null, writing: undefined });
+        return true;
+      },
+      (error: unknown) => {
+        if (at !== generation) return false;
+        set(field, { error, writing: undefined });
+        failed(error);
+        return false;
+      },
+    );
+    field.writing = { text, done };
+    return done;
+  };
+  const flush = (field?: Field): Promise<boolean> => {
+    if (!field) return Promise.resolve(true);
+    const text = pendingText(field.draft, field.base, field.multiline);
+    if (field.writing?.text === text) return field.writing.done;
+    if (field.writing) {
+      const at = generation;
+      field.followUp ??= field.writing.done.then(() => {
+        field.followUp = undefined;
+        return at === generation && flush(field);
+      });
+      return field.followUp;
+    }
+    if (field.edited && text !== null) return write(field, text);
+    // Nothing to write: back to what the server has (an emptied title, too).
+    if (field.edited) set(field, { ...idle, draft: field.base });
+    return Promise.resolve(true);
+  };
+  const ask = (reason: unknown) =>
+    new Promise<boolean>((answer) => {
+      asking?.answer(true);
+      asking = { reason, answer };
+      changed();
+    });
+  const answer = (stay: boolean) => {
+    asking?.answer(stay);
+    asking = null;
+    changed();
+  };
+  const each = () => [...fields.values()];
+  const edited = () => each().some((field) => field.edited);
   return {
-    busy: () => open > 0,
-    async flush() {
-      open++;
-      const run = tail
-        .then(async () => {
-          const next = pending();
-          if (next !== null) await save(next);
-          return null;
-        })
-        .catch((failure: unknown) => failure ?? new Error("Save failed"));
-      tail = run;
-      const failure = await run;
-      open--;
-      return {
-        failure,
-        saved: failure === null && tail === run && pending() === null,
-      };
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    version: () => version,
+    /** The field called `name`, keeping the latest `save`. */
+    field(name: string, value: string, own: Own) {
+      const field = fields.get(name) ?? { ...idle, base: value, draft: value };
+      fields.set(name, Object.assign(field, own));
+      return fields.get(name) as Field;
+    },
+    /** A value from the server: an untouched field follows it. */
+    receive(name: string, value: string) {
+      const field = fields.get(name);
+      if (field && !field.edited && field.draft !== value)
+        set(field, { base: value, draft: value });
+    },
+    type: (name: string, draft: string) =>
+      set(fields.get(name) as Field, { draft, edited: true, error: null }),
+    flush: (name: string) => flush(fields.get(name)),
+    edited,
+    /** True keeps the panel open. */
+    async leave() {
+      if (!edited()) return false;
+      const mine = ++attempt;
+      // Still waiting for the server: ask now, nobody waits behind it.
+      if (waiting || asking) return ask(null);
+      waiting = true;
+      const saved = (await Promise.all(each().map(flush))).every(Boolean);
+      waiting = false;
+      if (mine !== attempt) return true; // a later attempt asked: its answer counts
+      return saved ? false : ask(each().find((field) => field.error)?.error);
+    },
+    asking: () => asking,
+    stay: () => answer(true),
+    discard() {
+      generation++;
+      for (const field of each()) set(field, { ...idle, draft: field.base });
+      answer(false);
     },
   };
 }
-
-/** A promise's answer, or "slow" when it has none within `ms`. */
-export function settleWithin<T>(promise: Promise<T>, ms: number) {
-  return Promise.race([
-    promise,
-    new Promise<"slow">((resolve) => setTimeout(() => resolve("slow"), ms)),
-  ]);
-}
+export type TextFields = ReturnType<typeof textFields>;
 
 /**
- * A save while offline fails at once. TanStack Query would hold it and send
- * it on reconnect: a close would wait for good, and a text the person has
- * discarded could still be saved later.
+ * One leave guard for a panel's text fields: closing it, another task, a
+ * route change and browser Back all go through it. Render `dialog` once.
  */
-export function whenOnline(online: boolean, save: () => Promise<unknown>) {
-  return online
-    ? save()
-    : Promise.reject(
-        // i18n-ignore: internal transport message, localized in errorText
-        new ApiError("internal", "No connection to the server."),
-      );
+export function useTextFields() {
+  const t = useT();
+  const language = useLanguage();
+  // In the language of the moment a save fails.
+  const say = useRef<(error: unknown) => string>(null);
+  say.current = (error) =>
+    t("webTasks.notSaved", { reason: errorText(error, language) });
+  const [fields] = useState(() =>
+    textFields((error) => toast.error(say.current?.(error))),
+  );
+  useSyncExternalStore(fields.subscribe, fields.version, fields.version);
+  // The text field and caret last left: when the dialog takes the focus, or a
+  // click on Close took it first. Stay puts them back.
+  const back = useRef<() => void>(null);
+  useEffect(() => {
+    const left = ({ target }: FocusEvent) => {
+      if (!(target instanceof HTMLTextAreaElement)) return;
+      const { selectionStart, selectionEnd } = target;
+      back.current = () => {
+        target.focus();
+        target.setSelectionRange(selectionStart, selectionEnd);
+      };
+    };
+    document.addEventListener("focusout", left);
+    return () => document.removeEventListener("focusout", left);
+  }, []);
+  useBlocker({
+    shouldBlockFn: fields.leave,
+    enableBeforeUnload: fields.edited,
+  });
+  const stayButton = useRef<HTMLButtonElement>(null);
+  const asking = fields.asking();
+  const stay = () => {
+    fields.stay();
+    requestAnimationFrame(() => back.current?.());
+  };
+  const dialog = (
+    <Dialog
+      open={asking !== null}
+      onOpenChange={(open) => !open && stay()}
+      title={t("webTasks.notSavedTitle")}
+      description={
+        asking?.reason
+          ? errorText(asking.reason, language)
+          : t("webTasks.stillSaving")
+      }
+      initialFocus={stayButton}
+    >
+      <div className="flex flex-wrap justify-end gap-2 px-6 pt-5 pb-6">
+        <Button variant="danger" onClick={fields.discard}>
+          {t("webTasks.discardAndLeave")}
+        </Button>
+        <Button ref={stayButton} variant="primary" onClick={stay}>
+          {t("webTasks.stayAndKeep")}
+        </Button>
+      </div>
+    </Dialog>
+  );
+  return { fields, dialog };
 }
 
 /**
- * Text edited in place. Saves on leaving the field: blur, Escape, Enter
- * (title) or Ctrl+Enter (body); a second Escape then closes the panel.
- * Typed text is never lost without a choice: a failed save says why and
- * puts the caret back, and while text is not saved the panel only closes
- * once the person chooses to discard it.
+ * Text edited in place. Leaving the field saves it: blur, Escape, Enter
+ * (title) or Ctrl+Enter (body); a second Escape closes the panel. A failed
+ * save shows why under the field and puts the caret back.
  */
 export function InlineText({
+  fields,
+  name,
   value,
   onSave,
   placeholder,
@@ -101,6 +240,8 @@ export function InlineText({
   label,
   className,
 }: {
+  fields: TextFields;
+  name: string;
   value: string;
   onSave: (next: string) => Promise<unknown>;
   placeholder: string;
@@ -109,185 +250,47 @@ export function InlineText({
   className?: string;
 }) {
   const language = useLanguage();
-  const t = useT();
-  const [draft, setDraft] = useState(value);
-  const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
-  /** Why a close was stopped; the dialog that offers to discard says it. */
-  const [leaving, setLeaving] = useState<string | null>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
-  const stayButton = useRef<HTMLButtonElement>(null);
-  // Writes run after this render: they read the newest text and props here.
-  const text = useRef(value);
-  const props = useRef({ value, onSave });
-  props.current = { value, onSave };
-  const editStart = useRef(value);
-  const lastSaved = useRef<string | null>(null);
-  const caret = useRef<[number, number] | null>(null);
-  const gone = useRef(false);
-  const show = (next: string) => {
-    text.current = next;
-    setDraft(next);
-  };
-  useEffect(() => {
-    if (editing) return;
-    text.current = value;
-    setDraft(value);
-  }, [value, editing]);
+  const field = fields.field(name, value, { multiline, save: onSave });
+  useSyncExternalStore(fields.subscribe, fields.version, fields.version);
+  useEffect(() => fields.receive(name, value), [fields, name, value]);
+  // Torn down without the guard (a route gone): what was typed is saved once.
+  useEffect(() => () => void fields.flush(name), [fields, name]);
+  const input = useRef<HTMLTextAreaElement>(null);
 
-  // Against the text the edit started from or last saved, not `value`: that
-  // shows a save on its way before it is rolled back.
-  const pending = useCallback(() => {
-    const base = lastSaved.current ?? editStart.current;
-    return pendingText(text.current, base, base, multiline);
-  }, [multiline]);
-  const [writes] = useState(() =>
-    draftWrites(async (next) => {
-      await whenOnline(onlineManager.isOnline(), () =>
-        props.current.onSave(next),
-      );
-      lastSaved.current = next;
-    }, pending),
-  );
-
-  /** Back into the field, the caret where it was. */
-  const refocus = () => {
-    const input = field.current;
-    if (!input) return;
-    input.focus();
-    const [from, to] = caret.current ?? [
-      input.value.length,
-      input.value.length,
-    ];
-    input.setSelectionRange(from, to);
-  };
-  /** One answer to a failed save, on leaving the field or the panel. */
-  const fail = (failure: unknown) => {
-    const reason = errorText(failure, language);
-    if (gone.current) return reason;
-    setEditing(true);
-    setError(reason);
-    toast.error(t("webTasks.notSaved", { reason }));
+  const leave = async () => {
+    // The dialog took the focus: the choice is there, not another write.
+    if (fields.asking()) return;
+    const saved = await fields.flush(name);
     // Not when the person went on to another control meanwhile.
-    const active = document.activeElement;
-    if (!active || active === document.body) refocus();
-    return reason;
+    if (!saved && document.activeElement === document.body)
+      input.current?.focus();
   };
-
-  /** Before the panel closes: true keeps it open, over text not saved. */
-  const block = useRef(async () => false);
-  block.current = async () => {
-    let result: Awaited<ReturnType<typeof writes.flush>> | "slow";
-    do result = await settleWithin(writes.flush(), 1500);
-    while (result !== "slow" && result.failure === null && !result.saved);
-    if (result !== "slow" && result.saved) return false;
-    if (result !== "slow") {
-      setLeaving(fail(result.failure));
-      return true;
-    }
-    // No answer yet: offer the choice now, and close once it is saved.
-    setLeaving(t("webTasks.stillSaving"));
-    void writes.flush().then(({ failure, saved }) => {
-      if (resolver.current.status !== "blocked") return;
-      if (failure !== null) setLeaving(fail(failure));
-      else if (saved) {
-        setLeaving(null);
-        resolver.current.proceed?.();
-      }
-    });
-    return true;
-  };
-  const blocker = useBlocker({
-    // Stable, or the router would register the blocker again each render.
-    shouldBlockFn: useCallback(() => block.current(), []),
-    withResolver: true,
-    enableBeforeUnload: useCallback(
-      () => writes.busy() || pending() !== null,
-      [writes, pending],
-    ),
-  });
-  const resolver = useRef(blocker);
-  resolver.current = blocker;
-  const stay = () => {
-    setLeaving(null);
-    blocker.reset?.();
-    requestAnimationFrame(refocus);
-  };
-  const discard = () => {
-    text.current = props.current.value;
-    editStart.current = props.current.value;
-    lastSaved.current = null;
-    setDraft(props.current.value);
-    setError(null);
-    setEditing(false);
-    setLeaving(null);
-    blocker.proceed?.();
-  };
-
-  // Leaving the panel unmounts the field without a blur: what was typed is
-  // saved like on blur (after a discard, nothing is pending).
-  useEffect(() => {
-    gone.current = false;
-    return () => {
-      gone.current = true;
-      void writes.flush();
-    };
-  }, [writes]);
-
-  const leave = async (event: FocusEvent<HTMLTextAreaElement>) => {
-    // The dialog took the focus: it holds the choice, nothing to save again.
-    if (resolver.current.status === "blocked") return;
-    const { selectionStart, selectionEnd } = event.currentTarget;
-    caret.current = [selectionStart, selectionEnd];
-    if (!multiline && !text.current.replace(/\s+/g, " ").trim())
-      show(props.current.value);
-    const { failure, saved } = await writes.flush();
-    if (failure !== null) return fail(failure);
-    setError(null);
-    // Back in the field meanwhile: the edit goes on.
-    if (saved && document.activeElement !== field.current) setEditing(false);
-  };
-
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "Escape") {
-      // Over a save that failed, Escape goes on to the panel, which asks
-      // whether to stay or discard; leaving the field would only fail again.
-      if (error) return;
-      // The first Escape only leaves the field; the panel stays open.
-      event.stopPropagation();
-    } else if (
-      event.key === "Enter" &&
-      (!multiline || event.metaKey || event.ctrlKey)
-    )
+    const { key, metaKey, ctrlKey, nativeEvent } = event;
+    // Over a failed save, Escape goes on to the panel's guard, which asks.
+    if (nativeEvent.isComposing || (key === "Escape" && field.error)) return;
+    // The first Escape only leaves the field; the panel stays open.
+    if (key === "Escape") event.stopPropagation();
+    else if (key === "Enter" && (!multiline || metaKey || ctrlKey))
       event.preventDefault();
     else return;
     event.currentTarget.blur();
   };
 
+  const error = field.error ? errorText(field.error, language) : null;
   const id = `${label.replace(/\W/g, "")}-error`;
   return (
     <div>
       <Textarea
-        ref={field}
+        ref={input}
         bare
         data-own-size={multiline ? undefined : ""}
         aria-label={label}
         aria-invalid={!!error}
         aria-describedby={error ? id : undefined}
         placeholder={placeholder}
-        value={draft}
-        onFocus={() => {
-          if (!editing) {
-            editStart.current = text.current;
-            lastSaved.current = null;
-          }
-          setEditing(true);
-        }}
-        onChange={(event) => {
-          show(event.target.value);
-          setError(null);
-        }}
+        value={field.draft}
+        onChange={(event) => fields.type(name, event.target.value)}
         onBlur={leave}
         onKeyDown={onKeyDown}
         className={cx(
@@ -296,24 +299,6 @@ export function InlineText({
         )}
       />
       <FieldMessage id={id}>{error}</FieldMessage>
-      <Dialog
-        open={blocker.status === "blocked" && leaving !== null}
-        onOpenChange={(open) => {
-          if (!open) stay();
-        }}
-        title={t("webTasks.notSavedTitle")}
-        description={leaving ?? undefined}
-        initialFocus={stayButton}
-      >
-        <div className="flex flex-wrap justify-end gap-2 px-6 pt-5 pb-6">
-          <Button variant="danger" onClick={discard}>
-            {t("webTasks.discardAndLeave")}
-          </Button>
-          <Button ref={stayButton} variant="primary" onClick={stay}>
-            {t("webTasks.stayAndKeep")}
-          </Button>
-        </div>
-      </Dialog>
     </div>
   );
 }

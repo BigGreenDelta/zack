@@ -51,11 +51,17 @@ export function useTaskActions() {
   const language = useLanguage();
   const client = useQueryClient();
   const me = useMe();
-  const mutation = useMutation({
-    mutationFn: ({ name, input }: { name: OpName; input: unknown }) =>
-      opWithEvents(name, input as never),
-  });
+  const mutationFn = ({ name, input }: { name: OpName; input: unknown }) =>
+    opWithEvents(name, input as never);
+  const mutation = useMutation({ mutationFn });
   const { mutateAsync } = mutation;
+  // An inline edit fails at once when offline instead of waiting for the
+  // connection: the editor then offers to discard it, and nothing discarded
+  // may be sent later.
+  const { mutateAsync: sendNow } = useMutation({
+    mutationFn,
+    networkMode: "always",
+  });
 
   return useMemo(() => {
     const refresh = (num?: number) => {
@@ -114,10 +120,11 @@ export function useTaskActions() {
       const events: string[] = [];
       let failed = false;
       try {
-        const result = await mutateAsync({ name, input });
+        const send = inline ? sendNow : mutateAsync;
+        const result = await send({ name, input });
         events.push(...result.events);
         for (const step of chain) {
-          const result = await mutateAsync(step);
+          const result = await send(step);
           events.push(...result.events);
         }
         return result.data;
@@ -383,7 +390,7 @@ export function useTaskActions() {
         else toast(t("webTasks.nothingToUndo"));
       },
     };
-  }, [client, language, me.handle, mutateAsync, t]);
+  }, [client, language, me.handle, mutateAsync, sendNow, t]);
 }
 
 export type TaskActions = ReturnType<typeof useTaskActions>;

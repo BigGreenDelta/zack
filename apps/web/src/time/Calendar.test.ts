@@ -24,6 +24,11 @@ describe("untilNow", () => {
     );
   });
 
+  it("works in whole minutes, like the line it fills: 30 s after 14:00 gives nothing yet", () => {
+    const range = untilNow(day, 14 * hour, 15 * hour, 14 * hour + 30_000);
+    expect(range.start).toBeGreaterThanOrEqual(range.end);
+  });
+
   it("gives nothing for a start after now", () => {
     const later = untilNow(day, 14.5 * hour, 15.5 * hour, 14 * hour);
     expect(later.start).toBeGreaterThanOrEqual(later.end);
@@ -70,6 +75,20 @@ describe("fitMove", () => {
     expect(
       fitMove({ start: 9.5 * hour, end: 11.5 * hour }, day, 10 * hour),
     ).toEqual({ start: 8 * hour, end: 10 * hour });
+  });
+
+  it("keeps a move on the day it was dropped on", () => {
+    // Two hours dropped at 23:00 on a past day end at midnight, not at 01:00.
+    expect(
+      fitMove({ start: 23 * hour, end: 25 * hour }, day, 40 * hour),
+    ).toEqual({ start: 22 * hour, end: 24 * hour });
+  });
+
+  it("refuses a drop on a day that has not begun", () => {
+    const tomorrow = { ...day, start: 24 * hour, end: 48 * hour };
+    expect(
+      fitMove({ start: 33 * hour, end: 34 * hour }, tomorrow, 18 * hour),
+    ).toBeNull();
   });
 
   it("refuses a move that does not fit on its day before now", () => {
