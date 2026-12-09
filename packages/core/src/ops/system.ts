@@ -87,7 +87,12 @@ import { sweepIdeas } from "./ideas.ts";
 import { keyFacts, touchesKeys } from "./key-history.ts";
 import { expireKeyLeases } from "./keys.ts";
 import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
-import { buildPrimeBrief, searchMemory, syncDocLinks } from "./memory-core.ts";
+import {
+  buildPrimeBrief,
+  docEffectiveOwnerId,
+  searchMemory,
+  syncDocLinks,
+} from "./memory-core.ts";
 import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
@@ -1136,6 +1141,29 @@ const revert = defineOp({
         if (page && !(page.draft && page.createdBy === ctx.actor.id))
           forbidden(
             "Only a human can revert changes to a published page. Propose the old text with doc.update instead.",
+          );
+      }
+    // An agent's change to a published page is taken back by the person the
+    // page belongs to or a workspace owner, not by any colleague.
+    if (
+      ctx.actor.kind === "human" &&
+      author === "agent" &&
+      ctx.actor.role !== "owner"
+    )
+      for (const change of event.changes) {
+        if (change.entity !== "doc") continue;
+        const [page] = await ctx.db
+          .select()
+          .from(s.doc)
+          .where(eq(s.doc.id, change.id));
+        if (
+          page &&
+          !page.draft &&
+          (await docEffectiveOwnerId(ctx, page)) !== ctx.actor.id
+        )
+          forbidden(
+            "Only the page's owner or a workspace owner takes back an agent's change.",
+            "Tell the page's owner, or reply on the change in the inbox.",
           );
       }
     if (

@@ -8,6 +8,7 @@ import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import {
+  digestLineWaits,
   groupBursts,
   inboxCardKey,
   inboxCards,
@@ -454,9 +455,7 @@ export async function listInbox(
         {
           ...row,
           record: row.role === "record",
-          digestOpen: row.digestLines?.some(
-            (line) => !line.resolved && line.kind !== "more",
-          ),
+          digestOpen: row.digestLines?.some(digestLineWaits),
         },
         row.requestId ? requests.get(row.requestId) : undefined,
         ctx.actor.id,

@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { errorText, op, opKey } from "../lib/api";
 import { shellQueries } from "../shell/data";
+import { useOpenTask } from "../shell/shell-state";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { IconCheck, IconWiki } from "../ui/icons";
@@ -20,6 +21,8 @@ const lineBadge: Record<
   stale_doc: { label: "Stimmt das noch?", tone: "warn" },
   dormant_project: { label: "Ruhend", tone: "default" },
   lint: { label: "Hinweis", tone: "default" },
+  task_duplicates: { label: "Doppelt?", tone: "warn" },
+  fact_flag: { label: "Nicht belegt", tone: "warn" },
   more: { label: "Später", tone: "default" },
 };
 
@@ -44,8 +47,37 @@ function formatBerlinDay(day: string | null) {
  * lines that each link to their page or project, with one quiet action where
  * the line can be settled in place. The stack's "Erledigt" clears the card.
  */
+/** A nightly correction in full: passage, replacement and the source's words. */
+function Correction({
+  correction,
+}: {
+  correction: NonNullable<DigestLine["correction"]>;
+}) {
+  return (
+    <dl className="mt-2 flex w-full flex-col gap-1.5 text-[13.5px] leading-snug break-words whitespace-pre-wrap">
+      <div>
+        <dt className="text-meta text-text-3">Steht im Stand</dt>
+        <dd className="text-text-2 line-through decoration-text-3/60">
+          {correction.passage}
+        </dd>
+      </div>
+      <div>
+        <dt className="text-meta text-text-3">Wird zu</dt>
+        <dd className="text-text">{correction.replacement}</dd>
+      </div>
+      <div>
+        <dt className="text-meta text-text-3">Laut {correction.label}</dt>
+        <dd className="border-l-2 border-line pl-2 text-text-2">
+          „{correction.quote}“
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
 export function DigestBody({ item }: { item: InboxItem }) {
   const client = useQueryClient();
+  const openTask = useOpenTask();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [doneIds, setDoneIds] = useState<Record<string, string>>({});
 
@@ -101,7 +133,9 @@ export function DigestBody({ item }: { item: InboxItem }) {
             if (line.kind === "more")
               return (
                 <li key={line.id} className="py-3 text-meta text-text-2">
-                  {line.label}
+                  <Link to="/wiki" className="hover-fine:underline">
+                    {line.label}
+                  </Link>
                 </li>
               );
             const resolved = line.resolved || Boolean(doneIds[line.id]);
@@ -125,6 +159,16 @@ export function DigestBody({ item }: { item: InboxItem }) {
                       >
                         {line.label}
                       </Link>
+                    ) : line.kind === "task_duplicates" ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openTask(Number(line.ref.replace(/^Z-/, "")))
+                        }
+                        className="text-left hover-fine:underline"
+                      >
+                        {line.label}
+                      </button>
                     ) : (
                       <Link
                         to="/wiki/$slug"
@@ -133,6 +177,9 @@ export function DigestBody({ item }: { item: InboxItem }) {
                       >
                         {line.label}
                       </Link>
+                    )}
+                    {line.correction && (
+                      <Correction correction={line.correction} />
                     )}
                   </div>
                 </div>
@@ -177,16 +224,40 @@ export function DigestBody({ item }: { item: InboxItem }) {
                         Stimmt noch
                       </Button>
                     )}
-                    {(line.kind === "doc_suggestion" ||
+                    {line.correction && (
+                      // One click, only where the whole change is shown.
+                      <Button
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runLine(
+                            line.id,
+                            () => op("suggestion.apply", { id: line.actionId }),
+                            "Übernommen",
+                          )
+                        }
+                      >
+                        Übernehmen
+                      </Button>
+                    )}
+                    {((line.kind === "doc_suggestion" && !line.correction) ||
                       line.kind === "doc_draft" ||
+                      line.kind === "fact_flag" ||
                       line.kind === "lint") && (
                       // The change is decided on the page, where it is shown.
                       <Link
                         to="/wiki/$slug"
                         params={{ slug: line.ref }}
+                        hash={
+                          line.kind === "doc_suggestion"
+                            ? "vorschlaege"
+                            : undefined
+                        }
                         className="inline-flex h-8 items-center rounded-full px-2.5 text-meta font-medium text-strom hover-fine:bg-fill-2"
                       >
-                        {line.kind === "lint" ? "Prüfen" : "Ansehen"}
+                        {line.kind === "lint" || line.kind === "fact_flag"
+                          ? "Prüfen"
+                          : "Ansehen"}
                       </Link>
                     )}
                   </div>
