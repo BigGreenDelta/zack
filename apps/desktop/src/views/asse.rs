@@ -10,19 +10,11 @@ use crate::{
         },
     },
 };
-use rune::{Key, KeyEvent, ScrollSpec};
+use rune::ScrollSpec;
 use serde_json::json;
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-
-pub const SHORTCUTS: &[(&str, &str)] = &[
-    ("G S", "Asse öffnen"),
-    ("1–6", "Reiter in Asse wechseln"),
-    ("+ / − / 0", "Karte vergrößern, verkleinern, einpassen"),
-    ("← ↑ → ↓", "Karte verschieben"),
-];
 
 pub const ASSE_META: &str =
     "Was ihr schon habt: Produkte, Kontakte, Hebel und Erfolge, und wie sie zusammenhängen.";
@@ -35,8 +27,6 @@ pub enum Tab {
     Kontakte,
     Hebel,
     Erfolge,
-    Karte,
-    Routinen,
 }
 
 impl Tab {
@@ -47,8 +37,6 @@ impl Tab {
             Self::Kontakte => "kontakte",
             Self::Hebel => "hebel",
             Self::Erfolge => "erfolge",
-            Self::Karte => "karte",
-            Self::Routinen => "routinen",
         }
     }
 
@@ -59,8 +47,8 @@ impl Tab {
             "kontakte" => Self::Kontakte,
             "hebel" => Self::Hebel,
             "erfolge" => Self::Erfolge,
-            "karte" => Self::Karte,
-            "routinen" => Self::Routinen,
+            // The web dropped the map; an old link lands on the overview, as it does there.
+            "karte" | "matrix" => Self::Overview,
             _ => return None,
         })
     }
@@ -72,8 +60,6 @@ impl Tab {
             Self::Kontakte => "Kontakte",
             Self::Hebel => "Hebel",
             Self::Erfolge => "Erfolge",
-            Self::Karte => "Karte",
-            Self::Routinen => "Routinen",
         }
     }
 
@@ -90,8 +76,6 @@ impl Tab {
             }
             Self::Hebel => "Wege zu Reichweite oder Umsatz, nach Wert und Aufwand.",
             Self::Erfolge => "Belege, dass etwas funktioniert: Kunden, Zusagen, Zahlen, Lob.",
-            Self::Karte => "Wie Produkte, Kontakte, Hebel, Projekte und Ideen verbunden sind.",
-            Self::Routinen => "Aufgaben, die regelmäßig wiederkommen.",
         }
     }
 
@@ -104,14 +88,10 @@ impl Tab {
         }
     }
 
-    pub const VISIBLE: [Tab; 6] = [
-        Tab::Overview,
-        Tab::Produkte,
-        Tab::Kontakte,
-        Tab::Hebel,
-        Tab::Erfolge,
-        Tab::Karte,
-    ];
+    /// The views a person uses every day, as `asseTabs` in apps/web/src/shell/views.ts.
+    pub const TABS: [Tab; 3] = [Tab::Overview, Tab::Kontakte, Tab::Erfolge];
+    /// The views behind "Mehr Ansichten", as `asseMoreViews`.
+    pub const MORE: [Tab; 2] = [Tab::Produkte, Tab::Hebel];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -386,14 +366,10 @@ pub struct Asse {
     pub(super) metric_form: Option<MetricForm>,
     pub(super) expanded_metrics: BTreeSet<String>,
 
-    // Map camera & selection
-    pub(super) map_pan: [f32; 2],
-    pub(super) map_zoom: f32,
-    pub(super) map_fitted: bool,
-    pub(super) map_selected: Option<String>,
-    pub(super) map_connect_from: Option<String>,
-    pub(super) map_drag_origin: Option<[f32; 2]>,
-    pub(super) map_viewport_w: Cell<f32>,
+    /// The "Mehr Ansichten" menu under the view switch is open.
+    pub(super) more_open: bool,
+    /// Heute shows the routines instead of the day's tasks (the web's `/?routinen=true`).
+    pub heute_routines: bool,
 
     // Wins filters & capture modal
     pub(super) win_kind_filter: Option<String>,
@@ -444,13 +420,8 @@ impl Default for Asse {
             editing: None,
             metric_form: None,
             expanded_metrics: BTreeSet::new(),
-            map_pan: [0.0, 0.0],
-            map_zoom: 1.0,
-            map_fitted: false,
-            map_selected: None,
-            map_connect_from: None,
-            map_drag_origin: None,
-            map_viewport_w: Cell::new(800.0),
+            more_open: false,
+            heute_routines: false,
             win_kind_filter: None,
             win_of_filter: None,
             win_focus: None,
@@ -533,20 +504,14 @@ impl State {
     }
 
     pub fn load_asse_active(&mut self) {
+        if !self.area_on("asse") {
+            return;
+        }
         self.load(Page::Asse(AssePage::Map));
         match self.asse.tab {
             Tab::Overview => self.load(Page::Asse(AssePage::Overview)),
             Tab::Produkte | Tab::Kontakte | Tab::Hebel => self.load_asse_list(),
             Tab::Erfolge => self.load_asse_wins(),
-            Tab::Karte => {}
-            Tab::Routinen => {
-                self.load(Page::Asse(AssePage::Routines(None)));
-                self.load(Page::Asse(AssePage::List {
-                    kind: "hebel".into(),
-                    status: None,
-                    query: None,
-                }));
-            }
         }
         if let Some(id) = self.asse.detail_id.clone() {
             self.load(Page::Asse(AssePage::Detail(id.clone())));
@@ -559,7 +524,7 @@ impl State {
         if self.asse.expanded_runs.is_empty() {
             return;
         }
-        let ids: Vec<String> = if self.asse.tab == Tab::Routinen {
+        let ids: Vec<String> = if self.heute_routines_shown() {
             self.asse.expanded_runs.iter().cloned().collect()
         } else if self.asse.detail_id.is_some() {
             match self.asse.detail_routines.as_ref().and_then(|r| r.as_ref().ok()) {
@@ -603,6 +568,38 @@ impl State {
         }
     }
 
+    /// Heute with its routines (the web's `/?routinen=true`). Routines are not part of the
+    /// Asse area: they stay when it is off, only the lever to file them under goes.
+    pub fn show_heute_routines(&mut self, tx: &mut Tx) {
+        if self.model.screen != Screen::Today {
+            self.show(Screen::Today, tx);
+        }
+        self.close_asse_overlays();
+        self.asse.heute_routines = true;
+        self.load_heute_routines();
+    }
+
+    /// Back to the day's tasks ("Zu Heute").
+    pub fn hide_heute_routines(&mut self) {
+        self.asse.heute_routines = false;
+        self.asse.routine_form = None;
+    }
+
+    pub fn heute_routines_shown(&self) -> bool {
+        self.model.screen == Screen::Today && self.asse.heute_routines
+    }
+
+    pub fn load_heute_routines(&mut self) {
+        if !self.heute_routines_shown() {
+            return;
+        }
+        self.load(Page::Asse(AssePage::Routines(None)));
+        if self.area_on("asse") {
+            self.load(Page::Asse(AssePage::List { kind: "hebel".into(), status: None, query: None }));
+        }
+        self.refresh_expanded_routine_runs();
+    }
+
     pub fn show_asse_tab(&mut self, tab: Tab, tx: &mut Tx) {
         let changed = self.asse.tab != tab;
         self.asse.tab = tab;
@@ -619,10 +616,8 @@ impl State {
             self.asse.routine_form = None;
             self.asse.win_focus = None;
             self.asse.pending_win_scroll = None;
-            if tab == Tab::Karte {
-                self.asse.map_fitted = false;
-            }
         }
+        self.asse.more_open = false;
         self.load_asse_active();
         tx.scroll_to_instant("asse-scroll", 0.0, 0.0);
     }
@@ -634,6 +629,9 @@ impl State {
         win_id: Option<String>,
         tx: &mut Tx,
     ) {
+        if !self.area_on("asse") {
+            return;
+        }
         self.show(Screen::Asse, tx);
         if let Some(tab) = tab {
             self.show_asse_tab(tab, tx);
@@ -781,7 +779,6 @@ impl State {
             error: None,
         });
         self.asse.pick = None;
-        self.asse.map_connect_from = None;
         if self.asse.map.is_none() {
             self.load(Page::Asse(AssePage::Map));
         }
@@ -798,7 +795,7 @@ impl State {
         self.asse.metric_form = None;
         self.asse.routine_form = None;
         self.asse.inline_add = None;
-        self.asse.map_connect_from = None;
+        self.asse.more_open = false;
     }
 
     pub fn back_asse_modal(&mut self, tx: &mut Tx) -> bool {
@@ -841,7 +838,7 @@ impl State {
             tx.blur();
             return true;
         }
-        if self.asse.map_connect_from.take().is_some() {
+        if std::mem::take(&mut self.asse.more_open) {
             return true;
         }
         false
@@ -1127,66 +1124,6 @@ impl State {
         }
     }
 
-    pub fn asse_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.model.screen != Screen::Asse
-            || self.asse_overlay_open()
-            || self.asse.inline_add.is_some()
-            || self.asse.routine_form.is_some()
-            || tx.text_focused()
-            || event.mods.ctrl
-            || event.mods.cmd
-            || event.mods.logo
-            || event.mods.alt
-        {
-            return false;
-        }
-        let letter =
-            |c: char| matches!(&event.key, Key::Text(s) if s.eq_ignore_ascii_case(&c.to_string()));
-        if !event.mods.shift {
-            for (idx, tab) in Tab::VISIBLE.into_iter().enumerate() {
-                if letter(char::from(b'1' + idx as u8)) {
-                    self.show_asse_tab(tab, tx);
-                    return true;
-                }
-            }
-        }
-        if self.asse.tab == Tab::Karte {
-            if letter('+') || letter('=') {
-                self.asse_map_zoom_step(1);
-                return true;
-            }
-            if letter('-') {
-                self.asse_map_zoom_step(-1);
-                return true;
-            }
-            if letter('0') {
-                self.asse_map_fit();
-                return true;
-            }
-            let step = 48.0;
-            match event.key {
-                Key::Left => {
-                    self.asse_map_pan(step, 0.0);
-                    return true;
-                }
-                Key::Right => {
-                    self.asse_map_pan(-step, 0.0);
-                    return true;
-                }
-                Key::Up => {
-                    self.asse_map_pan(0.0, step);
-                    return true;
-                }
-                Key::Down => {
-                    self.asse_map_pan(0.0, -step);
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
     pub(super) fn submit_inline_asset(&mut self, tx: &mut Tx) {
         let Some(kind) = self.asse.tab.kind() else {
             return;
@@ -1470,48 +1407,19 @@ pub(super) fn node_title(map: Option<&Result<PortfolioMap>>, target: Option<&str
 pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
     let win_w = cx.window_size().0;
     let wide = win_w >= 1060.0;
-    let active_tab = if state.asse.tab == Tab::Routinen {
-        Tab::Hebel
-    } else {
-        state.asse.tab
-    };
     let show_capture = matches!(state.asse.tab, Tab::Overview | Tab::Erfolge);
     let header_action = show_capture.then(|| {
         primary(state, "asse-capture-win", "Erfolg festhalten", 164.0, |s, tx| {
             s.open_win_capture(None, None, tx);
         })
     });
-    let mut tabs = row()
-        .key("asse-tabs")
-        .role("tablist")
-        .w_full()
-        .gap(5.0)
-        .flex_wrap();
-    for tab in Tab::VISIBLE {
-        let active = active_tab == tab;
-        tabs = tabs.child(
-            super::projects::selected_button(
-                ghost(
-                    &format!("asse-tab-{}", tab.key()),
-                    tab.label(),
-                    None,
-                    move |s, tx| s.show_asse_tab(tab, tx),
-                )
-                .role("tab")
-                .help(tab.hint()),
-                active,
-            ),
-        );
-    }
-
+    let tabs = view_switch(state);
     let content = match state.asse.tab {
         Tab::Overview => overview_view(state, wide),
         Tab::Produkte => assets_list_view(state, "produkt", wide),
         Tab::Kontakte => assets_list_view(state, "kontakt", wide),
         Tab::Hebel => assets_list_view(state, "hebel", wide),
         Tab::Erfolge => super::asse_wins::wall_view(state, wide),
-        Tab::Karte => super::asse_map::map_view(state, win_w),
-        Tab::Routinen => super::asse_routines::page_view(state, wide),
     };
 
     super::pages::page(
@@ -1525,6 +1433,39 @@ pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
             .child(col().w_full().pb(14.0).child(tabs))
             .child(super::pages::scroller("asse-scroll").gap(18.0).child(content)),
     )
+}
+
+/// The web's `ViewSwitcher`: the everyday views as segments, the rare ones (Produkte, Hebel)
+/// behind one "Mehr Ansichten" segment at the end. When one of those is open, that segment
+/// shows its name and is lit, so the person always knows where they are.
+fn view_switch(state: &State) -> El {
+    let segment = |tab: Tab, active: bool| {
+        super::projects::selected_button(
+            ghost(&format!("asse-tab-{}", tab.key()), tab.label(), None, move |s, tx| s.show_asse_tab(tab, tx))
+                .role("tab")
+                .help(tab.hint()),
+            active,
+        )
+    };
+    let mut tabs = row().key("asse-tabs").role("tablist").w_full().gap(5.0).flex_wrap();
+    for tab in Tab::TABS {
+        tabs = tabs.child(segment(tab, state.asse.tab == tab));
+    }
+    let toggle = |s: &mut State, _: &mut Tx| s.asse.more_open = !s.asse.more_open;
+    let more = match Tab::MORE.into_iter().find(|tab| *tab == state.asse.tab) {
+        Some(open) => super::projects::selected_button(
+            ghost("asse-tab-more", open.label(), Some(&icons::MORE), toggle).help("Mehr Ansichten"),
+            true,
+        ),
+        None => round("asse-tab-more", "Mehr Ansichten", &icons::MORE, toggle),
+    };
+    tabs = tabs.child(more);
+    if state.asse.more_open {
+        for tab in Tab::MORE.into_iter().filter(|tab| *tab != state.asse.tab) {
+            tabs = tabs.child(segment(tab, false));
+        }
+    }
+    tabs
 }
 
 // ============================================================================
@@ -1684,13 +1625,23 @@ fn overview_view(state: &State, wide: bool) -> El {
                 .child(col().px(6.0).pb(2.0).child(asset_label("produkt", Some(status))));
             for product in group {
                 let id = product.id.clone();
+                // A product that is a project has one truth: the project's page and its Stand.
+                // The row leads there, as on the web.
+                let project = product.project.as_deref().and_then(|slug| {
+                    state.model.data.as_ref()?.projects.iter().find(|p| p.slug == slug)
+                });
+                let line = project
+                    .and_then(|p| p.status_text.as_deref())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or(&product.summary);
+                let slug = project.map(|p| p.slug.clone());
                 let mut left = col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
                     .child(label(&product.title, TITLE, text_1()).wrap());
-                if !product.summary.is_empty() {
-                    left = left.child(label(&product.summary, META, text_2()).wrap());
+                if !line.is_empty() {
+                    left = left.child(label(line, META, text_2()).wrap());
                 }
                 let right = product.latest.as_ref().map(|m| {
                     let mut val_row = row()
@@ -1729,7 +1680,10 @@ fn overview_view(state: &State, wide: bool) -> El {
                         .hover_fill(fill_1())
                         .press_scale(0.99)
                         .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                        .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
+                        .on_press_tx(move |s: &mut State, tx| match &slug {
+                            Some(slug) => s.show_project(slug, tx),
+                            None => s.open_asset_detail(id.clone(), tx),
+                        })
                         .child(left)
                         .children(right),
                 );
@@ -1746,9 +1700,7 @@ fn overview_view(state: &State, wide: bool) -> El {
         .gap(12.0)
         .child(heading(
             "Was regelmäßig läuft",
-            Some(text_link("asse-ov-routines", "Routinen", |s, tx| {
-                s.show_asse_tab(Tab::Routinen, tx);
-            })),
+            Some(text_link("asse-ov-routines", "Routinen", |s, tx| s.show_heute_routines(tx))),
         ));
     if data.routines.is_empty() {
         routines_sec = routines_sec.child(empty_tile(
@@ -1757,7 +1709,7 @@ fn overview_view(state: &State, wide: bool) -> El {
             Some(text_link(
                 "asse-ov-first-routine",
                 "Routine anlegen",
-                |s, tx| s.show_asse_tab(Tab::Routinen, tx),
+                |s, tx| s.show_heute_routines(tx),
             )),
         ));
     } else {
@@ -2016,7 +1968,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 "asse-open-routinen",
                 "Routinen",
                 Some(&icons::CLOCK),
-                |s, tx| s.show_asse_tab(Tab::Routinen, tx),
+                |s, tx| s.show_heute_routines(tx),
             ));
         tools = tools.child(lever_tools);
     }
@@ -2477,7 +2429,6 @@ pub fn project_assets_view(state: &State, slug: &str) -> Option<El> {
 
 pub fn task_routine_link(task: &Task) -> Option<El> {
     let routine = task.routine.as_ref()?;
-    let asset_id = routine.asset_id.clone();
     let caption = format!("Aus Routine {}", routine.title);
     Some(
         row()
@@ -2493,13 +2444,10 @@ pub fn task_routine_link(task: &Task) -> Option<El> {
             .radius(8.0)
             .hover_fill(fill_1())
             .focus_ring(2.0, 2.0, strom().alpha(0.7))
-            .on_press_tx(move |s: &mut State, tx| {
+            // As on the web, a task's routine opens the routines under Heute.
+            .on_press_tx(|s: &mut State, tx| {
                 s.panel = None;
-                if let Some(id) = asset_id.clone() {
-                    s.open_asse_deep(Some(Tab::Hebel), Some(id), None, tx);
-                } else {
-                    s.open_asse_deep(Some(Tab::Routinen), None, None, tx);
-                }
+                s.show_heute_routines(tx);
             })
             .child(icon(&icons::CLOCK, 13.0, text_2()))
             .child(label(caption, META, text_2()).wrap()),
@@ -2518,7 +2466,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
         out.push(super::asse_detail::sheet(state, look, insets, width));
     }
     if state.asse.connect.is_some() {
-        out.push(super::asse_map::connect_dialog(state, look));
+        out.push(super::asse_connections::connect_dialog(state, look));
     }
     out
 }
@@ -2820,16 +2768,8 @@ pub fn scene_erfolge(state: &mut State) {
     state.show_asse_tab(Tab::Erfolge, tx);
 }
 
-pub fn scene_karte(state: &mut State) {
-    let tx = &mut Tx::default();
-    state.show(Screen::Asse, tx);
-    state.show_asse_tab(Tab::Karte, tx);
-}
-
 pub fn scene_routinen(state: &mut State) {
-    let tx = &mut Tx::default();
-    state.show(Screen::Asse, tx);
-    state.show_asse_tab(Tab::Routinen, tx);
+    state.show_heute_routines(&mut Tx::default());
 }
 
 pub fn scene_detail(state: &mut State) {
@@ -2872,10 +2812,13 @@ mod tests {
     fn parses_asse_deep_links() {
         use crate::desktop::{Target, parse_link};
         assert_eq!(parse_link("zack://asse"), Some(Target::Screen(Screen::Asse)));
+        // The web has no map any more; an old link lands on the overview.
         assert_eq!(
             parse_link("zack://asse/karte"),
-            Some(Target::Asse { tab: Some(Tab::Karte), asset: None, win: None })
+            Some(Target::Asse { tab: Some(Tab::Overview), asset: None, win: None })
         );
+        assert_eq!(parse_link("zack://asse/routinen"), Some(Target::Routines));
+        assert_eq!(parse_link("zack://heute/routinen"), Some(Target::Routines));
         assert_eq!(
             parse_link("zack://asse/ass/11111111-1111-4111-8111-000000000001"),
             Some(Target::Asse {
@@ -2913,10 +2856,10 @@ mod tests {
             .filter(|(k, _)| *k == "G S")
             .map(|(_, desc)| *desc)
             .collect();
-        assert_eq!(gs_entries, vec!["Asse öffnen"]);
-        state.show_asse_tab(Tab::Karte, &mut tx);
-        assert_eq!(state.asse.tab, Tab::Karte);
-        assert_eq!(state.asse_path(), "/asse?tab=karte");
+        assert_eq!(gs_entries, vec!["Asse"]);
+        state.show_asse_tab(Tab::Hebel, &mut tx);
+        assert_eq!(state.asse.tab, Tab::Hebel);
+        assert_eq!(state.asse_path(), "/asse?tab=hebel");
     }
 
     #[test]
@@ -3074,8 +3017,7 @@ mod tests {
         state.model.data = Some(snap.clone());
         state.mock = Some(mock);
         let mut tx = Tx::default();
-        state.show(Screen::Asse, &mut tx);
-        state.show_asse_tab(Tab::Routinen, &mut tx);
+        state.show_heute_routines(&mut tx);
 
         // Expand r-1 and inject a stale cached run list.
         state.asse.expanded_runs.insert("r-1".into());
@@ -3243,14 +3185,13 @@ mod tests {
         state.model.data = mock.snapshot().ok();
         state.mock = Some(mock);
         let mut tx = Tx::default();
-        state.show(Screen::Asse, &mut tx);
-        state.show_asse_tab(Tab::Routinen, &mut tx);
+        state.show_heute_routines(&mut tx);
 
         // r-weg was expanded, then deleted elsewhere.
         state.asse.expanded_runs.insert("r-1".into());
         state.asse.expanded_runs.insert("r-weg".into());
         state.asse.routine_runs.insert("r-weg".into(), Ok(Vec::new()));
-        state.load_asse_active();
+        state.load_heute_routines();
 
         assert!(!state.asse.expanded_runs.contains("r-weg"));
         assert!(!state.asse.routine_runs.contains_key("r-weg"), "no history request for a deleted routine");
@@ -3265,39 +3206,101 @@ mod tests {
         assert!(!state.asse.routine_runs.contains_key("r-weg"));
     }
 
-    #[test]
-    fn map_keyboard_pan_and_zoom_initialize_from_rendered_camera() {
+    fn mock_state() -> State {
         let mut state = State::new();
         let mut mock = crate::mock::Mock::new();
         state.model.data = mock.snapshot().ok();
         state.mock = Some(mock);
+        state
+    }
+
+    fn switch_area(state: &mut State, id: &str, enabled: bool) {
+        let data = state.model.data.as_mut().unwrap();
+        match data.areas.iter_mut().find(|area| area.id == id) {
+            Some(area) => area.enabled = enabled,
+            None => data.areas.push(crate::api::AreaSetting {
+                id: id.into(),
+                name: id.into(),
+                description: String::new(),
+                hides: String::new(),
+                enabled,
+            }),
+        }
+    }
+
+    #[test]
+    fn rare_views_sit_behind_more_and_light_it_when_open() {
+        let mut state = mock_state();
         let mut tx = Tx::default();
-
         state.show(Screen::Asse, &mut tx);
-        state.show_asse_tab(Tab::Karte, &mut tx);
-        assert!(!state.asse.map_fitted);
+        assert_eq!(Tab::TABS, [Tab::Overview, Tab::Kontakte, Tab::Erfolge]);
+        assert_eq!(Tab::MORE, [Tab::Produkte, Tab::Hebel]);
+        state.asse.more_open = true;
+        state.show_asse_tab(Tab::Produkte, &mut tx);
+        assert!(!state.asse.more_open, "choosing a view folds the menu");
+        state.asse.more_open = true;
+        assert!(state.back_asse(&mut tx), "Escape folds it too");
+        assert!(!state.asse.more_open);
+    }
 
-        // Simulate map_view recording a non-default rendered viewport width.
-        let vw = 920.0;
-        state.asse.map_viewport_w.set(vw);
-        let map = state.asse.map.as_ref().unwrap().as_ref().unwrap().clone();
-        let (fit_z, fit_pan) = super::asse_map::fitted_camera(&map, vw);
+    #[test]
+    fn routines_live_under_heute_and_navigation_returns_to_the_day() {
+        let mut state = mock_state();
+        let mut tx = Tx::default();
+        state.show(Screen::Asse, &mut tx);
+        state.show_heute_routines(&mut tx);
+        assert_eq!(state.model.screen, Screen::Today);
+        assert!(state.heute_routines_shown());
+        assert!(state.asse.routines.as_ref().is_some_and(Result::is_ok));
+        // G H (or the rail) opens Heute on the day's tasks, as the web's plain link does.
+        state.show(Screen::Today, &mut tx);
+        assert!(!state.heute_routines_shown());
+    }
 
-        // First keyboard pan must initialize from fit camera and move by 48px.
-        let left = KeyEvent { key: Key::Left, mods: Default::default() };
-        assert!(state.asse_key(&left, &mut tx));
-        assert!(state.asse.map_fitted);
-        assert!((state.asse.map_zoom - fit_z).abs() < 1e-4);
-        assert!((state.asse.map_pan[0] - (fit_pan[0] + 48.0)).abs() < 1e-3);
+    #[test]
+    fn routines_stay_when_asse_is_off_without_a_lever() {
+        let mut state = mock_state();
+        switch_area(&mut state, "asse", false);
+        let mut tx = Tx::default();
+        state.show_heute_routines(&mut tx);
+        assert!(state.heute_routines_shown());
+        assert!(state.asse.routines.as_ref().is_some_and(Result::is_ok));
+        assert!(state.asse.levers.is_empty(), "no lever list is asked for");
+        state.open_routine_form(None, None, &mut tx);
+        let form = state.asse.routine_form.as_mut().unwrap();
+        form.title.text = "Belege sammeln".into();
+        // A lever left in the form from before is not sent while the area is off.
+        form.asset_id = Some("11111111-1111-4111-8111-000000000008".into());
+        state.save_routine_form(&mut tx);
+        state.load_heute_routines();
+        let created = state.asse.routines.as_ref().unwrap().as_ref().unwrap().iter()
+            .find(|r| r.title == "Belege sammeln").cloned().expect("created");
+        assert!(created.asset_id.is_none());
+    }
 
-        // Reset to freshly-opened state; first keyboard zoom must step from fit_z, not 1.0.
-        state.asse.map_fitted = false;
-        state.asse.map_zoom = 1.0;
-        state.asse.map_pan = [0.0, 0.0];
-        let plus = KeyEvent { key: Key::Text("+".into()), mods: Default::default() };
-        assert!(state.asse_key(&plus, &mut tx));
-        assert!(state.asse.map_fitted);
-        assert!((state.asse.map_zoom - (fit_z * 1.18).clamp(0.28, 1.75)).abs() < 1e-4);
-        assert!(state.asse.map_pan[0].abs() > 0.1 || fit_pan[0].abs() <= 0.1);
+    #[test]
+    fn asse_switched_off_closes_every_door() {
+        let mut state = mock_state();
+        switch_area(&mut state, "asse", false);
+        let mut tx = Tx::default();
+        state.show(Screen::Today, &mut tx);
+        assert!(state.sequence_key('g', &mut tx));
+        state.sequence_key('s', &mut tx);
+        assert_eq!(state.model.screen, Screen::Today);
+        state.open_asse_deep(Some(Tab::Erfolge), Some("11111111-1111-4111-8111-000000000001".into()), None, &mut tx);
+        assert_eq!(state.model.screen, Screen::Today);
+        assert!(state.asse.detail_id.is_none());
+        assert!(state.asse.overview.is_none(), "no asset call is made");
+    }
+
+    #[test]
+    fn a_product_that_is_a_project_opens_the_project() {
+        let mut state = mock_state();
+        let mut tx = Tx::default();
+        state.show(Screen::Asse, &mut tx);
+        let data = state.asse.overview.as_ref().unwrap().as_ref().unwrap();
+        let product = data.products.iter().find(|p| p.project.is_some()).expect("a product with a project").clone();
+        let slug = product.project.clone().unwrap();
+        assert!(state.model.data.as_ref().unwrap().projects.iter().any(|p| p.slug == slug));
     }
 }

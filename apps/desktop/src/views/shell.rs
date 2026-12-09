@@ -15,6 +15,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
     for &(heading, items) in crate::shell::SHORTCUTS {
         if heading == "Wiki" && !state.area_on("wiki") { continue; }
         if heading == "Zeit" && !state.time_on() { continue; }
+        if heading == "Asse" && !state.area_on("asse") { continue; }
         let mut group = col()
             .key(format!("keys-{heading}"))
             .w_full()

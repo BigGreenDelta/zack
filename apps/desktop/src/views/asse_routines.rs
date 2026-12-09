@@ -10,7 +10,7 @@ use crate::api::{
 use serde_json::json;
 
 impl State {
-    fn open_routine_form(
+    pub(super) fn open_routine_form(
         &mut self,
         routine: Option<&Routine>,
         scoped_asset: Option<String>,
@@ -81,7 +81,7 @@ impl State {
             weekdays,
             error: None,
         });
-        if self.asse.levers.is_empty() {
+        if self.asse.levers.is_empty() && self.area_on("asse") {
             self.load(crate::api::Page::Asse(AssePage::List {
                 kind: "hebel".into(),
                 status: None,
@@ -91,7 +91,9 @@ impl State {
         tx.focus("asse-routine-title", true);
     }
 
-    fn save_routine_form(&mut self, tx: &mut Tx) {
+    pub(super) fn save_routine_form(&mut self, tx: &mut Tx) {
+        // With the Asse area off the lever is neither shown nor sent, so a routine keeps its own.
+        let asse = self.area_on("asse");
         let Some(form) = &mut self.asse.routine_form else {
             return;
         };
@@ -141,8 +143,10 @@ impl State {
             "time": time,
             "everyWeeks": weeks,
             "weekdays": chosen,
-            "assetId": asset_id,
         });
+        if asse {
+            payload["assetId"] = json!(asset_id);
+        }
         let edit = if let Some(id) = &form.id {
             payload["id"] = json!(id);
             AsseEdit::UpdateRoutine(payload)
@@ -165,18 +169,9 @@ fn valid_hhmm(s: &str) -> bool {
     matches!((h.parse::<u8>(), m.parse::<u8>()), (Ok(0..=23), Ok(0..=59)))
 }
 
+/// Every routine, under Heute.
 pub fn page_view(state: &State, wide: bool) -> El {
-    col()
-        .key("asse-routinen-page")
-        .w_full()
-        .gap(14.0)
-        .child(row().child(ghost(
-            "asse-routinen-back",
-            "← Hebel",
-            None,
-            |s, tx| s.show_asse_tab(Tab::Hebel, tx),
-        )))
-        .child(section_view(state, None, wide))
+    col().key("asse-routinen-page").w_full().gap(14.0).child(section_view(state, None, wide))
 }
 
 pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
@@ -649,7 +644,7 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                     AssePick::RoutineWeight,
                 )),
         );
-    if form.scoped_asset.is_none() {
+    if form.scoped_asset.is_none() && state.area_on("asse") {
         row2 = row2.child(
             col()
                 .grow(1.0)

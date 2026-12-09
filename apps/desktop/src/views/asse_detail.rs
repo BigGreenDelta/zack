@@ -445,7 +445,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
             .wrap(),
         );
     } else {
-        conn_sec = conn_sec.child(super::asse_map::connection_list(
+        conn_sec = conn_sec.child(super::asse_connections::connection_list(
             state,
             &asset.links,
             Some(&own_ref),

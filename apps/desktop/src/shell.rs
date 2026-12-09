@@ -90,7 +90,12 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             ("G Z", "Zeit"),
         ],
     ),
-    ("Asse", crate::views::asse::SHORTCUTS),
+    (
+        "Asse",
+        &[
+            ("G S", "Asse"),
+        ],
+    ),
 ];
 
 #[derive(Default)]
