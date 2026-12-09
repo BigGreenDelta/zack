@@ -122,6 +122,16 @@ impl Edit {
             Self::Extend(task) => (task.num, "Verlängert".into()),
             Self::Restore(task, _) => (task.num, "Zurückgeholt".into()),
             Self::Request(edit) if edit.reply.undoable() => return Some(edit.caption()),
+            Self::Clear(..) => return Some("Gesehen".into()),
+            Self::Drafts { approve, rows, .. } => {
+                let count = rows.len();
+                return Some(match (approve, count) {
+                    (true, 1) => "Entwurf übernommen".into(),
+                    (true, n) => format!("{n} Entwürfe übernommen"),
+                    (false, 1) => "Entwurf verworfen".into(),
+                    (false, n) => format!("{n} Entwürfe verworfen"),
+                });
+            }
             Self::Records(items) => {
                 return Some(if items.len() == 1 {
                     "1 Eintrag festgeschrieben".into()
