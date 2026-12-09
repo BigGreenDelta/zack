@@ -876,6 +876,7 @@ it("dispatches only the released same-owner handoff with its frozen instructions
     title: input.need,
     body: handover.id,
     assignee: agent.handle,
+    notDuplicateOf: [child, stopped.handoff?.workTaskNumber ?? child],
   });
   expect((await queue()).tasks.map((item) => item.num)).not.toContain(fake.num);
   await callOp(ctx(owner, 10), "agent.autonomy", { preset: "approval" });

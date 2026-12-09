@@ -55,7 +55,6 @@ describe("idempotency keys", () => {
         title: "Parallel retry",
         project: "retry",
         idempotencyKey: "call-1",
-        allowDuplicate: true,
       });
     const [first, second] = await Promise.all([call(), call()]);
     expect(second.num).toBe(first.num);
@@ -63,10 +62,15 @@ describe("idempotency keys", () => {
   });
 
   it("scopes keys to the actor and to one day, and takes them from the transport", async () => {
-    const create = (actor: Actor, now: Date, title: string) =>
+    const create = (
+      actor: Actor,
+      now: Date,
+      title: string,
+      notDuplicateOf?: number[],
+    ) =>
       callOp(context(actor, now, { idempotencyKey: "shared" }), "task.create", {
         title,
-        allowDuplicate: true,
+        notDuplicateOf,
       });
     const first = await create(owner, start, "Keyed by header");
     // A retry repeats the same request and gets the first result.
@@ -81,7 +85,7 @@ describe("idempotency keys", () => {
       message: expect.stringContaining("different input"),
     });
     // Another actor's identical key is theirs alone.
-    const other = await create(agent, start, "Keyed by header");
+    const other = await create(agent, start, "Keyed by header", [first.num]);
     expect(other.num).not.toBe(first.num);
     // After a day the key is free again.
     const later = await create(owner, hours(25), "Keyed by header");
@@ -153,24 +157,32 @@ describe("duplicate check for agents", () => {
     expect(again).toMatchObject({
       num: first.num,
       duplicate: true,
-      notice: expect.stringContaining("allowDuplicate"),
+      notice: expect.stringContaining(`notDuplicateOf: [${first.num}]`),
     });
-    // The same title in another place is a different task.
+    // Without a project, open work in every project is compared: the agent
+    // names what it checked to file the same title elsewhere.
+    await expect(
+      callOp(context(agent), "task.create", {
+        title: "Fix the login redirect",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
     const elsewhere = await callOp(context(agent), "task.create", {
       title: "Fix the login redirect",
+      notDuplicateOf: [first.num],
     });
     expect(elsewhere.num).not.toBe(first.num);
     // Unassigned work without a project is compared with unassigned work.
     const loose = await callOp(context(agent), "task.create", {
       title: "Fix the login redirect",
       assignee: null,
+      notDuplicateOf: [first.num, `Z-${elsewhere.num}`],
     });
     expect(loose.num).not.toBe(elsewhere.num);
-    // Asked for explicitly, an agent gets another one.
+    // Named as checked, an agent gets another one.
     const another = await callOp(context(agent), "task.create", {
       title: "Fix the login redirect",
       project: "retry",
-      allowDuplicate: true,
+      notDuplicateOf: [first.num, elsewhere.num, loose.num],
     });
     expect(another.num).not.toBe(first.num);
     expect("duplicate" in another).toBe(false);

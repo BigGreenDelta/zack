@@ -48,12 +48,14 @@ export function findStandingBlock(text: string) {
   } as const;
 }
 
+/** An agent's manual, unless the prime was scoped and carries a brief. */
 export function manualText(value: unknown): string | undefined {
   if (
     value &&
     typeof value === "object" &&
     "manual" in value &&
-    typeof value.manual === "string"
+    typeof value.manual === "string" &&
+    !("brief" in value)
   )
     return value.manual;
 }

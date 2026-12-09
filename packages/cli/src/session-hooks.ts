@@ -1,17 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { chmod, mkdir, rename, rm, writeFile } from "./home-fs.ts";
 import { type SkillSetClient, skillSetClients } from "./skill-set.ts";
 
 /** Hard byte budget (<1.5 KiB) for the compact base rules + live prime headlines injected by the hook. */

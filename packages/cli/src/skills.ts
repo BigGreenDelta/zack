@@ -1,17 +1,9 @@
 import { createHash } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fetchApi } from "./client.ts";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "./home-fs.ts";
 
 const roots = {
   "claude-code": ".claude/skills",
