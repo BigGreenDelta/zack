@@ -1574,9 +1574,10 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
 // ============================================================================
 
 fn archive_view(state: &State, content_w: f32) -> El {
+    const TITLE_MIN_WIDTH: f32 = 180.0;
     const EVIDENCE_WIDTH: f32 = 116.0;
     const RATING_WIDTH: f32 = 124.0;
-    const TABLE_MIN_WIDTH: f32 = 750.0;
+    const TABLE_MIN_WIDTH: f32 = 790.0;
     let all = state.ideas.all_ideas();
     if all.is_empty() {
         return col()
@@ -1681,7 +1682,10 @@ fn archive_view(state: &State, content_w: f32) -> El {
             .center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], line())
             .child(sort_hdr("arch-sort-num", messages::desktop_ideas_id(), ArchiveSort::Num, 46.0))
-            .child(el().w(0.0).grow(1.0).min_w(140.0).px(6.0).child(label(messages::desktop_ideas_idea_and_decision(), EYEBROW, text_3())))
+            .child(el().w(0.0).grow(1.0).min_w(TITLE_MIN_WIDTH).px(6.0).child(
+                label(messages::desktop_ideas_idea_and_decision(), EYEBROW, text_3())
+                    .key("archive-title-heading"),
+            ))
             .child(sort_hdr("arch-sort-stage", messages::desktop_ideas_stage(), ArchiveSort::Stage, 96.0))
             .child(el().w(EVIDENCE_WIDTH).px(4.0).child(label(messages::desktop_ideas_evidence(), EYEBROW, text_3())))
             .child(sort_hdr("arch-sort-wert", messages::web_ideas_rating_initials(), ArchiveSort::Wert, RATING_WIDTH))
@@ -1699,7 +1703,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
         let mut title_col = col()
             .w(0.0)
             .grow(1.0)
-            .min_w(140.0)
+            .min_w(TITLE_MIN_WIDTH)
             .px(6.0)
             .gap(3.0)
             .child(label(&item.title, META_STRONG, text_1()).wrap());
