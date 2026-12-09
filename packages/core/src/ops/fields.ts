@@ -249,6 +249,7 @@ export async function notify(
         | "key_ended"
         | "doc_change"
         | "request"
+        | "meeting"
       >
     | "declined"
     | "unblocked"

@@ -44,9 +44,10 @@ import {
 import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
-import { publicSnapshot } from "../events.ts";
+import { meetingRecord, publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
 import { renderManual } from "../manual.ts";
+import { eventVisible } from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
 import { fieldLimits } from "../text-limits.ts";
 import {
@@ -278,6 +279,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
               visibleAreaEvents(areas),
               visiblePinEvent(ctx.actor.id),
               visibleRequestEvent(ctx),
+              eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
             ),
           )
           .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -322,6 +324,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                 visibleBallotEvent,
                 visiblePinEvent(ctx.actor.id),
                 visibleRequestEvent(ctx),
+                eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
               ),
             ),
           areas.ideas
@@ -829,6 +832,17 @@ const historyTextKeys = [
   "handle",
 ] as const;
 
+/**
+ * A meeting's records are not offered as a type filter: its history is
+ * found with entityId (the meeting, or one of its proposals), and only for
+ * its audience.
+ */
+const meetingRecords = areaEntities.meetings as readonly string[];
+const historyEntities = s.entity.enumValues.filter(
+  (entity) => !meetingRecords.includes(entity),
+) as [Entity, ...Entity[]];
+type Entity = (typeof s.entity.enumValues)[number];
+
 const historyList = defineOp({
   name: "history.list",
   summary: "Read the audit trail.",
@@ -850,7 +864,7 @@ const historyList = defineOp({
       .optional()
       .describe("Include events up to this date or timestamp."),
     task: taskRef.optional(),
-    entity: z.enum(s.entity.enumValues).optional(),
+    entity: z.enum(historyEntities).optional(),
     entityId: recordId.optional().describe("Entity UUID."),
     limit,
   }),
@@ -933,6 +947,7 @@ const historyList = defineOp({
             : undefined,
           visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
+          eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
           // Background AI (budget, models, notices with amounts) is the human
           // owner's: nobody else, not even the owner's agents, reads it.
           ctx.actor.kind === "human" && ctx.actor.role === "owner"
@@ -960,6 +975,7 @@ const historyList = defineOp({
                     and(
                       eq(cursor.id, before),
                       visibleRequestEvent(ctx, cursor.changes),
+                      eventVisible(ctx.actor.ownerId ?? ctx.actor.id, cursor),
                     ),
                   )})`
             : undefined,
@@ -1082,9 +1098,18 @@ const revert = defineOp({
           ne(s.event.op, primeCheckpoint),
           visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
+          eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
         ),
       );
     const { event, author } = found(row, "Event");
+    // A meeting has its own delete; its records are not undone one by one.
+    if (event.changes.some(meetingRecord))
+      validation(
+        "Ein Meeting wird nicht über den Verlauf rückgängig gemacht.",
+        "Delete the meeting with meeting.delete instead.",
+      );
+    // The reversal is read by whoever could read what it reverses.
+    ctx.audit.restrictTo(event.audience);
     // Approvals, access and disconnects belong to their owner on the Agents
     // page; history must not reopen or raise them.
     if (event.changes.some(({ entity }) => entity === "agent_connection"))

@@ -97,6 +97,11 @@ const tables = {
   ai_tier: s.aiTier,
   request: s.request,
   request_secret: s.requestSecret,
+  meeting: s.meeting,
+  meeting_connection: s.meetingConnection,
+  meeting_series: s.meetingSeries,
+  meeting_setting: s.meetingSetting,
+  meeting_proposal: s.meetingProposal,
   key_access: s.keyAccess,
   key_version: s.keyVersion,
   key_group: s.keyGroup,
@@ -173,6 +178,11 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     const { sealed: _sealed, ...rest } = row;
     return rest;
   }
+  // A sealed credential never enters the history.
+  if (entity === "meeting_connection") {
+    const { secret, ...rest } = row;
+    return { ...rest, secret: secret ? "[versiegelt]" : null };
+  }
   // A restored invitation must not revive its link: send it again instead.
   if (entity === "invitation") {
     const { tokenHash: _tokenHash, ...rest } = row;
@@ -196,6 +206,25 @@ const activityEntities = new Set<string>([
   "doc_entry",
   "doc_suggestion",
 ]);
+
+/** A meeting's own records, and records that name one (its source, its card). */
+export function meetingRecord(
+  change: Pick<s.Change, "entity" | "before" | "after">,
+) {
+  if (meetingEntities.has(change.entity)) return true;
+  const row = change.after ?? change.before;
+  const meta = row?.meta as Record<string, unknown> | undefined;
+  return (
+    typeof row?.meetingId === "string" || typeof meta?.meetingId === "string"
+  );
+}
+const meetingEntities = new Set<string>([
+  "meeting",
+  "meeting_proposal",
+  "meeting_series",
+]);
+const same = (a: string[] | null, b: string[] | null) =>
+  JSON.stringify(a) === JSON.stringify(b);
 
 export class Audit {
   private changes: s.Change[] = [];
@@ -233,8 +262,35 @@ export class Audit {
     >,
   ) {}
 
+  /**
+   * A second record of the same operation with its own audience, flushed by
+   * the caller (an accepted meeting proposal: the task for the workspace,
+   * the proposal for its owner). Its events join this operation's.
+   */
+  sibling() {
+    return new Audit(this.db, { ...this.identity });
+  }
+  adopt(other: Audit) {
+    this.eventIds.push(...other.eventIds);
+    this.events.push(...other.events);
+    for (const key of Object.keys(this.touched) as (keyof Audit["touched"])[])
+      for (const id of other.touched[key]) this.touched[key].add(id);
+  }
+
   markProposed() {
     this.identity.proposed = true;
+  }
+
+  /**
+   * Who may read this operation's history and live events, fixed now: null
+   * for the workspace, or the listed people. A write that touches a meeting's
+   * own records must say so (see meetings/visibility.ts).
+   */
+  audience?: string[] | null;
+  restrictTo(audience: string[] | null) {
+    if (this.audience !== undefined && !same(this.audience, audience))
+      throw new Error("One operation writes for one audience.");
+    this.audience = audience;
   }
 
   async insert<E extends Entity>(
@@ -305,6 +361,15 @@ export class Audit {
     } else this.remember(entity, before, null);
   }
 
+  /** Drops a field from this operation's not yet written history (privacy deletes). */
+  redact(entity: Entity, id: string, field: string) {
+    for (const change of this.changes) {
+      if (change.entity !== entity || change.id !== id) continue;
+      if (change.before) delete change.before[field];
+      if (change.after) delete change.after[field];
+    }
+  }
+
   private remember(
     entity: Entity,
     before: s.Snapshot | null,
@@ -345,6 +410,9 @@ export class Audit {
       : this.changes[0];
     if (!change || change.entity === "doc_version")
       throw new Error("Missing primary audit entity.");
+    if (this.audience === undefined && this.changes.some(meetingRecord))
+      throw new Error("A meeting's records need an audience.");
+    const audience = this.audience ?? null;
     const [record] = await this.db
       .insert(s.event)
       .values({
@@ -356,6 +424,7 @@ export class Audit {
         changes: this.changes,
         summary,
         revertsId,
+        audience,
       })
       .returning();
     await addressAgentChanges(this.db, record);
@@ -377,6 +446,7 @@ export class Audit {
       for (const item of wake) {
         const { taskId, runId } = item.after ?? item.before ?? {};
         this.events.push({
+          ...(audience ? { audience } : {}),
           entity: item === change ? record.entity : "request",
           id: item.id,
           op: record.op,
@@ -388,6 +458,7 @@ export class Audit {
       }
     }
     this.changes = [];
+    this.audience = undefined;
     return record;
   }
 
@@ -449,6 +520,10 @@ export class Audit {
       conflict("Credential delivery and expiry are irreversible.");
     if (entity === "push_subscription")
       conflict("Manage push devices through the push operations.");
+    if (entity === "meeting_connection")
+      conflict(
+        "Connect or disconnect with meeting.connect and meeting.disconnect.",
+      );
     const table: Identifiable = tables[entity];
     const columns = getTableColumns(table);
     const before = keepCurrentColumns(change.before, columns);

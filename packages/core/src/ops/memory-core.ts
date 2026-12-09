@@ -17,6 +17,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { digestLineWaits } from "../inbox-cards.ts";
+import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
@@ -1673,6 +1674,9 @@ export async function buildPrimeBrief(
             title: clip(taskRow.title, 120) ?? "",
             status: taskRow.status,
             body: clip(taskRow.body, 400),
+            ...((await fromMeeting(ctx.db, taskRow.id))
+              ? { reference: meetingReference }
+              : {}),
             blocker: clip(taskRow.blocker, 200),
             recentNotes: comments.map((c) => ({
               at: c.at.slice(0, 10),
