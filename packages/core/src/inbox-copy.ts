@@ -626,9 +626,7 @@ function requestBlockerText(
 function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
   const matches = (
     value: string | null,
-    code:
-      | NonNullable<RequestCopy["activity" | "fallback" | "answer"]>
-      | "recoveryBlocker",
+    code: NonNullable<RequestCopy["activity" | "fallback" | "answer"]>,
   ) =>
     value === t("en", `serverInbox.${code}`) ||
     value === t("de", `serverInbox.${code}`);
@@ -699,11 +697,7 @@ function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
       fallback && matches(row.question.fallback, fallback)
         ? fallback
         : undefined,
-    blocker:
-      blocker ||
-      (row.recoveryRunId && matches(row.question.blocker, "recoveryBlocker")
-        ? "recoveryBlocker"
-        : undefined),
+    blocker: blocker || undefined,
     answer,
   };
 }

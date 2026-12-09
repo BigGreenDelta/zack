@@ -127,13 +127,14 @@ export async function processVoice(ctx: OpContext, source: Source) {
       if (!text) throw new Error("Empty transcript.");
     } catch {
       const reason = "transcription_failed";
+      const message = voiceFailureText(reason, wsLanguage);
       await save(
         {
           status: "failed",
-          error: voiceFailureText(reason, "en"),
+          error: message,
           meta: { voiceFailure: reason },
         },
-        voiceFailureText(reason, wsLanguage),
+        message,
       );
       return;
     }
@@ -196,7 +197,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
     await save(
       {
         status: "failed",
-        error: voiceFailureText(reason, "en"),
+        error: message,
         meta: { voiceFailure: reason },
       },
       message,
