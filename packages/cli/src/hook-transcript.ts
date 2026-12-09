@@ -1,4 +1,5 @@
-import { open, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { open } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
 
 export type TranscriptEvent = {

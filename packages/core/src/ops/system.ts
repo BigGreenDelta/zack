@@ -17,6 +17,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { readAgentPage } from "../agent-page.ts";
 import {
   type AreaState,
   areaEntities,
@@ -24,7 +25,13 @@ import {
   namespaceArea,
   operationNamespaces,
 } from "../area-definitions.ts";
-import { assertAreaCanChange, readAreas, requireEnabled } from "../areas.ts";
+import {
+  assertAreaCanChange,
+  readAreas,
+  requireEnabled,
+  visibleManifest,
+} from "../areas.ts";
+import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
   requireRecordChange,
@@ -39,7 +46,8 @@ import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
-import { agentHabits, writingRules } from "../rules.ts";
+import { renderManual } from "../manual.ts";
+import { writingRules } from "../rules.ts";
 import {
   checkTimeChange,
   isTimeOwner,
@@ -54,7 +62,7 @@ import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { searchPortfolio } from "./assets.ts";
 import { listInbox } from "./collaboration.ts";
-import { defineOp, type RunContext } from "./define.ts";
+import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import {
   actorRef,
@@ -78,6 +86,7 @@ import { keyFacts, touchesKeys } from "./key-history.ts";
 import { expireKeyLeases } from "./keys.ts";
 import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
 import { buildPrimeBrief, searchMemory, syncDocLinks } from "./memory-core.ts";
+import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
@@ -164,304 +173,440 @@ const visibleBallotEvent = sql`(
 const visiblePinEvent = (actorId: string) => sql`(
   ${s.event.entity} <> 'doc_pin' or ${s.event.actorId} = ${actorId}
 )`;
-const prime = defineOp({
-  name: "prime",
-  summary: "Load my work, rules and an optional project/topic/task brief.",
-  kind: "read",
-  input: z.strictObject({
-    since: z
-      .union([z.literal("last"), datetime])
-      .optional()
-      .describe("Last briefing or ISO timestamp."),
-    project: projectRef.optional(),
-    topic: z.string().trim().min(1).max(160).optional(),
-    task: taskRef.optional(),
-    maxTokens: z
-      .number()
-      .int()
-      .min(200)
-      .max(2000)
-      .optional()
-      .describe("Brief cap, default 2000."),
-  }),
-  async handler(ctx, { since, project, topic, task, maxTokens }) {
-    // The brief only reads, so it is built outside the workspace write lock.
-    const brief =
-      (project || topic || task !== undefined) && (await readAreas(ctx.db)).wiki
-        ? await buildPrimeBrief(ctx, { project, topic, task, maxTokens })
-        : undefined;
-    const snapshot = async (db: RunContext["db"]) => {
-      const areas = await readAreas(db);
-      const now = ctx.clock?.() ?? ctx.now;
-      const at = now.toISOString();
-      const [checkpoint] = await db
-        .select({ id: s.event.id, at: s.event.at, after: s.event.after })
-        .from(s.event)
-        .where(
-          and(
-            eq(s.event.entity, "actor"),
-            eq(s.event.entityId, ctx.actor.id),
-            eq(s.event.op, primeCheckpoint),
-          ),
-        )
-        .limit(1);
-      const persists =
-        !ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now);
-      // A removed person has no valid credential left: say so before saying the actor is disabled.
-      if (persists && ctx.revalidateCredential)
-        await currentWriteActor(ctx, db);
-      else {
-        const current = await db.query.actor.findFirst({
-          where: eq(s.actor.id, ctx.actor.id),
-        });
-        if (!current || current.disabledAt)
-          forbidden("This actor is disabled or no longer exists.");
-      }
-      const from = since === "last" ? checkpoint?.at : since;
-      const seen = checkpoint?.after?.seen;
-      const recent =
-        from &&
-        or(
-          gt(s.event.at, from),
-          since === "last"
-            ? and(
-                eq(s.event.at, from),
-                Array.isArray(seen) && seen.length
-                  ? notInArray(s.event.id, seen)
-                  : undefined,
-              )
-            : undefined,
-        );
-      const taskChanges = db
-        .select({
-          at: s.event.at,
-          op: s.event.op,
-          entity: s.event.entity,
-          ref: sql<string>`coalesce(
+/** How many names a per-turn hook gets at most. */
+export const primeNameLimit = 500;
+
+const prime = (getManifest: () => readonly ManifestEntry[]) =>
+  defineOp({
+    name: "prime",
+    summary:
+      "Load my manual, my work and an optional project/topic/task brief.",
+    kind: "read",
+    input: z.strictObject({
+      since: z
+        .union([z.literal("last"), datetime])
+        .optional()
+        .describe("Last briefing or ISO timestamp."),
+      project: projectRef.optional(),
+      topic: z.string().trim().min(1).max(160).optional(),
+      task: taskRef.optional(),
+      maxTokens: z
+        .number()
+        .int()
+        .min(200)
+        .max(2000)
+        .optional()
+        .describe("Brief cap, default 2000."),
+      names: z
+        .boolean()
+        .optional()
+        .describe("Also list known project, person, asset and page names."),
+    }),
+    async handler(ctx, { since, project, topic, task, maxTokens, names }) {
+      // The brief only reads, so it is built outside the workspace write lock.
+      const brief =
+        (project || topic || task !== undefined) &&
+        (await readAreas(ctx.db)).wiki
+          ? await buildPrimeBrief(ctx, { project, topic, task, maxTokens })
+          : undefined;
+      const snapshot = async (db: RunContext["db"]) => {
+        const areas = await readAreas(db);
+        const now = ctx.clock?.() ?? ctx.now;
+        const at = now.toISOString();
+        const [checkpoint] = await db
+          .select({ id: s.event.id, at: s.event.at, after: s.event.after })
+          .from(s.event)
+          .where(
+            and(
+              eq(s.event.entity, "actor"),
+              eq(s.event.entityId, ctx.actor.id),
+              eq(s.event.op, primeCheckpoint),
+            ),
+          )
+          .limit(1);
+        const persists =
+          !ctx.readonly && (!checkpoint || new Date(checkpoint.at) <= now);
+        // A removed person has no valid credential left: say so before saying the actor is disabled.
+        if (persists && ctx.revalidateCredential)
+          await currentWriteActor(ctx, db);
+        else {
+          const current = await db.query.actor.findFirst({
+            where: eq(s.actor.id, ctx.actor.id),
+          });
+          if (!current || current.disabledAt)
+            forbidden("This actor is disabled or no longer exists.");
+        }
+        const from = since === "last" ? checkpoint?.at : since;
+        const seen = checkpoint?.after?.seen;
+        const recent =
+          from &&
+          or(
+            gt(s.event.at, from),
+            since === "last"
+              ? and(
+                  eq(s.event.at, from),
+                  Array.isArray(seen) && seen.length
+                    ? notInArray(s.event.id, seen)
+                    : undefined,
+                )
+              : undefined,
+          );
+        const taskChanges = db
+          .select({
+            at: s.event.at,
+            op: s.event.op,
+            entity: s.event.entity,
+            ref: sql<string>`coalesce(
           case when ${s.event.entity} = 'idea' then 'I-' || coalesce(${s.event.after}->>'num', ${s.event.before}->>'num') else null end,
           'Z-' || coalesce(${s.event.after}->>'num', ${s.event.before}->>'num'),
           ${s.event.after}->>'slug', ${s.event.before}->>'slug', ${s.event.entityId}::text
         )`,
-        })
-        .from(s.event)
-        .where(
-          and(
-            recent || undefined,
-            lte(s.event.at, at),
-            ne(s.event.op, primeCheckpoint),
-            visibleBallotEvent,
-            visibleAreaEvents(areas),
-            visiblePinEvent(ctx.actor.id),
-            visibleRequestEvent(ctx),
-          ),
-        )
-        .orderBy(desc(s.event.at), desc(s.event.createdAt))
-        .limit(21);
-      const todayDate = today(ctx);
-      const [
-        tasks,
-        inbox,
-        projects,
-        changes,
-        atBoundary,
-        openIdeas,
-        runningExps,
-      ] = await Promise.all([
-        listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
-        // The same cards the person's pile shows; records never count.
-        listInbox({ ...ctx, db }, { includeAllKinds: true }).then(waitingCards),
-        db
-          .select({
-            slug: s.project.slug,
-            name: s.project.name,
-            tier: s.project.tier,
-            focus: s.project.focus,
-            statusText: s.project.statusText,
-            statusAt: s.project.statusAt,
           })
-          .from(s.project)
-          .where(and(isNull(s.project.archivedAt), isNull(s.project.dormantAt)))
-          .orderBy(s.project.sort, s.project.name),
-        from ? taskChanges : [],
-        db
-          .select({ id: s.event.id })
           .from(s.event)
           .where(
             and(
-              eq(s.event.at, at),
+              recent || undefined,
+              lte(s.event.at, at),
               ne(s.event.op, primeCheckpoint),
               visibleBallotEvent,
+              visibleAreaEvents(areas),
               visiblePinEvent(ctx.actor.id),
               visibleRequestEvent(ctx),
             ),
+          )
+          .orderBy(desc(s.event.at), desc(s.event.createdAt))
+          .limit(21);
+        const todayDate = today(ctx);
+        const [
+          tasks,
+          inbox,
+          projects,
+          changes,
+          atBoundary,
+          openIdeas,
+          runningExps,
+        ] = await Promise.all([
+          listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
+          // The same cards the person's pile shows; records never count.
+          listInbox({ ...ctx, db }, { includeAllKinds: true }).then(
+            waitingCards,
           ),
-        areas.ideas
-          ? db
-              .select({ stage: s.idea.stage })
-              .from(s.idea)
-              .where(
-                and(
-                  isNull(s.idea.archivedAt),
-                  eq(s.idea.draft, false),
-                  inArray(s.idea.stage, ["funke", "auswahl", "validierung"]),
-                ),
-              )
-          : [],
-        areas.ideas
-          ? db
-              .select({ dueOn: s.experiment.dueOn })
-              .from(s.experiment)
-              .where(eq(s.experiment.state, "laeuft"))
-          : [],
-      ]);
-      // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
-      const after = { seen: atBoundary.map(({ id }) => id) };
-      if (persists) {
-        if (ctx.deadline) {
-          remainingTime(ctx.deadline);
-          ctx.deadline.onWriteStart?.();
-        }
-        if (checkpoint) {
-          await db
-            .update(s.event)
-            .set({ at, after })
-            .where(eq(s.event.id, checkpoint.id));
-        } else {
-          await db.insert(s.event).values({
-            at,
-            op: primeCheckpoint,
-            via: ctx.via,
-            entity: "actor",
-            entityId: ctx.actor.id,
-            changes: [],
-            after,
-            summary: "",
-          });
-        }
-      }
-      const takeovers = await db
-        .select({
-          task: s.task.num,
-          by: s.task.assigneeId,
-          at: s.task.assignmentTakenAt,
-        })
-        .from(s.task)
-        .where(
-          and(
-            ne(s.task.status, "trash"),
-            and(
-              isNotNull(s.task.assignmentTakenAt),
-              eq(s.task.assignedBy, ctx.actor.id),
+          db
+            .select({
+              slug: s.project.slug,
+              name: s.project.name,
+              tier: s.project.tier,
+              focus: s.project.focus,
+              statusText: s.project.statusText,
+              statusAt: s.project.statusAt,
+            })
+            .from(s.project)
+            .where(
+              and(isNull(s.project.archivedAt), isNull(s.project.dormantAt)),
+            )
+            .orderBy(s.project.sort, s.project.name),
+          from ? taskChanges : [],
+          db
+            .select({ id: s.event.id })
+            .from(s.event)
+            .where(
+              and(
+                eq(s.event.at, at),
+                ne(s.event.op, primeCheckpoint),
+                visibleBallotEvent,
+                visiblePinEvent(ctx.actor.id),
+                visibleRequestEvent(ctx),
+              ),
             ),
+          areas.ideas
+            ? db
+                .select({ stage: s.idea.stage })
+                .from(s.idea)
+                .where(
+                  and(
+                    isNull(s.idea.archivedAt),
+                    eq(s.idea.draft, false),
+                    inArray(s.idea.stage, ["funke", "auswahl", "validierung"]),
+                  ),
+                )
+            : [],
+          areas.ideas
+            ? db
+                .select({ dueOn: s.experiment.dueOn })
+                .from(s.experiment)
+                .where(eq(s.experiment.state, "laeuft"))
+            : [],
+        ]);
+        // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
+        const after = { seen: atBoundary.map(({ id }) => id) };
+        if (persists) {
+          if (ctx.deadline) {
+            remainingTime(ctx.deadline);
+            ctx.deadline.onWriteStart?.();
+          }
+          if (checkpoint) {
+            await db
+              .update(s.event)
+              .set({ at, after })
+              .where(eq(s.event.id, checkpoint.id));
+          } else {
+            await db.insert(s.event).values({
+              at,
+              op: primeCheckpoint,
+              via: ctx.via,
+              entity: "actor",
+              entityId: ctx.actor.id,
+              changes: [],
+              after,
+              summary: "",
+            });
+          }
+        }
+        const takeovers = await db
+          .select({
+            task: s.task.num,
+            by: s.task.assigneeId,
+            at: s.task.assignmentTakenAt,
+          })
+          .from(s.task)
+          .where(
+            and(
+              ne(s.task.status, "trash"),
+              and(
+                isNotNull(s.task.assignmentTakenAt),
+                eq(s.task.assignedBy, ctx.actor.id),
+              ),
+            ),
+          )
+          .orderBy(desc(s.task.assignmentTakenAt))
+          .limit(10);
+        const [requests, handoffs, availableNeeds, actionPolicy] =
+          ctx.actor.kind === "agent"
+            ? await Promise.all([
+                requestBriefing({ ...ctx, now, db }),
+                assignedHandoffs({ ...ctx, now, db }),
+                availableHandoffs({ ...ctx, now, db }),
+                effectiveActionPolicy({ ...ctx, now, db }),
+              ])
+            : [[], [], []];
+        const { "run-task": runPolicy, ...humanActionPolicy } =
+          actionPolicy ?? {};
+        return {
+          ...(takeovers.length ? { takeovers } : {}),
+          ...(actionPolicy
+            ? {
+                actionPolicy: {
+                  ...humanActionPolicy,
+                  ...(areas.runner ? { "run-task": runPolicy } : {}),
+                },
+                wait: "After request.ask, start zack request wait <id> --until-answered in the background. For all addressed changes, use zack wait --since last.",
+              }
+            : {}),
+          ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
+          ...(requests.length > 20 ? { moreRequests: true } : {}),
+          ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
+          ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
+          ...(availableNeeds.length
+            ? { availableNeeds: availableNeeds.slice(0, 10) }
+            : {}),
+          ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
+          areas: areaIds.filter((area) => areas[area]),
+          actor: publicActor(
+            ctx.actor,
+            areas.time && (await isTimeOwner({ ...ctx, db })),
           ),
-        )
-        .orderBy(desc(s.task.assignmentTakenAt))
-        .limit(10);
-      const [requests, handoffs, availableNeeds, actionPolicy] =
-        ctx.actor.kind === "agent"
-          ? await Promise.all([
-              requestBriefing({ ...ctx, now, db }),
-              assignedHandoffs({ ...ctx, now, db }),
-              availableHandoffs({ ...ctx, now, db }),
-              effectiveActionPolicy({ ...ctx, now, db }),
-            ])
-          : [[], [], []];
-      const { "run-task": runPolicy, ...humanActionPolicy } =
-        actionPolicy ?? {};
-      return {
-        ...(takeovers.length ? { takeovers } : {}),
-        ...(actionPolicy
-          ? {
-              actionPolicy: {
-                ...humanActionPolicy,
-                ...(areas.runner ? { "run-task": runPolicy } : {}),
-              },
-              wait: "After request.ask, start zack request wait <id> --until-answered in the background. For all addressed changes, use zack wait --since last.",
-            }
-          : {}),
-        ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
-        ...(requests.length > 20 ? { moreRequests: true } : {}),
-        ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
-        ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
-        ...(availableNeeds.length
-          ? { availableNeeds: availableNeeds.slice(0, 10) }
-          : {}),
-        ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
-        areas: areaIds.filter((area) => areas[area]),
-        actor: publicActor(
-          ctx.actor,
-          areas.time && (await isTimeOwner({ ...ctx, db })),
-        ),
-        tasks: tasks
-          .slice(0, 20)
-          .map(
-            ({
-              num,
-              title,
-              status,
-              project,
-              priority,
-              blocker,
-              stand,
-              clarifications,
-            }) => ({
-              num,
-              title,
-              status,
-              project,
-              priority,
-              blocker,
-              stand,
-              clarifications,
-            }),
-          ),
-        ...(tasks.length > 20 ? { moreTasks: true } : {}),
-        inbox: inbox.reduce<Record<string, number>>((counts, card) => {
-          const { kind } = card.rows[0];
-          counts[kind] = (counts[kind] ?? 0) + 1;
-          return counts;
-        }, {}),
-        projects,
-        ...(brief ? { brief } : {}),
-        ...(areas.ideas
-          ? {
-              ideen: {
-                active: openIdeas.length,
-                validating: openIdeas.filter((i) => i.stage === "validierung")
-                  .length,
-                runningExperiments: runningExps.length,
-                overdueExperiments: runningExps.filter(
-                  (e) => e.dueOn !== null && e.dueOn < todayDate,
-                ).length,
-                note: "Ideenbörse operations: idea.list, experiment.list and playbook.list.",
-              },
-            }
-          : {}),
-        ...(since
-          ? {
-              changes: changes.slice(0, 20).map((change) => ({
-                ...change,
-                at: new Date(change.at).toISOString(),
-              })),
-              changesSince: from ? new Date(from).toISOString() : null,
-              moreChanges: changes.length > 20,
-            }
-          : {}),
-        ...(ctx.actor.kind === "agent" ? { habits: agentHabits } : {}),
-        writingRules,
-        ...(areas.asse
-          ? { portfolio: "Portfolio operations: asset.overview and asset.map." }
-          : {}),
-        skill: { name: "skill", path: "/skills/zack/SKILL.md" },
+          tasks: tasks
+            .slice(0, 20)
+            .map(
+              ({
+                num,
+                title,
+                status,
+                project,
+                priority,
+                blocker,
+                stand,
+                clarifications,
+              }) => ({
+                num,
+                title,
+                status,
+                project,
+                priority,
+                blocker,
+                stand,
+                clarifications,
+              }),
+            ),
+          ...(tasks.length > 20 ? { moreTasks: true } : {}),
+          inbox: inbox.reduce<Record<string, number>>((counts, card) => {
+            const { kind } = card.rows[0];
+            counts[kind] = (counts[kind] ?? 0) + 1;
+            return counts;
+          }, {}),
+          projects,
+          ...(brief ? { brief } : {}),
+          ...(areas.ideas
+            ? {
+                ideen: {
+                  active: openIdeas.length,
+                  validating: openIdeas.filter((i) => i.stage === "validierung")
+                    .length,
+                  runningExperiments: runningExps.length,
+                  overdueExperiments: runningExps.filter(
+                    (e) => e.dueOn !== null && e.dueOn < todayDate,
+                  ).length,
+                  note: "Ideenbörse operations: idea.list, experiment.list and playbook.list.",
+                },
+              }
+            : {}),
+          ...(since
+            ? {
+                changes: changes.slice(0, 20).map((change) => ({
+                  ...change,
+                  at: new Date(change.at).toISOString(),
+                })),
+                changesSince: from ? new Date(from).toISOString() : null,
+                moreChanges: changes.length > 20,
+              }
+            : {}),
+          // A scoped prime comes mid-session, after the manual: it returns
+          // the brief asked for and where the manual is, so every client,
+          // including one built before this, prints the brief.
+          ...(ctx.actor.kind === "agent" && brief
+            ? { manualFrom: "prime without project, topic or task" }
+            : ctx.actor.kind === "agent"
+              ? {
+                  manual: await agentManual(
+                    { ...ctx, now, db },
+                    {
+                      areas,
+                      getManifest,
+                      tasks,
+                      waiting: inbox.length,
+                      answers: requests.length,
+                      handoffs: handoffs.length,
+                      projects,
+                    },
+                  ),
+                }
+              : {}),
+          ...(names ? { names: await knownNames({ ...ctx, db }, areas) } : {}),
+          writingRules,
+          ...(areas.asse
+            ? {
+                portfolio:
+                  "Portfolio operations: asset.overview and asset.map.",
+              }
+            : {}),
+          skill: { name: "skill", path: "/skills/zack/SKILL.md" },
+        };
       };
-    };
-    return writeTransaction(ctx.db, snapshot, ctx.deadline);
+      return writeTransaction(ctx.db, snapshot, ctx.deadline);
+    },
+  });
+
+/** The agent's manual (manual.ts) for this workspace as it is now. */
+async function agentManual(
+  ctx: OpContext,
+  live: {
+    areas: AreaState;
+    getManifest: () => readonly ManifestEntry[];
+    tasks: Awaited<ReturnType<typeof listTasks>>;
+    waiting: number;
+    answers: number;
+    handoffs: number;
+    projects: { slug: string; name: string }[];
   },
-});
+) {
+  const visible = visibleManifest([...live.getManifest()], live.areas);
+  const names = new Set(visible.map(({ name }) => name));
+  const [person] = ctx.actor.ownerId
+    ? await ctx.db
+        .select({ name: s.actor.name, handle: s.actor.handle })
+        .from(s.actor)
+        .where(eq(s.actor.id, ctx.actor.ownerId))
+    : [];
+  return renderManual({
+    handle: ctx.actor.handle,
+    person: person ?? null,
+    now: ctx.now,
+    tz: timezone(ctx),
+    has: (operation) => names.has(operation),
+    hasField: (operation, field) =>
+      !!visible.find(({ name }) => name === operation)?.input.properties?.[
+        field
+      ],
+    areas: new Set(areaIds.filter((area) => live.areas[area])),
+    team: live.areas.wiki ? await readAgentPage(ctx.db, ctx.actor) : null,
+    tasks: live.tasks.slice(0, 20),
+    moreTasks: live.tasks.length > 20,
+    waiting: live.waiting,
+    answers: live.answers,
+    handoffs: live.handoffs,
+    projects: live.projects,
+  });
+}
+
+/**
+ * What Zack knows by name, for a hook that notices them in a prompt: open
+ * projects, people, assets and wiki pages (areas that are on), each with
+ * the reference that opens it. At most primeNameLimit; pages last, most
+ * recently changed first.
+ */
+async function knownNames(ctx: OpContext, areas: AreaState) {
+  const [projects, people, assets, pages] = await Promise.all([
+    ctx.db
+      .select({ name: s.project.name, ref: s.project.slug })
+      .from(s.project)
+      .where(isNull(s.project.archivedAt))
+      .orderBy(s.project.sort, s.project.name),
+    ctx.db
+      .select({ name: s.actor.name, handle: s.actor.handle })
+      .from(s.actor)
+      .where(
+        and(
+          eq(s.actor.kind, "human"),
+          isNull(s.actor.disabledAt),
+          isNull(s.actor.removedAt),
+        ),
+      )
+      .orderBy(s.actor.name),
+    areas.asse
+      ? ctx.db
+          .select({ name: s.asset.title, ref: s.asset.id })
+          .from(s.asset)
+          .where(isNull(s.asset.archivedAt))
+          .orderBy(desc(s.asset.createdAt))
+          .limit(primeNameLimit)
+      : [],
+    areas.wiki
+      ? ctx.db
+          .select({ name: s.doc.title, ref: s.doc.slug })
+          .from(s.doc)
+          .where(discoverableDoc(memoryVisibility(ctx.actor)))
+          .orderBy(desc(s.doc.updatedAt))
+          .limit(primeNameLimit)
+      : [],
+  ]);
+  return [
+    ...projects.map((row) => ({ ...row, kind: "project" as const })),
+    ...people.map(({ name, handle }) => ({
+      name,
+      kind: "person" as const,
+      ref: `@${handle}`,
+    })),
+    ...assets.map((row) => ({ ...row, kind: "asset" as const })),
+    ...pages.map((row) => ({ ...row, kind: "page" as const })),
+  ]
+    .map(({ name, kind, ref }) => ({ name, kind, ref }))
+    .slice(0, primeNameLimit);
+}
 
 const search = defineOp({
   name: "search",
-  summary: "Search workspace records in enabled areas.",
+  summary:
+    "Search tasks, projects, pages, people and timeline entries in enabled areas.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
@@ -491,7 +636,8 @@ const search = defineOp({
       project,
     });
     // Ideas, portfolio and people belong to no project.
-    const [ideas, portfolio, actors] = await Promise.all([
+    const timelineTitle = searchLike(s.timelineEntry.title, query);
+    const [ideas, portfolio, actors, timeline] = await Promise.all([
       project || !areas.ideas
         ? []
         : ctx.db
@@ -547,6 +693,35 @@ const search = defineOp({
             )
             .orderBy(s.actor.handle)
             .limit(max),
+      // Meetings, calls, decisions and notes, on a project's timeline or on
+      // none; a dormant or archived project's only with includeArchived.
+      ctx.db
+        .select({
+          id: s.timelineEntry.id,
+          at: s.timelineEntry.at,
+          kind: s.timelineEntry.kind,
+          title: s.timelineEntry.title,
+          body: s.timelineEntry.body,
+          project: s.project.slug,
+        })
+        .from(s.timelineEntry)
+        .leftJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
+        .where(
+          and(
+            ne(s.timelineEntry.kind, "done"),
+            project ? eq(s.project.slug, project) : undefined,
+            includeArchived
+              ? undefined
+              : and(isNull(s.project.archivedAt), isNull(s.project.dormantAt)),
+            or(timelineTitle, searchLike(s.timelineEntry.body, query)),
+          ),
+        )
+        .orderBy(
+          sql`case when ${searchLike(s.timelineEntry.title, query, true)} then 0
+                 when ${timelineTitle} then 1 else 2 end`,
+          desc(s.timelineEntry.at),
+        )
+        .limit(max),
     ]);
     const actorIds = actors.map((a) => a.id);
     const openByActor = new Map<
@@ -627,6 +802,7 @@ const search = defineOp({
       ideas,
       ...portfolio,
       actors: enrichedActors,
+      timeline,
     };
   },
 });
@@ -1518,4 +1694,5 @@ const sweep = defineOp({
     return result;
   },
 });
-export const systemOps = [prime, search, historyList, revert, sweep] as const;
+export const systemOps = (getManifest: () => readonly ManifestEntry[]) =>
+  [prime(getManifest), search, historyList, revert, sweep] as const;

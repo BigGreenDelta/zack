@@ -6,6 +6,7 @@ export {
   requireAccess,
   scopesFor,
 } from "./access.ts";
+export { agentPageSlug, ensureAgentPage } from "./agent-page.ts";
 export { settleStale } from "./ai/budget.ts";
 export type {
   ExtractionInput,

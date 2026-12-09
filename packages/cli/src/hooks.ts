@@ -1,19 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { OpInput, OpOutput } from "@zack/core";
 import { getCredentials, invoke, profile } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { mkdir, rename, rm, writeFile } from "./home-fs.ts";
 import { shouldSilence } from "./hook-events.ts";
 
 const harnesses = {

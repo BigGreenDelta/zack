@@ -1,19 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { fetchApi } from "./client.ts";
 import { embeddedSkillSet } from "./embedded-skills.ts";
+import { mkdir, rename, rm, rmdir, writeFile } from "./home-fs.ts";
 
 export type SkillSetClient = "claude-code" | "codex" | "cursor" | "gemini";
 

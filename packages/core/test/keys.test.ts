@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -60,7 +61,7 @@ function client(actor: Actor): Call {
 }
 beforeAll(async () => {
   database = await createTestDb();
-  dir = await mkdtemp(join(process.cwd(), ".keys-demo-"));
+  dir = await mkdtemp(join(tmpdir(), "keys-demo-"));
   vi.stubEnv("ZACK_REQUEST_SECRET_KEY", randomBytes(32).toString("base64"));
   const [a, b] = await database.db
     .insert(schema.user)
