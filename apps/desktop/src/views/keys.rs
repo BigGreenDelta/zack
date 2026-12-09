@@ -1,12 +1,13 @@
 //! Schlüssel: the team's key store, as the web's page shows it (`KeysPage`, `KeySheet`,
 //! `AddKeys`, `Reveal`). One group per collection, a row per key; a key opens its sheet
-//! (value, who may use it, live grants, earlier values, move and delete), a collection its own
-//! (purpose, access, "Immer fragen"); adding takes a name and a masked value or a pasted
+//! (value, who may use crate::i18n::messages;
+use it, live grants, earlier values, move and delete), a collection its own
+//! (purpose, access, messages::desktop_keys_always_ask()); adding takes a name and a masked value or a pasted
 //! `.env` block whose values are never drawn.
 //!
-//! A value appears only where a person asks for it: "Anzeigen" fetches it once (recorded on
+//! A value appears only where a person asks for it: messages::desktop_keys_reveal() fetches it once (recorded on
 //! the server) into a secure field that hides again after 30 seconds, when the window loses
-//! focus, the sheet closes or the screen changes; "Kopieren" sends it straight to a clipboard
+//! focus, the sheet closes or the screen changes; messages::desktop_keys_copy() sends it straight to a clipboard
 //! copy that clears itself. Typed values live in secure fields (no undo, copy or accessibility
 //! text, wiped on drop) and move into a [`Secret`] for the one write that sends them.
 use super::*;
@@ -30,7 +31,6 @@ const SHOWN: f64 = 30.0;
 const CLIPBOARD: Duration = Duration::from_secs(60);
 const KEYS_WAKE: rune::WakeKey = rune::WakeKey::new(41);
 /// Said under every field that takes a value, as on the web.
-const STORED_NOTE: &str = "Wird verschlüsselt gespeichert. Sichtbar wird er nur, wenn jemand mit Zugriff „Anzeigen“ wählt.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Open {
@@ -89,13 +89,13 @@ pub struct Keys {
     pub search_closed: HashSet<String>,
     pub versions: HashMap<(String, String), Result<Vec<Version>>>,
     pub add: Option<AddForm>,
-    /// "Neuer Wert" on a key's sheet.
+    /// messages::desktop_keys_new_value() on a key's sheet.
     pub new_value: TextEdit,
     pub purpose: TextEdit,
     pub shown: Option<Shown>,
     /// The delete confirmation on a key's sheet.
     pub erase: bool,
-    /// The "Zugriff geben" choices are open.
+    /// The messages::desktop_keys_give_access() choices are open.
     pub giving: bool,
     pub error: Option<String>,
     copy: Option<(rune::SecretCopy, f64)>,
@@ -131,10 +131,10 @@ fn secure() -> TextEdit {
     TextEdit::default().secure()
 }
 
-/// "du" for me, otherwise the name.
+/// messages::desktop_keys_you() for me, otherwise the name.
 fn person_name(who: &Who, me: &str) -> String {
     if who.id == me {
-        "du".into()
+        messages::desktop_keys_you().into()
     } else if who.name.is_empty() {
         format!("@{}", who.handle)
     } else {
@@ -147,31 +147,31 @@ fn grantee(grant: &Grant, me: &str) -> String {
     if grant.to.kind != "agent" {
         return person_name(&grant.to, me);
     }
-    let owner = if grant.person.id == me { "dein Agent".to_string() } else { format!("Agent von {}", grant.person.name) };
+    let owner = if grant.person.id == me { messages::desktop_keys_own_agent().to_string() } else { messages::desktop_keys_agent_of(&grant.person.name) };
     format!("@{} ({owner})", grant.to.handle)
 }
 
 fn role_words(role: &str) -> String {
     match role {
-        "member" => "alle Mitglieder".into(),
-        "owner" => "die Workspace-Leitung".into(),
+        "member" => messages::desktop_keys_all_members().into(),
+        "owner" => messages::desktop_keys_workspace_owner().into(),
         other => other.into(),
     }
 }
 
 /// Who may use a collection's keys, the responsible person first.
 fn access_words(bundle: &Bundle, me: &str) -> Vec<String> {
-    let mut words = vec![if bundle.owner.id == me { "du".to_string() } else { bundle.owner.name.clone() }];
+    let mut words = vec![if bundle.owner.id == me { messages::desktop_keys_you().to_string() } else { bundle.owner.name.clone() }];
     words.extend(bundle.access.people.iter().filter(|p| p.id != bundle.owner.id).map(|p| person_name(p, me)));
     words.extend(bundle.access.roles.iter().map(|r| role_words(r)));
-    words.extend(bundle.access.groups.iter().map(|g| format!("Gruppe {g}")));
+    words.extend(bundle.access.groups.iter().map(|g| messages::desktop_keys_group_named(g)));
     let mut seen = Vec::new();
     words.retain(|w| if seen.contains(w) { false } else { seen.push(w.clone()); true });
     words
 }
 
 fn bundle_label(bundle: &Bundle) -> String {
-    if bundle.personal { "Nur für dich".into() } else { bundle.name.clone() }
+    if bundle.personal { messages::desktop_keys_private().into() } else { bundle.name.clone() }
 }
 
 /// "20:39" today, otherwise "10.12., 20:39", in local time. The server writes
@@ -182,9 +182,9 @@ fn until(at: &str) -> String {
     };
     let local = at.with_timezone(&chrono::Local);
     if local.date_naive() == chrono::Local::now().date_naive() {
-        local.format("%H:%M").to_string()
+        local.format(messages::desktop_keys_clock_format()).to_string()
     } else {
-        local.format("%-d.%-m., %H:%M").to_string()
+        local.format(messages::desktop_keys_until_format()).to_string()
     }
 }
 
@@ -392,13 +392,13 @@ impl State {
         match action {
             Action::Reveal { bundle, name, copy } => {
                 let Some(secret) = outcome.revealed.take() else {
-                    self.keys.error = Some("Der Wert konnte nicht geholt werden.".into());
+                    self.keys.error = Some(messages::desktop_keys_reveal_error().into());
                     return;
                 };
                 if copy {
                     let copy = tx.copy_secret(secret.expose().to_string(), CLIPBOARD);
                     self.keys_copied(copy, tx);
-                    self.notice(&format!("{name} kopiert."), false);
+                    self.notice(&messages::desktop_keys_copied_key(name), false);
                 } else {
                     let mut text = secure().revealed(true);
                     text.replace_text(secret.expose());
@@ -422,7 +422,7 @@ impl State {
             Action::Moved { name, to } => {
                 self.close_keys_sheet();
                 self.keys.open = Some(Open::Key { bundle: to.clone(), name: name.clone() });
-                self.notice(&format!("{name} liegt jetzt in {to}."), false);
+                self.notice(&messages::desktop_keys_moved(to, name), false);
             }
             Action::Write => {}
         }
@@ -439,7 +439,7 @@ impl State {
                     form.error = Some(if earlier.is_empty() {
                         message
                     } else {
-                        format!("Schon erledigt: {}. {message}", earlier.join(", "))
+                        messages::desktop_keys_already_done(earlier.join(", "), message)
                     });
                 }
             }
@@ -470,7 +470,7 @@ impl State {
                     changed = true;
                 }
                 _ => {
-                    self.keys.error = Some("Kopieren ging nicht. Zeig den Wert an und markier ihn.".into());
+                    self.keys.error = Some(messages::desktop_keys_copy_failure().into());
                     self.keys.copy = None;
                     changed = true;
                 }
@@ -479,7 +479,7 @@ impl State {
         changed
     }
 
-    /// "Speichern" under "Neuer Wert": the value moves out of the field into the write.
+    /// messages::settings_save() under messages::desktop_keys_new_value(): the value moves out of the field into the write.
     fn save_new_value(&mut self, tx: &mut Tx) {
         let Some(Open::Key { bundle, name }) = self.keys.open.clone() else { return };
         if self.keys.new_value.text.is_empty() {
@@ -566,7 +566,7 @@ impl State {
             }
         };
         if form.target == Target::New && bundle.is_empty() {
-            return fail(self, "Gib der neuen Sammlung einen Namen.");
+            return fail(self, messages::desktop_keys_name_required());
         }
         let done = |id: &str| form.done.iter().any(|(d, _)| d == id);
         let (fresh, replaced): (Vec<(String, Secret)>, Vec<(String, Secret)>) = match &form.block {
@@ -579,19 +579,19 @@ impl State {
             None => {
                 let name = keys::normalize_name(&form.name.text);
                 if !keys::valid_name(&name) {
-                    return fail(self, "Der Name braucht Großbuchstaben, Ziffern oder _, zum Beispiel SPEECH_API_KEY.");
+                    return fail(self, messages::desktop_keys_invalid_name());
                 }
                 if form.value.text.is_empty() && !done(&format!("set:{bundle}:{name}")) {
-                    return fail(self, "Füg den Wert ein.");
+                    return fail(self, messages::desktop_keys_need_value());
                 }
                 if self.add_holds(&name) && !done(&format!("set:{bundle}:{name}")) {
-                    return fail(self, &format!("{name} gibt es schon hier. Öffne ihn dort, um den Wert zu wechseln."));
+                    return fail(self, &messages::desktop_keys_open_existing(name));
                 }
                 (vec![(name, Secret::new(form.value.text.clone()))], Vec::new())
             }
         };
         if form.block.is_some() && fresh.is_empty() && replaced.is_empty() {
-            return fail(self, "Es gibt nichts Neues zu speichern.");
+            return fail(self, messages::desktop_keys_nothing_to_save());
         }
         let names = |list: &[(String, Secret)]| list.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
         let mut steps: Vec<(String, String, KeysEdit)> = Vec::new();
@@ -600,20 +600,20 @@ impl State {
                 "" => form.fresh.text.trim().to_string(),
                 text => text.to_string(),
             };
-            steps.push((format!("create:{bundle}"), format!("Sammlung „{bundle}“ angelegt"),
+            steps.push((format!("create:{bundle}"), messages::desktop_keys_collection_created(bundle),
                 KeysEdit::Create { bundle: bundle.clone(), purpose, variables: names(&fresh) }));
         }
         if form.block.is_none() {
             let (name, value) = fresh.into_iter().next().expect("one key");
-            steps.push((format!("set:{bundle}:{name}"), format!("{name} gespeichert"),
+            steps.push((format!("set:{bundle}:{name}"), messages::desktop_keys_save_step(name),
                 KeysEdit::Set { bundle: bundle.clone(), name, value }));
         } else {
             if !fresh.is_empty() {
-                steps.push((format!("import:{bundle}:{}", names(&fresh).join(",")), format!("{} gespeichert", list_names(&names(&fresh))),
+                steps.push((format!("import:{bundle}:{}", names(&fresh).join(",")), messages::desktop_keys_save_steps(list_names(&names(&fresh))),
                     KeysEdit::Import { bundle: bundle.clone(), entries: fresh, overwrite: false }));
             }
             if !replaced.is_empty() {
-                steps.push((format!("replace:{}", names(&replaced).join(",")), format!("{} ersetzt", list_names(&names(&replaced))),
+                steps.push((format!("replace:{}", names(&replaced).join(",")), messages::desktop_keys_replace_steps(list_names(&names(&replaced))),
                     KeysEdit::Import { bundle: bundle.clone(), entries: replaced, overwrite: true }));
             }
         }
@@ -625,7 +625,7 @@ impl State {
                 let open = self.keys.personal().filter(|_| bundle == "personal").map(|b| b.name.clone()).unwrap_or(bundle);
                 self.close_add_keys(tx);
                 self.keys.expanded.insert(open.clone());
-                self.notice(&format!("{}.", saved.last().cloned().unwrap_or_else(|| "Gespeichert".into())), false);
+                self.notice(&format!("{}.", saved.last().cloned().unwrap_or_else(|| messages::desktop_keys_saved().into())), false);
                 self.load_keys();
                 if let Some(name) = single {
                     self.keys.open = Some(Open::Key { bundle: open.clone(), name: name.clone() });
@@ -644,13 +644,13 @@ pub fn view(state: &State, _look: Look) -> El {
     let me = state.model.data.as_ref().map(|d| d.me.id.clone()).unwrap_or_default();
     let mut body = col().key("keys-list").w_full().grow(1.0).min_h(0.0).pb(24.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
-    let mut lede = "API-Schlüssel und Tokens des Teams, verschlüsselt".to_string();
+    let mut lede = messages::desktop_keys_lede().to_string();
     let mut right = row().gap(8.0).center_y();
     let mut search_section: Option<El> = None;
     match &state.keys.overview {
-        None => body = body.gap(28.0).child(label("Schlüssel werden geladen …", META, text_2()).key("keys-loading").px(16.0)),
+        None => body = body.gap(28.0).child(label(messages::desktop_keys_loading(), META, text_2()).key("keys-loading").px(16.0)),
         Some(Err(_)) => {
-            body = body.gap(28.0).child(label("Die Schlüssel konnten nicht geladen werden. Versuch es gleich noch einmal.", BODY, text_2()).role("alert").key("keys-error").px(16.0).wrap());
+            body = body.gap(28.0).child(label(messages::desktop_keys_load_error(), BODY, text_2()).role("alert").key("keys-error").px(16.0).wrap());
         }
         Some(Ok(overview)) => {
             let mut bundles: Vec<Bundle> = overview.bundles.iter()
@@ -664,20 +664,20 @@ pub fn view(state: &State, _look: Look) -> El {
             let running: usize = bundles.iter().map(|b| b.grants.len()).sum();
             let compact = bundles.len() > COLLAPSE_THRESHOLD;
             if count > 0 {
-                let prefix = if compact { format!("{} Sammlungen · ", bundles.len()) } else { String::new() };
-                lede = format!("{prefix}{count} Schlüssel{}", match running {
+                let prefix = if compact { format!("{} · ", messages::desktop_keys_collection_count(bundles.len())) } else { String::new() };
+                lede = messages::desktop_keys_caption_counts(count, match running {
                     0 => String::new(),
-                    1 => " · 1 Freigabe läuft".into(),
-                    n => format!(" · {n} Freigaben laufen"),
-                });
-                right = right.child(ghost("keys-add", "Hinzufügen", Some(&icons::PLUS), State::open_add_keys));
+                    1 => messages::desktop_keys_grant_running_one().into(),
+                    n => messages::desktop_keys_grant_running_many(n),
+                }, prefix);
+                right = right.child(ghost("keys-add", messages::desktop_keys_add(), Some(&icons::PLUS), State::open_add_keys));
             } else {
                 body = body.gap(28.0).child(
                     tile(col().w_full().padding(22.0).gap(12.0).items_center().radius(20.0))
                         .key("keys-empty")
-                        .child(label("Noch keine Schlüssel.", TITLE, text_1()))
-                        .child(label("Hier liegen API-Schlüssel und Tokens, verschlüsselt. Braucht ein Agent einen, fragt er danach, und du gibst ihn in der Inbox frei. Den Wert sieht er dabei nie im Chat.", BODY, text_2()).max_w(480.0).wrap())
-                        .child(ghost("keys-add-first", "Ersten Schlüssel hinzufügen", Some(&icons::PLUS), State::open_add_keys)),
+                        .child(label(messages::desktop_keys_no_keys(), TITLE, text_1()))
+                        .child(label(messages::desktop_keys_empty_help(), BODY, text_2()).max_w(480.0).wrap())
+                        .child(ghost("keys-add-first", messages::desktop_keys_first_key(), Some(&icons::PLUS), State::open_add_keys)),
                 );
             }
             let trimmed = state.keys.search.text.trim();
@@ -694,13 +694,13 @@ pub fn view(state: &State, _look: Look) -> El {
                         .child(
                             text_input(&state.keys.search, BODY)
                                 .key("keys-search")
-                                .label("Schlüssel und Sammlungen durchsuchen")
+                                .label(messages::desktop_keys_search())
                                 .single_line()
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .color(text_1())
                                 .max_len(crate::text_limits::KEY_QUERY)
-                                .placeholder("Sammlung, Schlüssel oder Dienst …", text_3())
+                                .placeholder(messages::desktop_keys_collection_search(), text_3())
                                 .on_edit(|s: &mut State| {
                                     s.keys.search_closed.clear();
                                     &mut s.keys.search
@@ -709,16 +709,16 @@ pub fn view(state: &State, _look: Look) -> El {
                         .child(if state.keys.search.text.is_empty() {
                             keycap("/")
                         } else {
-                            round("keys-search-clear", "Suche leeren", &icons::CLOSE, |s, tx| {
+                            round("keys-search-clear", messages::desktop_keys_clear_search(), &icons::CLOSE, |s, tx| {
                                 s.clear_keys_search();
                                 tx.focus("keys-search", true);
                             })
                         }),
                 );
                 if searching && !filtered.is_empty() {
-                    let col_word = if filtered.len() == 1 { "Sammlung" } else { "Sammlungen" };
+                    let col_word = if filtered.len() == 1 { messages::desktop_keys_collection() } else { messages::desktop_keys_collections() };
                     bar = bar.child(
-                        label(format!("{} {col_word} · {matched_keys} Schlüssel", filtered.len()), META, text_3())
+                        label(messages::desktop_keys_filtered_counts(col_word, filtered.len(), matched_keys), META, text_3())
                             .key("keys-search-count")
                             .role("status")
                             .px(4.0),
@@ -729,8 +729,8 @@ pub fn view(state: &State, _look: Look) -> El {
             if searching && filtered.is_empty() {
                 body = body.child(
                     col().key("keys-no-match").w_full().py(44.0).gap(12.0).items_center()
-                        .child(label(format!("Keine Treffer für „{trimmed}“."), BODY, text_2()))
-                        .child(ghost("keys-clear-search", "Suche leeren", None, |s, tx| {
+                        .child(label(messages::desktop_keys_no_hits(trimmed), BODY, text_2()))
+                        .child(ghost("keys-clear-search", messages::desktop_keys_clear_search(), None, |s, tx| {
                             s.clear_keys_search();
                             tx.focus("keys-search", true);
                         })),
@@ -754,7 +754,7 @@ pub fn view(state: &State, _look: Look) -> El {
     }
     col().key("keys").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
         .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
-            .child(header("Schlüssel", Some(lede), Some(right.child(browser_button()))))
+            .child(header(messages::desktop_keys_key(), Some(lede), Some(right.child(browser_button()))))
             .children(search_section)
             .child(body))
 }
@@ -764,16 +764,16 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
     let manage_name = bundle.name.clone();
     let who = access_words(bundle, me);
     let access_line = if bundle.personal {
-        "Nur du und deine Agents nach deiner Freigabe.".to_string()
+        messages::desktop_keys_personal_approval().to_string()
     } else {
-        let access = format!("Nutzen dürfen: {}{}", who.join(", "), if bundle.always_ask { " · immer fragen" } else { "" });
+        let access = messages::desktop_keys_access_list(who.join(", "), if bundle.always_ask { messages::desktop_keys_always_ask_suffix() } else { "" });
         if bundle.purpose.is_empty() { access } else { format!("{} · {access}", bundle.purpose) }
     };
     let live = bundle.grants.len();
     let count_label = if filtered && keys.len() != bundle.keys.len() {
-        format!("{} von {}", keys.len(), bundle.keys.len())
+        messages::desktop_keys_key_count_between(bundle.keys.len(), keys.len())
     } else {
-        format!("{} Schlüssel", bundle.keys.len())
+        messages::desktop_keys_key_count(bundle.keys.len())
     };
     let mut toggle = row()
         .key(format!("key-bundle-{}", bundle.name))
@@ -804,7 +804,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
         toggle = toggle.child(
             row().gap(6.0).center_y()
                 .child(el().size(6.0, 6.0).radius(3.0).fill(strom()))
-                .child(label(format!("{live} {}", if live == 1 { "Freigabe" } else { "Freigaben" }), META, text_2())),
+                .child(label(messages::desktop_keys_active_count(live), META, text_2())),
         );
     }
     toggle = toggle.child(
@@ -815,7 +815,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
         .child(toggle)
         .child(round(
             &format!("key-bundle-manage-{}", bundle.name),
-            &format!("Sammlung {} verwalten", bundle_label(bundle)),
+            &messages::desktop_keys_manage(bundle_label(bundle)),
             &icons::SETTINGS,
             move |s, tx| s.open_key_bundle(&manage_name, tx),
         ));
@@ -827,7 +827,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
     if open {
         let mut list = col().w_full().pl(12.0).pb(8.0).border_sides([0.0, 0.0, 0.0, 1.0], line());
         if keys.is_empty() {
-            list = list.child(label("Noch leer. Beim Hinzufügen kannst du diese Sammlung wählen.", META, text_3()).px(12.0).py(6.0));
+            list = list.child(label(messages::desktop_keys_empty_collection_help(), META, text_3()).px(12.0).py(6.0));
         } else {
             for key in keys {
                 list = list.child(key_line(bundle, key, me));
@@ -841,9 +841,9 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
 fn group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str) -> El {
     let name = bundle.name.clone();
     let who = if bundle.personal {
-        "Nur du und deine Agents nach deiner Freigabe.".to_string()
+        messages::desktop_keys_personal_approval().to_string()
     } else {
-        format!("Nutzen dürfen: {}{}", access_words(bundle, me).join(", "), if bundle.always_ask { " · immer fragen" } else { "" })
+        messages::desktop_keys_access_list(access_words(bundle, me).join(", "), if bundle.always_ask { messages::desktop_keys_always_ask_suffix() } else { "" })
     };
     let count = if keys.len() == bundle.keys.len() {
         bundle.keys.len().to_string()
@@ -863,7 +863,7 @@ fn group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str) -> El {
     head = head.child(label(who, META, text_3()).wrap());
     let mut list = col().w_full();
     if keys.is_empty() {
-        list = list.child(label("Noch leer. Beim Hinzufügen kannst du diese Sammlung wählen.", META, text_3()).px(12.0));
+        list = list.child(label(messages::desktop_keys_empty_collection_help(), META, text_3()).px(12.0));
     }
     for key in keys {
         list = list.child(key_line(bundle, key, me));
@@ -874,11 +874,10 @@ fn group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str) -> El {
 fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
     let grants: Vec<&Grant> = bundle.grants.iter().filter(|g| g.names.contains(&key.name)).collect();
     let note = match grants.first() {
-        Some(next) => format!("{} bis {}{}", grantee(next, me), until(next.until.as_deref().unwrap_or_default()),
-            if grants.len() > 1 { format!(" · +{}", grants.len() - 1) } else { String::new() }),
+        Some(next) => messages::desktop_keys_grantee_until(grantee(next, me), if grants.len() > 1 { format!(" · +{}", grants.len() - 1) } else { String::new() }, until(next.until.as_deref().unwrap_or_default())),
         None => match key.changed_at.as_deref().and_then(|at| ago(Some(at))) {
-            Some(at) => format!("geändert {at}"),
-            None => "noch kein Wert".into(),
+            Some(at) => messages::desktop_keys_changed_at(at),
+            None => messages::desktop_keys_missing_value().into(),
         },
     };
     let (bundle_name, key_name) = (bundle.name.clone(), key.name.clone());
@@ -921,7 +920,7 @@ pub fn overlays(state: &State, look: Look) -> Vec<El> {
         None => {}
     }
     if let Some(form) = &state.keys.add {
-        out.push(super::time::modal_shell("key-add", "Schlüssel hinzufügen", 560.0, look, close_add, add_form(state, form)));
+        out.push(super::time::modal_shell("key-add", messages::desktop_keys_add_key(), 560.0, look, close_add, add_form(state, form)));
     }
     out
 }
@@ -947,48 +946,47 @@ fn error_line(error: &str) -> El {
 }
 
 fn key_sheet(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
-    let mut lede = if bundle.personal { "Nur für dich".to_string() } else { format!("Sammlung {}", bundle.name) };
+    let mut lede = if bundle.personal { messages::desktop_keys_private().to_string() } else { messages::desktop_keys_collection_name(&bundle.name) };
     if key.version > 0 && let Some(at) = key.changed_at.as_deref().and_then(|at| ago(Some(at))) {
-        lede.push_str(&format!(" · Wert {} {at}", if key.version > 1 { "geändert" } else { "gespeichert" }));
+        lede.push_str(&messages::desktop_keys_value_change(if key.version > 1 { messages::desktop_keys_changed() } else { messages::desktop_keys_stored() }, at));
     }
     if !key.services.is_empty() {
-        lede.push_str(&format!(" · auch „{}“", key.services.join("“, „")));
+        lede.push_str(&messages::desktop_keys_aliases(key.services.join(messages::desktop_keys_alias_separator())));
     }
     let bundle_name = bundle.name.clone();
     let mut sheet = col().w_full().gap(14.0)
         .child(row().w_full().gap(8.0).center_y()
             .child(label(lede, META, text_2()).grow(1.0).min_w(0.0).wrap())
-            .child(ghost("key-open-bundle", "Sammlung", None, move |s, tx| s.open_key_bundle(&bundle_name, tx))))
+            .child(ghost("key-open-bundle", messages::desktop_keys_collection(), None, move |s, tx| s.open_key_bundle(&bundle_name, tx))))
         .children(state.keys.error.as_deref().map(error_line));
-    sheet = sheet.child(part("Wert", None, if bundle.usable {
+    sheet = sheet.child(part(messages::desktop_keys_value(), None, if bundle.usable {
         reveal(state, bundle, key)
     } else {
         label(if bundle.always_ask {
-            format!("Für diese Sammlung fragt man jedes Mal {}. Lass deinen Agent danach fragen.", bundle.owner.name)
+            messages::desktop_keys_ask_owner(&bundle.owner.name)
         } else {
-            format!("Du hast keinen Dauerzugriff. {} kann ihn dir geben, oder dein Agent fragt danach.", bundle.owner.name)
+            messages::desktop_keys_no_direct_access(&bundle.owner.name)
         }, BODY, text_2()).wrap()
     }));
     if bundle.mine {
-        sheet = sheet.child(part("Neuer Wert", Some("Zum Wechseln, nachdem du ihn beim Anbieter geändert hast. Der alte bleibt als frühere Version.".into()),
+        sheet = sheet.child(part(messages::desktop_keys_new_value(), Some(messages::desktop_keys_rotation_help().into()),
             row().w_full().gap(8.0).center_y()
                 .child(
-                    well(text_input(&state.keys.new_value, MONO).key("key-new-value").label(format!("Neuer Wert für {}", key.name))
+                    well(text_input(&state.keys.new_value, MONO).key("key-new-value").label(messages::desktop_keys_new_value_for(&key.name))
                         .single_line().secure().w_full().h(40.0).px(12.0).py(9.0).radius(12.0).color(text_1()).max_len(crate::text_limits::CREDENTIAL)
                         .on_edit(|s: &mut State| &mut s.keys.new_value)
                         .on_submit(|s: &mut State, tx| s.save_new_value(tx)))
-                    .placeholder("Wert einfügen", text_3()).grow(1.0),
+                    .placeholder(messages::desktop_keys_paste_value(), text_3()).grow(1.0),
                 )
-                .child(ghost("key-new-value-save", "Speichern", None, |s, tx| s.save_new_value(tx))
+                .child(ghost("key-new-value-save", messages::settings_save(), None, |s, tx| s.save_new_value(tx))
                     .disabled(state.keys.new_value.text.is_empty() || state.pending.is_some()))));
     }
     let hint = if bundle.personal {
-        "Nur du. Deine Agents fragen dich jedes Mal. Zum Teilen verschiebst du ihn in eine Sammlung.".to_string()
+        messages::desktop_keys_personal_access_details().to_string()
     } else {
-        format!("Gilt für {} in {}. Agents fragen trotzdem jedes Mal, ihre Person gibt frei.",
-            if bundle.keys.len() == 1 { "diesen Schlüssel".to_string() } else { format!("alle {} Schlüssel", bundle.keys.len()) }, bundle.name)
+        messages::desktop_keys_used_by_in(&bundle.name, if bundle.keys.len() == 1 { messages::desktop_keys_this_key().to_string() } else { messages::desktop_keys_all_keys(bundle.keys.len()) })
     };
-    sheet = sheet.child(part("Wer ihn nutzen darf", Some(hint), if bundle.personal { el() } else { access(state, bundle, me) }));
+    sheet = sheet.child(part(messages::desktop_keys_key_access(), Some(hint), if bundle.personal { el() } else { access(state, bundle, me) }));
     sheet = sheet.child(grants(state, bundle, key, me));
     if bundle.mine {
         sheet = sheet.children(versions(state, bundle, key)).child(manage(state, bundle, key));
@@ -1002,23 +1000,23 @@ fn reveal(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> El {
     let (b1, n1, b2, n2) = (bundle.name.clone(), key.name.clone(), bundle.name.clone(), key.name.clone());
     let field = match shown {
         // A secure field, revealed: the characters show, every other protection stays.
-        Some(shown) => well(text_input(&shown.text, MONO).key("key-value").label(format!("Wert von {}", key.name))
+        Some(shown) => well(text_input(&shown.text, MONO).key("key-value").label(messages::desktop_keys_value_of(&key.name))
             .single_line().secure().revealed(true).read_only(true).w_full().h(40.0).px(12.0).py(9.0).radius(12.0).color(text_1())),
-        None => well(label("••••••••••••••••", MONO, text_3()).key("key-value").label(format!("{}, verdeckt", key.name))
+        None => well(label("••••••••••••••••", MONO, text_3()).key("key-value").label(messages::desktop_keys_hidden_value(&key.name))
             .w_full().h(40.0).px(12.0).py(9.0).radius(12.0)),
     };
     let busy = state.pending.is_some();
     col().w_full().gap(6.0)
         .child(row().w_full().gap(8.0).center_y()
             .child(field.grow(1.0).min_w(0.0))
-            .child(ghost("key-reveal", if shown.is_some() { "Verbergen" } else { "Anzeigen" }, None,
+            .child(ghost("key-reveal", if shown.is_some() { messages::desktop_keys_hide() } else { messages::desktop_keys_reveal() }, None,
                 move |s, tx| s.reveal_key(&b1, &n1, false, tx)).disabled(busy))
-            .child(ghost("key-copy", if state.keys.copied.is_some() { "Kopiert" } else { "Kopieren" }, Some(&icons::COPY),
+            .child(ghost("key-copy", if state.keys.copied.is_some() { messages::desktop_keys_copied() } else { messages::desktop_keys_copy() }, Some(&icons::COPY),
                 move |s, tx| s.reveal_key(&b2, &n2, true, tx)).disabled(busy)))
         .child(label(if shown.is_some() {
-            "Verschwindet nach 30 Sekunden wieder."
+            messages::desktop_keys_hide_soon()
         } else {
-            "Anzeigen und Kopieren werden im Verlauf vermerkt. Eine Kopie löscht sich nach einer Minute aus der Zwischenablage."
+            messages::desktop_keys_copy_log()
         }, META, text_3()).wrap())
 }
 
@@ -1027,7 +1025,7 @@ fn access(state: &State, bundle: &Bundle, me: &str) -> El {
     let Some(overview) = state.keys.overview() else { return el() };
     let mut list = col().w_full().gap(2.0);
     list = list.child(row().w_full().min_h(36.0).center_y()
-        .child(label(format!("{} · verantwortlich", person_name(&bundle.owner, me)), BODY, text_1()).grow(1.0).truncate()));
+        .child(label(messages::desktop_keys_owner(person_name(&bundle.owner, me)), BODY, text_1()).grow(1.0).truncate()));
     let mut rows: Vec<(String, String, Subject)> = Vec::new();
     for p in bundle.access.people.iter().filter(|p| p.id != bundle.owner.id) {
         rows.push((format!("person-{}", p.handle), person_name(p, me), Subject::Person(p.handle.clone())));
@@ -1038,19 +1036,19 @@ fn access(state: &State, bundle: &Bundle, me: &str) -> El {
     for group in &bundle.access.groups {
         let members = overview.groups.iter().find(|g| &g.name == group)
             .map(|g| g.members.iter().map(|h| format!("@{h}")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-        rows.push((format!("group-{group}"), if members.is_empty() { format!("Gruppe {group}") } else { format!("Gruppe {group} · {members}") }, Subject::Group(group.clone())));
+        rows.push((format!("group-{group}"), if members.is_empty() { messages::desktop_keys_group_caption(group) } else { messages::desktop_keys_group_members(group, members) }, Subject::Group(group.clone())));
     }
     let busy = state.pending.is_some();
     for (id, caption, subject) in rows {
         let name = bundle.name.clone();
         list = list.child(row().key(format!("key-access-{id}")).w_full().min_h(36.0).gap(8.0).center_y()
             .child(label(&caption, BODY, text_1()).grow(1.0).truncate())
-            .children(bundle.mine.then(|| ghost(&format!("key-revoke-{id}"), "Entziehen", None, move |s, tx| {
+            .children(bundle.mine.then(|| ghost(&format!("key-revoke-{id}"), messages::desktop_keys_revoke(), None, move |s, tx| {
                 s.keys_submit(KeysEdit::Revoke { bundle: name.clone(), from: subject.clone() }, Action::Write, tx)
             }).disabled(busy))));
     }
     if !bundle.mine {
-        return list.child(label(format!("Ändern kann das {}.", bundle.owner.name), META, text_3()));
+        return list.child(label(messages::desktop_keys_can_change(&bundle.owner.name), META, text_3()));
     }
     let mut options: Vec<(String, String, Subject)> = overview.people.iter()
         .filter(|p| p.id != bundle.owner.id && !bundle.access.people.iter().any(|x| x.id == p.id))
@@ -1059,11 +1057,11 @@ fn access(state: &State, bundle: &Bundle, me: &str) -> El {
     options.extend(["member", "owner"].into_iter().filter(|r| !bundle.access.roles.iter().any(|x| x == r))
         .map(|r| (format!("role-{r}"), role_words(r), Subject::Role(r.into()))));
     options.extend(overview.groups.iter().filter(|g| !bundle.access.groups.contains(&g.name))
-        .map(|g| (format!("group-{}", g.name), format!("Gruppe {}", g.name), Subject::Group(g.name.clone()))));
+        .map(|g| (format!("group-{}", g.name), messages::desktop_keys_group(&g.name), Subject::Group(g.name.clone()))));
     if options.is_empty() {
         return list;
     }
-    list = list.child(row().pt(4.0).child(ghost("key-give", "Zugriff geben", Some(&icons::PLUS), |s, _| s.keys.giving = !s.keys.giving).disabled(busy)));
+    list = list.child(row().pt(4.0).child(ghost("key-give", messages::desktop_keys_give_access(), Some(&icons::PLUS), |s, _| s.keys.giving = !s.keys.giving).disabled(busy)));
     if state.keys.giving {
         let mut choices = row().key("key-give-choices").w_full().gap(6.0).flex_wrap();
         for (id, caption, subject) in options {
@@ -1083,23 +1081,23 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
     let live: Vec<&Grant> = bundle.grants.iter().filter(|g| g.names.contains(&key.name) && live(g)).collect();
     let mut list = col().w_full().gap(2.0);
     if live.is_empty() {
-        list = list.child(label("Gerade hat niemand eine Freigabe.", BODY, text_3()));
+        list = list.child(label(messages::desktop_keys_no_approvals(), BODY, text_3()));
     }
     for grant in live {
-        let mut line = format!("{} · bis {}", list_names(&grant.names), until(grant.until.as_deref().unwrap_or_default()));
-        line.push_str(&if grant.fetched.is_empty() { " · noch nicht abgerufen".to_string() } else { format!(" · abgerufen: {}", list_names(&grant.fetched)) });
+        let mut line = messages::desktop_keys_names_until(list_names(&grant.names), until(grant.until.as_deref().unwrap_or_default()));
+        line.push_str(&if grant.fetched.is_empty() { messages::desktop_keys_not_fetched().to_string() } else { messages::desktop_keys_fetched(list_names(&grant.fetched)) });
         if grant.automatic {
-            line.push_str(" · nach Regel, ohne Nachfrage");
+            line.push_str(messages::desktop_keys_rule_access());
         }
         let id = grant.id.clone();
         list = list.child(row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
             .child(col().grow(1.0).min_w(0.0)
                 .child(label(grantee(grant, me), BODY, text_1()).wrap())
                 .child(label(line, META, text_3()).wrap()))
-            .children((bundle.mine || grant.person.id == me).then(|| ghost(&format!("key-end-{}", grant.id), "Beenden", None,
+            .children((bundle.mine || grant.person.id == me).then(|| ghost(&format!("key-end-{}", grant.id), messages::desktop_keys_end(), None,
                 move |s, tx| s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)).disabled(state.pending.is_some()))));
     }
-    part("Freigaben", Some("Wer den Schlüssel gerade benutzen darf, weil jemand die Anfrage in der Inbox freigegeben hat.".into()), list)
+    part(messages::desktop_keys_approvals(), Some(messages::desktop_keys_approval_description().into()), list)
 }
 
 /// The retained older values; one comes back as the newest version.
@@ -1113,12 +1111,12 @@ fn versions(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> Option<El> {
     for version in older {
         let (b, n, v) = (bundle.name.clone(), key.name.clone(), version.version);
         rows = rows.child(row().key(format!("key-version-{v}")).w_full().min_h(36.0).gap(8.0).center_y()
-            .child(label(format!("Version {v} · {}", ago(Some(&version.created_at)).unwrap_or_default()), BODY, text_2()).grow(1.0))
-            .child(ghost(&format!("key-restore-{v}"), "Zurückholen", None, move |s, tx| {
+            .child(label(messages::desktop_keys_version(ago(Some(&version.created_at)).unwrap_or_default(), v), BODY, text_2()).grow(1.0))
+            .child(ghost(&format!("key-restore-{v}"), messages::desktop_keys_restore(), None, move |s, tx| {
                 s.keys_submit(KeysEdit::Restore { bundle: b.clone(), name: n.clone(), version: v }, Action::Write, tx)
             }).disabled(state.pending.is_some())));
     }
-    Some(part("Frühere Werte", Some("Falls ein neuer Wert nicht funktioniert: hol einen früheren zurück.".into()), rows))
+    Some(part(messages::desktop_keys_previous_values(), Some(messages::desktop_keys_restore_help().into()), rows))
 }
 
 /// Move to another of my collections, or delete after a confirmation that names the loss.
@@ -1128,7 +1126,7 @@ fn manage(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> El {
     let busy = state.pending.is_some();
     let mut out = col().w_full().gap(10.0).pt(14.0).border_sides([1.0, 0.0, 0.0, 0.0], line());
     if !targets.is_empty() {
-        let mut moves = row().key("key-move").w_full().gap(6.0).center_y().flex_wrap().child(label("Verschieben nach", META, text_2()));
+        let mut moves = row().key("key-move").w_full().gap(6.0).center_y().flex_wrap().child(label(messages::desktop_keys_move_to(), META, text_2()));
         for target in targets {
             let (b, n, to) = (bundle.name.clone(), key.name.clone(), target.name.clone());
             moves = moves.child(ghost(&format!("key-move-{}", target.name), &bundle_label(target), None, move |s, tx| {
@@ -1138,62 +1136,60 @@ fn manage(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> El {
         out = out.child(moves);
     }
     if !state.keys.erase {
-        return out.child(row().w_full().justify_end().child(ghost("key-erase", "Löschen …", Some(&icons::TRASH), |s, _| s.keys.erase = true)));
+        return out.child(row().w_full().justify_end().child(ghost("key-erase", messages::desktop_keys_delete_more(), Some(&icons::TRASH), |s, _| s.keys.erase = true)));
     }
     let count = key.version.min(3);
     let grants: Vec<String> = bundle.grants.iter().filter(|g| g.names.contains(&key.name)).map(|g| format!("@{}", g.to.handle)).collect();
     let (b, n) = (bundle.name.clone(), key.name.clone());
-    out.child(tile(col().key("key-erase-confirm").role("alertdialog").label(format!("{} löschen?", key.name)).w_full().padding(14.0).gap(8.0).radius(16.0))
-        .child(label(format!("{} löschen?", key.name), TITLE, text_1()))
-        .child(label(format!("• Der Wert und {} werden endgültig gelöscht. Zurückholen geht nicht.",
-            if count == 1 { "seine gespeicherte Version".to_string() } else { format!("alle {count} gespeicherten Versionen") }), BODY, text_2()).wrap())
-        .child(label(format!("• Agents können {} danach nicht mehr abrufen{}.", key.name,
-            if grants.is_empty() { String::new() } else { format!(", auch nicht mit laufender Freigabe ({})", grants.join(", ")) }), BODY, text_2()).wrap())
-        .child(label("• Wer den Wert schon gelesen hat, kann ihn weiter benutzen, bis du ihn beim Anbieter änderst.", BODY, text_2()).wrap())
+    out.child(tile(col().key("key-erase-confirm").role("alertdialog").label(messages::desktop_keys_confirm_delete(&key.name)).w_full().padding(14.0).gap(8.0).radius(16.0))
+        .child(label(messages::desktop_keys_confirm_delete(&key.name), TITLE, text_1()))
+        .child(label(messages::desktop_keys_delete_versions_warning(if count == 1 { messages::desktop_keys_single_version().to_string() } else { messages::desktop_keys_all_versions(count) }), BODY, text_2()).wrap())
+        .child(label(messages::desktop_keys_delete_agents_warning(if grants.is_empty() { String::new() } else { messages::desktop_keys_including_approval(grants.join(", ")) }, &key.name), BODY, text_2()).wrap())
+        .child(label(messages::desktop_keys_delete_reader_warning(), BODY, text_2()).wrap())
         .child(row().w_full().gap(8.0).justify_end()
-            .child(ghost("key-erase-cancel", "Abbrechen", None, |s, _| s.keys.erase = false))
-            .child(ghost("key-erase-confirm-button", &format!("{} endgültig löschen", key.name), Some(&icons::TRASH), move |s, tx| {
+            .child(ghost("key-erase-cancel", messages::desktop_keys_cancel(), None, |s, _| s.keys.erase = false))
+            .child(ghost("key-erase-confirm-button", &messages::desktop_keys_delete(&key.name), Some(&icons::TRASH), move |s, tx| {
                 s.keys_submit(KeysEdit::Erase { bundle: b.clone(), name: n.clone() }, Action::Erased, tx)
             }).disabled(busy))))
 }
 
 fn bundle_sheet(state: &State, bundle: &Bundle, me: &str) -> El {
     let lede = if bundle.personal {
-        "Deine eigenen Schlüssel. Niemand sonst sieht sie.".to_string()
+        messages::desktop_keys_personal_description().to_string()
     } else if bundle.owner.id == me {
-        "Deine Sammlung".into()
+        messages::desktop_keys_personal_title().into()
     } else {
-        format!("Sammlung von {}", person_name(&bundle.owner, me))
+        messages::desktop_keys_collection_owner(person_name(&bundle.owner, me))
     };
     let mut sheet = col().w_full().gap(14.0).child(label(lede, META, text_2()))
         .children(state.keys.error.as_deref().map(error_line));
     if !bundle.personal {
-        sheet = sheet.child(part("Wofür", None, if bundle.mine {
+        sheet = sheet.child(part(messages::desktop_keys_purpose(), None, if bundle.mine {
             row().w_full().gap(8.0).center_y()
-                .child(input(&state.keys.purpose, "key-purpose", "Wofür diese Sammlung ist", "Wofür, z. B. Sprach- und Suchtests")
+                .child(input(&state.keys.purpose, "key-purpose", messages::desktop_keys_collection_purpose(), messages::desktop_keys_purpose_example())
                     .max_len(crate::text_limits::KEY_PURPOSE).on_edit(|s: &mut State| &mut s.keys.purpose).on_submit(|s: &mut State, tx| s.save_purpose(tx)).grow(1.0))
-                .child(ghost("key-purpose-save", "Speichern", None, |s, tx| s.save_purpose(tx))
+                .child(ghost("key-purpose-save", messages::settings_save(), None, |s, tx| s.save_purpose(tx))
                     .disabled(state.keys.purpose.text.trim() == bundle.purpose || state.keys.purpose.text.trim().is_empty()))
         } else {
-            label(if bundle.purpose.is_empty() { "Keine Beschreibung." } else { &bundle.purpose }, BODY, text_2()).wrap()
+            label(if bundle.purpose.is_empty() { messages::desktop_keys_no_description() } else { &bundle.purpose }, BODY, text_2()).wrap()
         }));
-        sheet = sheet.child(part("Wer sie nutzen darf",
-            Some(format!("Nutzen dürfen: {}. Agents fragen trotzdem jedes Mal, ihre Person gibt frei.", access_words(bundle, me).join(", "))),
+        sheet = sheet.child(part(messages::desktop_keys_collection_access(),
+            Some(messages::desktop_keys_access_details(access_words(bundle, me).join(", "))),
             access(state, bundle, me)));
         if bundle.mine {
             let (name, on) = (bundle.name.clone(), bundle.always_ask);
             sheet = sheet.child(row().w_full().gap(10.0).pt(14.0).border_sides([1.0, 0.0, 0.0, 0.0], line())
                 .child(col().grow(1.0).min_w(0.0)
-                    .child(label("Immer fragen", BODY, text_1()))
-                    .child(label("Auch wer Zugriff hat, braucht für seinen Agent jedes Mal deine Freigabe. Für Bank, Zahlung und Ähnliches.", META, text_3()).wrap()))
-                .child(super::time::checkbox("key-always-ask", if on { "An" } else { "Aus" }, on, move |s, tx| {
+                    .child(label(messages::desktop_keys_always_ask(), BODY, text_1()))
+                    .child(label(messages::desktop_keys_always_ask_help(), META, text_3()).wrap()))
+                .child(super::time::checkbox("key-always-ask", if on { messages::desktop_keys_on() } else { messages::desktop_keys_off() }, on, move |s, tx| {
                     s.keys_submit(KeysEdit::AlwaysAsk { bundle: name.clone(), on: !on }, Action::Write, tx)
                 })));
         }
     }
     let mut list = col().w_full().gap(2.0);
     if bundle.keys.is_empty() {
-        list = list.child(label("Noch leer.", BODY, text_3()));
+        list = list.child(label(messages::desktop_keys_empty_collection(), BODY, text_3()));
     }
     for key in &bundle.keys {
         let (b, n) = (bundle.name.clone(), key.name.clone());
@@ -1202,14 +1198,14 @@ fn bundle_sheet(state: &State, bundle: &Bundle, me: &str) -> El {
             .on_press_tx(move |s: &mut State, tx| s.open_key(&b, &n, tx))
             .child(label(&key.name, MONO, text_1()).wrap()));
     }
-    sheet.child(part("Schlüssel", None, list))
+    sheet.child(part(messages::desktop_keys_key(), None, list))
 }
 
 fn add_form(state: &State, form: &AddForm) -> El {
     let (into, _) = state.add_target();
     let holds = |name: &str| into.is_some_and(|b| b.keys.iter().any(|k| k.name == name));
     let mut body = col().w_full().gap(14.0)
-        .child(label("Name und Wert. Eine ganze .env-Datei kannst du auch einfügen.", META, text_2()).wrap());
+        .child(label(messages::desktop_keys_entry_help(), META, text_2()).wrap());
     match &form.block {
         Some(block) => {
             let mut list = col().key("key-add-block").w_full().gap(2.0);
@@ -1218,7 +1214,7 @@ fn add_form(state: &State, form: &AddForm) -> El {
                     .child(label(name, MONO, text_1()).grow(1.0).min_w(0.0).wrap());
                 line = if holds(name) {
                     let n = name.clone();
-                    line.child(super::time::checkbox(&format!("key-add-replace-{name}"), "gibt es schon · Wert ersetzen", block.replace.contains(name), move |s, _| {
+                    line.child(super::time::checkbox(&format!("key-add-replace-{name}"), messages::desktop_keys_replace_existing(), block.replace.contains(name), move |s, _| {
                         if let Some(Block { replace, .. }) = s.keys.add.as_mut().and_then(|f| f.block.as_mut()) {
                             if let Some(at) = replace.iter().position(|x| x == &n) { replace.remove(at); } else { replace.push(n.clone()); }
                         }
@@ -1230,14 +1226,14 @@ fn add_form(state: &State, form: &AddForm) -> El {
             }
             body = body
                 .child(label(match block.entries.len() {
-                    0 => "Keine Werte gefunden.".to_string(),
-                    1 => "1 Name gefunden. Die Werte bleiben verdeckt.".to_string(),
-                    n => format!("{n} Namen gefunden. Die Werte bleiben verdeckt."),
+                    0 => messages::desktop_keys_no_values().to_string(),
+                    1 => messages::desktop_keys_names_found_one().to_string(),
+                    n => messages::desktop_keys_names_found(n),
                 }, BODY, text_2()))
                 .children((!block.entries.is_empty()).then(|| well(list.padding(10.0)).radius(14.0)))
-                .children((!block.empty.is_empty()).then(|| label(format!("Ohne Wert übersprungen: {}.", block.empty.join(", ")), META, text_3()).wrap()))
-                .children((!block.invalid.is_empty()).then(|| label(format!("Übersprungen: {}. Namen bestehen aus Großbuchstaben, Ziffern und _.", block.invalid.join(", ")), META, text_3()).wrap()))
-                .child(row().child(ghost("key-add-single", "Doch nur einen Schlüssel", None, |s, _| {
+                .children((!block.empty.is_empty()).then(|| label(messages::desktop_keys_skip_empty(block.empty.join(", ")), META, text_3()).wrap()))
+                .children((!block.invalid.is_empty()).then(|| label(messages::desktop_keys_skip_invalid(block.invalid.join(", ")), META, text_3()).wrap()))
+                .child(row().child(ghost("key-add-single", messages::desktop_keys_single_key(), None, |s, _| {
                     if let Some(form) = &mut s.keys.add { form.block = None; form.done.clear(); }
                 })));
         }
@@ -1245,28 +1241,28 @@ fn add_form(state: &State, form: &AddForm) -> El {
             let name = keys::normalize_name(&form.name.text);
             body = body
                 .child(col().w_full().gap(6.0)
-                    .child(label("Name", META_STRONG, text_2()))
-                    .child(input(&form.name, "key-add-name", "Name", "SPEECH_API_KEY").max_len(keys::NAME_MAX)
+                    .child(label(messages::settings_name(), META_STRONG, text_2()))
+                    .child(input(&form.name, "key-add-name", messages::settings_name(), "SPEECH_API_KEY").max_len(keys::NAME_MAX)
                         .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().name)
                         .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _| s.paste_into_add(content.text(), true)))
-                    .children((!name.is_empty() && holds(&name)).then(|| label(format!("{name} gibt es hier schon."), META, text_3()))))
+                    .children((!name.is_empty() && holds(&name)).then(|| label(messages::desktop_keys_already_exists(name), META, text_3()))))
                 .child(col().w_full().gap(6.0)
-                    .child(label("Wert", META_STRONG, text_2()))
-                    .child(well(text_input(&form.value, MONO).key("key-add-value").label("Wert").single_line().secure()
+                    .child(label(messages::desktop_keys_value(), META_STRONG, text_2()))
+                    .child(well(text_input(&form.value, MONO).key("key-add-value").label(messages::desktop_keys_value()).single_line().secure()
                         .w_full().h(44.0).px(14.0).py(11.0).radius(12.0).color(text_1()).max_len(crate::text_limits::CREDENTIAL)
                         .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().value)
                         .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _| s.paste_into_add(content.text(), false))
                         .on_submit(|s: &mut State, tx| s.save_add_keys(tx)))
-                        .placeholder("Wert einfügen", text_3()))
-                    .child(label(STORED_NOTE, META, text_3()).wrap()));
+                        .placeholder(messages::desktop_keys_paste_value(), text_3()))
+                    .child(label(messages::desktop_keys_storage_description(), META, text_3()).wrap()));
         }
     }
     let mut targets = row().key("key-add-where").w_full().gap(6.0).flex_wrap();
-    let mut choices = vec![(Target::Personal, "Nur für dich".to_string())];
+    let mut choices = vec![(Target::Personal, messages::desktop_keys_private().to_string())];
     if let Some(overview) = state.keys.overview() {
-        choices.extend(overview.bundles.iter().filter(|b| b.mine && !b.personal).map(|b| (Target::Bundle(b.name.clone()), format!("Sammlung {}", b.name))));
+        choices.extend(overview.bundles.iter().filter(|b| b.mine && !b.personal).map(|b| (Target::Bundle(b.name.clone()), messages::desktop_keys_collection_name(&b.name))));
     }
-    choices.push((Target::New, "Neue Sammlung für das Team …".into()));
+    choices.push((Target::New, messages::desktop_keys_new_team_collection().into()));
     for (index, (target, caption)) in choices.into_iter().enumerate() {
         let selected = form.target == target;
         let pick = target.clone();
@@ -1280,16 +1276,16 @@ fn add_form(state: &State, form: &AddForm) -> El {
         }).a11y_selected(selected));
     }
     let hint = match &form.target {
-        Target::Personal => "Nur du siehst ihn. Teilen kannst du ihn später.".to_string(),
-        Target::New => "Eine Sammlung teilst du mit Personen, Rollen oder Gruppen.".into(),
-        Target::Bundle(name) => format!("Nutzen dürfen, wer Zugriff auf {name} hat."),
+        Target::Personal => messages::desktop_keys_share_later().to_string(),
+        Target::New => messages::desktop_keys_share_collection().into(),
+        Target::Bundle(name) => messages::desktop_keys_has_collection_access(name),
     };
-    body = body.child(col().w_full().gap(6.0).child(label("Wo", META_STRONG, text_2())).child(targets).child(label(hint, META, text_3()).wrap()));
+    body = body.child(col().w_full().gap(6.0).child(label(messages::desktop_keys_where(), META_STRONG, text_2())).child(targets).child(label(hint, META, text_3()).wrap()));
     if form.target == Target::New {
         body = body.child(row().w_full().gap(8.0)
-            .child(input(&form.fresh, "key-add-fresh", "Name der neuen Sammlung", "Name, z. B. Staging").max_len(crate::text_limits::SLUG)
+            .child(input(&form.fresh, "key-add-fresh", messages::desktop_keys_new_collection_name(), messages::desktop_keys_name_example()).max_len(crate::text_limits::SLUG)
                 .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().fresh).w(200.0))
-            .child(input(&form.fresh_purpose, "key-add-fresh-purpose", "Wofür die Sammlung ist", "Wofür, z. B. Sprach- und Suchtests").max_len(crate::text_limits::KEY_PURPOSE)
+            .child(input(&form.fresh_purpose, "key-add-fresh-purpose", messages::desktop_keys_new_collection_purpose(), messages::desktop_keys_purpose_example()).max_len(crate::text_limits::KEY_PURPOSE)
                 .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().fresh_purpose).grow(1.0)));
     }
     let ready = match &form.block {
@@ -1299,7 +1295,7 @@ fn add_form(state: &State, form: &AddForm) -> El {
     let count = form.block.as_ref().map(|b| b.entries.iter().filter(|(n, _)| !holds(n) || b.replace.contains(n)).count());
     body.children(form.error.as_deref().map(error_line))
         .child(row().w_full().justify_end().child(
-            ghost("key-add-save", &count.map_or_else(|| "Speichern".to_string(), |n| format!("{n} speichern")), None, |s, tx| s.save_add_keys(tx))
+            ghost("key-add-save", &count.map_or_else(|| messages::settings_save().to_string(), |n| messages::desktop_keys_save_count(n)), None, |s, tx| s.save_add_keys(tx))
                 .disabled(!ready || state.pending.is_some()),
         ))
 }
@@ -1345,7 +1341,7 @@ pub mod scenes {
         if let Some(form) = &mut state.keys.add {
             form.target = Target::Bundle("lantern-test".into());
         }
-        state.paste_into_add("# Testumgebung\nLANTERN_TEST_TOKEN=demo-eins\nLANTERN_ARCHIVE_KEY=demo-zwei\nLANTERN_PENDING=   # vor dem Start eintragen\nlantern_lower=demo-drei\n", true);
+        state.paste_into_add(messages::desktop_keys_mock_dotenv(), true);
     }
 
     /// A workspace with ~80 invented collections and ~900 invented keys (compact collapsible list).
@@ -1410,7 +1406,7 @@ mod tests {
         assert!(!header && keys.len() == 1 && keys[0].name == "DATABASE_URL");
         // Personal matches both "personal" and German label
         assert!(match_bundle(&personal, "personal").is_some());
-        assert!(match_bundle(&personal, "Nur für dich").is_some());
+        assert!(match_bundle(&personal, messages::desktop_keys_private()).is_some());
         // Alias on personal
         let (keys, header) = match_bundle(&personal, "karten").unwrap();
         assert!(!header && keys.len() == 1 && keys[0].name == "KARTEN_API_KEY");
