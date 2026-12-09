@@ -74,6 +74,7 @@ function requestIp(headers: Headers | undefined) {
 
 const refused = () =>
   new APIError("FORBIDDEN", {
+    code: "ZACK_LOGIN_NOT_ALLOWED",
     message: "Diese E-Mail-Adresse ist nicht zugelassen.",
   });
 /** provisionActor's refusal, as Better Auth reports it. */
@@ -378,7 +379,8 @@ function createAuth(
           ctx.body?.type !== "sign-in"
         ) {
           throw new APIError("FORBIDDEN", {
-            message: "Nur Anmeldecodes sind verfügbar.",
+            code: "ZACK_LOGIN_CODES_ONLY",
+            message: "Only sign-in codes are available.",
           });
         }
         // The link is used only by linkSignIn, which checks the browser.
@@ -434,12 +436,16 @@ function createAuth(
         allowedAttempts: 3,
         storeOTP: "hashed",
         ...(fixedCode ? { generateOTP: () => fixedCode } : {}),
-        async sendVerificationOTP({ email, otp, type }) {
+        async sendVerificationOTP({ email, otp, type }, context) {
           if (type !== "sign-in") return;
           if (!(await admitted(db, email))) return;
           if (fixedCode) return;
           // The desktop app asks for the code alone.
-          await sendSignIn(db, { to: email, code: otp }).catch(mailFailure);
+          await sendSignIn(
+            db,
+            { to: email, code: otp },
+            context?.request?.headers ?? context?.headers,
+          ).catch(mailFailure);
         },
       }),
       magicLink({
@@ -492,11 +498,15 @@ function createAuth(
             console.info(`Zack sign-in link for ${email}: ${link}`);
             return;
           }
-          await sendSignIn(db, {
-            to: email,
-            code,
-            url: link.toString(),
-          }).catch(mailFailure);
+          await sendSignIn(
+            db,
+            {
+              to: email,
+              code,
+              url: link.toString(),
+            },
+            ctx?.request?.headers ?? ctx?.headers,
+          ).catch(mailFailure);
         },
       }),
       jwt({ disableSettingJwtHeader: true }),
@@ -575,6 +585,7 @@ function createAuth(
 }
 function mailFailure(error: unknown): never {
   throw new APIError("INTERNAL_SERVER_ERROR", {
+    code: error instanceof MailError ? error.code : "ZACK_MAIL_DELIVERY_FAILED",
     message:
       error instanceof MailError
         ? error.message

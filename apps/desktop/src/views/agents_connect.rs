@@ -249,7 +249,7 @@ impl State {
 
     fn reauth_for(&self, error: &ApiError) -> Option<&'static str> {
         if error.code == "unauthorized" {
-            Some(crate::api::EXPIRED)
+            Some(crate::i18n::messages::login_device_expired())
         } else {
             self.app_refused(error).then_some(REAUTH)
         }

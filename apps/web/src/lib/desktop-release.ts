@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { type Language, t } from "@zack/i18n";
 import { useSyncExternalStore } from "react";
 import { desktopRelease } from "../server/desktop-downloads.server";
 
@@ -30,8 +31,10 @@ export function useDesktopPlatform() {
   return useSyncExternalStore(subscribePlatform, browserPlatform, noPlatform);
 }
 
-export function desktopDownloadLabel(version?: string) {
-  return version
-    ? `Desktop-App herunterladen · ${version}`
-    : "Desktop-App herunterladen";
+export function desktopDownloadLabel(
+  version?: string,
+  language: Language = "de",
+) {
+  const label = t(language, "login.desktopApp");
+  return version ? `${label} · ${version}` : label;
 }

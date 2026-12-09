@@ -41,22 +41,22 @@ impl Screen {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Today => "Heute",
-            Self::Pinnwand => "Pinnwand",
-            Self::Inbox => "Inbox",
-            Self::Backlog => "Backlog",
-            Self::Project => "Projekt",
-            Self::Alle => "Alle Aufgaben",
-            Self::Team => "Team",
-            Self::Verlauf => "Verlauf",
-            Self::Wiki => "Wiki",
-            Self::Agents => "Agents",
-            Self::Keys => "Schlüssel",
-            Self::Meetings => "Meetings",
-            Self::Projects => "Projekte",
-            Self::Ideen => "Ideen",
-            Self::Zeit => "Zeit",
-            Self::Asse => "Asse",
+            Self::Today => crate::i18n::messages::nav_today(),
+            Self::Pinnwand => crate::i18n::messages::nav_pinboard(),
+            Self::Inbox => crate::i18n::messages::nav_inbox(),
+            Self::Backlog => crate::i18n::messages::nav_backlog(),
+            Self::Project => crate::i18n::messages::rail_project(),
+            Self::Alle => crate::i18n::messages::rail_all_tasks(),
+            Self::Team => crate::i18n::messages::nav_team(),
+            Self::Verlauf => crate::i18n::messages::nav_history(),
+            Self::Wiki => crate::i18n::messages::nav_wiki(),
+            Self::Agents => crate::i18n::messages::nav_agents(),
+            Self::Keys => crate::i18n::messages::nav_keys(),
+            Self::Meetings => crate::i18n::messages::nav_meetings(),
+            Self::Projects => crate::i18n::messages::nav_projects(),
+            Self::Ideen => crate::i18n::messages::nav_ideas(),
+            Self::Zeit => crate::i18n::messages::nav_time(),
+            Self::Asse => crate::i18n::messages::nav_aces(),
         }
     }
 

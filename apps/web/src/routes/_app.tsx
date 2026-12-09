@@ -6,12 +6,13 @@ import {
   redirect,
   useRouter,
 } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { hasLanguageOverride } from "../i18n";
 import { ApiError } from "../lib/api";
 import { renewPushOnLaunch } from "../settings/push-device";
 import { AppShell } from "../shell/AppShell";
 import { areasQuery, placeArea, usePlaceVisible } from "../shell/areas";
-import { shellQueries } from "../shell/data";
+import { shellQueries, useMe } from "../shell/data";
 import { taskQuery } from "../tasks/queries";
 
 type AppSearch = { t?: number };
@@ -62,6 +63,14 @@ function AppRoute() {
   const router = useRouter();
   const client = useQueryClient();
   const visible = usePlaceVisible()(router.state.location.pathname);
+  const me = useMe();
+  const preference = me.language ?? me.workspaceLanguage;
+  const previous = useRef(preference);
+  useEffect(() => {
+    if (previous.current === preference) return;
+    previous.current = preference;
+    if (!hasLanguageOverride()) window.location.reload();
+  }, [preference]);
   useEffect(() => {
     if (!visible) void router.navigate({ to: "/", replace: true });
   }, [router, visible]);

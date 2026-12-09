@@ -1,11 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
+import { languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useId, useState, useSyncExternalStore } from "react";
+import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
 import { shellQueries, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconChevron, IconLogout } from "../ui/icons";
@@ -19,8 +22,7 @@ import { VersionLine } from "./VersionLine";
 
 /** The server's rule for handles (`slug` in packages/core). */
 export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
-export const handleRule =
-  "Nur Kleinbuchstaben, Ziffern und Bindestriche, ohne Bindestrich am Anfang.";
+export const handleRule = "settings.handleRule" satisfies PlainKey;
 
 let open = false;
 const listeners = new Set<() => void>();
@@ -45,12 +47,13 @@ function useOpen() {
 
 /** Settings: name and handle (stored on the actor), sounds (this device), push, sign out. */
 export function SettingsDialog() {
+  const t = useT();
   const isOpen = useOpen();
   return (
     <Dialog
       open={isOpen}
       onOpenChange={setOpen}
-      title="Einstellungen"
+      title={t("settings.title")}
       className="w-[min(460px,calc(100vw-32px))]"
     >
       {isOpen && (
@@ -73,6 +76,7 @@ function OwnerAreas() {
 }
 
 function SettingsForm({ close }: { close: () => void }) {
+  const t = useT();
   const me = useMe();
   const client = useQueryClient();
   const signOut = useSignOut();
@@ -90,7 +94,7 @@ function SettingsForm({ close }: { close: () => void }) {
     event.preventDefault();
     if (!dirty || busy) return;
     if (!handlePattern.test(handle.trim())) {
-      setError(handleRule);
+      setError(t(handleRule));
       return;
     }
     setBusy(true);
@@ -101,9 +105,11 @@ function SettingsForm({ close }: { close: () => void }) {
         ...(name.trim() !== me.name ? { name: name.trim() } : {}),
         ...(handle.trim() !== me.handle ? { newHandle: handle.trim() } : {}),
       });
-      client.setQueryData(shellQueries.me.queryKey, next);
+      client.setQueryData(shellQueries.me.queryKey, (previous) =>
+        previous ? { ...previous, ...next } : previous,
+      );
       void client.invalidateQueries({ queryKey: opKey("actor.list") });
-      toast("Gespeichert.");
+      toast(t("settings.saved"));
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -122,7 +128,7 @@ function SettingsForm({ close }: { close: () => void }) {
       <form onSubmit={save} className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <label htmlFor={nameId} className="text-meta font-medium text-text-2">
-            Name
+            {t("settings.name")}
           </label>
           <Input
             id={nameId}
@@ -140,7 +146,7 @@ function SettingsForm({ close }: { close: () => void }) {
             htmlFor={handleId}
             className="text-meta font-medium text-text-2"
           >
-            Kürzel
+            {t("settings.handle")}
           </label>
           <div className="relative">
             <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-body text-text-3">
@@ -160,31 +166,31 @@ function SettingsForm({ close }: { close: () => void }) {
               className="pl-7 font-mono text-[14px]"
             />
           </div>
-          <p className="text-[12px] text-text-3">
-            Damit erwähnen und weisen dich andere zu, auch Agents.
-          </p>
+          <p className="text-[12px] text-text-3">{t("settings.handleHint")}</p>
           <FieldMessage id={errorId}>{error}</FieldMessage>
         </div>
         <div className="flex justify-end">
           <Button type="submit" variant="primary" disabled={!dirty || busy}>
-            {busy ? "Speichert …" : "Speichern"}
+            {busy ? t("settings.saving") : t("settings.save")}
           </Button>
         </div>
       </form>
 
+      <LanguageSettings />
+
       <section aria-labelledby="sound" className="flex flex-col gap-1">
         <h3 id="sound" className="pb-1 text-eyebrow font-semibold text-text-3">
-          Töne auf diesem Gerät
+          {t("settings.sounds")}
         </h3>
         <Toggle
-          label="Ton beim Erledigen"
-          hint="Ein leiser Klick, wenn du eine Aufgabe abhakst."
+          label={t("settings.soundDone")}
+          hint={t("settings.soundDoneHint")}
           checked={prefs.completeSound}
           onChange={(value) => toggle("completeSound", value)}
         />
         <Toggle
-          label="Ton beim Prompt kopieren"
-          hint="Der kurze Klick auf der Agents-Seite."
+          label={t("settings.soundCopy")}
+          hint={t("settings.soundCopyHint")}
           checked={!prefs.muteCopyTick}
           onChange={(value) => toggle("muteCopyTick", !value)}
         />
@@ -198,7 +204,7 @@ function SettingsForm({ close }: { close: () => void }) {
             id="workspace"
             className="pb-1 text-eyebrow font-semibold text-text-3"
           >
-            Workspace
+            {t("settings.workspace")}
           </h3>
           <Link
             to="/meetings"
@@ -206,9 +212,11 @@ function SettingsForm({ close }: { close: () => void }) {
             className="flex min-h-12 items-center justify-between gap-4 rounded-control text-body"
           >
             <span>
-              <span className="block font-medium text-text">Meetings</span>
+              <span className="block font-medium text-text">
+                {t("settings.meetings")}
+              </span>
               <span className="block text-meta text-text-2">
-                Google Meet und Slack-Huddles verbinden, Regeln.
+                {t("settings.meetingsHint")}
               </span>
             </span>
             <IconChevron className="shrink-0 text-text-2" />
@@ -218,7 +226,7 @@ function SettingsForm({ close }: { close: () => void }) {
 
       <div className="flex items-center justify-between border-t border-line pt-4">
         <span className="min-w-0 truncate text-meta text-text-3">
-          Angemeldet als @{me.handle}
+          {t("settings.signedInAs", { handle: me.handle })}
         </span>
         <Button
           variant="ghost"
@@ -228,10 +236,131 @@ function SettingsForm({ close }: { close: () => void }) {
             await signOut();
           }}
         >
-          Abmelden
+          {t("settings.signOut")}
         </Button>
       </div>
       <VersionLine />
     </div>
+  );
+}
+
+function LanguageSettings() {
+  const t = useT();
+  const me = useMe();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const choose = async (
+    value: "en" | "de" | "auto" | null,
+    workspace: boolean,
+  ) => {
+    setError(null);
+    setBusy(true);
+    try {
+      await op("language.set", { language: value, workspace });
+      // A new document: the server resolves the language from the session and
+      // the browser's whole preference list, the same way it does for every
+      // other page, and the whole app is worded again.
+      clearLanguageOverride();
+      window.location.reload();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="language" className="flex flex-col gap-3">
+      <div>
+        <h3
+          id="language"
+          className="pb-1 text-eyebrow font-semibold text-text-3"
+        >
+          {t("settings.language")}
+        </h3>
+        <p className="text-meta text-text-2">{t("settings.languageHint")}</p>
+      </div>
+      <Choice
+        disabled={busy}
+        label={t("settings.language")}
+        value={me.language}
+        onChange={(value) => void choose(value as "en" | "de" | null, false)}
+        options={[
+          ...languages.map((code) => ({
+            value: code,
+            label: languageNames[code],
+            lang: code,
+          })),
+          { value: null, label: t("settings.languageFollow") },
+        ]}
+      />
+      {me.role === "owner" && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-meta font-medium text-text-2">
+            {t("settings.workspaceLanguage")}
+          </span>
+          <Choice
+            disabled={busy}
+            label={t("settings.workspaceLanguage")}
+            value={me.workspaceLanguage}
+            onChange={(value) => void choose(value ?? "en", true)}
+            options={[
+              ...languages.map((code) => ({
+                value: code,
+                label: languageNames[code],
+                lang: code,
+              })),
+              { value: "auto", label: t("settings.languageAuto") },
+            ]}
+          />
+          <p className="text-[12px] text-text-3">
+            {t("settings.workspaceLanguageHint")}
+          </p>
+        </div>
+      )}
+      <FieldMessage id="language-error">{error}</FieldMessage>
+    </section>
+  );
+}
+
+/** A few labelled choices in one row; the chosen one is lit. */
+function Choice<V extends string | null>({
+  label,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: V;
+  options: { value: V; label: string; lang?: string }[];
+  disabled: boolean;
+  onChange: (value: V) => void;
+}) {
+  return (
+    <fieldset
+      aria-label={label}
+      className="m-0 flex min-w-0 flex-wrap gap-1.5 border-0 p-0"
+    >
+      {options.map((option) => (
+        <button
+          key={option.value ?? "none"}
+          type="button"
+          lang={option.lang}
+          disabled={disabled || option.value === value}
+          aria-pressed={option.value === value}
+          onClick={() => onChange(option.value)}
+          className={cx(
+            "press h-[30px] rounded-full px-3 text-meta font-medium outline-none transition-[background-color,color] duration-150 ease-out focus-visible:outline-solid pointer-coarse:h-11",
+            option.value === value
+              ? "glass-lit text-text"
+              : "text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
+          )}
+        >
+          {option.label}
+        </button>
+      ))}
+    </fieldset>
   );
 }

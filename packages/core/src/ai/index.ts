@@ -158,7 +158,7 @@ export const extractionResultSchema = z.strictObject({
               .trim()
               .min(1)
               .max(160)
-              .describe("The decision, one German line."),
+              .describe("The decision, one line in the recipient language."),
             evidence: z
               .string()
               .trim()
@@ -172,7 +172,9 @@ export const extractionResultSchema = z.strictObject({
       open: z
         .array(z.string().trim().min(1).max(160))
         .max(2)
-        .describe("Questions left open, German, one line each."),
+        .describe(
+          "Questions left open, one line each in the recipient language.",
+        ),
     })
     .optional(),
 });
@@ -180,6 +182,7 @@ export type ExtractionResult = z.output<typeof extractionResultSchema>;
 export type ExtractionInput = {
   source: typeof s.source.$inferSelect;
   uploader: string;
+  recipientLanguage?: "en" | "de";
   meetingDate?: string;
   instruction?: string;
   project?: string;

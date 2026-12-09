@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { WinCapture } from "../asse/Wins";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
+import { useT } from "../i18n";
 import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
 import { useShortcut } from "../keyboard/registry";
@@ -101,9 +102,9 @@ function AlleShortcut({ view }: { view: AlleView }) {
 }
 
 const tabs = [
-  { to: "/", label: "Heute", icon: IconToday },
-  { to: "/inbox", label: "Inbox", icon: IconInbox },
-  { to: "/backlog", label: "Backlog", icon: IconBacklog },
+  { to: "/", label: "nav.today", icon: IconToday },
+  { to: "/inbox", label: "nav.inbox", icon: IconInbox },
+  { to: "/backlog", label: "nav.backlog", icon: IconBacklog },
 ] as const;
 
 const tabItem =
@@ -114,6 +115,7 @@ const tabItem =
  * live in, "Mehr" for the rest, and the chrome orb for a new task.
  */
 function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
+  const t = useT();
   const newTask = useNewTask();
   const inbox = useInboxCount();
   const path = useLocation({ select: (location) => location.pathname });
@@ -121,7 +123,7 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
   const active = more || found < 0 ? 3 : found;
   return (
     <nav
-      aria-label="Navigation"
+      aria-label={t("shell.navigation")}
       className="fixed inset-x-3.5 bottom-[var(--dock-bottom)] z-20 flex items-center gap-2.5 md:hidden"
     >
       <div className="glass-float relative grid h-16 flex-1 grid-cols-4 rounded-full bg-[rgb(18_22_42/0.66)] p-[5px]">
@@ -139,11 +141,11 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
             className={tabItem}
           >
             <tab.icon size={22} />
-            {tab.label}
+            {t(tab.label)}
             {tab.to === "/inbox" && inbox > 0 && (
               <span className="chrome-face tabular absolute top-1 left-[calc(50%+7px)] flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-[5px] text-[11px] font-bold">
                 {inbox}
-                <span className="sr-only"> offen</span>
+                <span className="sr-only"> {t("shell.open")}</span>
               </span>
             )}
           </Link>
@@ -155,10 +157,10 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
           className={tabItem}
         >
           <IconMore size={22} />
-          Mehr
+          {t("shell.more")}
         </button>
       </div>
-      <Orb size="xl" onClick={newTask} aria-label="Neue Aufgabe">
+      <Orb size="xl" onClick={newTask} aria-label={t("shell.newTask")}>
         <IconPlus size={26} strokeWidth={1.7} />
       </Orb>
     </nav>
@@ -173,8 +175,13 @@ function MoreSheet({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const t = useT();
   return (
-    <BottomSheet open={open} onOpenChange={onOpenChange} title="Navigation">
+    <BottomSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("shell.navigation")}
+    >
       {/* Navigating closes the sheet. */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: delegates link clicks, links stay focusable */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation of links fires click too */}

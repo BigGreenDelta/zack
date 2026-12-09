@@ -6,7 +6,9 @@ import {
 import { Link } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
 import type { Area } from "@zack/core/area-definitions";
+import { formatDate } from "@zack/i18n";
 import { useId, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opWithEvents } from "../lib/api";
 import { areasQuery, placeArea } from "../shell/areas";
 import { useMe } from "../shell/data";
@@ -28,6 +30,7 @@ export function Areas({
   /** Called before following the link to a switched-on area's page. */
   onNavigate?: () => void;
 }) {
+  const t = useT();
   const { data: list } = useSuspenseQuery({
     ...areasQuery,
     refetchOnMount: done ? true : "always",
@@ -53,7 +56,9 @@ export function Areas({
       const event = events[0];
       if (event && area)
         undoToast(
-          `${area.name} ${data.enabled ? "eingeschaltet" : "ausgeschaltet"}`,
+          t(data.enabled ? "settings.areaOn" : "settings.areaOff", {
+            name: t(`areas.${area.id}Name`),
+          }),
           () => {
             void opWithEvents("history.revert", { id: event })
               .then(() => client.invalidateQueries({ queryKey: ["op"] }))
@@ -65,22 +70,21 @@ export function Areas({
   return (
     <section aria-labelledby={title} className="flex flex-col gap-1">
       <h3 id={title} className="pb-1 text-eyebrow font-semibold text-text-3">
-        Bereiche
+        {t("settings.areas")}
       </h3>
       <p className="text-meta text-text-2">
-        {owner
-          ? "Gilt für alle im Workspace. Beim Ausschalten bleiben alle Daten erhalten."
-          : "Die Workspace-Leitung kann die Bereiche ändern."}
+        {owner ? t("settings.areasOwner") : t("settings.areasMember")}
       </p>
       <div className="divide-y divide-line">
         {list.map((area) => {
+          const name = t(`areas.${area.id}Name`);
           const place = fresh.includes(area.id) ? placeOf(area.id) : undefined;
           return (
             <div key={area.id}>
               <Toggle
-                label={area.name}
-                hint={area.description}
-                detail={done ? undefined : area.hides}
+                label={name}
+                hint={t(`areas.${area.id}Description`)}
+                detail={done ? undefined : t(`areas.${area.id}Hides`)}
                 checked={area.enabled}
                 disabled={!owner}
                 busy={update.isPending}
@@ -91,13 +95,15 @@ export function Areas({
                 after={
                   area.enabled && place ? (
                     <p className="-mt-1 mb-2 text-meta text-text-2">
-                      Steht jetzt in der Seitenleiste.{" "}
+                      {t("settings.areaInRail")}{" "}
                       <Link
                         to={place.to}
                         onClick={onNavigate}
                         className="rounded-[6px] font-medium text-strom underline-offset-4 outline-none hover-fine:underline focus-visible:outline-solid"
                       >
-                        {area.name} öffnen
+                        {t("settings.areaOpen", {
+                          name: t(`areas.${area.id}Name`),
+                        })}
                       </Link>
                     </p>
                   ) : undefined
@@ -116,7 +122,7 @@ export function Areas({
       {done && (
         <div className="flex justify-end">
           <Button variant="primary" onClick={done}>
-            Fertig
+            {t("settings.areasDone")}
           </Button>
         </div>
       )}
@@ -124,16 +130,18 @@ export function Areas({
   );
 }
 
-const slackDateTime = new Intl.DateTimeFormat("de-DE", {
-  dateStyle: "short",
-  timeStyle: "short",
-});
-
 function SlackTime({ value }: { value: string | null }) {
+  const language = useLanguage();
+  const t = useT();
   return value ? (
-    <time dateTime={value}>{slackDateTime.format(new Date(value))}</time>
+    <time dateTime={value}>
+      {formatDate(language, value, {
+        dateStyle: "short",
+        timeStyle: "short",
+      })}
+    </time>
   ) : (
-    "Noch nie"
+    t("settings.slackNever")
   );
 }
 
@@ -142,30 +150,33 @@ function SlackStatus({
 }: {
   health: NonNullable<OpOutput<"area.list">[number]["slack"]>;
 }) {
+  const t = useT();
   const { configured, workspace, lastEventAt, lastReplyAt, lastProblem } =
     health;
   return (
     <dl className="mb-3 grid gap-x-3 gap-y-1 text-meta text-text-2 grid-cols-[auto_1fr]">
-      <dt>Workspace</dt>
+      <dt>{t("settings.workspace")}</dt>
       <dd>
-        {!configured ? "Nicht verbunden" : (workspace ?? "Noch nicht erkannt")}
+        {!configured
+          ? t("settings.slackNotConnected")
+          : (workspace ?? t("settings.slackUnknown"))}
       </dd>
-      <dt>Letztes Ereignis</dt>
+      <dt>{t("settings.slackLastEvent")}</dt>
       <dd>
         <SlackTime value={lastEventAt} />
       </dd>
-      <dt>Letzte Antwort</dt>
+      <dt>{t("settings.slackLastReply")}</dt>
       <dd>
         <SlackTime value={lastReplyAt} />
       </dd>
-      <dt>Letztes Problem</dt>
+      <dt>{t("settings.slackLastProblem")}</dt>
       <dd>
         {lastProblem ? (
           <>
             <SlackTime value={lastProblem.at} /> · {lastProblem.message}
           </>
         ) : (
-          "Keines erfasst"
+          t("settings.slackNoProblem")
         )}
       </dd>
     </dl>

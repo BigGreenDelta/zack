@@ -106,7 +106,7 @@ export function checkStandText(
       "Stand",
       standMd,
       maxChars,
-      "Keep the Stand to what is true now in plain German; put identifiers into agentNotes and details into Verlauf entries.",
+      "Keep the Stand to what is true now in the reader’s language. Put IDs in agentNotes and details in history.",
     );
   checkText(ctx, "doc", standMd);
 }
