@@ -16,12 +16,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useT } from "../i18n";
+import { opKey } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
 import { toast } from "../ui/Toast";
 import type { TaskActions } from "./actions";
 import { useTaskActions } from "./actions";
 import { isoDate, type Side, type TaskCard } from "./model";
-import { cachedTask } from "./queries";
 
 /**
  * The one drag layer for tasks. A task row, board card or team line is a
@@ -244,37 +244,39 @@ export function useRunDrop(): RunDrop {
   );
 }
 
-// The latest drop per task, while its write is out.
-const landing = new Map<number, Promise<void>>();
+// Tasks whose drop is still saving. One cannot be picked up again until
+// its write settled and the lists hold the server's answer.
+const saving = new Set<number>();
 
-/**
- * The one place a task drop lands. A drop sound (#111) belongs here. A drop
- * on a task whose last drop is still being written waits for it, then
- * decides again on the task as that write left it.
- */
+/** Whether a task can be picked up now, by pointer or Shift+arrow. */
+export const liftable = (num: number) => !saving.has(num);
+
+/** The one place a task drop lands. A drop sound (#111) belongs here. */
 function land(
-  held: DragTask,
-  decide: (task: DragTask) => Verdict,
-  { run, current, t }: Pick<TargetState, "run" | "current" | "t">,
+  task: DragTask,
+  verdict: Verdict,
+  { run, settle, t }: Pick<TargetState, "run" | "settle" | "t">,
 ) {
-  const before = landing.get(held.num);
-  const next = (async () => {
-    if (before) await before;
-    const task = (before && current(held.num)) || held;
-    const verdict = decide(task);
-    if (verdict && "refused" in verdict) toast(reasonText(t, verdict.refused));
-    else if (verdict) await run(task, verdict.op);
-  })().catch(() => undefined);
-  landing.set(held.num, next);
-  void next.then(() => {
-    if (landing.get(held.num) === next) landing.delete(held.num);
-  });
+  if (!verdict) return;
+  if ("refused" in verdict) return void toast(reasonText(t, verdict.refused));
+  saving.add(task.num);
+  void Promise.resolve(run(task, verdict.op))
+    .then(settle)
+    .catch(() => undefined)
+    .finally(() => saving.delete(task.num));
 }
 
-/** Reads a task as the cache holds it now. */
-function useCachedTask() {
+/** Resolves when the task lists hold the server's answer: the refetch a write starts. */
+function useSettle() {
   const client = useQueryClient();
-  return useCallback((num: number) => cachedTask(client, num), [client]);
+  return useCallback(
+    () =>
+      client.refetchQueries(
+        { queryKey: opKey("task.list"), type: "active" },
+        { cancelRefetch: false },
+      ),
+    [client],
+  );
 }
 
 function useWho() {
@@ -479,10 +481,12 @@ function letGo() {
 function holdStill(element: HTMLElement, touch: boolean) {
   const press = (event: PointerEvent) => {
     letGo();
+    // The title is selectable only with a fine primary pointer.
     const inTitle =
       event.pointerType === "mouse" &&
       event.target instanceof Element &&
-      event.target.closest("[data-task-title]");
+      event.target.closest("[data-task-title]") &&
+      matchMedia("(pointer: fine)").matches;
     if (!inTitle && (touch || event.pointerType !== "touch")) return;
     stillOn = element;
     element.draggable = false;
@@ -511,7 +515,8 @@ export function bindTaskDrag(
   const still = holdStill(element, touch);
   const stop = draggable({
     element,
-    canDrag: ({ input }) => grabbable(element, input.clientX, input.clientY),
+    canDrag: ({ input }) =>
+      liftable(task.num) && grabbable(element, input.clientX, input.clientY),
     getInitialData: () => taskDragData(task),
     onGenerateDragPreview: ({ nativeSetDragImage, location }) => {
       disableNativeDragPreview({ nativeSetDragImage });
@@ -543,9 +548,11 @@ export function useDropByKey() {
   const t = useT();
   const who = useWho();
   const runDefault = useRunDrop();
-  const current = useCachedTask();
-  return (task: DragTask, target: TaskDrop, run: RunDrop = runDefault) =>
-    land(task, (task) => dropVerdict(task, target, who), { run, current, t });
+  const settle = useSettle();
+  return (task: DragTask, target: TaskDrop, run: RunDrop = runDefault) => {
+    if (liftable(task.num))
+      land(task, dropVerdict(task, target, who), { run, settle, t });
+  };
 }
 
 export type DropPhase = "idle" | "ready" | "over" | "refused";
@@ -606,8 +613,8 @@ type TargetState = {
   run: RunDrop;
   accepts?: (task: DragTask) => boolean;
   t: Translate;
-  /** The task as the cache holds it now (see `land`). */
-  current: (num: number) => DragTask | undefined;
+  /** Resolves when the lists hold the server's answer (see `land`). */
+  settle: () => Promise<unknown>;
 };
 
 /** What `useTaskDrop` registers with the library for one target. */
@@ -662,7 +669,7 @@ export function taskTarget(
       // Only the innermost target lands the drop. A refusal says why again
       // and writes nothing; a target that would change nothing stays quiet.
       if (task && location.current.dropTargets[0]?.element === self.element)
-        land(task, verdictFor, read());
+        land(task, verdictFor(task), read());
     },
   } satisfies Omit<Parameters<typeof dropTargetForElements>[0], "element">;
 }
@@ -685,14 +692,14 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
   const [element, setElement] = useState<E | null>(null);
   const [over, setOver] = useState(false);
   const held = useDraggingTask();
-  const current = useCachedTask();
+  const settle = useSettle();
   const state = (): TargetState => ({
     target,
     who,
     run: run ?? runDefault,
     accepts,
     t,
-    current,
+    settle,
   });
   const latest = useRef(state());
   useLayoutEffect(() => {

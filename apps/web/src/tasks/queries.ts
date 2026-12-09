@@ -120,15 +120,15 @@ export function patchTaskCache(
       ...patch,
       trashedAt: patch.status ? trashedAt : detail.trashedAt,
     });
-  // The patched fields as they were, for the detail that may have changed since.
-  const before =
-    detail &&
-    Object.fromEntries(
-      [...Object.keys(patch), "trashedAt"].map((field) => [
-        field,
-        detail[field as keyof TaskDetail],
-      ]),
-    );
+  // Only the fields this patch changed are taken back: a row or detail that
+  // still exists keeps whatever else changed since (a new title).
+  const fields = [...Object.keys(patch), "trashedAt"];
+  const undo = <T extends object>(now: T, was: T) => ({
+    ...now,
+    ...Object.fromEntries(
+      fields.map((field) => [field, was[field as keyof T]]),
+    ),
+  });
   return () => {
     for (const [key, rows] of lists) {
       const index = rows?.findIndex((row) => row.num === num) ?? -1;
@@ -136,29 +136,22 @@ export function patchTaskCache(
       if (!rows || !row) continue;
       client.setQueryData<TaskCard[]>(key, (now) => {
         if (!now) return now;
-        const rest = now.filter((other) => other.num !== num);
-        // Back after the row that preceded it, or at its old index.
+        if (now.some((other) => other.num === num))
+          return now.map((other) =>
+            other.num === num ? undo(other, row) : other,
+          );
+        // The patch took it out of this list: back after the row that
+        // preceded it, or at its old index.
         const previous = rows[index - 1]?.num;
-        const after = rest.findIndex((other) => other.num === previous);
+        const after = now.findIndex((other) => other.num === previous);
         const at = index === 0 ? 0 : after >= 0 ? after + 1 : index;
-        return rest.toSpliced(Math.min(at, rest.length), 0, row);
+        return now.toSpliced(Math.min(at, now.length), 0, row);
       });
     }
-    if (before)
+    if (detail)
       client.setQueryData<TaskDetail>(
         detailKey,
-        (now) => now && { ...now, ...before },
+        (now) => now && undo(now, detail),
       );
   };
-}
-
-/** A task as the cache holds it now: its row in a loaded list, else its detail. */
-export function cachedTask(client: QueryClient, num: number) {
-  for (const [, rows] of client.getQueriesData<TaskCard[]>({
-    queryKey: opKey("task.list"),
-  })) {
-    const row = rows?.find((row) => row.num === num);
-    if (row) return row;
-  }
-  return client.getQueryData<TaskDetail>(opKey("task.get", { id: num }));
 }

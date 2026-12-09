@@ -250,6 +250,7 @@ function ProductTaskSides({
       setSelection(focusRow ? { side: original, num } : undefined);
       toast.error(t("projectTaskSide.moveFailed"));
     });
+    return saving;
   };
   const drag = useTaskSideDrag(move, (task) => editable(task) && !pending);
   const moving = tasks.find((task) => task.num === drag.preview?.num);

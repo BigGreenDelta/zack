@@ -28,6 +28,7 @@ import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
+import { useMediaQuery } from "../ui/media";
 import { ringState, StateRing } from "../ui/StateRing";
 import type { ViewProps } from "./registry";
 import { useTaskKeys } from "./useTaskKeys";
@@ -80,6 +81,13 @@ function headerRing(status: Column) {
   if (status === "doing") return "doing";
   if (status === "draft") return "draft";
   return "open";
+}
+
+/** Scrolls to the copy of a card on screen: each layout renders its own. */
+function reveal(num: number) {
+  [...document.querySelectorAll(`[data-board-card="${num}"]`)]
+    .find((card) => card.getClientRects().length > 0)
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 function useRememberedColumn(handle: string, available: readonly Column[]) {
@@ -198,9 +206,7 @@ export function BoardView({ filter }: ViewProps) {
     const task = list[Math.max(0, Math.min(list.length - 1, index))];
     if (!task) return;
     setSelectedNum(task.num);
-    document
-      .querySelector(`[data-board-card="${task.num}"]`)
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    reveal(task.num);
   };
   const first = () => {
     const column = visibleColumns.findIndex((c) => byColumn[c].length);
@@ -237,31 +243,29 @@ export function BoardView({ filter }: ViewProps) {
   useShortcut("task.moveRight", () => shift(1));
   useShortcut("task.moveLeft", () => shift(-1));
   useTaskKeys(selected);
-  // With a card open, J/K go through the board column by column.
-  const order = useMemo(
-    () =>
-      visibleColumns.flatMap((column) =>
-        (column === "done" && !showAllDone
-          ? byColumn.done.slice(0, DONE_PREVIEW)
-          : byColumn[column]
-        ).map((task) => task.num),
-      ),
-    [visibleColumns, byColumn, showAllDone],
-  );
-  usePanelStep(order, {
-    onStep: (num) => {
-      setSelectedNum(num);
-      document
-        .querySelector(`[data-board-card="${num}"]`)
-        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // With a card open, J/K go through the board column by column, in the
+  // order of the layout on screen; on a phone the step opens the card's tab.
+  const phone = useMediaQuery("(width < 48rem)");
+  const shownColumns = phone ? visibleMobileColumns : visibleColumns;
+  const shown = (column: Column) =>
+    column === "done" && !showAllDone
+      ? byColumn.done.slice(0, DONE_PREVIEW)
+      : byColumn[column];
+  usePanelStep(
+    shownColumns.flatMap((column) => shown(column).map((task) => task.num)),
+    {
+      onStep: (num) => {
+        setSelectedNum(num);
+        const column = shownColumns.find((column) =>
+          byColumn[column].some((task) => task.num === num),
+        );
+        if (phone && column) setMobileColumn(column);
+        requestAnimationFrame(() => reveal(num));
+      },
     },
-  });
+  );
 
-  const mobileTasks = byColumn[mobileColumn];
-  const mobileShown =
-    mobileColumn === "done" && !showAllDone
-      ? mobileTasks.slice(0, DONE_PREVIEW)
-      : mobileTasks;
+  const mobileShown = shown(mobileColumn);
 
   return (
     <>
@@ -313,13 +317,13 @@ export function BoardView({ filter }: ViewProps) {
           )}
           {mobileColumn === "done" &&
             !showAllDone &&
-            mobileTasks.length > DONE_PREVIEW && (
+            byColumn.done.length > DONE_PREVIEW && (
               <Button
                 variant="ghost"
                 className="mt-1 h-11 w-full"
                 onClick={() => setShowAllDone(true)}
               >
-                {t("webViews.showAllDone", { count: mobileTasks.length })}
+                {t("webViews.showAllDone", { count: byColumn.done.length })}
               </Button>
             )}
         </section>

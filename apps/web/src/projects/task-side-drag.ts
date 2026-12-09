@@ -36,13 +36,13 @@ function useSideTarget<E extends HTMLElement>(
  * other side, that side shows a gap where it lands; rows glide into place.
  */
 export function useTaskSideDrag(
-  move: (num: number, side: Side) => void,
+  move: (num: number, side: Side) => unknown,
   accepts: (task: DragTask) => boolean,
 ) {
   const scope = useRef<HTMLDivElement>(null);
-  const run: RunDrop = (task, op) => {
-    if (op.op === "side") move(task.num, op.side);
-  };
+  // The save promise, so the task stays down until it has settled.
+  const run: RunDrop = (task, op) =>
+    op.op === "side" ? move(task.num, op.side) : undefined;
   const sales = useSideTarget<HTMLElement>("sales", run, accepts);
   const product = useSideTarget<HTMLElement>("produkt", run, accepts);
   const salesTab = useSideTarget<HTMLButtonElement>("sales", run, accepts);

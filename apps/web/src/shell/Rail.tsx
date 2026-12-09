@@ -498,7 +498,7 @@ export function Rail({
             className={cx(
               "flex flex-col",
               group.items.some((item) => item.tree)
-                ? "min-h-[min(150px,100%)] shrink"
+                ? "min-h-[min(150px,100%)] shrink rail-collapsed:min-h-0"
                 : "shrink-0",
               index > 0 &&
                 "mt-4 short:mt-1.5 short:border-t short:border-line short:pt-1.5 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
