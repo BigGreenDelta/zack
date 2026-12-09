@@ -248,20 +248,39 @@ export function CardFrame({
             <legend className="text-meta text-text-2">
               {card.selection.legend ?? "Mehrere Antworten möglich"}
             </legend>
-            {card.selection.choices.map((choice) => (
-              <label
-                key={choice}
-                className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-control bg-fill-1 px-3 py-1.5 [overflow-wrap:anywhere]"
-              >
-                <input
-                  type="checkbox"
-                  data-inbox-choice
-                  checked={card.selection?.values.includes(choice)}
-                  onChange={() => card.selection?.toggle(choice)}
-                />
-                {choice}
-                {choice === card.selection?.recommended && " · Empfohlen"}
-              </label>
+            {(
+              card.selection.groups ?? [
+                {
+                  heading: "",
+                  choices: card.selection.choices.map((value) => ({
+                    value,
+                    label: value,
+                  })),
+                },
+              ]
+            ).map((group) => (
+              <div key={group.heading} className="contents">
+                {group.heading && (
+                  <p className="mt-1 text-meta font-semibold text-text-2 [overflow-wrap:anywhere]">
+                    {group.heading}
+                  </p>
+                )}
+                {group.choices.map(({ value: choice, label }) => (
+                  <label
+                    key={choice}
+                    className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-control bg-fill-1 px-3 py-1.5 [overflow-wrap:anywhere]"
+                  >
+                    <input
+                      type="checkbox"
+                      data-inbox-choice
+                      checked={card.selection?.values.includes(choice)}
+                      onChange={() => card.selection?.toggle(choice)}
+                    />
+                    {label}
+                    {choice === card.selection?.recommended && " · Empfohlen"}
+                  </label>
+                ))}
+              </div>
             ))}
           </fieldset>
         )}

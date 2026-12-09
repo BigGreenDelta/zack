@@ -777,6 +777,20 @@ function tookOverHandoff(ctx: OpContext, row: Request) {
   );
 }
 
+/**
+ * The card's keys an answer names: each as collection/NAME, or a bare name
+ * that only one collection on the card has. Null when one is not offered.
+ */
+function offeredKeys(offered: string[], chosen: string[]) {
+  const picked: string[] = [];
+  for (const key of chosen) {
+    const hits = offered.filter((k) => k === key || k.endsWith(`/${key}`));
+    if (hits.length !== 1) return null;
+    picked.push(hits[0]);
+  }
+  return picked;
+}
+
 const answer = defineOp({
   name: "request.answer",
   kind: "write",
@@ -787,8 +801,9 @@ const answer = defineOp({
     reply: line(240, "One option or short free text.").optional(),
     credential: credentialValue.optional(),
     verdict: z.enum(["yes", "change", "no"]).optional(),
+    // collection/NAME, as long as key.request allows.
     approvedKeys: z
-      .array(line(80))
+      .array(line(161))
       .max(64)
       .optional()
       .describe(
@@ -822,17 +837,18 @@ const answer = defineOp({
     } else if (row.handoff && row.targetId)
       conflict("Use request.decide to review an agent handoff.");
     const review = row.approval?.review;
+    const approved =
+      review && approvedKeys && offeredKeys(review.keys, approvedKeys);
     if (
       approvedKeys &&
-      (!review ||
+      (!approved ||
         verdict !== "yes" ||
-        approvedKeys.some((k) => !review.keys.includes(k)) ||
-        new Set(approvedKeys).size !== approvedKeys.length)
+        new Set(approved).size !== approved.length)
     )
       validation("Choose only keys offered on this card.");
     const keySelection = review
       ? verdict === "yes"
-        ? review.keys.filter((k) => !approvedKeys || approvedKeys.includes(k))
+        ? review.keys.filter((k) => !approved || approved.includes(k))
         : []
       : undefined;
     if (row.approval) {
