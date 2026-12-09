@@ -1435,6 +1435,22 @@ pub mod scenes {
         state.inbox_ui.notiert = true;
     }
 
+    /// The morning's mix (`mock::inbox::morgen`): 4 waiting cards and 4 Notiert items.
+    pub fn morgen(state: &mut State) {
+        if let Some(mock) = &mut state.mock {
+            crate::mock::inbox::morgen(mock);
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        state.model.show(Screen::Inbox);
+    }
+
+    pub fn morgen_notiert(state: &mut State) {
+        morgen(state);
+        state.inbox_ui.notiert = true;
+    }
+
     pub fn senders(state: &mut State) {
         team(state);
         state.inbox_ui.gallery = true;

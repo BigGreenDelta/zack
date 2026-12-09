@@ -543,6 +543,8 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("inbox-schluessel", inbox_cards::scenes::keys),
     ("inbox-digest", inbox_cards::scenes::digest),
     ("inbox-stapel-notiert", inbox_cards::scenes::stapel_notiert),
+    ("inbox-morgen", inbox_cards::scenes::morgen),
+    ("inbox-morgen-notiert", inbox_cards::scenes::morgen_notiert),
     ("meetings", meetings::scenes::list),
     ("meeting", meetings::scenes::one),
     ("meeting-fragen", meetings::scenes::asking),

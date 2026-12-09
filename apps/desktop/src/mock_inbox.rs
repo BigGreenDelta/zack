@@ -447,3 +447,145 @@ pub fn stapel(mock: &mut Mock) {
     withdrawn.request = Some(Box::new(request));
     mock.data.inbox.push(withdrawn);
 }
+
+/// The morning's mix (all invented data, Robin Albrecht @robin): 57 task drafts from one agent's
+/// meeting-note harvest, 3 drafts from a meeting import, 1 colleague mention, 1 colleague
+/// assignment, the "Bereiche prüfen" recommendation, and 3 clean wiki duplicate merges now
+/// settled quietly under Notiert (each with one-step undo). Wait count: 4 cards, not 62.
+pub fn morgen(mock: &mut Mock) {
+    fragen(mock);
+    let me_id = mock.data.me.id.clone();
+    mock.data.actors.push(Actor {
+        id: "zack-ki".into(),
+        handle: "zack-ki".into(),
+        name: "Zack KI".into(),
+        kind: "agent".into(),
+        owner_id: Some(me_id.clone()),
+        role: "member".into(),
+        ..Actor::default()
+    });
+    let actors = mock.data.actors.clone();
+    let kind_of = |id: &str| actors.iter().find(|a| a.id == id).map(|a| a.kind.clone());
+    let task = |num: u32, title: String, status: Status, creator: &str, assignee: Option<&str>, project: &str, source: Option<&str>| Task {
+        id: format!("m{num}"),
+        num,
+        title,
+        preview: Some("Aus dem Gespräch mit Hafenblick.".into()),
+        status,
+        creator_id: Some(creator.into()),
+        creator: Some(creator.into()),
+        creator_kind: kind_of(creator),
+        assignee_id: assignee.map(Into::into),
+        assignee: assignee.map(|a| if a == me_id { "robin".into() } else { a.into() }),
+        assignee_kind: assignee.and_then(kind_of),
+        project_id: Some(project.into()),
+        project: Some(project.into()),
+        source_id: source.map(Into::into),
+        ..Task::default()
+    };
+    let row = |id: String, kind: InboxKind, task: Option<Task>, from: &str, created: String| InboxItem {
+        id,
+        kind,
+        task,
+        from: Some(from.into()),
+        from_kind: kind_of(from),
+        created_at: Some(created),
+        ..Default::default()
+    };
+    mock.data.tasks.clear();
+    mock.data.done.clear();
+    mock.data.inbox.clear();
+
+    // 1. Human assignment from Mara.
+    let assigned = task(
+        501,
+        "Texte für den Hafenblick-Workshop gegenlesen".into(),
+        Status::Todo,
+        "mara",
+        Some(&me_id),
+        "hafenblick",
+        None,
+    );
+    mock.data.tasks.push(assigned.clone());
+    mock.data.inbox.push(row("m-assigned".into(), InboxKind::Assigned, Some(assigned), "mara", ago(90)));
+
+    // 2. Human mention from Jonas.
+    let discussed = task(
+        502,
+        "Ablauf für das Pilot-Treffen abstimmen".into(),
+        Status::Todo,
+        "jonas",
+        Some("jonas"),
+        "lichtpunkt",
+        None,
+    );
+    mock.data.tasks.push(discussed.clone());
+    let mut mention = row("m-mention".into(), InboxKind::Mention, Some(discussed), "jonas", ago(45));
+    mention.comment_id = Some("mc-1".into());
+    mention.comment = Some("@robin passt dir Donnerstag 10 Uhr für den Durchlauf?".into());
+    mock.data.inbox.push(mention);
+
+    // 3. 57 harvested drafts from one agent (@claude-robin) -> 1 burst card.
+    let topics = ["Raumplan", "Teilnehmerliste", "Einladung", "Catering", "Technik", "Moderation", "Protokoll", "Nachfassen"];
+    for n in 0..57u32 {
+        let draft = task(
+            600 + n,
+            format!("{} für den Workshop klären ({})", topics[n as usize % topics.len()], n + 1),
+            Status::Draft,
+            "claude-robin",
+            Some(&me_id),
+            "hafenblick",
+            Some("harvest-notizen"),
+        );
+        mock.data.tasks.push(draft.clone());
+        mock.data.inbox.push(row(format!("m-h-{n}"), InboxKind::Draft, Some(draft), "claude-robin", ago(180 - i64::from(n % 15))));
+    }
+
+    // 4. 3 meeting-import drafts from @claude-robin -> 1 burst card.
+    for (n, title) in [
+        "Angebot an Hafenblick nachfassen",
+        "Testdaten aus dem Gespräch ablegen",
+        "Termin mit Werkstatt bestätigen",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let draft = task(
+            700 + n as u32,
+            title.into(),
+            Status::Draft,
+            "claude-robin",
+            Some(&me_id),
+            "hafenblick",
+            Some("meeting-import"),
+        );
+        mock.data.tasks.push(draft.clone());
+        mock.data.inbox.push(row(format!("m-i-{n}"), InboxKind::Draft, Some(draft), "claude-robin", ago(30 - n as i64)));
+    }
+
+    // 5. "Bereiche prüfen" (Notiert only, never waits).
+    mock.data.area_review = Some("m-areas".into());
+
+    // 6. 3 clean wiki duplicate merges settled automatically by upkeep -> Notiert with undo.
+    for (n, (slug, title, dup)) in [
+        ("lieferplan-nordlicht", "Lieferplan Nordlicht", "Lieferplan Nordlichts"),
+        ("workshop-ablauf", "Workshop-Ablauf", "Ablauf Workshop"),
+        ("versand-atelier", "Versand Atelier", "Versand Ateliers"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut change = row(format!("m-doc-{n}"), InboxKind::DocChange, None, "zack-ki", ago(120 - n as i64));
+        change.kind_name = "doc_change".into();
+        change.title = Some(format!("@zack-ki hat „{title}“ geändert"));
+        change.patch = Some(json!({
+            "doc": slug,
+            "docTitle": title,
+            "agent": "zack-ki",
+            "source": format!("Zusammenführung mit „{dup}“"),
+            "fields": ["standMd"],
+            "eventId": format!("ev-merge-{n}"),
+        }));
+        mock.data.inbox.push(change);
+    }
+}

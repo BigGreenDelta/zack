@@ -930,8 +930,7 @@ async function transferExpiryCards(ctx: RunContext, task: Task) {
 
 const create = defineOp({
   name: "task.create",
-  summary:
-    "Create a task only for ordered or lasting work; agent drafts wait in Inbox.",
+  summary: "Create a task for ordered or lasting work; drafts wait.",
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
