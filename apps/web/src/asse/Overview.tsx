@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -19,6 +20,8 @@ export function Overview({
   capture: () => void;
   openTask: (num: number) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const { data, isError } = useQuery(opQuery("asset.overview", {}));
   const { data: map } = useQuery(opQuery("asset.map", {}));
   const projects = useProjects();
@@ -26,8 +29,8 @@ export function Overview({
     return (
       <p className="asse-notice" role={isError ? "alert" : "status"}>
         {isError
-          ? "Der Überblick konnte nicht geladen werden. Lade die Seite neu."
-          : "Überblick wird geladen …"}
+          ? t("webAsse.derUeberblickKonnteNicht")
+          : t("webAsse.ueberblickWirdGeladen")}
       </p>
     );
   const lead = data.pinnedWins[0] ?? data.latestWins[0];
@@ -52,12 +55,12 @@ export function Overview({
                 to="/asse"
                 search={{ tab: "erfolge" }}
               >
-                Alle Erfolge <IconChevron size={13} />
+                {t("webAsse.alleErfolge")} <IconChevron size={13} />
               </Link>
             )
           }
         >
-          Was schon geklappt hat
+          {t("webAsse.wasSchonGeklapptHat")}
         </Heading>
         {lead ? (
           <WinCard win={lead} hero belongs={titleOf(lead.of)} />
@@ -66,12 +69,11 @@ export function Overview({
             className="glass-tile rounded-[26px]"
             action={
               <Button onClick={capture} icon={<IconPlus />}>
-                Erfolg festhalten
+                {t("webAsse.erfolgFesthalten")}
               </Button>
             }
           >
-            Halte den ersten Erfolg fest, auf den du später zurückblicken
-            willst.
+            {t("webAsse.halteDenErstenErfolg")}
           </EmptyState>
         )}
         {!!supporting.length && (
@@ -90,11 +92,11 @@ export function Overview({
               to="/asse"
               search={{ tab: "produkte" }}
             >
-              Produkte <IconChevron size={13} />
+              {t("labels.tierProducts")} <IconChevron size={13} />
             </Link>
           }
         >
-          Was wir gebaut haben
+          {t("webAsse.wasWirGebautHaben")}
         </Heading>
         {data.products.length > 0 ? (
           <div className="asse-ledger glass-tile">
@@ -122,7 +124,7 @@ export function Overview({
                             {product.latest && (
                               <span className="asse-ledger-number">
                                 <strong>
-                                  {number.format(product.latest.value)}{" "}
+                                  {number(product.latest.value, language)}{" "}
                                   <Trend value={product.trend} />
                                 </strong>
                                 <small>{product.latest.label}</small>
@@ -164,11 +166,11 @@ export function Overview({
                 to="/asse"
                 search={{ tab: "produkte" }}
               >
-                Erstes Produkt anlegen <IconChevron size={13} />
+                {t("webAsse.erstesProduktAnlegen")} <IconChevron size={13} />
               </Link>
             }
           >
-            Hier stehen deine Produkte und wiederverwendbaren Bausteine.
+            {t("webAsse.hierStehenDeineProdukte")}
           </EmptyState>
         )}
       </section>
@@ -176,11 +178,11 @@ export function Overview({
         <Heading
           action={
             <Link className="asse-text-link" to="/" search={{ routinen: true }}>
-              Routinen <IconChevron size={13} />
+              {t("webAsse.routinen")} <IconChevron size={13} />
             </Link>
           }
         >
-          Was regelmäßig läuft
+          {t("webAsse.wasRegelmaessigLaeuft")}
         </Heading>
         {data.routines.length ? (
           <div className="asse-routine-stack">
@@ -202,11 +204,11 @@ export function Overview({
                 to="/"
                 search={{ routinen: true }}
               >
-                Routine anlegen <IconChevron size={13} />
+                {t("webAsse.routineAnlegen")} <IconChevron size={13} />
               </Link>
             }
           >
-            Plane eine Aufgabe, die regelmäßig wiederkommen soll.
+            {t("webAsse.planeEineAufgabeDie")}
           </EmptyState>
         )}
       </section>
@@ -218,11 +220,11 @@ export function Overview({
               to="/asse"
               search={{ tab: "kontakte" }}
             >
-              Kontakte <IconChevron size={13} />
+              {t("webAsse.kontakte")} <IconChevron size={13} />
             </Link>
           }
         >
-          Auf wen wir zählen
+          {t("webAsse.aufWenWirZaehlen")}
         </Heading>
         {data.contacts.length ? (
           <div className="asse-ledger glass-tile">
@@ -242,11 +244,14 @@ export function Overview({
                     {contact.useFor ||
                       contact.summary ||
                       (contact.lastContact
-                        ? formatDay(contact.lastContact)
+                        ? formatDay(contact.lastContact, language)
                         : null)}
                   </small>
                 </span>
-                <Rating label="Sicherheit" value={contact.confidence} />
+                <Rating
+                  label={t("webAsse.sicherheit")}
+                  value={contact.confidence}
+                />
               </button>
             ))}
           </div>
@@ -259,11 +264,11 @@ export function Overview({
                 to="/asse"
                 search={{ tab: "kontakte" }}
               >
-                Kontakt eintragen <IconChevron size={13} />
+                {t("webAsse.kontaktEintragen")} <IconChevron size={13} />
               </Link>
             }
           >
-            Hier stehen die Leute, mit denen du etwas bewegen kannst.
+            {t("webAsse.hierStehenDieLeute")}
           </EmptyState>
         )}
       </section>
@@ -283,6 +288,7 @@ export function ProjectAssets({ slug }: { slug: string }) {
   );
 }
 function ProjectAsset({ id }: { id: string }) {
+  const language = useLanguage();
   const { data } = useQuery(opQuery("asset.get", { id }));
   const { data: wins } = useQuery(
     opQuery("win.list", {
@@ -307,7 +313,7 @@ function ProjectAsset({ id }: { id: string }) {
       </span>
       {latest && (
         <span>
-          <strong>{number.format(latest.value)}</strong>
+          <strong>{number(latest.value, language)}</strong>
           <small>{latest.label}</small>
         </span>
       )}

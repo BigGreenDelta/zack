@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -24,12 +25,9 @@ import { RangePicker, useDownload, useRange } from "./Report";
 import { Quiet, TimeSection } from "./ui";
 
 type Group = { key: string; label: string; customer: string; entries: Entry[] };
-// Shown when the selection or the server's revision for it moved on while
-// the confirmation was open: a changed description counts, not only money.
-const changedSelectionMessage =
-  "Die Auswahl oder die Leistungen haben sich geändert. Sieh dir die Beträge noch mal an und bestätige erneut.";
-
 export function BillingView({ today }: { today: string }) {
+  const language = useLanguage();
+  const t = useT();
   const { config, zone } = useTimeSettings();
   const range = useRange(today, "open");
   const [auto, setAuto] = useState(false);
@@ -58,7 +56,7 @@ export function BillingView({ today }: { today: string }) {
     setPaging({ filter: filterKey, cursors: [undefined], selection: [] });
     setConfirmation(undefined);
     setChecked(undefined);
-    setMessage(confirmation ? changedSelectionMessage : "");
+    setMessage(confirmation ? t("webTime.dieAuswahlOderDie") : "");
   }
   const { cursors, selection } = paging;
   function page(cursors: (string | undefined)[]) {
@@ -93,8 +91,8 @@ export function BillingView({ today }: { today: string }) {
     const key = `${entry.client?.id ?? "none"}:${entry.project?.id ?? "none"}`;
     const group: Group = groups.get(key) ?? {
       key,
-      label: entry.project?.name ?? "Ohne Projekt",
-      customer: entry.client?.name ?? "Ohne Kunde",
+      label: entry.project?.name ?? t("webTime.ohneProjekt"),
+      customer: entry.client?.name ?? t("webTime.ohneKunde"),
       entries: [],
     };
     group.entries.push(entry);
@@ -154,7 +152,7 @@ export function BillingView({ today }: { today: string }) {
       selected.some(({ id }) => !confirmation.ids.includes(id)))
   ) {
     setConfirmation(undefined);
-    setMessage(changedSelectionMessage);
+    setMessage(t("webTime.dieAuswahlOderDie"));
   }
   const makeAttachment = (format: "pdf" | "xlsx") => {
     void download.prepare({
@@ -167,7 +165,7 @@ export function BillingView({ today }: { today: string }) {
   };
   const requestMark = () => {
     if (!ref.trim()) {
-      setMessage("Gib die Rechnungsnummer ein.");
+      setMessage(t("webTime.gibDieRechnungsnummerEin"));
       return;
     }
     if (!billed || figures.isFetching) return;
@@ -190,7 +188,7 @@ export function BillingView({ today }: { today: string }) {
           ids: confirmation.ids,
           revision: confirmation.revision,
         },
-        "Als abgerechnet markiert",
+        t("webTime.alsAbgerechnetMarkiert"),
       );
       setConfirmation(undefined);
       setPaging((prior) => ({ ...prior, selection: [] }));
@@ -214,7 +212,7 @@ export function BillingView({ today }: { today: string }) {
         {customer && (
           <details className="group rounded-panel border border-line p-3 sm:p-4">
             <summary className="cursor-pointer text-meta font-semibold text-text-2 hover-fine:text-text">
-              Einzelne Leistungen auswählen
+              {t("webTime.einzelneLeistungenAuswaehlen")}
             </summary>
             <div className="mt-4 space-y-4">
               <div className="flex flex-wrap items-end justify-between gap-2">
@@ -222,7 +220,7 @@ export function BillingView({ today }: { today: string }) {
               </div>
               {!range.valid && (
                 <FieldMessage>
-                  Wähle ein Enddatum nach dem Startdatum.
+                  {t("webTime.waehleEinEnddatumNach")}
                 </FieldMessage>
               )}
               {query.isError && (
@@ -230,7 +228,7 @@ export function BillingView({ today }: { today: string }) {
               )}
               <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(290px,1fr)]">
                 <TimeSection
-                  title="Offene Leistungen"
+                  title={t("webTime.offeneLeistungen")}
                   action={
                     pending.length > 0 ? (
                       <label className="time-toggle !min-h-8">
@@ -241,7 +239,7 @@ export function BillingView({ today }: { today: string }) {
                             select(pending, event.target.checked)
                           }
                         />{" "}
-                        Diese Seite auswählen
+                        {t("webTime.dieseSeiteAuswaehlen")}
                       </label>
                     ) : undefined
                   }
@@ -249,8 +247,8 @@ export function BillingView({ today }: { today: string }) {
                   {!pending.length && !query.isError && (
                     <Quiet>
                       {query.isPending
-                        ? "Leistungen werden geladen …"
-                        : "Keine offenen Leistungen im Zeitraum."}
+                        ? t("webTime.leistungenWerdenGeladen")
+                        : t("webTime.keineOffenenLeistungenIm")}
                     </Quiet>
                   )}
                   <div className="space-y-3">
@@ -291,15 +289,23 @@ export function BillingView({ today }: { today: string }) {
                             </summary>
                             <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-meta text-text-2">
                               <span className="font-mono">
-                                {decimal(seconds)} Std. ·{" "}
+                                {t("webTime.std", {
+                                  decimal: decimal(seconds, language),
+                                })}{" "}
                                 {amount === undefined
                                   ? "…"
-                                  : money(amount, currency)}
+                                  : money(amount, currency, language)}
                               </span>
                               <span>
                                 {rounding
-                                  ? `${rounding} Min. · ${config?.roundingMode === "nearest" ? "Nächster Schritt" : "Aufrunden"}`
-                                  : "Ohne Rundung"}
+                                  ? t("webTime.min", {
+                                      rounding,
+                                      value:
+                                        config?.roundingMode === "nearest"
+                                          ? t("webTime.nearestStep")
+                                          : t("webTime.roundUp"),
+                                    })
+                                  : t("webTime.ohneRundung")}
                               </span>
                             </div>
                             <div className="mt-2 border-t border-line">
@@ -313,7 +319,7 @@ export function BillingView({ today }: { today: string }) {
                                     select(group.entries, event.target.checked)
                                   }
                                 />
-                                Projekt auf dieser Seite auswählen
+                                {t("webTime.projektAufDieserSeite")}
                               </label>
                               {group.entries.map((entry) => (
                                 <div
@@ -322,7 +328,7 @@ export function BillingView({ today }: { today: string }) {
                                 >
                                   <label className="time-toggle shrink-0 px-1">
                                     <span className="sr-only">
-                                      Eintrag auswählen
+                                      {t("webTime.eintragAuswaehlen")}
                                     </span>
                                     <input
                                       type="checkbox"
@@ -343,14 +349,20 @@ export function BillingView({ today }: { today: string }) {
                                     <span className="block truncate text-[12px] text-text-3">
                                       {dayLabel(
                                         localDate(entry.startedAt, zone),
+                                        undefined,
+                                        language,
                                       )}{" "}
                                       · {entry.person.name}
                                     </span>
                                   </button>
                                   <span className="shrink-0 text-right font-mono text-meta">
-                                    {decimal(entry.roundedSeconds)}
+                                    {decimal(entry.roundedSeconds, language)}
                                     <span className="block text-[12px] text-text-3">
-                                      {money(entry.amountCents ?? 0, currency)}
+                                      {money(
+                                        entry.amountCents ?? 0,
+                                        currency,
+                                        language,
+                                      )}
                                     </span>
                                   </span>
                                 </div>
@@ -363,8 +375,11 @@ export function BillingView({ today }: { today: string }) {
                   {(cursors.length > 1 || query.data?.before) && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-meta">
                       <span>
-                        Seite {cursors.length} · {pending.length}{" "}
-                        {pending.length === 1 ? "Leistung" : "Leistungen"}
+                        {t("webTime.seite", { length: cursors.length })}{" "}
+                        {pending.length}{" "}
+                        {pending.length === 1
+                          ? t("webTime.leistung")
+                          : t("webTime.leistungen")}
                       </span>
                       <div className="flex gap-1">
                         <Button
@@ -373,7 +388,7 @@ export function BillingView({ today }: { today: string }) {
                           disabled={cursors.length === 1}
                           onClick={() => page(cursors.slice(0, -1))}
                         >
-                          Zurück
+                          {t("webTime.zurueck")}
                         </Button>
                         <Button
                           size="sm"
@@ -384,33 +399,33 @@ export function BillingView({ today }: { today: string }) {
                               page([...cursors, query.data.before]);
                           }}
                         >
-                          Weitere Leistungen
+                          {t("webTime.weitereLeistungen")}
                         </Button>
                       </div>
                     </div>
                   )}
                 </TimeSection>
-                <TimeSection title="Leistungsnachweis">
+                <TimeSection title={t("webTime.leistungsnachweis")}>
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2 border-b border-line pb-3 text-meta">
                       <span className="text-text-2">
-                        {selected.length} ausgewählt
+                        {t("webTime.ausgewaehlt", { length: selected.length })}
                       </span>
                       <span className="text-right font-mono font-semibold">
                         {total === undefined
                           ? selected.length
                             ? "…"
-                            : money(0, currency)
-                          : money(total, currency)}
+                            : money(0, currency, language)
+                          : money(total, currency, language)}
                       </span>
                     </div>
                     <label htmlFor={id} className="time-field">
-                      Rechnungsnummer
+                      {t("webTime.rechnungsnummer")}
                       <Input
                         id={id}
                         value={ref}
                         maxLength={fieldLimits.invoiceRef}
-                        placeholder="z. B. RE-2026-042"
+                        placeholder={t("webTime.zBRe2026")}
                         onChange={(event) => {
                           setRef(event.target.value);
                           setMessage("");
@@ -423,23 +438,23 @@ export function BillingView({ today }: { today: string }) {
                         checked={amounts}
                         onChange={(event) => setAmounts(event.target.checked)}
                       />{" "}
-                      Beträge im Nachweis zeigen
+                      {t("webTime.betraegeImNachweisZeigen")}
                     </label>
                     <Menu
-                      label="Leistungsnachweis herunterladen"
+                      label={t("webTime.leistungsnachweisHerunterladen")}
                       trigger={
                         <Button
                           variant="primary"
                           icon={<IconDownload size={16} />}
                           disabled={!selected.length || download.busy}
                         >
-                          Leistungsnachweis
+                          {t("webTime.leistungsnachweis")}
                         </Button>
                       }
                       items={[
                         { label: "PDF", onSelect: () => makeAttachment("pdf") },
                         {
-                          label: "Excel",
+                          label: t("webTime.excel"),
                           onSelect: () => makeAttachment("xlsx"),
                         },
                       ]}
@@ -456,7 +471,7 @@ export function BillingView({ today }: { today: string }) {
                         }
                         onClick={requestMark}
                       >
-                        Als abgerechnet markieren
+                        {t("webTime.alsAbgerechnetMarkieren")}
                       </Button>
                     </div>
                     {!confirmation && <FieldMessage>{message}</FieldMessage>}
@@ -471,16 +486,18 @@ export function BillingView({ today }: { today: string }) {
                     setMessage("");
                   }
                 }}
-                title="Als abgerechnet markieren"
+                title={t("webTime.alsAbgerechnetMarkieren")}
               >
                 {confirmation && (
                   <div className="space-y-3 p-5">
                     <p className="text-body text-text-2">
                       {confirmation.ids.length}{" "}
                       {confirmation.ids.length === 1
-                        ? "Leistung"
-                        : "Leistungen"}{" "}
-                      · {money(confirmation.total, currency)} · Rechnung{" "}
+                        ? t("webTime.leistung")
+                        : t("webTime.leistungen")}{" "}
+                      {t("webTime.rechnung", {
+                        money: money(confirmation.total, currency, language),
+                      })}{" "}
                       {confirmation.ref}
                     </p>
                     <FieldMessage>{message}</FieldMessage>
@@ -493,14 +510,14 @@ export function BillingView({ today }: { today: string }) {
                           setMessage("");
                         }}
                       >
-                        Abbrechen
+                        {t("webTime.abbrechen")}
                       </Button>
                       <Button
                         variant="primary"
                         disabled={busy}
                         onClick={() => void mark()}
                       >
-                        Als abgerechnet markieren
+                        {t("webTime.alsAbgerechnetMarkieren")}
                       </Button>
                     </div>
                   </div>
@@ -516,14 +533,14 @@ export function BillingView({ today }: { today: string }) {
         onOpenChange={(open) => {
           if (!open) setChecked(undefined);
         }}
-        title="Leistung prüfen"
+        title={t("webTime.leistungPruefen")}
         className="max-h-[80vh] overflow-y-auto"
       >
         {active && (
           <div className="p-5">
             <EntryLine
               entry={active}
-              lock={freezeReason(active, config, zone)}
+              lock={freezeReason(active, config, zone, undefined, language)}
             />
           </div>
         )}
@@ -533,16 +550,18 @@ export function BillingView({ today }: { today: string }) {
 }
 
 function PastInvoices({ amounts }: { amounts: boolean }) {
+  const language = useLanguage();
+  const t = useT();
   const { zone, config } = useTimeSettings();
   const query = useQuery(opQuery("time.invoices", {}));
   const { write, busy } = useTimeWrite();
   const download = useDownload();
   const [undo, setUndo] = useState<string>();
   return (
-    <TimeSection title="Abgerechnete Zeiten">
+    <TimeSection title={t("webTime.abgerechneteZeiten")}>
       {query.isError && <FieldMessage>{errorText(query.error)}</FieldMessage>}
       {query.isSuccess && !query.data.length && (
-        <Quiet>Noch keine Zeiten abgerechnet.</Quiet>
+        <Quiet>{t("webTime.nochKeineZeitenAbgerechnet")}</Quiet>
       )}
       {query.data?.map(({ ref, invoicedAt, amountCents }) => (
         <div
@@ -552,20 +571,20 @@ function PastInvoices({ amounts }: { amounts: boolean }) {
           <div className="min-w-0">
             <p className="font-semibold">{ref}</p>
             <p className="text-meta text-text-3">
-              {dayLabel(localDate(invoicedAt, zone))} ·{" "}
-              {money(amountCents, config?.currency)}
+              {dayLabel(localDate(invoicedAt, zone), undefined, language)} ·{" "}
+              {money(amountCents, config?.currency, language)}
             </p>
           </div>
           <Menu
-            label={`Rechnung ${ref}`}
+            label={t("webTime.rechnung2", { ref })}
             trigger={
               <Button size="sm" variant="secondary">
-                Aktionen
+                {t("webTime.aktionen")}
               </Button>
             }
             items={[
               {
-                label: "Leistungsnachweis als PDF",
+                label: t("webTime.leistungsnachweisAlsPdf"),
                 disabled: download.busy,
                 onSelect: () =>
                   void download.prepare({
@@ -576,7 +595,7 @@ function PastInvoices({ amounts }: { amounts: boolean }) {
                   }),
               },
               {
-                label: "Leistungsnachweis als Excel",
+                label: t("webTime.leistungsnachweisAlsExcel"),
                 disabled: download.busy,
                 onSelect: () =>
                   void download.prepare({
@@ -587,7 +606,7 @@ function PastInvoices({ amounts }: { amounts: boolean }) {
                   }),
               },
               {
-                label: "Abrechnung aufheben",
+                label: t("webTime.abrechnungAufheben"),
                 disabled: busy,
                 onSelect: () => setUndo(ref),
               },
@@ -600,11 +619,11 @@ function PastInvoices({ amounts }: { amounts: boolean }) {
         onOpenChange={(open) => {
           if (!open) setUndo(undefined);
         }}
-        title="Abrechnung aufheben"
+        title={t("webTime.abrechnungAufheben")}
       >
         <div className="space-y-3 p-5">
           <p className="text-body text-text-2">
-            Die Zeiten für {undo} werden wieder als offen angezeigt.
+            {t("webTime.dieZeitenFuerWerden", { undo: undo ?? "" })}
           </p>
           <Button
             variant="primary"
@@ -614,13 +633,13 @@ function PastInvoices({ amounts }: { amounts: boolean }) {
                 void write(
                   "time.uninvoice",
                   { ref: undo },
-                  "Abrechnung aufgehoben",
+                  t("webTime.invoiceUndone"),
                 )
                   .then(() => setUndo(undefined))
                   .catch((error) => toast.error(errorText(error)));
             }}
           >
-            Abrechnung aufheben
+            {t("webTime.abrechnungAufheben")}
           </Button>
         </div>
       </Dialog>

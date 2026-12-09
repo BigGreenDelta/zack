@@ -4,12 +4,14 @@ import {
   inboxRoleSql,
   invokeOp,
   isAreaOn,
+  languageOfActor,
   requestArea,
   schema,
   taskIsRecord,
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
 import { isBurstCard, waitingCards } from "@zack/core/inbox-cards";
+import { type PlainKey, t } from "@zack/i18n";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
@@ -104,6 +106,10 @@ export async function runNotify(
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
   let requestId: string | undefined;
+  let replyCard = false;
+  let numberedOptions = false;
+  let requestSections: string[] = [];
+  let threadHint: PlainKey | undefined;
   let handoffDecisions: ("once" | "deny")[] = [];
 
   if (typeof payload.event === "string") {
@@ -148,6 +154,9 @@ export async function runNotify(
     )
       return true;
     itemId = item.id;
+    replyCard =
+      !!item.requestId || item.kind === "approval" || item.kind === "answer";
+    numberedOptions = !!item.requestId || item.kind === "answer";
     recipient = await actorById(runtime, item.actorId);
     if (item.requestId && recipient) {
       const [row] = await db
@@ -181,42 +190,97 @@ export async function runNotify(
         actorById(runtime, row.targetId),
       ]);
       const q = row.question;
+      const language = await languageOfActor(db, recipient);
       const deadline = requestDeadlineFormat.format(new Date(row.deadline));
       lines = [
         `*${row.handoff ? "Übergabe" : "Frage"} von @${escapeSlack(author?.handle ?? "agent")}${target ? ` an @${escapeSlack(target.handle)}` : ""}* · <${config.appUrl}/inbox?r=${row.id}|In Zack öffnen>`,
-        escapeSlack(q.activity),
-        escapeSlack(q.blocker),
+      ];
+      requestSections = [
         `*${escapeSlack(q.question)}*`,
-        ...(row.prompt
-          ? [
-              escapeSlack(row.prompt.cwd),
-              `Sitzung ${escapeSlack(row.prompt.session)}`,
-            ]
-          : row.approval || row.action || row.clarify
-            ? []
-            : row.handoff
-              ? [`Fertig, wenn: ${escapeSlack(row.handoff.evidenceNeeded)}`]
-              : [
-                  `Empfohlen: ${escapeSlack(q.recommended)} · ${escapeSlack(q.reason)}`,
-                ]),
+        ...(row.approval ||
+        row.action ||
+        row.clarify ||
+        row.handoff ||
+        row.prompt
+          ? []
+          : [
+              escapeSlack(
+                t(language, "slackThread.recommended", {
+                  option: q.recommended,
+                }),
+              ),
+            ]),
+        [
+          q.activity,
+          q.blocker,
+          ...(!row.approval &&
+          !row.action &&
+          !row.clarify &&
+          !row.handoff &&
+          !row.prompt
+            ? [q.reason]
+            : []),
+        ]
+          .map(escapeSlack)
+          .join("\n"),
         `Ohne Antwort bis ${deadline}: ${escapeSlack(q.fallback)}`,
       ];
+      threadHint = "slackThread.hint";
       if (row.approval) {
         if (!row.approval.payload) return true;
         lines = [
           `*Freigabe von @${escapeSlack(author?.handle ?? "agent")}* · <${config.appUrl}/inbox?r=${row.id}|Exakte Aktion in Zack prüfen>`,
-          escapeSlack(row.approval.payload.target),
         ];
-      } else if (row.action) options = ["Erledigt"];
-      else if (row.handoff && target?.kind === "agent") {
-        handoffDecisions = ["once", "deny"];
-        const labels = {
-          once: "Einmal erlauben",
-          deny: "Ablehnen",
-        };
-        options = handoffDecisions.map((decision) => labels[decision]);
-      } else if (q.multiple) multiple = q.options;
-      else options = q.options;
+        requestSections = [
+          escapeSlack(row.approval.payload.target).slice(0, 3_000),
+        ];
+        threadHint = "slackThread.approval";
+      } else if (row.clarify) {
+        requestSections.splice(
+          1,
+          0,
+          ...row.clarify.map((question) =>
+            [
+              `*${escapeSlack(question.question)}*`,
+              ...question.options.map(
+                (option, index) => `${index + 1}. ${escapeSlack(option)}`,
+              ),
+            ].join("\n"),
+          ),
+        );
+        threadHint = "slackThread.clarify";
+      } else if (row.action) {
+        options = ["Erledigt"];
+        threadHint = "slackThread.buttons";
+      } else if (row.handoff) {
+        requestSections.splice(
+          2,
+          0,
+          `Fertig, wenn: ${escapeSlack(row.handoff.evidenceNeeded)}`,
+        );
+        if (row.handoff.form === "credential" || row.handoff.slot) {
+          threadHint = "slackThread.inbox";
+        } else if (target?.kind === "agent") {
+          handoffDecisions = ["once", "deny"];
+          options = ["Einmal erlauben", "Ablehnen"];
+          threadHint = "slackThread.buttons";
+        } else options = q.options;
+      } else {
+        if (row.prompt) {
+          requestSections.splice(
+            2,
+            0,
+            escapeSlack(row.prompt.cwd),
+            `Sitzung ${escapeSlack(row.prompt.session)}`,
+          );
+          if (!row.prompt.interactive) threadHint = "slackThread.terminal";
+        }
+        if (q.multiple) {
+          multiple = q.options;
+          threadHint = "slackThread.buttons";
+        } else options = q.options;
+        if (row.recoveryRunId) threadHint = "slackThread.buttons";
+      }
     } else {
       [task] = item.taskId
         ? await db
@@ -327,6 +391,16 @@ export async function runNotify(
             ...(patch.body
               ? [`Text → ${escapeSlack(patch.body.slice(0, 300))}`]
               : []),
+            ...(patch.side
+              ? [
+                  t(
+                    await languageOfActor(db, recipient),
+                    patch.side === "sales"
+                      ? "projectTaskSide.moveSales"
+                      : "projectTaskSide.moveProduct",
+                  ),
+                ]
+              : []),
           ];
           buttons = [
             {
@@ -395,7 +469,12 @@ export async function runNotify(
 
   const key = job.id;
   // Buttons are created once per job, so a retried job reuses them.
-  let state = job.state as { actions?: string[]; group?: string } | null;
+  let state = job.state as {
+    actions?: string[];
+    group?: string;
+    replyCard?: boolean;
+    numberedOptions?: boolean;
+  } | null;
   if (!state?.actions) {
     const actions: string[] = [];
     const meta = itemId && !requestId ? { inboxItem: itemId } : null;
@@ -447,13 +526,15 @@ export async function runNotify(
           })
         ).id,
       );
-    state = { actions, group };
+    state = { actions, group, replyCard, numberedOptions };
     await db
       .update(schema.slackJob)
       .set({ state })
       .where(eq(schema.slackJob.id, job.id));
   }
   const ids = state.actions ?? [];
+  const optionLabel = (label: string, index: number) =>
+    (state?.numberedOptions ? `${index + 1}. ${label}` : label).slice(0, 75);
   const blocks: Block[] = [];
   if (buttons.length) {
     const button = buttons[0];
@@ -471,6 +552,17 @@ export async function runNotify(
       type: "section",
       text: { type: "mrkdwn", text: lines.join("\n") },
     });
+    for (const section of requestSections)
+      blocks.push({
+        type: "section",
+        expand: true,
+        text: { type: "mrkdwn", text: section },
+      });
+    if (threadHint)
+      blocks.push({
+        ...context(t(await languageOfActor(db, recipient), threadHint)),
+        block_id: "zack:thread-help",
+      });
     if (multiple)
       blocks.push({
         type: "actions",
@@ -479,8 +571,8 @@ export async function runNotify(
           {
             type: "checkboxes",
             action_id: "zack:choices",
-            options: multiple.map((value) => ({
-              text: { type: "plain_text", text: value.slice(0, 75) },
+            options: multiple.map((value, index) => ({
+              text: { type: "plain_text", text: optionLabel(value, index) },
               value,
             })),
           },
@@ -498,7 +590,7 @@ export async function runNotify(
         block_id: `act:${state.group}`,
         elements: options.map((option, index) => ({
           type: "button",
-          text: { type: "plain_text", text: option.slice(0, 75) },
+          text: { type: "plain_text", text: optionLabel(option, index) },
           action_id: index ? `zack:yes:${index}` : "zack:yes",
           value: ids[index],
         })),
@@ -508,7 +600,9 @@ export async function runNotify(
     blocks.splice(1, 0, context(escapeSlack(task.body.slice(0, 200))));
   await postOnce(db, client, key, {
     channel,
-    text: lines[0].replace(/\*/g, ""),
+    text: [lines[0], ...requestSections.slice(0, 2)]
+      .join("\n")
+      .replace(/\*/g, ""),
     blocks,
   });
   return true;

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
@@ -13,6 +14,8 @@ import { MemoryPeriods } from "./MemoryPeriods";
 import { parseTime } from "./model";
 
 export function MemoryArchive() {
+  const language = useLanguage();
+  const t = useT();
   const client = useQueryClient();
   const { hue } = useProjects();
   const [busy, setBusy] = useState<string | null>(null);
@@ -60,11 +63,7 @@ export function MemoryArchive() {
     archivedProjects.length === 0 &&
     fadedOrStaleDocs.length === 0
   ) {
-    return (
-      <EmptyState>
-        Gerade ruht nichts und keine Seite ist verblasst oder archiviert.
-      </EmptyState>
-    );
+    return <EmptyState>{t("webWiki.geradeRuhtNichtsUnd")}</EmptyState>;
   }
 
   return (
@@ -76,15 +75,17 @@ export function MemoryArchive() {
             id="dormant-projects"
             className="text-eyebrow font-semibold text-text-2"
           >
-            Ruhende Projekte ({dormantProjects.length})
+            {t("webWiki.ruhendeProjekte", { length: dormantProjects.length })}
           </h2>
           <span className="text-[12.5px] text-text-3">
-            Automatisch still nach Inaktivität · ein Klick weckt auf
+            {t("webWiki.automatischStillNachInaktivitaet")}
           </span>
         </div>
 
         {dormantProjects.length === 0 ? (
-          <p className="text-meta text-text-3">Keine ruhenden Projekte.</p>
+          <p className="text-meta text-text-3">
+            {t("webWiki.keineRuhendenProjekte")}
+          </p>
         ) : (
           <ul className="space-y-2.5">
             {dormantProjects.map((project) => (
@@ -103,16 +104,16 @@ export function MemoryArchive() {
                       {project.name}
                     </Link>
                     <p className="text-meta text-text-2">
-                      Ruhend seit{" "}
+                      {t("webWiki.ruhendSeit")}{" "}
                       {project.dormantAt
-                        ? timeAgo(project.dormantAt)
-                        : "einiger Zeit"}
+                        ? timeAgo(project.dormantAt, undefined, language)
+                        : t("webWiki.einigerZeit")}
                       {project.statusText ? ` · ${project.statusText}` : ""}
                     </p>
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <Chip>Ruhend</Chip>
+                  <Chip>{t("webWiki.ruhend")}</Chip>
                   <Button
                     size="sm"
                     variant="primary"
@@ -121,11 +122,11 @@ export function MemoryArchive() {
                       void run(
                         `wake:${project.slug}`,
                         () => op("project.restore", { slug: project.slug }),
-                        `${project.name} wieder aufgeweckt.`,
+                        t("webWiki.projectWoken", { name: project.name }),
                       )
                     }
                   >
-                    Aufwecken
+                    {t("webWiki.aufwecken")}
                   </Button>
                 </div>
               </li>
@@ -141,16 +142,18 @@ export function MemoryArchive() {
             id="faded-docs"
             className="text-eyebrow font-semibold text-text-2"
           >
-            Verblasste, veraltete & Entwurfsseiten ({fadedOrStaleDocs.length})
+            {t("webWiki.verblassteVeralteteEntwurfsseiten", {
+              length: fadedOrStaleDocs.length,
+            })}
           </h2>
           <span className="text-[12.5px] text-text-3">
-            Nichts wird gelöscht — bleibt über die Suche erreichbar
+            {t("webWiki.nichtsWirdGeloeschtBleibt")}
           </span>
         </div>
 
         {fadedOrStaleDocs.length === 0 ? (
           <p className="text-meta text-text-3">
-            Alle Wiki-Seiten sind aktuell.
+            {t("webWiki.alleWikiSeitenSind")}
           </p>
         ) : (
           <ul className="space-y-2.5">
@@ -168,13 +171,25 @@ export function MemoryArchive() {
                     >
                       {doc.title}
                     </Link>
-                    {doc.draft && <Chip tone="draft">Entwurf</Chip>}
-                    {doc.faded && <Chip tone="warn">Ausgeblendet</Chip>}
-                    {!doc.faded && doc.stale && <Chip tone="warn">Prüfen</Chip>}
+                    {doc.draft && (
+                      <Chip tone="draft">{t("labels.statusDraft")}</Chip>
+                    )}
+                    {doc.faded && (
+                      <Chip tone="warn">{t("webWiki.ausgeblendet")}</Chip>
+                    )}
+                    {!doc.faded && doc.stale && (
+                      <Chip tone="warn">{t("webWiki.pruefen")}</Chip>
+                    )}
                   </div>
                   <p className="mt-0.5 text-meta text-text-2">
-                    {doc.project ?? "Allgemein"} · zuletzt geändert{" "}
-                    {timeAgo(new Date(parseTime(doc.updatedAt)).toISOString())}
+                    {t("webWiki.zuletztGeaendert", {
+                      value: doc.project ?? t("webWiki.allgemein"),
+                    })}{" "}
+                    {timeAgo(
+                      new Date(parseTime(doc.updatedAt)).toISOString(),
+                      undefined,
+                      language,
+                    )}
                   </p>
                 </div>
 
@@ -189,11 +204,11 @@ export function MemoryArchive() {
                           void run(
                             `approve:${doc.slug}`,
                             () => op("doc.verify", { slug: doc.slug }),
-                            "Seite freigegeben.",
+                            t("webWiki.pageApproved"),
                           )
                         }
                       >
-                        Freigeben
+                        {t("webWiki.freigeben")}
                       </Button>
                       <Button
                         size="sm"
@@ -203,11 +218,11 @@ export function MemoryArchive() {
                           void run(
                             `reject:${doc.slug}`,
                             () => op("doc.archive", { slug: doc.slug }),
-                            "Entwurf verworfen.",
+                            t("webWiki.draftDiscarded"),
                           )
                         }
                       >
-                        Verwerfen
+                        {t("webWiki.verwerfen")}
                       </Button>
                     </>
                   ) : (
@@ -220,12 +235,14 @@ export function MemoryArchive() {
                           `verify:${doc.slug}`,
                           () => op("doc.verify", { slug: doc.slug }),
                           doc.faded
-                            ? "Wieder eingeblendet."
-                            : "Stand bestätigt.",
+                            ? t("webWiki.pageShown")
+                            : t("webWiki.summaryConfirmed"),
                         )
                       }
                     >
-                      {doc.faded ? "Wieder einblenden" : "Stimmt noch"}
+                      {doc.faded
+                        ? t("webWiki.wiederEinblenden")
+                        : t("webWiki.stimmtNoch")}
                     </Button>
                   )}
                 </div>
@@ -241,7 +258,9 @@ export function MemoryArchive() {
             id="archived-projects"
             className="pb-2.5 text-eyebrow font-semibold text-text-2"
           >
-            Archivierte Projekte ({archivedProjects.length})
+            {t("webWiki.archivierteProjekte", {
+              length: archivedProjects.length,
+            })}
           </h2>
           <ul className="space-y-2">
             {archivedProjects.map((project) => (
@@ -257,7 +276,7 @@ export function MemoryArchive() {
                 >
                   {project.name}
                 </Link>
-                <Chip>Archiviert</Chip>
+                <Chip>{t("webWiki.archiviert2")}</Chip>
               </li>
             ))}
           </ul>

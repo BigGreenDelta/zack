@@ -212,17 +212,30 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       if (apply) {
         if (task.status === "trash")
           conflict("Restore the task before applying this suggestion.");
-        const { base, title, body } = suggestion.patch ?? {};
+        const { base, title, body, side } = suggestion.patch ?? {};
         if (
           (base?.title !== undefined && task.title !== base.title) ||
-          (base?.body !== undefined && task.body !== base.body)
+          (base?.body !== undefined && task.body !== base.body) ||
+          (side !== undefined &&
+            (task.side !== base?.side || task.projectId !== base?.projectId))
         )
           conflict(
             "The suggested fields changed after this suggestion was filed.",
           );
+        if (side !== undefined) {
+          const [project] = task.projectId
+            ? await ctx.db
+                .select()
+                .from(s.project)
+                .where(eq(s.project.id, task.projectId))
+            : [];
+          if (project?.tier !== "produkt")
+            conflict("Only product projects have a side.");
+        }
         await ctx.audit.update("task", task, {
           title,
           body,
+          side,
           updatedAt: stamp(ctx),
         });
       }

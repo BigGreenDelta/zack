@@ -2,6 +2,7 @@ import type { Editor } from "@tiptap/core";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { useT } from "../../i18n";
 import { cx } from "../../ui/cx";
 import { IconPlus, IconTrash } from "../../ui/icons";
 import { Menu } from "../../ui/Menu";
@@ -58,6 +59,7 @@ export function BlockHandle({
   editor: Editor;
   frame: RefObject<HTMLDivElement | null>;
 }) {
+  const t = useT();
   const [hovered, setHovered] = useState<Block | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const dragging = useRef(false);
@@ -186,10 +188,10 @@ export function BlockHandle({
       className="wiki-handle absolute left-0 z-[2] flex -translate-y-1/2 items-center gap-0.5 select-none pointer-coarse:hidden"
       style={{ top: block.top }}
     >
-      <Tooltip content="Block einfügen" side="left">
+      <Tooltip content={t("webWiki.blockEinfuegen")} side="left">
         <button
           type="button"
-          aria-label="Block darunter einfügen"
+          aria-label={t("webWiki.blockDarunterEinfuegen")}
           onMouseDown={(event) => event.preventDefault()}
           onClick={addBelow}
           className="press flex size-6 items-center justify-center rounded-[7px] text-text-3 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
@@ -198,14 +200,14 @@ export function BlockHandle({
         </button>
       </Tooltip>
       <Menu
-        label="Block"
+        label={t("webWiki.block")}
         align="start"
         onOpenChange={setMenuOpen}
         trigger={
           <button
             type="button"
-            aria-label="Block verschieben oder ändern"
-            title="Ziehen zum Verschieben, Klicken für mehr"
+            aria-label={t("webWiki.blockVerschiebenOderAendern")}
+            title={t("webWiki.ziehenZumVerschiebenKlicken")}
             draggable
             onDragStart={onDragStart}
             onDragEnd={onDragEnd}
@@ -221,7 +223,7 @@ export function BlockHandle({
           ...blockTypes
             .filter((type) => node.isTextblock || type.id === "paragraph")
             .map((type) => ({
-              label: `In ${type.label}`,
+              label: t("webWiki.in", { label: type.label(t) }),
               icon: (
                 <span className="w-5 text-center font-mono text-[11px] text-text-3">
                   {type.glyph}
@@ -231,7 +233,7 @@ export function BlockHandle({
             })),
           "separator" as const,
           {
-            label: "Duplizieren",
+            label: t("webWiki.duplizieren"),
             onSelect: () =>
               editor
                 .chain()
@@ -240,7 +242,7 @@ export function BlockHandle({
                 .run(),
           },
           {
-            label: "Löschen",
+            label: t("webWiki.loeschen"),
             icon: <IconTrash size={14} />,
             tone: "danger" as const,
             onSelect: () =>

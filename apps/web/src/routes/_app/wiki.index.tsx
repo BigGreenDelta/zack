@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { docsQuery } from "../../wiki/actions";
 import { type MemoryView, memoryViews } from "../../wiki/MemoryViews";
 import { WikiHome } from "../../wiki/WikiHome";
@@ -14,7 +15,9 @@ export const Route = createFileRoute("/_app/wiki/")({
       : {}),
   }),
   loader: ({ context }) => context.queryClient.query(docsQuery),
-  head: () => ({ meta: [{ title: "Wiki · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [{ title: translate(match.context.language, "webWiki.wikiZack") }],
+  }),
   component: WikiIndex,
 });
 

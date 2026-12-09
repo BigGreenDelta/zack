@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconChevron } from "../ui/icons";
@@ -36,7 +37,7 @@ export function PeriodNav({
   onBack,
   onNext,
   onToday,
-  todayLabel = "Heute",
+  todayLabel,
 }: {
   label: string;
   onBack: () => void;
@@ -44,13 +45,14 @@ export function PeriodNav({
   onToday?: () => void;
   todayLabel?: string;
 }) {
+  const t = useT();
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1">
       <Button
         size="sm"
         variant="ghost"
         square
-        aria-label="Zurück"
+        aria-label={t("webTime.zurueck")}
         icon={<IconChevron className="rotate-180" size={16} />}
         onClick={onBack}
       />
@@ -59,13 +61,13 @@ export function PeriodNav({
         size="sm"
         variant="ghost"
         square
-        aria-label="Weiter"
+        aria-label={t("webTime.weiter")}
         icon={<IconChevron size={16} />}
         onClick={onNext}
       />
       {onToday && (
         <Button size="sm" variant="ghost" onClick={onToday}>
-          {todayLabel}
+          {todayLabel ?? t("dates.today")}
         </Button>
       )}
     </div>
@@ -78,12 +80,13 @@ export function CapacityBar({
   seconds: number;
   capacity: number;
 }) {
+  const t = useT();
   const ratio = capacity ? Math.min(1, seconds / capacity) : 0;
   return (
     <div
       className="h-1.5 overflow-hidden rounded-full bg-fill-3"
       role="progressbar"
-      aria-label="Zeit im Verhältnis zur Kapazität"
+      aria-label={t("webTime.zeitImVerhaeltnisZur")}
       aria-valuenow={Math.round(100 * ratio)}
       aria-valuemin={0}
       aria-valuemax={100}

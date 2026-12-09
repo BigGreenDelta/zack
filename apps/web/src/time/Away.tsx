@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -9,9 +10,9 @@ import { useTimeWrite } from "./actions";
 import { dayLabel } from "./model";
 
 export const awayLabels = {
-  vacation: "Urlaub",
-  sick: "Krank",
-  other: "Abwesend",
+  vacation: "webTime.vacation",
+  sick: "webTime.sick",
+  other: "webTime.away",
 } as const;
 type Kind = keyof typeof awayLabels;
 
@@ -20,6 +21,8 @@ type Kind = keyof typeof awayLabels;
  * workdays, the reminders and the audit.
  */
 export function Away({ day, close }: { day: string; close: () => void }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const { write, busy } = useTimeWrite();
   const [kind, setKind] = useState<Kind>("vacation");
@@ -45,7 +48,7 @@ export function Away({ day, close }: { day: string; close: () => void }) {
       await write(
         "time.absence_add",
         { kind, from, to: half ? from : to, halfDay: half },
-        `${awayLabels[kind]} eingetragen`,
+        t("webTime.absenceRecorded", { absence: t(awayLabels[kind]) }),
       );
       close();
     } catch (error) {
@@ -55,7 +58,7 @@ export function Away({ day, close }: { day: string; close: () => void }) {
   return (
     <form className="space-y-4 p-5 pt-3" onSubmit={(event) => void save(event)}>
       {/* biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons. */}
-      <div className="segmented" role="group" aria-label="Art">
+      <div className="segmented" role="group" aria-label={t("webTime.art")}>
         {(Object.keys(awayLabels) as Kind[]).map((id) => (
           <button
             key={id}
@@ -64,13 +67,13 @@ export function Away({ day, close }: { day: string; close: () => void }) {
             aria-pressed={kind === id}
             onClick={() => setKind(id)}
           >
-            {awayLabels[id]}
+            {t(awayLabels[id])}
           </button>
         ))}
       </div>
       <div className="flex flex-wrap items-end gap-3">
         <label htmlFor={fromId} className="time-field">
-          Von
+          {t("webTime.von")}
           <Input
             id={fromId}
             type="date"
@@ -83,7 +86,7 @@ export function Away({ day, close }: { day: string; close: () => void }) {
         </label>
         {!half && (
           <label htmlFor={toId} className="time-field">
-            Bis
+            {t("webTime.bis")}
             <Input
               id={toId}
               type="date"
@@ -99,16 +102,16 @@ export function Away({ day, close }: { day: string; close: () => void }) {
             checked={half}
             onChange={(event) => setHalf(event.target.checked)}
           />{" "}
-          Halber Tag
+          {t("webTime.halberTag")}
         </label>
       </div>
       <FieldMessage>{message}</FieldMessage>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webTime.abbrechen")}
         </Button>
         <Button type="submit" variant="primary" disabled={busy}>
-          {awayLabels[kind]} eintragen
+          {t("webTime.eintragen", { value: t(awayLabels[kind]) })}
         </Button>
       </div>
       {list.length > 0 && (
@@ -120,9 +123,11 @@ export function Away({ day, close }: { day: string; close: () => void }) {
               className="flex items-center justify-between gap-2 text-meta"
             >
               <span>
-                {awayLabels[item.kind]}
-                {item.halfDay && " ½"} · {dayLabel(item.fromDate)}
-                {item.toDate !== item.fromDate && ` – ${dayLabel(item.toDate)}`}
+                {t(awayLabels[item.kind])}
+                {item.halfDay && " ½"} ·{" "}
+                {dayLabel(item.fromDate, undefined, language)}
+                {item.toDate !== item.fromDate &&
+                  ` – ${dayLabel(item.toDate, undefined, language)}`}
               </span>
               <Button
                 size="sm"
@@ -132,11 +137,11 @@ export function Away({ day, close }: { day: string; close: () => void }) {
                   void write(
                     "time.absence_delete",
                     { id: item.id },
-                    "Abwesenheit entfernt",
+                    t("webTime.absenceRemoved"),
                   ).catch((error) => toast.error(errorText(error)))
                 }
               >
-                Entfernen
+                {t("webTime.entfernen")}
               </Button>
             </div>
           ))}

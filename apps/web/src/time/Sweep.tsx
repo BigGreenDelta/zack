@@ -1,5 +1,6 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useActors } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
@@ -13,11 +14,11 @@ import {
   type Finding,
   findingText,
   plusDays,
+  weekdayLabel,
   weekNumber,
 } from "./model";
 
 type Pending = { id: string; person: string | null; week: string };
-const short = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const serious = (severity: string) => severity !== "info";
 
 /**
@@ -31,6 +32,7 @@ export function Sweep({
   pending: Pending[];
   open: (review: { actor: string; week: string }) => void;
 }) {
+  const t = useT();
   const weeks = pending.filter((item): item is Pending & { person: string } =>
     Boolean(item.person),
   );
@@ -66,14 +68,14 @@ export function Sweep({
   if (!weeks.length)
     return (
       <p className="px-1 py-2 text-meta text-text-2">
-        Keine Woche wartet auf Freigabe.
+        {t("webTime.keineWocheWartetAuf")}
       </p>
     );
   return (
-    <section aria-label="Freigaben" className="space-y-3">
+    <section aria-label={t("webTime.freigaben")} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <h2 className="text-title font-semibold">
-          Freigaben{" "}
+          {t("webTime.freigaben")}{" "}
           <span className="ml-1 font-mono text-meta text-text-2">
             {weeks.length}
           </span>
@@ -93,11 +95,18 @@ export function Sweep({
                   },
                 })),
                 (done, changed) =>
-                  `${done} ${done === 1 ? "Woche" : "Wochen"} freigegeben${changed ? ` · ${changed} seitdem geändert, sieh sie dir noch mal an` : ""}`,
+                  t("webTime.weeksApproved", {
+                    count: done,
+                    changed: changed
+                      ? t("webTime.changedSinceApproval", { count: changed })
+                      : "",
+                  }),
               )
             }
           >
-            Alle ohne Auffälligkeiten freigeben ({clean.length})
+            {t("webTime.alleOhneAuffaelligkeitenFreigeben", {
+              length: clean.length,
+            })}
           </Button>
         )}
       </div>
@@ -135,6 +144,8 @@ function WeekCard({
   later: () => void;
   open: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const actors = useActors();
   const person = actors.byHandle.get(item.person);
   const sheet = useQuery(
@@ -165,14 +176,14 @@ function WeekCard({
     void write(
       "time.approve",
       { actor: item.person, week: item.week, revision: sheet.revision },
-      `KW ${weekNumber(item.week)} von ${name} freigegeben`,
+      t("webTime.approvedPersonWeek", { week: weekNumber(item.week), name }),
     ).catch((error) => toast.error(errorText(error)));
   const giveBack = () => {
     if (!note.trim()) return setReturning(true);
     void write(
       "time.reject",
       { actor: item.person, week: item.week, note: note.trim() },
-      `KW ${weekNumber(item.week)} an ${name} zurückgegeben`,
+      t("webTime.returnedPersonWeek", { week: weekNumber(item.week), name }),
     ).catch((error) => toast.error(errorText(error)));
   };
   function keys(event: KeyboardEvent<HTMLElement>) {
@@ -189,7 +200,10 @@ function WeekCard({
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the card takes the decision keys, like the Inbox.
       tabIndex={0}
       onKeyDown={keys}
-      aria-label={`${name}, KW ${weekNumber(item.week)}. Pfeil rechts gibt frei, links gibt zurück, unten später.`}
+      aria-label={t("webTime.kwPfeilRechtsGibt", {
+        name,
+        weekNumber: weekNumber(item.week),
+      })}
       className="glass-tile relative space-y-4 rounded-stack border border-line p-5 outline-none focus-visible:ring-2 focus-visible:ring-strom sm:p-6"
     >
       <div className="flex items-center gap-3">
@@ -197,8 +211,8 @@ function WeekCard({
         <div className="min-w-0 flex-1">
           <p className="truncate text-title font-semibold">{name}</p>
           <p className="text-meta text-text-2">
-            KW {weekNumber(item.week)}
-            {rest > 0 && ` · noch ${rest} danach`}
+            {t("webTime.kw2")} {weekNumber(item.week)}
+            {rest > 0 && t("webTime.nochDanach", { rest })}
           </p>
         </div>
         <p className="shrink-0 text-right font-mono tabular-nums">
@@ -207,7 +221,7 @@ function WeekCard({
           </span>
           {target !== null && (
             <span className="block text-meta text-text-2">
-              von {duration(target)}
+              {t("webTime.von3")} {duration(target)}
             </span>
           )}
         </p>
@@ -225,29 +239,33 @@ function WeekCard({
                 }}
               />
               <span className="text-center text-[11.5px] text-text-3">
-                {short[i]}
+                {weekdayLabel(i, language)}
               </span>
             </div>
           );
         })}
       </div>
       {findings === undefined ? (
-        <p className="text-meta text-text-3">Wird geprüft …</p>
+        <p className="text-meta text-text-3">{t("webTime.wirdGeprueft")}</p>
       ) : findings.length ? (
         <ul className="space-y-1 text-meta text-bernstein">
           {findings.slice(0, 3).map((finding) => (
             <li
               key={`${finding.kind}-${finding.entries.join()}-${finding.date}`}
             >
-              {findingText(finding)}
+              {findingText(finding, language)}
             </li>
           ))}
           {findings.length > 3 && (
-            <li className="text-text-2">und {findings.length - 3} weitere</li>
+            <li className="text-text-2">
+              {t("webTime.undWeitere", { value: findings.length - 3 })}
+            </li>
           )}
         </ul>
       ) : (
-        <p className="text-meta text-minze">Keine Auffälligkeiten.</p>
+        <p className="text-meta text-minze">
+          {t("webTime.keineAuffaelligkeiten")}
+        </p>
       )}
       {returning && (
         <form
@@ -258,13 +276,13 @@ function WeekCard({
           className="flex gap-2"
         >
           <label htmlFor={id} className="sr-only">
-            Was soll geprüft werden?
+            {t("webTime.wasSollGeprueftWerden")}
           </label>
           <Input
             id={id}
             autoFocus
             value={note}
-            placeholder="Was soll geprüft werden?"
+            placeholder={t("webTime.wasSollGeprueftWerden")}
             onChange={(event) => setNote(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
@@ -279,13 +297,13 @@ function WeekCard({
             variant="secondary"
             disabled={busy || !note.trim()}
           >
-            Zurückgeben
+            {t("webTime.zurueckgeben")}
           </Button>
         </form>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button size="sm" variant="ghost" onClick={open}>
-          Alle Einträge
+          {t("webTime.alleEintraege")}
         </Button>
         <div className="flex flex-wrap gap-1.5">
           {!returning && (
@@ -294,14 +312,14 @@ function WeekCard({
               disabled={busy}
               onClick={() => setReturning(true)}
             >
-              Zurückgeben <Kbd keys={["←"]} />
+              {t("webTime.zurueckgeben")} <Kbd keys={["←"]} />
             </Button>
           )}
           <Button variant="ghost" disabled={busy} onClick={later}>
-            Später <Kbd keys={["↓"]} />
+            {t("webTime.spaeter")} <Kbd keys={["↓"]} />
           </Button>
           <Button variant="primary" disabled={busy} onClick={approve}>
-            Freigeben <Kbd keys={["→"]} />
+            {t("webTime.freigeben")} <Kbd keys={["→"]} />
           </Button>
         </div>
       </div>

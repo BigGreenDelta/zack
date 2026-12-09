@@ -23,6 +23,7 @@ import {
 import type { OpOutput } from "@zack/core";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useUndo } from "../history/undo";
+import { useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { openTasksQuery } from "../projects/data";
 import { useActors, useMe } from "../shell/data";
@@ -43,15 +44,16 @@ type TaskData = { num: number; task?: TaskCard; assignee?: Actor; me: boolean };
 type TaskNode = Node<TaskData, "task">;
 type LinkEdge = Edge<{ kind: Kind; onRemove: (id: string) => void }, "link">;
 
-const kindLabel: Record<Kind, string> = {
-  blocks: "blockiert",
-  relates: "verbunden",
-};
+const kindLabel = {
+  blocks: "webGraph.blocks",
+  relates: "webGraph.linked",
+} as const satisfies Record<Kind, string>;
 
 const TaskNodeView = memo(function TaskNodeView({
   data,
   selected,
 }: NodeProps<TaskNode>) {
+  const t = useT();
   const { task, num, assignee, me } = data;
   const draft = task?.status === "draft";
   return (
@@ -80,7 +82,7 @@ const TaskNodeView = memo(function TaskNodeView({
             className="mt-[2px]"
           />
           <p className="line-clamp-2 min-h-9 text-meta font-medium text-text">
-            {task?.title ?? "Nicht geladen"}
+            {task?.title ?? t("webGraph.nichtGeladen")}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -98,7 +100,7 @@ const TaskNodeView = memo(function TaskNodeView({
             ) : (
               <span
                 className="block size-5 rounded-full border border-dashed border-text-3/60"
-                title="Niemand zugewiesen"
+                title={t("webGraph.niemandZugewiesen")}
               />
             )}
           </span>
@@ -122,6 +124,7 @@ function LinkEdgeView({
   selected,
   data,
 }: EdgeProps<LinkEdge>) {
+  const t = useT();
   const [path, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
@@ -163,12 +166,12 @@ function LinkEdgeView({
               selected && "border-strom",
             )}
           >
-            {data ? kindLabel[data.kind] : ""}
+            {data ? t(kindLabel[data.kind]) : ""}
           </span>
           {selected && data && (
             <button
               type="button"
-              aria-label="Verknüpfung entfernen"
+              aria-label={t("webGraph.verknuepfungEntfernen")}
               onClick={() => data.onRemove(id)}
               className="press flex size-5 items-center justify-center rounded-full border border-line-strong bg-raised text-text-2 outline-none hover-fine:text-danger focus-visible:outline-solid"
             >
@@ -186,6 +189,7 @@ const noTasks: TaskCard[] = [];
 const edgeTypes = { link: LinkEdgeView };
 
 function ZoomButtons() {
+  const t = useT();
   const flow = useReactFlow();
   return (
     <Panel position="bottom-left" className="flex flex-col gap-1">
@@ -193,7 +197,7 @@ function ZoomButtons() {
         variant="secondary"
         size="sm"
         square
-        aria-label="Vergrößern"
+        aria-label={t("webGraph.vergroessern")}
         className="bg-[#1a2040]"
         icon={<IconPlus size={14} />}
         onClick={() => void flow.zoomIn({ duration: 160 })}
@@ -202,7 +206,7 @@ function ZoomButtons() {
         variant="secondary"
         size="sm"
         square
-        aria-label="Verkleinern"
+        aria-label={t("webGraph.verkleinern")}
         className="bg-[#1a2040]"
         icon={
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -279,6 +283,7 @@ export default function GraphCanvas({
   project?: string;
   links: Link[];
 }) {
+  const t = useT();
   const { data: open = noTasks } = useQuery(openTasksQuery);
   const actors = useActors();
   const me = useMe();
@@ -363,11 +368,14 @@ export default function GraphCanvas({
       const target = links.find((l) => l.id === id);
       if (!target || !(await unlink(target))) return;
       offerUndo(
-        `Verknüpfung ${taskId(target.from)} – ${taskId(target.to)} entfernt`,
+        t("webGraph.verknuepfungEntfernt", {
+          taskId: taskId(target.from),
+          taskId2: taskId(target.to),
+        }),
         () => link(target.from, target.to, target.kind),
       );
     },
-    [links, unlink, link, offerUndo],
+    [links, unlink, link, offerUndo, t],
   );
   const onConnect = useCallback(
     async ({ source, target }: Connection) => {
@@ -378,11 +386,11 @@ export default function GraphCanvas({
       // The server normalizes the direction of "relates", for unlink too.
       const label =
         newKind === "blocks"
-          ? `${taskId(from)} blockiert ${taskId(to)}`
-          : `${taskId(from)} mit ${taskId(to)} verbunden`;
+          ? t("webGraph.blockedTask", { from: taskId(from), to: taskId(to) })
+          : t("webGraph.linkedTasks", { from: taskId(from), to: taskId(to) });
       offerUndo(label, () => unlink({ id: "", from, to, kind: newKind }));
     },
-    [link, unlink, newKind, offerUndo],
+    [link, unlink, newKind, offerUndo, t],
   );
 
   const computed = useMemo(() => {
@@ -443,8 +451,12 @@ export default function GraphCanvas({
       {editable && (
         <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
           <fieldset className="flex h-[34px] items-center gap-1 rounded-full bg-fill-1 pr-[3px] pl-3.5 text-meta shadow-[inset_0_0_0_1px_var(--color-line)]">
-            <legend className="sr-only">Neue Verknüpfungen</legend>
-            <span className="mr-1 text-text-2">Neue Verknüpfung</span>
+            <legend className="sr-only">
+              {t("webGraph.neueVerknuepfungen")}
+            </legend>
+            <span className="mr-1 text-text-2">
+              {t("webGraph.neueVerknuepfung")}
+            </span>
             {(["relates", "blocks"] as const).map((kind) => (
               <button
                 key={kind}
@@ -460,13 +472,12 @@ export default function GraphCanvas({
                     : "text-text-2 hover-fine:text-text",
                 )}
               >
-                {kindLabel[kind]}
+                {t(kindLabel[kind])}
               </button>
             ))}
           </fieldset>
           <span className="text-meta text-text-2">
-            Vom Rand einer Aufgabe zur anderen ziehen. Verknüpfung anklicken zum
-            Entfernen.
+            {t("webGraph.vomRandEinerAufgabe")}
           </span>
         </div>
       )}

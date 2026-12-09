@@ -5,6 +5,7 @@ import Suggestion, {
   type SuggestionKeyDownProps,
   type SuggestionProps,
 } from "@tiptap/suggestion";
+import { type Language, t as message } from "@zack/i18n";
 import {
   forwardRef,
   useEffect,
@@ -12,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { Translate } from "../../i18n";
 import { cx } from "../../ui/cx";
 import { popupSurface } from "../../ui/Menu";
 import { ARTIFACT, MERMAID } from "./extensions";
@@ -28,28 +30,28 @@ export type PickItem = {
   run: (editor: Editor, range: Range) => void;
 };
 
-const mermaidTemplate = "graph TD\n  A[Idee] --> B[Entwurf]\n  B --> C[Fertig]";
-const artifactTemplate =
-  '<div style="padding:12px;border-radius:12px;background:#161a22">\n  Hallo aus dem Artefakt\n</div>';
-
 export type SlashActions = {
   upload: (editor: Editor) => void;
   newSubpage: (editor: Editor) => void;
 };
 
 /** The block menu (`/` and `+`), in the order of the design. */
-export function slashItems(actions: SlashActions): PickItem[] {
+export function slashItems(
+  actions: SlashActions,
+  t: Translate,
+  workspaceLanguage: () => Language,
+): PickItem[] {
   const block = (editor: Editor, range: Range) =>
     editor.chain().focus().deleteRange(range);
-  const basics = "Grundlagen";
-  const stress = "Hervorheben";
-  const insert = "Einfügen";
-  const link = "Verlinken";
+  const basics = t("webWiki.basicBlocks");
+  const stress = t("webWiki.highlightBlocks");
+  const insert = t("webWiki.insertBlocks");
+  const link = t("webWiki.linkBlocks");
   return [
     {
       id: "paragraph",
       group: basics,
-      title: "Text",
+      title: t("webWiki.text"),
       glyph: "¶",
       keywords: ["absatz", "paragraph", "text"],
       run: (e, r) => block(e, r).setParagraph().run(),
@@ -58,7 +60,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
       (level): PickItem => ({
         id: `h${level}`,
         group: basics,
-        title: `Überschrift ${level}`,
+        title: t("webWiki.ueberschrift", { level }),
         glyph: `H${level}`,
         hint: "#".repeat(level),
         keywords: ["heading", "titel", "überschrift", `h${level}`],
@@ -68,7 +70,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "bullet",
       group: basics,
-      title: "Liste",
+      title: t("webWiki.liste"),
       glyph: "•",
       hint: "-",
       keywords: ["bullet", "aufzählung", "punkte", "list"],
@@ -77,7 +79,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "ordered",
       group: basics,
-      title: "Nummerierte Liste",
+      title: t("webWiki.nummerierteListe"),
       glyph: "1.",
       hint: "1.",
       keywords: ["ordered", "zahlen", "nummer", "numbered"],
@@ -86,7 +88,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "tasks",
       group: basics,
-      title: "Checkliste",
+      title: t("webWiki.checkliste"),
       glyph: "☐",
       hint: "[ ]",
       keywords: ["todo", "aufgaben", "task", "checkbox", "check"],
@@ -95,7 +97,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "quote",
       group: basics,
-      title: "Zitat",
+      title: t("webWiki.zitat"),
       glyph: "❝",
       hint: ">",
       keywords: ["quote", "blockquote", "zitat"],
@@ -104,7 +106,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "rule",
       group: basics,
-      title: "Trennlinie",
+      title: t("webWiki.trennlinie"),
       glyph: "—",
       hint: "---",
       keywords: ["hr", "linie", "divider", "trenner"],
@@ -113,7 +115,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "note",
       group: stress,
-      title: "Hinweis",
+      title: t("webWiki.hinweis"),
       glyph: "i",
       keywords: ["callout", "info", "note", "tipp", "kasten", "box"],
       run: (e, r) => block(e, r).setParagraph().setCallout("note").run(),
@@ -121,7 +123,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "warning",
       group: stress,
-      title: "Warnung",
+      title: t("webWiki.warnung"),
       glyph: "!",
       keywords: ["callout", "warning", "achtung", "vorsicht", "kasten"],
       run: (e, r) => block(e, r).setParagraph().setCallout("warning").run(),
@@ -129,7 +131,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "toggle",
       group: stress,
-      title: "Aufklappbar",
+      title: t("webWiki.aufklappbar"),
       glyph: "▸",
       keywords: ["toggle", "details", "zuklappen", "collapse", "aufklappen"],
       run: (e, r) => block(e, r).setDetails().run(),
@@ -137,7 +139,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "table",
       group: insert,
-      title: "Tabelle",
+      title: t("webWiki.tabelle"),
       glyph: "⊞",
       keywords: ["table", "spalten", "tabelle"],
       run: (e, r) =>
@@ -148,7 +150,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "upload",
       group: insert,
-      title: "Bild oder Datei",
+      title: t("webWiki.bildOderDatei"),
       glyph: "↑",
       keywords: ["image", "upload", "anhang", "foto", "bild", "datei", "file"],
       run: (e, r) => {
@@ -159,7 +161,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "code",
       group: insert,
-      title: "Code",
+      title: t("webWiki.code"),
       glyph: "{}",
       hint: "```",
       keywords: ["codeblock", "snippet", "code"],
@@ -168,7 +170,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "diagram",
       group: insert,
-      title: "Diagramm",
+      title: t("webWiki.diagramm"),
       glyph: "◇",
       keywords: ["diagramm", "flowchart", "graph", "mermaid", "diagram"],
       run: (e, r) =>
@@ -176,14 +178,19 @@ export function slashItems(actions: SlashActions): PickItem[] {
           .insertContent({
             type: "codeBlock",
             attrs: { language: MERMAID },
-            content: [{ type: "text", text: mermaidTemplate }],
+            content: [
+              {
+                type: "text",
+                text: message(workspaceLanguage(), "webWiki.diagramTemplate"),
+              },
+            ],
           })
           .run(),
     },
     {
       id: "artifact",
       group: insert,
-      title: "HTML-Artefakt",
+      title: t("webWiki.htmlArtefakt"),
       glyph: "</>",
       keywords: ["html", "artefakt", "artifact", "widget"],
       run: (e, r) =>
@@ -191,14 +198,19 @@ export function slashItems(actions: SlashActions): PickItem[] {
           .insertContent({
             type: "codeBlock",
             attrs: { language: ARTIFACT },
-            content: [{ type: "text", text: artifactTemplate }],
+            content: [
+              {
+                type: "text", // i18n-ignore: HTML syntax for the editable example
+                text: `<div style="padding:12px;border-radius:12px;background:#161a22">\n  ${message(workspaceLanguage(), "webWiki.artifactExampleText")}\n</div>`,
+              },
+            ],
           })
           .run(),
     },
     {
       id: "link",
       group: link,
-      title: "Seite verlinken",
+      title: t("webWiki.seiteVerlinken"),
       glyph: "↗",
       hint: "[[",
       keywords: ["link", "seite", "verlinken", "page", "mention"],
@@ -207,7 +219,7 @@ export function slashItems(actions: SlashActions): PickItem[] {
     {
       id: "subpage",
       group: link,
-      title: "Neue Unterseite",
+      title: t("webWiki.neueUnterseite"),
       glyph: "+",
       keywords: ["unterseite", "subpage", "page", "neu", "seite"],
       run: (e, r) => {
@@ -359,8 +371,12 @@ function popup(label: string, empty?: string) {
 }
 
 /** `/` at the start of a word opens the block menu (not inside code). */
-export function SlashCommand(actions: SlashActions) {
-  const items = slashItems(actions);
+export function SlashCommand(
+  actions: SlashActions,
+  t: Translate,
+  workspaceLanguage: () => Language,
+) {
+  const items = slashItems(actions, t, workspaceLanguage);
   return Extension.create({
     name: "slashCommand",
     addProseMirrorPlugins() {
@@ -373,7 +389,7 @@ export function SlashCommand(actions: SlashActions) {
           allow: ({ state }) => !state.selection.$from.parent.type.spec.code,
           items: ({ query }) => filterItems(items, query),
           command: ({ editor, range, props }) => props.run(editor, range),
-          render: popup("Blöcke"),
+          render: popup(t("webWiki.blocks")),
         }),
       ];
     },
@@ -384,7 +400,10 @@ export function SlashCommand(actions: SlashActions) {
  * `[[` or `@` opens the link picker: pages, tasks, projects and people,
  * looked up by `lookup`; Enter inserts the link (a person as `@handle`).
  */
-export function LinkPicker(lookup: (query: string) => Promise<PickItem[]>) {
+export function LinkPicker(
+  lookup: (query: string) => Promise<PickItem[]>,
+  t: Translate,
+) {
   const plugin = (char: string, key: string, editor: Editor) =>
     Suggestion<PickItem>({
       pluginKey: new PluginKey(key),
@@ -395,7 +414,10 @@ export function LinkPicker(lookup: (query: string) => Promise<PickItem[]>) {
       allow: ({ state }) => !state.selection.$from.parent.type.spec.code,
       items: ({ query }) => lookup(query.replace(/\]+$/, "")),
       command: ({ editor: e, range, props }) => props.run(e, range),
-      render: popup("Verlinken", "Nichts gefunden. Tippe weiter oder Esc."),
+      render: popup(
+        t("webWiki.linkBlocks"),
+        t("webWiki.nichtsGefundenTippeWeiter"),
+      ),
     });
   return Extension.create({
     name: "wikiLinkPicker",

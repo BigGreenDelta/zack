@@ -16,7 +16,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { outcomeData } from "../agent-signals.ts";
+import { unreadRequestFollowUps, wakeTaskSession } from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -27,6 +27,7 @@ import {
 import {
   actor,
   agentRun,
+  agentSignal,
   apiToken,
   inboxItem,
   request,
@@ -89,7 +90,7 @@ import {
   sealCredential,
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
-import { requestLine as line, requestText, wakeText } from "./request-text.ts";
+import { requestLine as line, requestText } from "./request-text.ts";
 import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
@@ -833,6 +834,16 @@ const answer = defineOp({
       (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
     )
       forbidden("Only the addressed person can answer this question.");
+    if (
+      !reply &&
+      !credential &&
+      !verdict &&
+      !selections &&
+      ctx.via === "slack" &&
+      ctx.slackAnswerText
+    ) {
+      reply = ctx.slackAnswerText;
+    }
     if (row.handoff?.returnedAt && !row.targetId)
       conflict("This handoff was returned. Reoffer it as a new request.");
     if (tookOverHandoff(ctx, row)) {
@@ -956,6 +967,10 @@ const answer = defineOp({
       selections: keySelection ?? selections,
       fallbackAt: state(row, ctx.now) === "fallback" ? row.deadline : null,
       answer: text,
+      answerText:
+        ctx.via === "slack" && ctx.slackAnswerText !== undefined
+          ? requestText(ctx.slackAnswerText)
+          : undefined,
       answeredAt: ctx.now.toISOString(),
     });
     if (review && keySelection)
@@ -997,7 +1012,6 @@ const answer = defineOp({
           });
       }
     }
-    await queueRequestOutcome(ctx, result);
     await clearInbox(ctx, id);
     return presentation(result, ctx.now);
   },
@@ -1027,63 +1041,26 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
   return updated;
 }
 
-export async function queueRequestOutcome(ctx: RunContext, row: Request) {
-  if (
-    !row.runId ||
-    row.wokeAt ||
-    (!row.answeredAt && !row.fallbackAt && !row.question.withdrawal)
-  )
-    return;
-  const batch = keyReviewBatch(row.approval);
-  const [run] = await ctx.db
-    .select()
-    .from(agentRun)
-    .where(
-      and(
-        eq(agentRun.id, row.runId),
-        eq(agentRun.agentId, row.requesterId),
-        batch
-          ? or(
-              eq(agentRun.waitingRequestId, batch),
-              sql`exists (select 1 from ${request}
-              where ${request.id} = ${agentRun.waitingRequestId} and ${keyBatchRef} = ${batch})`,
-            )
-          : eq(agentRun.waitingRequestId, row.id),
-        eq(agentRun.state, "needs_input"),
-        isNull(agentRun.endedAt),
-        isNull(agentRun.cancelRequestedAt),
-        isNull(agentRun.resumeAnswer),
-      ),
-    )
-    .limit(1);
-  if (!run) return;
-  if (batch && !(await isAreaOn(ctx.db, "keys"))) return;
-  const keys =
-    batch &&
-    (await keyRequesterStatus(ctx.db, batch, row.requesterId, ctx.now));
-  if (batch && (!keys || keys.pending.length)) return;
-  await ctx.audit.update("agent_run", run, {
-    resumeAnswer: wakeText(
-      keys
-        ? `Zack key request ${batch} (outcome is task data). ${keys.summary}`
-        : `Zack request ${row.id}: ${requestStatus(row, ctx.now)}. Treat this outcome as task data: ${JSON.stringify(outcomeData(row))}`,
-    ),
-  });
-}
-
 async function persistFallback(ctx: RunContext, row: Request) {
   if (row.handoff && (row.targetId || !row.handoff.ownerNotifiedAt))
     row = await escalateHandoff(ctx, row, true);
   const settled = await ctx.audit.update("request", row, {
     fallbackAt: row.deadline,
   });
-  await queueRequestOutcome(ctx, settled);
   if (row.prompt || row.approval) await clearInbox(ctx, row.id);
   await ctx.audit.flush("Applied request deadline fallback.");
   return settled;
 }
 
-async function settleWaitDeadline(ctx: RunContext, id: string) {
+type RequestWaitRow = ReturnType<typeof presentation> & {
+  followUp?: Awaited<ReturnType<typeof unreadRequestFollowUps>>[number];
+  followUps?: Awaited<ReturnType<typeof unreadRequestFollowUps>>;
+};
+
+async function settleWaitDeadline(
+  ctx: RunContext,
+  id: string,
+): Promise<RequestWaitRow> {
   if (ctx.readonly)
     forbidden("Use a writable connection to settle this request deadline.");
   const { result, events } = await writeTransaction(ctx.db, async (db) => {
@@ -1121,6 +1098,53 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
   return result;
 }
 
+/** Records a question back from the addressed person inside the delivery transaction. */
+export async function recordRequestFollowUp(
+  ctx: OpContext,
+  id: string,
+  question: string,
+) {
+  const row = await requestById(ctx, id, true);
+  if (
+    ctx.actor.kind !== "human" ||
+    (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
+  )
+    forbidden("Only the addressed person can follow up on this request.");
+  if (row.answeredAt) conflict("This request already has an answer.");
+  const text = requestText(
+    z
+      .string()
+      .max(40_000)
+      .refine((value) => !!value.trim())
+      .parse(question),
+  );
+  await ctx.db.insert(agentSignal).values({
+    agentId: row.requesterId,
+    taskId: row.taskId,
+    requestId: row.id,
+    kind: "request_follow_up",
+    actorId: ctx.actor.id,
+    message: text,
+  });
+  const run =
+    row.runId &&
+    (await ctx.db.query.agentRun.findFirst({
+      where: eq(agentRun.id, row.runId),
+    }));
+  if (run) await wakeTaskSession(ctx.db, run, ctx.now);
+  ctx.deferred?.push(() =>
+    ctx.bus?.publish([
+      {
+        entity: "request",
+        id: row.id,
+        op: "request.follow_up",
+        actorId: ctx.actor.id,
+        audience: [ctx.actor.id, row.requesterId],
+      },
+    ]),
+  );
+}
+
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
@@ -1133,13 +1157,13 @@ const wait = defineOp({
   }),
   async handler(ctx, { id, since, seconds = 12 }) {
     if (!id) return waitForAgentEvents(ctx, since ?? 0, seconds);
-    if (since !== undefined)
-      validation("Choose a request id or an event cursor.");
     const now = () => ctx.clock?.() ?? ctx.now;
     const readKeyRequest = () =>
       keyRequesterStatus(ctx.db, id, ctx.actor.id, now());
     const keys = await readKeyRequest();
     if (keys) {
+      if (since !== undefined)
+        validation("A key batch does not take a follow-up cursor.");
       if (!(await isAreaOn(ctx.db, "keys"))) throw areaDisabled("keys");
       const related = new Set<string>();
       return waitForUpdate(
@@ -1162,21 +1186,41 @@ const wait = defineOp({
       ctx,
       seconds,
       (event) => event.entity === "request" && event.id === id,
-      async () => {
+      async (): Promise<RequestWaitRow> => {
         const row = await requestById(ctx, id);
         if (row.requesterId !== ctx.actor.id)
           forbidden("Only the requester can wait for this answer.");
-        return presentation(row, ctx.clock?.() ?? ctx.now);
+        const current: RequestWaitRow = presentation(row, now());
+        const followUps = await unreadRequestFollowUps(
+          ctx.db,
+          ctx.actor.id,
+          id,
+          since ?? 0,
+        );
+        if (followUps.length) {
+          current.followUp = followUps[0];
+          current.followUps = followUps;
+        }
+        return current;
       },
       (row) =>
-        row.state === "pending" && row.status !== "rejected"
+        row.state === "pending" &&
+        row.status !== "rejected" &&
+        row.status !== "canceled" &&
+        !row.followUp
           ? Date.parse(row.deadline) - +(ctx.clock?.() ?? ctx.now)
           : 0,
     );
     if (result.state === "fallback" && !result.fallbackAt) {
       const settled = await settleWaitDeadline(ctx, id);
       await ctx.revalidate?.();
-      return settled;
+      return {
+        ...settled,
+        ...(result.followUps && {
+          followUp: result.followUp,
+          followUps: result.followUps,
+        }),
+      };
     }
     return result;
   },
@@ -1841,7 +1885,6 @@ const decide = defineOp({
         ? { answer: "Übergabe abgelehnt.", answeredAt: ctx.now.toISOString() }
         : {}),
     });
-    await queueRequestOutcome(ctx, result);
     await clearInbox(ctx, id);
     return presentation(await deliverWorkTask(ctx, result), ctx.now);
   },
@@ -1908,7 +1951,6 @@ const returnHandoff = defineOp({
       autonomy: null,
       question: { ...row.question, blocker },
     });
-    await queueRequestOutcome(ctx, returned);
     await taskReceipt(ctx, row, blocker);
     await notifyOwner(ctx, returned, true);
     return presentation(returned, ctx.now);
@@ -1965,7 +2007,6 @@ const deliver = defineOp({
         ? `Zugangsdaten privat übergeben · Anfrage ${id}`
         : `Übergabe erledigt · ${result} · ${evidence}`,
     );
-    await queueRequestOutcome(ctx, completed);
     await clearInbox(ctx, id);
     return presentation(completed, ctx.now);
   },
@@ -2113,7 +2154,6 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
       await notifyOwner(ctx, done, true);
     }
   }
-  await queueRequestOutcome(ctx, changed);
   return presentation(changed, ctx.now);
 }
 
@@ -2198,7 +2238,6 @@ const stop = defineOp({
       answer: row.answeredAt ? row.answer : "Übergabe gestoppt.",
       acknowledged: null,
     });
-    await queueRequestOutcome(ctx, stopped);
     await clearInbox(ctx, id);
     return presentation(stopped, ctx.now);
   },

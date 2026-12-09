@@ -46,7 +46,6 @@ import {
   authorizeActionDispatch,
   finishHandoffWork,
   offerRecovery,
-  queueRequestOutcome,
 } from "./requests.ts";
 import { requireStand, taskStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
@@ -765,7 +764,6 @@ const finish = defineOp({
             eq(s.request.runId, run.id),
             eq(s.request.requesterId, run.agentId),
             eq(s.request.taskId, run.taskId),
-            isNull(s.request.wokeAt),
           ),
         })
       : null;
@@ -777,9 +775,9 @@ const finish = defineOp({
     async function suspend(patch: Partial<Run>) {
       const updated = await ctx.audit.update("agent_run", run, {
         ...patch,
+        resumeSignalCursor: null,
         waitingRequestId: waitingRequestId ?? null,
       });
-      if (requested) await queueRequestOutcome(ctx, requested);
       await wakeTaskSession(ctx.db, updated, ctx.now);
       return updated;
     }
@@ -1055,7 +1053,10 @@ const resume = defineOp({
     if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
       conflict("The task changed after the session started.");
     await checkHandoffText(ctx, run.taskId, [answer]);
-    await ctx.audit.update("agent_run", run, { resumeAnswer: answer });
+    await ctx.audit.update("agent_run", run, {
+      resumeAnswer: answer,
+      resumeSignalCursor: null,
+    });
     return { id, queued: true };
   },
 });
@@ -1092,8 +1093,23 @@ const continueRun = defineOp({
     const deadline = new Date(
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
+    if (
+      run.resumeSignalCursor !== null &&
+      run.resumeSignalCursor > (run.listenAfter ?? 0)
+    )
+      await ctx.db
+        .insert(s.runSignalReceipt)
+        .select(
+          ctx.db
+            .select({
+              runId: sql<string>`${run.id}::uuid`.as("run_id"),
+              cursor: s.agentSignal.cursor,
+            })
+            .from(s.agentSignal)
+            .where(eq(s.agentSignal.cursor, run.resumeSignalCursor)),
+        )
+        .onConflictDoNothing();
     const resumed = await ctx.audit.update("agent_run", run, {
-      listenAfter: await latestSignal(ctx.db, ctx.actor.id),
       state: "running",
       turnLeaseId: randomUUID(),
       launchedAt: null,

@@ -5,6 +5,7 @@ import {
   useEditorState,
 } from "@tiptap/react";
 import { useEffect, useRef, useState } from "react";
+import { useLanguage, useT } from "../../i18n";
 import { cx } from "../../ui/cx";
 import { ArtifactFrame } from "./artifact";
 import { blockKind } from "./extensions";
@@ -62,6 +63,7 @@ function useSeen<T extends Element>() {
 }
 
 function Mermaid({ source, onEdit }: { source: string; onEdit: () => void }) {
+  const t = useT();
   const [ref, seen] = useSeen<HTMLButtonElement>();
   const settled = useSettled(source, 250);
   const [result, setResult] = useState<MermaidResult | null>(null);
@@ -82,7 +84,7 @@ function Mermaid({ source, onEdit }: { source: string; onEdit: () => void }) {
       type="button"
       contentEditable={false}
       onClick={onEdit}
-      aria-label="Diagramm bearbeiten"
+      aria-label={t("webWiki.diagrammBearbeiten")}
       className="wiki-diagram flex min-h-24 w-full items-center justify-center overflow-x-auto px-4 py-5 outline-none"
     >
       {result && "svg" in result ? (
@@ -94,11 +96,11 @@ function Mermaid({ source, onEdit }: { source: string; onEdit: () => void }) {
         />
       ) : failed ? (
         <span className="w-full text-left font-mono text-[12px] leading-5 whitespace-pre-wrap text-danger">
-          {result.error}
+          {result.error || t("webWiki.diagrammFehlerhaft")}
         </span>
       ) : (
         <span className="text-meta text-text-2">
-          Diagramm wird gezeichnet …
+          {t("webWiki.diagrammWirdGezeichnet")}
         </span>
       )}
     </button>
@@ -111,6 +113,8 @@ function Mermaid({ source, onEdit }: { source: string; onEdit: () => void }) {
  * click on the preview, or with the "Quelltext" toggle.
  */
 export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
+  const _language = useLanguage();
+  const t = useT();
   const kind = blockKind(node.attrs.language);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -137,7 +141,7 @@ export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
           className="absolute top-1.5 right-1.5 z-[1] flex items-center gap-1 opacity-0 transition-opacity duration-150 select-none group-hover/code:opacity-100 group-focus-within/code:opacity-100 pointer-coarse:opacity-100"
         >
           <select
-            aria-label="Sprache"
+            aria-label={t("settings.language")}
             value={node.attrs.language ?? ""}
             disabled={!editor.isEditable}
             onChange={(event) => {
@@ -156,7 +160,7 @@ export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
             }}
             className="select-capsule h-7 text-[12px]"
           >
-            <option value="">Ohne Sprache</option>
+            <option value="">{t("webWiki.ohneSprache")}</option>
             {languages.map((language) => (
               <option key={language} value={language}>
                 {language}
@@ -182,7 +186,7 @@ export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
             }}
             className="press h-7 rounded-full bg-fill-2 px-2.5 text-[12px] font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid"
           >
-            {copied ? "Kopiert" : "Kopieren"}
+            {copied ? t("webWiki.kopiert") : t("webWiki.kopieren")}
           </button>
         </div>
         <pre className="wiki-code">
@@ -212,7 +216,7 @@ export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
         className="flex h-10 items-center justify-between border-b border-line pr-2 pl-4 select-none"
       >
         <span className="text-eyebrow font-semibold text-text-2">
-          {kind === "mermaid" ? "Diagramm" : "Artefakt"}
+          {kind === "mermaid" ? t("webWiki.diagramm") : t("webWiki.artefakt")}
         </span>
         <button
           type="button"
@@ -225,14 +229,14 @@ export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
           }}
           className="press h-7 rounded-full px-3 text-[12.5px] font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid aria-pressed:bg-fill-3 aria-pressed:text-text"
         >
-          Quelltext
+          {t("webWiki.quelltext")}
         </button>
       </div>
       {kind === "mermaid" ? (
         <Mermaid source={source} onEdit={edit} />
       ) : (
         <div contentEditable={false}>
-          <ArtifactFrame source={settled} title="HTML-Artefakt" />
+          <ArtifactFrame source={settled} title={t("webWiki.htmlArtefakt")} />
         </div>
       )}
       <pre className={cx("wiki-code wiki-block-source", !editing && "hidden")}>

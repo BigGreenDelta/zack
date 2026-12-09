@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
@@ -28,6 +29,7 @@ export function WandView({
   allIdeas: IdeaListItem[];
   captureRef: React.RefObject<HTMLInputElement | null>;
 }) {
+  const t = useT();
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [showSummary, setShowSummary] = useState(false);
@@ -76,7 +78,7 @@ export function WandView({
           title: clean,
           summary: summary.trim() || undefined,
         },
-        `${ideaId(0).replace("0", "")}Idee auf der Wand`,
+        t("webIdeas.ideaOnBoard"),
         true,
       );
       if (!created) return;
@@ -107,7 +109,7 @@ export function WandView({
             maxLength={inputLimit("ideaTitle", me.kind)}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Neue Idee festhalten …"
+            placeholder={t("webIdeas.neueIdeeFesthalten")}
             className="h-11 flex-1 text-[15.5px]"
           />
           <div className="flex items-center gap-2">
@@ -117,7 +119,7 @@ export function WandView({
               onClick={() => setShowSummary((v) => !v)}
               className="max-sm:flex-1"
             >
-              {showSummary ? "Ohne Kurztext" : "+ Problem"}
+              {showSummary ? t("webIdeas.ohneKurztext") : t("webIdeas.problem")}
             </Button>
             <Button
               type="submit"
@@ -126,7 +128,7 @@ export function WandView({
               disabled={!title.trim() || busy}
               className="max-sm:flex-1"
             >
-              An die Wand
+              {t("webIdeas.anDieWand")}
             </Button>
           </div>
         </div>
@@ -136,7 +138,7 @@ export function WandView({
             maxLength={inputLimit("ideaShort", me.kind)}
             value={summary}
             onChange={(e) => setSummary(e.target.value)}
-            placeholder="Wer hat welches Problem? (1–2 Sätze, optional)"
+            placeholder={t("webIdeas.werHatWelchesProblem2")}
             className="h-10 text-meta"
           />
         )}
@@ -144,8 +146,7 @@ export function WandView({
         {similar.length > 0 && (
           <div className="rounded-card bg-fill-1 px-3 py-2 shadow-[inset_0_0_0_1px_var(--color-line)]">
             <p className="mb-1 text-[12px] font-medium text-text-3">
-              Ähnliche Ideen bereits vorhanden – vielleicht ergänzen statt
-              doppeln:
+              {t("webIdeas.aehnlicheIdeenBereitsVorhanden2")}
             </p>
             <div className="flex flex-wrap gap-1.5">
               {similar.map((item) => (
@@ -160,7 +161,7 @@ export function WandView({
                   </span>
                   <span className="max-w-[210px] truncate">{item.title}</span>
                   <span className="text-[11px] text-text-3">
-                    · {stageLabel[item.stage]}
+                    · {t(stageLabel[item.stage])}
                   </span>
                 </Link>
               ))}
@@ -169,15 +170,15 @@ export function WandView({
         )}
       </form>
 
-      <Fold summary="Filtern und sortieren">
+      <Fold summary={t("webIdeas.filterSort")}>
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ["aktiv", "Aktiv"],
-                ["funke", "Funke"],
-                ["auswahl", "Auswahl"],
-                ["validierung", "Validierung"],
+                ["aktiv", t("webIdeas.activeOnly")],
+                ["funke", t("webIdeas.spark")],
+                ["auswahl", t("webIdeas.shortlist")],
+                ["validierung", t("webIdeas.validation")],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -199,16 +200,16 @@ export function WandView({
 
           <div className="flex items-center gap-2">
             <select
-              aria-label="Sortierung"
+              aria-label={t("webIdeas.sortierung")}
               value={sort}
               onChange={(e) =>
                 setSort(e.target.value as "newest" | "votes" | "wert")
               }
               className="select-capsule"
             >
-              <option value="newest">Neueste</option>
-              <option value="votes">Meiste Stimmen</option>
-              <option value="wert">Höchster Wert</option>
+              <option value="newest">{t("webIdeas.neueste")}</option>
+              <option value="votes">{t("webIdeas.meisteStimmen")}</option>
+              <option value="wert">{t("webIdeas.hoechsterWert")}</option>
             </select>
           </div>
         </div>
@@ -217,8 +218,8 @@ export function WandView({
       {visible.length === 0 ? (
         <EmptyState>
           {ideas.length === 0
-            ? "Hier landen eure Produktideen. Tippe oben einfach einen Titel ein und drücke Enter."
-            : "Keine Ideen in dieser Phase."}
+            ? t("webIdeas.hierLandenEureProduktideen")
+            : t("webIdeas.keineIdeenInDieser")}
         </EmptyState>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -254,11 +255,13 @@ export function WandView({
                       }
                       className="h-5 px-2 text-[11.5px]"
                     >
-                      {stageLabel[item.stage]}
+                      {t(stageLabel[item.stage])}
                     </Chip>
                     {item.creatorKind === "agent" && (
                       <span
-                        title={`Von Agent ${item.creator}`}
+                        title={t("webIdeas.vonAgent", {
+                          creator: item.creator,
+                        })}
                         className="inline-flex items-center gap-1 font-mono text-[11px] text-text-3"
                       >
                         <IconSpark size={11} className="text-strom" />
@@ -271,7 +274,9 @@ export function WandView({
                     onClick={() => void toggleVote(item)}
                     aria-pressed={item.myVote}
                     aria-label={
-                      item.myVote ? "Stimme zurücknehmen" : "Idee unterstützen"
+                      item.myVote
+                        ? t("webIdeas.stimmeZuruecknehmen")
+                        : t("webIdeas.ideeUnterstuetzen")
                     }
                     className={cx(
                       "press inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12.5px] font-semibold transition-colors outline-none focus-visible:outline-solid disabled:pointer-events-none disabled:opacity-45",
@@ -303,7 +308,9 @@ export function WandView({
                 {/* Riskiest assumption hint if present */}
                 {item.riskiestAssumption && (
                   <p className="line-clamp-1 rounded-[10px] bg-fill-1 px-2.5 py-1.5 text-[12px] text-text-2">
-                    <span className="text-text-3">Riskant: </span>
+                    <span className="text-text-3">
+                      {t("webIdeas.riskant")}{" "}
+                    </span>
                     {item.riskiestAssumption.statement}
                   </p>
                 )}
@@ -311,10 +318,16 @@ export function WandView({
                 <div className="mt-auto flex flex-wrap items-center gap-2 pt-1 text-[12px] text-text-3">
                   {item.evidence.einsatz > 0 ? (
                     <span className="font-medium text-minze">
-                      {item.evidence.einsatz} Einsatz
+                      {t("webIdeas.einsatz", {
+                        einsatz: item.evidence.einsatz,
+                      })}
                     </span>
                   ) : item.evidence.meinung > 0 ? (
-                    <span>{item.evidence.meinung} Meinung</span>
+                    <span>
+                      {t("webIdeas.meinung3", {
+                        meinung: item.evidence.meinung,
+                      })}
+                    </span>
                   ) : null}
                   {item.runningExperiments > 0 && (
                     <span
@@ -326,8 +339,8 @@ export function WandView({
                     >
                       {item.runningExperiments}{" "}
                       {item.runningExperiments === 1
-                        ? "Experiment"
-                        : "Experimente"}
+                        ? t("webIdeas.experiment")
+                        : t("webIdeas.experimente")}
                     </span>
                   )}
                   <span className="ml-auto flex items-center gap-1.5">
