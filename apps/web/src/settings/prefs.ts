@@ -15,9 +15,11 @@ const defaults: Prefs = { sounds: true };
 const listeners = new Set<() => void>();
 let current: Prefs | null = null;
 
+let storageBound = false;
+
 /**
  * Parses stored preferences, honouring an explicit opt-out from the older
- * two-switch schema (`muteCopyTick: true` with `completeSound` not turned on).
+ * two-switch schema (`muteCopyTick: true` wins even if `completeSound` was on).
  */
 export function parseStoredPrefs(raw: string | null): Prefs {
   if (!raw) return defaults;
@@ -27,7 +29,7 @@ export function parseStoredPrefs(raw: string | null): Prefs {
     if (typeof stored.sounds === "boolean") {
       return { sounds: stored.sounds };
     }
-    if (stored.muteCopyTick === true && stored.completeSound !== true) {
+    if (stored.muteCopyTick === true) {
       return { sounds: false };
     }
     return defaults;
@@ -36,10 +38,40 @@ export function parseStoredPrefs(raw: string | null): Prefs {
   }
 }
 
+function hasLegacyKeys(raw: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const stored = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!stored || typeof stored !== "object") return false;
+    return (
+      typeof stored.sounds !== "boolean" ||
+      "completeSound" in stored ||
+      "muteCopyTick" in stored
+    );
+  } catch {
+    return false;
+  }
+}
+
+function bindStorageListener() {
+  if (storageBound || typeof window === "undefined") return;
+  storageBound = true;
+  window.addEventListener("storage", (event) => {
+    if (event.key !== KEY && event.key !== null) return;
+    current = parseStoredPrefs(event.newValue);
+    for (const listener of listeners) listener();
+  });
+}
+
 function read(): Prefs {
+  bindStorageListener();
   if (current) return current;
   try {
-    current = parseStoredPrefs(localStorage.getItem(KEY));
+    const raw = localStorage.getItem(KEY);
+    current = parseStoredPrefs(raw);
+    if (hasLegacyKeys(raw)) {
+      localStorage.setItem(KEY, JSON.stringify(current));
+    }
   } catch {
     current = defaults;
   }
@@ -61,6 +93,7 @@ export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]) {
 }
 
 export function subscribePrefs(listener: () => void) {
+  bindStorageListener();
   listeners.add(listener);
   return () => listeners.delete(listener);
 }

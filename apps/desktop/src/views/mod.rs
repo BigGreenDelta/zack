@@ -214,10 +214,7 @@ pub fn primary(state: &State, key: &str, caption: &str, width: f32, press: fn(&m
         .press_scale(0.965)
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 3.0, strom().alpha(0.8))
-        .on_press_tx(move |state: &mut State, tx: &mut Tx| {
-            state.play_user_sound(crate::preferences::Sound::Press);
-            press(state, tx);
-        })
+        .on_press_tx(press)
         .child(label(caption, STRONG, on_chrome()))
 }
 
@@ -725,7 +722,10 @@ fn pill(state: &State, look: Look) -> El {
             .press_scale(0.97)
             .motion(rune::tok::motion::SNAPPY)
             .focus_ring(2.0, 3.0, strom().alpha(0.8))
-            .on_press_tx(State::open_composer),
+            .on_press_tx(|state: &mut State, tx: &mut Tx| {
+                state.play_user_sound(crate::preferences::Sound::Press);
+                state.open_composer(tx);
+            }),
         look.blur,
     )
     .child(theme::orb(state.art.as_ref(), 36.0).child(icon(&icons::PLUS, 18.0, on_chrome())))
@@ -886,7 +886,10 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .press_scale(0.98)
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(State::open_composer)
+        .on_press_tx(|state: &mut State, tx: &mut Tx| {
+            state.play_user_sound(crate::preferences::Sound::Press);
+            state.open_composer(tx);
+        })
         .child(theme::orb(art, 22.0).child(icon(&icons::PLUS, 12.0, on_chrome())))
         .child(label(crate::i18n::messages::shell_new_task(), BODY, text_1()).grow(1.0))
         .child(keycap("C"));

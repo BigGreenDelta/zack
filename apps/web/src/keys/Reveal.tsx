@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { errorText, op } from "../lib/api";
-import { copyTick } from "../settings/sound";
+import { copyTick, playSound } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
 import { toast } from "../ui/Toast";
@@ -46,6 +46,7 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
         ? reply.value
         : null;
     } catch (error) {
+      playSound("error");
       toast.error(errorText(error));
       return null;
     } finally {
@@ -61,6 +62,7 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
       setCopied(true);
       toast(`${name} kopiert.`);
     } catch {
+      playSound("error");
       toast.error("Kopieren ging nicht. Zeig den Wert an und markier ihn.");
     }
   };

@@ -170,7 +170,12 @@ impl State {
             .cloned();
         if let Some(task) = task {
             self.lists.board_selected = Some(num);
-            self.task_status(task, status, tx);
+            let submitted = if status == Status::Done {
+                crate::Submitted::None
+            } else {
+                crate::Submitted::BoardDrop
+            };
+            self.task_status_as(task, status, submitted, tx);
         }
     }
 

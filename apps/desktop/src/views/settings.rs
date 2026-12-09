@@ -104,6 +104,7 @@ impl State {
             return false;
         }
         self.preferences = next;
+        self.sound_engine.sync_gate(next.sounds, self.focused);
         self.notifications_enabled
             .store(next.notifications, Ordering::Relaxed);
         if let Some(settings) = &mut self.settings {

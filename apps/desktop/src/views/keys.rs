@@ -398,7 +398,6 @@ impl State {
                 if copy {
                     let copy = tx.copy_secret(secret.expose().to_string(), CLIPBOARD);
                     self.keys_copied(copy, tx);
-                    self.play_user_sound(crate::preferences::Sound::Copy);
                     self.notice(&format!("{name} kopiert."), false);
                 } else {
                     let mut text = secure().revealed(true);
@@ -462,22 +461,33 @@ impl State {
             changed = true;
         }
         if let Some((copy, deadline)) = &self.keys.copy {
-            match copy.state() {
-                rune::SecretState::Pending if clock < *deadline => tx.wake_at_key(KEYS_WAKE, clock + 0.06),
-                rune::SecretState::Holding => {
-                    self.keys.copied = Some(clock + 1.6);
-                    self.keys.copy = None;
-                    tx.wake_at_key(KEYS_WAKE, clock + 1.6);
-                    changed = true;
-                }
-                _ => {
-                    self.keys.error = Some("Kopieren ging nicht. Zeig den Wert an und markier ihn.".into());
-                    self.keys.copy = None;
-                    changed = true;
-                }
+            let state = copy.state();
+            if state == rune::SecretState::Pending && clock < *deadline {
+                tx.wake_at_key(KEYS_WAKE, clock + 0.06);
+            } else {
+                changed |= self.settle_key_copy(state, clock, tx);
             }
         }
         changed
+    }
+
+    pub fn settle_key_copy(&mut self, state: rune::SecretState, clock: f64, tx: &mut Tx) -> bool {
+        match state {
+            rune::SecretState::Holding => {
+                self.keys.copied = Some(clock + 1.6);
+                self.keys.copy = None;
+                self.play_user_sound(crate::preferences::Sound::Copy);
+                tx.wake_at_key(KEYS_WAKE, clock + 1.6);
+                true
+            }
+            _ => {
+                self.keys.error =
+                    Some("Kopieren ging nicht. Zeig den Wert an und markier ihn.".into());
+                self.keys.copy = None;
+                self.play_user_sound(crate::preferences::Sound::Error);
+                true
+            }
+        }
     }
 
     /// "Speichern" under "Neuer Wert": the value moves out of the field into the write.

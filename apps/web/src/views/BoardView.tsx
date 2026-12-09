@@ -191,7 +191,13 @@ export function BoardView({ filter }: ViewProps) {
           const status = target?.status;
           const task = tasksRef.current.find((t) => t.num === source.data.num);
           if (task && isColumn(status)) {
-            if (task.status !== status) playSound("drop");
+            if (
+              task.status !== status &&
+              status !== "done" &&
+              status !== "draft"
+            ) {
+              playSound("drop");
+            }
             setSelectedNum(task.num);
             moveRef.current(task, status);
           }

@@ -77,7 +77,6 @@ export function Button({
         className,
       )}
       data-animated={motion.animate && !motion.paused ? "" : undefined}
-      data-sound={primary ? "press" : undefined}
       {...props}
     >
       {icon}
@@ -119,7 +118,6 @@ export function Orb({
     <button
       ref={ref}
       type={type}
-      data-sound={glass ? undefined : "press"}
       className={cx(
         "relative inline-grid shrink-0 place-items-center rounded-full transition-[transform,filter,background-color] duration-150 ease-out select-none active:scale-[0.93] disabled:pointer-events-none disabled:opacity-45 disabled:saturate-50",
         glass

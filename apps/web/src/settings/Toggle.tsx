@@ -22,7 +22,7 @@ export function Toggle({
   busy?: boolean;
   /** Marks the master sound switch so turning sound off stays silent. */
   masterSound?: boolean;
-  onChange: (value: boolean) => void;
+  onChange: (value: boolean, event?: Event) => void;
 }) {
   const row = (
     <label className="flex min-h-12 cursor-default items-center gap-4 rounded-control py-1.5">
@@ -48,7 +48,7 @@ export function Toggle({
         data-sound="toggle"
         data-sound-master={masterSound ? "" : undefined}
         onChange={(event) => {
-          if (!busy) onChange(event.target.checked);
+          if (!busy) onChange(event.target.checked, event.nativeEvent);
         }}
         className="peer sr-only"
       />

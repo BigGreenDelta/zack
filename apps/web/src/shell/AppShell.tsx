@@ -160,7 +160,12 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
           {t("shell.more")}
         </button>
       </div>
-      <Orb size="xl" onClick={newTask} aria-label={t("shell.newTask")}>
+      <Orb
+        size="xl"
+        data-sound="press"
+        onClick={newTask}
+        aria-label={t("shell.newTask")}
+      >
         <IconPlus size={26} strokeWidth={1.7} />
       </Orb>
     </nav>

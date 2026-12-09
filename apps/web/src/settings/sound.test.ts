@@ -25,7 +25,7 @@ describe("UI sound preferences", () => {
     });
   });
 
-  it("migrates an explicit legacy opt-out to muted", () => {
+  it("migrates any legacy copy opt-out to muted even when completeSound was on", () => {
     expect(
       parseStoredPrefs(
         JSON.stringify({ completeSound: false, muteCopyTick: true }),
@@ -35,7 +35,7 @@ describe("UI sound preferences", () => {
       parseStoredPrefs(
         JSON.stringify({ completeSound: true, muteCopyTick: true }),
       ),
-    ).toEqual({ sounds: true });
+    ).toEqual({ sounds: false });
     expect(
       parseStoredPrefs(
         JSON.stringify({ completeSound: false, muteCopyTick: false }),

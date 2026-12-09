@@ -11,7 +11,7 @@ import {
   opQuery,
   opWithEvents,
 } from "../lib/api";
-import { copyTick } from "../settings/sound";
+import { copyTick, playSound } from "../settings/sound";
 import { toast } from "../ui/Toast";
 import { type DocItem, freeSlug, subtree, type TreeNode } from "./model";
 
@@ -78,6 +78,7 @@ export async function copyText(text: string, done: string) {
     copyTick();
     toast(done);
   } catch {
+    playSound("error");
     toast.error(
       "Kopieren ging nicht. Markiere den Text und kopiere ihn selbst.",
     );

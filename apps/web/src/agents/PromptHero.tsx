@@ -5,7 +5,7 @@ import { pairingMinutes, pairingPrompt } from "@zack/core/pairing";
 import { useEffect, useRef, useState } from "react";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { onboardingPrompt } from "../server/http.server";
-import { copyTick } from "../settings/sound";
+import { copyTick, playSound } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
 import { toast } from "../ui/Toast";
@@ -120,6 +120,7 @@ export function PromptHero() {
         () => null,
         (reason: unknown) => reason,
       );
+      playSound("error");
       toast.error(
         failed
           ? errorText(failed)
@@ -134,9 +135,11 @@ export function PromptHero() {
   const disconnect = async (row: Row) => {
     try {
       await op("connection.revoke", { id: row.id });
+      playSound("success");
       toast.success(`@${row.agent} ist getrennt.`);
       setPaired(null);
     } catch (error) {
+      playSound("error");
       toast.error(errorText(error));
     } finally {
       await queries.invalidateQueries({ queryKey: opKey("connection.list") });
@@ -148,7 +151,6 @@ export function PromptHero() {
       variant="primary"
       size={compact ? "md" : "lg"}
       animateMetal
-      data-sound="none"
       disabled={busy}
       icon={copied ? <IconCheck /> : <IconCopy />}
       onClick={copy}

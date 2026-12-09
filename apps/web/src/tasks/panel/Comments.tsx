@@ -284,6 +284,7 @@ export function CommentComposer({
           <Orb
             type="submit"
             size="sm"
+            data-sound="press"
             aria-label="Senden"
             title="Senden (Enter) · neue Zeile mit Shift+Enter"
             className="max-sm:size-11 pointer-coarse:size-11"

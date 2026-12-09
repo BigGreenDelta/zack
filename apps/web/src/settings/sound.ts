@@ -7,14 +7,13 @@ import palette from "./sound-palette.json";
  * One AudioContext (created on the first trusted user gesture), one 24 kHz mono
  * PCM WAV sprite (fetched and decoded once after that gesture), one gain bus,
  * and two voices. Nothing plays before a trusted interaction, when sound is off
- * on this device, while the tab is hidden, or under `prefers-reduced-motion`.
+ * on this device, while the tab is hidden or unfocused, or under
+ * `prefers-reduced-motion`.
  *
  * Declarative wiring via `bindUiSound(document)`:
- *   - `data-sound="press"` on primary chrome buttons (plays on trusted click)
+ *   - `data-sound="press"` on opted-in primary action buttons (plays on trusted click)
  *   - `data-sound="toggle"` on switches (plays on trusted change; skipped on
  *     `data-sound-master` which plays `toggle` only when switched on)
- *   - `data-sound="none"` opts a control out when its handler plays a more
- *     specific cue (e.g. `copy` or `complete`).
  */
 
 export type SoundRole =
@@ -41,6 +40,7 @@ export interface UiSoundOptions {
 export interface UiSoundEngine {
   bind(root?: Document | Element): () => void;
   play(role: SoundRole): boolean;
+  unlockFromGesture(event: Event): void;
   sync(): void;
   dispose(): void;
 }
@@ -168,17 +168,50 @@ export function createUiSound(options: UiSoundOptions): UiSoundEngine {
   let bus: GainNode | undefined;
   let buffer: AudioBuffer | undefined;
   let loading = false;
+  let loadFailed = false;
   let unlocked = false;
 
   const allowed = () => Boolean(AC) && readEnabled() && !reduced?.matches;
-  const audible = () => allowed() && !doc?.hidden;
+  const audible = () =>
+    allowed() && !doc?.hidden && (doc ? doc.hasFocus() : true);
+
+  function silence() {
+    if (ctx && bus) {
+      try {
+        const t = ctx.currentTime;
+        bus.gain.cancelScheduledValues(t);
+        bus.gain.setTargetAtTime(0, t, 0.004);
+      } catch {
+        // Context already closed.
+      }
+    }
+    for (const voice of voices) {
+      const source = voice.source;
+      if (!source) continue;
+      voice.source = undefined;
+      try {
+        source.stop();
+      } catch {
+        // Already stopped.
+      }
+      try {
+        source.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+    }
+  }
 
   function fadeBus() {
+    if (!audible()) {
+      silence();
+      return;
+    }
     if (!ctx || !bus) return;
     try {
       const t = ctx.currentTime;
       bus.gain.cancelScheduledValues(t);
-      bus.gain.setTargetAtTime(audible() ? 1 : 0, t, 0.005);
+      bus.gain.setTargetAtTime(1, t, 0.005);
     } catch {
       // Context already closed.
     }
@@ -194,7 +227,15 @@ export function createUiSound(options: UiSoundOptions): UiSoundEngine {
 
   function loadSprite() {
     const context = ctx;
-    if (buffer || loading || !context || context.state !== "running") return;
+    if (
+      buffer ||
+      loading ||
+      loadFailed ||
+      !context ||
+      context.state !== "running"
+    ) {
+      return;
+    }
     loading = true;
     fetchSprite()
       .then(
@@ -214,14 +255,16 @@ export function createUiSound(options: UiSoundOptions): UiSoundEngine {
           setGestureListeners(false);
         },
         () => {
-          // Allow the next trusted gesture to retry.
+          // Remember the failed load for this session; do not retry on later gestures.
           loading = false;
+          loadFailed = true;
+          setGestureListeners(false);
         },
       );
   }
 
   function startUnlock() {
-    if (!allowed() || buffer) return;
+    if (!allowed() || buffer || loadFailed) return;
     const ua = (
       navigator as Navigator & { userActivation?: { isActive: boolean } }
     ).userActivation;
@@ -336,17 +379,18 @@ export function createUiSound(options: UiSoundOptions): UiSoundEngine {
 
   const sync = () => {
     fadeBus();
-    // If sound was off at cold load and the user just turned it on inside an
-    // active user gesture, unlock immediately (or keep gesture listeners armed).
-    if (allowed() && !buffer) {
+    // Keep preference/focus/visibility sync strictly separate from context start:
+    // never create an AudioContext outside a trusted input handler.
+    if (allowed() && !buffer && !loadFailed) {
       setGestureListeners(true);
-      startUnlock();
     }
   };
 
   if (doc) {
     setGestureListeners(true);
     doc.addEventListener("visibilitychange", sync);
+    win?.addEventListener("blur", sync);
+    win?.addEventListener("focus", sync);
     try {
       reduced?.addEventListener("change", sync);
     } catch {
@@ -368,12 +412,16 @@ export function createUiSound(options: UiSoundOptions): UiSoundEngine {
       };
     },
     play,
+    unlockFromGesture: unlock,
     sync,
     dispose() {
+      silence();
       if (doc) {
         setGestureListeners(false);
         doc.removeEventListener("visibilitychange", sync);
       }
+      win?.removeEventListener("blur", sync);
+      win?.removeEventListener("focus", sync);
       try {
         reduced?.removeEventListener("change", sync);
       } catch {
@@ -413,9 +461,14 @@ export function bindUiSound(root?: Document | Element): () => void {
   return engine().bind(root);
 }
 
-/** Plays a Zack UI cue when sound is enabled, unlocked, visible and off cooldown. */
+/** Plays a Zack UI cue when sound is enabled, unlocked, focused and off cooldown. */
 export function playSound(role: SoundRole): boolean {
   return engine().play(role);
+}
+
+/** Unlocks the sound engine directly from a trusted input event (e.g. turning sound back on). */
+export function unlockSoundFromGesture(event: Event): void {
+  engine().unlockFromGesture(event);
 }
 
 /** Plays the short two-part smoked-glass tap after a clipboard write succeeds. */

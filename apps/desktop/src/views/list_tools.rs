@@ -304,15 +304,6 @@ pub fn target(element: El, state: &State, status: Status) -> El {
         })
         .on_payload_drop_as(move |state: &mut State, num: &u32, _, tx| {
             state.lists.drop_target = None;
-            let changed = state
-                .model
-                .tasks()
-                .into_iter()
-                .find(|task| task.num == *num)
-                .is_some_and(|task| task.status != status);
-            if changed && status != Status::Done {
-                state.play_user_sound(crate::preferences::Sound::Drop);
-            }
             state.board_move(*num, status, tx);
         })
 }

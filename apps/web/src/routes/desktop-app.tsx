@@ -85,7 +85,6 @@ function InstallerCommand({
         variant="primary"
         size="lg"
         wide
-        data-sound="none"
         className="mt-3"
         icon={copied ? <IconCheck size={18} /> : <IconCopy size={18} />}
         onClick={async () => {

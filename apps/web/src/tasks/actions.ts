@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName } from "@zack/core";
 import { useMemo } from "react";
 import { errorText, opKey, opWithEvents } from "../lib/api";
-import { completeTick } from "../settings/sound";
+import { completeTick, playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { toast, undoToast } from "../ui/Toast";
 import { dueLabel, type Status, type TaskCard, taskId } from "./model";
@@ -85,6 +85,7 @@ export function useTaskActions() {
         toast("Rückgängig gemacht.");
         return true;
       } catch (error) {
+        playSound("error");
         toast.error(errorText(error));
         return false;
       } finally {
@@ -121,7 +122,10 @@ export function useTaskActions() {
       } catch (error) {
         failed = true;
         restore();
-        if (!inline) toast.error(errorText(error));
+        if (!inline) {
+          playSound("error");
+          toast.error(errorText(error));
+        }
         throw error;
       } finally {
         if (undoLabel && events.length) {
@@ -153,6 +157,9 @@ export function useTaskActions() {
             status === "done" && timer?.task?.num === task.num
               ? `${label} · Timer gestoppt`
               : label,
+        }).then((data) => {
+          if (status === "done" && task.status !== "done") completeTick();
+          return data;
         }),
       );
     };
@@ -178,7 +185,6 @@ export function useTaskActions() {
       },
       setStatus,
       complete: (task: TaskRef) => {
-        completeTick();
         if (task.status === "review") {
           return quiet(
             run({
@@ -192,6 +198,9 @@ export function useTaskActions() {
                 >(opKey("time.status", {}))?.entry?.task?.num === task.num
                   ? "Freigegeben · Timer gestoppt"
                   : "Freigegeben",
+            }).then((data) => {
+              completeTick();
+              return data;
             }),
           );
         }
@@ -290,6 +299,9 @@ export function useTaskActions() {
               )?.entry?.task?.num === task.num
                 ? "Freigegeben · Timer gestoppt"
                 : "Freigegeben",
+          }).then((data) => {
+            if (task.status === "review") completeTick();
+            return data;
           }),
         ),
       reject: (task: TaskRef, reason?: string) =>

@@ -16,7 +16,7 @@ import { toast } from "../ui/Toast";
 import { Areas } from "./Areas";
 import { PushSettings } from "./PushSettings";
 import { setPref, usePrefs } from "./prefs";
-import { playSound } from "./sound";
+import { playSound, unlockSoundFromGesture } from "./sound";
 import { Toggle } from "./Toggle";
 import { VersionLine } from "./VersionLine";
 
@@ -112,15 +112,19 @@ function SettingsForm({ close }: { close: () => void }) {
       playSound("success");
       toast(t("settings.saved"));
     } catch (failure) {
+      playSound("error");
       setError(errorText(failure));
     } finally {
       setBusy(false);
     }
   };
 
-  const toggleSounds = (value: boolean) => {
+  const toggleSounds = (value: boolean, event?: Event) => {
     setPref("sounds", value);
-    if (value) playSound("toggle");
+    if (value) {
+      if (event) unlockSoundFromGesture(event);
+      playSound("toggle");
+    }
   };
 
   return (
@@ -259,6 +263,7 @@ function LanguageSettings() {
       clearLanguageOverride();
       window.location.reload();
     } catch (failure) {
+      playSound("error");
       setError(errorText(failure));
     } finally {
       setBusy(false);

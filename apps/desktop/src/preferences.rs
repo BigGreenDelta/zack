@@ -3,8 +3,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SPRITE_WAV: &[u8] = include_bytes!("../assets/sound/zack-ui.wav");
@@ -46,18 +46,23 @@ impl<'de> Deserialize<'de> for Preferences {
         D: Deserializer<'de>,
     {
         let raw = RawPreferences::deserialize(deserializer)?;
-        let sounds = match raw.sounds {
-            Some(value) => value,
-            None => !(raw.copy_sound == Some(false) && raw.completion_sound != Some(true)),
-        };
-        Ok(Self {
-            sounds,
-            notifications: raw.notifications.unwrap_or(true),
-        })
+        Ok(Self::from_raw(raw))
     }
 }
 
 impl Preferences {
+    fn from_raw(raw: RawPreferences) -> Self {
+        let sounds = match raw.sounds {
+            Some(value) => value,
+            // Legacy copy opt-out wins even when completion_sound was on.
+            None => raw.copy_sound != Some(false),
+        };
+        Self {
+            sounds,
+            notifications: raw.notifications.unwrap_or(true),
+        }
+    }
+
     pub fn load() -> Self {
         crate::config::dir()
             .ok()
@@ -66,10 +71,19 @@ impl Preferences {
     }
 
     pub fn load_from(dir: &Path) -> Self {
-        std::fs::read(dir.join("desktop-preferences.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let Ok(bytes) = std::fs::read(dir.join("desktop-preferences.json")) else {
+            return Self::default();
+        };
+        let Ok(raw) = serde_json::from_slice::<RawPreferences>(&bytes) else {
+            return Self::default();
+        };
+        let needs_migration =
+            raw.sounds.is_none() || raw.completion_sound.is_some() || raw.copy_sound.is_some();
+        let prefs = Self::from_raw(raw);
+        if needs_migration {
+            let _ = prefs.save_to(dir);
+        }
+        prefs
     }
 
     pub fn save(self) -> io::Result<()> {
@@ -323,20 +337,139 @@ fn acquire_voice() -> Option<VoiceGuard> {
     None
 }
 
-fn spawn_playback(sample_rate: u32, samples: Vec<f32>) {
+/// Shared playback gate observed by background audio workers.
+///
+/// Closing the gate (mute, focus loss, or reduced motion) invalidates any
+/// in-flight ticket before `AudioClipPlayer::play()` starts and wakes active
+/// playback workers so they stop their player immediately.
+pub(crate) struct PlaybackGate {
+    enabled: AtomicBool,
+    focused: AtomicBool,
+    reduced_motion: AtomicBool,
+    generation: AtomicU64,
+    wait_mu: Mutex<()>,
+    wait_cv: Condvar,
+}
+
+impl PlaybackGate {
+    fn new(enabled: bool, focused: bool) -> Self {
+        Self {
+            enabled: AtomicBool::new(enabled),
+            focused: AtomicBool::new(focused),
+            reduced_motion: AtomicBool::new(false),
+            generation: AtomicU64::new(1),
+            wait_mu: Mutex::new(()),
+            wait_cv: Condvar::new(),
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+            && self.focused.load(Ordering::Acquire)
+            && !self.reduced_motion.load(Ordering::Acquire)
+    }
+
+    fn update(&self, enabled: Option<bool>, focused: Option<bool>, reduced_motion: Option<bool>) {
+        let _guard = self.wait_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let was_open = self.is_open();
+        if let Some(v) = enabled {
+            self.enabled.store(v, Ordering::Release);
+        }
+        if let Some(v) = focused {
+            self.focused.store(v, Ordering::Release);
+        }
+        if let Some(v) = reduced_motion {
+            self.reduced_motion.store(v, Ordering::Release);
+        }
+        if was_open && !self.is_open() {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            self.wait_cv.notify_all();
+        }
+    }
+
+    fn acquire_ticket(&self) -> Option<u64> {
+        let _guard = self.wait_mu.lock().unwrap_or_else(|e| e.into_inner());
+        self.is_open()
+            .then(|| self.generation.load(Ordering::Acquire))
+    }
+
+    fn ticket_valid(&self, ticket: u64) -> bool {
+        self.is_open() && self.generation.load(Ordering::Acquire) == ticket
+    }
+
+    /// Waits until `duration` elapses or the gate invalidates `ticket`.
+    /// Returns `true` when closed early, `false` when the clip finished normally.
+    fn wait_until_done_or_closed(&self, ticket: u64, duration: Duration) -> bool {
+        let mut guard = self.wait_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + duration;
+        while self.ticket_valid(ticket) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (next_guard, result) = self
+                .wait_cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            if result.timed_out() {
+                break;
+            }
+        }
+        !self.ticket_valid(ticket)
+    }
+}
+
+trait PlaybackHandle {
+    fn duration(&self) -> Duration;
+    fn play(&self);
+    fn stop(&self);
+}
+
+impl PlaybackHandle for AudioClipPlayer {
+    fn duration(&self) -> Duration {
+        AudioClipPlayer::duration(self)
+    }
+    fn play(&self) {
+        AudioClipPlayer::play(self);
+    }
+    fn stop(&self) {
+        AudioClipPlayer::stop(self);
+    }
+}
+
+fn play_with_gate<P, F>(gate: &PlaybackGate, ticket: u64, open: F)
+where
+    P: PlaybackHandle,
+    F: FnOnce() -> Option<P>,
+{
+    if !gate.ticket_valid(ticket) {
+        return;
+    }
+    let Some(player) = open() else {
+        return;
+    };
+    // Recheck after opening the audio device so a mute, focus loss, or
+    // reduced-motion change during open never starts playback.
+    if !gate.ticket_valid(ticket) {
+        return;
+    }
+    player.play();
+    let wait = player.duration() + Duration::from_millis(80);
+    if gate.wait_until_done_or_closed(ticket, wait) {
+        player.stop();
+    }
+}
+
+fn spawn_playback(sample_rate: u32, samples: Vec<f32>, gate: Arc<PlaybackGate>, ticket: u64) {
     let Some(guard) = acquire_voice() else {
         return;
     };
     let _ = rune::task::spawn("zack-feedback-sound", move || {
         let _guard = guard;
-        let Ok(clip) = AudioClip::from_pcm_f32(sample_rate, 1, samples) else {
-            return;
-        };
-        let Ok(player) = AudioClipPlayer::open(clip) else {
-            return;
-        };
-        player.play();
-        std::thread::sleep(player.duration() + Duration::from_millis(80));
+        play_with_gate(&gate, ticket, move || {
+            let clip = AudioClip::from_pcm_f32(sample_rate, 1, samples).ok()?;
+            AudioClipPlayer::open(clip).ok()
+        });
     });
 }
 
@@ -346,7 +479,8 @@ pub struct SoundEngine {
     last_variant: HashMap<Sound, usize>,
     rng: u64,
     interacted: bool,
-    reduced_motion: AtomicBool,
+    gate: Arc<PlaybackGate>,
+    #[cfg(test)]
     pub log: Vec<Sound>,
 }
 
@@ -358,7 +492,8 @@ impl Default for SoundEngine {
             last_variant: HashMap::new(),
             rng: 0x9E37_79B9_7F4A_7C15,
             interacted: false,
-            reduced_motion: AtomicBool::new(false),
+            gate: Arc::new(PlaybackGate::new(true, true)),
+            #[cfg(test)]
             log: Vec::new(),
         }
     }
@@ -369,12 +504,16 @@ impl SoundEngine {
         self.interacted = true;
     }
 
+    pub fn sync_gate(&self, enabled: bool, focused: bool) {
+        self.gate.update(Some(enabled), Some(focused), None);
+    }
+
     pub fn set_reduced_motion(&self, reduced: bool) {
-        self.reduced_motion.store(reduced, Ordering::Relaxed);
+        self.gate.update(None, None, Some(reduced));
     }
 
     pub fn is_reduced_motion(&self) -> bool {
-        self.reduced_motion.load(Ordering::Relaxed)
+        self.gate.reduced_motion.load(Ordering::Acquire)
     }
 
     fn next_unit(&mut self) -> f64 {
@@ -395,6 +534,7 @@ impl SoundEngine {
         focused: bool,
         now: Instant,
     ) -> Option<(u32, Vec<f32>)> {
+        self.sync_gate(enabled, focused);
         if !enabled || !self.interacted || !focused || self.is_reduced_motion() {
             return None;
         }
@@ -428,6 +568,7 @@ impl SoundEngine {
             self.last_tactile = Some(now);
         }
         self.last_variant.insert(sound, variant);
+        #[cfg(test)]
         self.log.push(sound);
         Some(rendered)
     }
@@ -438,7 +579,9 @@ impl SoundEngine {
             return false;
         };
         if !mock {
-            spawn_playback(sample_rate, samples);
+            if let Some(ticket) = self.gate.acquire_ticket() {
+                spawn_playback(sample_rate, samples, Arc::clone(&self.gate), ticket);
+            }
         }
         true
     }
@@ -487,21 +630,32 @@ mod tests {
         saved.save_to(dir.path()).unwrap();
         assert_eq!(Preferences::load_from(dir.path()), saved);
 
-        // Legacy explicit mute (copy_sound: false, completion_sound: false) stays muted
+        // S2: Legacy copy opt-out wins even when completion_sound was true, and persists migrated schema once
+        let path = dir.path().join("desktop-preferences.json");
         std::fs::write(
-            dir.path().join("desktop-preferences.json"),
-            r#"{"completion_sound":false,"copy_sound":false,"notifications":true}"#,
+            &path,
+            r#"{"completion_sound":true,"copy_sound":false,"notifications":true}"#,
         )
         .unwrap();
         assert!(!Preferences::load_from(dir.path()).sounds);
+        let migrated = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            migrated.contains(r#""sounds":false"#) && !migrated.contains("copy_sound"),
+            "expected migrated file without legacy keys, got: {migrated}"
+        );
 
-        // Legacy default (copy_sound: true, completion_sound: false) becomes enabled
+        // Legacy default (copy_sound: true, completion_sound: false) becomes enabled and migrates
         std::fs::write(
-            dir.path().join("desktop-preferences.json"),
+            &path,
             r#"{"completion_sound":false,"copy_sound":true,"notifications":true}"#,
         )
         .unwrap();
         assert!(Preferences::load_from(dir.path()).sounds);
+        let migrated_on = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            migrated_on.contains(r#""sounds":true"#) && !migrated_on.contains("copy_sound"),
+            "expected migrated file without legacy keys, got: {migrated_on}"
+        );
     }
 
     #[test]
@@ -543,6 +697,95 @@ mod tests {
                 .is_some()
         );
         assert_eq!(engine.log, vec![Sound::Press, Sound::Success, Sound::Press]);
+
+        // S3a: closing the gate while the audio device is opening prevents play() from starting
+        struct FakePlayer {
+            dur: Duration,
+            played: Arc<AtomicBool>,
+            stopped: Arc<AtomicBool>,
+            started_tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        }
+        impl PlaybackHandle for FakePlayer {
+            fn duration(&self) -> Duration {
+                self.dur
+            }
+            fn play(&self) {
+                self.played.store(true, Ordering::Release);
+                if let Some(tx) = self.started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            }
+            fn stop(&self) {
+                self.stopped.store(true, Ordering::Release);
+            }
+        }
+
+        for close_reason in ["mute", "blur", "reduced_motion"] {
+            let gate = Arc::new(PlaybackGate::new(true, true));
+            let ticket = gate.acquire_ticket().expect("gate open");
+            let played = Arc::new(AtomicBool::new(false));
+            let stopped = Arc::new(AtomicBool::new(false));
+            let gate_in_open = Arc::clone(&gate);
+            let p_flag = Arc::clone(&played);
+            let s_flag = Arc::clone(&stopped);
+            play_with_gate(&gate, ticket, move || {
+                match close_reason {
+                    "mute" => gate_in_open.update(Some(false), None, None),
+                    "blur" => gate_in_open.update(None, Some(false), None),
+                    _ => gate_in_open.update(None, None, Some(true)),
+                }
+                Some(FakePlayer {
+                    dur: Duration::from_secs(2),
+                    played: p_flag,
+                    stopped: s_flag,
+                    started_tx: Mutex::new(None),
+                })
+            });
+            assert!(
+                !played.load(Ordering::Acquire),
+                "S3a ({close_reason}): play() must not start when gate closed during device open"
+            );
+        }
+
+        // S3b: closing the gate while a player is active stops it immediately
+        for close_reason in ["mute", "blur", "reduced_motion"] {
+            let gate = Arc::new(PlaybackGate::new(true, true));
+            let ticket = gate.acquire_ticket().expect("gate open");
+            let played = Arc::new(AtomicBool::new(false));
+            let stopped = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker_gate = Arc::clone(&gate);
+            let p_flag = Arc::clone(&played);
+            let s_flag = Arc::clone(&stopped);
+            let start = Instant::now();
+            let handle = std::thread::spawn(move || {
+                play_with_gate(&worker_gate, ticket, move || {
+                    Some(FakePlayer {
+                        dur: Duration::from_secs(5),
+                        played: p_flag,
+                        stopped: s_flag,
+                        started_tx: Mutex::new(Some(tx)),
+                    })
+                });
+            });
+            rx.recv_timeout(Duration::from_secs(1))
+                .expect("player started");
+            match close_reason {
+                "mute" => gate.update(Some(false), None, None),
+                "blur" => gate.update(None, Some(false), None),
+                _ => gate.update(None, None, Some(true)),
+            }
+            handle.join().expect("worker joined");
+            assert!(played.load(Ordering::Acquire));
+            assert!(
+                stopped.load(Ordering::Acquire),
+                "S3b ({close_reason}): active player must be stopped when gate closes"
+            );
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "S3b ({close_reason}): worker waited instead of stopping immediately"
+            );
+        }
     }
 
     #[test]

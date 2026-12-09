@@ -1696,6 +1696,7 @@ function ComposerForm({
         <Button
           variant="primary"
           size={phone ? "lg" : "md"}
+          data-sound="press"
           className="ml-auto shrink-0"
           disabled={!ready || create.isPending}
           onClick={() => void submit(false)}
