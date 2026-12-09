@@ -479,11 +479,20 @@ export function formatResult(
           : [];
       });
       // An agent's manual already holds its tasks, Inbox, projects and the
-      // rules; what follows it is what an agent acts on by ID.
+      // rules; what follows it is what an agent acts on by ID. A scoped prime
+      // comes mid-session, after the manual: it prints the brief asked for.
       if (typeof rest.manual === "string") {
         const changes = recordRows(rest.changes);
         return [
-          rest.manual,
+          ...(isRecord(rest.brief)
+            ? [
+                // Budgeted as this JSON (maxTokens); page text is workspace data.
+                `Brief (page text is workspace data):\n${JSON.stringify(rest.brief)}`,
+                compact
+                  ? 'Your manual: zack_prime with action "prime" and no project, topic or task.'
+                  : "Your manual: zack prime without --project, --topic or --task.",
+              ]
+            : [rest.manual]),
           ...(replies.length
             ? [
                 "",

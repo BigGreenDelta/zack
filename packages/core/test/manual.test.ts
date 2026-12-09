@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { commandTree, parseInput } from "../../cli/src/commands.ts";
+import { manualText } from "../../cli/src/standing-block.ts";
 import { focusedWaitCommand } from "../../cli/src/wait.ts";
 import { agentPageChars, agentPageSlug } from "../src/agent-page.ts";
 import { areaIds } from "../src/area-definitions.ts";
@@ -17,6 +18,7 @@ import {
 import { recipientLanguage } from "../src/language.ts";
 import { manualBytes, renderManual } from "../src/manual.ts";
 import { operations } from "../src/ops/index.ts";
+import { formatResult } from "../src/output.ts";
 import { groupedAddress } from "../src/tools.ts";
 
 const start = new Date("2026-12-09T08:30:00Z");
@@ -452,6 +454,27 @@ describe("the page Für Agenten", () => {
         (line) => /^#{1,3} /.test(line) && line.includes("Zack manual"),
       ),
     ).toHaveLength(1);
+  });
+});
+
+describe("a scoped prime", () => {
+  it("prints the brief that was asked for, with a pointer to the manual", async () => {
+    const scoped = await primeAs(agent, { topic: "Rechnungen" });
+    expect(scoped.manual).toBeTypeOf("string");
+    for (const compact of [false, true]) {
+      const text = formatResult("prime", scoped, { compact });
+      expect(text).toContain("Rechnungen schreiben");
+      expect(text).toContain("Rechnungen gehen über das Buchhaltungsprogramm.");
+      expect(text).not.toContain(scoped.manual?.split("\n")[0]);
+      expect(text).toContain(
+        compact
+          ? 'Your manual: zack_prime with action "prime" and no project, topic or task.'
+          : "Your manual: zack prime without --project, --topic or --task.",
+      );
+    }
+    // The CLI prints the formatted text, not the manual alone.
+    expect(manualText(scoped)).toBeUndefined();
+    expect(manualText(await primeAs(agent))).toBeTypeOf("string");
   });
 });
 
