@@ -1,3 +1,4 @@
+import { fieldLimits } from "@zack/core/text-limits";
 /** A name as the server stores it: SPEECH_KEY. */
 export const keyName = /^[A-Z][A-Z0-9_]{0,79}$/;
 
@@ -74,5 +75,5 @@ export function bundleSlug(text: string) {
     .replace(/ß/g, "ss")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
+    .slice(0, fieldLimits.slug);
 }

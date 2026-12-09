@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Actor } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useId } from "react";
 import { op, opKey } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
@@ -135,7 +136,7 @@ export function AgentProfile({
             id={`${id}-description`}
             name="description"
             defaultValue={profile?.description}
-            maxLength={200}
+            maxLength={fieldLimits.agentProfile}
             required
           />
         </label>

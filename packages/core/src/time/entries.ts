@@ -22,6 +22,7 @@ import {
   projectRef,
   taskRef,
 } from "../ops/fields.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { type Entry, type Settings, subject } from "./access.ts";
 import { elapsed, iso, spanEnd, timezone } from "./calendar.ts";
 import { clientRef, getClient } from "./master.ts";
@@ -29,7 +30,7 @@ import { clientRef, getClient } from "./master.ts";
 export const description = z
   .string()
   .trim()
-  .max(600)
+  .max(fieldLimits.timeDescription)
   .describe("Short description of the work.");
 
 const array = <T extends z.ZodType>(item: T, description: string) =>

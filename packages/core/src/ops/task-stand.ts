@@ -2,21 +2,25 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { agentRun } from "../db/schema.ts";
 import { forbidden, validation } from "../errors.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type OpContext } from "./define.ts";
 import { getTask, stamp, type Task, taskRef } from "./fields.ts";
 import { requestLine, requestText } from "./request-text.ts";
 
 const stand = z.strictObject({
   id: taskRef,
-  goal: requestLine(300, "What should be true when this task is done?"),
-  done: requestLine(300, "What changed or was verified?"),
-  next: requestLine(300, "The next concrete step."),
+  goal: requestLine(
+    fieldLimits.standLine,
+    "What should be true when this task is done?",
+  ),
+  done: requestLine(fieldLimits.standLine, "What changed or was verified?"),
+  next: requestLine(fieldLimits.standLine, "The next concrete step."),
   where: requestLine(
-    300,
+    fieldLimits.standLine,
     "Where to pick up: branch, commit, path or task history.",
   ),
   open: requestLine(
-    300,
+    fieldLimits.standLine,
     "Open issues, if-then contingencies and what to leave untouched.",
   ),
 });

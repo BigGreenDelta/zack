@@ -43,4 +43,9 @@ describe("parseEnvBlock", () => {
     expect(normalizeName(" speech api-key ")).toBe("SPEECH_API_KEY");
     expect(bundleSlug("Staging Server Ü")).toBe("staging-server-ue");
   });
+  it("keeps a collection's name as long as the server's slug", () => {
+    const slug = bundleSlug("Übergabe ".repeat(12));
+    expect(slug).toHaveLength(80);
+    expect(slug).toMatch(/^[a-z0-9][a-z0-9-]{0,79}$/);
+  });
 });
