@@ -81,15 +81,21 @@ export type TaskPatch = Partial<
 /**
  * Applies a patch to every cached copy of a task: lists drop it when it no
  * longer matches their filter, detail queries are updated in place.
- * Returns a function that takes back this patch only: the task returns to
- * where each list had it, other tasks keep what changed since.
+ * Returns a function that takes back this patch while it is the task's
+ * latest: its fields, and the rows it removed. After a later patch of the
+ * same task it changes nothing and refetches the lists instead.
  */
+/** The latest optimistic patch of each task: only it may be rolled back. */
+const patches = new Map<number, number>();
+
 export function patchTaskCache(
   client: QueryClient,
   num: number,
   patch: TaskPatch,
   me: string,
 ) {
+  const mine = (patches.get(num) ?? 0) + 1;
+  patches.set(num, mine);
   const trashedAt = patch.status === "trash" ? new Date().toISOString() : null;
   const projects =
     client.getQueryData<Project[]>(opKey("project.list", {})) ?? [];
@@ -130,6 +136,8 @@ export function patchTaskCache(
     ),
   });
   return () => {
+    if (patches.get(num) !== mine)
+      return void client.invalidateQueries({ queryKey: opKey("task.list") });
     for (const [key, rows] of lists) {
       const index = rows?.findIndex((row) => row.num === num) ?? -1;
       const row = rows?.[index];

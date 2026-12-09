@@ -5,7 +5,6 @@ import {
 } from "@atlaskit/pragmatic-drag-and-drop/element/adapter";
 import { disableNativeDragPreview } from "@atlaskit/pragmatic-drag-and-drop/element/disable-native-drag-preview";
 import { autoScrollForElements } from "@atlaskit/pragmatic-drag-and-drop-auto-scroll/element";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   type RefObject,
   useCallback,
@@ -16,7 +15,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useT } from "../i18n";
-import { opKey } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
 import { toast } from "../ui/Toast";
 import type { TaskActions } from "./actions";
@@ -244,8 +242,8 @@ export function useRunDrop(): RunDrop {
   );
 }
 
-// Tasks whose drop is still saving. One cannot be picked up again until
-// its write settled and the lists hold the server's answer.
+// Tasks whose drop is still saving: one cannot be picked up again until
+// its write settled, whatever the outcome.
 const saving = new Set<number>();
 
 /** Whether a task can be picked up now, by pointer or Shift+arrow. */
@@ -255,28 +253,14 @@ export const liftable = (num: number) => !saving.has(num);
 function land(
   task: DragTask,
   verdict: Verdict,
-  { run, settle, t }: Pick<TargetState, "run" | "settle" | "t">,
+  { run, t }: Pick<TargetState, "run" | "t">,
 ) {
   if (!verdict) return;
   if ("refused" in verdict) return void toast(reasonText(t, verdict.refused));
   saving.add(task.num);
   void Promise.resolve(run(task, verdict.op))
-    .then(settle)
     .catch(() => undefined)
     .finally(() => saving.delete(task.num));
-}
-
-/** Resolves when the task lists hold the server's answer: the refetch a write starts. */
-function useSettle() {
-  const client = useQueryClient();
-  return useCallback(
-    () =>
-      client.refetchQueries(
-        { queryKey: opKey("task.list"), type: "active" },
-        { cancelRefetch: false },
-      ),
-    [client],
-  );
 }
 
 function useWho() {
@@ -548,10 +532,9 @@ export function useDropByKey() {
   const t = useT();
   const who = useWho();
   const runDefault = useRunDrop();
-  const settle = useSettle();
   return (task: DragTask, target: TaskDrop, run: RunDrop = runDefault) => {
     if (liftable(task.num))
-      land(task, dropVerdict(task, target, who), { run, settle, t });
+      land(task, dropVerdict(task, target, who), { run, t });
   };
 }
 
@@ -613,8 +596,6 @@ type TargetState = {
   run: RunDrop;
   accepts?: (task: DragTask) => boolean;
   t: Translate;
-  /** Resolves when the lists hold the server's answer (see `land`). */
-  settle: () => Promise<unknown>;
 };
 
 /** What `useTaskDrop` registers with the library for one target. */
@@ -692,14 +673,12 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
   const [element, setElement] = useState<E | null>(null);
   const [over, setOver] = useState(false);
   const held = useDraggingTask();
-  const settle = useSettle();
   const state = (): TargetState => ({
     target,
     who,
     run: run ?? runDefault,
     accepts,
     t,
-    settle,
   });
   const latest = useRef(state());
   useLayoutEffect(() => {
