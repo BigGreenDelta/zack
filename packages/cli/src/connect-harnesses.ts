@@ -8,6 +8,7 @@ import { findNodeAtLocation, parseTree } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { directory, profile } from "./client.ts";
 import {
+  ConfigChanged,
   type ConnectFiles,
   ledgerEntryPresent,
   readLocal,
@@ -154,12 +155,20 @@ export async function installMcp(
         }
       }
     } else {
-      state = await files.json(
-        id,
-        path,
-        ["mcpServers", "zack"],
-        harness === "claude-code" ? { type: "stdio", ...wanted } : wanted,
-      );
+      const writeMcp = () =>
+        files.json(
+          id,
+          path,
+          ["mcpServers", "zack"],
+          harness === "claude-code" ? { type: "stdio", ...wanted } : wanted,
+        );
+      try {
+        state = await writeMcp();
+      } catch (error) {
+        if (harness !== "claude-code" || !(error instanceof ConfigChanged))
+          throw error;
+        state = await writeMcp();
+      }
     }
     // Allow only the bridge just configured. A pre-existing server called
     // "zack" could be a different tool with its own permission requirements.

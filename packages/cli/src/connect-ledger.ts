@@ -9,7 +9,8 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import {
   applyEdits,
   type Edit,
@@ -51,6 +52,7 @@ type Entry = {
   bytes?: number;
   original: string;
   hash: string;
+  insertedToml?: string;
   json?: {
     path: JSONPath;
     array: boolean;
@@ -89,6 +91,9 @@ export async function saveConnectLedger(ledger: ConnectLedger | null) {
 }
 
 export async function withConnectLock<T>(callback: () => Promise<T>) {
+  const testHome = process.env.ZACK_TEST_HOME;
+  if (testHome && resolve(homedir()) !== resolve(testHome))
+    throw new Error("Zack test home differs from the process home.");
   const lock = join(directory, "connect-install.lock");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   try {
@@ -136,6 +141,12 @@ function validateConfig(path: string, value: string | null) {
   if (path.endsWith(".json") || path.endsWith(".jsonc")) tree(value, path);
 }
 
+export class ConfigChanged extends Error {
+  constructor(path: string) {
+    super(`Configuration changed: ${path}`);
+  }
+}
+
 async function writeLocal(
   path: string,
   value: string | null,
@@ -143,8 +154,7 @@ async function writeLocal(
 ) {
   validateConfig(path, value);
   if (value === null) {
-    if ((await readLocal(path)) !== expected)
-      throw new Error(`Configuration changed: ${path}`);
+    if ((await readLocal(path)) !== expected) throw new ConfigChanged(path);
     await rm(path, { force: true });
     return;
   }
@@ -156,8 +166,7 @@ async function writeLocal(
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, value, { flag: "wx", mode });
-    if ((await readLocal(path)) !== expected)
-      throw new Error(`Configuration changed: ${path}`);
+    if ((await readLocal(path)) !== expected) throw new ConfigChanged(path);
     await rename(temp, path);
   } finally {
     await rm(temp, { force: true });
@@ -182,6 +191,7 @@ export class ConnectFiles {
     before: string | null,
     edit: Edit,
     json?: Entry["json"],
+    insertedToml?: string,
   ) {
     const original =
       before?.slice(edit.offset, edit.offset + edit.length) ?? "";
@@ -199,11 +209,18 @@ export class ConnectFiles {
       bytes: Buffer.byteLength(edit.content),
       original,
       hash: digest(edit.content),
+      insertedToml,
       json,
     };
     this.ledger.entries.push(entry);
     await saveConnectLedger(this.ledger);
-    await writeLocal(path, after, before);
+    try {
+      await writeLocal(path, after, before);
+    } catch (error) {
+      this.ledger.entries.splice(this.ledger.entries.indexOf(entry), 1);
+      await saveConnectLedger(this.ledger);
+      throw error;
+    }
     return "added" as const;
   }
 
@@ -272,6 +289,8 @@ export class ConnectFiles {
         range.offset,
         previous.length,
         after.slice(prefix.length, after.length - suffix.length),
+        undefined,
+        true,
       );
       return "added" as const;
     }
@@ -280,11 +299,15 @@ export class ConnectFiles {
     const length = after.length - before.length;
     if (length <= 0 || before.slice(offset) !== after.slice(offset + length))
       throw new Error("Codex reformatted the configuration.");
-    return this.place(id, path, before, {
-      offset,
-      length: 0,
-      content: after.slice(offset, offset + length),
-    });
+    const content = after.slice(offset, offset + length);
+    return this.place(
+      id,
+      path,
+      before,
+      { offset, length: 0, content },
+      undefined,
+      content,
+    );
   }
 
   async json(
@@ -447,11 +470,13 @@ export class ConnectFiles {
     length: number,
     value: string,
     jsonHash?: string,
+    generatedToml = false,
   ) {
     const next = raw.slice(0, offset) + value + raw.slice(offset + length);
     validateConfig(entry.path, next);
     const exact = digest(raw) === entry.after;
     const updated = { ...entry };
+    if (generatedToml) updated.insertedToml = value;
     if (!exact) updated.after = "";
     if (exact) {
       updated.length += value.length - length;
@@ -502,6 +527,12 @@ function textRange(raw: string, entry: Entry) {
     digest(raw.slice(entry.offset, entry.offset + entry.length)) === entry.hash
   )
     return { offset: entry.offset };
+  if (entry.insertedToml && digest(entry.insertedToml) === entry.hash) {
+    const offset = raw.indexOf(entry.insertedToml);
+    return offset >= 0 && raw.indexOf(entry.insertedToml, offset + 1) === -1
+      ? { offset }
+      : undefined;
+  }
   // Find moved blocks without recording originals from the instruction file.
   const markers =
     entry.id === "standing block"

@@ -6,12 +6,13 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { harnesses } from "./hook-events.ts";
 import { standingBlock } from "./standing-block.ts";
 
-const race = vi.hoisted(() => ({ path: "" }));
+const race = vi.hoisted(() => ({ path: "", remaining: 0 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -20,12 +21,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       await fs.writeFile(...args);
       if (
         race.path &&
+        race.remaining > 0 &&
         typeof args[0] === "string" &&
         args[0].startsWith(`${race.path}.`) &&
         args[0].endsWith(".tmp")
       ) {
-        await fs.writeFile(race.path, '{"theme":"changed concurrently"}');
-        race.path = "";
+        await fs.writeFile(
+          race.path,
+          JSON.stringify({ theme: `concurrent ${race.remaining--}` }),
+        );
       }
     },
   };
@@ -42,6 +46,8 @@ beforeEach(async () => {
   home = await mkdtemp(join(process.cwd(), "node_modules/.zack-connect-test-"));
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
+  vi.stubEnv("ZACK_TEST_HOME", home);
+  expect(homedir()).toBe(home);
   vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
   vi.stubEnv("CODEX_HOME", join(home, ".codex"));
   vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
@@ -325,17 +331,86 @@ it("updates an unchanged ledger hook definition and keeps its neighboring bytes"
   expect(await readFile(path, "utf8")).toBe(original);
 });
 
-it("refuses to overwrite a Claude MCP file changed between the read and rename", async () => {
-  const { installConnection } = await import("./connect-install.ts");
-  await fixture(".claude.json", '{"theme":"original"}');
-  race.path = join(home, ".claude.json");
-  try {
-    const report = await installConnection(identity, ["claude-code"]);
-    expect(report.mcp[0].state).toBe("failed");
-    expect(await readFile(join(home, ".claude.json"), "utf8")).toBe(
-      '{"theme":"changed concurrently"}',
+it.each([1, 2])(
+  "preserves concurrent Claude writes and installs Zack after %s recheck failures",
+  async (count) => {
+    const { installConnection } = await import("./connect-install.ts");
+    const path = join(home, ".claude.json");
+    await fixture(".claude.json", '{"theme":"original"}');
+    race.path = path;
+    race.remaining = count;
+    try {
+      const attempt = await installConnection(identity, ["claude-code"]);
+      expect(attempt.mcp[0].state).toBe(count === 1 ? "added" : "failed");
+      if (count === 2) {
+        expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+          theme: "concurrent 1",
+        });
+        expect(
+          (await installConnection(identity, ["claude-code"])).mcp[0].state,
+        ).toBe("added");
+      }
+      expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
+        theme: "concurrent 1",
+        mcpServers: { zack: { type: "stdio" } },
+      });
+    } finally {
+      race.path = "";
+      race.remaining = 0;
+    }
+  },
+);
+
+it("finds the Codex inline MCP entry after a longer model setting moves it", async () => {
+  const { ConnectFiles } = await import("./connect-ledger.ts");
+  const files = new ConnectFiles({
+    schema: 1,
+    identity,
+    profile: "default",
+    harnesses: [],
+    skills: [],
+    entries: [],
+  });
+  const path = ".codex/config.toml";
+  const initial = 'model = "x"\nmcp_servers = { other = { command = "o" } }\n';
+  const original = initial.replace('"x"', '"gpt-longer"');
+  const generated = (config: string, profile: string) =>
+    config.replace(
+      " } }",
+      ` } , zack = { command = "zack", args = ["mcp", "--profile", "${profile}"] } }`,
     );
-  } finally {
-    race.path = "";
-  }
+  await fixture(path, initial);
+  await files.insertGeneratedToml(
+    "codex MCP",
+    join(home, path),
+    initial,
+    generated(initial, "default"),
+  );
+  const moved = generated(original, "default");
+  await fixture(path, moved);
+  expect(
+    await files.insertGeneratedToml(
+      "codex MCP",
+      join(home, path),
+      moved,
+      generated(original, "work"),
+    ),
+  ).toBe("added");
+  await fixture(
+    path,
+    generated(original, "work").replace('"gpt-longer"', '"gpt-longer-again"'),
+  );
+  await files.remove(() => true);
+  expect(await readFile(join(home, path), "utf8")).toBe(
+    original.replace('"gpt-longer"', '"gpt-longer-again"'),
+  );
+});
+
+it("refuses setup if the process home differs from the test home", async () => {
+  const { installConnection } = await import("./connect-install.ts");
+  vi.stubEnv("ZACK_TEST_HOME", join(home, "different"));
+  await expect(installConnection(identity, ["claude-code"])).rejects.toThrow(
+    "Zack test home differs",
+  );
+  expect((await harnessFiles()).size).toBe(0);
 });
