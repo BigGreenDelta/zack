@@ -218,6 +218,32 @@ describe("an agent looks before it creates a task", () => {
     });
   });
 
+  it("separates commitments that cite the same meeting in different sentences", async () => {
+    const create = (title: string, body: string) =>
+      as(takt)("task.create", {
+        title,
+        body,
+        assignee: "nela",
+        confirmed: true,
+        project: "nordlicht",
+      });
+    const offer = await create(
+      "Angebot an Flockenwinkel schicken",
+      "Zusage von Nela im Jour fixe 2026-12-09: Angebot bis Freitag an Flockenwinkel.",
+    );
+    const call = create(
+      "Nordlicht anrufen",
+      "Zusage von Nela im Jour fixe 2026-12-09 (Flockenwinkel). Anlass laut Notizen nicht festgehalten.",
+    );
+    await expect(call).resolves.not.toMatchObject({ num: offer.num });
+    await expect(
+      create(
+        "CSV-Export für die Musterkarten bauen",
+        "Im Jour fixe 2026-12-09 zugesagt: @takt baut den CSV-Export. Ansatz im Repo (export.ts, export.test.ts, musterkarten.json). Zusammenhang mit der DATEV-Format-Prüfung durch Jonas klären.",
+      ),
+    ).resolves.toHaveProperty("num");
+  });
+
   it("separates the work from a shared multi-sentence block quote", async () => {
     const quote =
       "> We discussed the test harness. The fixture has three old sample rows. The synthetic rows are available until Friday.";

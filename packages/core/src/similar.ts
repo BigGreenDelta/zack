@@ -106,6 +106,11 @@ export function differentLabels(a: string, b: string) {
 const citation =
   /^\s*>|["„“”»«]|\b(?:jour fixe|meeting|besprechung|protokoll|notizen|transkript|quelle|source|laut)\b/iu;
 
+// An attributed sentence may also contain task details. Match the dated
+// meeting reference separately so those details stay available for comparison.
+const meetingCitation =
+  /\b(?:jour fixe|meeting|besprechung|protokoll|notizen|transkript)\b[^():\n]{0,80}?\b\d{4}-\d{2}-\d{2}\b/iu;
+
 const sentences = (text: string) =>
   text
     .split(/\n+/u)
@@ -128,8 +133,25 @@ export function withoutSharedSource(a: string, b: string) {
       )
       .map(key),
   );
-  if (!shared.size) return;
+  const references = (parts: string[]) =>
+    parts.flatMap((sentence) => {
+      const match = sentence.match(meetingCitation)?.[0];
+      return match ? [key(match)] : [];
+    });
+  const rightReferences = new Set(references(right));
+  const sharedReferences = new Set(
+    references(left).filter((ref) => rightReferences.has(ref)),
+  );
+  if (!shared.size && !sharedReferences.size) return;
   const keep = (parts: string[]) =>
-    parts.filter((sentence) => !shared.has(key(sentence))).join(" ");
+    parts
+      .filter((sentence) => !shared.has(key(sentence)))
+      .map((sentence) =>
+        sentence.replace(meetingCitation, (ref) =>
+          sharedReferences.has(key(ref)) ? "" : ref,
+        ),
+      )
+      .join(" ")
+      .trim();
   return [keep(left), keep(right)] as const;
 }
