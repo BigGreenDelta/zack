@@ -41,9 +41,18 @@ export function groupedMcpUnavailable(name: string) {
   );
 }
 
+/** Codex supplies its thread per tool call, including on shared MCP transports. */
+export function mcpThread(meta?: Record<string, unknown>) {
+  const thread = meta?.threadId;
+  return typeof thread === "string" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,255}$/.test(thread)
+    ? thread
+    : undefined;
+}
+
 export function createZackMcp(
   manifest: readonly ManifestEntry[],
-  invoke: (name: string, input: unknown) => Promise<unknown>,
+  invoke: (name: string, input: unknown, thread?: string) => Promise<unknown>,
   /** `true` (read-only) or a connection's scopes: advertise only what is allowed. */
   restrict: boolean | readonly string[] = false,
   version = zackVersion,
@@ -144,7 +153,7 @@ export function createZackMcp(
       );
     try {
       const { op, input } = await tool.resolve(args);
-      const data = await invoke(op.name, input);
+      const data = await invoke(op.name, input, mcpThread(params._meta));
       return server.projectCallToolResult(
         {
           structuredContent: JSON.parse(JSON.stringify({ data })),
