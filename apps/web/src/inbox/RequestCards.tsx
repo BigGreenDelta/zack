@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { AutonomyLabel } from "../agents/Autonomy";
 import { errorText, op, opQuery } from "../lib/api";
@@ -208,7 +209,7 @@ export function HandoffLog() {
                       Grund für den Rückzug
                       <input
                         required
-                        maxLength={240}
+                        maxLength={fieldLimits.requestStopReason}
                         value={reason}
                         onChange={(event) => setReason(event.target.value)}
                         className="rounded-control bg-fill-1 px-3 py-2"

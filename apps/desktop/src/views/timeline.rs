@@ -254,7 +254,6 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
             "Titel des Eintrags",
             "Was ist passiert?",
         )
-        .max_len(120)
         .on_edit(|s: &mut State| &mut s.timeline.form.as_mut().unwrap().title)
         .on_submit(State::timeline_add),
     )

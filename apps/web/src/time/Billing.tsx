@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useState } from "react";
 import { errorText, opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
@@ -408,7 +409,7 @@ export function BillingView({ today }: { today: string }) {
                       <Input
                         id={id}
                         value={ref}
-                        maxLength={120}
+                        maxLength={fieldLimits.invoiceRef}
                         placeholder="z. B. RE-2026-042"
                         onChange={(event) => {
                           setRef(event.target.value);

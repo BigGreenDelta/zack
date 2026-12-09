@@ -22,6 +22,7 @@ import {
   trigramFloor,
   workThresholds,
 } from "../similar.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
@@ -65,7 +66,6 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
-
 import {
   inOwnCircle,
   isRecord,
@@ -108,7 +108,7 @@ export const taskPlacement = {
     .optional()
     .describe("Allow several listed task answers."),
   tags: z
-    .array(z.string().trim().min(1).max(60))
+    .array(z.string().trim().min(1).max(fieldLimits.taskTag))
     .max(30)
     .optional()
     .describe("Free tags."),
@@ -241,12 +241,16 @@ export async function createTask(
       ideaId?: string | null;
       experimentId?: string | null;
       playbookDocId?: string | null;
+      /** A playbook step's text, checked against its writer when the step was saved. */
+      fromPlaybook?: boolean;
     },
   source?: { id: string; draft: boolean; extractorId?: string },
   look?: { checked?: ReadonlySet<number>; similar?: SimilarTask[] },
 ) {
-  checkText(ctx, "title", input.title, !!source?.draft);
-  checkText(ctx, "body", input.body, !!source?.draft);
+  if (!input.fromPlaybook) {
+    checkText(ctx, "title", input.title, !!source?.draft);
+    checkText(ctx, "body", input.body, !!source?.draft);
+  }
   // Look before creating, for task.create and always for a draft from a
   // source (extraction, import): an agent's or a source's near-duplicate is
   // refused with the task it repeats; a person sees what looks similar.

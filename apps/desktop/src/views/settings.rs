@@ -290,7 +290,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                 .child(label("Name", META_STRONG, text_2()))
                 .child(
                     input(&settings.name, "settings-name", "Name", "")
-                        .max_len(120)
+                        .max_len(crate::text_limits::DISPLAY_NAME)
                         .on_edit(|s: &mut State| &mut s.settings.as_mut().unwrap().name)
                         .on_submit(State::save_profile),
                 )

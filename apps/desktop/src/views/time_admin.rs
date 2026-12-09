@@ -1204,7 +1204,7 @@ pub fn week_review_modal(state: &State, review: &WeekReviewState, look: Look) ->
                             "Begründung",
                             "Grund für die Rückgabe",
                         )
-                        .max_len(600)
+                        .max_len(crate::text_limits::TIME_REJECT_NOTE)
                         .on_edit(|s: &mut State| &mut s.time.team.review.as_mut().unwrap().note),
                     ),
             );
@@ -1642,7 +1642,7 @@ fn invoice_block(state: &State, client: &str) -> El {
                 .child(
                     input(&b.draft_ref, "billing-draft-ref", "Rechnungsnummer", "Rechnungsnummer")
                         .w(200.0)
-                        .max_len(120)
+                        .max_len(crate::text_limits::INVOICE_REF)
                         .on_edit(|s: &mut State| &mut s.time.billing.draft_ref)
                         .on_submit(|s: &mut State, tx| s.time_mark_draft(tx)),
                 )
@@ -1917,7 +1917,7 @@ fn entries_fold(state: &State) -> El {
         .child(
             input(&b.invoice_ref, "billing-ref-input", "Rechnungsnummer", "z. B. RE-2026-042")
                 .w_full()
-                .max_len(120)
+                .max_len(crate::text_limits::INVOICE_REF)
                 .on_edit(|s: &mut State| {
                     s.time.billing.error = None;
                     &mut s.time.billing.invoice_ref
@@ -2710,7 +2710,7 @@ fn client_form_view(state: &State, form: &ClientFormState) -> El {
         .child(
             col().gap(4.0).child(label("Name", META, text_2())).child(
                 input(&form.name, "client-name-input", "Name", "Kundenname")
-                    .max_len(120)
+                    .max_len(crate::text_limits::CLIENT_NAME)
                     .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().client_form.as_mut().unwrap().name),
             ),
         )

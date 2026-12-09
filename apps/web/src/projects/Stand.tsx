@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { errorText } from "../lib/api";
 import { useFocusBack, useInlineDraft } from "../lib/draft";
+import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import type { Project } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
@@ -118,7 +119,7 @@ export function StandInline({
         autoFocus
         value={stand.draft}
         rows={Math.min(4, stand.draft.split("\n").length)}
-        maxLength={600}
+        maxLength={inputLimit("status", me.kind)}
         aria-label={`Stand von ${project.name}`}
         aria-invalid={stand.error ? true : undefined}
         aria-busy={stand.saving || undefined}
