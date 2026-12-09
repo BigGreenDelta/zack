@@ -113,6 +113,17 @@ pub struct KeyPart {
     pub owner: KeyWho,
     /// Who decides after this card; `None` when this card is the last.
     pub next: Option<KeyWho>,
+    pub prior: Option<PriorKeyRelease>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PriorKeyRelease {
+    pub handle: String,
+    pub machine: Option<String>,
+    pub until: String,
+    pub names: Vec<String>,
+    pub differences: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -640,6 +651,36 @@ pub fn key_sentence(card: &KeyCard, me: &str) -> String {
     format!("@{} möchte {keys} nutzen.", card.agent.handle)
 }
 
+pub fn key_extension(card: &KeyCard) -> bool {
+    !card.items.is_empty() && card.items.iter().all(|part|
+        part.prior.as_ref().is_some_and(|prior| prior.differences.is_empty()))
+}
+
+pub fn key_release_lines(card: &KeyCard, until: impl Fn(&str) -> String) -> Vec<String> {
+    use crate::i18n::messages;
+    let mut lines = Vec::new();
+    for part in &card.items {
+        let Some(prior) = &part.prior else { continue };
+        let machine = prior.machine.clone().unwrap_or_else(|| messages::key_extensions_any_machine().into());
+        lines.push(messages::key_extensions_prior(&prior.handle, &part.bundle, machine, until(&prior.until)));
+        for difference in &prior.differences {
+            let text = match difference.as_str() {
+                "names" => messages::key_extensions_names_differ(list_names(&prior.names)),
+                "time" => messages::key_extensions_time_differs().into(),
+                "scope" => messages::key_extensions_scope_differs().into(),
+                "machine" => messages::key_extensions_machine_differs().into(),
+                _ => continue,
+            };
+            lines.push(text);
+        }
+    }
+    if key_extension(card) {
+        let machine = card.machine.clone().unwrap_or_else(|| messages::key_extensions_any_machine().into());
+        lines.push(messages::key_extensions_extend_prompt(&card.agent.handle, machine));
+    }
+    lines
+}
+
 /// When each ticked key starts to apply (the web's `keyTiming`): at this approval for keys
 /// this person decides alone, after the collection owner's for the others. `ticked` holds the
 /// values as offered (`collection/NAME`, or bare names on cards from before collections).
@@ -706,9 +747,8 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
         let purpose = if !part.purpose.is_empty() && !part.personal { format!(" · {}", part.purpose) } else { String::new() };
         facts.push((name, format!("{}{purpose}", list_names(&part.keys))));
     }
-    if let Some(machine) = card.machine.as_ref().filter(|m| !m.is_empty()) {
-        facts.push(("Rechner".into(), machine.clone()));
-    }
+    use crate::i18n::messages;
+    facts.push((messages::key_extensions_machine().into(), card.machine.clone().unwrap_or_else(|| messages::key_extensions_any_machine().into())));
     if let Some(task) = card.task {
         facts.push(("Aufgabe".into(), format!("Z-{task}")));
     }
@@ -836,10 +876,14 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
     // A key request: approve all or the ticked keys, or decline (with a note). Nothing of it can
     // be taken back from history, so a swipe or an arrow only arms the approval.
     if let Some((review, card)) = request.key_review().filter(|_| !expired) {
-        let values: Vec<String> = review.keys.iter().filter(|k| !off.contains(k)).cloned().collect();
+        use crate::i18n::messages;
+        let extension = key_extension(card);
+        let values: Vec<String> = review.keys.iter().filter(|k| extension || !off.contains(k)).cloned().collect();
         let mut out = Vec::new();
         if !values.is_empty() {
-            let label = if values.len() == review.keys.len() {
+            let label = if extension {
+                messages::key_extensions_extend_button().into()
+            } else if values.len() == review.keys.len() {
                 if review.keys.len() == 1 { "Freigeben".to_string() } else { "Alle freigeben".to_string() }
             } else {
                 format!("{} von {} freigeben", values.len(), review.keys.len())
@@ -849,6 +893,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             yes.arm = true;
             yes.hint_text = Some(match card.items.iter().find_map(|part| part.next.as_ref()) {
                 Some(next) => format!("danach {}", next.name),
+                None if extension => messages::key_extensions_expiry_unchanged().into(),
                 None => minutes_text(card.minutes),
             });
             out.push(yes);
@@ -1372,6 +1417,26 @@ mod tests {
         let mut card = one.key_review().unwrap().1.clone();
         card.items.truncate(1);
         assert_eq!(key_sentence(&card, "me"), "@funke möchte DATABASE_URL und STRIPE_KEY aus „praxis“ nutzen.");
+    }
+
+    #[test]
+    fn a_release_extension_offers_the_exact_key_set() {
+        let offered = ["praxis/DATABASE_URL", "praxis/STRIPE_KEY"];
+        let mut request = key_request(&offered, &[]);
+        let review = request.approval.as_mut().unwrap().review.as_mut().unwrap();
+        let card = review.card.as_mut().unwrap();
+        card.items.truncate(1);
+        card.items[0].prior = Some(PriorKeyRelease {
+            handle: "wren-ash".into(),
+            machine: Some("amber-box".into()),
+            until: "2026-12-09T15:00:00Z".into(),
+            ..Default::default()
+        });
+        let (actions, _) = choices(&request, "me", &[], &[offered[1].into()], true);
+        assert!(matches!(&actions[0].reply, Reply::Keys(keys) if keys.iter().map(String::as_str).eq(offered)));
+        let (_, card) = request.key_review().unwrap();
+        let lines = key_release_lines(card, |_| "16:00".into());
+        assert!(lines[0].contains("@wren-ash") && lines[0].contains("amber-box") && lines[0].contains("16:00"));
     }
 
     #[test]

@@ -406,6 +406,7 @@ export class Audit {
     summary: string,
     revertsId?: string,
     primary?: { entity: (typeof s.event.$inferSelect)["entity"]; id: string },
+    onlyPrimary = false,
   ) {
     if (!this.changes.length) return;
     const change = primary
@@ -415,7 +416,8 @@ export class Audit {
       : this.changes[0];
     if (!change || change.entity === "doc_version")
       throw new Error("Missing primary audit entity.");
-    if (this.audience === undefined && this.changes.some(meetingRecord))
+    const changes = onlyPrimary ? [change] : this.changes;
+    if (this.audience === undefined && changes.some(meetingRecord))
       throw new Error("A meeting's records need an audience.");
     const audience = this.audience ?? null;
     const [record] = await this.db
@@ -426,7 +428,7 @@ export class Audit {
         entityId: change.id,
         before: change.before,
         after: change.after,
-        changes: this.changes,
+        changes,
         summary,
         revertsId,
         audience,
@@ -437,11 +439,11 @@ export class Audit {
     if (record.entity !== "idea_round_vote") {
       const wake = [
         change,
-        ...this.changes.filter(
+        ...changes.filter(
           (other) => other !== change && other.entity === "request",
         ),
       ];
-      const accessChanged = this.changes.some(
+      const accessChanged = changes.some(
         (item) =>
           (item.entity === "actor" &&
             (!item.after || Boolean(item.after.disabledAt))) ||
@@ -462,8 +464,8 @@ export class Audit {
         });
       }
     }
-    this.changes = [];
-    this.audience = undefined;
+    this.changes = onlyPrimary ? this.changes.filter((c) => c !== change) : [];
+    if (!this.changes.length) this.audience = undefined;
     return record;
   }
 

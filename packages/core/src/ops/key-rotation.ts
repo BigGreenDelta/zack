@@ -1,6 +1,6 @@
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
-import { actor, type keyBundle, type keyLease } from "../db/schema.ts";
+import { actor, type keyBundle, keyLease } from "../db/schema.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import type { RunContext } from "./define.ts";
 import { collectionOf, isPersonal } from "./key-bundles.ts";
@@ -11,14 +11,36 @@ export async function endKeyGrant(
   lease: typeof keyLease.$inferSelect,
   contextPatch?: Partial<typeof keyLease.$inferSelect.context>,
 ) {
-  if (lease.revokedAt) return;
   const at = ctx.now.toISOString();
-  await ctx.audit.update("key_lease", lease, {
-    revokedAt: at,
-    remindedAt: at,
-    ...(contextPatch ? { context: { ...lease.context, ...contextPatch } } : {}),
-  });
-  await rotationReminder(ctx, bundle, lease, ctx.actor.id);
+  const extensions = lease.originId
+    ? []
+    : await ctx.db
+        .select()
+        .from(keyLease)
+        .where(eq(keyLease.originId, lease.id));
+  const names = new Set(lease.fetched);
+  for (const row of [lease, ...extensions]) {
+    if (row.revokedAt) continue;
+    await ctx.audit.update("key_lease", row, {
+      revokedAt: at,
+      remindedAt: row.remindedAt ?? at,
+      ...(row.id === lease.id && contextPatch
+        ? {
+            reviewId: null,
+            context: { ...row.context, ...contextPatch },
+          }
+        : {}),
+    });
+    for (const name of row.fetched) names.add(name);
+    if (row.stage === "ready")
+      await rotationReminder(
+        ctx,
+        bundle,
+        row,
+        contextPatch?.withdrawn ? undefined : ctx.actor.id,
+      );
+  }
+  return [...names];
 }
 
 /**

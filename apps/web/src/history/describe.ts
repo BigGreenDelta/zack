@@ -1,5 +1,6 @@
 import type { OpOutput } from "@zack/core";
 import { areaDefinitions } from "@zack/core/area-definitions";
+import { formatClock, type Language, t } from "@zack/i18n";
 import {
   type Actor,
   type Project,
@@ -37,6 +38,7 @@ export type Lookup = {
   event: (id: string) => HistoryEvent | undefined;
   /** The viewer's person: only their own personal keys are "deine". */
   me?: string;
+  language?: Language;
 };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
@@ -807,6 +809,30 @@ function describeKey(
   };
   const after = event.after as Snapshot | null;
   const until = facts.until ? ` bis ${clock.format(pgTime(facts.until))}` : "";
+  const language = lookup.language ?? "de";
+  const machine = facts.machine ?? t(language, "keyExtensions.anyMachine");
+  const agent = facts.handle ?? (to?.kind === "agent" ? to.handle : undefined);
+  const target =
+    agent && facts.machine !== undefined
+      ? t(language, "keyExtensions.historyTarget", { agent, machine })
+      : whom;
+  if (facts.action === "extend" && facts.originId && facts.until && agent)
+    return {
+      text: t(language, "keyExtensions.historyExtended", {
+        origin: facts.originId,
+        agent,
+        machine,
+        until: formatClock(language, pgTime(facts.until)),
+      }),
+    };
+  if (event.op === "request.answer" && facts.until && target)
+    return {
+      text: t(language, "keyExtensions.historyReleased", {
+        names: keys,
+        target,
+        until: formatClock(language, pgTime(facts.until)),
+      }),
+    };
   if (facts.action === "attempt")
     return { text: "hat versucht, einen Schlüssel abzurufen" };
   switch (event.op) {
@@ -844,10 +870,10 @@ function describeKey(
     case "key.group":
       return { text: "hat eine Schlüssel-Gruppe geändert" };
     case "key.request":
-      return { text: `hat ${keys} angefragt` };
+      return { text: `hat ${keys}${target ? ` für ${target}` : ""} angefragt` };
     case "key.end":
       return {
-        text: `hat die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} beendet`,
+        text: `hat die Freigabe von ${keys}${target ? ` für ${target}` : ""} beendet`,
       };
     case "key.reveal":
       return {

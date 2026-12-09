@@ -3,6 +3,7 @@ import { actor, agentRun, keyBundle, keyLease } from "../db/schema.ts";
 import { conflict, forbidden, validation } from "../errors.ts";
 import type { RunContext } from "./define.ts";
 import { collectionOf, grantedIn, keyRef, standing } from "./key-bundles.ts";
+import { releasesOf, sameDestination } from "./key-extensions.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -134,6 +135,33 @@ export async function explainMissing(
       ? collectionOf(known)
       : keyRef(known, known.aliases[inputName] ?? inputName);
   const ask = `Request it with key.request ${shown}, a reason and minutes.`;
+  if (
+    ctx.actor.kind === "agent" &&
+    ctx.actor.ownerId &&
+    bundleId &&
+    known &&
+    (!hit || !sameDestination(hit.lease, ctx.actor.id, machine ?? null))
+  ) {
+    const similar = (await releasesOf(ctx, ctx.actor.ownerId, bundleId)).find(
+      ({ lease }) =>
+        !sameDestination(lease, ctx.actor.id, machine ?? null) &&
+        (whole
+          ? lease.selected.length > 0
+          : lease.selected.includes(known.aliases[inputName] ?? inputName)),
+    );
+    if (similar) {
+      const { lease, handle } = similar;
+      const where = lease.machine
+        ? `machine ${lease.machine}`
+        : "any machine of that agent";
+      const names = lease.selected
+        .map((name) => keyRef(known, name))
+        .join(", ");
+      conflict(
+        `${shown} was approved for ${where} as @${handle}. Request it again from here for ${names}, with a reason and minutes within the time left (ends ${lease.expiresAt}). Your person can extend the existing release with one click. Pass on the /inbox?r= link returned by key.request.`,
+      );
+    }
+  }
   if (!hit) {
     if (ctx.actor.kind === "human" && known) {
       const owner = await ctx.db.query.actor.findFirst({
@@ -175,7 +203,7 @@ export async function explainMissing(
     );
   if (lease.machine && lease.machine !== machine)
     conflict(
-      `${shown} was approved for machine ${lease.machine}. Run it there, or request it again from this machine.`,
+      `${shown} was approved for machine ${lease.machine}. Request it again from here and pass on the card link returned by key.request.`,
     );
   conflict(`The grant for ${shown} is no longer valid. ${ask}`);
 }

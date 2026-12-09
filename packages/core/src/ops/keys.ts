@@ -20,6 +20,7 @@ import {
   storedName,
   visibleBundle,
 } from "./key-bundles.ts";
+import { canExtend, extend, extensionTargets } from "./key-extensions.ts";
 import { fetchKeys } from "./key-pickup.ts";
 import { ask, orderStatus } from "./key-reviews.ts";
 import { endKeyGrant, rotationReminder } from "./key-rotation.ts";
@@ -92,9 +93,9 @@ const end = defineOp({
       (b.ownerId !== ctx.actor.id && row.personId !== ctx.actor.id)
     )
       forbidden("Only the person or bundle owner may end this grant.");
-    await endKeyGrant(ctx, b, row);
+    const names = await endKeyGrant(ctx, b, row);
     return {
-      rotate: row.fetched.map((n) => keyRef(b, n)),
+      rotate: names.map((n) => keyRef(b, n)),
       rotationUrl: b.rotationUrl,
     };
   },
@@ -142,7 +143,7 @@ const overview = defineOp({
         .orderBy(keyBundle.name)
     ).filter((b) => visibleBundle(ctx, b));
     const ids = bundles.map((b) => b.id);
-    const [people, groups, versions, grants] = await Promise.all([
+    const [people, groups, versions, grants, targets] = await Promise.all([
       ctx.db
         .select({
           id: actor.id,
@@ -181,6 +182,7 @@ const overview = defineOp({
             )
             .orderBy(keyLease.expiresAt)
         : [],
+      extensionTargets(ctx),
     ]);
     const who = (id: string) => {
       const p = people.find((x) => x.id === id);
@@ -191,6 +193,7 @@ const overview = defineOp({
     const self = people.find((p) => p.id === me);
     const humans = people.filter((p) => p.kind === "human" && !p.disabledAt);
     return {
+      extensionTargets: targets,
       people: humans.map((p) => ({ ...who(p.id), role: p.role })),
       groups: groups.map((g) => ({
         name: g.name,
@@ -249,6 +252,11 @@ const overview = defineOp({
                 fetched: g.fetched,
                 until: g.expiresAt,
                 automatic: g.automatic,
+                machine: g.machine,
+                canExtend:
+                  g.personId === ctx.actor.id &&
+                  ctx.actor.kind === "human" &&
+                  canExtend(g),
               })),
           };
         }),
@@ -263,6 +271,7 @@ export const keyOps = [
   orderStatus,
   fetchKeys,
   end,
+  extend,
   leases,
   overview,
   ...sshOps,

@@ -12,7 +12,7 @@ import {
   task as taskTable,
   worker,
 } from "../db/schema.ts";
-import { forbidden, found, validation } from "../errors.ts";
+import { conflict, forbidden, found, validation } from "../errors.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
@@ -25,7 +25,14 @@ import {
   standing,
   visibleBundle,
 } from "./key-bundles.ts";
-import { endKeyGrant, rotationReminder } from "./key-rotation.ts";
+import {
+  extensionSource,
+  extensionTerms,
+  priorRelease,
+  recordExtension,
+  sameNames,
+} from "./key-extensions.ts";
+import { endKeyGrant } from "./key-rotation.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -98,6 +105,10 @@ async function card(
       keys: lease.selected,
       owner: { handle: owner.handle, name: owner.name },
       next: next ? { handle: owner.handle, name: owner.name } : null,
+      prior:
+        stage === "person" && !next
+          ? await priorRelease(ctx, person.id, lease)
+          : undefined,
     });
   }
   const removed =
@@ -127,12 +138,16 @@ async function card(
     minuten: first.minutes,
     beginn: "ab der letzten Zustimmung",
   };
-  if (first.machine) values.maschine = first.machine;
+  values.maschine = first.machine ?? "jeder Rechner dieses Agenten";
   if (task) values.aufgabe = `Z-${task.num}`;
   if (first.context.runId) values.lauf = first.context.runId;
-  for (const [i, part] of parts.entries())
+  for (const [i, part] of parts.entries()) {
     values[`schluessel-${i + 1}`] =
       `${part.bundle}: ${part.keys.join(", ")}${part.next ? `. Geht danach an @${part.next.handle}` : ""}`;
+    if (part.prior)
+      values[`freigabe-${i + 1}`] =
+        `@${part.prior.handle} · ${part.prior.machine ?? "jeder Rechner"} · ${part.prior.names.join(", ")} · ${part.prior.until}`;
+  }
   if (removed.length) values.entfernt = removed.join(", ");
   const approval = freezeApproval({
     kind: "other",
@@ -222,18 +237,11 @@ export async function withdrawKeyBatch(
   batch: string,
   reason: string,
 ) {
-  const at = ctx.now.toISOString();
   for (const { lease, bundle } of await parts(ctx.db, batch)) {
     const expired =
       !!lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now;
     if (lease.revokedAt || lease.stage === "refused" || expired) continue;
-    await ctx.audit.update("key_lease", lease, {
-      revokedAt: at,
-      remindedAt: lease.remindedAt ?? at,
-      reviewId: null,
-      context: { ...lease.context, withdrawn: reason },
-    });
-    if (lease.stage === "ready") await rotationReminder(ctx, bundle, lease);
+    await endKeyGrant(ctx, bundle, lease, { withdrawn: reason });
   }
 }
 /** A batch the caller asked for, or one their own agent asked for. */
@@ -261,8 +269,12 @@ export async function endOwnKeyBatch(ctx: RunContext, id: string) {
   for (const { lease, bundle } of await parts(ctx.db, id, ctx.actor.id)) {
     if (lease.stage !== "ready") continue;
     if (!lease.revokedAt && Date.parse(lease.expiresAt ?? "") > +ctx.now)
-      await endKeyGrant(ctx, bundle, lease, { endedByRequester: true });
-    rotate.push(...lease.fetched.map((name) => keyRef(bundle, name)));
+      rotate.push(
+        ...(
+          await endKeyGrant(ctx, bundle, lease, { endedByRequester: true })
+        ).map((name) => keyRef(bundle, name)),
+      );
+    else rotate.push(...lease.fetched.map((name) => keyRef(bundle, name)));
   }
   return { id, rotate };
 }
@@ -280,8 +292,21 @@ export async function applyKeyReview(
     }),
     "Requester",
   );
-  for (const { lease, bundle } of await parts(ctx.db, review.batch)) {
-    if (lease.reviewId !== row.id || lease.stage !== review.stage) continue;
+  const extension =
+    !!selected.length &&
+    review.card?.items.every(
+      (item) => item.prior && !item.prior.differences.length,
+    );
+  const pending = (await parts(ctx.db, review.batch)).filter(
+    ({ lease }) => lease.reviewId === row.id && lease.stage === review.stage,
+  );
+  if (extension && pending.length !== review.card?.items.length)
+    conflict("The original release changed or ended. Request fresh approval.");
+  if (extension && selected.length !== review.keys.length)
+    validation(
+      "Extend the exact set shown on the card, or request a new release.",
+    );
+  for (const [index, { lease, bundle }] of pending.entries()) {
     // Cards name keys as collection/NAME; cards from before collections
     // could hold a name only once, so a bare name still matches there.
     const keep = lease.selected.filter(
@@ -292,6 +317,37 @@ export async function applyKeyReview(
       !lease.revokedAt &&
       !bundle.archivedAt &&
       bundle.revision === lease.revision;
+    if (extension) {
+      const prior = review.card?.items.find(
+        (item) => item.bundle === collectionOf(bundle),
+      )?.prior;
+      if (!valid || !prior || lease.scope.needsOwner || lease.context.runId)
+        conflict(
+          "The original release changed or ended. Request fresh approval.",
+        );
+      const { lease: source } = await extensionSource(
+        ctx,
+        prior.id,
+        recipient,
+        lease.machine,
+      );
+      if (
+        source.bundleId !== bundle.id ||
+        source.context.taskId !== lease.context.taskId ||
+        source.expiresAt !== prior.until ||
+        !sameNames(source.selected, keep)
+      )
+        conflict(
+          "The original release changed or ended. Request fresh approval.",
+        );
+      const added = await ctx.audit.update("key_lease", lease, {
+        ...extensionTerms(source),
+        reviewId: null,
+        ...(note ? { context: { ...lease.context, note } } : {}),
+      });
+      await recordExtension(ctx, added, index < pending.length - 1);
+      continue;
+    }
     const next =
       !keep.length || !valid
         ? "refused"
@@ -317,7 +373,7 @@ export async function status(ctx: OpContext, batch: string) {
       (bundle.ownerId === personOf(ctx.actor) && lease.vouched),
   );
   if (!all.length) forbidden("This key request is unavailable.");
-  return describeKeyStatus(all, batch, ctx.now);
+  return describeKeyStatus(all, batch, ctx.now, ctx.origin);
 }
 
 export async function keyRequesterStatus(
@@ -330,7 +386,7 @@ export async function keyRequesterStatus(
   return all.length ? describeKeyStatus(all, batch, now) : null;
 }
 
-function describeKeyStatus(all: Part[], batch: string, now: Date) {
+function describeKeyStatus(all: Part[], batch: string, now: Date, origin = "") {
   const items = all.map(({ lease, bundle }) => {
     const expired =
       Date.parse(lease.expiresAt ?? lease.context.deadline) <= +now;
@@ -369,6 +425,7 @@ function describeKeyStatus(all: Part[], batch: string, now: Date) {
           ? [collectionOf(bundle)]
           : refs(lease.selected),
       reviewId: lease.reviewId,
+      card: lease.reviewId ? `${origin}/inbox?r=${lease.reviewId}` : null,
       minutes: lease.minutes,
       expiresAt: lease.expiresAt,
       fetched: refs(lease.fetched),
@@ -413,7 +470,7 @@ function describeKeyStatus(all: Part[], batch: string, now: Date) {
       withdrawn.length ? `Withdrawn: ${withdrawn.join(", ")}.` : "",
       notes.length ? `Note from the reviewer: ${notes.join(" / ")}.` : "",
       pending.length
-        ? `Next: zack request wait ${batch} --until-answered. No longer needed? request.stop ${batch} with a reason.`
+        ? `Next: zack request wait ${batch} --until-answered. Pass on the card link: ${[...new Set(items.flatMap((i) => (i.card ? [i.card] : [])))].join(", ")}. No longer needed? request.stop ${batch} with a reason.`
         : approved.length
           ? `Next: ${nextRun(ready, all)} When done early: zack request stop ${batch} --reason "Done".`
           : withdrawn.length && !refused.length
@@ -457,7 +514,7 @@ export const ask = defineOp({
   name: "key.request",
   kind: "write",
   summary:
-    "Ask once for a collection, collection/NAME, or a unique NAME. Give reason and minutes from final approval. Use request.wait, then zack keys run. Never print a value.",
+    "Ask for a collection, collection/NAME or unique NAME. Give reason and minutes. Wait, then zack keys run. Never print values.",
   positional: ["name"],
   input: z.strictObject({
     name: requestLine(161).optional(),
@@ -526,7 +583,24 @@ export const ask = defineOp({
       const needsOwner =
         person.id !== bundle.ownerId &&
         (bundle.alwaysAsk || !(await standing(ctx, bundle, person)));
+      const context = {
+        reason: requestText(input.reason),
+        taskId,
+        runId: run?.id ?? null,
+        deadline: new Date(+ctx.now + 86400000).toISOString(),
+      };
+      const prior =
+        ctx.actor.kind === "agent" &&
+        (await priorRelease(ctx, person.id, {
+          bundleId: bundle.id,
+          requesterId: ctx.actor.id,
+          machine,
+          requested: [...keys],
+          minutes: input.minutes,
+          context,
+        }));
       const automatic =
+        !prior &&
         ctx.actor.kind === "agent" &&
         mode === "self" &&
         bundle.lowRisk &&
@@ -549,12 +623,7 @@ export const ask = defineOp({
         selected: [...keys],
         ownerApproved:
           ctx.actor.kind === "human" && person.id === bundle.ownerId,
-        context: {
-          reason: requestText(input.reason),
-          taskId,
-          runId: run?.id ?? null,
-          deadline: new Date(+ctx.now + 86400000).toISOString(),
-        },
+        context,
         scope: {
           workerId: run?.workerId ?? null,
           needsOwner,
