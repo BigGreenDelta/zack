@@ -288,6 +288,26 @@ impl State {
                 self.inbox_ui.ticked.remove(&item.id);
                 false
             }
+            Run::Meeting(run) => {
+                use crate::api::meetings::MeetingEdit;
+                let Some(card) = item.meeting.as_deref() else { return false };
+                let id = card.id.clone();
+                let edit = match run {
+                    crate::card::MeetingRun::Read => MeetingEdit::Read { id },
+                    crate::card::MeetingRun::Skip => MeetingEdit::Skip { id },
+                    crate::card::MeetingRun::DiscardAll => {
+                        let proposals: Vec<String> =
+                            card.data.as_ref().map(|m| m.mine().iter().map(|p| p.id.clone()).collect()).unwrap_or_default();
+                        if proposals.is_empty() {
+                            return false;
+                        }
+                        MeetingEdit::Discard { id, proposals }
+                    }
+                };
+                self.inbox_ui.armed = None;
+                self.meeting_submit(edit, crate::views::meetings::Action::Card, tx);
+                true
+            }
             Run::Drafts(approve, rows) => {
                 let all = rows.len() >= item.rows.len();
                 self.inbox_ui.ticked.remove(&item.id);
@@ -518,6 +538,10 @@ impl State {
         }
         self.inbox_ui.open = Some(item.id.clone());
         self.inbox_ui.detail = None;
+        // A meeting's proposals open with the fields to word them in.
+        if let Some(meeting) = item.meeting.as_ref().and_then(|card| card.data.clone()) {
+            self.keep_drafts(&meeting);
+        }
         let task = item.task.clone().or_else(|| {
             let num = item.request.as_ref()?.task?;
             self.model.data.as_ref()?.tasks.iter().find(|t| t.num == num).cloned()
@@ -553,6 +577,12 @@ impl State {
     pub fn open_card_task(&mut self, tx: &mut Tx) -> bool {
         // A burst stands for many tasks: each opens from its row in the opened card.
         let Some(item) = self.card().cloned().filter(|item| !item.is_burst()) else { return false };
+        // A meeting card opens its meeting's page.
+        if let Some(card) = &item.meeting {
+            let id = card.id.clone();
+            self.open_meeting(&id, tx);
+            return true;
+        }
         // An idea card opens its idea, as the web's card links to `/ideen/I-n`.
         if let Some(idea) = &item.idea {
             self.open_idea(idea.num, tx);
