@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
+import { useT } from "../i18n";
 import { openTasksQuery } from "../projects/data";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -11,6 +12,7 @@ import { ringState, StateRing } from "../ui/StateRing";
 type Link = OpOutput<"task.links">[number];
 
 function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
+  const t = useT();
   const open = useOpenTask();
   const actors = useActors();
   const me = useMe();
@@ -30,7 +32,7 @@ function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
       />
       <span className="min-w-0 flex-1">
         <span className="line-clamp-2 text-[16.5px] leading-[22px] font-medium text-text">
-          {task?.title ?? "Nicht geladen"}
+          {task?.title ?? t("webGraph.nichtGeladen")}
         </span>
         <span className="mt-0.5 flex items-center gap-2 text-meta text-text-2">
           <span className="shrink-0 font-mono text-[12.5px] whitespace-nowrap">
@@ -61,6 +63,7 @@ function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
  * 390 px has; links are made in the task panel there.
  */
 export function LinkList({ links }: { links: Link[] }) {
+  const t = useT();
   const { data: open = [] } = useQuery(openTasksQuery);
   const byNum = new Map(open.map((task) => [task.num, task]));
   const sorted = [...links].sort(
@@ -88,7 +91,7 @@ export function LinkList({ links }: { links: Link[] }) {
                     blocks ? "text-bernstein" : "text-text-2",
                   )}
                 >
-                  {blocks ? "blockiert" : "verbunden mit"}
+                  {blocks ? "blockiert" : t("webGraph.verbundenMit")}
                 </span>
               </div>
               <LinkedTask num={link.to} task={byNum.get(link.to)} />
@@ -97,7 +100,7 @@ export function LinkList({ links }: { links: Link[] }) {
         })}
       </ul>
       <p className="px-1 pt-4 text-meta text-text-2">
-        Neue Verknüpfungen legst du in einer Aufgabe unter „Verknüpft“ an.
+        {t("webGraph.neueVerknuepfungenLegstDu")}
       </p>
     </div>
   );
