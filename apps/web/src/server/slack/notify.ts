@@ -391,6 +391,16 @@ export async function runNotify(
             ...(patch.body
               ? [`Text → ${escapeSlack(patch.body.slice(0, 300))}`]
               : []),
+            ...(patch.side
+              ? [
+                  t(
+                    await languageOfActor(db, recipient),
+                    patch.side === "sales"
+                      ? "projectTaskSide.moveSales"
+                      : "projectTaskSide.moveProduct",
+                  ),
+                ]
+              : []),
           ];
           buttons = [
             {
