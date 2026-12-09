@@ -6,9 +6,12 @@ import { visibleRequest } from "../db/record-areas.ts";
 import { agentSignal, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
-import { authorizedRelease } from "./handoff-consent.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
-import { keyBatchRef, requestTaskVisibility } from "./request-access.ts";
+import {
+  keyBatchRef,
+  requestParticipant,
+  requestTaskVisibility,
+} from "./request-access.ts";
 
 /** Subscribe before reading, so a commit between the query and sleep cannot be missed. */
 export async function waitForUpdate<T>(
@@ -111,7 +114,13 @@ export async function waitForAgentEvents(
             eq(agentSignal.agentId, ctx.actor.id),
             gt(agentSignal.cursor, since),
             requestTaskVisibility(ctx, agentSignal.taskId),
-            sql`(${agentSignal.kind} <> 'handoff' or ${authorizedRelease(ctx.clock?.() ?? ctx.now, agentSignal.requestId)})`,
+            // A signal for one installation reaches only its session.
+            sql`(${agentSignal.connectionId} is null or ${agentSignal.connectionId} = ${ctx.connectionId ?? null})`,
+            // A hand-over and its replies reach only who may read it now.
+            sql`(${agentSignal.kind} not in ('handoff', 'request_follow_up') or exists (
+              select 1 from ${request} where ${request.id} = ${agentSignal.requestId}
+                and ${requestParticipant({ ...ctx, now: ctx.clock?.() ?? ctx.now })}
+            ))`,
             hidden && sql`(${request.id} is null or ${hidden})`,
           ),
         )

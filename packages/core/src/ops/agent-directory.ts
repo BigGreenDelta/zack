@@ -9,6 +9,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { isAreaOn } from "../areas.ts";
 import {
   actor,
   agentRun,
@@ -19,10 +20,11 @@ import {
   keyVersion,
   task,
 } from "../db/schema.ts";
-import { agentMachines } from "./agent-machines.ts";
+import { agentMachines, seesConnections } from "./agent-machines.ts";
 import type { RunContext } from "./define.ts";
 import { searchLike } from "./fields.ts";
 import { keyRef, visibleBundle } from "./key-bundles.ts";
+import { requestTaskVisibility } from "./request-access.ts";
 
 type Agent = typeof actor.$inferSelect;
 const closed = ["done", "trash", "draft"] as const;
@@ -55,6 +57,18 @@ export async function agentDetails(ctx: RunContext, agents: Agent[]) {
     .where(and(inArray(apiToken.actorId, ids), isNull(apiToken.revokedAt)))
     .groupBy(apiToken.actorId);
   const machines = await agentMachines(ctx.db, ids, ctx.now);
+  const runner = await isAreaOn(ctx.db, "runner");
+  // Machines as connection.list and worker.list show them to this caller:
+  // an agent its own, a person their agents' connections and all workers.
+  const shown = (row: (typeof machines)[number]) => {
+    const agent = agents.find((item) => item.id === row.agentId);
+    if (!agent) return false;
+    if (row.via === "worker")
+      return (
+        runner && (ctx.actor.kind === "human" || ctx.actor.id === agent.id)
+      );
+    return seesConnections(ctx, agent);
+  };
   const tasks = await ctx.db
     .select({
       assignee: task.assigneeId,
@@ -64,14 +78,22 @@ export async function agentDetails(ctx: RunContext, agents: Agent[]) {
     })
     .from(task)
     .where(
-      and(inArray(task.assigneeId, ids), notInArray(task.status, [...closed])),
+      and(
+        inArray(task.assigneeId, ids),
+        notInArray(task.status, [...closed]),
+        requestTaskVisibility(ctx, task.id),
+      ),
     )
     .orderBy(desc(task.updatedAt));
-  const runs = await ctx.db
-    .select({ agentId: agentRun.agentId, num: task.num })
-    .from(agentRun)
-    .innerJoin(task, eq(task.id, agentRun.taskId))
-    .where(and(inArray(agentRun.agentId, ids), eq(agentRun.state, "running")));
+  const runs = runner
+    ? await ctx.db
+        .select({ agentId: agentRun.agentId, num: task.num })
+        .from(agentRun)
+        .innerJoin(task, eq(task.id, agentRun.taskId))
+        .where(
+          and(inArray(agentRun.agentId, ids), eq(agentRun.state, "running")),
+        )
+    : [];
   return new Map(
     agents.map((item) => {
       const owner = owners.find((row) => row.id === item.ownerId);
@@ -97,7 +119,7 @@ export async function agentDetails(ctx: RunContext, agents: Agent[]) {
           reachable: {
             lastSeen: seen ?? null,
             machines: machines
-              .filter((row) => row.agentId === item.id)
+              .filter((row) => row.agentId === item.id && shown(row))
               .map(({ machine, harness, via, live, lastSeen }) => ({
                 machine,
                 harness,
@@ -139,13 +161,17 @@ export async function whoHas(ctx: RunContext, query: string) {
     const [row] = await ctx.db
       .select()
       .from(task)
-      .where(eq(task.num, Number(num)));
+      .where(
+        and(eq(task.num, Number(num)), requestTaskVisibility(ctx, task.id)),
+      );
     if (row) {
       add(row.assigneeId, `assigned Z-${row.num}`);
-      const runs = await ctx.db
-        .selectDistinct({ id: agentRun.agentId })
-        .from(agentRun)
-        .where(eq(agentRun.taskId, row.id));
+      const runs = (await isAreaOn(ctx.db, "runner"))
+        ? await ctx.db
+            .selectDistinct({ id: agentRun.agentId })
+            .from(agentRun)
+            .where(eq(agentRun.taskId, row.id))
+        : [];
       for (const run of runs) add(run.id, `ran Z-${row.num}`);
       const writers = await ctx.db
         .selectDistinct({ id: event.actorId })
@@ -164,7 +190,7 @@ export async function whoHas(ctx: RunContext, query: string) {
     }
   }
   const key = /^(?:([\w.-]+)\/)?([A-Z][A-Z0-9_]{1,127})$/.exec(query);
-  if (key) {
+  if (key && (await isAreaOn(ctx.db, "keys"))) {
     const [, collection, name] = key;
     const bundles = (
       await ctx.db
@@ -239,6 +265,7 @@ export async function whoHas(ctx: RunContext, query: string) {
         and(
           isNotNull(task.assigneeId),
           notInArray(task.status, [...closed]),
+          requestTaskVisibility(ctx, task.id),
           or(
             searchLike(task.title, query),
             searchLike(

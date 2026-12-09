@@ -29,9 +29,9 @@ import {
   actor,
   agentRun,
   agentSignal,
-  apiToken,
   type HandoffTurn,
   inboxItem,
+  keyBundle,
   request,
   task,
 } from "../db/schema.ts";
@@ -53,8 +53,8 @@ import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { fieldLimits } from "../text-limits.ts";
 import {
-  agentMachines,
   currentMachine,
+  resolveInstallation,
   splitAddress,
 } from "./agent-machines.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
@@ -73,12 +73,8 @@ import {
   taskRef,
 } from "./fields.ts";
 import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
-import {
-  deliverWorkTask,
-  readyWorker,
-  workRequestFor,
-} from "./handoff-work.ts";
-import { splitRef } from "./key-bundles.ts";
+import { deliverWorkTask, workRequestFor } from "./handoff-work.ts";
+import { personOf } from "./key-bundles.ts";
 import { relatedKeyActivity } from "./key-related.ts";
 import { redactKeyReview } from "./key-review-privacy.ts";
 import {
@@ -88,11 +84,18 @@ import {
   keyRequesterStatus,
   withdrawKeyBatch,
 } from "./key-reviews.ts";
+import {
+  activeRecipient,
+  recentlyConnected,
+  storedKeyRef,
+} from "./recipients.ts";
 import { samePerson } from "./records.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
   canSeeRequestTask,
+  handoffRole,
+  isRequestReceiver,
   keyBatchRef,
   keyReviewBatch,
   releasedRequestDecisions,
@@ -185,8 +188,9 @@ function requestStatus(
   return row.decision ? "working" : "submitted";
 }
 
+/** A delivery's receipt on its task. A question's answer stays on the request. */
 async function taskReceipt(ctx: RunContext, row: Request, body: string) {
-  if (row.taskId)
+  if (row.taskId && row.handoff?.form !== "question")
     await ctx.audit.insert("comment", {
       taskId: row.taskId,
       authorId: ctx.actor.id,
@@ -663,6 +667,8 @@ function claimableNeeds(ctx: OpContext) {
       sql`${request.handoff}->>'target' = ${agent.handle}`,
     ),
     sql`not coalesce((${request.handoff}->'returnedBy') ? ${agent.id}, false)`,
+    // A need for handle@machine waits for that installation's session.
+    sql`(${request.handoff}->>'connectionId' is null or ${request.handoff}->>'connectionId' = ${ctx.connectionId ?? null})`,
     ne(request.requesterId, agent.id),
     isNull(request.targetId),
     isNull(request.routedAt),
@@ -953,11 +959,8 @@ async function limitTurns(ctx: RunContext, row: Request) {
     })
     .from(sql`${request}, lateral ${turns} as turn`)
     .where(
+      // By who wrote each turn, also on hand-overs it no longer holds.
       and(
-        or(
-          eq(request.requesterId, ctx.actor.id),
-          eq(request.targetId, ctx.actor.id),
-        ),
         gt(
           request.createdAt,
           new Date(+ctx.now - 8 * 86_400_000).toISOString(),
@@ -995,23 +998,20 @@ async function replyInThread(
   if (state(row, ctx.now) !== "pending")
     conflict("This hand-over is closed. Read its outcome with request.list.");
   const handoff = found(row.handoff ?? undefined, "Hand-over");
-  const released = releasedRequestDecisions.some(
-    (value) => value === row.decision,
-  );
-  // Your own agent on another machine: which side you are follows the machine.
-  const here =
-    row.requesterId === row.targetId ? await currentMachine(ctx) : null;
-  const receiver =
-    ctx.actor.id === row.targetId &&
-    released &&
-    (row.requesterId !== row.targetId || (!!here && here === handoff.machine));
-  const asker = !receiver && ctx.actor.id === row.requesterId;
+  if (final && handoff.form !== "question")
+    validation(
+      "final settles only a question. Deliver work or a credential with request.deliver.",
+    );
+  // Which side you are follows the release and, for an installation
+  // addressed as handle@machine, your session.
+  const role = await handoffRole(ctx, row);
+  const receiver = role === "receiver";
+  const asker = role === "asker";
   if (ctx.actor.kind === "agent") {
     if (!asker && !receiver)
       forbidden(
         "Only the asker, the released receiver or their owners reply on this hand-over.",
       );
-    if (receiver) await assertHandoffRelease(ctx, row);
     await limitTurns(ctx, row);
   }
   const person = ctx.actor.kind === "human";
@@ -1030,28 +1030,36 @@ async function replyInThread(
     ...(final ? { answer: text, answeredAt: ctx.now.toISOString() } : {}),
   });
   if (final) {
-    if (receiver)
-      await taskReceipt(
-        ctx,
-        row,
-        t(await resolvedWorkspaceLanguage(ctx.db), "serverInbox.handoffDone", {
-          text: preview(text),
-        }),
-      );
+    // A question's answer stays on the request; its task gets no copy.
     await clearInbox(ctx, row.id);
     return presentation(updated, ctx.now);
   }
+  const released = releasedRequestDecisions.some(
+    (value) => value === row.decision,
+  );
   const lastPerson = thread.findLastIndex((item) => item.person);
   const recipients = [
     ...(asker || person
-      ? [{ id: released ? row.targetId : null, machine: handoff.machine }]
+      ? [
+          {
+            id: released ? row.targetId : null,
+            machine: handoff.machine,
+            connectionId: handoff.connectionId,
+          },
+        ]
       : []),
     ...(receiver || person
-      ? [{ id: row.requesterId, machine: handoff.fromMachine }]
+      ? [
+          {
+            id: row.requesterId,
+            machine: handoff.fromMachine,
+            connectionId: handoff.fromConnectionId,
+          },
+        ]
       : []),
   ];
   for (const recipient of recipients) {
-    if (!recipient.id) continue;
+    if (!recipient.id || !(await activeRecipient(ctx, recipient.id))) continue;
     await ctx.db.insert(agentSignal).values({
       agentId: recipient.id,
       taskId: row.taskId,
@@ -1060,7 +1068,9 @@ async function replyInThread(
       kind: "request_follow_up",
       message: `@${ctx.actor.handle} replied on request ${row.id}: ${text}`,
       machine: recipient.machine ?? null,
+      connectionId: recipient.connectionId ?? null,
       hop: person ? 0 : thread.length - lastPerson - 1,
+      at: ctx.now.toISOString(),
     });
   }
   const run =
@@ -1337,13 +1347,21 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
   return updated;
 }
 
+/** Questions end at their deadline in the request and the feed, never on a card. */
+const isQuestion = (row: Request) => row.handoff?.form === "question";
+
 async function persistFallback(ctx: RunContext, row: Request) {
-  if (row.handoff && (row.targetId || !row.handoff.ownerNotifiedAt))
+  if (
+    row.handoff &&
+    !isQuestion(row) &&
+    (row.targetId || !row.handoff.ownerNotifiedAt)
+  )
     row = await escalateHandoff(ctx, row, true);
   const settled = await ctx.audit.update("request", row, {
     fallbackAt: row.deadline,
   });
-  if (row.prompt || row.approval) await clearInbox(ctx, row.id);
+  if (row.prompt || row.approval || isQuestion(row))
+    await clearInbox(ctx, row.id);
   await ctx.audit.flush("Applied request deadline fallback.");
   return settled;
 }
@@ -1484,8 +1502,9 @@ const wait = defineOp({
       (event) => event.entity === "request" && event.id === id,
       async (): Promise<RequestWaitRow> => {
         const row = await requestById(ctx, id);
-        // The receiver of a hand-over waits for the asker's replies too.
-        if (row.requesterId !== ctx.actor.id && row.targetId !== ctx.actor.id)
+        // The released receiver of a hand-over waits for the asker's replies too.
+        const role = await handoffRole(ctx, row);
+        if (role !== "asker" && role !== "receiver")
           forbidden("Only the requester can wait for this answer.");
         const current: RequestWaitRow = presentation(row, now());
         const followUps = await unreadRequestFollowUps(
@@ -1493,6 +1512,7 @@ const wait = defineOp({
           ctx.actor.id,
           id,
           since ?? 0,
+          ctx.connectionId,
         );
         if (followUps.length) {
           current.followUp = followUps[0];
@@ -1685,6 +1705,8 @@ export async function sweepRequests(ctx: RunContext) {
         unanswered,
         isNull(request.fallbackAt),
         sql`${request.handoff}->>'ownerNotifiedAt' is null and ${request.handoff}->>'capability' is not null`,
+        // A question nobody takes waits for its deadline, without a card.
+        sql`${request.handoff}->>'form' <> 'question'`,
         sql`${ctx.now.toISOString()}::timestamptz >= least(${request.createdAt} + interval '10 minutes', ${request.createdAt} + (${request.deadline} - ${request.createdAt}) / 2)`,
         requestTaskAvailable(request.taskId),
       ),
@@ -1752,19 +1774,6 @@ export async function sweepRequests(ctx: RunContext) {
   for (const row of due) await persistFallback(ctx, row);
 }
 
-const connectionWindowMs = 30 * 60_000;
-
-function recentlyConnected(ctx: OpContext, agentId: SQLWrapper) {
-  const cutoff = new Date(+ctx.now - connectionWindowMs).toISOString();
-  return or(
-    readyWorker(ctx, agentId),
-    sql`exists (
-    select 1 from ${apiToken} where ${apiToken.actorId} = ${agentId}
-      and ${apiToken.revokedAt} is null and ${apiToken.lastUsedAt} >= ${cutoff}
-  )`,
-  );
-}
-
 export async function rerouteUnavailableHandoffs(
   ctx: RunContext,
   targetId?: string,
@@ -1821,6 +1830,7 @@ export async function rerouteUnavailableHandoffs(
       },
     });
     if (
+      !isQuestion(row) &&
       !recipient.disabledAt &&
       (await canSeeRequestTask({ ...ctx, actor: recipient }, row.taskId))
     )
@@ -1871,12 +1881,15 @@ async function handoffRoute(
     ownerPreset(recipient) !== "approval" &&
     rule !== "approval" &&
     (!cross || grant || rule === "workspace");
+  // A question rides on the owner's question rule (a preset), never on a
+  // standing grant for its tag: that grant covers work.
   const decision: Request["decision"] = automatic
-    ? grant ||
-      (tag &&
-        target.capabilityProfile?.allowed.includes(tag) &&
-        (target.capabilityProfile.allowedUntil?.[tag] ?? "") >
-          ctx.now.toISOString())
+    ? !question &&
+      (grant ||
+        (tag &&
+          target.capabilityProfile?.allowed.includes(tag) &&
+          (target.capabilityProfile.allowedUntil?.[tag] ?? "") >
+            ctx.now.toISOString()))
       ? "standing"
       : "preset"
     : null;
@@ -1888,6 +1901,24 @@ async function handoffRoute(
     autonomy: automatic ? ownerPreset(recipient) : null,
     decidedAt: automatic ? ctx.now.toISOString() : null,
   };
+}
+
+/**
+ * The key a credential need names, as relatedKeyActivity takes it: its
+ * collection's bundle is the one the asker already asks; others that store
+ * the name are worth knowing. A bare name excludes none.
+ */
+async function requestedKey(ctx: OpContext, ref: string) {
+  const { collection, name } = storedKeyRef(ref, personOf(ctx.actor));
+  const [bundle] = collection
+    ? await ctx.db
+        .select({ id: keyBundle.id })
+        .from(keyBundle)
+        .where(
+          and(eq(keyBundle.name, collection), isNull(keyBundle.archivedAt)),
+        )
+    : [];
+  return { bundleId: bundle?.id ?? "-", name };
 }
 
 const handoff = defineOp({
@@ -1942,22 +1973,25 @@ const handoff = defineOp({
       validation("key names the key a credential need is for.");
     const address = input.target ? splitAddress(input.target) : null;
     const here = await currentMachine(ctx);
-    // Your own agent is addressable only in its session on another machine.
+    // `handle@machine` names one installation, resolved and stored now.
+    const installation = address?.machine
+      ? await resolveInstallation(
+          ctx,
+          await getActor(ctx, address.handle),
+          address.machine,
+        )
+      : null;
+    // Your own agent is addressable only as another installation.
     const self = address?.handle === ctx.actor.handle;
-    if (self && (!address.machine || !here || address.machine === here))
+    if (
+      self &&
+      (!installation ||
+        !ctx.connectionId ||
+        installation.connectionId === ctx.connectionId)
+    )
       validation(
         "Address your own agent only on another machine: handle@machine as connection.list shows it, from a connected session.",
       );
-    if (address?.machine) {
-      const addressed = await getActor(ctx, address.handle);
-      const machines = (
-        await agentMachines(ctx.db, [addressed.id], ctx.now)
-      ).map((item) => item.machine);
-      if (!machines.includes(address.machine))
-        validation(
-          `@${address.handle} is not connected on ${address.machine}. Its machines: ${[...new Set(machines)].join(", ") || "none"}.`,
-        );
-    }
     if (input.shared && !input.capability)
       validation("Shared needs require an exact capability.");
     if (input.slot) {
@@ -2024,8 +2058,10 @@ const handoff = defineOp({
         target: address?.handle,
         slot: input.slot,
         key: input.key,
-        machine: address?.machine ?? undefined,
+        machine: installation?.machine,
+        connectionId: installation?.connectionId,
         fromMachine: here ?? undefined,
+        fromConnectionId: self ? ctx.connectionId : undefined,
       },
       question: {
         activity: input.why,
@@ -2043,7 +2079,7 @@ const handoff = defineOp({
     // question waits for it; nobody's Inbox carries it meanwhile.
     if (route && !route.decision) await notifyOwner(ctx, row);
     const related = input.key
-      ? await relatedKeyActivity(ctx, [{ name: splitRef(input.key).name }], {
+      ? await relatedKeyActivity(ctx, [await requestedKey(ctx, input.key)], {
           exceptRequest: row.id,
         })
       : null;
@@ -2068,9 +2104,12 @@ const claim = defineOp({
       row.handoff &&
       state(row, ctx.now) === "pending"
     ) {
-      if (row.decision) await assertHandoffRelease(ctx, row);
-      if (!row.decision && row.ownerId !== owner.id)
-        forbidden("This handoff is waiting for its owner’s approval.");
+      if ((await handoffRole(ctx, row)) !== "receiver")
+        forbidden(
+          row.decision
+            ? "This handoff is for another session or now needs owner approval."
+            : "This handoff is waiting for its owner’s approval.",
+        );
       const [requester] = await ctx.db
         .select({ handle: actor.handle })
         .from(actor)
@@ -2369,6 +2408,8 @@ const deliver = defineOp({
       !row.handoff
     )
       forbidden("Only the approved recipient can deliver this handoff.");
+    if (row.handoff.form === "question")
+      validation("Settle a question with request.answer and final: true.");
     if (state(row, ctx.now) !== "pending")
       conflict("This handoff is closed or has expired.");
     if (!tookOverHandoff(ctx, row)) await assertHandoffRelease(ctx, row);
@@ -2428,18 +2469,12 @@ export async function finishHandoffWork(
   });
 }
 
+/** The receiver acts only while released, and only in its addressed session. */
 async function assertHandoffRelease(ctx: RunContext, row: Request) {
-  const [allowed] = await ctx.db
-    .select({ id: request.id })
-    .from(request)
-    .where(
-      and(
-        eq(request.id, row.id),
-        eq(request.targetId, ctx.actor.id),
-        authorizedRelease(ctx.now, request.id),
-      ),
+  if ((await handoffRole(ctx, row)) !== "receiver")
+    forbidden(
+      "This handoff now needs owner approval, or it is for another session.",
     );
-  if (!allowed) forbidden("This handoff now needs owner approval.");
 }
 
 async function deliverCredential(ctx: RunContext, row: Request, value: string) {
@@ -2541,7 +2576,8 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
       reason: withdrawal.reason,
     }),
   );
-  await notifyOwner(ctx, changed, true);
+  if (isQuestion(row)) await clearInbox(ctx, row.id);
+  else await notifyOwner(ctx, changed, true);
   if (keyBatch) {
     await withdrawKeyBatch(ctx, keyBatch, withdrawal.reason);
     for (const other of await keyCards(ctx, keyBatch)) {
@@ -2869,7 +2905,6 @@ export const capabilityProfile = defineOp({
 });
 
 export async function assignedHandoffs(ctx: OpContext) {
-  const here = await currentMachine(ctx);
   const rows = await ctx.db
     .select({ row: request, from: actor.handle })
     .from(request)
@@ -2880,12 +2915,9 @@ export async function assignedHandoffs(ctx: OpContext) {
         recentlyConnected(ctx, request.targetId),
         requestTaskVisibility(ctx, request.taskId),
         requestTaskAvailable(request.taskId),
-        authorizedRelease(ctx.now, request.id),
-        inArray(request.decision, releasedRequestDecisions),
+        isRequestReceiver(ctx),
         unanswered,
         gt(request.deadline, ctx.now.toISOString()),
-        // Your own need for your session on another machine is that one's.
-        sql`(${request.requesterId} <> ${request.targetId} or ${here}::text is null or ${request.handoff}->>'machine' = ${here})`,
       ),
     )
     .orderBy(desc(request.createdAt))
