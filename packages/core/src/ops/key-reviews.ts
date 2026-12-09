@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@zack/i18n";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import {
   actor,
   agentRun,
+  type Change,
   type KeyReviewCard,
   keyBundle,
   keyLease,
@@ -18,7 +19,7 @@ import { conflict, forbidden, found, validation } from "../errors.ts";
 import { languageOfActor } from "../language.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
-import { getTask, recordId, taskRef } from "./fields.ts";
+import { getTask, recordId, taskRef, workspaceUrl } from "./fields.ts";
 import {
   collectionOf,
   isPersonal,
@@ -46,7 +47,7 @@ import {
   assertRequestTaskVisible,
 } from "./request-access.ts";
 import { effectiveActionMode } from "./request-policy.ts";
-import { requestLine, requestText } from "./request-text.ts";
+import { cardNext, requestLine, requestText } from "./request-text.ts";
 import { limitRequests, notifyOwner } from "./requests.ts";
 
 type Lease = typeof keyLease.$inferSelect;
@@ -340,6 +341,47 @@ export async function endOwnKeyBatch(ctx: RunContext, id: string) {
   }
   return { id, rotate };
 }
+/**
+ * What an answer on a key card did, read from the lease changes it recorded:
+ * the keys released now and those that went on to a collection owner, by
+ * reference. Names only. Null when the answer moved no lease.
+ */
+export type KeyOutcome = {
+  released: string[];
+  waiting: { handle: string; keys: string[] }[];
+};
+export async function keyReviewOutcome(
+  db: Db,
+  changes: Change[],
+  reviewId: string,
+): Promise<KeyOutcome | null> {
+  const moved = changes.flatMap((change) =>
+    change.entity === "key_lease" &&
+    change.before?.reviewId === reviewId &&
+    change.after
+      ? [change.after as unknown as Lease]
+      : [],
+  );
+  if (!moved.length) return null;
+  const bundles = await db
+    .select({ bundle: keyBundle, owner: actor.handle })
+    .from(keyBundle)
+    .innerJoin(actor, eq(actor.id, keyBundle.ownerId))
+    .where(inArray(keyBundle.id, [...new Set(moved.map((l) => l.bundleId))]));
+  const released: string[] = [];
+  const waiting: { handle: string; keys: string[] }[] = [];
+  for (const lease of moved) {
+    const found = bundles.find(({ bundle }) => bundle.id === lease.bundleId);
+    if (!found || (lease.stage !== "ready" && lease.stage !== "owner"))
+      continue;
+    const keys = lease.selected.map((name) => keyRef(found.bundle, name));
+    const entry = waiting.find((w) => w.handle === found.owner);
+    if (lease.stage === "ready") released.push(...keys);
+    else if (entry) entry.keys.push(...keys);
+    else waiting.push({ handle: found.owner, keys });
+  }
+  return { released, waiting };
+}
 export async function applyKeyReview(
   ctx: RunContext,
   row: typeof request.$inferSelect,
@@ -466,9 +508,10 @@ export async function keyRequesterStatus(
   batch: string,
   requester: string,
   now: Date,
+  origin?: string,
 ) {
   const all = await parts(db, batch, now, requester);
-  return all.length ? describeKeyStatus(all, batch, now) : null;
+  return all.length ? describeKeyStatus(all, batch, now, origin) : null;
 }
 
 function describeKeyStatus(
@@ -543,8 +586,30 @@ function describeKeyStatus(
   const withdrawn = items
     .filter((i) => i.state === "withdrawn")
     .flatMap((i) => i.requested);
+  // Every card a person releases keys on, while they wait: the links to pass on.
+  const links = [
+    ...new Set(
+      items.flatMap((i) =>
+        (i.state === "person" || i.state === "owner") && i.reviewId
+          ? [workspaceUrl({ origin }, `/inbox?r=${i.reviewId}`)]
+          : [],
+      ),
+    ),
+  ];
+  const url = links[0] ?? null;
+  const next = pending.length
+    ? `${cardNext(links, batch)} No longer needed? request.stop ${batch} with a reason.`
+    : approved.length
+      ? `${nextRun(ready, all)} When done early: zack request stop ${batch} --reason "Done".`
+      : withdrawn.length && !refused.length
+        ? "nothing; ask again with key.request if you need keys later."
+        : selfEnded && !refused.length
+          ? "the grant is ended; a new key.request starts a new grant."
+          : "tell your person; ask again only with a changed request.";
   return {
     id: batch,
+    url,
+    next,
     deadline: all[0].lease.context.deadline,
     items,
     pending,
@@ -559,15 +624,7 @@ function describeKeyStatus(
       ended.length ? `Ended: ${ended.join(", ")}.` : "",
       withdrawn.length ? `Withdrawn: ${withdrawn.join(", ")}.` : "",
       notes.length ? `Note from the reviewer: ${notes.join(" / ")}.` : "",
-      pending.length
-        ? `Next: zack request wait ${batch} --until-answered. Pass on the card link: ${[...new Set(items.flatMap((i) => (i.card ? [i.card] : [])))].join(", ")}. No longer needed? request.stop ${batch} with a reason.`
-        : approved.length
-          ? `Next: ${nextRun(ready, all)} When done early: zack request stop ${batch} --reason "Done".`
-          : withdrawn.length && !refused.length
-            ? "Next: nothing; ask again with key.request if you need keys later."
-            : selfEnded && !refused.length
-              ? "Next: the grant is ended; a new key.request starts a new grant."
-              : "Next: tell your person; ask again only with a changed request.",
+      `Next: ${next}`,
     ]
       .filter(Boolean)
       .join(" "),

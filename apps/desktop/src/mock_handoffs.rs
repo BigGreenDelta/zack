@@ -62,6 +62,11 @@ impl MockHandoffs {
 }
 
 impl Mock {
+    /// `request.list { id }`: the one request, wherever it went.
+    pub fn request_by_id(&self, id: &str) -> Vec<Request> {
+        self.handoffs.rows.iter().filter(|(_, row)| row["id"] == id).filter_map(|(_, row)| serde_json::from_value(row.clone()).ok()).collect()
+    }
+
     pub fn load_handoffs(&self, outgoing: bool) -> Vec<Request> {
         self.handoffs
             .rows
