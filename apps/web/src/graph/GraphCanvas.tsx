@@ -44,10 +44,10 @@ type TaskData = { num: number; task?: TaskCard; assignee?: Actor; me: boolean };
 type TaskNode = Node<TaskData, "task">;
 type LinkEdge = Edge<{ kind: Kind; onRemove: (id: string) => void }, "link">;
 
-const kindLabel: Record<Kind, string> = {
-  blocks: "blockiert",
-  relates: "verbunden",
-};
+const kindLabel = {
+  blocks: "webGraph.blocks",
+  relates: "webGraph.linked",
+} as const satisfies Record<Kind, string>;
 
 const TaskNodeView = memo(function TaskNodeView({
   data,
@@ -166,7 +166,7 @@ function LinkEdgeView({
               selected && "border-strom",
             )}
           >
-            {data ? kindLabel[data.kind] : ""}
+            {data ? t(kindLabel[data.kind]) : ""}
           </span>
           {selected && data && (
             <button
@@ -386,11 +386,11 @@ export default function GraphCanvas({
       // The server normalizes the direction of "relates", for unlink too.
       const label =
         newKind === "blocks"
-          ? `${taskId(from)} blockiert ${taskId(to)}`
-          : `${taskId(from)} mit ${taskId(to)} verbunden`;
+          ? t("webGraph.blockedTask", { from: taskId(from), to: taskId(to) })
+          : t("webGraph.linkedTasks", { from: taskId(from), to: taskId(to) });
       offerUndo(label, () => unlink({ id: "", from, to, kind: newKind }));
     },
-    [link, unlink, newKind, offerUndo],
+    [link, unlink, newKind, offerUndo, t],
   );
 
   const computed = useMemo(() => {
@@ -472,7 +472,7 @@ export default function GraphCanvas({
                     : "text-text-2 hover-fine:text-text",
                 )}
               >
-                {kindLabel[kind]}
+                {t(kindLabel[kind])}
               </button>
             ))}
           </fieldset>

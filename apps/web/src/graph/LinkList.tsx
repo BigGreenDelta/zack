@@ -91,7 +91,7 @@ export function LinkList({ links }: { links: Link[] }) {
                     blocks ? "text-bernstein" : "text-text-2",
                   )}
                 >
-                  {blocks ? "blockiert" : t("webGraph.verbundenMit")}
+                  {blocks ? t("webGraph.blocks") : t("webGraph.verbundenMit")}
                 </span>
               </div>
               <LinkedTask num={link.to} task={byNum.get(link.to)} />
