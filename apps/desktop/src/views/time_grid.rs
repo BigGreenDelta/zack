@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use super::time::{capacity_bar, modal_shell, quiet, task_choice_widget, time_section};
 use crate::{
@@ -6,8 +7,6 @@ use crate::{
     time::{AddRowFormState, CalendarDrag, CalendarDragMode, EntrySeed, TimeSubmitted},
 };
 use rune::{Drag, Phase, ScrollSpec, Tx, col, el, row};
-
-const DAY_NAMES: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
 // ---------------------------------------------------------------------------
 // WeekView & WeekGrid (`Week.tsx`)
@@ -18,7 +17,7 @@ pub fn week_view(state: &State) -> El {
         .w_full()
         .gap(14.0)
         .child(match &state.time.day_week {
-            None => quiet("Woche wird geladen …"),
+            None => quiet(messages::desktop_time_week_loading()),
             Some(Err(err)) => label(err.one_line(), META, glut()).wrap().role("status"),
             Some(Ok(sheet)) => week_grid(state, sheet, false),
         })
@@ -54,9 +53,9 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
     };
     let status_pill = super::lists::capsule(week_state_label(&sheet.state), badge_color);
     let title = if review {
-        format!("Stundenzettel · KW {}", week_number(&sheet.week))
+        messages::desktop_time_timesheet_for_week(week_number(&sheet.week))
     } else {
-        "Stundenzettel".into()
+        messages::desktop_time_timesheet().into()
     };
 
     // Header row: label column + 7 days + Summe
@@ -66,7 +65,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
         .gap(4.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], line())
-        .child(label("Projekt / Aufgabe", META_STRONG, text_2()).grow(1.0).min_w(160.0));
+        .child(label(messages::desktop_time_project_task(), META_STRONG, text_2()).grow(1.0).min_w(160.0));
     for (i, day) in sheet.days.iter().enumerate() {
         let is_today = day == &today;
         header_row = header_row.child(
@@ -74,7 +73,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
                 .w(62.0)
                 .items_center()
                 .child(label(
-                    DAY_NAMES[i.min(6)],
+                    short_weekday(i.min(6)),
                     META_STRONG,
                     if is_today { strom() } else { text_2() },
                 ))
@@ -85,7 +84,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
         row()
             .w(64.0)
             .justify_end()
-            .child(label("Summe", META_STRONG, text_2())),
+            .child(label(messages::desktop_time_total(), META_STRONG, text_2())),
     );
 
     let mut table = col().key("week-grid").w_full().gap(2.0).child(header_row);
@@ -95,7 +94,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
             .project
             .as_ref()
             .map(|p| p.name.as_str())
-            .unwrap_or("Ohne Projekt");
+            .unwrap_or(messages::desktop_time_no_project());
         let proj_hue = row_data
             .project
             .as_ref()
@@ -151,7 +150,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
                     .w(62.0)
                     .gap(2.0)
                     .child(
-                        input(&cell.input, "week-cell-input", "Dauer", "0:00")
+                        input(&cell.input, "week-cell-input", messages::desktop_time_duration(), "0:00")
                             .w(62.0)
                             .h(34.0)
                             .px(6.0)
@@ -213,7 +212,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
         .center_y()
         .radius(10.0)
         .fill(fill_1())
-        .child(label("Gesamt", META_STRONG, text_1()).grow(1.0).min_w(160.0));
+        .child(label(messages::desktop_time_grand_total(), META_STRONG, text_1()).grow(1.0).min_w(160.0));
     for total in &sheet.day_totals {
         foot = foot.child(
             el().w(62.0)
@@ -237,12 +236,12 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
     }
     grid_body = grid_body.child(table);
     if rows.is_empty() {
-        grid_body = grid_body.child(quiet("Noch keine Zeiten in dieser Woche."));
+        grid_body = grid_body.child(quiet(messages::desktop_time_week_empty()));
     }
     if may_edit {
         let mut bar = row().w_full().flex_wrap().gap(8.0).center_y().child(ghost(
             "week-add-row",
-            "Zeile hinzufügen",
+            messages::desktop_time_add_row(),
             Some(&icons::PLUS),
             |s: &mut State, _| {
                 s.time.add_row = Some(AddRowFormState {
@@ -255,18 +254,18 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
         if actor.is_none() || actor == Some(me) {
             bar = bar.child(ghost(
                 "week-copy-menu",
-                "Letzte Woche übernehmen",
+                messages::desktop_time_copy_previous_week(),
                 Some(&icons::COPY),
                 |s: &mut State, _| s.time.copy_menu = !s.time.copy_menu,
             ));
             if state.time.copy_menu {
                 bar = bar
-                    .child(ghost("week-copy-rows", "Nur Zeilen", None, |s: &mut State, tx| {
+                    .child(ghost("week-copy-rows", messages::desktop_time_rows_only(), None, |s: &mut State, tx| {
                         s.time_copy_last_week(false, tx);
                     }))
                     .child(ghost(
                         "week-copy-all",
-                        "Zeilen und Zeiten",
+                        messages::desktop_time_rows_and_time(),
                         None,
                         |s: &mut State, tx| s.time_copy_last_week(true, tx),
                     ));
@@ -281,7 +280,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
         sum_body = sum_body.child(capacity_bar(sheet.total_seconds, capacity));
     } else {
         sum_body = sum_body.child(label(
-            format!("{} Std. in KW {}", format_duration(sheet.total_seconds, false), week_number(&sheet.week)),
+            messages::desktop_time_hours_in_week(format_duration(sheet.total_seconds, false), week_number(&sheet.week)),
             STRONG,
             text_1(),
         ));
@@ -300,7 +299,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
                 .center_y()
                 .child(
                     label(
-                        "Einreichen ist freiwillig. Die Woche erscheint zur Freigabe in der Inbox.",
+                        messages::desktop_time_submit_optional(),
                         META,
                         text_2(),
                     )
@@ -311,7 +310,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
                     primary(
                         state,
                         "week-submit",
-                        "Woche einreichen",
+                        messages::desktop_time_submit_week(),
                         166.0,
                         State::time_submit_week,
                     )
@@ -327,7 +326,7 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
                 .justify_end()
                 .child(ghost(
                     "week-reopen",
-                    "Woche wieder öffnen",
+                    messages::desktop_time_reopen_week(),
                     None,
                     move |s: &mut State, tx| {
                         s.time_reopen_week(reopen_actor.clone(), reopen_week.clone(), tx);
@@ -341,13 +340,9 @@ pub fn week_grid(state: &State, sheet: &Timesheet, review: bool) -> El {
         .gap(14.0)
         .child(time_section(Some(&title), Some(status_pill), grid_body))
         .child(time_section(
-            Some("Wochensumme"),
+            Some(messages::desktop_time_weekly_total()),
             Some(label(
-                format!(
-                    "{} / {} Std.",
-                    format_duration(sheet.total_seconds, false),
-                    format_duration(capacity, false)
-                ),
+                messages::desktop_time_hours_out_of(format_duration(capacity, false), format_duration(sheet.total_seconds, false)),
                 MONO,
                 text_2(),
             )),
@@ -383,13 +378,13 @@ pub fn add_row_modal(state: &State, form: &AddRowFormState, look: Look) -> El {
     let body = col()
         .w_full()
         .gap(12.0)
-        .child(label("Projekt", META, text_2()))
+        .child(label(messages::labels_field_project(), META, text_2()))
         .child(proj_row)
         .child(task_choice_widget(
             state,
             &form.task,
             "addrow-task",
-            "Aufgabe suchen (optional)",
+            messages::desktop_time_search_task_optional(),
             form.project.as_deref(),
             |s: &mut State| &mut s.time.add_row.as_mut().unwrap().task.query,
             |s: &mut State, chosen, _| {
@@ -415,13 +410,13 @@ pub fn add_row_modal(state: &State, form: &AddRowFormState, look: Look) -> El {
         .child(row().w_full().justify_end().child(primary(
             state,
             "addrow-submit",
-            "Zeile hinzufügen",
+            messages::desktop_time_add_row(),
             156.0,
             State::time_add_week_row,
         )));
     modal_shell(
         "add-row-modal",
-        "Zeile hinzufügen",
+        messages::desktop_time_add_row(),
         520.0,
         look,
         |s, tx| {
@@ -486,8 +481,8 @@ pub fn calendar_view(state: &State) -> El {
                 .items_center()
                 .border_sides([0.0, 0.0, 0.0, 1.0], line())
                 .role("button")
-                .label(format!("Zeit eintragen · {}", day_label(&d.date, true)))
-                .help("Klicken, um Zeit an diesem Tag einzutragen")
+                .label(messages::desktop_time_log_time_on_day(day_label(&d.date, true)))
+                .help(messages::desktop_time_log_time_on_day_help())
                 .focusable(true)
                 .press_on_return()
                 .hover_fill(fill_1())
@@ -503,7 +498,7 @@ pub fn calendar_view(state: &State) -> El {
                     );
                 })
                 .child(label(
-                    format!("{} {}", DAY_NAMES[idx.min(6)], short_ddmm(&d.date)),
+                    format!("{} {}", short_weekday(idx.min(6)), short_ddmm(&d.date)),
                     META_STRONG,
                     if is_today { strom() } else { text_2() },
                 )),
@@ -615,7 +610,7 @@ pub fn calendar_view(state: &State) -> El {
                     .ended_at
                     .as_deref()
                     .map(|e| clock_time(e, zone))
-                    .unwrap_or_else(|| "läuft".into()),
+                    .unwrap_or_else(|| messages::desktop_time_running_lower().into()),
             );
 
             let mut card = col()
@@ -625,7 +620,7 @@ pub fn calendar_view(state: &State) -> El {
                 .help(format!(
                     "{}{}",
                     entry_label(entry),
-                    if overlap { " · Überschneidung" } else { "" }
+                    if overlap { messages::desktop_time_overlap_suffix() } else { "" }
                 ))
                 .focusable(true)
                 .press_on_return()
@@ -693,14 +688,14 @@ pub fn calendar_view(state: &State) -> El {
             day_col = day_col.child(lane_row);
         }
 
-        // Empty week: show one dashed ghost block at 10:00 on the first weekday ("Hier ziehen")
+        // Empty week: show one dashed ghost block at 10:00 on the first weekday (messages::desktop_time_drag_here())
         if entries.is_empty() && day_idx == 0 {
             let g_date = day.date.clone();
             day_col = day_col.child(
                 row()
                     .key("cal-ghost-block")
                     .role("button")
-                    .label("Hier ziehen")
+                    .label(messages::desktop_time_drag_here())
                     .focusable(true)
                     .press_on_return()
                     .pin(Some(4.0), Some((10usize.saturating_sub(start_hour)) as f32 * HOUR_HEIGHT), Some(4.0), None)
@@ -722,7 +717,7 @@ pub fn calendar_view(state: &State) -> El {
                             tx,
                         );
                     })
-                    .child(label("Hier ziehen", KEY, text_2())),
+                    .child(label(messages::desktop_time_drag_here(), KEY, text_2())),
             );
         }
 
@@ -751,14 +746,14 @@ pub fn calendar_view(state: &State) -> El {
                 .border(1.0, line())
                 .child(
                     label(
-                        "Klick auf freie Fläche trägt Zeit ein · Ziehen an der Kante ändert sie",
+                        messages::desktop_time_calendar_help(),
                         KEY,
                         text_2(),
                     )
                     .grow(1.0)
                     .wrap(),
                 )
-                .child(ghost("cal-hint-close", "Verstanden", None, |s: &mut State, _| {
+                .child(ghost("cal-hint-close", messages::desktop_time_dismiss_help(), None, |s: &mut State, _| {
                     s.time.calendar_hint_dismissed = true;
                 })),
         );
