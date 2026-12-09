@@ -38,9 +38,17 @@ pub fn view(state: &State, look: Look) -> El {
                         .child(label(done.to_string(), META_STRONG, text_1()))
                         .child(label(format!("von {total} erledigt"), META, text_2())),
                 );
+            // As on the web: one link swaps the day's tasks for the routines and back.
+            let routines = state.heute_routines_shown();
+            let switch = if routines {
+                super::asse::text_link("heute-routinen", "Zu Heute", |s, _| s.hide_heute_routines())
+            } else {
+                super::asse::text_link("heute-routinen", "Routinen", |s, tx| s.show_heute_routines(tx))
+            };
             header("Heute", Some(long_date(today_date())), Some(
                 col().gap(8.0).items_end()
                     .child(row().gap(8.0).center_y()
+                        .child(switch)
                         .children(super::time::today_time(state))
                         .child(super::capture::button()))
                     .child(progress),
@@ -101,7 +109,10 @@ pub fn view(state: &State, look: Look) -> El {
     if screen == Screen::Alle && !state.model.graph {
         column = column.child(filters(state));
     }
-    let list = if screen == Screen::Alle && state.model.graph {
+    let list = if state.heute_routines_shown() {
+        super::pages::scroller("heute-routinen-scroll")
+            .child(super::asse_routines::page_view(state, false))
+    } else if screen == Screen::Alle && state.model.graph {
         super::pages::scroller("alle-graph-scroll").child(super::graph::view(state, data.unwrap()))
     } else if screen == Screen::Alle && state.model.board {
         col().w_full().grow(1.0).min_h(0.0).gap(8.0)
