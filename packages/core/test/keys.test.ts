@@ -1569,7 +1569,7 @@ it("shows the registered label on a connected CLI request", async () => {
   const a = client(agent, target.id);
   const asked = await a("key.request", {
     name: "registered-label",
-    machine: "caller-label",
+    machine: "CEDAR-BOX.example.test",
     minutes: 5,
     reason: "Fixture",
   });
@@ -1991,4 +1991,66 @@ it("offers distinct full hostname targets and refuses the release's own destinat
     originId: id,
     machine: "Zack CLI auf runner.prod.example",
   });
+});
+
+it("prefers named destinations and keeps only compatible CLI requests on the caller", async () => {
+  const reviewer = client(member);
+  const created = await reviewer("agent.create", {
+    handle: "destination-fixture",
+  });
+  const [requester] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, created.handle));
+  const bundle = "destination-precedence";
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const prod = "Zack CLI auf prod-box";
+  const dev = "Zack CLI auf dev-box";
+  const runner = "Zack CLI auf runner";
+  const mcp = "Fixture MCP";
+  const cases = [
+    { labels: [prod, dev], machine: "dev-box", expected: 1 },
+    { labels: [prod], machine: "dev-box", expected: null },
+    { labels: [runner], machine: "runner.prod.example", expected: 0 },
+    { labels: ["FixtureConsole @ a1b2c3"], machine: "dev-box", expected: 0 },
+    { labels: [mcp, runner], machine: "runner.dev.example", expected: null },
+    { labels: [mcp, runner], machine: "runner", expected: 1 },
+    {
+      labels: [mcp, runner, "Zack CLI auf runner · second"],
+      machine: "runner",
+      expected: null,
+    },
+  ];
+  for (const { labels, machine, expected } of cases) {
+    now = new Date(+now + 3600000);
+    const connections = [];
+    for (const label of labels)
+      connections.push(
+        await installation(requester, label, undefined, {
+          softwareId: label === mcp ? "fixture-mcp" : "zack-cli",
+        }),
+      );
+    const asked = await client(
+      requester,
+      connections[0].id,
+      labels[0] === mcp ? "mcp" : "cli",
+    )("key.request", { name: bundle, machine, reason: "Fixture", minutes: 5 });
+    const batch = (await reviewer("key.leases", { bundle })).find(
+      ({ lease }) => lease.batchId === asked.id,
+    );
+    expect
+      .soft(batch?.lease, `${labels[0]} requested ${machine}`)
+      .toMatchObject({
+        machine: expected === null ? machine : labels[expected],
+        connectionId: expected === null ? null : connections[expected].id,
+      });
+    await database.db
+      .update(schema.agentConnection)
+      .set({ revokedAt: now.toISOString() })
+      .where(eq(schema.agentConnection.agentId, requester.id));
+  }
 });

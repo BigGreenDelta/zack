@@ -13,17 +13,20 @@ type Destination = Pick<
 >;
 
 /** Registration stores a label, optionally with a harness, profile and reconnect suffix. */
-export function machineName(label?: string | null, registered = false) {
+export function machineName(
+  label?: string | null,
+  registered: boolean | "explicit" = false,
+) {
   const name = label?.trim().toLowerCase();
   if (!name) return null;
-  const host = registered
+  const parts = registered
     ? name
         .replace(/ @ [a-f0-9]{6}$/, "")
         .split(" · ", 1)[0]
         .split(/\s+(?:auf|on|@)\s+/)
-        .at(-1)
-    : name;
-  return host?.trim() || null;
+    : [name];
+  if (registered === "explicit" && parts.length === 1) return null;
+  return parts.at(-1)?.trim() || null;
 }
 
 function shortMachineName(host: string) {
@@ -114,7 +117,19 @@ export async function requestDestination(
   const matches = installations.filter((row) =>
     matchesMachine(host, machineName(row.machine, true)),
   );
-  const target = current ?? (matches.length === 1 ? matches[0] : undefined);
+  // A custom label has no explicit hostname to contradict the request.
+  const currentHost = machineName(current?.machine, "explicit");
+  const contradictsCurrent =
+    host &&
+    currentHost &&
+    shortMachineName(host) !== shortMachineName(currentHost);
+  const target =
+    matches.find((row) => row === current) ??
+    (matches.length === 1
+      ? matches[0]
+      : contradictsCurrent
+        ? undefined
+        : current);
   return target
     ? { machine: target.machine || target.id, connectionId: target.id }
     : reported;
