@@ -23,6 +23,9 @@ pub enum Stage {
     Entering,
     Loading(String),
     Ready(String, ConnectRequest),
+    /// A browser authorization: it returns to the agent through the browser, so it is
+    /// confirmed there. The app shows who asks and opens the page.
+    Browser { url: String, request: Option<ConnectRequest> },
     Done { approved: bool, handle: Option<String> },
     Failed(String),
 }
@@ -37,6 +40,8 @@ pub struct Consent {
     pub access: String,
     pub days: Option<u32>,
     pub error: Option<String>,
+    /// The consent page to open for the browser authorization being loaded.
+    pub browser: Option<String>,
 }
 
 #[derive(Default)]
@@ -49,8 +54,8 @@ pub struct Connect {
     /// A level chosen and not yet saved, per connection: the control shows it and waits.
     pub saving: Option<(String, String)>,
     pub armed_all: Option<f64>,
-    /// A sign-in from before the app session was refused pairing or approving.
-    pub reauth: bool,
+    /// Why pairing or approving needs a new sign-in: an older sign-in, or an ended one.
+    pub reauth: Option<&'static str>,
     next_poll: f64,
 }
 
@@ -70,6 +75,62 @@ pub fn short_date(iso: &str) -> String {
             format!("{}. {}", at.day(), MONTHS[at.month0() as usize])
         })
         .unwrap_or_default()
+}
+
+/// What the code field took: a code, or a link an agent sent.
+#[derive(Debug, PartialEq)]
+pub enum Entered {
+    Code(String),
+    /// The signed query of a browser authorization (the consent page's search string).
+    Authorization(String),
+    /// The authorization endpoint itself, not yet signed: the browser goes there first.
+    Authorize(String),
+}
+
+fn decoded(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (b'+', ..) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A pasted link from an agent, or the code it showed.
+pub fn entered(text: &str) -> Entered {
+    let text = text.trim();
+    let Some((path, query)) = text.split_once('?') else {
+        return Entered::Code(clean_code(text));
+    };
+    let query = query.split('#').next().unwrap_or_default();
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+            .map(decoded)
+    };
+    if path.ends_with("/oauth2/authorize") {
+        Entered::Authorize(query.into())
+    } else if param("sig").is_some() {
+        Entered::Authorization(query.into())
+    } else {
+        Entered::Code(clean_code(&param("user_code").unwrap_or_default()))
+    }
 }
 
 /// Codes as the web's code page takes them: letters and digits, upper case.
@@ -93,7 +154,7 @@ impl State {
         if self.pending.is_some() {
             return;
         }
-        self.agents.connect.reauth = false;
+        self.agents.connect.reauth = None;
         self.submit(Edit::Agents(AgentsEdit::Pair), Submitted::Agents(super::agents::Action::Pair), tx);
     }
 
@@ -154,24 +215,48 @@ impl State {
             access: "work".into(),
             days: Some(90),
             error: None,
+            browser: None,
         });
         tx.focus("consent-code", true);
     }
 
     fn submit_code(&mut self, _: &mut Tx) {
+        let origin = self.origin().unwrap_or_default();
         let Some(consent) = &mut self.agents.connect.consent else { return };
-        let code = clean_code(&consent.code.text);
-        if code.len() < 6 {
-            consent.error = Some("Gib den Code ein, den dein Agent dir geschickt hat.".into());
-            return;
-        }
         consent.error = None;
-        consent.stage = Stage::Loading(code.clone());
-        self.load(Page::Agents(AgentsPage::Request(code)));
+        consent.browser = None;
+        match entered(&consent.code.text) {
+            Entered::Code(code) if code.len() < 6 => {
+                consent.error = Some("Gib den Code ein, den dein Agent dir geschickt hat.".into());
+            }
+            Entered::Code(code) => {
+                consent.stage = Stage::Loading(code.clone());
+                self.load(Page::Agents(AgentsPage::Request(code)));
+            }
+            Entered::Authorization(query) => {
+                consent.browser = Some(format!("{origin}/verbinden?{query}"));
+                consent.stage = Stage::Loading(query.clone());
+                self.load(Page::Agents(AgentsPage::Authorization(query)));
+            }
+            Entered::Authorize(query) => {
+                consent.stage = Stage::Browser {
+                    url: format!("{origin}/api/auth/oauth2/authorize?{query}"),
+                    request: None,
+                };
+            }
+        }
+    }
+
+    fn reauth_for(&self, error: &ApiError) -> Option<&'static str> {
+        if error.code == "unauthorized" {
+            Some(crate::api::EXPIRED)
+        } else {
+            self.app_refused(error).then_some(REAUTH)
+        }
     }
 
     pub(super) fn request_loaded(&mut self, code: String, result: Result<ConnectRequest>) {
-        let refused = result.as_ref().err().is_some_and(|error| self.app_refused(error));
+        let reauth = result.as_ref().err().and_then(|error| self.reauth_for(error));
         let Some(consent) = self
             .agents
             .connect
@@ -182,6 +267,10 @@ impl State {
             return;
         };
         match result {
+            Ok(request) if consent.browser.is_some() => {
+                let url = consent.browser.take().unwrap_or_default();
+                consent.stage = Stage::Browser { url, request: Some(request) };
+            }
             Ok(request) => {
                 consent.agent = request.current_agent.clone();
                 consent.name.text = request.suggested_name.clone();
@@ -189,9 +278,9 @@ impl State {
                 consent.days = request.days;
                 consent.stage = Stage::Ready(code, request);
             }
-            Err(_) if refused => {
+            Err(_) if reauth.is_some() => {
                 self.agents.connect.consent = None;
-                self.agents.connect.reauth = true;
+                self.agents.connect.reauth = reauth;
             }
             Err(error) => consent.stage = Stage::Failed(error.one_line()),
         }
@@ -229,9 +318,9 @@ impl State {
 
     /// Shown where the action was: the consent sheet, or the sentence that asks to sign in again.
     pub(super) fn connect_failed(&mut self, pairing: bool, error: &ApiError) -> bool {
-        if self.app_refused(error) {
+        if let Some(reauth) = self.reauth_for(error) {
             self.agents.connect.consent = None;
-            self.agents.connect.reauth = true;
+            self.agents.connect.reauth = Some(reauth);
             return true;
         }
         if pairing {
@@ -369,12 +458,12 @@ pub fn hero(state: &State) -> El {
         .press_scale(0.965)
         .on_press_tx(State::copy_pairing_prompt)
         .child(label(caption, STRONG, on_chrome()));
-    let reauth = connect.reauth.then(|| {
+    let reauth = connect.reauth.map(|sentence| {
         col()
             .key("agents-reauth")
             .items_center()
             .gap(8.0)
-            .child(label(REAUTH, META, glut()).wrap().max_w(460.0).role("status"))
+            .child(label(sentence, META, glut()).wrap().max_w(460.0).role("status"))
             .child(ghost("agents-sign-in-again", "Neu anmelden", None, |s, tx| s.sign_out(tx)))
     });
     let enter = ghost("enter-code", "Code eingeben", None, |s, tx| s.enter_code(tx))
@@ -480,10 +569,10 @@ pub fn consent(state: &State) -> Option<El> {
     sheet = match &consent.stage {
         Stage::Entering | Stage::Loading(_) => sheet
             .child(label("Agent verbinden", TITLE, text_1()))
-            .child(line("Gib den Code ein, den dein Agent dir geschickt hat."))
+            .child(line("Gib den Code oder den Link ein, den dein Agent dir geschickt hat."))
             .child(
-                input(&consent.code, "consent-code", "Code", "ABCD-EFGH")
-                    .max_len(20)
+                input(&consent.code, "consent-code", "Code oder Link", "ABCD-EFGH")
+                    .max_len(4000)
                     .on_edit(|s: &mut State| &mut s.agents.connect.consent.as_mut().unwrap().code)
                     .on_submit(State::submit_code),
             )
@@ -499,6 +588,36 @@ pub fn consent(state: &State) -> Option<El> {
                             .disabled(matches!(consent.stage, Stage::Loading(_))),
                     ),
             ),
+        Stage::Browser { url, request } => {
+            let url = url.clone();
+            let who = request
+                .as_ref()
+                .and_then(|request| request.client_name.as_deref())
+                .unwrap_or("Ein Agent");
+            let mut sheet = sheet
+                .child(label("Im Browser bestätigen", TITLE, text_1()))
+                .child(line(format!(
+                    "{who} verbindet sich über den Browser. Die Freigabe geht dort an ihn zurück, darum bestätigst du sie im Browser."
+                )));
+            if let Some(request) = request {
+                let claimed = request
+                    .verified_host
+                    .as_ref()
+                    .map_or("Angabe des Agents, nicht geprüft".into(), |host| format!("geprüft: {host}"));
+                sheet = sheet.child(line(format!("Absender: {claimed}")));
+            }
+            sheet.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .justify_end()
+                    .child(close)
+                    .child(ghost("consent-browser", "Im Browser bestätigen", None, move |s, tx| {
+                        s.open_url(&url, tx);
+                        s.agents.connect.consent = None;
+                    })),
+            )
+        }
         Stage::Failed(message) => sheet
             .child(label("Das klappt so nicht", TITLE, text_1()))
             .child(line(message.clone()))
@@ -868,6 +987,24 @@ mod tests {
     fn codes_are_typed_as_on_the_web() {
         assert_eq!(clean_code(" abcd-efgh "), "ABCDEFGH");
         assert_eq!(clean_code("ab"), "AB");
+    }
+
+    #[test]
+    fn a_pasted_link_is_a_code_or_a_browser_authorization() {
+        assert_eq!(entered("abcd-efgh"), Entered::Code("ABCDEFGH".into()));
+        assert_eq!(
+            entered("https://zack.example.test/verbinden?user_code=ABCD-EFGH"),
+            Entered::Code("ABCDEFGH".into())
+        );
+        assert_eq!(
+            entered(" https://zack.example.test/verbinden?client_id=x&scope=zack%3Awork&exp=9&sig=a%2Bb#top "),
+            Entered::Authorization("client_id=x&scope=zack%3Awork&exp=9&sig=a%2Bb".into())
+        );
+        assert_eq!(
+            entered("https://zack.example.test/api/auth/oauth2/authorize?response_type=code&client_id=x"),
+            Entered::Authorize("response_type=code&client_id=x".into())
+        );
+        assert_eq!(decoded("a%2Bb+c%3"), "a+b c%3");
     }
 
     #[test]

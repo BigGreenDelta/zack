@@ -304,6 +304,8 @@ pub enum AgentsPage {
     Invitations,
     /// `connection.request` for a code an agent showed.
     Request(String),
+    /// `connection.request` for a browser authorization's signed query: shown, decided in the browser.
+    Authorization(String),
     /// `run.output`: what a run retained.
     RunOutput(String),
 }
@@ -414,6 +416,9 @@ impl Http {
             AgentsPage::Request(code) => {
                 AgentsData::Request(self.call("connection.request", json!({"code": code}))?)
             }
+            AgentsPage::Authorization(query) => AgentsData::Request(
+                self.call("connection.request", json!({"authorization": query}))?,
+            ),
             AgentsPage::RunOutput(id) => {
                 #[derive(Deserialize)]
                 struct Output {
