@@ -448,21 +448,37 @@ function Model({ status }: { status: Status }) {
 function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
   const refresh = useRefresh();
   const [confirm, setConfirm] = useState(false);
+  // A departed person's meeting: listed for the workspace owner to delete,
+  // never to read (no title, no link).
+  const orphan = meeting.title === null;
+  const meta = (
+    <span className="block truncate text-meta text-text-2">
+      {when(meeting.startedAt)} · {providerName[meeting.provider]}
+      {meeting.project ? ` · ${meeting.project}` : ""}
+      {meeting.shared && !orphan ? " · geteilt" : ""}
+    </span>
+  );
   return (
     <li className="flex min-w-0 items-center gap-2 px-2 py-2">
-      <Link
-        to="/meetings/$id"
-        params={{ id: meeting.id }}
-        className="min-w-0 flex-1 rounded-control hover-fine:text-text"
-      >
-        <span className="block truncate text-body text-text">
-          {meeting.title}
+      {orphan ? (
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-body text-text-2">
+            Privates Meeting einer Person, die nicht mehr dabei ist
+          </span>
+          {meta}
         </span>
-        <span className="block truncate text-meta text-text-2">
-          {when(meeting.startedAt)} · {providerName[meeting.provider]}
-          {meeting.project ? ` · ${meeting.project}` : ""}
-        </span>
-      </Link>
+      ) : (
+        <Link
+          to="/meetings/$id"
+          params={{ id: meeting.id }}
+          className="min-w-0 flex-1 rounded-control hover-fine:text-text"
+        >
+          <span className="block truncate text-body text-text">
+            {meeting.title}
+          </span>
+          {meta}
+        </Link>
+      )}
       <Chip
         tone={
           meeting.state === "ready"
@@ -474,23 +490,27 @@ function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
       >
         {stateLabel[meeting.state] ?? meeting.state}
       </Chip>
-      <Button
-        variant={confirm ? "danger" : "ghost"}
-        size="sm"
-        onBlur={() => setConfirm(false)}
-        onClick={async () => {
-          if (!confirm) return setConfirm(true);
-          try {
-            await op("meeting.delete", { id: meeting.id });
-            await refresh();
-            toast("Überall gelöscht: Text, Zitate, Verlauf und Vorschläge.");
-          } catch (failure) {
-            toast(errorText(failure));
-          }
-        }}
-      >
-        {confirm ? "Wirklich löschen" : "Löschen"}
-      </Button>
+      {(meeting.yours || orphan) && (
+        <Button
+          variant={confirm ? "danger" : "ghost"}
+          size="sm"
+          onBlur={() => setConfirm(false)}
+          onClick={async () => {
+            if (!confirm) return setConfirm(true);
+            try {
+              await op("meeting.delete", { id: meeting.id });
+              await refresh();
+              toast(
+                "Überall gelöscht: Text, Vorschläge und Karten. Angenommenes bleibt.",
+              );
+            } catch (failure) {
+              toast(errorText(failure));
+            }
+          }}
+        >
+          {confirm ? "Wirklich löschen" : "Löschen"}
+        </Button>
+      )}
     </li>
   );
 }

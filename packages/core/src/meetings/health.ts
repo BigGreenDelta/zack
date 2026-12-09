@@ -17,7 +17,7 @@ export const autoNotesPath = {
  * A pipeline with nothing to read looks like success. This says, in one
  * sentence, when meetings happen without transcript or notes, or when none
  * has arrived for longer than the team's usual rhythm. It counts only the
- * meetings the viewer may see: a restricted meeting's timing is its own.
+ * meetings the viewer may see: someone else's meeting's timing is theirs.
  */
 export async function meetingHealth(
   db: Db,

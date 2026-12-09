@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { MeetingArrival, MeetingDocument, MeetingEnv } from "./arrive.ts";
 import { receiveMeeting } from "./arrive.ts";
@@ -216,8 +217,9 @@ export async function syncGoogle(env: MeetingEnv) {
             private:
               event?.visibility === "private" ||
               event?.visibility === "confidential",
-            unknownVisibility: codeFailed || calendarFailed,
-            organizer: user.email,
+            privacyUnknown: codeFailed || calendarFailed,
+            // The space's owner organised it: theirs if they use Zack.
+            organizer: { email: user.email },
             documents,
             pending,
             meta: { organizer: user.email },
@@ -292,8 +294,6 @@ async function syncCalendars(
       const startsAt = event.start?.dateTime;
       const code = event.conferenceData?.conferenceId;
       if (!startsAt || event.status === "cancelled" || !code) continue;
-      // Disconnected meanwhile: nothing more is written or changed at Google.
-      if (!(await stillConnected(env, connectionId, generation))) return;
       const values = {
         title: (event.summary ?? "Meeting").slice(0, 200),
         startsAt,
@@ -306,14 +306,27 @@ async function syncCalendars(
             ...(attendee.displayName ? { name: attendee.displayName } : {}),
           })),
       };
-      const [row] = await env.db
-        .insert(s.calendarEvent)
-        .values({ externalId: event.id, actorId: actor.id, ...values })
-        .onConflictDoUpdate({
-          target: [s.calendarEvent.externalId, s.calendarEvent.actorId],
-          set: values,
-        })
-        .returning();
+      // Written only while the connection this sync read with holds: a
+      // disconnect waits for the write, or the write sees it and stops.
+      const row = await writeTransaction(env.db, async (db) => {
+        const [live] = await db
+          .select({ id: s.meetingConnection.id })
+          .from(s.meetingConnection)
+          .where(current(connectionId, generation))
+          .for("share");
+        if (!live) return undefined;
+        const [written] = await db
+          .insert(s.calendarEvent)
+          .values({ externalId: event.id, actorId: actor.id, ...values })
+          .onConflictDoUpdate({
+            target: [s.calendarEvent.externalId, s.calendarEvent.actorId],
+            set: values,
+          })
+          .returning();
+        return written;
+      });
+      // Disconnected meanwhile: nothing more is written or changed at Google.
+      if (!row) return;
       // Transcript and Gemini notes on by default for the organizer's space,
       // also for recurring meetings created before the admin setting.
       if (

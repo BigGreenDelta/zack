@@ -37,12 +37,9 @@ import {
 import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
-import { publicSnapshot } from "../events.ts";
+import { meetingRecord, publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
-import {
-  changesAudience,
-  meetingEventVisible,
-} from "../meetings/visibility.ts";
+import { eventVisible } from "../meetings/visibility.ts";
 import { agentHabits, writingRules } from "../rules.ts";
 import {
   checkTimeChange,
@@ -257,7 +254,7 @@ const prime = defineOp({
             visibleAreaEvents(areas),
             visiblePinEvent(ctx.actor.id),
             visibleRequestEvent(ctx),
-            meetingEventVisible(ctx.actor.ownerId ?? ctx.actor.id),
+            eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
           ),
         )
         .orderBy(desc(s.event.at), desc(s.event.createdAt))
@@ -767,7 +764,7 @@ const historyList = defineOp({
             : undefined,
           visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
-          meetingEventVisible(ctx.actor.ownerId ?? ctx.actor.id),
+          eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
           // Background AI (budget, models, notices with amounts) is the human
           // owner's: nobody else, not even the owner's agents, reads it.
           ctx.actor.kind === "human" && ctx.actor.role === "owner"
@@ -917,9 +914,18 @@ const revert = defineOp({
           ne(s.event.op, primeCheckpoint),
           visiblePinEvent(ctx.actor.id),
           visibleRequestEvent(ctx),
+          eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
         ),
       );
     const { event, author } = found(row, "Event");
+    // A meeting has its own delete; its records are not undone one by one.
+    if (event.changes.some(meetingRecord))
+      validation(
+        "Ein Meeting wird nicht über den Verlauf rückgängig gemacht.",
+        "Delete the meeting with meeting.delete instead.",
+      );
+    // The reversal is read by whoever could read what it reverses.
+    ctx.audit.restrictTo(event.audience);
     // Approvals, access and disconnects belong to their owner on the Agents
     // page; history must not reopen or raise them.
     if (event.changes.some(({ entity }) => entity === "agent_connection"))
@@ -1024,12 +1030,6 @@ const revert = defineOp({
       )
     )
       owner(ctx);
-    if (
-      (await changesAudience(ctx.db, event.changes))?.includes(
-        ctx.actor.ownerId ?? ctx.actor.id,
-      ) === false
-    )
-      found(undefined, "Event");
     for (const change of event.changes) {
       if (change.entity !== "request" || change.irreversible) continue;
       const snapshot = change.after ?? change.before;

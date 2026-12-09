@@ -16,7 +16,6 @@ import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
-import { changesAudience } from "./meetings/visibility.ts";
 
 export class EventBus {
   private listeners = new Set<(event: LiveEvent) => void>();
@@ -196,6 +195,25 @@ const activityEntities = new Set<string>([
   "doc_suggestion",
 ]);
 
+/** A meeting's own records, and records that name one (its source, its card). */
+export function meetingRecord(
+  change: Pick<s.Change, "entity" | "before" | "after">,
+) {
+  if (meetingEntities.has(change.entity)) return true;
+  const row = change.after ?? change.before;
+  const meta = row?.meta as Record<string, unknown> | undefined;
+  return (
+    typeof row?.meetingId === "string" || typeof meta?.meetingId === "string"
+  );
+}
+const meetingEntities = new Set<string>([
+  "meeting",
+  "meeting_proposal",
+  "meeting_series",
+]);
+const same = (a: string[] | null, b: string[] | null) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
 export class Audit {
   private changes: s.Change[] = [];
   /** Rows this operation touched that can belong to a project, for project activity. */
@@ -232,8 +250,35 @@ export class Audit {
     >,
   ) {}
 
+  /**
+   * A second record of the same operation with its own audience, flushed by
+   * the caller (an accepted meeting proposal: the task for the workspace,
+   * the proposal for its owner). Its events join this operation's.
+   */
+  sibling() {
+    return new Audit(this.db, { ...this.identity });
+  }
+  adopt(other: Audit) {
+    this.eventIds.push(...other.eventIds);
+    this.events.push(...other.events);
+    for (const key of Object.keys(this.touched) as (keyof Audit["touched"])[])
+      for (const id of other.touched[key]) this.touched[key].add(id);
+  }
+
   markProposed() {
     this.identity.proposed = true;
+  }
+
+  /**
+   * Who may read this operation's history and live events, fixed now: null
+   * for the workspace, or the listed people. A write that touches a meeting's
+   * own records must say so (see meetings/visibility.ts).
+   */
+  audience?: string[] | null;
+  restrictTo(audience: string[] | null) {
+    if (this.audience !== undefined && !same(this.audience, audience))
+      throw new Error("One operation writes for one audience.");
+    this.audience = audience;
   }
 
   async insert<E extends Entity>(
@@ -353,6 +398,9 @@ export class Audit {
       : this.changes[0];
     if (!change || change.entity === "doc_version")
       throw new Error("Missing primary audit entity.");
+    if (this.audience === undefined && this.changes.some(meetingRecord))
+      throw new Error("A meeting's records need an audience.");
+    const audience = this.audience ?? null;
     const [record] = await this.db
       .insert(s.event)
       .values({
@@ -364,6 +412,7 @@ export class Audit {
         changes: this.changes,
         summary,
         revertsId,
+        audience,
       })
       .returning();
     await addressAgentChanges(this.db, record);
@@ -382,9 +431,6 @@ export class Audit {
           (item.entity === "api_token" &&
             (!item.after || Boolean(item.after.revokedAt))),
       );
-      // Activity about a meeting reaches only the people who may see every
-      // meeting this change set touches, whichever change is the primary.
-      const audience = await changesAudience(this.db, this.changes);
       for (const item of wake) {
         const { taskId, runId } = item.after ?? item.before ?? {};
         this.events.push({
@@ -400,6 +446,7 @@ export class Audit {
       }
     }
     this.changes = [];
+    this.audience = undefined;
     return record;
   }
 

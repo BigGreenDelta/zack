@@ -4,6 +4,7 @@ import { readAreas } from "../areas.ts";
 import { recordIsVisible, requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { found } from "../errors.ts";
+import { inMeetingHistory, meetingEvents } from "../meetings/visibility.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
 import { human, owner, recordId } from "./fields.ts";
@@ -222,15 +223,33 @@ export async function planProjectReferences(
       where: inArray(s.meetingSeries.projectId, projectIds),
     }),
   ]);
+  // Listed by ID: a meeting's title is for whoever may see it. Each moves in
+  // its owner's history, with its source.
   plan.add(
     "moved",
     target ? "meetings" : "meetings unfiled",
-    meetings.map(({ title }) => title),
+    meetings.map(({ id }) => id),
     async () => {
       for (const meeting of meetings)
-        await ctx.audit.update("meeting", meeting, {
-          projectId: target?.id ?? null,
-        });
+        await inMeetingHistory(
+          ctx.audit,
+          meetingEvents(meeting),
+          "Meeting mit dem Projekt verschoben.",
+          async (audit) => {
+            await audit.update("meeting", meeting, {
+              projectId: target?.id ?? null,
+            });
+            const source = meeting.sourceId
+              ? await ctx.db.query.source.findFirst({
+                  where: eq(s.source.id, meeting.sourceId),
+                })
+              : undefined;
+            if (source)
+              await audit.update("source", source, {
+                projectId: target?.id ?? null,
+              });
+          },
+        );
     },
   );
   plan.add(
@@ -239,9 +258,15 @@ export async function planProjectReferences(
     series.map(({ id }) => id),
     async () => {
       for (const row of series)
-        await ctx.audit.update("meeting_series", row, {
-          projectId: target?.id ?? null,
-        });
+        await inMeetingHistory(
+          ctx.audit,
+          [row.ownerId],
+          "Meeting-Reihe mit dem Projekt verschoben.",
+          (audit) =>
+            audit.update("meeting_series", row, {
+              projectId: target?.id ?? null,
+            }),
+        );
     },
   );
   if (target) {
@@ -307,14 +332,19 @@ export async function planSourceReferences(
   plan.add(
     "moved",
     "meetings detached from source",
-    meetings.map(({ title }) => title),
+    meetings.map(({ id }) => id),
     async () => {
       for (const meeting of meetings) {
         const current = await ctx.db.query.meeting.findFirst({
           where: eq(s.meeting.id, meeting.id),
         });
         if (current)
-          await ctx.audit.update("meeting", current, { sourceId: null });
+          await inMeetingHistory(
+            ctx.audit,
+            meetingEvents(current),
+            "Meeting von der Quelle gelöst.",
+            (audit) => audit.update("meeting", current, { sourceId: null }),
+          );
       }
     },
   );

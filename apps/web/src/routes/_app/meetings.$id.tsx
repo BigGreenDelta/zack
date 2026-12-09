@@ -1,8 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import type { OpOutput } from "@zack/core";
 import { useState } from "react";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
+import {
+  decision,
+  forget,
+  type MeetingProposal,
+  ProposalReview,
+} from "../../meetings/ProposalReview";
 import {
   Points,
   providerName,
@@ -26,64 +31,6 @@ export const Route = createFileRoute("/_app/meetings/$id")({
   head: () => ({ meta: [{ title: "Meeting · Zack" }] }),
   component: MeetingPage,
 });
-
-type MeetingProposal = OpOutput<"meeting.get">["proposals"][number];
-const kindLabel = {
-  task: "Aufgabe",
-  update: "Notiz zu einer Aufgabe",
-  decision: "Entscheidung",
-} as const;
-
-function ProposalRow({
-  proposal,
-  busy,
-  onDecide,
-}: {
-  proposal: MeetingProposal;
-  busy?: boolean;
-  onDecide?: (accept: boolean) => void;
-}) {
-  const { proposed } = proposal;
-  const details = [
-    proposal.kind === "update" && proposed.task ? `Z-${proposed.task}` : null,
-    proposed.assignee ? `@${proposed.assignee}` : null,
-    proposed.dueOn ? `bis ${proposed.dueOn}` : null,
-  ].filter(Boolean);
-  return (
-    <li className="flex flex-col gap-2 px-2 py-3">
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-eyebrow font-semibold text-text-3">
-          {kindLabel[proposal.kind]}
-          {details.length ? ` · ${details.join(" · ")}` : ""}
-        </span>
-        <span className="text-body break-words text-text">
-          {proposed.title}
-        </span>
-        <q className="text-[14px] leading-5 break-words text-text-2">
-          {proposal.evidence.quote}
-        </q>
-      </div>
-      {onDecide && (
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="ghost"
-            disabled={busy}
-            onClick={() => onDecide(false)}
-          >
-            Verwerfen
-          </Button>
-          <Button
-            variant="primary"
-            disabled={busy}
-            onClick={() => onDecide(true)}
-          >
-            Annehmen
-          </Button>
-        </div>
-      )}
-    </li>
-  );
-}
 
 const filedLabel = {
   person: "von Hand zugeordnet",
@@ -124,19 +71,23 @@ function MeetingPage() {
       setBusy(false);
     }
   };
-  const mine = meeting.proposals.filter(
-    (proposal) => proposal.yours && proposal.state === "open",
+  const open = meeting.proposals.filter(
+    (proposal) => proposal.state === "open",
   );
-  const others = meeting.proposals.filter(
-    (proposal) => !proposal.yours && proposal.state === "open",
-  );
-  const decide = (accept: boolean, proposals?: string[]) =>
+  const mine = open.filter((proposal) => proposal.yours);
+  const others = open.filter((proposal) => !proposal.yours);
+  // Exactly the proposals shown, with the wording as shown; no undo.
+  const decide = (accept: boolean, shown: MeetingProposal[]) =>
     run(
-      () =>
-        op(accept ? "meeting.accept" : "meeting.discard", {
-          id,
-          ...(proposals ? { proposals } : {}),
-        }),
+      async () => {
+        await (accept
+          ? op("meeting.accept", decision(id, shown))
+          : op("meeting.discard", {
+              id,
+              proposals: shown.map((row) => row.id),
+            }));
+        forget(shown);
+      },
       accept ? "Angenommen." : "Verworfen.",
     );
   const people = meeting.people.map(
@@ -150,7 +101,7 @@ function MeetingPage() {
         meta={`${providerName[meeting.provider]} · ${when(meeting.startedAt)} · ${people.join(", ")}`}
       />
       <div className="flex flex-col gap-8">
-        {meeting.state === "asking" && (
+        {meeting.state === "asking" && meeting.yours && (
           <Tile className="flex flex-col gap-3">
             <p className="text-body text-text">
               {meeting.external
@@ -162,7 +113,10 @@ function MeetingPage() {
                 variant="primary"
                 disabled={busy}
                 onClick={() =>
-                  run(() => op("meeting.accept", { id }), "Wird ausgewertet.")
+                  run(
+                    () => op("meeting.accept", { id, read: true }),
+                    "Wird ausgewertet.",
+                  )
                 }
               >
                 Auswerten
@@ -171,7 +125,10 @@ function MeetingPage() {
                 variant="ghost"
                 disabled={busy}
                 onClick={() =>
-                  run(() => op("meeting.discard", { id }), "Nicht ausgewertet.")
+                  run(
+                    () => op("meeting.discard", { id, skip: true }),
+                    "Nicht ausgewertet, Text gelöscht.",
+                  )
                 }
               >
                 Nicht auswerten
@@ -204,55 +161,25 @@ function MeetingPage() {
           <Section
             id="proposed"
             title={`Für dich zu entscheiden (${mine.length})`}
-            hint={
-              meeting.restricted
-                ? "Vertraulich: Was du annimmst, sieht das Team. Den Text passt du in der Inbox-Karte an (Details)."
-                : "Von Zack aus dem Gesagten gelesen. Erst wenn du annimmst, entsteht etwas."
-            }
+            hint="Von Zack aus dem Gesagten gelesen. Was du annimmst, sieht das Team so, wie es hier steht; passe den Text vorher an."
           >
-            <Tile className="flex flex-col gap-2 px-2 py-2">
-              <ul className="flex flex-col divide-y divide-line">
-                {mine.map((proposal) => (
-                  <ProposalRow
-                    key={proposal.id}
-                    proposal={proposal}
-                    busy={busy}
-                    onDecide={(accept) => decide(accept, [proposal.id])}
-                  />
-                ))}
-              </ul>
-              {mine.length > 1 && (
-                <div className="flex justify-end gap-2 px-2 pb-1">
-                  <Button
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => decide(false)}
-                  >
-                    Alle verwerfen
-                  </Button>
-                  <Button
-                    variant="primary"
-                    disabled={busy}
-                    onClick={() => decide(true)}
-                  >
-                    Alle annehmen
-                  </Button>
-                </div>
-              )}
+            <Tile className="px-3 py-1">
+              <ProposalReview
+                proposals={mine}
+                busy={busy}
+                onDecide={(accept, shown) => void decide(accept, shown)}
+              />
             </Tile>
           </Section>
         )}
         {others.length > 0 && (
           <Section
             id="proposed-others"
-            title={`Wartet auf andere (${others.length})`}
+            title={`Offen (${others.length})`}
+            hint="Darüber entscheidet, wem das Meeting gehört."
           >
-            <Tile className="px-2 py-1.5">
-              <ul className="flex flex-col divide-y divide-line">
-                {others.map((proposal) => (
-                  <ProposalRow key={proposal.id} proposal={proposal} />
-                ))}
-              </ul>
+            <Tile className="px-3 py-1">
+              <ProposalReview proposals={others} />
             </Tile>
           </Section>
         )}
@@ -331,27 +258,16 @@ function MeetingPage() {
           </Section>
         )}
 
-        {meeting.provider === "upload" && meeting.restricted && (
-          <Section id="sharing" title="Wer es sieht">
-            <Tile className="flex flex-wrap items-center gap-3">
-              <p className="min-w-0 flex-1 text-body text-text-2">
-                Nur du. Teilen zeigt das Meeting mit Text dem ganzen Team.
-              </p>
-              <Button
-                variant="ghost"
-                disabled={busy}
-                onClick={() =>
-                  run(
-                    () => op("meeting.file", { id, team: true }),
-                    "Mit dem Team geteilt.",
-                  )
-                }
-              >
-                Mit dem Team teilen
-              </Button>
-            </Tile>
-          </Section>
-        )}
+        <Share
+          meeting={meeting}
+          busy={busy}
+          onShare={() =>
+            run(
+              () => op("meeting.file", { id, team: true }),
+              "Mit dem Team geteilt.",
+            )
+          }
+        />
 
         <Section id="filing" title="Projekt">
           <Tile className="flex flex-wrap items-center gap-3">
@@ -360,7 +276,7 @@ function MeetingPage() {
               <select
                 className="well select-field h-10 min-w-0 flex-1 rounded-control px-3 text-body text-text outline-none"
                 value={meeting.project?.slug ?? ""}
-                disabled={busy}
+                disabled={busy || !meeting.yours}
                 onChange={(event) =>
                   run(
                     () =>
@@ -384,5 +300,75 @@ function MeetingPage() {
         </Section>
       </div>
     </PageColumn>
+  );
+}
+
+/**
+ * Who sees the meeting. Only its owner until shared; sharing is one step,
+ * said before it is taken, and cannot be taken back: what people read once
+ * cannot be unread, so there is no button that pretends otherwise.
+ */
+function Share({
+  meeting,
+  busy,
+  onShare,
+}: {
+  meeting: { yours: boolean; shared: boolean };
+  busy: boolean;
+  onShare: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  if (meeting.shared)
+    return (
+      <Section id="sharing" title="Wer es sieht">
+        <Tile>
+          <p className="text-body text-text-2">
+            Das ganze Team: das Meeting, sein Text und die Vorschläge.
+          </p>
+        </Tile>
+      </Section>
+    );
+  if (!meeting.yours) return null;
+  return (
+    <Section id="sharing" title="Wer es sieht">
+      <Tile className="flex flex-col gap-3">
+        <p className="text-body text-text-2">
+          {asking
+            ? "Ab jetzt sieht das ganze Team dieses Meeting, seinen Text und die Vorschläge, auch was später dazukommt. Das lässt sich nicht zurücknehmen. Entscheiden kannst weiter nur du."
+            : "Nur du. Was du annimmst, sieht das Team; das Meeting selbst bleibt bei dir."}
+        </p>
+        <div className="flex flex-wrap justify-end gap-2">
+          {asking ? (
+            <>
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setAsking(false)}
+              >
+                Abbrechen
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy}
+                onClick={() => {
+                  setAsking(false);
+                  onShare();
+                }}
+              >
+                Endgültig teilen
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => setAsking(true)}
+            >
+              Mit dem Team teilen
+            </Button>
+          )}
+        </div>
+      </Tile>
+    </Section>
   );
 }

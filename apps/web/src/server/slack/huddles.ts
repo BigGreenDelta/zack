@@ -107,18 +107,12 @@ async function people(
   client: SlackClient,
   team: string,
   ids: string[],
-): Promise<{
-  participants: MeetingArrival["participants"];
-  /** Someone could not be looked up: the audience is not known in full. */
-  incomplete: boolean;
-}> {
+): Promise<MeetingArrival["participants"]> {
   const result: MeetingArrival["participants"] = [];
-  let incomplete = ids.length > 50;
   for (const id of [...new Set(ids)].slice(0, 50)) {
     const user = (await client.user(id).catch(() => undefined)) as
       | (SlackUser & { is_restricted?: boolean; is_ultra_restricted?: boolean })
       | undefined;
-    if (!user) incomplete = true;
     if (!user || user.is_bot) continue;
     const external =
       !!user.is_stranger ||
@@ -138,10 +132,10 @@ async function people(
       ...(external ? { external: true } : {}),
     });
   }
-  return { participants: result, incomplete };
+  return result;
 }
 
-/** The channel's name, and whether only its members may see what happens there. */
+/** The channel's name, for the meeting's title. */
 async function channelInfo(client: SlackClient, channel: string) {
   try {
     const { channel: info } = await client.call<{
@@ -152,16 +146,11 @@ async function channelInfo(client: SlackClient, channel: string) {
         is_private?: boolean;
       };
     }>("conversations.info", { channel });
-    const restricted = !!(info.is_im || info.is_mpim || info.is_private);
-    if (info.is_mpim) return { title: "Gruppen-Huddle", restricted };
-    return {
-      title: info.name ? `Huddle in #${info.name}` : "Huddle",
-      restricted,
-    };
+    if (info.is_im || info.is_mpim) return "Gruppen-Huddle";
+    return info.name && !info.is_private ? `Huddle in #${info.name}` : "Huddle";
   } catch (error) {
     if (scopeProblem(error)) throw error;
-    // Unknown channel: when in doubt, only the participants.
-    return { title: "Huddle", restricted: true };
+    return "Huddle";
   }
 }
 
@@ -207,9 +196,9 @@ export async function runHuddle(
     const ended = room.date_end ?? Date.now() / 1000;
     const waiting =
       !documents.length && Date.now() / 1000 - ended < notesWindowSeconds;
-    const channel = await channelInfo(client, payload.channel);
-    const title = room.name?.trim() || channel.title;
-    const { participants, incomplete } = await people(
+    const title =
+      room.name?.trim() || (await channelInfo(client, payload.channel));
+    const participants = await people(
       client,
       payload.team,
       room.participant_history ?? room.participants ?? [],
@@ -225,7 +214,17 @@ export async function runHuddle(
         startedAt: new Date((room.date_start ?? ended) * 1000).toISOString(),
         endedAt: new Date(ended * 1000).toISOString(),
         participants,
-        restricted: channel.restricted || incomplete,
+        // Whoever started the huddle owns it if they use Zack.
+        ...(room.created_by
+          ? {
+              organizer: {
+                slackUserId: room.created_by,
+                email: participants.find(
+                  (person) => person.slackUserId === room.created_by,
+                )?.email,
+              },
+            }
+          : {}),
         connection: String(linked.config.connectedAt ?? ""),
         documents,
         pending: waiting ? 1 : 0,
@@ -278,8 +277,9 @@ async function nudgeCreator(
 
 /**
  * Someone shared a canvas with Zack in a DM: notes of a DM huddle (or any
- * meeting notes). Only the sharer is verified: names in the canvas text are
- * text, not access, so the meeting stays with the person who shared it.
+ * meeting notes). The meeting is the sharer's; names in the canvas text are
+ * text, not people. A canvas that is already someone else's meeting does
+ * nothing, and the reply is the same.
  */
 export async function runHuddleShare(
   runtime: Runtime,
@@ -290,6 +290,8 @@ export async function runHuddleShare(
   const client = slackClient(config);
   const reply = (text: string) =>
     client.post({ channel: payload.channel, text }).catch(() => undefined);
+  // The Meetings area is off: Zack says nothing at all.
+  if (!(await isAreaOn(runtime.db, "meetings"))) return;
   const linked = await connection(runtime);
   if (!linked) {
     await reply(
@@ -322,7 +324,7 @@ export async function runHuddleShare(
     const heading = /^#\s+(.+)$/mu.exec(text)?.[1]?.trim();
     const sharedAt = new Date(Number(payload.ts) * 1000);
     const title = (heading || "Huddle-Notizen").slice(0, 200);
-    const { participants } = await people(client, payload.team, [payload.user]);
+    const participants = await people(client, payload.team, [payload.user]);
     await receiveMeeting(
       { db: runtime.db, bus: runtime.bus, now: new Date(), extractor },
       {
@@ -332,12 +334,11 @@ export async function runHuddleShare(
         startedAt: sharedAt.toISOString(),
         endedAt: sharedAt.toISOString(),
         participants,
-        // A DM share: only the sharer Slack confirmed, never the workspace.
-        restricted: true,
+        owner: actor.id,
         connection: String(linked.config.connectedAt ?? ""),
         documents: [{ name: id, kind: "notes", text }],
         pending: 0,
-        meta: { sharedBy: actor.id, channel: payload.channel },
+        meta: { channel: payload.channel },
       },
     );
     await reply(

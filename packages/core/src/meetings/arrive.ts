@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -8,7 +8,7 @@ import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs } from "../ops/sources.ts";
 import { meetingSettings } from "./settings.ts";
-import { meetingAudience } from "./visibility.ts";
+import { meetingEvents } from "./visibility.ts";
 
 export type MeetingDocument = {
   /** The platform's name for the document, so it is read once. */
@@ -27,18 +27,17 @@ export type MeetingArrival = {
   participants: (s.MeetingParticipant & { slackUserId?: string })[];
   private?: boolean;
   /**
-   * The platform could not say whether the meeting is private (a calendar or
-   * space lookup failed). Nothing widens on such a look, and a meeting seen
-   * only this way stays with its organizer.
+   * The platform could not say whether the meeting is private (a calendar
+   * lookup failed): the private-meeting rule applies until a full look.
    */
-  unknownVisibility?: boolean;
-  /** The organizer's email, who sees a meeting of unknown visibility. */
-  organizer?: string;
+  privacyUnknown?: boolean;
   /**
-   * Only the participants may see it whatever their number: a Slack DM or
-   * private channel, or a participant lookup that failed for someone.
+   * Who organised, started or shared it. If they use Zack the meeting is
+   * theirs; otherwise it belongs to the participant who joined Zack first.
    */
-  restricted?: boolean;
+  organizer?: { email?: string; slackUserId?: string };
+  /** Added by hand: the meeting is this person's (meeting.add). */
+  owner?: string;
   /**
    * The connection generation (its connectedAt) the importer read with. An
    * arrival from a connection that was since disconnected or replaced is
@@ -57,25 +56,20 @@ export type MeetingEnv = Pick<
 
 type Meeting = typeof s.meeting.$inferSelect;
 
-/** Writes a meeting and keeps its audience in step with state and people. */
+/** Writes a meeting; its history is for whoever may see it. */
 export async function saveMeeting(
   ctx: RunContext,
   meeting: Meeting | undefined,
   fields: Partial<typeof s.meeting.$inferInsert>,
 ) {
-  const merged = { ...(meeting ?? { meta: {}, participants: [] }), ...fields };
-  const audience = await meetingAudience(ctx.db, {
-    state: merged.state ?? "waiting",
-    restricted: merged.restricted ?? false,
-    participants: merged.participants ?? [],
-    meta: merged.meta ?? {},
-  });
-  return meeting
-    ? ctx.audit.update("meeting", meeting, { ...fields, audience })
-    : ctx.audit.insert("meeting", {
-        ...(fields as typeof s.meeting.$inferInsert),
-        audience,
-      });
+  const saved = meeting
+    ? await ctx.audit.update("meeting", meeting, fields)
+    : await ctx.audit.insert(
+        "meeting",
+        fields as typeof s.meeting.$inferInsert,
+      );
+  ctx.audit.restrictTo(meetingEvents(saved));
+  return saved;
 }
 /**
  * How long a meeting waits for a document the platform still announces as
@@ -200,6 +194,36 @@ export async function resolveParticipants(
   });
 }
 
+/**
+ * Whose meeting it is: the organizer, starter or sharer if they use Zack,
+ * otherwise the participant who joined Zack first (the oldest active
+ * account; ties by ID). Nobody who uses Zack: nobody's, and not stored.
+ */
+async function ownerOf(
+  db: Db,
+  arrival: MeetingArrival,
+  participants: Awaited<ReturnType<typeof resolveParticipants>>,
+) {
+  if (arrival.owner) return arrival.owner;
+  if (arrival.organizer?.email || arrival.organizer?.slackUserId) {
+    const [organizer] = await resolveParticipants(db, [
+      { name: "", ...arrival.organizer },
+    ]);
+    if (organizer?.actorId) return organizer.actorId;
+  }
+  const ids = participants.flatMap((person) =>
+    person.actorId ? [person.actorId] : [],
+  );
+  if (!ids.length) return undefined;
+  const [first] = await db
+    .select({ id: s.actor.id })
+    .from(s.actor)
+    .where(inArray(s.actor.id, ids))
+    .orderBy(asc(s.actor.createdAt), asc(s.actor.id))
+    .limit(1);
+  return first?.id;
+}
+
 function sourceText(meeting: Meeting, sections: string[]) {
   const date = new Intl.DateTimeFormat("de-DE", {
     dateStyle: "medium",
@@ -218,9 +242,7 @@ function section(document: MeetingDocument & { revised?: boolean }) {
   return `## ${document.kind === "transcript" ? "Transkript" : "Notizen"}${document.revised ? " (überarbeitet)" : ""}\n${document.text.trim()}`;
 }
 
-/** Shorter texts ("Keine Notizen.") match too easily to merge two meetings. */
-const minMatchLength = 200;
-/** Identifies a document's text, so a revision is read and a copy is not. */
+/** Identifies a document's text, so a revision is read and a re-send is not. */
 export const textHash = (text: string) =>
   createHash("sha256").update(text.trim()).digest("hex").slice(0, 32);
 
@@ -272,72 +294,42 @@ export async function arriveIn(
     .for("update");
   // A deleted meeting stays deleted: its tombstone blocks a re-import.
   if (existing?.meta.deletedAt) return existing;
+  const owner =
+    existing?.ownerId ?? (await ownerOf(ctx.db, arrival, participants));
+  if (!owner) return undefined;
+  ctx.audit.restrictTo(existing ? meetingEvents(existing) : [owner]);
   const hashes = new Map(
     arrival.documents
       .filter((document) => document.text.trim())
       .map((document) => [document.name, textHash(document.text)]),
   );
-  // Across platforms only a long identical text counts as the same meeting.
-  const matchable = new Set(
-    arrival.documents
-      .filter((document) => document.text.trim().length >= minMatchLength)
-      .map((document) => hashes.get(document.name)),
-  );
   // The same document reached through another door (a channel huddle's
-  // canvas shared again in a DM) belongs to the meeting that read it: the
-  // same platform name, or exactly the same text from any platform. Two
-  // cards for one meeting are the smaller harm than one card for two, so
-  // nothing looser than identical text merges across platforms.
+  // canvas shared again in a DM) belongs to the meeting that read it, when
+  // that meeting is the same person's. Someone else's: this door does
+  // nothing and learns nothing. Text alone never merges two meetings, and a
+  // pasted meeting is always its own.
   const names = arrival.documents.map((document) => document.name);
-  // A pasted meeting is always its own: its author may not see the other.
   const others =
-    arrival.provider !== "upload" && (names.length || matchable.size)
+    arrival.provider !== "upload" && names.length
       ? await ctx.db
           .select()
           .from(s.meeting)
           .where(
             and(
-              or(
-                names.length
-                  ? and(
-                      eq(s.meeting.provider, arrival.provider),
-                      sql`${s.meeting.documents} ?| array[${sql.join(
-                        names.map((name) => sql`${name}`),
-                        sql`, `,
-                      )}]::text[]`,
-                    )
-                  : undefined,
-                matchable.size
-                  ? and(
-                      ne(s.meeting.provider, arrival.provider),
-                      sql`exists (select 1 from jsonb_each(${s.meeting.documents}) d where d.value->>'hash' in (${sql.join(
-                        [...matchable].map((hash) => sql`${hash}`),
-                        sql`, `,
-                      )}))`,
-                    )
-                  : undefined,
-              ),
+              eq(s.meeting.provider, arrival.provider),
+              sql`${s.meeting.documents} ?| array[${sql.join(
+                names.map((name) => sql`${name}`),
+                sql`, `,
+              )}]::text[]`,
               existing ? ne(s.meeting.id, existing.id) : undefined,
             ),
           )
       : [];
-  const hashTaken = (other: Meeting, name: string) =>
-    other.provider !== arrival.provider &&
-    matchable.has(hashes.get(name)) &&
-    Object.values(other.documents).some(
-      (document) => document.hash && document.hash === hashes.get(name),
-    );
   const taken = new Set(
-    names.filter((name) =>
-      others.some(
-        (other) =>
-          (other.provider === arrival.provider && other.documents[name]) ||
-          hashTaken(other, name),
-      ),
-    ),
+    names.filter((name) => others.some((other) => other.documents[name])),
   );
   if (!existing && others[0] && names.every((name) => taken.has(name)))
-    return others[0];
+    return others[0].ownerId === owner ? others[0] : undefined;
 
   let seriesId = existing?.seriesId ?? null;
   if (arrival.series && !seriesId) {
@@ -348,6 +340,7 @@ export async function arriveIn(
         and(
           eq(s.meetingSeries.provider, arrival.provider),
           eq(s.meetingSeries.key, arrival.series.key),
+          eq(s.meetingSeries.ownerId, owner),
         ),
       );
     seriesId = (
@@ -355,6 +348,7 @@ export async function arriveIn(
       (await ctx.audit.insert("meeting_series", {
         provider: arrival.provider,
         key: arrival.series.key,
+        ownerId: owner,
         title: arrival.series.title.slice(0, 200),
       }))
     ).id;
@@ -362,39 +356,13 @@ export async function arriveIn(
   const people = participants.length
     ? participants
     : (existing?.participants ?? []);
-  const internal = people.filter((person) => !person.external);
   const external = people.some((person) => person.external);
-  // An incomplete look keeps what an earlier complete look found, and never
-  // widens: a meeting first seen this way stays with its organizer.
-  const unknown = !!arrival.unknownVisibility;
-  const isPrivate = unknown ? (existing?.private ?? false) : !!arrival.private;
-  const restricted =
-    !!arrival.restricted ||
-    isPrivate ||
-    (people.length === 2 && internal.length === 2) ||
-    (unknown && (existing?.restricted ?? true));
+  // A look that could not say keeps what a full look found, else counts the
+  // meeting as private: the private-meeting rule decides.
+  const isPrivate = arrival.privacyUnknown
+    ? (existing?.private ?? true)
+    : !!arrival.private;
   const meta: Record<string, unknown> = { ...existing?.meta, ...arrival.meta };
-  if (unknown && (!existing || existing.meta.visibility === "unknown")) {
-    meta.visibility = "unknown";
-    const [organizer] = arrival.organizer
-      ? await ctx.db
-          .select({ id: s.actor.id })
-          .from(s.actor)
-          .leftJoin(s.user, eq(s.user.id, s.actor.userId))
-          .where(
-            and(
-              eq(s.actor.kind, "human"),
-              isNull(s.actor.disabledAt),
-              sql`lower(coalesce(${s.user.email}, ${s.actor.inviteEmail})) = ${arrival.organizer.toLowerCase()}`,
-            ),
-          )
-      : [];
-    if (organizer) meta.organizerId = organizer.id;
-    else delete meta.organizerId;
-  } else {
-    delete meta.visibility;
-    delete meta.organizerId;
-  }
   const values = {
     title: arrival.title.slice(0, 200),
     startedAt: arrival.startedAt,
@@ -402,7 +370,6 @@ export async function arriveIn(
     participants: people,
     external,
     private: isPrivate,
-    restricted,
     pending: arrival.pending,
     seriesId,
     meta,
@@ -420,6 +387,7 @@ export async function arriveIn(
     : await saveMeeting(ctx, undefined, {
         provider: arrival.provider,
         externalId: arrival.externalId,
+        ownerId: owner,
         ...values,
       });
   const fresh = arrival.documents.flatMap((document) => {
@@ -520,14 +488,12 @@ export async function arriveIn(
 }
 
 async function askFirst(ctx: RunContext, meeting: Meeting) {
-  // The same people who may see the meeting while it waits.
-  for (const actorId of meeting.audience ?? [])
-    await ctx.audit.insert("inbox_item", {
-      actorId,
-      kind: "meeting",
-      meetingId: meeting.id,
-      title: meeting.title,
-    });
+  await ctx.audit.insert("inbox_item", {
+    actorId: meeting.ownerId,
+    kind: "meeting",
+    meetingId: meeting.id,
+    title: meeting.title,
+  });
 }
 
 /** Hands the meeting's source to the extraction worker. */
@@ -537,6 +503,7 @@ export async function startMeeting(
   source?: typeof s.source.$inferSelect,
 ) {
   if (!meeting.sourceId) return meeting;
+  ctx.audit.restrictTo(meetingEvents(meeting));
   const [current] = source
     ? [source]
     : await ctx.db

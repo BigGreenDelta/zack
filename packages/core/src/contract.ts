@@ -34,6 +34,6 @@ export type LiveEvent = {
   taskId?: string;
   accessChanged?: boolean;
   runId?: string;
-  /** Only these actors may receive the event (a restricted meeting). */
+  /** Only these actors may receive the event (fixed when it was written: a meeting's owner). */
   audience?: string[];
 };

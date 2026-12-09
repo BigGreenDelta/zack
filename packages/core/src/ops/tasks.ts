@@ -236,7 +236,8 @@ export async function createTask(
       playbookDocId?: string | null;
     },
   source?: {
-    id: string;
+    /** Absent for work the server confirms without a source to link (a meeting's hand-over). */
+    id?: string;
     draft: boolean;
     extractorId?: string;
     /** No inbox card or push per task: a meeting card covers them all. */

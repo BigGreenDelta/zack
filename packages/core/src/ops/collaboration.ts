@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { areaReviewAction } from "../area-definitions.ts";
@@ -13,7 +13,7 @@ import {
   inboxCards,
   inboxRowRole,
 } from "../inbox-cards.ts";
-import { meetingVisible } from "../meetings/visibility.ts";
+import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
@@ -71,9 +71,10 @@ const commentList = defineOp({
   async handler(ctx, { id, author, limit }) {
     const task = await getTask(ctx, id);
     const person = author ? await getActor(ctx, author, false) : undefined;
-    return ctx.db
+    const rows = await ctx.db
       .select({
         ...commentFields,
+        fromMeeting: s.comment.fromMeeting,
         author: s.actor.handle,
         authorName: s.actor.name,
         authorRemovedAt: s.actor.removedAt,
@@ -89,6 +90,11 @@ const commentList = defineOp({
       )
       .orderBy(desc(s.comment.createdAt))
       .limit(limit ?? 100);
+    // A note accepted from a meeting is what people said: reference data.
+    return rows.map(
+      ({ fromMeeting, ...row }): typeof row & { reference?: string } =>
+        fromMeeting ? { ...row, reference: meetingReference } : row,
+    );
   },
 });
 const commentFields = {
@@ -325,8 +331,8 @@ export async function listInbox(
       ideaId: s.inboxItem.ideaId,
       meetingId: s.inboxItem.meetingId,
       meetingState: s.meeting.state,
-      // Your open proposals and the unassigned ones: what the card decides.
-      meetingProposals: sql<number>`(select count(*)::int from ${s.meetingProposal} mp where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open' and (mp."assignee_id" = ${ctx.actor.id} or mp."assignee_id" is null))`,
+      // The open proposals: what the owner's card decides.
+      meetingProposals: sql<number>`(select count(*)::int from ${s.meetingProposal} mp where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open')`,
       calendarEventId: s.inboxItem.calendarEventId,
       idea: s.idea.num,
       ideaStage: s.idea.stage,
@@ -392,7 +398,10 @@ export async function listInbox(
         visibleInboxItems(true),
         visibleInboxAreas(await readAreas(ctx.db)),
         // A card about a meeting this person may no longer see is gone.
-        meetingVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        or(
+          isNull(s.meeting.id),
+          meetingVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        ),
         includeAllKinds
           ? undefined
           : inArray(s.inboxItem.kind, defaultInboxKinds),
