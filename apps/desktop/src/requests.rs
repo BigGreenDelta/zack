@@ -163,6 +163,21 @@ pub struct Handoff {
     pub returned_at: Option<String>,
     /// Who gave it back, last one last.
     pub returned_by: Vec<String>,
+    /// The replies between asker, receiver and their owners, oldest first.
+    pub thread: Vec<HandoffTurn>,
+}
+
+/// One reply in a hand-over's thread.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct HandoffTurn {
+    pub by: String,
+    pub at: String,
+    pub text: String,
+    /// `asker`, `receiver` or `owner`.
+    pub side: String,
+    /// This reply settled the hand-over.
+    pub r#final: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

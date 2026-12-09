@@ -6,6 +6,7 @@ import { AutonomyLabel } from "../agents/Autonomy";
 import { errorText, op, opQuery } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
+import { HandoffThread } from "./HandoffThread";
 
 const date = new Intl.DateTimeFormat("de-DE", {
   dateStyle: "short",
@@ -191,7 +192,12 @@ export function HandoffLog() {
                   {row.question.withdrawal.reason}
                 </p>
               )}
-              {row.answer && <p>{row.answer}</p>}
+              {row.handoff?.thread?.length ? (
+                <HandoffThread turns={row.handoff.thread} />
+              ) : null}
+              {row.answer && !row.handoff?.thread?.at(-1)?.final && (
+                <p>{row.answer}</p>
+              )}
               {row.evidence && (
                 <p className="text-meta text-text-2">{row.evidence}</p>
               )}
