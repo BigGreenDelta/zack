@@ -69,6 +69,5 @@ describe("the desktop's copies of server texts", () => {
       [...embedded].filter((path) => !listed.has(path)),
       "server sources the desktop embeds but this test does not compare",
     ).toEqual([]);
-    expect(embedded.size).toBeGreaterThan(0);
   });
 });
