@@ -139,7 +139,9 @@ beforeAll(async () => {
     keyUrls.push(keys.url ?? "");
     expect(keys.url).toBe(`${origin}/inbox?r=${card}`);
     expect(keys.items[0].card).toBe(keys.url);
-    expect(keys.summary).toContain(`The card: ${origin}/inbox?r=${card}`);
+    expect(keys.summary).toContain(
+      `Pass on the card link: ${origin}/inbox?r=${card}`,
+    );
   }
 
   // 4. Two approvals Robin already answered.
