@@ -365,17 +365,46 @@ pub fn stapel(mock: &mut Mock) {
         action_id: slug.into(),
         resolved,
         resolution: resolved.then(|| "applied".into()),
+        correction: None,
     };
+    // Tonight's source check: a correction shown in full, then the hints that ask nothing.
+    let mut correction = line("d-0", "doc_suggestion", "„Preisliste 2026“ laut Angebot Q1 korrigieren?", "preisliste-2026", false);
+    correction.action_id = "sug-korrektur".into();
+    correction.correction = Some(crate::api::Correction {
+        passage: "Der Workshop-Tag kostet 1.200 Euro, Material inklusive.".into(),
+        replacement: "Der Workshop-Tag kostet 1.350 Euro; Material wird getrennt berechnet.".into(),
+        label: "Angebot Q1".into(),
+        quote: "Tagessatz Workshop: 1.350 EUR netto. Materialkosten werden nach Aufwand abgerechnet.".into(),
+    });
+    // A correction whose source says a lot: too long to read whole on the stack.
+    let mut long = line("d-8", "doc_suggestion", "„Verleih-Bedingungen“ laut Rahmenvertrag Werkstattverbund korrigieren?", "verleih-bedingungen", false);
+    long.action_id = "sug-lang".into();
+    long.correction = Some(crate::api::Correction {
+        passage: "Geräte werden für höchstens drei Tage verliehen; die Kaution beträgt 50 Euro je Gerät und wird bei Rückgabe bar erstattet.".into(),
+        replacement: "Geräte werden für höchstens fünf Werktage verliehen; die Kaution beträgt 80 Euro je Gerät und wird nach der Prüfung auf das Konto des Mitglieds überwiesen.".into(),
+        label: "Rahmenvertrag Werkstattverbund".into(),
+        quote: "§ 4 Leihfrist und Kaution. Mitglieder dürfen Geräte des Verbunds für höchstens fünf Werktage ausleihen. Für jedes Gerät wird eine Kaution von 80 Euro erhoben. Die Kaution wird nach Rückgabe und Prüfung des Geräts innerhalb von zehn Tagen auf das hinterlegte Konto des Mitglieds überwiesen. Barauszahlungen sind ab dem 1. Januar nicht mehr vorgesehen. Bei Schäden wird die Kaution mit den Reparaturkosten verrechnet; übersteigen diese die Kaution, stellt der Verbund den Rest in Rechnung.".into(),
+    });
+    let unbacked = line("d-6", "fact_flag", "Nicht belegt in „Raumplan“: Der große Raum fasst 40 Personen.", "raumplan", false);
+    let mut twins = line("d-7", "task_duplicates", "Sehen gleich aus: Z-380 und Z-381 („Belege vom Workshop ablegen“).", "Z-380", false);
+    twins.action_id = "tasks:380-381".into();
+    let mut more = line("more", "more", "Und 3 weitere Punkte – sie kommen in den nächsten Tagen.", "", false);
+    more.action_id = "more".into();
     let mut digest = row("in-d1".into(), InboxKind::MemoryDigest, None, "claude-robin", ago(240));
     digest.kind_name = "memory_digest".into();
     digest.digest = Some(Digest {
         day: Some(chrono::Local::now().format("%Y-%m-%d").to_string()),
         lines: vec![
-            line("d-1", "doc_suggestion", "Neuer Stand für „Workshop-Ablauf“ von @claude-robin übernehmen?", "workshop-ablauf", false),
+            correction,
+            long,
+            unbacked,
+            line("d-1", "doc_suggestion", "Neuer Stand für „Farnquadrat-Handbuch“ von @claude-robin übernehmen?", "farnquadrat-handbuch", false),
             line("d-2", "doc_draft", "Entwurf „Angebotsvorlage“ von @claude-robin freigeben?", "angebotsvorlage", false),
             line("d-3", "stale_doc", "Stimmt „Preisliste 2026“ noch?", "preisliste-2026", false),
             line("d-4", "dormant_project", "Lichtpunkt ruht seit drei Wochen. Aufwecken?", "lichtpunkt", false),
             line("d-5", "doc_suggestion", "Neuer Stand für „Raumplan“ übernommen", "raumplan", true),
+            twins,
+            more,
         ],
         summary: None,
     });
@@ -385,6 +414,17 @@ pub fn stapel(mock: &mut Mock) {
     assigned.status = Status::Todo;
     mock.data.tasks.push(assigned.clone());
     mock.data.inbox.push(row("in-380".into(), InboxKind::Assigned, Some(assigned), "claude-robin", ago(50)));
+    // The own agent changed one of Robin's pages; applied at once, one step to take it back.
+    let mut change = row("in-c1".into(), InboxKind::DocChange, None, "claude-robin", ago(30));
+    change.kind_name = "doc_change".into();
+    change.title = Some("@claude-robin hat „Workshop-Ablauf“ geändert".into());
+    change.patch = Some(json!({
+        "doc": "workshop-ablauf", "docTitle": "Workshop-Ablauf", "agent": "claude-robin",
+        "source": "eigene Seite", "fields": ["standMd"], "eventId": "ev-change-1",
+        "before": "Start um 9 Uhr, Mittag um 12 Uhr.",
+        "after": "Start um 9:30 Uhr, Mittag um 12:30 Uhr, Abschluss um 16 Uhr.",
+    }));
+    mock.data.inbox.push(change);
     let mut ended = row("in-e1".into(), InboxKind::KeyEnded, None, "scout-robin", ago(100));
     ended.kind_name = "key_ended".into();
     ended.title = Some("Zugriff von @scout-robin auf LANTERN_TEST_TOKEN aus „lantern-test“ beendet".into());

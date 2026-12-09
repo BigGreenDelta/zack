@@ -64,7 +64,7 @@ fn role(row: &InboxItem, data: &Snapshot) -> Role {
                 return Role::Record;
             }
             // Only "Gesehen" left (a finished prompt, a hand-over for someone else): a record.
-            let (options, fields) = requests::item_choices(row, &data.me.id, &[], &[]);
+            let (options, fields) = requests::item_choices(row, &data.me.id, &[], &[], data.me.autonomy_preset.as_deref() != Some("approval"));
             record(fields.is_empty() && options.len() == 1 && options[0].label == "Gesehen")
         }
         _ if row.task.is_none() => Role::Record,

@@ -2,8 +2,90 @@ use super::*;
 use crate::{
     Panel, Pick, Picker, Submitted,
     api::{Edit, Page, Status, Task},
-    task_detail::{Run, TextField, Write},
+    task_detail::{Run, STAND_FIELDS, TextField, Write},
 };
+
+fn stand_lines(stand: &crate::api::Stand) -> [&str; 5] {
+    [&stand.goal, &stand.done, &stand.next, &stand.where_, &stand.open]
+}
+
+fn edit_stand(state: &mut State, tx: &mut Tx) {
+    if let Some(panel) = &mut state.panel {
+        let lines = panel.task.stand.as_ref().map(stand_lines).unwrap_or_default();
+        panel.extra.stand = Some(crate::task_detail::Editor::new(lines.map(TextEdit::new)));
+        panel.extra.detail_error = None;
+        tx.focus("stand-goal", true);
+        tx.scroll_into_view("stand-goal");
+    }
+}
+
+fn save_stand(state: &mut State, tx: &mut Tx) {
+    let Some(panel) = &state.panel else { return };
+    let Some(editor) = &panel.extra.stand else { return };
+    let values = editor.value.each_ref().map(|line| line.text.trim().to_owned());
+    if values.iter().any(String::is_empty) {
+        return;
+    }
+    let num = panel.task.num;
+    state.submit(
+        Edit::Panel(Write::Stand(num, values)),
+        Submitted::PanelEdit(num, crate::task_detail::Revision::Stand(editor.id())),
+        tx,
+    );
+}
+
+pub fn has_stand(task: &Task) -> bool {
+    task.stand.is_some() || task.clarifications.as_ref().is_some_and(|lines| !lines.is_empty())
+}
+
+pub fn stand(state: &State, panel: &Panel) -> El {
+    let task = &panel.task;
+    let has_stand = has_stand(task);
+    let mut group = col().key("task-stand").w_full().gap(8.0);
+    if let Some(editor) = &panel.extra.stand {
+        group = group.child(label(if has_stand { "Stand" } else { "Stand festhalten" }, STRONG, text_1()));
+        for (index, (key, caption, hint)) in STAND_FIELDS.into_iter().enumerate() {
+            group = group.child(label(caption, META, text_2())).child(
+                row().w_full().center_y().gap(6.0).child(
+                input(&editor.value[index], &format!("stand-{key}"), caption, hint).grow(1.0).min_w(0.0)
+                    .max_len(crate::text_limits::STAND_LINE)
+                    .disabled(state.pending.is_some())
+                    .on_edit(move |state: &mut State| &mut state.panel.as_mut().unwrap().extra.stand.as_mut().unwrap().value[index])
+                    .on_submit(save_stand),
+                ).children(super::mic(state, crate::dictate::Spot::Stand(index, editor.id()))),
+            );
+        }
+        let save = ghost("stand-save", "Stand speichern", None, save_stand).disabled(
+            state.pending.is_some() || editor.value.iter().any(|line| line.text.trim().is_empty()),
+        );
+        return group.child(row().gap(8.0).flex_wrap().child(save).child(
+            ghost("stand-cancel", "Abbrechen", None, |state, tx| {
+                if let Some(panel) = &mut state.panel {
+                    panel.extra.stand = None;
+                    panel.extra.detail_error = None;
+                }
+                tx.focus("stand-edit", true);
+            }),
+        ));
+    }
+    if !has_stand {
+        return group.child(ghost("stand-edit", "Stand festhalten", None, edit_stand)
+            .help("Wo steht das, für wen weitermacht"));
+    }
+    let taken = task.stand.as_ref().is_some_and(|stand| stand.current && stand.taken_over_at.is_some());
+    group = group.child(row().w_full().gap(8.0).flex_wrap()
+        .child(label(if taken { "Stand · übernommen" } else { "Stand" }, STRONG, text_1()).grow(1.0))
+        .child(ghost("stand-edit", "Überarbeiten", None, edit_stand)));
+    if let Some(stand) = &task.stand {
+        for ((_, caption, _), value) in STAND_FIELDS.into_iter().zip(stand_lines(stand)) {
+            group = group.child(label(format!("{caption} · {value}"), BODY, text_2()).wrap());
+        }
+    }
+    for line in task.clarifications.iter().flatten() {
+        group = group.child(label(format!("{} · {}", line.question, line.answer), META, text_2()).wrap());
+    }
+    group
+}
 
 pub fn editor(state: &State, panel: &Panel, field: TextField) -> El {
     let (caption, value, style) = match field {

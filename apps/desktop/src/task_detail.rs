@@ -8,6 +8,14 @@ use serde_json::{Value, json};
 
 const RUN_WAKE: WakeKey = WakeKey::new(5);
 
+pub(crate) const STAND_FIELDS: [(&str, &str, &str); 5] = [
+    ("goal", "Ziel", "Wozu das Ganze?"),
+    ("done", "Erledigt", "Was ist schon fertig?"),
+    ("next", "Nächster Schritt", "Was kommt als Nächstes?"),
+    ("where", "Ablage", "Wo liegt es? Link oder Ordner"),
+    ("open", "Offen", "Was ist noch unklar?"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextField {
     Title,
@@ -45,6 +53,7 @@ pub struct Extra {
     pub inline: Option<Inline>,
     pub menu: bool,
     pub answers: Option<Editor<Vec<TextEdit>>>,
+    pub stand: Option<Editor<[TextEdit; 5]>>,
     pub due: Option<Editor<TextEdit>>,
     /// The date field sets the planned day (`todo.plan`), not the due date.
     pub due_plan: bool,
@@ -86,6 +95,7 @@ pub(crate) enum Revision {
         saved: String,
     },
     Answers(DraftId, Vec<String>),
+    Stand(DraftId),
     Due(DraftId, String),
     Link(DraftId, String, bool),
 }
@@ -110,6 +120,11 @@ impl Revision {
                         }
                         draft.original = saved;
                     }
+                }
+            }
+            Self::Stand(id) => {
+                if extra.stand.take_if(|draft| draft.id == id).is_some() {
+                    extra.detail_error = None;
                 }
             }
             Self::Answers(id, text) => {
@@ -144,6 +159,7 @@ pub struct LinkSearch {
 #[derive(Clone, Debug)]
 pub enum Write {
     Update(u32, Value),
+    Stand(u32, [String; 5]),
     Link {
         task: u32,
         other: u32,
@@ -163,6 +179,10 @@ pub enum Write {
 impl Write {
     pub fn payload(self) -> (&'static str, Value) {
         match self {
+            Self::Stand(num, [goal, done, next, where_, open]) => (
+                "task.stand",
+                json!({ "id": num, "goal": goal, "done": done, "next": next, "where": where_, "open": open }),
+            ),
             Self::Update(num, mut patch) => {
                 patch["id"] = json!(num);
                 ("task.update", patch)

@@ -33,3 +33,6 @@ pub const METRIC_LABEL: usize = 60;
 /// The two caps `textLimits` sets for a person too: an idea's title and its short pitch.
 pub const IDEA_TITLE: usize = 140;
 pub const IDEA_SHORT: usize = 600;
+
+pub const STAND_LINE: usize = 300;
+pub const AGENT_PROFILE: usize = 200;

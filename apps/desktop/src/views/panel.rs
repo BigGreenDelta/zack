@@ -53,6 +53,10 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .child(super::task_detail::editor(state, panel, TextField::Body))
         .children(super::task_detail::more(state, panel))
         .children(super::task_detail::forms(state, panel));
+    let stand_active = super::task_detail::has_stand(task) || panel.extra.stand.is_some();
+    if stand_active {
+        body = body.child(super::task_detail::stand(state, panel));
+    }
     body = body.children(super::memo::detail(state, task));
     if let Some(blocker) = &task.blocker {
         let unblock = task.clone();
@@ -79,6 +83,9 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     body = body.children(state.area_on("runner").then(|| super::task_detail::run_section(state, panel.extra.runs.as_ref(), false)).flatten())
         .child(comments(state, panel))
         .child(super::task_detail::history(state, panel));
+    if !stand_active && !matches!(task.status, Status::Draft | Status::Trash) {
+        body = body.child(super::task_detail::stand(state, panel));
+    }
     // In the sheet's content column; Enter sends, Shift+Enter breaks the line.
     let footer = row()
         .w_full()
