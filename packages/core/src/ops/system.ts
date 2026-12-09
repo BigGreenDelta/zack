@@ -1061,27 +1061,42 @@ const historyList = defineOp({
       .limit(limit ?? 100);
     const money = areas.time && (await isTimeOwner(ctx));
     const facts = await keyFacts(ctx.db, rows);
-    return rows.map(({ before, after, changes: _changes, ...row }, i) => ({
-      ...row,
-      // Key events name what happened; none of them can be undone here.
-      ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
-      ...((row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
-      (row.entity === "actor" &&
-        row.op === "language.set" &&
-        row.entityId !== ctx.actor.id)
-        ? { undoable: false }
-        : {}),
-      before: publicSnapshot(
-        visibleRecordFields(areas, row.entity, before),
-        money,
-        row.entity,
-      ),
-      after: publicSnapshot(
-        visibleRecordFields(areas, row.entity, after),
-        money,
-        row.entity,
-      ),
-    }));
+    return rows.map(({ before, after, changes: _changes, ...row }, i) => {
+      const stand = after?.stand as s.Stand | undefined;
+      // The assignment inherits the agent's Stand. Match its previous assignee
+      // as well, so passing on an already inherited Stand adds no attribution.
+      const delegated =
+        stand?.by === row.actorId &&
+        ((row.op === "task.stand" && stand.current) ||
+          (row.op === "task.assign" &&
+            (before?.stand as s.Stand | undefined)?.current &&
+            stand.forOwnerId === before?.assigneeId));
+      return {
+        ...row,
+        ...(delegated && stand.forOwnerId
+          ? { forOwnerId: stand.forOwnerId }
+          : {}),
+        // Key events name what happened; none of them can be undone here.
+        ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
+        ...((row.entity === "workspace_settings" &&
+          ctx.actor.role !== "owner") ||
+        (row.entity === "actor" &&
+          row.op === "language.set" &&
+          row.entityId !== ctx.actor.id)
+          ? { undoable: false }
+          : {}),
+        before: publicSnapshot(
+          visibleRecordFields(areas, row.entity, before),
+          money,
+          row.entity,
+        ),
+        after: publicSnapshot(
+          visibleRecordFields(areas, row.entity, after),
+          money,
+          row.entity,
+        ),
+      };
+    });
   },
 });
 

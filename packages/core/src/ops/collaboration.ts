@@ -291,9 +291,11 @@ export async function listInbox(
   // Blocker: someone waits for this person. Record: an agent noted its
   // own work; nobody waits, it is listed after the blockers.
   const role = inboxRoleSql(s.inboxItem, s.task, creator, assignee);
+  const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
+  const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
   const fromKind = sql<
     "human" | "agent" | null
-  >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assignmentOwner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
   const rows = await ctx.db
     .select({
       id: s.inboxItem.id,
@@ -318,8 +320,9 @@ export async function listInbox(
       blocker: s.task.blocker,
       from: sql<
         string | null
-      >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
+      >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${assignmentOwner.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
       fromKind,
+      assignmentAgent: assignmentAgent.handle,
       project: s.project.slug,
       weight: s.task.weight,
       priority: s.task.priority,
@@ -386,6 +389,14 @@ export async function listInbox(
     .leftJoin(
       portfolioAuthor,
       eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
+    )
+    .leftJoin(
+      assignmentOwner,
+      sql`${assignmentOwner.id}::text = ${s.inboxItem.meta}->>'assignmentOwnerId'`,
+    )
+    .leftJoin(
+      assignmentAgent,
+      sql`${assignmentAgent.id}::text = ${s.inboxItem.meta}->>'assignmentAgentId'`,
     )
     .leftJoin(creator, eq(creator.id, s.task.creatorId))
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))

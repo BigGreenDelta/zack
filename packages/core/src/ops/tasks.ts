@@ -80,7 +80,12 @@ import {
   type Who,
 } from "./records.ts";
 import { closeTaskRequests } from "./requests.ts";
-import { inheritedStand, requireStand, taskStand } from "./task-stand.ts";
+import {
+  inheritedStand,
+  ownerAssignee,
+  requireStand,
+  taskStand,
+} from "./task-stand.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
   "todo",
@@ -329,7 +334,9 @@ export async function createTask(
   });
   if (initial === "draft") {
     const recipient = await draftWaitsFor(ctx, task, source);
-    await notify(ctx, task, "draft", recipient, undefined, source?.extractorId);
+    await notify(ctx, task, "draft", recipient, undefined, {
+      initiatorId: source?.extractorId,
+    });
   } else {
     await notifyAssignment(ctx, task);
   }
@@ -582,11 +589,19 @@ async function ownsRecord(ctx: RunContext, task: Task) {
   return taskIsRecord(ctx.db, task);
 }
 
-async function notifyAssignment(ctx: RunContext, task: Task) {
-  if (task.assigneeId !== ctx.actor.id)
-    await notify(ctx, task, "assigned", task.assigneeId);
+async function notifyAssignment(
+  ctx: RunContext,
+  task: Task,
+  forOwnerId?: string,
+) {
+  if (task.assigneeId !== (forOwnerId ?? ctx.actor.id))
+    await notify(ctx, task, "assigned", task.assigneeId, undefined, {
+      forOwnerId,
+    });
   if (task.options?.length && !task.answer)
-    await notify(ctx, task, "answer", task.assigneeId);
+    await notify(ctx, task, "answer", task.assigneeId, undefined, {
+      forOwnerId,
+    });
 }
 
 const assignee = alias(s.actor, "assignee");
@@ -1542,7 +1557,7 @@ const release = defineOp({
 });
 export const assignTask = defineOp({
   name: "task.assign",
-  summary: "Assign or unassign a task.",
+  summary: "Assign or unassign. Agents hand off after Stand.",
   kind: "write",
   positional: ["id", "assignee"],
   input: z.strictObject({ id, assignee: actorRef.nullable() }),
@@ -1559,6 +1574,7 @@ export const assignTask = defineOp({
       validation("Nur Menschen können große Aufgaben von der Pinnwand nehmen.");
     const assigneeId = person?.id ?? null;
     if (task.assigneeId === assigneeId) return task;
+    const forOwnerId = ownerAssignee(ctx, task);
     const role = await moveDraft(ctx, task, {
       status: task.status,
       sourceId: task.sourceId,
@@ -1584,10 +1600,15 @@ export const assignTask = defineOp({
     for (const kind of ["assigned", "answer", "draft"] as const)
       await clearTaskInbox(ctx, task, kind, "reassigned");
     await transferExpiryCards(ctx, changed);
-    if (task.status === "draft")
-      await notify(ctx, changed, "draft", await draftRecipient(ctx, changed));
-    else if (!["done", "trash"].includes(task.status))
-      await notifyAssignment(ctx, changed);
+    if (task.status === "draft") {
+      const recipient = await draftRecipient(ctx, changed);
+      if (!forOwnerId || recipient !== forOwnerId)
+        await notify(ctx, changed, "draft", recipient, undefined, {
+          forOwnerId,
+        });
+    } else if (!["done", "trash"].includes(task.status)) {
+      await notifyAssignment(ctx, changed, forOwnerId);
+    }
     return changed;
   },
 });

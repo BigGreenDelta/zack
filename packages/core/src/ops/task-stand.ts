@@ -25,17 +25,34 @@ const stand = z.strictObject({
   ),
 });
 
+/** Agent ownership is set by the human-only agent and connection operations. */
+export function ownerAssignee(ctx: OpContext, task: Task) {
+  const { actor } = ctx;
+  return actor.kind === "agent" &&
+    actor.ownerId &&
+    task.assigneeId === actor.ownerId &&
+    task.status !== "trash"
+    ? actor.ownerId
+    : undefined;
+}
+
 export const taskStand = defineOp({
   name: "task.stand",
   kind: "write",
-  summary:
-    "Replace the task’s current handover. Prior versions stay in history.",
+  summary: "Update Stand on tasks assigned to you or your owner.",
   positional: ["id"],
   input: stand,
   async handler(ctx, { id, ...notes }) {
     const task = await getTask(ctx, id);
-    if (ctx.actor.kind === "agent" && task.assigneeId !== ctx.actor.id)
-      forbidden("Only the assigned agent may update this task’s handover.");
+    const forOwnerId = ownerAssignee(ctx, task);
+    if (
+      ctx.actor.kind === "agent" &&
+      task.assigneeId !== ctx.actor.id &&
+      !forOwnerId
+    )
+      forbidden(
+        "Agents may update Stand for tasks assigned to them or their owner.",
+      );
     for (const note of Object.values(notes)) requestText(note);
     const [active] = await ctx.db
       .select({ id: agentRun.id })
@@ -61,6 +78,7 @@ export const taskStand = defineOp({
       ...(takenOverAt ? { takenOverAt, takenFrom } : {}),
       ...notes,
       by: ctx.actor.id,
+      ...(forOwnerId ? { forOwnerId } : {}),
       at: stamp(ctx),
       current: true,
       runId: active?.id ?? null,
@@ -79,6 +97,8 @@ export function requireStand(ctx: OpContext, task: Task, runId?: string) {
   if (
     !task.stand?.current ||
     task.stand.by !== ctx.actor.id ||
+    (task.stand.forOwnerId &&
+      task.stand.forOwnerId !== ownerAssignee(ctx, task)) ||
     (runId && task.stand.runId !== runId)
   )
     validation(
