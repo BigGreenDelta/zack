@@ -118,13 +118,19 @@ pub fn fields(state: &State) -> El {
     }
     fields = fields
         .child(
-            multiline(
-                &state.compose.body,
-                "composer-body",
-                "Details (optional)",
-                76.0,
-            )
-            .on_edit(|state: &mut State| &mut state.compose.body),
+            row().w_full().gap(6.0).items_start()
+                .child(
+                    multiline(
+                        &state.compose.body,
+                        "composer-body",
+                        "Details (optional)",
+                        76.0,
+                    )
+                    .on_edit(|state: &mut State| &mut state.compose.body)
+                    .grow(1.0)
+                    .min_w(0.0),
+                )
+                .children(mic(state, crate::dictate::Spot::ComposeBody)),
         )
         .child(chips);
     if state.compose.custom_due {
@@ -138,10 +144,10 @@ pub fn fields(state: &State) -> El {
                         &state.compose.due,
                         "compose-due-input",
                         "Fällig am",
-                        "JJJJ-MM-TT",
+                        crate::plan::DATE_HINT,
                     )
                     .grow(1.0)
-                    .max_len(10)
+                    .max_len(crate::plan::DATE_WORDS)
                     .on_edit(|state: &mut State| &mut state.compose.due)
                     .on_submit(State::apply_compose_due),
                 )
