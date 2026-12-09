@@ -741,7 +741,7 @@ fn run_details(state: &State, run: &Run) -> Vec<El> {
                 .gap(8.0)
                 .child(
                     input(value, &format!("run-answer-{id}"), "Antwort für diese Sitzung", "Antwort ohne Zugangsdaten")
-                        .max_len(500)
+                        .max_len(crate::text_limits::RUN_ANSWER)
                         .grow(1.0)
                         .on_edit(move |s: &mut State| {
                             let panel = s.panel.as_mut().unwrap();

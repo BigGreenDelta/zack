@@ -299,7 +299,7 @@ impl State {
             approve,
             agent: consent.agent.clone(),
             // An empty name takes the harness name on the server.
-            name: (consent.agent.is_none() && !name.is_empty()).then(|| name.chars().take(60).collect()),
+            name: (consent.agent.is_none() && !name.is_empty()).then(|| name.chars().take(crate::text_limits::CONNECTION_NAME).collect()),
             access: consent.access.clone(),
             days: consent.days,
         };
@@ -572,7 +572,6 @@ pub fn consent(state: &State) -> Option<El> {
             .child(line("Gib den Code oder den Link ein, den dein Agent dir geschickt hat."))
             .child(
                 input(&consent.code, "consent-code", "Code oder Link", "ABCD-EFGH")
-                    .max_len(4000)
                     .on_edit(|s: &mut State| &mut s.agents.connect.consent.as_mut().unwrap().code)
                     .on_submit(State::submit_code),
             )
@@ -671,7 +670,7 @@ pub fn consent(state: &State) -> Option<El> {
             if consent.agent.is_none() {
                 who = who.child(
                     input(&consent.name, "consent-name", "Name des Agents", &request.suggested_name)
-                        .max_len(60)
+                        .max_len(crate::text_limits::CONNECTION_NAME)
                         .on_edit(|s: &mut State| &mut s.agents.connect.consent.as_mut().unwrap().name),
                 );
             }

@@ -15,3 +15,5 @@ pub const TIME_DESCRIPTION: usize = 600;
 pub const TIME_REJECT_NOTE: usize = 600;
 pub const SOURCE_INSTRUCTION: usize = 4000;
 pub const FACT_SOURCE: usize = 200;
+pub const RUN_ANSWER: usize = 500;
+pub const CONNECTION_NAME: usize = 60;
