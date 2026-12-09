@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -30,6 +30,7 @@ import {
   repoRoot,
 } from "./executor.ts";
 import { executeHarness, resolveExecutable } from "./harness.ts";
+import { mkdir, writeFile } from "./home-fs.ts";
 import { streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";

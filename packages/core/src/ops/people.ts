@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { levelOf, requireAccess } from "../access.ts";
+import { ensureAgentPage } from "../agent-page.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
 import type { OpKind } from "../contract.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
@@ -210,6 +211,8 @@ export async function provisionActor(
       ],
       summary: "Provisioned a signed-in human.",
     });
+    // A new workspace starts with the page its team tells agents how it works in.
+    if (!first) await ensureAgentPage(tx, new Date(now));
     return {
       actor,
       events: [

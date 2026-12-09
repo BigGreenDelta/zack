@@ -1,16 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   applyEdits,
   type Edit,
@@ -23,6 +13,7 @@ import {
 } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { directory, saveJson } from "./client.ts";
+import { mkdir, rename, rm, writeFile } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
 import type { StandingIdentity } from "./standing-block.ts";
 
@@ -91,9 +82,6 @@ export async function saveConnectLedger(ledger: ConnectLedger | null) {
 }
 
 export async function withConnectLock<T>(callback: () => Promise<T>) {
-  const testHome = process.env.ZACK_TEST_HOME;
-  if (testHome && resolve(homedir()) !== resolve(testHome))
-    throw new Error("Zack test home differs from the process home.");
   const lock = join(directory, "connect-install.lock");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   try {

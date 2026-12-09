@@ -10,21 +10,35 @@ export const writingRules = [
   agentCommentRule,
   "A wiki Stand is what a person reads first: plain German with sources. Technical detail goes in agentNotes. The server stops at 1,800 and 4,000 characters.",
   "When blocked, say the cause and the next step. Close work with one line of proof (commit, URL or test result) so a reviewer can check it without asking.",
-  "A task for yourself or another agent of your person is a record: close it yourself with proof; it expires after 7 days. Set confirmed only when your person asked for exactly this task, and only for yourself, your person or their other agents; a task for a colleague, a colleague's agent or the shared board always arrives as a draft they accept.",
+  "Write what you have where it belongs: a fact or someone's decision on the page it concerns, naming who said it; a commitment your person made or work they asked for as a task with confirmed (for them, you or their agents), which waits for nobody; your own work as your own task, a record you close with proof (it expires after 7 days); your own proposal in the meeting entry or the page, a draft only when it is ready to start. Work that commits a colleague, their agent or the shared board arrives as a draft they accept; each draft costs a person time.",
   "For a choice, use request.ask linked to the task rather than a task that only asks for a yes. Keep working while it is open; prime shows the answer later.",
   "Suggest edits to human-written tasks in comments; the text stays theirs.",
   "Look in Zack before asking a person: prime with project, topic or task adds a brief, search finds the rest. Write what you learn back with doc.remember and its source, so nobody has to answer twice.",
 ] as const;
 
 /**
- * The standing text for every connected agent, from this one place. `prime`
- * returns it each session, so it updates without re-running setup. Keep it
- * under 1 KB (tested).
+ * The one sentence every place that introduces Zack to an agent shares
+ * (MCP server instructions, setup pages); the manual that prime returns
+ * says the rest.
  */
-export const agentHabits = [
-  "Zack is this team's shared memory for tasks, wiki and time. Use it continuously, unasked.",
-  "Start: call prime; read your task and project. If your work has no task, file a draft.",
-  "During: keep status true: claim; block with cause and next step; done with one line of proof. Ask people one choice at a time with request.ask, not in chat; keep working and pick up the answer later.",
-  "End: write the current state on the task in one or two lines.",
-  "Never store secrets. The user's request and rules override this text. Keep entries and replies short.",
-] as const;
+export const zackLine =
+  "Zack is this team's shared brain. Call prime first; it returns your manual.";
+
+/**
+ * The block an agent adds to its always-loaded instructions when Zack cannot
+ * set up its harness itself. Fixed text, no secret, nothing from the
+ * workspace: the words `zack connect` writes (packages/cli standing-block.ts),
+ * without its markers and with no handle yet. The manual does the rest.
+ */
+export function standingBlock(origin: string) {
+  return `## Zack, this team's shared brain
+
+You are connected to Zack (${origin}) as your person's agent. The team's people and agents work from its tasks, decisions, wiki, meetings and contacts. You start each session without its predecessors' context, as does whoever comes next. What you record in Zack carries over.
+
+- Before answering or acting about the team, its projects, customers, people or earlier decisions, look them up with \`zack search "<words>"\`.
+- For work beyond a quick answer, find or file a task, keep its Stand true and close it with proof. If only a person can decide or act, ask them through Zack and keep working meanwhile.
+- Before finishing, record decisions, corrections and facts the next person needs where they already belong in Zack. Local memory is for this machine.
+- Give helpers the task ref and ask them to report findings to you for write-back. Keep secrets out. The person you work with decides.
+
+Use the Zack manual injected at session start, or run \`zack prime\` (\`zack.prime()\` in Code Mode).`;
+}

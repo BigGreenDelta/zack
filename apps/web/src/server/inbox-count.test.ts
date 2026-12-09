@@ -306,9 +306,10 @@ it("counts a burst of drafts as one card on every surface", async () => {
   const before = waitingCards(
     await callOp(context(owner), "inbox.list", { includeAllKinds: true }),
   );
-  // An agent turns a meeting into twelve drafts for the owner within moments.
+  // An agent turns a meeting into ten drafts for the owner within moments,
+  // as many as one agent may keep waiting for one person (draftLimit).
   const burster = await agent("burster", colleague);
-  for (let n = 1; n <= 12; n++)
+  for (let n = 1; n <= 10; n++)
     await callOp(context(burster), "task.create", {
       title: `Aus dem Meeting ${n}`,
       assignee: owner.handle,
@@ -317,14 +318,14 @@ it("counts a burst of drafts as one card on every surface", async () => {
     includeAllKinds: true,
   });
   const burst = rows.filter((row) => row.title?.startsWith("Aus dem Meeting"));
-  expect(burst).toHaveLength(12);
+  expect(burst).toHaveLength(10);
   expect(new Set(burst.map((row) => row.card)).size).toBe(1);
   expect(isBurstCard(burst[0].card)).toBe(true);
   const pile = waitingCards(rows);
-  // Twelve rows, one card: the pile grows by exactly one.
+  // Ten rows, one card: the pile grows by exactly one.
   expect(pile).toHaveLength(before.length + 1);
   expect(pile.find((card) => card.key === burst[0].card)?.rows).toHaveLength(
-    12,
+    10,
   );
 
   const device = await callOp(context(owner), "push.subscribe", {
@@ -348,7 +349,7 @@ it("counts a burst of drafts as one card on every surface", async () => {
   ).text.text.split("\n");
   expect(heading).toBe(`*Wartet auf dich (${pile.length})*`);
   expect(lines).toHaveLength(slackLines(pile.length));
-  expect(lines.filter((line) => line.includes("12 Entwürfe"))).toHaveLength(1);
+  expect(lines.filter((line) => line.includes("10 Entwürfe"))).toHaveLength(1);
 });
 
 it("keeps the wiki digest apart from a burst by the same agent on the same day", async () => {
@@ -469,7 +470,7 @@ it("does not count what an agent put on its own person's list, on any surface", 
     confirmed: true,
   });
   await callOp(context(second), "task.create", {
-    title: "Eigene Notiz vom zweiten Helfer",
+    title: "Eigene Notiz zum Exportpfad",
     assignee: owner.handle,
     confirmed: true,
   });
@@ -491,7 +492,7 @@ it("does not count what an agent put on its own person's list, on any surface", 
   const roleOf = (title: string) =>
     rows.filter((row) => row.title === title).map((row) => row.role);
   expect(roleOf("Eigene Notiz vom Helfer")).not.toContain("blocker");
-  expect(roleOf("Eigene Notiz vom zweiten Helfer")).not.toContain("blocker");
+  expect(roleOf("Eigene Notiz zum Exportpfad")).not.toContain("blocker");
   expect(roleOf("Kollegin gibt Arbeit")).toContain("blocker");
   expect(roleOf("Fremder Agent gibt Arbeit")).toContain("blocker");
   expect(

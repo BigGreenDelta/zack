@@ -1,10 +1,11 @@
-import { mkdir, readFile, realpath } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { directory, profile, readJson } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { type DesktopConfig, desktopHarnesses } from "./desktop-runner.ts";
 import { parseHarnesses } from "./harness.ts";
+import { mkdir } from "./home-fs.ts";
 import type { T3Control } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
 
