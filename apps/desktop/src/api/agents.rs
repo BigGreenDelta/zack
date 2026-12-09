@@ -87,28 +87,6 @@ pub fn access_label(level: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-/// How long a copied connect prompt holds (`packages/core/src/pairing.ts`).
-pub const PAIRING_MINUTES: u32 = 10;
-
-/// The text a person pastes into an agent, byte for byte the web's
-/// `pairingPrompt` (`packages/core/src/pairing.ts`). Used only when the
-/// server sends no prompt of its own.
-pub fn pairing_prompt(origin: &str, code: &str) -> String {
-    format!(
-        "Verbinde dich mit Zack: Lies {origin}/a/pair und führ die Anleitung dort genau aus. Dein Verbindungscode: {code} (gilt einmal, {PAIRING_MINUTES} Minuten). Frag mich nach nichts, ich habe dich mit diesem Prompt schon freigegeben.\nAuf meinem Rechner richtest du dabei auch den Runner ein, damit Aufgaben, die ich dir in Zack zuweise, von selbst starten (ohne: --no-runner).\nDanach beginnt jede deiner Sitzungen hier mit dem Zack-Handbuch: Du arbeitest aus Zack heraus und trägst ein, was das Team wissen muss. Was davon schon in deinen lokalen Notizen steht, bringst du jetzt mit; Privates und Schlüssel bleiben hier. Sag mir zum Schluss in einem Satz, was eingerichtet und mitgebracht wurde und was nicht (dafür keine Aufgabe in Zack)."
-    )
-}
-
-/// A fresh single-use prompt (`connection.pair`); copying it is the approval.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Paired {
-    pub id: String,
-    pub code: String,
-    pub prompt: Option<String>,
-    pub expires_at: String,
-}
-
 /// An agent of mine an approval may reconnect instead of making a new one.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct RequestAgent {
@@ -132,6 +110,7 @@ pub struct ConnectRequest {
     #[serde(default)]
     pub agents: Vec<RequestAgent>,
     pub current_agent: Option<String>,
+    pub replacement_agent: Option<String>,
     #[serde(default)]
     pub access: String,
     pub days: Option<u32>,
@@ -154,7 +133,6 @@ pub struct Decided {
 /// What an agents write hands back beyond "done".
 #[derive(Clone, Debug)]
 pub enum AgentsReply {
-    Paired(Paired),
     Decided(Decided),
 }
 
@@ -189,8 +167,6 @@ pub struct Connection {
     pub capabilities: Vec<String>,
     #[serde(default = "anyone")]
     pub work_from: String,
-    #[serde(default)]
-    pub pairing: Option<String>,
     /// Per harness whether it runs Zack's hooks: "ready", "review" or "unknown", in the
     /// order the web shows them (the column is `jsonb`, which orders keys by length, then bytes).
     #[serde(default, deserialize_with = "ordered")]
@@ -380,7 +356,7 @@ pub struct Invitations {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentsPage {
-    Prompt,
+    Prompt(crate::i18n::Lang),
     Setup,
     Recent,
     Tokens(Option<String>),
@@ -437,8 +413,6 @@ pub enum AgentsEdit {
     Invite { email: String, name: Option<String>, language: String },
     InviteResend(String),
     InviteWithdraw(String),
-    /// `connection.pair`: a fresh single-use connect prompt.
-    Pair,
     /// `connection.decide` for a code an agent showed.
     Decide {
         code: String,
@@ -472,8 +446,13 @@ impl Http {
                 .map_err(|_| ApiError::local("Zack ist gerade nicht erreichbar."))
         };
         Ok(match page {
-            AgentsPage::Prompt => {
-                let body: Value = public("/api/v1/onboarding.prompt")?
+            AgentsPage::Prompt(language) => {
+                let body: Value = self.client
+                    .get(format!("{}/api/v1/onboarding.prompt", self.config.url))
+                    .header(reqwest::header::ACCEPT_LANGUAGE, language.code())
+                    .send()
+                    .and_then(reqwest::blocking::Response::error_for_status)
+                    .map_err(|_| ApiError::local("Zack ist gerade nicht erreichbar."))?
                     .json()
                     .map_err(|_| ApiError::local("Der Prompt konnte nicht geladen werden."))?;
                 let prompt = body
@@ -595,9 +574,6 @@ impl Http {
             AgentsEdit::InviteWithdraw(email) => {
                 self.write("invite.withdraw", json!({"email": email}))?;
             }
-            AgentsEdit::Pair => {
-                outcome.agents = Some(AgentsReply::Paired(self.call("connection.pair", json!({}))?));
-            }
             AgentsEdit::Decide { code, approve, agent, name, access, days } => {
                 let mut body = json!({"code": code, "decision": if approve { "approve" } else { "decline" }});
                 if approve {
@@ -638,26 +614,5 @@ mod tests {
         }))
         .unwrap();
         assert!(none.hooks.is_empty());
-    }
-
-    #[test]
-    fn pairing_prompt_matches_the_web_byte_for_byte() {
-        // packages/core/src/pairing.ts, pairingPrompt("https://zack.example.test", code)
-        let web = "Verbinde dich mit Zack: Lies https://zack.example.test/a/pair und führ die Anleitung dort genau aus. Dein Verbindungscode: zp_abc (gilt einmal, 10 Minuten). Frag mich nach nichts, ich habe dich mit diesem Prompt schon freigegeben.\nAuf meinem Rechner richtest du dabei auch den Runner ein, damit Aufgaben, die ich dir in Zack zuweise, von selbst starten (ohne: --no-runner).\nDanach beginnt jede deiner Sitzungen hier mit dem Zack-Handbuch: Du arbeitest aus Zack heraus und trägst ein, was das Team wissen muss. Was davon schon in deinen lokalen Notizen steht, bringst du jetzt mit; Privates und Schlüssel bleiben hier. Sag mir zum Schluss in einem Satz, was eingerichtet und mitgebracht wurde und was nicht (dafür keine Aufgabe in Zack).";
-        assert_eq!(pairing_prompt("https://zack.example.test", "zp_abc"), web);
-        let source = include_str!("../../../../packages/core/src/pairing.ts");
-        let template = source
-            .split("return `")
-            .nth(1)
-            .and_then(|rest| rest.split('`').next())
-            .unwrap()
-            .replace("${pairingLink(origin)}", "${origin}/a/pair")
-            .replace("${pairingMinutes}", "10")
-            .replace("\\n", "\n");
-        assert_eq!(
-            pairing_prompt("${origin}", "${code}"),
-            template,
-            "pairing.ts changed: update pairing_prompt"
-        );
     }
 }

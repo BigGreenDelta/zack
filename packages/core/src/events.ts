@@ -152,6 +152,10 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     const { publicKey: _key, ...rest } = row;
     return rest;
   }
+  if (entity === "agent_connection") {
+    const { replacesConnection: _replacement, ...rest } = row;
+    return rest;
+  }
   if (entity === "api_token") {
     const { lastUsedAt: _lastUsedAt, ...rest } = row;
     return rest;

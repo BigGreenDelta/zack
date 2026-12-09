@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { slot, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { type RingState, ringState } from "../ui/StateRing";
 import { isoDate, type TaskCard, type TaskFilter } from "./model";
@@ -20,6 +21,7 @@ const MAX_BLOCKS = 28;
  * chrome. Reads today's finished tasks in addition to the open list.
  */
 export function DayBar({ open }: { open: TaskCard[] }) {
+  const t = useT();
   const { data } = useQuery(opQuery("task.list", doneMine));
   const today = isoDate(new Date());
   const done = (data ?? []).filter(
@@ -69,8 +71,19 @@ export function DayBar({ open }: { open: TaskCard[] }) {
         ))}
       </div>
       <span className="tabular whitespace-nowrap">
-        <b className="font-semibold text-text">{done.length}</b> von {total}{" "}
-        erledigt
+        {(() => {
+          const [before, after] = t("webTasks.dayBarProgress", {
+            done: slot,
+            total,
+          }).split(slot);
+          return (
+            <>
+              {before}
+              <b className="font-semibold text-text">{done.length}</b>
+              {after}
+            </>
+          );
+        })()}
       </span>
     </div>
   );

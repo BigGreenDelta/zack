@@ -1,6 +1,9 @@
+import { t } from "@zack/i18n";
 import { inArray } from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
 import { actor, type keyBundle, type keyLease } from "../db/schema.ts";
+import { formatKeyEnded, type KeyEndedData } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import type { RunContext } from "./define.ts";
 import { collectionOf, isPersonal } from "./key-bundles.ts";
@@ -50,8 +53,7 @@ export async function rotationReminder(
   const requester = by(lease.requesterId);
   const person = by(lease.personId);
   const owner = by(bundle.ownerId);
-  // With its collection, so two projects' DATABASE_URL never read the same.
-  const list = `${names.join(", ")} aus ${isPersonal(bundle) ? "deinen eigenen Schlüsseln" : `„${bundle.name}“`}`;
+  const personal = isPersonal(bundle);
   const recipients = [bundle.ownerId, lease.personId].filter(
     (id, i, all) =>
       all.indexOf(id) === i &&
@@ -62,37 +64,40 @@ export async function rotationReminder(
   );
   for (const recipient of recipients) {
     const forOwner = recipient === bundle.ownerId;
-    const who =
-      requester?.kind !== "agent"
-        ? (requester?.name ?? "jemandem")
-        : !forOwner
-          ? `deines Agenten @${requester.handle}`
-          : `@${requester.handle} (Agent von ${person?.name ?? "jemandem"})`;
-    const title = `Zugriff ${requester?.kind === "agent" && !forOwner ? who : `von ${who}`} auf ${list} beendet`;
+    const data: KeyEndedData = {
+      bundle: bundle.name,
+      personal,
+      fetched: names,
+      forOwner,
+      requesterKind: requester?.kind ?? null,
+      requesterHandle: requester?.handle ?? null,
+      requesterName: requester?.name ?? null,
+      personName: person?.name ?? null,
+      ownerName: owner?.name ?? null,
+    };
+    const recipientLanguage = await languageOfActor(ctx.db, recipient);
+    const rendered = formatKeyEnded(data, recipientLanguage);
     await ctx.audit.insert("inbox_item", {
       actorId: recipient,
       kind: "key_ended",
-      title,
+      title: rendered.title,
       meta: {
-        bundle: bundle.name,
+        ...data,
         collection: collectionOf(bundle),
         where: bundle.rotationUrl ?? null,
-        fetched: names,
-        detail: forOwner
-          ? `Beim Anbieter wechseln: ${list}. Abgerufene Werte funktionieren weiter, bis du sie dort änderst.`
-          : `Abgerufen: ${list}. Die Werte wechselt ${owner?.name ?? "die Person, der die Sammlung gehört"} beim Anbieter.`,
+        detail: rendered.detail,
       },
     });
     const push = ctx.push ?? configuredPush;
     if (push && forOwner)
       ctx.afterCommit.push(async (db) => {
         if (!(await isAreaOn(db, "keys"))) return;
-        await sendPush(db, push, recipient, {
-          title: "Schlüssel wechseln",
-          body: title,
+        await sendPush(db, push, recipient, (language) => ({
+          title: t(language, "serverPush.keyRotateTitle"),
+          body: formatKeyEnded(data, language).title,
           path: "/schluessel",
           tag: `zack-key-ended-${lease.id}`,
-        });
+        }));
       });
   }
 }

@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type KeyboardEvent, useState } from "react";
+import { useT } from "../../i18n";
 import { IconClose, IconPlus } from "../../ui/icons";
 import { useTaskActions } from "../actions";
 import type { TaskCard } from "../model";
@@ -23,6 +24,7 @@ export function TaskTags({
   /** Hide the standalone "+ Tag" trigger when the parent provides a unified "+". */
   hideAddButton?: boolean;
 }) {
+  const t = useT();
   const actions = useTaskActions();
   const [localAdding, setLocalAdding] = useState(false);
   const adding = controlledAdding ?? localAdding;
@@ -30,7 +32,11 @@ export function TaskTags({
   const [draft, setDraft] = useState("");
   const tags = task.tags ?? [];
   const save = (next: string[]) =>
-    void actions.update(task, { tags: next }, { undoLabel: "Tags geändert" });
+    void actions.update(
+      task,
+      { tags: next },
+      { undoLabel: t("webTasks.tagsChanged") },
+    );
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") {
       event.stopPropagation();
@@ -56,7 +62,7 @@ export function TaskTags({
             to="/alle"
             search={{ tag }}
             className="max-w-48 truncate rounded-[4px] max-sm:leading-[44px] pointer-coarse:leading-[44px] outline-none hover-fine:text-text focus-visible:outline-solid"
-            title={`Alle Aufgaben mit „${tag}“`}
+            title={t("webTasks.allTasksWithTag", { tag })}
           >
             #{tag}
           </Link>
@@ -65,7 +71,7 @@ export function TaskTags({
           ) : (
             <button
               type="button"
-              aria-label={`Tag ${tag} entfernen`}
+              aria-label={t("webTasks.removeTag", { tag })}
               onClick={() => save(tags.filter((t) => t !== tag))}
               className="grid size-7 place-items-center rounded-full text-text-3 outline-none transition-opacity duration-150 hover-fine:text-text focus-visible:outline-solid focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/tag:opacity-100 max-sm:size-11 pointer-coarse:size-11"
             >
@@ -79,7 +85,7 @@ export function TaskTags({
           <input
             // biome-ignore lint/a11y/noAutofocus: opened on purpose by the user
             autoFocus
-            aria-label="Neuer Tag"
+            aria-label={t("webTasks.newTag")}
             value={draft}
             maxLength={fieldLimits.taskTag}
             onChange={(event) => setDraft(event.target.value)}
@@ -88,7 +94,7 @@ export function TaskTags({
               setAdding(false);
               setDraft("");
             }}
-            placeholder="Tag, dann Enter"
+            placeholder={t("webTasks.tagPlaceholder")}
             className="h-[30px] w-36 rounded-full bg-fill-1 px-2.5 text-meta text-text shadow-[inset_0_0_0_1px_var(--color-line-strong)] outline-none placeholder:text-text-3 max-sm:h-11 max-sm:text-body pointer-coarse:h-11"
           />
         ) : !hideAddButton ? (
@@ -98,7 +104,7 @@ export function TaskTags({
             className="flex h-[30px] items-center gap-1 rounded-full px-2 text-meta text-text-3 outline-none hover-fine:text-text focus-visible:outline-solid max-sm:h-11 max-sm:px-3 pointer-coarse:h-11 pointer-coarse:px-3"
           >
             <IconPlus size={12} />
-            Tag
+            {t("webTasks.tagLabel")}
           </button>
         ) : null)}
     </>

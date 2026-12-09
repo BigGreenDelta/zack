@@ -6,7 +6,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { type DispatchDeadline, remainingTime } from "../deadline.ts";
 import { OpError } from "../errors.ts";
-import { installBuiltInPlaybooks } from "../ops/playbooks-builtin.ts";
+import { installBuiltInPlaybooks } from "../ops/playbooks-install.ts";
 import * as schema from "./schema.ts";
 
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;

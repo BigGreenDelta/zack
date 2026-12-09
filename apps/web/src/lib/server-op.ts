@@ -25,12 +25,14 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
     if (!readOps.has(name))
       return {
         ok: false,
+        // i18n-ignore: internal protocol envelope, translated by error code
         error: { code: "forbidden", message: "Only read operations." },
       };
     const identity = await sessionIdentity(getRequestHeaders());
     if (!identity || identity.actor.disabledAt)
       return {
         ok: false,
+        // i18n-ignore: internal protocol envelope, translated by error code
         error: { code: "unauthorized", message: "Sign in to continue." },
       };
     const { db, bus } = await getRuntime();

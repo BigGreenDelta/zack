@@ -8,7 +8,7 @@ import type { OpOutput } from "@zack/core";
 import type { Area } from "@zack/core/area-definitions";
 import { formatDate } from "@zack/i18n";
 import { useId, useState } from "react";
-import { useLanguage, useT } from "../i18n";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, opWithEvents } from "../lib/api";
 import { areasQuery, placeArea } from "../shell/areas";
 import { useMe } from "../shell/data";
@@ -145,6 +145,19 @@ function SlackTime({ value }: { value: string | null }) {
   );
 }
 
+const slackProblemKeys: Record<string, PlainKey> = {
+  unmapped_user: "serverErrors.slackUnmappedUser",
+  ai_unavailable: "serverErrors.slackAiUnavailable",
+  processing_failed: "serverErrors.slackProcessingFailed",
+  slack_auth: "serverErrors.slackAuth",
+  slack_permissions: "serverErrors.slackPermissions",
+  slack_unavailable: "serverErrors.slackUnavailable",
+  slack_api_failed: "serverErrors.slackApiFailed",
+  area_disabled: "serverErrors.slackAreaDisabled",
+  events_rate_limited: "serverErrors.slackRateLimited",
+  body_too_large: "serverErrors.slackBodyTooLarge",
+};
+
 function SlackStatus({
   health,
 }: {
@@ -153,6 +166,9 @@ function SlackStatus({
   const t = useT();
   const { configured, workspace, lastEventAt, lastReplyAt, lastProblem } =
     health;
+  const problemKey = lastProblem
+    ? (slackProblemKeys[lastProblem.reason] ?? "serverErrors.slackUnexpected")
+    : null;
   return (
     <dl className="mb-3 grid gap-x-3 gap-y-1 text-meta text-text-2 grid-cols-[auto_1fr]">
       <dt>{t("settings.workspace")}</dt>
@@ -171,9 +187,9 @@ function SlackStatus({
       </dd>
       <dt>{t("settings.slackLastProblem")}</dt>
       <dd>
-        {lastProblem ? (
+        {lastProblem && problemKey ? (
           <>
-            <SlackTime value={lastProblem.at} /> · {lastProblem.message}
+            <SlackTime value={lastProblem.at} /> · {t(problemKey)}
           </>
         ) : (
           t("settings.slackNoProblem")
