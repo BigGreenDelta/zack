@@ -235,6 +235,9 @@ const formats: Record<string, string[]> = {
   "routes/login.tsx": ["6"], // the six-digit sign-in code
   "time/TimeSettings.tsx": ["3"], // a currency code, ^[A-Z]{3}$
   "keys/AddKeys.tsx": ["80"], // a key name, ^[A-Z][A-Z0-9_]{0,79}$
+  "views/asse_detail.rs": ["10", "10"], // dates, YYYY-MM-DD
+  "views/asse_routines.rs": ["5", "2"], // a time, HH:MM; weeks, 1 to 52
+  "views/asse_wins.rs": ["10"], // a date, YYYY-MM-DD
   "views/capture.rs": ["10"], // a date, YYYY-MM-DD
   "views/compose_fields.rs": ["10"],
   "views/task_detail.rs": ["10"],

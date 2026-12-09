@@ -352,6 +352,7 @@ impl State {
                 self.graph = crate::views::graph::Graph::default();
                 self.wiki = crate::wiki::Wiki::default();
                 self.ideas = crate::ideas::Ideas::default();
+                self.asse = crate::views::asse::Asse::default();
                 self.time = crate::time::TimeState::default();
                 tx.set_title("Zack");
                 self.finishing.clear();
