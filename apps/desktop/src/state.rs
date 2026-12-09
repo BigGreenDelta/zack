@@ -16,17 +16,19 @@ pub enum Screen {
     Keys,
     Projects,
     Zeit,
+    Asse,
 }
 
 impl Screen {
     pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
-    pub const MORE: [Screen; 7] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects];
+    pub const MORE: [Screen; 8] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects, Screen::Asse];
 
     pub fn area(self) -> Option<&'static str> {
         match self {
             Self::Wiki => Some("wiki"),
             Self::Zeit => Some("time"),
             Self::Keys => Some("keys"),
+            Self::Asse => Some("asse"),
             _ => None,
         }
     }
@@ -46,6 +48,7 @@ impl Screen {
             Self::Keys => "Schlüssel",
             Self::Projects => "Projekte",
             Self::Zeit => "Zeit",
+            Self::Asse => "Asse",
         }
     }
 
@@ -64,6 +67,7 @@ impl Screen {
             Self::Keys => "schluessel",
             Self::Projects => "projekte",
             Self::Zeit => "zeit",
+            Self::Asse => "asse",
         }
     }
 
@@ -83,6 +87,7 @@ impl Screen {
             Self::Keys => "/schluessel",
             Self::Projects => "/projekte",
             Self::Zeit => "/zeit",
+            Self::Asse => "/asse",
         }
     }
 
