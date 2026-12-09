@@ -286,6 +286,98 @@ it("validates Codex inline TOML before writing and reports later positional trus
   ).toEqual([later]);
 });
 
+/**
+ * A stand-in `codex` that answers `app-server` the way Codex 0.174 does:
+ * every hook in $CODEX_HOME/hooks.json, each with the trust state given.
+ */
+async function fakeCodex(trust: "untrusted" | "trusted") {
+  const bin = join(home, "bin");
+  await mkdir(bin, { recursive: true });
+  const script = `#!${process.execPath.endsWith("node") ? process.execPath : "/usr/bin/env node"}
+const fs = require("node:fs"), path = require("node:path");
+const file = path.join(process.env.CODEX_HOME, "hooks.json");
+const lines = require("node:readline").createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id === 1) console.log(JSON.stringify({ id: 1, result: {} }));
+  if (message.id !== 2) return;
+  const hooks = [];
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const [event, groups] of Object.entries(config.hooks))
+    groups.forEach((group, g) => group.hooks.forEach((hook, h) => hooks.push({
+      key: \`\${file}:\${event}:\${g}:\${h}\`, command: hook.command,
+      sourcePath: fs.realpathSync(file), currentHash: "sha256:" + "0".repeat(64),
+      trustStatus: ${JSON.stringify(trust)}, enabled: true })));
+  console.log(JSON.stringify({ id: 2, result: { data: [{ hooks }] } }));
+  process.exit(0);
+});
+`;
+  await writeFile(join(bin, "codex"), script, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+}
+
+it("never trusts Codex hooks itself and says they wait for the person", async () => {
+  await fakeCodex("untrusted");
+  const config = '# Personal config\nmodel = "local"\n';
+  await fixture(".codex/config.toml", config);
+  const { installConnection, inspectConnection, removeConnection } =
+    await import("./connect-install.ts");
+  const report = await installConnection(identity, ["codex"]);
+  expect(report.hooks.codex).toEqual({
+    state: "review",
+    text: "installed, hooks not trusted",
+  });
+  const files = await harnessFiles();
+  expect(files.get(".codex/config.toml")).not.toContain("hooks.state");
+  expect(files.get(".codex/config.toml")).not.toContain("trusted_hash");
+  const [row] = await inspectConnection(["codex"]);
+  expect(row).toMatchObject({
+    name: "codex",
+    hooks: "review",
+    ok: false,
+    detail: expect.stringContaining("hooks installed, hooks not trusted"),
+    fix: expect.stringContaining("/hooks and press t"),
+  });
+  await removeConnection();
+  expect((await harnessFiles()).get(".codex/config.toml")).toBe(config);
+});
+
+it("reports Codex hooks as ready once the person trusted them, and unknown without Codex", async () => {
+  await fakeCodex("trusted");
+  const { installConnection, inspectConnection } = await import(
+    "./connect-install.ts"
+  );
+  expect((await installConnection(identity, ["codex"])).hooks.codex).toEqual({
+    state: "ready",
+    text: "installed and trusted",
+  });
+  expect((await inspectConnection(["codex"]))[0].hooks).toBe("ready");
+  vi.stubEnv("PATH", "");
+  expect((await inspectConnection(["codex"]))[0]).toMatchObject({
+    hooks: "unknown",
+    detail: expect.stringContaining("trust unknown"),
+  });
+});
+
+it.skipIf(process.platform !== "linux")(
+  "finds the Codex that runs it when codex is not on PATH",
+  async () => {
+    const { codexBinary } = await import("./connect-harnesses.ts");
+    const copy = join(home, "vendor", "codex");
+    await mkdir(dirname(copy), { recursive: true });
+    await writeFile(copy, await readFile("/bin/sleep"), { mode: 0o755 });
+    const { spawn } = await import("node:child_process");
+    const parent = spawn(copy, ["30"]);
+    try {
+      await new Promise((resolve) => parent.once("spawn", resolve));
+      expect(await codexBinary(parent.pid)).toBe(copy);
+      expect(await codexBinary(process.pid)).toBe("codex");
+    } finally {
+      parent.kill();
+    }
+  },
+);
+
 it("updates an unchanged ledger hook definition and keeps its neighboring bytes", async () => {
   const { ConnectFiles } = await import("./connect-ledger.ts");
   const path = join(home, ".claude/settings.json");
