@@ -234,9 +234,18 @@ afterAll(async () => {
 });
 
 it("puts exactly the four things that wait on Robin first, on every surface", async () => {
-  // A plain call (no flag) from every surface lists everything that waits.
-  for (const via of ["mcp", "cli", "api"] as const) {
-    const rows = await callOp(context(robin, via), "inbox.list", {});
+  // A plain call (no flag) over MCP and the CLI lists everything that waits;
+  // over REST so does the flag. A person's own token over plain REST without
+  // it is how installed desktop builds from before 2026-12-08 call: they keep
+  // the narrow list they can read (desktop-startup.test.ts).
+  const legacy = await callOp(context(robin, "api"), "inbox.list", {});
+  expect(legacy.some((row) => row.requestId)).toBe(false);
+  for (const [via, input] of [
+    ["mcp", {}],
+    ["cli", {}],
+    ["api", { includeAllKinds: true }],
+  ] as const) {
+    const rows = await callOp(context(robin, via), "inbox.list", input);
     const pile = waitingCards(rows);
     expect(new Set(pile.map((card) => card.key))).toEqual(
       new Set([

@@ -996,9 +996,9 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
   expect(more).toBeUndefined();
   expect(seen.size).toBeGreaterThanOrEqual(32);
 
-  // A plain call lists every kind on every surface (a list without its
-  // requests made agents conclude nothing waited); only an old desktop
-  // build, the app's own sign-in over REST, keeps the narrow default.
+  // A plain call lists every kind (a list without its requests made agents
+  // conclude nothing waited); only a person's own token over plain REST, how
+  // desktop builds from before 2026-12-08 call, keeps the narrow default.
   const cliRows = await callOp(
     { ...context(owner), via: "cli" },
     "inbox.list",
@@ -1012,15 +1012,27 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
   const apiRows = await callOp(
     { ...context(owner), via: "api" },
     "inbox.list",
-    { limit: 15 },
+    { limit: 15, includeAllKinds: true },
   );
   expect(cliRows.some((row) => row.requestId === approvalReq.id)).toBe(true);
   expect(mcpRows.some((row) => row.requestId === approvalReq.id)).toBe(true);
   const oldDesktopRows = await callOp(
-    { ...context(owner), via: "api", app: true },
+    { ...context(owner), via: "api" },
     "inbox.list",
     { limit: 15 },
   );
+  // An agent over plain REST gets every kind.
+  await db.insert(schema.inboxItem).values({
+    actorId: theirAgent.id,
+    kind: "notice",
+    title: "Hinweis für den Agenten",
+  });
+  const agentRows = await callOp(
+    { ...context(theirAgent), via: "api" },
+    "inbox.list",
+    {},
+  );
+  expect(agentRows.some((row) => row.kind === "notice")).toBe(true);
   const narrowRows = await callOp(
     { ...context(owner), via: "mcp" },
     "inbox.list",

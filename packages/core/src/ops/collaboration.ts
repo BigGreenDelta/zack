@@ -264,7 +264,8 @@ const ideaCreator = alias(s.actor, "idea_creator");
 const ideaCommentAuthor = alias(s.actor, "idea_comment_author");
 const portfolioAuthor = alias(s.actor, "portfolio_author");
 // The only kinds a desktop build from before 2026-12-08 can deserialize; such
-// a build signs in as the app and calls inbox.list without includeAllKinds.
+// a build calls inbox.list over REST with its person's own token and without
+// includeAllKinds.
 export const defaultInboxKinds = [
   "assigned",
   "draft",
@@ -716,13 +717,16 @@ const inboxList = defineOp({
   }),
   // Everything that waits on the person, unless a caller opts out: a plain
   // call that silently left out every request made agents conclude nothing
-  // waited. Only an old desktop build (the app's own sign-in over REST, which
-  // never passes the flag) keeps the narrow list it can read; today's desktop
-  // and web pass includeAllKinds: true.
+  // waited. Only a person's own token over plain REST without the flag (how
+  // installed desktop builds from before 2026-12-08 call) keeps the narrow
+  // list they can read; agents always get everything, and today's desktop and
+  // web pass includeAllKinds: true.
   handler: (ctx, input) =>
     listInbox(ctx, {
       ...input,
-      includeAllKinds: input.includeAllKinds ?? !(ctx.app && ctx.via === "api"),
+      includeAllKinds:
+        input.includeAllKinds ??
+        !(ctx.via === "api" && ctx.actor.kind === "human"),
     }),
 });
 const inboxClear = defineOp({
