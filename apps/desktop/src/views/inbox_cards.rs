@@ -201,6 +201,7 @@ pub fn title(item: &InboxItem) -> String {
             }
         }
         InboxKind::KeyEnded => item.title.clone().unwrap_or_else(|| "Ein Schlüsselzugriff ist beendet".into()),
+        InboxKind::DocChange => item.title.clone().unwrap_or_else(|| "Ein Agent hat eine Seite geändert".into()),
         InboxKind::AgentConnected | InboxKind::Notice => item.title.clone().unwrap_or_else(|| "Hinweis".into()),
         InboxKind::Request => item.title.clone().unwrap_or_else(|| "Anfrage".into()),
         _ => item
@@ -441,6 +442,9 @@ pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool) -> E
     if item.kind == InboxKind::MemoryDigest {
         return content.child(digest_body(state, item, interactive));
     }
+    if let Some(change) = item.doc_change() {
+        return content.child(doc_change_body(&item.id, &change, true));
+    }
     let Some(task) = &item.task else {
         if let Some(comment) = item.comment.as_deref().filter(|c| !c.trim().is_empty()) {
             content = content.child(label(comment, LEDE, text_2()).w_full().wrap());
@@ -618,7 +622,10 @@ pub fn key_body(state: &State, item: &InboxItem, interactive: bool) -> Option<El
     Some(body)
 }
 
-/// The day's wiki digest: one line per point, each settled in place or opened on its page.
+/// The day's wiki digest, as `InboxDigest.tsx`: one line per point, each settled in place or
+/// opened where it is decided. A nightly correction shows passage, replacement and quote in full,
+/// and only it is taken over here; the hints (tasks that look alike, a statement no source
+/// backs) ask nothing.
 fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
     let mut body = col().key("digest-lines").w_full().gap(6.0);
     let Some(digest) = &item.digest else { return body };
@@ -629,7 +636,12 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
     }
     for line in &digest.lines {
         if line.kind == "more" {
-            body = body.child(label(&line.label, META, text_2()).py(4.0));
+            // "Und n weitere Punkte – sie kommen in den nächsten Tagen.": the wiki holds them.
+            body = body.child(
+                row().key("digest-more").role("link").label(&line.label).focusable(true).press_on_return().py(4.0)
+                    .on_press_tx(|s: &mut State, tx: &mut Tx| s.show(Screen::Wiki, tx))
+                    .child(label(&line.label, META, text_2()).wrap()),
+            );
             continue;
         }
         let (badge, tone) = match line.kind.as_str() {
@@ -637,11 +649,26 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
             "doc_draft" => ("Entwurf", text_2()),
             "stale_doc" => ("Stimmt das noch?", glut()),
             "dormant_project" => ("Ruhend", text_2()),
+            "task_duplicates" => ("Doppelt?", glut()),
+            "fact_flag" => ("Nicht belegt", glut()),
             _ => ("Hinweis", text_2()),
         };
-        let mut entry = row().key(format!("digest-line-{}", line.id)).w_full().min_h(40.0).gap(10.0).center_y()
-            .child(super::lists::capsule(badge, tone))
-            .child(label(&line.label, BODY, text_1()).grow(1.0).min_w(0.0).wrap());
+        let mut text = col().grow(1.0).min_w(0.0).gap(2.0);
+        let caption = label(&line.label, BODY, text_1()).w_full().wrap();
+        text = text.child(match task_ref(line) {
+            // Tasks that look alike: the line opens the first of them.
+            Some(num) => row().key(format!("digest-task-{}", line.id)).role("link").label(&line.label).focusable(true)
+                .press_on_return().w_full()
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| s.open_task(num, tx))
+                .child(caption),
+            None => caption,
+        });
+        if let Some(correction) = &line.correction {
+            text = text.child(correction_block(&line.id, correction));
+        }
+        let mut entry = row().key(format!("digest-line-{}", line.id)).w_full().min_h(40.0).gap(10.0)
+            .child(super::lists::capsule(badge, tone).mt(4.0))
+            .child(text);
         if line.resolved {
             let done = match line.resolution.as_deref() {
                 Some("applied") => "Übernommen",
@@ -653,30 +680,53 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
             };
             entry = entry.child(row().gap(4.0).center_y().child(icon(&icons::CHECK, 13.0, strom())).child(label(done, META_STRONG, strom())));
         } else if interactive {
-            let (row_id, settle) = (item.id.clone(), line.clone());
             let busy = state.pending.is_some();
+            let settle = |caption: &str| {
+                let (row_id, settle) = (item.id.clone(), line.clone());
+                super::ghost(&format!("digest-settle-{}", line.id), caption, None, move |s, tx| {
+                    s.submit(crate::api::Edit::DigestLine { row: row_id.clone(), line: settle.clone() }, crate::Submitted::None, tx);
+                })
+                .disabled(busy)
+            };
+            let slug = line.reference.clone();
             entry = match line.kind.as_str() {
-                "stale_doc" | "dormant_project" => {
-                    let caption = if line.kind == "stale_doc" { "Stimmt noch" } else { "Aufwecken" };
-                    entry.child(super::ghost(&format!("digest-settle-{}", line.id), caption, None, move |s, tx| {
-                        s.submit(
-                            crate::api::Edit::DigestLine { row: row_id.clone(), line: settle.clone() },
-                            crate::Submitted::None,
-                            tx,
-                        );
-                    }).disabled(busy))
+                "stale_doc" => entry.child(settle("Stimmt noch")),
+                "dormant_project" => entry.child(settle("Aufwecken")),
+                // One click, only where the whole change is shown.
+                "doc_suggestion" if line.correction.is_some() => entry.child(settle("Übernehmen")),
+                // The change is decided on the page, where it is shown: a suggestion opens at the
+                // page's suggestions.
+                "doc_suggestion" => entry.child(super::ghost(&format!("digest-open-{}", line.id), "Ansehen", Some(&icons::CHEVRON), move |s, tx| {
+                    s.wiki_open_at(&slug, "wiki-suggestions", tx)
+                })),
+                "doc_draft" | "fact_flag" | "lint" => {
+                    let caption = if line.kind == "doc_draft" { "Ansehen" } else { "Prüfen" };
+                    entry.child(super::ghost(&format!("digest-open-{}", line.id), caption, Some(&icons::CHEVRON), move |s, tx| s.open_doc(&slug, tx)))
                 }
-                _ => {
-                    let (slug, caption) = (line.reference.clone(), if line.kind == "lint" { "Prüfen" } else { "Ansehen" });
-                    entry.child(super::ghost(&format!("digest-open-{}", line.id), caption, Some(&icons::CHEVRON), move |s, tx| {
-                        s.open_doc(&slug, tx)
-                    }))
-                }
+                _ => entry,
             };
         }
         body = body.child(entry);
     }
     body
+}
+
+/// "Z-12" of a duplicate-tasks line, the task it opens.
+fn task_ref(line: &crate::api::DigestLine) -> Option<u32> {
+    (line.kind == "task_duplicates").then(|| line.reference.trim_start_matches("Z-").parse().ok()).flatten()
+}
+
+/// A nightly correction in full: the passage, what it becomes and the source's words, unclipped.
+fn correction_block(id: &str, correction: &crate::api::Correction) -> El {
+    let part = |caption: String, value: El| col().w_full().gap(1.0).child(label(caption, META, text_3())).child(value);
+    col().key(format!("digest-correction-{id}")).w_full().gap(6.0).pt(4.0)
+        .child(part("Steht im Stand".into(), label(&correction.passage, BODY, text_3()).w_full().wrap()))
+        .child(part("Wird zu".into(), label(&correction.replacement, BODY, text_1()).w_full().wrap()))
+        .child(part(
+            format!("Laut {}", correction.label),
+            row().w_full().pl(8.0).border_sides([0.0, 0.0, 0.0, 2.0], line())
+                .child(label(format!("„{}“", correction.quote), BODY, text_2()).w_full().wrap()),
+        ))
 }
 
 fn section(name: &str, body: El) -> El {
@@ -943,6 +993,7 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         InboxKind::Mention => "Erwähnung",
         InboxKind::KeyEnded => "Schlüssel",
         InboxKind::MemoryDigest => "Gedächtnis",
+        InboxKind::DocChange => "Wiki",
         _ => "Zur Kenntnis",
     };
     meta = meta.child(label(kind, META, text_3()));
@@ -960,8 +1011,17 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     }
     if let Some(drop) = state.drop_of(item) {
         let drop_id = id.clone();
-        actions = actions.child(super::round(&format!("record-drop-{id}"), &drop.label, &icons::CLOSE, move |s, tx| {
-            s.record_action(&drop_id, false, tx)
+        let press = move |s: &mut State, tx: &mut Tx| s.record_action(&drop_id, false, tx);
+        // Taking a change back is a decision in words, not an ✕.
+        actions = actions.child(if item.kind == InboxKind::DocChange {
+            super::ghost(&format!("record-drop-{id}"), &drop.label, None, press).border(1.0, glut().alpha(0.55))
+        } else {
+            super::round(&format!("record-drop-{id}"), &drop.label, &icons::CLOSE, press)
+        });
+    }
+    if let Some(slug) = item.doc_change().and_then(|change| change.doc) {
+        actions = actions.child(super::round(&format!("record-open-{id}"), "Seite öffnen", &icons::CHEVRON, move |s, tx| {
+            s.open_doc(&slug, tx)
         }));
     }
     if let Some(num) = item.task.as_ref().map(|t| t.num) {
@@ -970,13 +1030,70 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         }));
     }
     let _ = look;
-    tile(
+    let line = tile(
         row().key(format!("record-{id}")).w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0),
     )
     .border_dash(4.0, 4.0)
     .child(el().size(16.0, 16.0).radius(8.0).border(1.4, Color::WHITE.alpha(0.4)).border_dash(2.5, 2.5))
     .child(text)
-    .child(actions)
+    .child(actions);
+    match item.doc_change() {
+        // The change itself under its row: source, fields, before and after, the quote.
+        Some(change) => col().w_full().gap(6.0).child(line).child(doc_change_body(&item.id, &change, false).pl(38.0).pr(12.0)),
+        None => line,
+    }
+}
+
+const FIELD_NAMES: [(&str, &str); 7] = [
+    ("title", "Titel"),
+    ("standMd", "Stand"),
+    ("standSources", "Quellen"),
+    ("agentNotes", "Notizen für Agenten"),
+    ("bodyMd", "Text"),
+    ("kind", "Art"),
+    ("playbook", "Playbook"),
+];
+
+/// An agent's applied change, as `doc-change.card.tsx` shows it: "Quelle: … · Geändert: …",
+/// then the Stand before and now and the source's words. `full` adds the page link (the pile's
+/// card; a Notiert row has its own open button).
+pub fn doc_change_body(id: &str, change: &crate::api::DocChange, full: bool) -> El {
+    let mut body = col().key(format!("doc-change-{id}")).w_full().gap(8.0);
+    let mut facts = Vec::new();
+    if let Some(source) = change.source.as_deref().filter(|s| !s.is_empty()) {
+        facts.push(format!("Quelle: {source}"));
+    }
+    if !change.fields.is_empty() {
+        let names: Vec<&str> = change
+            .fields
+            .iter()
+            .map(|field| FIELD_NAMES.iter().find(|(key, _)| key == field).map_or(field.as_str(), |(_, name)| name))
+            .collect();
+        facts.push(format!("Geändert: {}", names.join(", ")));
+    }
+    if !facts.is_empty() {
+        body = body.child(label(facts.join(" · "), META, text_2()).w_full().wrap());
+    }
+    let block = |caption: &str, text: &str, color: Color| {
+        col().w_full().gap(2.0)
+            .child(label(caption, META, text_2()))
+            .child(label(if text.is_empty() { "–" } else { text }, BODY, color).w_full().wrap())
+    };
+    if change.stand_changed() {
+        body = body
+            .child(block("Vorher", change.before.as_deref().unwrap_or_default(), text_2()).key(format!("doc-change-before-{id}")))
+            .child(block("Jetzt", change.after.as_deref().unwrap_or_default(), text_1()).key(format!("doc-change-after-{id}")));
+    }
+    if let Some(quote) = change.quote.as_deref().filter(|q| !q.is_empty()) {
+        body = body.child(
+            row().w_full().pl(10.0).border_sides([0.0, 0.0, 0.0, 2.0], line())
+                .child(label(format!("Laut Quelle: „{quote}“"), BODY, text_2()).w_full().wrap()),
+        );
+    }
+    if full && let Some(slug) = change.doc.clone() {
+        body = body.child(super::ghost(&format!("doc-change-open-{id}"), "Seite öffnen", Some(&icons::CHEVRON), move |s, tx| s.open_doc(&slug, tx)));
+    }
+    body
 }
 
 /// Debug scenes on the made-up team of `mock::inbox::fragen`.

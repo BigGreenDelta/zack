@@ -277,6 +277,10 @@ impl State {
                 self.submit(Edit::Clear(item, action), Submitted::Inbox, tx);
                 true
             }
+            Run::Revert(event) => {
+                self.submit(Edit::RevertChange(item, event), Submitted::Inbox, tx);
+                true
+            }
             Run::Untick => {
                 self.inbox_ui.ticked.remove(&item.id);
                 false
