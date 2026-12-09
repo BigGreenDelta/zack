@@ -826,7 +826,7 @@ it("delivers both follow-ups when the second arrives after a worker wake was que
   });
 });
 
-it("delivers an earlier follow-up for A while the run waits on B", async () => {
+it("keeps a follow-up for A pending while the run waits on B", async () => {
   const worker = await machine({}, other);
   const item = await task("Cross-request fixture", other.handle);
   const run = await callOp(ctx(other, 1), "run.start", {
@@ -863,15 +863,166 @@ it("delivers an earlier follow-up for A while the run waits on B", async () => {
     id: run.id,
     runner: run.runner,
   });
-  expect(first.answer).toContain("Earlier question for A");
+  expect(first.answer).toContain("Later question for B");
   const next = { ...turn, turnLeaseId: first.turnLeaseId ?? undefined };
   await callOp(ctx(other, 8), "run.heartbeat", { ...next, launch: true });
-  await callOp(ctx(other, 9), "run.finish", { ...next, ...waiting });
+  await callOp(ctx(other, 9), "run.finish", {
+    ...next,
+    ...waiting,
+    waitingRequestId: undefined,
+  });
   const second = await callOp(ctx(other, 10), "run.continue", {
     id: run.id,
     runner: run.runner,
   });
-  expect(second.answer).toContain("Later question for B");
+  expect(second.answer).toContain("Earlier question for A");
+});
+
+it.each(["comment", "outcome"])(
+  "delivers a pending %s once after a newer focused wake",
+  async (kind) => {
+    const [requester] = await database.db
+      .insert(schema.actor)
+      .values({
+        kind: "agent",
+        name: "Signal fixture",
+        handle: `signal-${kind}`,
+        ownerId: owner.id,
+      })
+      .returning();
+    const worker = await machine({}, requester);
+    const item = await task("Pending signal fixture", requester.handle);
+    const run = await callOp(ctx(requester, 1), "run.start", {
+      task: item.num,
+      executor: "fixture",
+      runner: worker.workerId,
+      ...workerId(worker),
+    });
+    const turn = {
+      id: run.id,
+      runner: run.runner,
+      turnLeaseId: run.turnLeaseId ?? undefined,
+    };
+    await callOp(ctx(requester, 2), "run.heartbeat", { ...turn, launch: true });
+    const ask = (instruction: string) =>
+      callOp(ctx(requester, 3), "request.takeover", {
+        task: item.num,
+        instruction,
+        where: "Task",
+        deadline: at(300).toISOString(),
+      });
+    const a = await ask("First decision");
+    const b = await ask("Second decision");
+    const waiting = {
+      outcome: "needs_input",
+      externalRef: "pending-signal-session",
+      evidence: "Waiting for input",
+    } as const;
+    const lease = { id: run.id, runner: run.runner };
+    await callOp(ctx(requester, 4), "run.finish", {
+      ...turn,
+      ...waiting,
+      waitingRequestId: b.id,
+    });
+    const comment = "Earlier human comment on the task";
+    if (kind === "comment") {
+      await callOp(ctx(owner, 5), "comment.add", {
+        id: item.num,
+        text: comment,
+      });
+    } else {
+      await callOp(ctx(owner, 5), "request.answer", {
+        id: a.id,
+        reply: "Erledigt",
+      });
+    }
+    await recordRequestFollowUp(ctx(owner, 6), b.id, "Later question for B");
+    const first = await callOp(ctx(requester, 7), "run.continue", lease);
+    expect(first.answer).toContain("Later question for B");
+    const next = { ...lease, turnLeaseId: first.turnLeaseId ?? undefined };
+    await callOp(ctx(requester, 8), "run.heartbeat", { ...next, launch: true });
+    await callOp(ctx(requester, 9), "run.finish", { ...next, ...waiting });
+    const second = await callOp(ctx(requester, 10), "run.continue", lease);
+    expect(second.answer).toContain(kind === "comment" ? comment : a.id);
+    const last = { ...lease, turnLeaseId: second.turnLeaseId ?? undefined };
+    await callOp(ctx(requester, 11), "run.heartbeat", {
+      ...last,
+      launch: true,
+    });
+    await callOp(ctx(requester, 12), "run.finish", { ...last, ...waiting });
+    await expect(
+      callOp(ctx(requester, 13), "run.continue", lease),
+    ).rejects.toMatchObject({
+      code: "conflict",
+    });
+  },
+);
+
+it("delivers the fallback and late answer once each in order", async () => {
+  const [requester] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      name: "Outcome fixture",
+      handle: "outcome-history",
+      ownerId: owner.id,
+    })
+    .returning();
+  const worker = await machine({}, requester);
+  const item = await task("Outcome history fixture", requester.handle);
+  const run = await callOp(ctx(requester, 0), "run.start", {
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+  });
+  const lease = { id: run.id, runner: run.runner };
+  const turn = { ...lease, turnLeaseId: run.turnLeaseId ?? undefined };
+  await callOp(ctx(requester, 1), "run.heartbeat", { ...turn, launch: true });
+  const ask = await callOp(ctx(requester, 2), "request.ask", {
+    task: item.num,
+    activity: "Prepare the fixture",
+    blocker: "Waiting for a choice",
+    question: "Which format should I use?",
+    options: ["Plain text", "Table"],
+    recommended: "Plain text",
+    reason: "It is easy to review.",
+    fallback: "Save a draft",
+    deadline: at(10).toISOString(),
+  });
+  await callOp(ctx(requester, 11), "request.wait", { id: ask.id, seconds: 0 });
+  await callOp(ctx(owner, 12), "request.answer", {
+    id: ask.id,
+    reply: "Table",
+  });
+  const waiting = {
+    outcome: "needs_input",
+    externalRef: "outcome-history",
+    evidence: "Waiting for input",
+  } as const;
+  await callOp(ctx(requester, 13), "run.finish", { ...turn, ...waiting });
+  const fallback = await callOp(ctx(requester, 14), "run.continue", lease);
+  expect(fallback.answer).toContain('"answer":"Save a draft"');
+  const next = { ...lease, turnLeaseId: fallback.turnLeaseId ?? undefined };
+  await callOp(ctx(requester, 15), "run.heartbeat", { ...next, launch: true });
+  await callOp(ctx(requester, 16), "run.finish", { ...next, ...waiting });
+  const answer = await callOp(ctx(requester, 17), "run.continue", lease);
+  expect(answer.answer).toContain('"answer":"Table"');
+  const last = { ...lease, turnLeaseId: answer.turnLeaseId ?? undefined };
+  await callOp(ctx(requester, 18), "run.heartbeat", { ...last, launch: true });
+  await callOp(ctx(requester, 19), "run.finish", { ...last, ...waiting });
+  await expect(
+    callOp(ctx(requester, 20), "run.continue", lease),
+  ).rejects.toMatchObject({
+    code: "conflict",
+  });
+  const receipts = () =>
+    database.db.query.runSignalReceipt.findMany({
+      where: eq(schema.runSignalReceipt.runId, run.id),
+    });
+  expect(await receipts()).toHaveLength(2);
+  await callOp(ctx(owner, 21), "run.cancel", { id: run.id });
+  expect(await receipts()).toHaveLength(0);
 });
 
 it("resumes a suspended session on its assignee's human comment", async () => {
