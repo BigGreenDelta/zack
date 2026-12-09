@@ -107,19 +107,19 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
         .child(el().w_full().h(insets.height.max(18.0)).window_drag())
         .child(round(
             "rail-toggle",
-            "Seitenleiste ausklappen",
+            crate::i18n::messages::rail_expand(),
             &icons::SIDEBAR,
             State::toggle_rail,
         ))
         .child(round(
             "search",
-            "Suchen",
+            crate::i18n::messages::shell_search(),
             &icons::SEARCH,
             State::open_palette,
         ))
         .child(round(
             "rail-new-task",
-            "Neue Aufgabe",
+            crate::i18n::messages::shell_new_task(),
             &icons::PLUS,
             State::open_composer,
         ));
@@ -129,9 +129,9 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
                 + super::time::inbox_time_weeks(state)
                 + state.model.data.as_ref().map_or(0, |data| usize::from(data.area_review.is_some()));
             if count > 0 {
-                format!("Inbox · {count} warten auf dich")
+                crate::i18n::messages::rail_inbox_waiting(count)
             } else {
-                "Inbox".into()
+                crate::i18n::messages::nav_inbox().into()
             }
         } else {
             screen.label().into()
@@ -160,7 +160,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
         })
         .gap(2.0);
     if let Some(data) = &state.model.data {
-        projects = projects.child(round("rail-new-project", "Neues Projekt", &icons::PLUS, State::new_project_from_rail));
+        projects = projects.child(round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail));
         for project in &data.projects {
             let slug = project.slug.clone();
             let button = round(
@@ -188,11 +188,11 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
     .child(top)
     .child(projects)
     .children(super::time::compact_timer(state))
-    .child(round("settings-open", "Einstellungen", &icons::SETTINGS, State::open_settings))
+    .child(round("settings-open", crate::i18n::messages::shell_settings(), &icons::SETTINGS, State::open_settings))
     .children(
         state
             .config
             .as_ref()
-            .map(|_| round("sign-out", "Abmelden", &icons::LOGOUT, State::sign_out)),
+            .map(|_| round("sign-out", crate::i18n::messages::shell_sign_out(), &icons::LOGOUT, State::sign_out)),
     )
 }

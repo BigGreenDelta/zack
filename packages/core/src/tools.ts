@@ -11,43 +11,47 @@ import { agentBodyRule, agentCommentRule } from "./rules.ts";
 // The grouped tool surface shared by MCP and the agent loop: one tool per
 // namespace with an `action` enum, generated from the operation registry.
 const groups = {
-  prime: "Session briefing",
-  search: "Workspace search",
-  task: "Tasks and links",
-  comment: "Comments and suggestions",
+  prime: "Briefing",
+  search: "Search",
+  task: "Tasks",
+  comment: "Comments",
   inbox: "Inbox cards",
-  project: "Projects and focus",
-  doc: "Wiki pages",
-  timeline: "Project timeline",
-  source: "Source material",
-  file: "Uploaded attachments",
-  tag: "Task, time, idea and Asse tags",
-  history: "Audit history",
-  people: "People, invitations and API tokens",
+  project: "Projects",
+  doc: "Wiki",
+  timeline: "Timeline",
+  source: "Sources",
+  file: "Attachments",
+  tag: "Tags",
+  history: "History",
+  people: "People and access",
   connection: "Agent connections (Code Mode and CLI only)",
   push: "Web Push devices",
-  worker: "Worker machines and task assignment",
-  run: "Agent execution leases and results",
+  worker: "Workers",
+  run: "Agent runs",
   client: "Time tracking clients",
   time: "Timers, timesheets, reports and billing",
-  docs: "Zack guides and operation reference",
-  idea: "Ideas, assumptions, voting rounds and comments",
-  experiment: "Validation experiments and evidence",
+  docs: "Guides and reference",
+  idea: "Ideas and voting",
+  experiment: "Experiments and evidence",
   playbook: "Validation experiment playbooks",
-  asset: "Portfolio products, contacts and levers",
+  asset: "Portfolio assets",
   link: "Portfolio connections",
   win: "Portfolio proof points",
-  request: "Questions to people, hand-overs between agents, and their answers.",
-  key: "Request one or several keys by service or variable name, reason and minutes. Use zack keys run locally.",
-  routine: "Recurring tasks and run evidence",
-  meeting: "Meetings, their proposals and search",
+  request: "Questions and handovers",
+  key: "Request keys by name, reason and minutes. Use zack keys run locally.",
+  routine: "Recurring tasks",
+  meeting: "Meetings",
 };
 
 export function groupedAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
   if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
-  if (["actor", "agent", "token", "person", "invite"].includes(namespace))
+  if (
+    ["actor", "agent", "token", "person", "invite", "language"].includes(
+      namespace,
+    )
+  )
     return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];

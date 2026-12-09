@@ -28,6 +28,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { languageOfActor } from "../language.ts";
 import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
@@ -580,6 +581,10 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
       project: projects.find((project) => project.id === source.projectId)
         ?.slug,
       uploader: ctx.actor.handle,
+      recipientLanguage: await languageOfActor(
+        ctx.db,
+        ctx.actor.ownerId ?? ctx.actor,
+      ),
       meetingDate: metaString(source, "meetingDate"),
       instruction: metaString(source, "instruction"),
     });

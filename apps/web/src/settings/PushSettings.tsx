@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId } from "react";
+import { useT } from "../i18n";
 import { op } from "../lib/api";
 import { Button } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
@@ -14,6 +15,7 @@ import {
 } from "./push-device";
 
 export function PushSettings() {
+  const t = useT();
   const titleId = useId();
   const client = useQueryClient();
   const { support, list, local, current } = usePushDevices();
@@ -32,7 +34,7 @@ export function PushSettings() {
     ) => {
       if (action.type === "enable" && publicKey) {
         const permission = await enablePush(publicKey);
-        if (permission === "granted") toast("Benachrichtigungen aktiviert.");
+        if (permission === "granted") toast(t("settings.pushOn"));
       }
       if (action.type === "remove") {
         await op("push.unsubscribe", { id: action.id });
@@ -43,7 +45,7 @@ export function PushSettings() {
       }
       if (action.type === "test") {
         await op("push.test", { id: action.id });
-        toast("Testbenachrichtigung angefordert.");
+        toast(t("settings.testRequested"));
       }
     },
     onSettled: refresh,
@@ -55,28 +57,23 @@ export function PushSettings() {
     if (Notification.permission === "default") {
       void Notification.requestPermission().then(
         () => mutation.mutate({ type: "enable" }),
-        () => toast("Berechtigung konnte nicht abgefragt werden."),
+        () => toast(t("settings.permissionFailed")),
       );
     } else mutation.mutate({ type: "enable" });
   };
 
   let status: string | undefined;
-  if (list.isError) status = "Geräte konnten nicht geladen werden.";
-  else if (publicKey === null)
-    status = "Push ist auf diesem Server deaktiviert.";
-  else if (support === "install")
-    status =
-      "Wähle in Safari „Zum Home-Bildschirm hinzufügen“ und öffne Zack dort.";
-  else if (support === "unsupported")
-    status = "Dieser Browser unterstützt keine Push-Benachrichtigungen.";
-  else if (blocked)
-    status = "Erlaube Benachrichtigungen in den Einstellungen deines Browsers.";
-  else if (current) status = "Auf diesem Gerät aktiv.";
+  if (list.isError) status = t("settings.devicesFailed");
+  else if (publicKey === null) status = t("settings.pushDisabled");
+  else if (support === "install") status = t("settings.pushSafari");
+  else if (support === "unsupported") status = t("settings.pushUnsupported");
+  else if (blocked) status = t("settings.pushBlocked");
+  else if (current) status = t("settings.pushActive");
 
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-2">
       <h3 id={titleId} className="text-eyebrow font-semibold text-text-3">
-        Benachrichtigungen
+        {t("settings.notifications")}
       </h3>
       {status && <p className="text-meta text-text-2">{status}</p>}
       {publicKey &&
@@ -86,7 +83,7 @@ export function PushSettings() {
         !local.isPending && (
           <div>
             <Button disabled={mutation.isPending} onClick={activate}>
-              Auf diesem Gerät aktivieren
+              {t("settings.enableHere")}
             </Button>
           </div>
         )}
@@ -99,7 +96,9 @@ export function PushSettings() {
             >
               <span className="min-w-0 break-words text-meta text-text-2">
                 {device.device}
-                {device.id === current?.id ? " (dieses Gerät)" : ""}
+                {device.id === current?.id
+                  ? ` ${t("settings.thisDevice")}`
+                  : ""}
               </span>
               <div className="flex gap-1">
                 {publicKey && (
@@ -107,12 +106,14 @@ export function PushSettings() {
                     variant="ghost"
                     size="sm"
                     disabled={mutation.isPending}
-                    aria-label={`Test senden an ${device.device}`}
+                    aria-label={t("settings.sendTestTo", {
+                      device: device.device,
+                    })}
                     onClick={() =>
                       mutation.mutate({ type: "test", id: device.id })
                     }
                   >
-                    Test senden
+                    {t("settings.sendTest")}
                   </Button>
                 )}
                 <Button
@@ -124,7 +125,7 @@ export function PushSettings() {
                     mutation.mutate({ type: "remove", id: device.id })
                   }
                 >
-                  Ausschalten
+                  {t("settings.turnOff")}
                 </Button>
               </div>
             </li>
@@ -132,9 +133,7 @@ export function PushSettings() {
         </ul>
       )}
       <FieldMessage>
-        {mutation.isError
-          ? "Benachrichtigungen konnten nicht geändert werden."
-          : null}
+        {mutation.isError ? t("settings.pushChangeFailed") : null}
       </FieldMessage>
     </section>
   );

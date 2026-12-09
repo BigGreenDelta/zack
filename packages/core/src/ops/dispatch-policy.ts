@@ -10,6 +10,7 @@ import {
   sql,
 } from "drizzle-orm";
 import * as s from "../db/schema.ts";
+import { languageOfActor } from "../language.ts";
 import type { OpContext } from "./define.ts";
 import type { Task } from "./fields.ts";
 import { releasedHandoff, workRequestFor } from "./handoff-work.ts";
@@ -372,6 +373,7 @@ export async function instructionsForDispatch(
       return {
         scope: assignment.scope,
         instructions: {
+          recipientLanguage: await languageOfActor(ctx.db, row.ownerId),
           title: null,
           body: null,
           handoff: {
@@ -401,5 +403,14 @@ export async function instructionsForDispatch(
     !instructions.comments.length
   )
     return { rejected: "instructions" as const };
-  return { scope: assignment.scope, instructions };
+  return {
+    scope: assignment.scope,
+    instructions: {
+      ...instructions,
+      recipientLanguage: await languageOfActor(
+        ctx.db,
+        task.assignedBy ?? task.creatorId,
+      ),
+    },
+  };
 }

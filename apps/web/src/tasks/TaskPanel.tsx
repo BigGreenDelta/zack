@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { TaskDispatch } from "../agents/Workers";
+import { useLanguage } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
@@ -106,6 +107,7 @@ export function TaskPanel() {
 }
 
 function PanelBody({ num }: { num: number }) {
+  const language = useLanguage();
   const { data: task, error } = useTask(num);
   if (!task)
     return (
@@ -115,7 +117,7 @@ function PanelBody({ num }: { num: number }) {
           <p className="px-5 py-10 text-center text-body text-text-2">
             {error instanceof ApiError && error.code === "not_found"
               ? `${taskId(num)} gibt es nicht.`
-              : errorText(error)}
+              : errorText(error, language)}
           </p>
         )}
       </>

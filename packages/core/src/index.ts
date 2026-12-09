@@ -74,7 +74,14 @@ export { OpError } from "./errors.ts";
 export { Audit, EventBus } from "./events.ts";
 export { getFile, maxFileSize, storeFile } from "./files.ts";
 export type { Language } from "./language.ts";
-export { languages, recipientLanguage } from "./language.ts";
+export {
+  languageHint,
+  languageOfActor,
+  languageOfEmail,
+  languages,
+  recipientLanguage,
+  workspaceLanguage,
+} from "./language.ts";
 export type { InvitationMail, Mailer } from "./mail.ts";
 export { registerMailer } from "./mail.ts";
 export type { MeetingArrival, MeetingEnv } from "./meetings/arrive.ts";

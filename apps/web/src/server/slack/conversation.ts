@@ -4,6 +4,7 @@ import {
   type EventBus,
   type Extractor,
   isAreaOn,
+  languageOfActor,
   OpError,
   schema,
 } from "@zack/core";
@@ -455,7 +456,14 @@ export async function runTurn(
         session.id,
         turnId,
         requester.id,
-        await buildMessage(client, lookup, payload, requester, session.meta),
+        await buildMessage(
+          db,
+          client,
+          lookup,
+          payload,
+          requester,
+          session.meta,
+        ),
       );
       await db
         .update(schema.agentSession)
@@ -757,6 +765,7 @@ function format(
 }
 
 async function buildMessage(
+  db: Db,
   client: SlackClient,
   lookup: Lookup,
   payload: TurnPayload,
@@ -778,6 +787,7 @@ async function buildMessage(
   const attachments = await collectAttachments(client, lookup, payload);
   return composeUserMessage({
     requester,
+    language: await languageOfActor(db, requester),
     now: new Date(),
     place:
       payload.channelType === "im"

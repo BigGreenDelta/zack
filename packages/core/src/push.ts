@@ -1,9 +1,11 @@
 import { createECDH, createHash } from "node:crypto";
+import type { Language } from "@zack/i18n";
 import { and, eq, isNull } from "drizzle-orm";
 import { sendNotification, WebPushError } from "web-push";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { waitingCards } from "./inbox-cards.ts";
+import { languageOfActor } from "./language.ts";
 
 type Subscription = typeof s.pushSubscription.$inferSelect;
 type Message = { title: string; body: string; path: string; tag: string };
@@ -125,7 +127,8 @@ export async function sendPush(
   db: Db,
   push: PushService,
   actorId: string,
-  message: Message,
+  /** The text, or a function that words it in the recipient's language. */
+  message: Message | ((language: Language) => Message),
   deviceId?: string,
 ) {
   const devices = await db
@@ -146,6 +149,8 @@ export async function sendPush(
     .from(s.actor)
     .where(eq(s.actor.id, actorId));
   if (!person) return;
+  const language = await languageOfActor(db, person);
+  const text = typeof message === "function" ? message(language) : message;
   // The badge is the number of cards in the pile (inbox-cards.ts), counted
   // from the same listing the web and Slack use. Loaded lazily: the listing
   // lives with the operations, which send pushes themselves.
@@ -159,17 +164,17 @@ export async function sendPush(
   const payload = JSON.stringify({
     web_push: 8030,
     notification: {
-      title: message.title,
-      body: message.body,
-      tag: message.tag,
-      navigate: new URL(message.path, push.origin).href,
+      title: text.title,
+      body: text.body,
+      tag: text.tag,
+      navigate: new URL(text.path, push.origin).href,
       icon: "/icons/icon-192.png",
-      lang: "de",
+      lang: language,
       app_badge: String(unread),
     },
   });
   const topic = createHash("sha256")
-    .update(message.tag)
+    .update(text.tag)
     .digest("base64url")
     .slice(0, 32);
   await Promise.all(

@@ -12,7 +12,9 @@ import type {
   OpName,
   OpOutput,
 } from "@zack/core";
+import { t } from "@zack/i18n";
 import { useEffect } from "react";
+import { documentLanguage } from "../i18n";
 import { translateError } from "./errors";
 import { serverOp } from "./server-op";
 
@@ -41,6 +43,15 @@ export class ApiError extends Error {
   }
 }
 
+class TransportError extends ApiError {
+  constructor(
+    public reason: "offline" | "unreadable",
+    message: string,
+  ) {
+    super("internal", message);
+  }
+}
+
 const transport = createIsomorphicFn()
   .server(
     (name: string, input: unknown): Promise<Envelope<unknown>> =>
@@ -53,21 +64,15 @@ const transport = createIsomorphicFn()
       body: JSON.stringify(input),
     }).catch(() => null);
     if (!response)
-      return {
-        ok: false,
-        error: { code: "internal", message: "Keine Verbindung zum Server." },
-      } satisfies Envelope<unknown>;
+      throw new TransportError("offline", "No connection to the server.");
     const result: Envelope<unknown> | null = await response
       .json()
       .catch(() => null);
     if (!result || (!response.ok && result.ok))
-      return {
-        ok: false,
-        error: {
-          code: "internal",
-          message: "Die Serverantwort konnte nicht gelesen werden.",
-        },
-      } satisfies Envelope<unknown>;
+      throw new TransportError(
+        "unreadable",
+        "The server's answer could not be read.",
+      );
     return result;
   });
 
@@ -106,13 +111,20 @@ export const opQuery = <N extends OpName>(name: N, input: OpInput<N>) =>
   });
 
 /**
- * German text for an error from `op`, for people. See `translateError`.
+ * Text for an error from `op`, for people, in the language the page was
+ * rendered in (or the one you pass). See `translateError`.
  */
-export function errorText(error: unknown) {
+export function errorText(error: unknown, language = documentLanguage()) {
+  if (error instanceof TransportError)
+    return t(
+      language,
+      error.reason === "offline" ? "errors.offline" : "errors.unreadable",
+    );
   if (error instanceof ApiError)
-    return translateError(error.code, error.message, error.hint);
-  if (error instanceof Error) return translateError("internal", error.message);
-  return "Etwas ist schiefgelaufen. Versuch es gleich noch mal.";
+    return translateError(error.code, error.message, error.hint, language);
+  if (error instanceof Error)
+    return translateError("internal", error.message, undefined, language);
+  return translateError("internal", "", undefined, language);
 }
 
 /**

@@ -1,36 +1,98 @@
-import { and, eq, lt } from "drizzle-orm";
+import {
+  defaultLanguage,
+  isLanguage,
+  type Language,
+  resolveLanguage,
+} from "@zack/i18n";
+import { eq, sql } from "drizzle-orm";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 
-export const languages = ["en", "de"] as const;
-export type Language = (typeof languages)[number];
+export { type Language, languages } from "@zack/i18n";
+
+export function recipientLanguage(db: Db, email?: string): Promise<Language> {
+  return email
+    ? languageOfEmail(db, email)
+    : workspaceLanguage(db).then((workspace) =>
+        resolvedActorLanguage(null, workspace),
+      );
+}
+
+export function resolvedActorLanguage(
+  own: string | null,
+  workspace: WorkspaceLanguage,
+): Language {
+  return resolveLanguage({ own, workspace });
+}
+
+export type WorkspaceLanguage = Language | "auto";
+
+/** The owner's default for the workspace; a workspace nobody configured is English. */
+export async function workspaceLanguage(db: Db): Promise<WorkspaceLanguage> {
+  const [row] = await db
+    .select({ language: s.workspaceSettings.defaultLanguage })
+    .from(s.workspaceSettings);
+  return row?.language === "auto" || isLanguage(row?.language)
+    ? row.language
+    : defaultLanguage;
+}
 
 /**
- * Workspaces whose first person arrived before English became the default
- * keep German; every workspace started later speaks English.
+ * The language to word something for a person who is not here (a push
+ * notification, an e-mail). Their own choice, else the workspace default;
+ * "auto" means their browser decides, which the server cannot see, so English.
  */
-const englishDefaultSince = "2026-12-09T00:00:00Z";
-
-/**
- * SPRACHEN: the single place that decides which language a mail goes out in.
- * The `sprachen` branch replaces this with the person's own language, then
- * the workspace default (German for existing workspaces by migration), then
- * English. Until then there is no language setting, so the workspace's age
- * stands in for its default and every recipient gets that.
- */
-export async function recipientLanguage(
+export async function languageOfActor(
   db: Db,
-  _email?: string,
+  actor: { language: string | null } | string,
 ): Promise<Language> {
-  const [existing] = await db
-    .select({ id: s.actor.id })
+  const own =
+    typeof actor === "string"
+      ? (await db.select().from(s.actor).where(eq(s.actor.id, actor)))[0]
+          ?.language
+      : actor.language;
+  if (isLanguage(own)) return own;
+  return resolvedActorLanguage(null, await workspaceLanguage(db));
+}
+
+/**
+ * What a request says about the language its client shows: the language the
+ * sign-in page last used (its own switch, or the desktop app's language),
+ * else the browser's `Accept-Language`. Used where the server has no person
+ * yet, in the same order the pages use.
+ */
+export function languageHint(headers?: {
+  get(name: string): string | null;
+}): string | null {
+  const chosen = /(?:^|;\s*)zack_lang=(en|de)(?:;|$)/.exec(
+    headers?.get("cookie") ?? "",
+  )?.[1];
+  const forced = /(?:^|;\s*)zack_lang_force=(en|de)(?:;|$)/.exec(
+    headers?.get("cookie") ?? "",
+  )?.[1];
+  return forced ?? chosen ?? headers?.get("accept-language") ?? null;
+}
+
+/**
+ * The language for an e-mail to an address: the person's own choice (the
+ * actor behind a login or an invitation), else the workspace default, else
+ * the `Accept-Language` of the request that asked for it, else English.
+ */
+export async function languageOfEmail(
+  db: Db,
+  email: string,
+  acceptLanguage?: string | null,
+): Promise<Language> {
+  const [row] = await db
+    .select({ language: s.actor.language })
     .from(s.actor)
+    .leftJoin(s.user, eq(s.user.id, s.actor.userId))
     .where(
-      and(
-        eq(s.actor.kind, "human"),
-        lt(s.actor.createdAt, englishDefaultSince),
-      ),
-    )
-    .limit(1);
-  return existing ? "de" : "en";
+      sql`lower(${s.user.email}) = lower(${email}) or lower(${s.actor.inviteEmail}) = lower(${email})`,
+    );
+  return resolveLanguage({
+    own: row?.language,
+    workspace: await workspaceLanguage(db),
+    browser: acceptLanguage,
+  });
 }

@@ -8,6 +8,9 @@ import {
   Outlet,
   Scripts,
 } from "@tanstack/react-router";
+import { t } from "@zack/i18n";
+import { LanguageProvider } from "../i18n";
+import { requestLanguage } from "../i18n/request";
 import { useKeyboardRoot } from "../keyboard/registry";
 import styles from "../styles.css?url";
 import { Toaster } from "../ui/Toast";
@@ -20,7 +23,9 @@ const swScript = `if("serviceWorker"in navigator)addEventListener("load",()=>nav
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   {
-    head: () => ({
+    // The language is chosen once per request (see i18n/request.ts).
+    beforeLoad: async () => ({ language: await requestLanguage() }),
+    head: ({ match }) => ({
       meta: [
         { charSet: "utf-8" },
         {
@@ -41,12 +46,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { name: "application-name", content: "Zack" },
         {
           name: "description",
-          content: "Aufgaben und Wissen für Menschen und ihre Agents.",
+          content: t(match.context.language, "root.tagline"),
         },
         { property: "og:title", content: "Zack" },
         {
           property: "og:description",
-          content: "Aufgaben und Wissen für Menschen und ihre Agents.",
+          content: t(match.context.language, "root.tagline"),
         },
         { property: "og:type", content: "website" },
         { property: "og:image", content: "/og.png" },
@@ -74,8 +79,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function Root() {
   useKeyboardRoot();
+  const { language } = Route.useRouteContext();
   return (
-    <html lang="de" suppressHydrationWarning>
+    <html lang={language} suppressHydrationWarning>
       <head>
         <HeadContent />
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
@@ -89,10 +95,12 @@ function Root() {
           <i className="light-a" />
           <i className="light-b" />
         </div>
-        <TooltipProvider>
-          <Outlet />
-        </TooltipProvider>
-        <Toaster />
+        <LanguageProvider language={language}>
+          <TooltipProvider>
+            <Outlet />
+          </TooltipProvider>
+          <Toaster />
+        </LanguageProvider>
         <Scripts />
       </body>
     </html>

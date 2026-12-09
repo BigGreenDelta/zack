@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import {
   and,
   asc,
@@ -245,20 +246,20 @@ export async function notifyIdeaInbox(
   const push = ctx.push ?? configuredPush;
   const initiator = params.initiatorId ?? ctx.actor.id;
   if (push && params.actorId !== initiator) {
-    const titles: Record<typeof params.kind, string> = {
-      experiment_due: "Experiment auswerten",
-      idea_revisit: "Wieder ansehen?",
-      idea_draft: "Neue Idee zur Prüfung",
-      idea_suggestion: "Änderungsvorschlag zu Idee",
-    };
+    const titles = {
+      experiment_due: "push.experimentDue",
+      idea_revisit: "push.ideaRevisitShort",
+      idea_draft: "push.ideaDraftShort",
+      idea_suggestion: "push.ideaSuggestionShort",
+    } as const;
     ctx.afterCommit.push(async (db) => {
       if (!(await isAreaOn(db, "ideas"))) return;
-      await sendPush(db, push, params.actorId as string, {
-        title: titles[params.kind],
+      await sendPush(db, push, params.actorId as string, (language) => ({
+        title: t(language, titles[params.kind]),
         body: `I-${params.ideaNum} · ${params.ideaTitle}`,
         path: `/ideen/I-${params.ideaNum}`,
         tag: `zack-idea-${params.ideaNum}-${params.kind}`,
-      });
+      }));
     });
   }
   return ctx.audit.insert("inbox_item", {

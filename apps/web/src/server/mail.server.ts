@@ -1,4 +1,10 @@
-import { type Db, type Mailer, recipientLanguage } from "@zack/core";
+import {
+  type Db,
+  languageHint,
+  languageOfEmail,
+  type Mailer,
+} from "@zack/core";
+import { matchLanguage } from "@zack/i18n";
 import { invitationMail, type Mail, signInMail } from "../mail/render";
 
 const development = process.env.NODE_ENV !== "production";
@@ -11,7 +17,16 @@ export function mailOrigin() {
   ).origin;
 }
 
-export class MailError extends Error {}
+export class MailError extends Error {
+  constructor(
+    public readonly code:
+      | "ZACK_MAIL_NOT_CONFIGURED"
+      | "ZACK_MAIL_DELIVERY_FAILED",
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 /**
  * Sends one mail through Resend. In development without a key the mail is
@@ -25,7 +40,10 @@ async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
     return;
   }
   if (!key || !from)
-    throw new MailError("E-Mail-Versand ist nicht eingerichtet.");
+    throw new MailError(
+      "ZACK_MAIL_NOT_CONFIGURED",
+      "E-Mail-Versand ist nicht eingerichtet.",
+    );
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -43,15 +61,21 @@ async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
     signal: AbortSignal.timeout(10_000),
   }).catch(() => null);
   if (!response?.ok)
-    throw new MailError("Die E-Mail konnte nicht gesendet werden.");
+    throw new MailError(
+      "ZACK_MAIL_DELIVERY_FAILED",
+      "Die E-Mail konnte nicht gesendet werden.",
+    );
 }
 
 /** The sign-in mail: link and code, or the code alone for the desktop app. */
 export async function sendSignIn(
   db: Db,
   input: { to: string; code: string; url?: string },
+  headers?: Headers,
 ) {
-  const lang = await recipientLanguage(db, input.to);
+  const lang =
+    matchLanguage(languageHint(headers)) ??
+    (await languageOfEmail(db, input.to));
   await deliver(
     input.to,
     await signInMail({ lang, origin: mailOrigin(), ...input }),

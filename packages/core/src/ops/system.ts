@@ -46,6 +46,11 @@ import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { meetingRecord, publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
+import {
+  languageOfActor,
+  resolvedActorLanguage,
+  workspaceLanguage,
+} from "../language.ts";
 import { renderManual } from "../manual.ts";
 import { eventVisible, liveMeeting } from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
@@ -420,6 +425,10 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
             ? { availableNeeds: availableNeeds.slice(0, 10) }
             : {}),
           ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
+          recipientLanguage: await languageOfActor(
+            db,
+            ctx.actor.ownerId ?? ctx.actor,
+          ),
           areas: areaIds.filter((area) => areas[area]),
           actor: publicActor(
             ctx.actor,
@@ -563,14 +572,20 @@ async function agentManual(
   const names = new Set(visible.map(({ name }) => name));
   const [person] = ctx.actor.ownerId
     ? await ctx.db
-        .select({ name: s.actor.name, handle: s.actor.handle })
+        .select({
+          name: s.actor.name,
+          handle: s.actor.handle,
+          language: s.actor.language,
+        })
         .from(s.actor)
         .where(eq(s.actor.id, ctx.actor.ownerId))
     : [];
   return renderManual({
     handle: ctx.actor.handle,
     name: ctx.actor.name,
-    person: person ?? null,
+    person: person
+      ? { ...person, language: await languageOfActor(ctx.db, person) }
+      : null,
     recordedBy: live.areas.meetings ? await recordedBy(ctx) : [],
     now: ctx.now,
     tz: timezone(ctx),
@@ -598,7 +613,7 @@ async function agentManual(
  * primeNameLimit; pages last, most recently changed first.
  */
 async function knownNames(ctx: OpContext, areas: AreaState) {
-  const [projects, people, assets, pages] = await Promise.all([
+  const [projects, people, assets, pages, workspace] = await Promise.all([
     ctx.db
       .select({ name: s.project.name, ref: s.project.slug })
       .from(s.project)
@@ -609,6 +624,7 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
         name: s.actor.name,
         handle: s.actor.handle,
         kind: s.actor.kind,
+        language: s.actor.language,
       })
       .from(s.actor)
       .where(
@@ -635,19 +651,21 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
           .orderBy(desc(s.doc.updatedAt))
           .limit(primeNameLimit)
       : [],
+    workspaceLanguage(ctx.db),
   ]);
   return [
     ...projects.map((row) => ({ ...row, kind: "project" as const })),
-    ...people.map(({ name, handle, kind }) => ({
+    ...people.map(({ name, handle, kind, language }) => ({
       name,
       kind: kind === "agent" ? ("agent" as const) : ("person" as const),
       ref: `@${handle}`,
+      ...(kind === "human"
+        ? { recipientLanguage: resolvedActorLanguage(language, workspace) }
+        : {}),
     })),
     ...assets.map((row) => ({ ...row, kind: "asset" as const })),
     ...pages.map((row) => ({ ...row, kind: "page" as const })),
-  ]
-    .map(({ name, kind, ref }) => ({ name, kind, ref }))
-    .slice(0, primeNameLimit);
+  ].slice(0, primeNameLimit);
 }
 
 const search = defineOp({
@@ -730,6 +748,7 @@ const search = defineOp({
               handle: s.actor.handle,
               name: s.actor.name,
               kind: s.actor.kind,
+              language: s.actor.language,
             })
             .from(s.actor)
             .where(
@@ -837,10 +856,12 @@ const search = defineOp({
         openByActor.set(row.assigneeId, bucket);
       }
     }
-    const enrichedActors = actors.map(({ id, ...actor }) => {
+    const workspace = actors.length ? await workspaceLanguage(ctx.db) : "en";
+    const enrichedActors = actors.map(({ id, language, ...actor }) => {
       const bucket = openByActor.get(id);
       return {
         ...actor,
+        recipientLanguage: resolvedActorLanguage(language, workspace),
         openCount: bucket?.count ?? 0,
         openTasks: bucket?.tasks ?? [],
       };
@@ -1044,6 +1065,12 @@ const historyList = defineOp({
       ...row,
       // Key events name what happened; none of them can be undone here.
       ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
+      ...((row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
+      (row.entity === "actor" &&
+        row.op === "language.set" &&
+        row.entityId !== ctx.actor.id)
+        ? { undoable: false }
+        : {}),
       before: publicSnapshot(
         visibleRecordFields(areas, row.entity, before),
         money,
@@ -1244,6 +1271,15 @@ const revert = defineOp({
     const originArea = namespaceArea(event.op);
     if (originArea && originArea !== "core") requireEnabled(areas, originArea);
     for (const change of event.changes) {
+      if (change.entity === "workspace_settings") owner(ctx);
+      if (
+        change.entity === "actor" &&
+        change.before &&
+        change.after &&
+        change.before.language !== change.after.language &&
+        change.id !== ctx.actor.id
+      )
+        forbidden("Only that person can reverse their language choice.");
       if (change.entity === "workspace_area") {
         owner(ctx);
         await assertAreaCanChange(

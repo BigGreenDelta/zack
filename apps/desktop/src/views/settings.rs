@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     Submitted,
+    i18n::messages,
     api::{
         Edit,
         agents::{HANDLE_RULE, valid_handle},
@@ -85,6 +86,13 @@ impl State {
         settings.error = None;
         let id = settings.id;
         self.submit(Edit::Profile(edit), Submitted::Profile(id), tx);
+    }
+
+    fn choose_language(&mut self, language: Option<&'static str>, workspace: bool, tx: &mut Tx) {
+        let Some(settings) = &mut self.settings else { return };
+        settings.error = None;
+        let id = settings.id;
+        self.submit(Edit::Language(language, workspace), Submitted::Language(id), tx);
     }
 
     fn update_prefs(&mut self, next: Preferences) -> bool {
@@ -233,6 +241,44 @@ pub(super) fn toggle(
         )
 }
 
+fn language_choices(state: &State, selected: Option<&str>, workspace: bool) -> El {
+    let choices = [
+        (Some("en"), messages::settings_english()),
+        (Some("de"), messages::settings_german()),
+        if workspace {
+            (Some("auto"), messages::settings_language_auto())
+        } else {
+            (None, messages::settings_language_follow())
+        },
+    ];
+    let group = if workspace { "workspace-language" } else { "language" };
+    choices.into_iter().fold(row().gap(6.0), |controls, (code, caption)| {
+        let active = selected == code;
+        let button = ghost_frame(
+            &format!("settings-{group}-{}", code.unwrap_or("default")),
+            caption,
+            move |state, tx| {
+                if !active {
+                    state.choose_language(code, workspace, tx);
+                }
+            },
+        )
+        .checked(active)
+        .disabled(state.pending.is_some());
+        let button = if active {
+            button
+                .fill(strom().alpha(0.27))
+                .hover_fill(strom().alpha(0.27))
+                .border(1.0, strom().alpha(0.75))
+                .hover_border(strom().alpha(0.75))
+                .child(icon(&icons::CHECK, 14.0, text_1()))
+        } else {
+            button
+        };
+        controls.child(button.child(label(caption, META_STRONG, text_1())))
+    })
+}
+
 pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
     let me = &state.model.data.as_ref().unwrap().me;
     let dirty = me.name != settings.name.text.trim() || me.handle != settings.handle.text.trim();
@@ -346,6 +392,16 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                         }),
                     ),
                 ),
+        )
+        .child(
+            col().w_full().gap(6.0)
+                .child(label(messages::settings_language(), EYEBROW, text_2()))
+                .child(label(messages::settings_language_hint(), META, text_3()).wrap())
+                .child(language_choices(state, me.language.as_deref(), false))
+                .children((me.role == "owner").then(|| col().w_full().gap(6.0)
+                    .child(label(messages::settings_workspace_language(), META_STRONG, text_2()))
+                    .child(language_choices(state, me.workspace_language.as_deref().or(Some("en")), true))
+                    .child(label(messages::settings_workspace_language_hint(), META, text_3()).wrap()))),
         )
         .children(state.model.data.as_ref().filter(|data| data.me.role == "owner" && !data.areas.is_empty())
             .map(|data| col().w_full().gap(4.0)
@@ -470,7 +526,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             .child(row().w_full().justify_end().gap(8.0)
                 .child(primary(state, "areas-done", "Fertig", 90.0, State::close_settings))))
     } else {
-        ("Einstellungen", content)
+        (messages::settings_title(), content)
     };
     let dialog = theme::overlay_sheet(
         col()

@@ -13,7 +13,9 @@ use std::{
     time::Duration,
 };
 
-const OFFLINE: &str = "Zack ist gerade nicht erreichbar.";
+fn offline() -> &'static str {
+    crate::i18n::messages::login_unreachable()
+}
 
 #[derive(Default)]
 pub struct SignIn {
@@ -36,18 +38,18 @@ fn client() -> Result<Client, String> {
     client_builder()
         .timeout(Duration::from_secs(8))
         .build()
-        .map_err(|_| OFFLINE.into())
+        .map_err(|_| offline().into())
 }
 
 fn auth_ok(response: reqwest::Result<Response>, message: &str) -> Result<Response, String> {
-    let response = response.map_err(|_| OFFLINE)?;
+    let response = response.map_err(|_| offline())?;
     let status = response.status();
     if status.is_success() {
         Ok(response)
     } else {
         Err(match status.as_u16() {
-            403 => "Diese E-Mail-Adresse ist nicht zugelassen.",
-            429 => "Zu viele Versuche. Warte kurz und versuche es erneut.",
+            403 => crate::i18n::messages::login_not_allowed(),
+            429 => crate::i18n::messages::login_too_many(),
             _ => message,
         }
         .into())
@@ -58,14 +60,17 @@ fn send_code(url: &str, email: &str) -> Result<(), String> {
     auth_ok(
         client()?
             .post(format!("{url}/api/auth/email-otp/send-verification-otp"))
+            // The sign-in e-mail is worded in the language this screen shows.
+            .header("accept-language", crate::i18n::lang().code()) // i18n-ignore
             .json(&json!({"email": email, "type": "sign-in"}))
             .send(),
-        "Code konnte nicht gesendet werden.",
+        crate::i18n::messages::login_send_failed(),
     )
     .map(drop)
 }
 
 fn device_name() -> String {
+    // i18n-ignore: an environment variable
     let name = std::env::var("COMPUTERNAME").ok().or_else(|| {
         std::process::Command::new("hostname")
             .output()
@@ -115,13 +120,13 @@ fn sign_in(url: String, email: String, otp: String) -> Result<Config, String> {
             .header(APP_DEVICE, header_value(&device_name()))
             .json(&json!({"email": email, "otp": otp}))
             .send(),
-        "Der Code stimmt nicht oder ist abgelaufen.",
+        crate::i18n::messages::login_code_wrong(),
     )?;
     let Reply {
         app_session: Minted { id, token },
     } = response
         .json()
-        .map_err(|_| "Die Geräteanmeldung ist fehlgeschlagen. Fordere einen neuen Code an.")?;
+        .map_err(|_| crate::i18n::messages::login_device_failed())?;
     let config = Config { id, token, url, app: true };
     if let Err(message) = config.save() {
         let _ = revoke(&config);
@@ -136,12 +141,12 @@ fn revoke(config: &Config) -> Result<(), String> {
         .bearer_auth(&config.token)
         .json(&json!({"id": config.id}))
         .send()
-        .map_err(|_| OFFLINE)?
+        .map_err(|_| offline())?
         .status();
     if status.is_success() || status.as_u16() == 401 {
         Ok(())
     } else {
-        Err("Die Geräteanmeldung konnte nicht widerrufen werden.".into())
+        Err(crate::i18n::messages::login_device_revoke_failed().into())
     }
 }
 
@@ -185,7 +190,7 @@ impl State {
         };
         let email = self.sign_in.email.text.trim().to_owned();
         if !email.contains('@') {
-            self.error = Some("Gib deine E-Mail-Adresse ein.".into());
+            self.error = Some(crate::i18n::messages::login_enter_email().into());
             return;
         }
         self.auth_job(move || {
@@ -203,7 +208,7 @@ impl State {
         };
         let code = self.sign_in.code.text.trim().to_owned();
         if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-            self.error = Some("Gib den sechsstelligen Code ein.".into());
+            self.error = Some(crate::i18n::messages::login_enter_code().into());
             return;
         }
         let Ok(url) = server_url(&self.url.text) else {
@@ -301,7 +306,7 @@ impl State {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err("Die Anmeldung wurde unterbrochen.".into())
+                Err(crate::i18n::messages::login_interrupted().into())
             }
         };
         self.sign_in.job = None;
@@ -319,7 +324,7 @@ impl State {
             Ok(Outcome::RevocationUnconfirmed) => {
                 self.wiki_unlock();
                 self.sign_in.local_sign_out_available = true;
-                self.error = Some("Zum Abmelden braucht Zack eine Verbindung zum Server.".into());
+                self.error = Some(crate::i18n::messages::login_sign_out_needs_server().into());
             }
             Ok(Outcome::SignedOut { local_only, cleanup_error, expired }) => {
                 self.sign_in = SignIn::default();
@@ -329,6 +334,7 @@ impl State {
                 self.voice = crate::voice::Voice::default();
                 self.compose = crate::composer::Form::default();
                 self.model = Model::default();
+                crate::i18n::reset();
                 self.panel = None;
                 self.composer = false;
                 self.title = TextEdit::default();
@@ -358,9 +364,9 @@ impl State {
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);
-                self.error = cleanup_error.map(|error| format!("Abgemeldet. {error}"))
-                    .or_else(|| local_only.then(|| "Widerrufe den Geräte-Token unter Agents.".into()))
-                    .or_else(|| expired.then(|| crate::api::EXPIRED.into()));
+                self.error = cleanup_error.map(|error| crate::i18n::messages::login_signed_out_with_error(error))
+                    .or_else(|| local_only.then(|| crate::i18n::messages::login_revoke_token().into()))
+                    .or_else(|| expired.then(|| crate::i18n::messages::login_device_expired().into()));
                 self.focus_login(tx);
             }
             Ok(Outcome::Loaded(None)) => self.focus_login(tx),

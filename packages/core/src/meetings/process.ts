@@ -19,6 +19,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { languageOfActor } from "../language.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { checkText, daysAfter, today } from "../ops/fields.ts";
 import { catalog, startJobs } from "../ops/sources.ts";
@@ -138,6 +139,7 @@ export async function extractMeeting(
         project: projects.find((project) => project.id === meeting.projectId)
           ?.slug,
         uploader: "zack-ki",
+        recipientLanguage: await languageOfActor(ctx.db, meeting.ownerId),
         meetingDate: meeting.startedAt,
         meeting: {
           participants: meeting.participants.map((person) => ({

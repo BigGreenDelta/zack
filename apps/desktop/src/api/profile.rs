@@ -16,7 +16,7 @@ impl Http {
         if let Some(handle) = edit.new_handle {
             body["newHandle"] = json!(handle);
         }
-        self.me = Some(self.call("actor.update", body)?);
+        self.call::<serde_json::Value>("actor.update", body)?;
         Ok(Outcome::default())
     }
 }

@@ -1,4 +1,11 @@
 import type { OpInput, OpOutput } from "@zack/core";
+import {
+  formatDayMonth,
+  formatRelative,
+  formatWeekday,
+  type Language,
+  t,
+} from "@zack/i18n";
 
 export type TaskCard = OpOutput<"task.list">[number];
 export type TaskDetail = OpOutput<"task.get">;
@@ -56,6 +63,18 @@ export const tierLabel: Record<Tier, string> = {
   produkt: "Produkte",
   beratung: "Beratung",
 };
+/** Legacy German words, for areas that are not converted; see `fieldKey` in labels.ts. */
+export const fieldLabel: Record<
+  "assignee" | "project" | "side" | "weight" | "priority" | "due",
+  string
+> = {
+  assignee: "Wer",
+  project: "Projekt",
+  side: "Seite",
+  weight: "Gewicht",
+  priority: "Prio",
+  due: "Fällig",
+};
 export const tiers: Tier[] = ["firma", "produkt", "beratung"];
 
 export const taskId = (num: number) => `Z-${num}`;
@@ -71,22 +90,23 @@ export function addDays(date: Date, days: number) {
   return next;
 }
 
-const weekday = new Intl.DateTimeFormat("de-DE", { weekday: "short" });
-const dayMonth = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "short",
-});
-
-/** "Heute", "Morgen", "Fr", "12. Jan." for a YYYY-MM-DD date. */
-export function dueLabel(due: string, now = new Date()) {
+/**
+ * "Today", "Tomorrow", "Fri", "12 Jan" for a YYYY-MM-DD date. `language`
+ * defaults to German until every caller passes the person's language.
+ */
+export function dueLabel(
+  due: string,
+  now = new Date(),
+  language: Language = "de",
+) {
   const today = isoDate(now);
-  if (due === today) return "Heute";
-  if (due === isoDate(addDays(now, 1))) return "Morgen";
-  if (due === isoDate(addDays(now, -1))) return "Gestern";
+  if (due === today) return t(language, "dates.today");
+  if (due === isoDate(addDays(now, 1))) return t(language, "dates.tomorrow");
+  if (due === isoDate(addDays(now, -1))) return t(language, "dates.yesterday");
   const date = new Date(`${due}T12:00:00`);
   const days = Math.round((date.getTime() - now.getTime()) / 86_400_000);
-  if (days > 0 && days < 7) return weekday.format(date);
-  return dayMonth.format(date);
+  if (days > 0 && days < 7) return formatWeekday(language, date);
+  return formatDayMonth(language, date);
 }
 
 /** Whole days until a timestamp, rounded up; 0 means today or past. */
@@ -141,9 +161,12 @@ export function nextPlanDay(now = new Date()) {
   };
 }
 
-const relative = new Intl.RelativeTimeFormat("de-DE", { numeric: "auto" });
 /** "vor 5 Minuten", "gestern", "vor 3 Monaten". */
-export function timeAgo(at: string, now = new Date()) {
+export function timeAgo(
+  at: string,
+  now = new Date(),
+  language: Language = "de",
+) {
   const seconds = (new Date(at).getTime() - now.getTime()) / 1000;
   const steps: [Intl.RelativeTimeFormatUnit, number][] = [
     ["second", 60],
@@ -156,8 +179,8 @@ export function timeAgo(at: string, now = new Date()) {
   let value = seconds;
   for (const [unit, size] of steps) {
     if (Math.abs(value) < size) {
-      if (unit === "second") return "gerade eben";
-      return relative.format(Math.round(value), unit);
+      if (unit === "second") return t(language, "dates.justNow");
+      return formatRelative(language, Math.round(value), unit);
     }
     value /= size;
   }

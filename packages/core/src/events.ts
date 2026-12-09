@@ -43,6 +43,7 @@ export class EventBus {
 const tables = {
   actor: s.actor,
   workspace_area: s.workspaceArea,
+  workspace_settings: s.workspaceSettings,
   removed_login: s.removedLogin,
   api_token: s.apiToken,
   project: s.project,
