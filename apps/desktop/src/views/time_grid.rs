@@ -461,11 +461,7 @@ pub fn calendar_view(state: &State) -> El {
         .map(|p| &p.entries[..])
         .unwrap_or(&[]);
     let dates: Vec<String> = (0..7).map(|i| plus_days(week, i)).collect();
-    let now_ms = state
-        .time
-        .clock
-        .map(|c| c.now_ms(state.shell.clock))
-        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    let now_ms = state.time_now_ms();
     let days = calendar_layout(entries, &dates, zone, now_ms);
 
     // Column headers (Mon-Sun)
@@ -477,8 +473,11 @@ pub fn calendar_view(state: &State) -> El {
     for (idx, d) in days.iter().enumerate() {
         let is_today = d.date == today;
         let date_click = d.date.clone();
+        let morning = iso_time_with_clock(&d.date, "09:00", zone)
+            .ok().and_then(|iso| crate::api::parse_time(&iso)).map(|t| t.timestamp_millis());
         col_heads = col_heads.child(
             col()
+                .key(format!("cal-add-{}", d.date))
                 .grow(1.0)
                 .w(0.0)
                 .min_w(0.0)
@@ -492,15 +491,9 @@ pub fn calendar_view(state: &State) -> El {
                 .press_on_return()
                 .hover_fill(fill_1())
                 .on_press_tx(move |s: &mut State, tx| {
-                    s.time_open_log_modal(
-                        EntrySeed {
-                            date: Some(date_click.clone()),
-                            start: Some(format!("{date_click}T09:00")),
-                            end: Some(format!("{date_click}T10:00")),
-                            ..Default::default()
-                        },
-                        tx,
-                    );
+                    if let Some(start) = morning {
+                        open_calendar_range(s, &date_click, start, start + 3_600_000, tx);
+                    }
                 })
                 .child(label(
                     format!("{} {}", DAY_NAMES[idx.min(6)], short_ddmm(&d.date)),
@@ -543,10 +536,7 @@ pub fn calendar_view(state: &State) -> El {
         // Hour grid lines (clickable 1-hour slots to add entries at that time)
         for h in start_hour..end_hour {
             let slot_date = day.date.clone();
-            let start_str = format!("{slot_date}T{h:02}:00");
-            let end_h = (h + 1).min(23);
-            let end_m = if h == 23 { 59 } else { 0 };
-            let end_str = format!("{slot_date}T{end_h:02}:{end_m:02}");
+            let slot_start = day.start_ms + h as i64 * 3_600_000;
             day_col = day_col.child(
                 el().pin(Some(0.0), Some((h - start_hour) as f32 * HOUR_HEIGHT), Some(0.0), None)
                     .h(HOUR_HEIGHT)
@@ -554,15 +544,28 @@ pub fn calendar_view(state: &State) -> El {
                     .hover_fill(Color::WHITE.alpha(0.03))
                     .on_drag(range_drag(slot_date.clone(), day_idx, day.start_ms, h, start_hour, end_hour))
                     .on_press_tx(move |s: &mut State, tx| {
-                        s.time_open_log_modal(
-                            EntrySeed {
-                                date: Some(slot_date.clone()),
-                                start: Some(start_str.clone()),
-                                end: Some(end_str.clone()),
-                                ..Default::default()
-                            },
-                            tx,
-                        );
+                        open_calendar_range(s, &slot_date, slot_start, slot_start + 3_600_000, tx);
+                    }),
+            );
+        }
+
+        let origin = day.start_ms + start_hour as i64 * 3_600_000;
+        let future_top = ms_to_px(now_ms - origin).max(0.0);
+        if future_top < total_height {
+            day_col = day_col.child(
+                el().key(format!("cal-future-{}", day.date))
+                    .pin(Some(0.0), Some(future_top), Some(0.0), Some(0.0))
+                    .fill(fill_1())
+                    .border_sides([1.0, 0.0, 0.0, 0.0], line())
+                    .role("button")
+                    .cursor(rune::Cursor::NotAllowed)
+                    .label(only_until_now())
+                    .help(only_until_now())
+                    .on_press(|s: &mut State| s.notice(only_until_now(), false))
+                    .on_drag(|s: &mut State, drag, _| {
+                        if drag.phase == Phase::Up && commit_drag(drag.cancelled(), drag.dx, drag.dy) {
+                            s.notice(only_until_now(), false);
+                        }
                     }),
             );
         }
@@ -657,8 +660,10 @@ pub fn calendar_view(state: &State) -> El {
             day_col = day_col.child(lane_row);
         }
 
-        // Empty week: show one dashed ghost block at 10:00 on the first weekday ("Hier ziehen")
-        if entries.is_empty() && day_idx == 0 {
+        // Show the empty-week example only after its whole interval has elapsed.
+        let hint_start = day.start_ms + 10 * 3_600_000;
+        let hint_day = if dates.contains(&today) { &today } else { week };
+        if entries.is_empty() && &day.date == hint_day && hint_start + 3_600_000 <= now_ms {
             let g_date = day.date.clone();
             day_col = day_col.child(
                 row()
@@ -677,15 +682,7 @@ pub fn calendar_view(state: &State) -> El {
                     .hover_fill(strom().alpha(0.14))
                     .on_drag(range_drag(g_date.clone(), day_idx, day.start_ms, 10, start_hour, end_hour))
                     .on_press_tx(move |s: &mut State, tx| {
-                        s.time_open_log_modal(
-                            EntrySeed {
-                                date: Some(g_date.clone()),
-                                start: Some(format!("{g_date}T10:00")),
-                                end: Some(format!("{g_date}T11:00")),
-                                ..Default::default()
-                            },
-                            tx,
-                        );
+                        open_calendar_range(s, &g_date, hint_start, hint_start + 3_600_000, tx);
                     })
                     .child(label("Hier ziehen", KEY, text_2())),
             );
@@ -756,6 +753,36 @@ pub fn calendar_view(state: &State) -> El {
     )
 }
 
+fn only_until_now() -> &'static str {
+    match crate::i18n::lang() {
+        crate::i18n::Lang::En => "Time can be logged up to now.",
+        crate::i18n::Lang::De => "Zeit lässt sich nur bis jetzt eintragen.",
+    }
+}
+
+fn until_now(day_start: i64, start: i64, end: i64, now: i64) -> Option<(i64, i64)> {
+    if start >= now || day_start >= now {
+        return None;
+    }
+    let end = end.min(now);
+    Some((start.min(end - QUARTER_MS).max(day_start), end))
+}
+
+fn open_calendar_range(s: &mut State, date: &str, start: i64, end: i64, tx: &mut Tx) {
+    let zone = s.time_zone();
+    let Some((start, end)) = until_now(midnight_ms(date, zone), start, end, s.time_now_ms()) else {
+        s.notice(only_until_now(), false);
+        return;
+    };
+    let seed = EntrySeed {
+        date: Some(date.into()),
+        start: Some(local_input(&ms_to_iso(start), zone)),
+        end: Some(local_input(&ms_to_iso(end), zone)),
+        ..Default::default()
+    };
+    s.time_open_log_modal(seed, tx);
+}
+
 fn range_drag(
     date: String,
     day: usize,
@@ -775,26 +802,24 @@ fn range_drag(
             anchor + px_to_ms(drag.dy),
             (last - first) as i64 * 3_600_000,
         );
-        let range = CalendarDrag {
-            day,
-            start_ms: day_start + base + a,
-            end_ms: day_start + base + b,
-        };
         if !commit_drag(drag.cancelled(), 0.0, drag.dy) {
             return;
         }
-        match drag.phase {
-            Phase::Move => s.time.calendar_drag = Some(range),
-            Phase::Up => {
-                let zone = s.time_zone();
-                let seed = EntrySeed {
-                    date: Some(date.clone()),
-                    start: Some(local_input(&ms_to_iso(range.start_ms), zone)),
-                    end: Some(local_input(&ms_to_iso(range.end_ms), zone)),
-                    ..Default::default()
-                };
-                s.time_open_log_modal(seed, tx);
+        let now = s.time_now_ms();
+        if day_start + base + anchor >= now {
+            if drag.phase == Phase::Up {
+                s.notice(only_until_now(), false);
             }
+            return;
+        }
+        let start = (day_start + base + a).min(now - 1);
+        let end = day_start + base + b;
+        match drag.phase {
+            Phase::Move => {
+                s.time.calendar_drag = until_now(day_start, start, end, s.time_now_ms())
+                    .map(|(start_ms, end_ms)| CalendarDrag { day, start_ms, end_ms });
+            }
+            Phase::Up => open_calendar_range(s, &date, start, end, tx),
             Phase::Down => {}
         }
     }
@@ -828,6 +853,11 @@ fn draw_range(anchor: i64, point: i64, limit: i64) -> (i64, i64) {
     )
 }
 
+fn move_until_now(start: i64, length: i64, now: i64) -> (i64, i64) {
+    let end = (start + length).min(now);
+    (end - length, end)
+}
+
 fn resize(
     mode: CalendarDragMode,
     start: i64,
@@ -846,8 +876,8 @@ fn resize(
         CalendarDragMode::End => (
             start,
             snap_calendar(end + offset)
-                .min(last)
-                .max(start + QUARTER_MS),
+                .max(start + QUARTER_MS)
+                .min(last),
         ),
         CalendarDragMode::Move => unreachable!(),
     }
@@ -885,13 +915,18 @@ fn handle_calendar_drag(
         else {
             return;
         };
-        day
+        let today = state.time_today();
+        let Some(eligible) = (0..=day).rev().find(|&i| plus_days(&state.time.week, i as i64) <= today) else {
+            return;
+        };
+        eligible
     } else {
         origin
     };
     let date = plus_days(&state.time.week, day as i64);
     let first = midnight_ms(&date, zone);
     let last = midnight_ms(&plus_days(&date, 1), zone);
+    let now = state.time_now_ms();
     let offset = px_to_ms(drag.dy);
     let (a, b) = if mode == CalendarDragMode::Move {
         let mut anchor = start;
@@ -914,9 +949,9 @@ fn handle_calendar_drag(
         }
         let length = end - start;
         let a = snap_calendar(anchor + offset).clamp(first, last - length.min(QUARTER_MS));
-        (a, a + length)
+        move_until_now(a, length, now)
     } else {
-        resize(mode, start, end, offset, first, last)
+        resize(mode, start, end, offset, first, last.min(now))
     };
     if state
         .time
@@ -955,6 +990,25 @@ fn handle_calendar_drag(
 #[cfg(test)]
 mod gesture_tests {
     use super::*;
+
+    #[test]
+    fn calendar_range_stops_at_now_and_rejects_future_starts() {
+        let q = QUARTER_MS;
+        assert_eq!(until_now(0, 4*q, 8*q, 9*q), Some((4*q, 8*q)));
+        assert_eq!(until_now(0, 4*q, 8*q, 6*q), Some((4*q, 6*q)));
+        assert_eq!(until_now(0, 6*q, 8*q, 6*q+60_000), Some((5*q+60_000, 6*q+60_000)));
+        assert_eq!(until_now(0, 8*q, 10*q, 6*q), None);
+        assert_eq!(until_now(8*q, 8*q, 10*q, 6*q), None);
+    }
+
+    #[test]
+    fn moves_keep_duration_and_resizes_keep_start_at_the_cutoff() {
+        let q = QUARTER_MS;
+        let now = 12 * q + 60_000;
+        assert_eq!(move_until_now(20 * q, 4 * q, now), (now - 4 * q, now));
+        assert_eq!(resize(CalendarDragMode::End, 4*q, 8*q, 8*q, 0, now), (4*q, now));
+        assert_eq!(resize(CalendarDragMode::End, now-60_000, now, q, 0, now), (now-60_000, now));
+    }
 
     #[test]
     fn hit_tests_the_pointer_against_the_rendered_columns() {
