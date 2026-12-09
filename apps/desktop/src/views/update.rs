@@ -1,16 +1,46 @@
 use super::*;
 use crate::update::Status;
 
-pub fn settings_line(state: &State) -> El {
+/// "0.5.0 · abc1234", the web's build label: the product version and the commit this build
+/// was made from, or just the number when there is no commit.
+pub fn build_label() -> String {
     let version = env!("CARGO_PKG_VERSION");
-    let caption = match option_env!("ZACK_DESKTOP_COMMIT").and_then(|sha| sha.get(..8)) {
-        Some(sha) => format!("Version {version} · {sha}"),
-        None => format!("Version {version}"),
-    };
-    col()
-        .gap(6.0)
-        .child(label(&caption, META, text_2()))
-        .children(notice(state))
+    match option_env!("ZACK_DESKTOP_COMMIT").and_then(|sha| sha.get(..7)) {
+        Some(sha) => format!("{version} · {}", sha.to_lowercase()),
+        None => version.to_string(),
+    }
+}
+
+/// A quiet line with the version of this build; a click copies it. It is what a person quotes
+/// when they report a problem: the build, the updater's release number when this is a
+/// packaged build, and an update that is waiting.
+pub fn version_line(state: &State) -> El {
+    let mut text = format!("Zack {}", build_label());
+    if let Some(release) = option_env!("ZACK_DESKTOP_VERSION") {
+        text.push_str(&format!(" (Desktop {release})"));
+    }
+    if let Some(next) = &state.update.version {
+        text.push_str(&format!(" · Update {next} wartet"));
+    }
+    let copy = text.clone();
+    row()
+        .key("settings-version")
+        .role("button")
+        .label(&text)
+        .help("Version kopieren")
+        .focusable(true)
+        .press_on_return()
+        .self_center()
+        .px(8.0)
+        .py(4.0)
+        .radius(8.0)
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            tx.copy(copy.clone());
+            s.notice("Version kopiert.", false);
+        })
+        .child(label(&text, META, text_3()))
 }
 
 pub fn notice(state: &State) -> Option<El> {

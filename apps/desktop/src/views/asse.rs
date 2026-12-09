@@ -2850,13 +2850,9 @@ mod tests {
         assert!(state.settings.is_none());
         assert_eq!(state.asse.tab, Tab::Overview);
         assert!(state.asse.overview.as_ref().is_some_and(Result::is_ok));
-        let gs_entries: Vec<&str> = crate::shell::SHORTCUTS
-            .iter()
-            .flat_map(|(_, items)| items.iter())
-            .filter(|(k, _)| *k == "G S")
-            .map(|(_, desc)| *desc)
-            .collect();
-        assert_eq!(gs_entries, vec!["Asse"]);
+        let gs: Vec<_> = crate::keys::KEYS.iter().filter(|b| b.keys.contains(&"g s")).map(|b| b.id).collect();
+        assert_eq!(gs, ["nav.asse"]);
+        assert_eq!(crate::keys::nav_screen("nav.asse"), Some(Screen::Asse));
         state.show_asse_tab(Tab::Hebel, &mut tx);
         assert_eq!(state.asse.tab, Tab::Hebel);
         assert_eq!(state.asse_path(), "/asse?tab=hebel");

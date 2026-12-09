@@ -158,6 +158,18 @@ mod tests {
     }
 
     #[test]
+    fn the_palette_offers_planning_where_the_web_does() {
+        use crate::shell::{TaskCommand, task_commands};
+        let mut task = Task { num: 7, status: Status::Todo, ..Task::default() };
+        let plans = |task: &Task| task_commands(task, false).iter().any(|(label, c)| *label == "Für Tag einplanen …" && matches!(c, TaskCommand::Plan));
+        assert!(plans(&task));
+        for status in [Status::Draft, Status::Done, Status::Trash] {
+            task.status = status;
+            assert!(!plans(&task), "{status:?}");
+        }
+    }
+
+    #[test]
     fn the_quick_entry_plans_friday_in_the_week_and_monday_from_friday_on() {
         let thursday = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
         assert_eq!(quick(thursday), ("Für Freitag einplanen", "2026-12-11".into()));
