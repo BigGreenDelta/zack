@@ -12,6 +12,7 @@ import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { statusShortKey } from "../tasks/labels";
 import { dueLabel, isoDate, type TaskCard } from "../tasks/model";
+import { usePanelStep } from "../tasks/panel-step";
 import { useTasks } from "../tasks/queries";
 import {
   bindTaskDrag,
@@ -19,7 +20,6 @@ import {
   type RunDrop,
   type TaskDrop,
   useDragAutoScroll,
-  useDraggingTask,
   useDropByKey,
   useRunDrop,
   useTaskDrop,
@@ -237,6 +237,25 @@ export function BoardView({ filter }: ViewProps) {
   useShortcut("task.moveRight", () => shift(1));
   useShortcut("task.moveLeft", () => shift(-1));
   useTaskKeys(selected);
+  // With a card open, J/K go through the board column by column.
+  const order = useMemo(
+    () =>
+      visibleColumns.flatMap((column) =>
+        (column === "done" && !showAllDone
+          ? byColumn.done.slice(0, DONE_PREVIEW)
+          : byColumn[column]
+        ).map((task) => task.num),
+      ),
+    [visibleColumns, byColumn, showAllDone],
+  );
+  usePanelStep(order, {
+    onStep: (num) => {
+      setSelectedNum(num);
+      document
+        .querySelector(`[data-board-card="${num}"]`)
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    },
+  });
 
   const mobileTasks = byColumn[mobileColumn];
   const mobileShown =
@@ -387,20 +406,11 @@ function BoardColumn({
 }) {
   const t = useT();
   const target = useTaskDrop(drop, { run });
-  const held = useDraggingTask();
   const list = useRef<HTMLDivElement>(null);
   useDragAutoScroll(list);
 
   const capped =
     status === "done" && !showAllDone ? tasks.slice(0, DONE_PREVIEW) : tasks;
-  // Where the card will land: closed work is newest first, the rest at the end.
-  const gap = held && target.over && (
-    <div
-      aria-hidden="true"
-      className="shrink-0 rounded-[14px] border border-dashed border-strom/55 bg-strom/10"
-      style={{ height: held.height }}
-    />
-  );
 
   return (
     <section
@@ -427,7 +437,6 @@ function BoardColumn({
         ref={list}
         className="flex max-h-[calc(100dvh-250px)] min-h-[240px] flex-col gap-1.5 overflow-y-auto overscroll-contain pr-0.5 pb-2"
       >
-        {status === "done" && gap}
         {capped.map((task) => (
           <BoardCard
             key={task.num}
@@ -446,7 +455,6 @@ function BoardColumn({
             {t("webViews.moreCount", { count: tasks.length - DONE_PREVIEW })}
           </Button>
         )}
-        {status !== "done" && gap}
       </div>
     </section>
   );

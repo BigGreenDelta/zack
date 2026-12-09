@@ -360,7 +360,27 @@ const TREE_ROOM = 236;
 function keepRoom(tree: HTMLElement) {
   const group = tree.closest("section");
   if (!group) return;
-  const rest = group.offsetHeight - tree.offsetHeight;
+  // A hidden tree (the collapsed rail) needs no room.
+  if (!tree.getClientRects().length) {
+    group.style.minHeight = "";
+    return;
+  }
+  // The group's own content without the tree, not its height: that is held
+  // up by the minimum set here before, also after tiers were closed.
+  const box = getComputedStyle(group);
+  let rest =
+    Number.parseFloat(box.paddingTop) +
+    Number.parseFloat(box.paddingBottom) +
+    Number.parseFloat(box.borderTopWidth) +
+    Number.parseFloat(box.borderBottomWidth) -
+    tree.offsetHeight;
+  for (const child of group.children) {
+    const margin = getComputedStyle(child);
+    rest +=
+      child.getBoundingClientRect().height +
+      Number.parseFloat(margin.marginTop) +
+      Number.parseFloat(margin.marginBottom);
+  }
   group.style.minHeight = `${rest + Math.min(tree.scrollHeight, TREE_ROOM)}px`;
 }
 
@@ -408,6 +428,7 @@ export function Rail({
   const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
   const list = useMoreBelow();
+  useDragAutoScroll(list.ref);
   return (
     <nav
       aria-label={t("shell.mainNavigation")}

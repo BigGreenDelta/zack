@@ -1,4 +1,3 @@
-import { useNavigate, useSearch } from "@tanstack/react-router";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
   type ReactNode,
@@ -18,6 +17,7 @@ import type { MenuEntry } from "../ui/Menu";
 import { useMediaQuery } from "../ui/media";
 import { useTaskActions } from "./actions";
 import type { Side, TaskCard } from "./model";
+import { usePanelStep } from "./panel-step";
 import { TaskRow } from "./TaskRow";
 import { TaskRowMenu } from "./TaskRowMenu";
 import { bindTaskDrag, useDraggingTask } from "./task-drag";
@@ -106,9 +106,10 @@ export function TaskList({
   rowActions?: (task: TaskCard) => ReactNode;
   rowMenuItem?: (task: TaskCard) => MenuEntry | undefined;
   /**
-   * Rows are drag sources unless `false`. `hideSource` leaves a gap where
-   * the page shows a placeholder; a phone drags only when the page has
-   * targets of its own (`phone`), since the rail is not on screen there.
+   * Rows are mouse drag sources unless `false`; touch on a row is swipe and
+   * the long-press menu. `hideSource` leaves a gap where the page shows a
+   * placeholder; a phone-width window drags only when the page has targets
+   * of its own (`phone`), since the rail is not on screen there.
    */
   drag?: false | { hideSource?: boolean; phone?: boolean };
   placeholder?: { num: number; height: number };
@@ -248,43 +249,36 @@ export function TaskList({
     if (selectNum !== undefined) onSelectionFocused?.(num);
   });
 
-  const step = (delta: number, fromNum = selectedTask?.num) => {
+  const move = (delta: number) => {
     if (!taskItems.length) return;
-    const index = taskItems.findIndex(
-      (item) => item.type === "task" && item.task.num === fromNum,
-    );
-    const from = index >= 0 ? index : delta > 0 ? -1 : taskItems.length;
+    const from = selectedTask
+      ? taskItems.findIndex(
+          (item) => item.type === "task" && item.task.num === selectedTask.num,
+        )
+      : delta > 0
+        ? -1
+        : taskItems.length;
     const next =
       taskItems[Math.max(0, Math.min(taskItems.length - 1, from + delta))];
-    return next?.type === "task" ? next.task : undefined;
+    if (next?.type !== "task") return;
+    setSelectedNum(next.task.num);
+    navigationFocus.current = focusRow(next.task.num)
+      ? undefined
+      : next.task.num;
+    if (navigationFocus.current !== undefined) reveal(next.task.num);
   };
-  const move = (delta: number) => {
-    const next = step(delta);
-    if (!next) return;
-    setSelectedNum(next.num);
-    navigationFocus.current = focusRow(next.num) ? undefined : next.num;
-    if (navigationFocus.current !== undefined) reveal(next.num);
-  };
-
-  // With the panel open, J/K show the next task in it. Replacing `?t=` keeps
-  // Back for leaving the panel, not for every task passed on the way.
-  const navigate = useNavigate();
-  const openNum = useSearch({ strict: false, select: (search) => search.t });
-  const stepOpen = (delta: number) => {
-    const next = step(delta, typeof openNum === "number" ? openNum : undefined);
-    if (!next || next.num === openNum) return;
-    setSelectedNum(next.num);
-    reveal(next.num);
-    void navigate({
-      to: ".",
-      search: (previous: Record<string, unknown>) => ({
-        ...previous,
-        t: next.num,
-      }),
-      replace: true,
-      resetScroll: false,
-    });
-  };
+  const order = useMemo(
+    () =>
+      taskItems.flatMap((item) => (item.type === "task" ? item.task.num : [])),
+    [taskItems],
+  );
+  usePanelStep(order, {
+    enabled: keyboard,
+    onStep: (num) => {
+      setSelectedNum(num);
+      reveal(num);
+    },
+  });
 
   const onOpen = useCallback(
     (task: TaskCard) => {
@@ -318,9 +312,6 @@ export function TaskList({
   const on = { enabled: keyboard };
   useShortcut("list.down", () => move(1), on);
   useShortcut("list.up", () => move(-1), on);
-  const inPanel = { scope: "panel" as const, enabled: keyboard };
-  useShortcut("list.down", () => stepOpen(1), inPanel);
-  useShortcut("list.up", () => stepOpen(-1), inPanel);
   useShortcut("list.open", () => selectedTask && onOpen(selectedTask), on);
   const act = (run: (task: TaskCard) => void) => () => {
     if (selectedTask) run(selectedTask);
@@ -396,6 +387,7 @@ export function TaskList({
           element
             ? bindTaskDrag(element, item.task, {
                 hideSource: rowDrag.hideSource,
+                touch: false,
               })
             : undefined
       : undefined;

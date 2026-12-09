@@ -5,6 +5,7 @@ import {
 } from "@atlaskit/pragmatic-drag-and-drop/element/adapter";
 import { disableNativeDragPreview } from "@atlaskit/pragmatic-drag-and-drop/element/disable-native-drag-preview";
 import { autoScrollForElements } from "@atlaskit/pragmatic-drag-and-drop-auto-scroll/element";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type RefObject,
   useCallback,
@@ -20,6 +21,7 @@ import { toast } from "../ui/Toast";
 import type { TaskActions } from "./actions";
 import { useTaskActions } from "./actions";
 import { isoDate, type Side, type TaskCard } from "./model";
+import { cachedTask } from "./queries";
 
 /**
  * The one drag layer for tasks. A task row, board card or team line is a
@@ -61,7 +63,6 @@ export type DropOp =
   | { op: "release" }
   | { op: "assign"; assignee: string | null }
   | { op: "project"; slug: string }
-  | { op: "approve" }
   | { op: "complete" }
   | {
       op: "status";
@@ -123,11 +124,8 @@ export function dropVerdict(
       return { op: { op: "plan", on: who.today } };
     }
     case "backlog":
+      // task.status backlog: from a person it confirms a draft, reopens done work.
       if (task.status === "backlog") return null;
-      if (task.status === "draft")
-        return refuse({ key: "taskDrag.approveFirst" });
-      if (task.status === "done")
-        return refuse({ key: "taskDrag.reopenFirst" });
       return { op: { op: "backlog" } };
     case "pinboard":
       if (!task.assignee && pinnable.includes(task.status)) return null;
@@ -153,12 +151,10 @@ export function dropVerdict(
         return refuse({ key: "taskDrag.bigNeedsPerson" });
       return { op: { op: "assign", assignee: target.handle } };
     case "status":
-      // The board's rules: a draft is approved by moving it into work.
+      // The task lands in the column it is dropped on. From a person,
+      // task.status confirms a draft in the same write; Done approves work
+      // awaiting approval.
       if (task.status === target.status) return null;
-      if (task.status === "draft")
-        return target.status === "done" || target.status === "review"
-          ? refuse({ key: "taskDrag.approveFirst" })
-          : { op: { op: "approve" } };
       if (target.status === "done") return { op: { op: "complete" } };
       return {
         op: { op: "status", status: target.status, label: target.label },
@@ -170,34 +166,12 @@ export function dropVerdict(
 }
 
 const TASK = Symbol("task");
-const TARGET = Symbol("task-drop");
 const LANDS = Symbol("lands");
 type Data = Record<string | symbol, unknown>;
 
 export const taskDragData = (task: DragTask): Data => ({ [TASK]: task });
 const taskOf = (data: Data) => data[TASK] as DragTask | undefined;
 export const isTaskDrag = (data: Data) => TASK in data;
-
-/** A target's data. `closed` is a page's own refusal (see `useTaskDrop`). */
-export const targetData = (drop: TaskDrop, closed = false): Data => ({
-  [TARGET]: closed ? null : drop,
-});
-
-/**
- * What a drop writes: the innermost target's operation, or nothing when the
- * drag was cancelled (Escape, a drop outside every target) or refused.
- */
-export function landing(
-  source: Data,
-  targets: { data: Data }[],
-  who: { handle: string; today: string },
-): DropOp | null {
-  const task = taskOf(source);
-  const drop = targets[0]?.data[TARGET] as TaskDrop | null | undefined;
-  if (!task || !drop) return null;
-  const verdict = dropVerdict(task, drop, who);
-  return verdict && "op" in verdict ? verdict.op : null;
-}
 
 type DropActions = Pick<
   TaskActions,
@@ -206,17 +180,19 @@ type DropActions = Pick<
   | "release"
   | "assign"
   | "update"
-  | "approve"
   | "complete"
   | "setStatus"
 >;
 type Translate = ReturnType<typeof useT>;
 
-/** Each operation is the action the row menu and the pickers already run. */
+/**
+ * Each operation is the action the row menu and the pickers already run.
+ * A side move is the product page's own (`useTaskSideDrag`).
+ */
 export function runDrop(
   actions: DropActions,
   task: DragTask,
-  op: DropOp,
+  op: Exclude<DropOp, { op: "side" }>,
   { t, projectName }: { t: Translate; projectName: (slug: string) => string },
 ): Promise<unknown> {
   switch (op.op) {
@@ -238,8 +214,6 @@ export function runDrop(
           }),
         },
       );
-    case "approve":
-      return actions.approve(task);
     case "complete":
       return actions.complete(task);
     case "status":
@@ -247,18 +221,6 @@ export function runDrop(
         task,
         op.status,
         t("webViews.movedTo", { column: op.label }),
-      );
-    case "side":
-      return actions.update(
-        task,
-        { side: op.side },
-        {
-          undoLabel: t(
-            op.side === "sales"
-              ? "projectTaskSide.movedSales"
-              : "projectTaskSide.movedProduct",
-          ),
-        },
       );
   }
 }
@@ -272,17 +234,47 @@ export function useRunDrop(): RunDrop {
   const projects = useProjects();
   return useCallback(
     (task, op) =>
-      runDrop(actions, task, op, {
-        t,
-        projectName: (slug) => projects.bySlug.get(slug)?.name ?? slug,
-      }).catch(() => undefined),
+      op.op === "side"
+        ? undefined
+        : runDrop(actions, task, op, {
+            t,
+            projectName: (slug) => projects.bySlug.get(slug)?.name ?? slug,
+          }).catch(() => undefined),
     [actions, t, projects],
   );
 }
 
-/** The one place a task drop lands. A drop sound (#111) belongs here. */
-function land(run: RunDrop, task: DragTask, op: DropOp) {
-  void Promise.resolve(run(task, op)).catch(() => undefined);
+// The latest drop per task, while its write is out.
+const landing = new Map<number, Promise<void>>();
+
+/**
+ * The one place a task drop lands. A drop sound (#111) belongs here. A drop
+ * on a task whose last drop is still being written waits for it, then
+ * decides again on the task as that write left it.
+ */
+function land(
+  held: DragTask,
+  decide: (task: DragTask) => Verdict,
+  { run, current, t }: Pick<TargetState, "run" | "current" | "t">,
+) {
+  const before = landing.get(held.num);
+  const next = (async () => {
+    if (before) await before;
+    const task = (before && current(held.num)) || held;
+    const verdict = decide(task);
+    if (verdict && "refused" in verdict) toast(reasonText(t, verdict.refused));
+    else if (verdict) await run(task, verdict.op);
+  })().catch(() => undefined);
+  landing.set(held.num, next);
+  void next.then(() => {
+    if (landing.get(held.num) === next) landing.delete(held.num);
+  });
+}
+
+/** Reads a task as the cache holds it now. */
+function useCachedTask() {
+  const client = useQueryClient();
+  return useCallback((num: number) => cachedTask(client, num), [client]);
 }
 
 function useWho() {
@@ -379,8 +371,9 @@ const onNativeDrag = (event: DragEvent) => {
   if (event.clientX || event.clientY) follow(event.clientX, event.clientY);
 };
 
-function putDown() {
-  if (!lift) return;
+/** Removes the held copy; `only` leaves a newer lift alone. */
+function putDown(only?: Lift) {
+  if (!lift || (only && only !== lift)) return;
   window.removeEventListener("drag", onNativeDrag, true);
   lift.unsubscribe();
   lift.image.remove();
@@ -392,6 +385,8 @@ let watching = false;
 function watchDrags() {
   if (watching) return;
   watching = true;
+  for (const type of ["pointerup", "pointercancel", "dragend"])
+    addEventListener(type, letGo, true);
   monitorForElements({
     canMonitor: ({ source }) => isTaskDrag(source.data),
     onDrag: ({ location }) =>
@@ -411,8 +406,8 @@ function watchDrags() {
           : [{}, { translate: "0px 0px", rotate: "0deg" }],
         { duration: landed ? 140 : 200, easing: "ease-out", fill: "forwards" },
       );
-      animation.onfinish = putDown;
-      animation.oncancel = putDown;
+      animation.onfinish = () => putDown(current);
+      animation.oncancel = () => putDown(current);
     },
   });
 }
@@ -466,19 +461,54 @@ function liftCopy(
   window.addEventListener("drag", onNativeDrag, true);
 }
 
+// The source a press holds still (not draggable) until the press ends. It
+// lives here: a list may rebind its rows during the press (focus selects
+// the row), and binding marks an element draggable again.
+let stillOn: HTMLElement | null = null;
+function letGo() {
+  if (stillOn) stillOn.draggable = true;
+  stillOn = null;
+}
+
+/**
+ * Presses that must not start a native drag: touch where `touch` is off
+ * (task rows: swipe and the long-press menu own it), and a mouse press in a
+ * selectable title, where selecting text wins. The browser decides on a
+ * drag only after the press began.
+ */
+function holdStill(element: HTMLElement, touch: boolean) {
+  const press = (event: PointerEvent) => {
+    letGo();
+    const inTitle =
+      event.pointerType === "mouse" &&
+      event.target instanceof Element &&
+      event.target.closest("[data-task-title]");
+    if (!inTitle && (touch || event.pointerType !== "touch")) return;
+    stillOn = element;
+    element.draggable = false;
+  };
+  element.addEventListener("pointerdown", press, true);
+  return () => element.removeEventListener("pointerdown", press, true);
+}
+
 /**
  * Makes `element` a drag source for `task`. A copy of the card follows the
  * pointer and names what the target under it will do; the original stays
  * faint in place (or hidden, `hideSource`, where the page shows a gap). A
  * drop that writes nothing sends the copy back to where it came from.
+ * `touch: false` leaves touch to the element's own gestures.
  */
 export function bindTaskDrag(
   element: HTMLElement,
   task: DragTask,
-  { hideSource = false }: { hideSource?: boolean } = {},
+  {
+    hideSource = false,
+    touch = true,
+  }: { hideSource?: boolean; touch?: boolean } = {},
 ) {
   watchDrags();
   const release = retainMainScroll();
+  const still = holdStill(element, touch);
   const stop = draggable({
     element,
     canDrag: ({ input }) => grabbable(element, input.clientX, input.clientY),
@@ -497,8 +527,10 @@ export function bindTaskDrag(
       emit();
     },
   });
+  if (stillOn === element) element.draggable = false;
   return () => {
     stop();
+    still();
     release();
   };
 }
@@ -511,11 +543,9 @@ export function useDropByKey() {
   const t = useT();
   const who = useWho();
   const runDefault = useRunDrop();
-  return (task: DragTask, target: TaskDrop, run: RunDrop = runDefault) => {
-    const verdict = dropVerdict(task, target, who);
-    if (verdict && "refused" in verdict) toast(reasonText(t, verdict.refused));
-    else if (verdict) land(run, task, verdict.op);
-  };
+  const current = useCachedTask();
+  return (task: DragTask, target: TaskDrop, run: RunDrop = runDefault) =>
+    land(task, (task) => dropVerdict(task, target, who), { run, current, t });
 }
 
 export type DropPhase = "idle" | "ready" | "over" | "refused";
@@ -534,14 +564,28 @@ const reasonText = (t: Translate, reason: Reason) =>
     : t(reason.key);
 
 /** The text under the held task while it is over a target. */
-function hintText(t: Translate, target: TaskDrop, verdict: Verdict) {
+export function hintText(
+  t: Translate,
+  task: DragTask,
+  target: TaskDrop,
+  verdict: Verdict,
+) {
   if (!verdict) return null;
   if ("refused" in verdict) return reasonText(t, verdict.refused);
+  // Into a status: a draft is confirmed on the way, done work reopened.
+  const into = (name: string) =>
+    task.status === "draft"
+      ? t("taskDrag.confirmTo", { name })
+      : task.status === "done"
+        ? t("taskDrag.reopenTo", { name })
+        : t("taskDrag.moveTo", { name });
   switch (target.kind) {
     case "today":
       return t("taskDrag.planToday");
     case "backlog":
-      return t("webTasks.toBacklog");
+      return task.status === "draft" || task.status === "done"
+        ? into(t("labels.statusBacklog"))
+        : t("webTasks.toBacklog");
     case "pinboard":
       return t("webTasks.backToPinboard");
     case "person":
@@ -549,10 +593,78 @@ function hintText(t: Translate, target: TaskDrop, verdict: Verdict) {
     case "project":
       return t("taskDrag.moveTo", { name: target.name });
     case "status":
-      return t("taskDrag.moveTo", { name: target.label });
+      return into(target.label);
     case "side":
       return null;
   }
+}
+
+type Who = { handle: string; today: string };
+type TargetState = {
+  target: TaskDrop | null;
+  who: Who;
+  run: RunDrop;
+  accepts?: (task: DragTask) => boolean;
+  t: Translate;
+  /** The task as the cache holds it now (see `land`). */
+  current: (num: number) => DragTask | undefined;
+};
+
+/** What `useTaskDrop` registers with the library for one target. */
+export function taskTarget(
+  read: () => TargetState,
+  setOver: (over: boolean) => void = () => {},
+) {
+  const owner = {};
+  const verdictFor = (task: DragTask) => {
+    const { target, who, accepts } = read();
+    if (!target || (accepts && !accepts(task))) return null;
+    return dropVerdict(task, target, who);
+  };
+  const verdictOf = (data: Data) => {
+    const task = taskOf(data);
+    return task ? verdictFor(task) : null;
+  };
+  const show = (data: Data, inner: boolean) => {
+    setOver(inner);
+    const { target, t } = read();
+    const task = taskOf(data);
+    if (inner && target && task) {
+      const verdict = verdictOf(data);
+      const text = hintText(t, task, target, verdict);
+      hint = text
+        ? { text, refused: Boolean(verdict && "refused" in verdict), owner }
+        : null;
+      emit();
+    } else if (hint?.owner === owner) {
+      hint = null;
+      emit();
+    }
+  };
+  return {
+    // Every task drag, even one this target would not change: it stays the
+    // innermost target, dark, instead of handing the drop to the one around
+    // it (an agent's line inside its owner's block).
+    canDrop: ({ source }) => isTaskDrag(source.data),
+    getData: ({ source }) => {
+      const verdict = verdictOf(source.data);
+      return { [LANDS]: Boolean(verdict && "op" in verdict) };
+    },
+    onDropTargetChange: ({ source, location, self }) =>
+      show(
+        source.data,
+        location.current.dropTargets[0]?.element === self.element,
+      ),
+    onDragLeave: ({ source }) => show(source.data, false),
+    onDrop: ({ source, location, self }) => {
+      show(source.data, false);
+      const task = taskOf(source.data);
+      // Only the innermost target lands the drop. A refusal says why again
+      // and writes nothing; a target that would change nothing stays quiet.
+      if (task && location.current.dropTargets[0]?.element === self.element)
+        land(task, verdictFor, read());
+    },
+  } satisfies Omit<Parameters<typeof dropTargetForElements>[0], "element">;
 }
 
 /**
@@ -573,68 +685,25 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
   const [element, setElement] = useState<E | null>(null);
   const [over, setOver] = useState(false);
   const held = useDraggingTask();
-  const latest = useRef({ target, who, run: run ?? runDefault, accepts, t });
+  const current = useCachedTask();
+  const state = (): TargetState => ({
+    target,
+    who,
+    run: run ?? runDefault,
+    accepts,
+    t,
+    current,
+  });
+  const latest = useRef(state());
   useLayoutEffect(() => {
-    latest.current = { target, who, run: run ?? runDefault, accepts, t };
+    latest.current = state();
   });
   const key = target && JSON.stringify(target);
   useEffect(() => {
     if (!element || !key) return;
-    const owner = {};
-    const verdictOf = (data: Data) => {
-      const { target, who, accepts } = latest.current;
-      const task = taskOf(data);
-      if (!task || !target || (accepts && !accepts(task))) return null;
-      return dropVerdict(task, target, who);
-    };
-    const show = (data: Data, inner: boolean) => {
-      setOver(inner);
-      const { target, t } = latest.current;
-      if (inner && target) {
-        const verdict = verdictOf(data);
-        const text = hintText(t, target, verdict);
-        hint = text
-          ? { text, refused: Boolean(verdict && "refused" in verdict), owner }
-          : null;
-        emit();
-      } else if (hint?.owner === owner) {
-        hint = null;
-        emit();
-      }
-    };
     return dropTargetForElements({
       element,
-      canDrop: ({ source }) => verdictOf(source.data) !== null,
-      getData: ({ source }) => {
-        const verdict = verdictOf(source.data);
-        const data = targetData(
-          latest.current.target as TaskDrop,
-          !verdict || "refused" in verdict,
-        );
-        data[LANDS] = Boolean(verdict && "op" in verdict);
-        return data;
-      },
-      onDropTargetChange: ({ source, location, self }) =>
-        show(
-          source.data,
-          location.current.dropTargets[0]?.element === self.element,
-        ),
-      onDragLeave: ({ source }) => show(source.data, false),
-      onDrop: ({ source, location, self }) => {
-        show(source.data, false);
-        if (location.current.dropTargets[0]?.element !== self.element) return;
-        // A refusal takes the drop only to say why again; nothing is written.
-        const verdict = verdictOf(source.data);
-        if (verdict && "refused" in verdict)
-          toast(reasonText(latest.current.t, verdict.refused));
-        const task = taskOf(source.data);
-        const op = landing(
-          source.data,
-          location.current.dropTargets,
-          latest.current.who,
-        );
-        if (task && op) land(latest.current.run, task, op);
-      },
+      ...taskTarget(() => latest.current, setOver),
     });
   }, [element, key]);
 
