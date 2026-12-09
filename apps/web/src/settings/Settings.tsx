@@ -1,8 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { languageNames, languages } from "@zack/i18n";
-import { type FormEvent, useId, useState, useSyncExternalStore } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
 import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
@@ -24,31 +24,43 @@ import { VersionLine } from "./VersionLine";
 export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
 export const handleRule = "settings.handleRule" satisfies PlainKey;
 
-let open = false;
-const listeners = new Set<() => void>();
-function setOpen(next: boolean) {
-  open = next;
-  for (const listener of listeners) listener();
-}
-/** Opens the settings dialog from anywhere (rail, palette). */
-export const openSettings = () => setOpen(true);
-export const closeSettings = () => setOpen(false);
+let requestOpen: (() => void) | undefined;
 
-function useOpen() {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => open,
-    () => false,
+/** Opens Settings from the rail, command palette, or an Inbox action. */
+export const openSettings = () => requestOpen?.();
+
+function useSetSettingsOpen() {
+  const navigate = useNavigate();
+  return useCallback(
+    (open: boolean) =>
+      void navigate({
+        to: ".",
+        search: (previous) => ({
+          ...previous,
+          settings: open ? true : undefined,
+        }),
+        hash: true,
+        replace: !open,
+        resetScroll: false,
+      }),
+    [navigate],
   );
 }
 
 /** Settings: name and handle (stored on the actor), sounds (this device), push, sign out. */
 export function SettingsDialog() {
   const t = useT();
-  const isOpen = useOpen();
+  const isOpen = useSearch({
+    strict: false,
+    select: (search) => search.settings === true,
+  });
+  const setOpen = useSetSettingsOpen();
+  useEffect(() => {
+    requestOpen = () => setOpen(true);
+    return () => {
+      requestOpen = undefined;
+    };
+  }, [setOpen]);
   return (
     <Dialog
       open={isOpen}
@@ -70,7 +82,7 @@ function OwnerAreas() {
   const me = useMe();
   return me.kind === "human" && me.role === "owner" ? (
     <div className="px-6 pt-5">
-      <Areas onNavigate={closeSettings} />
+      <Areas />
     </div>
   ) : null;
 }
