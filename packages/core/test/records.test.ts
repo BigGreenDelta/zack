@@ -92,9 +92,10 @@ describe("blockers and records", () => {
         ?.role,
     ).toBe("blocker");
 
-    // Records never count as waiting.
+    // Records never count as waiting. The two blocking drafts came from one
+    // agent in one go, so they are one card (inbox-cards.ts).
     const { inbox: counts } = await callOp(context(), "prime", {});
-    expect(counts.draft).toBe(2);
+    expect(counts.draft).toBe(1);
     const cards = await callOp(context(), "task.list", { status: "draft" });
     expect(cards.find((card) => card.num === own.num)?.record).toBe(true);
     expect(cards.find((card) => card.num === forPerson.num)?.record).toBe(
@@ -145,9 +146,9 @@ describe("blockers and records", () => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
     await expect(
-      callOp(context(), "task.approve", { id: ask.num }),
+      callOp(context(), "task.status", { id: ask.num, status: "done" }),
     ).resolves.toMatchObject({
-      status: "todo",
+      status: "done",
       unconfirmed: false,
       approvedBy: owner.id,
     });

@@ -65,7 +65,13 @@ export default defineConfig({
             /^[a-z][a-z0-9-]*\.md$/.test(file),
           );
           await Promise.all([
-            ...[...guides, "integrations", "agents"].map((file) =>
+            ...[
+              ...guides,
+              "integrations",
+              "agents",
+              "setup",
+              "slack-manifest.yaml",
+            ].map((file) =>
               cp(resolve(sourceDocs, file), resolve(docs, file), {
                 recursive: true,
               }),

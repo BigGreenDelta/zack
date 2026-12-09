@@ -76,7 +76,6 @@ export function AddEntry({
         aria-label="Titel des Eintrags"
         aria-invalid={error ? true : undefined}
         placeholder="Was ist passiert?"
-        maxLength={120}
         onChange={(event) => {
           setTitle(event.target.value);
           setError(null);

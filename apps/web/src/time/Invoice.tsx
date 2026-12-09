@@ -29,11 +29,12 @@ export function Invoice({ client }: { client: string }) {
   const [ref, setRef] = useState("");
   const [message, setMessage] = useState("");
   const refId = useId();
-  if (!draft) return <p className="px-1 text-meta text-text-2">…</p>;
+  if (!draft?.client) return <p className="px-1 text-meta text-text-2">…</p>;
+  const customer = draft.client;
   if (!draft.entryIds.length)
     return (
       <p className="px-1 text-meta text-text-2">
-        Für {draft.client.name} ist alles abgerechnet.
+        Für {customer.name} ist alles abgerechnet.
       </p>
     );
   // The figures are for owners: only an owner's agent writes the invoice.
@@ -50,9 +51,10 @@ export function Invoice({ client }: { client: string }) {
   function handOff(agent: string) {
     if (!draft) return;
     setMessage("");
+    // The revision names the time shown here; time added since is refused.
     void write(
       "time.invoice_handoff",
-      { client: draft.client.id, agent },
+      { client: customer.id, agent, revision: draft.revision },
       `Rechnung an ${actors.byHandle.get(agent)?.name ?? agent} gegeben`,
     ).catch((error) => setMessage(errorText(error)));
   }
@@ -65,7 +67,7 @@ export function Invoice({ client }: { client: string }) {
       await write(
         "time.invoice",
         { ...draft.afterwards.input, ref: ref.trim() },
-        `${draft.client.name} · Rechnung ${ref.trim()} eingetragen`,
+        `${customer.name} · Rechnung ${ref.trim()} eingetragen`,
       );
       setRef("");
     } catch (error) {
@@ -90,12 +92,12 @@ export function Invoice({ client }: { client: string }) {
   );
   return (
     <section
-      aria-label={`Rechnung für ${draft.client.name}`}
+      aria-label={`Rechnung für ${customer.name}`}
       className="glass-tile space-y-4 rounded-panel border border-line p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-title font-semibold">
-          Rechnung für {draft.client.name}
+          Rechnung für {customer.name}
         </h2>
         <p className="text-meta text-text-2">
           {dayLabel(draft.from)} – {dayLabel(draft.to)}
@@ -152,7 +154,7 @@ export function Invoice({ client }: { client: string }) {
         </p>
       )}
       {draft.missing.includes("address") && (
-        <Address client={draft.client.id} name={draft.client.name} />
+        <Address client={customer.id} name={customer.name} />
       )}
       {missingRates.map((slug) => (
         <Rate

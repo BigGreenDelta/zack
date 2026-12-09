@@ -44,6 +44,11 @@ export type Step = {
   [N in StepName]: { name: N; input: OpInput<N> };
 }[StepName];
 
+/** What one step of a batch did: its result, or why the server refused it. */
+export type Outcome =
+  | { ok: true; data: unknown }
+  | { ok: false; reason: string };
+
 async function revert(events: string[], refresh: () => void) {
   try {
     for (const id of [...events].reverse())
@@ -102,37 +107,48 @@ export function useTimeWrite() {
     },
     [client, refresh],
   );
-  /** Several writes as one step: one toast, one undo. Failed steps are reported, not fatal. */
+  /**
+   * Several writes as one step: one toast, one undo. Failed steps are
+   * reported, not fatal; a label function sees each step's outcome.
+   */
   const writeAll = useCallback(
     async (
       steps: Step[],
-      label: string | ((done: number, failed: number) => string),
+      label:
+        | string
+        | ((done: number, failed: number, outcomes: Outcome[]) => string),
     ) => {
-      if (running.current) return { done: 0, failed: [] as string[] };
+      if (running.current)
+        return { done: 0, failed: [] as string[], outcomes: [] as Outcome[] };
       running.current = true;
       setBusy(true);
       const events: string[] = [];
       const failed: string[] = [];
+      const outcomes: Outcome[] = [];
       try {
         for (const step of steps) {
           try {
             const result = await opWithEvents(step.name, step.input as never);
             events.push(...result.events);
+            outcomes.push({ ok: true, data: result.data });
           } catch (error) {
-            failed.push(errorText(error));
+            const reason = errorText(error);
+            failed.push(reason);
+            outcomes.push({ ok: false, reason });
           }
         }
-        if (events.length)
-          undoToast(
-            typeof label === "function"
-              ? label(steps.length - failed.length, failed.length)
-              : failed.length
-                ? `${label} · ${failed.length} gesperrt`
-                : label,
-            () => void revert(events, refresh),
-          );
+        const done = steps.length - failed.length;
+        const text =
+          typeof label === "function"
+            ? label(done, failed.length, outcomes)
+            : failed.length
+              ? `${label} · ${failed.length} gesperrt`
+              : label;
+        if (events.length) undoToast(text, () => void revert(events, refresh));
+        // Nothing new was written, but the label says what happened instead.
+        else if (done && typeof label === "function") toast(text);
         else if (failed[0]) toast.error(failed[0]);
-        return { done: steps.length - failed.length, failed };
+        return { done, failed, outcomes };
       } finally {
         running.current = false;
         setBusy(false);

@@ -4,10 +4,18 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
+import { cimd } from "@better-auth/cimd";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { mcp } from "@better-auth/mcp";
+import {
+  oauthDeviceAuthorization,
+  verifyOAuthQueryParams,
+} from "@better-auth/oauth-provider";
 import { setResponseHeaders } from "@tanstack/react-start/server";
 import {
   actorForUser,
   type Db,
+  grantDigest,
   invited,
   loginRemoved,
   OpError,
@@ -17,13 +25,15 @@ import {
   schema,
   writeTransaction,
 } from "@zack/core";
+import { accessLevels, levelScope } from "@zack/core/access";
 import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
+import { jwt } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
-import { and, eq, gt, like, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, like, lt, lte, or, sql } from "drizzle-orm";
 import { MailError, sendSignIn } from "./mail.server";
 import { getRuntime } from "./runtime.server";
 
@@ -48,6 +58,19 @@ async function admitted(db: Db, email: string) {
     !(await loginRemoved(db, address))
   );
 }
+/** Zack's scopes, lowest first, plus refresh tokens. */
+export const zackScopes = accessLevels.map((level) => levelScope[level]);
+const scopes = [...zackScopes, "offline_access"];
+
+/** The one protected resource: tokens are audience-bound to `<origin>/mcp`. */
+export const mcpResource = (baseURL: string) =>
+  `${baseURL.replace(/\/+$/, "")}/mcp`;
+
+function requestIp(headers: Headers | undefined) {
+  const forwarded = headers?.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return forwarded || headers?.get("x-real-ip") || null;
+}
+
 const refused = () =>
   new APIError("FORBIDDEN", {
     message: "Diese E-Mail-Adresse ist nicht zugelassen.",
@@ -80,6 +103,173 @@ export const safeNext = (next: string | null | undefined) =>
   next?.startsWith("/") && !next.startsWith("//") && !next.includes("\\")
     ? next
     : "/";
+/** Mailed links never carry an agent's request: the server keeps it. */
+const plainNext = (next: string | null | undefined) => {
+  const path = safeNext(next);
+  return /^\/(verbinden|api)\b/.test(path) ? "/" : path;
+};
+/**
+ * An agent's request that waits on a sign-in, kept with the challenge and
+ * not in the mail or the browser (see resumeAfterSignIn). The device request
+ * is held for the address that asked, so nobody else who sees its link can
+ * claim it meanwhile.
+ */
+const resumeKey = (email: string) => `zack-resume:${email.toLowerCase()}`;
+const holdKey = (userCode: string) => `zack-hold:${userCode}`;
+const userCodeOf = (code: string | null) =>
+  (code ?? "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+
+/** The pending request `/verbinden?…` names, verified, or null. */
+async function agentRequest(db: Db, secret: string, path: string | null) {
+  if (!path?.startsWith("/verbinden?")) return null;
+  const query = path.slice("/verbinden?".length);
+  const params = new URLSearchParams(query);
+  if (params.has("sig"))
+    return (await verifyOAuthQueryParams(query, secret))
+      ? { path, expiresAt: new Date(Number(params.get("exp")) * 1000) }
+      : null;
+  const userCode = userCodeOf(params.get("user_code"));
+  const [device] = userCode
+    ? await db
+        .select({ expiresAt: schema.deviceCode.expiresAt })
+        .from(schema.deviceCode)
+        .where(
+          and(
+            eq(schema.deviceCode.userCode, userCode),
+            eq(schema.deviceCode.status, "pending"),
+            isNull(schema.deviceCode.userId),
+            gt(schema.deviceCode.expiresAt, new Date()),
+          ),
+        )
+    : [];
+  return device
+    ? {
+        path: `/verbinden?user_code=${userCode}`,
+        expiresAt: device.expiresAt,
+        userCode,
+      }
+    : null;
+}
+
+/** Keeps the request for whoever completes this address's challenge. */
+async function rememberRequest(
+  db: Db,
+  email: string,
+  request: NonNullable<Awaited<ReturnType<typeof agentRequest>>>,
+) {
+  const address = email.toLowerCase();
+  const now = new Date();
+  await writeTransaction(db, async (tx) => {
+    await tx
+      .delete(schema.verification)
+      .where(
+        or(
+          eq(schema.verification.identifier, resumeKey(address)),
+          and(
+            or(
+              like(schema.verification.identifier, "zack-resume:%"),
+              like(schema.verification.identifier, "zack-hold:%"),
+            ),
+            lt(schema.verification.expiresAt, now),
+          ),
+        ),
+      );
+    if (request.userCode) {
+      const [held] = await tx
+        .select({ value: schema.verification.value })
+        .from(schema.verification)
+        .where(eq(schema.verification.identifier, holdKey(request.userCode)));
+      // Whoever asked first keeps it.
+      if (held && held.value !== address) return;
+      if (!held)
+        await tx.insert(schema.verification).values({
+          id: randomUUID(),
+          identifier: holdKey(request.userCode),
+          value: address,
+          expiresAt: request.expiresAt,
+        });
+    }
+    await tx.insert(schema.verification).values({
+      id: randomUUID(),
+      identifier: resumeKey(address),
+      value: request.path,
+      expiresAt: request.expiresAt,
+    });
+  });
+}
+
+/** The address a device request waits for, if a sign-in holds it. */
+export async function deviceHolder(db: Db, userCode: string) {
+  const [held] = await db
+    .select({ value: schema.verification.value })
+    .from(schema.verification)
+    .where(
+      and(
+        eq(schema.verification.identifier, holdKey(userCodeOf(userCode))),
+        gt(schema.verification.expiresAt, new Date()),
+      ),
+    );
+  return held?.value ?? null;
+}
+
+/**
+ * After a sign-in by link or code, in any browser: where the agent's request
+ * this person asked about continues. A device request is bound to this
+ * account here; a browser authorization must still carry a valid signature.
+ */
+export async function resumeAfterSignIn(
+  db: Db,
+  user: { id: string; email: string },
+) {
+  const secret = process.env.BETTER_AUTH_SECRET ?? "";
+  const address = user.email.toLowerCase();
+  return writeTransaction(db, async (tx) => {
+    const [row] = await tx
+      .delete(schema.verification)
+      .where(eq(schema.verification.identifier, resumeKey(address)))
+      .returning({
+        path: schema.verification.value,
+        expiresAt: schema.verification.expiresAt,
+      });
+    if (!row || row.expiresAt <= new Date()) return null;
+    const query = row.path.slice("/verbinden?".length);
+    const params = new URLSearchParams(query);
+    if (params.has("sig"))
+      return (await verifyOAuthQueryParams(query, secret)) ? row.path : null;
+    const userCode = userCodeOf(params.get("user_code"));
+    await tx
+      .delete(schema.verification)
+      .where(
+        and(
+          eq(schema.verification.identifier, holdKey(userCode)),
+          eq(schema.verification.value, address),
+        ),
+      );
+    await tx
+      .update(schema.deviceCode)
+      .set({ userId: user.id })
+      .where(
+        and(
+          eq(schema.deviceCode.userCode, userCode),
+          eq(schema.deviceCode.status, "pending"),
+          isNull(schema.deviceCode.userId),
+          gt(schema.deviceCode.expiresAt, new Date()),
+        ),
+      );
+    return row.path;
+  });
+}
+
+/** The code path's continuation, asked by the login page once signed in. */
+export async function resumeSignIn(request: Request) {
+  const session = await (await getAuth()).api.getSession({
+    headers: request.headers,
+  });
+  if (!session) return null;
+  const { db } = await getRuntime();
+  return resumeAfterSignIn(db, session.user);
+}
+
 /**
  * Tokens minted on the server for an invitation are handed back here instead
  * of being mailed (see signInAs).
@@ -114,9 +304,36 @@ function createAuth(
     database: drizzleAdapter(db, { provider: "pg", schema }),
     // With deferred refresh enabled, even expired GET sessions are read-only.
     ...(readOnly ? { session: { deferSessionRefresh: true } } : {}),
-    rateLimit: { enabled: true },
+    rateLimit: {
+      enabled: true,
+      customRules: {
+        // Unauthenticated entry points of agent connections.
+        "/device/code": { window: 60, max: 6 },
+        "/oauth2/register": { window: 60, max: 10 },
+        "/oauth2/token": { window: 60, max: 60 },
+        "/device": { window: 60, max: 30 },
+      },
+    },
+    // Session JWTs would share the access-token signing key; agents use OAuth.
+    disabledPaths: ["/token"],
     logger: { disabled: true },
     hooks: {
+      after: createAuthMiddleware(async (ctx) => {
+        // Remember where a device request came from, for the consent page.
+        if (ctx.path !== "/device/code") return;
+        const returned = ctx.context.returned as { user_code?: unknown } | null;
+        if (!returned || typeof returned.user_code !== "string") return;
+        await db
+          .update(schema.deviceCode)
+          .set({
+            requestIp: requestIp(ctx.request?.headers ?? ctx.headers),
+            requestAgent:
+              (ctx.request?.headers ?? ctx.headers)
+                ?.get("user-agent")
+                ?.slice(0, 200) ?? null,
+          })
+          .where(eq(schema.deviceCode.userCode, returned.user_code));
+      }),
       before: createAuthMiddleware(async (ctx) => {
         if (
           ctx.path === "/email-otp/send-verification-otp" &&
@@ -128,6 +345,10 @@ function createAuth(
         }
         // The link is used only by linkSignIn, which checks the browser.
         if (ctx.path === "/magic-link/verify" && ctx.request)
+          throw new APIError("NOT_FOUND");
+        // Device requests are claimed and decided only through the consent
+        // page's operations, which respect a sign-in's hold.
+        if (/^\/device(\/approve|\/deny)?$/.test(ctx.path) && ctx.request)
           throw new APIError("NOT_FOUND");
         // No admission check here: asking for a mail and trying a code answer
         // the same for every address, so nobody learns who is invited or
@@ -222,7 +443,10 @@ function createAuth(
             value: digest(browser),
             expiresAt: new Date(Date.now() + linkSeconds * 1000),
           });
-          const next = safeNext(new URL(url).searchParams.get("callbackURL"));
+          const callback = new URL(url).searchParams.get("callbackURL");
+          const request = await agentRequest(db, secret, callback);
+          if (request) await rememberRequest(db, email, request);
+          const next = plainNext(callback);
           const link = new URL("/login/link", baseURL);
           link.searchParams.set("token", token);
           if (next !== "/") link.searchParams.set("next", next);
@@ -237,6 +461,75 @@ function createAuth(
           }).catch(mailFailure);
         },
       }),
+      jwt({ disableSettingJwtHeader: true }),
+      mcp({
+        resource: mcpResource(baseURL),
+        loginPage: "/login",
+        consentPage: "/verbinden",
+        scopes,
+        // No client_credentials: every token stands for a person's approval.
+        grantTypes: ["authorization_code", "refresh_token"],
+        accessTokenExpiresIn: 15 * 60,
+        refreshTokenExpiresIn: 30 * 24 * 60 * 60,
+        // Rotating refresh tokens; a replayed one is refused, not re-served.
+        refreshTokenReuseInterval: 0,
+        // Registration alone grants nothing: every client still needs a
+        // signed-in person's approval on the consent page. Today's MCP
+        // clients and the CLI (one client per installation) register openly.
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
+        clientRegistrationDefaultApplicationType: "infer",
+        clientRegistrationDefaultScopes: scopes,
+        advertisedMetadata: { scopes_supported: scopes },
+        extensions: [
+          {
+            // Every access token names the one approval it was minted for;
+            // see oauthActor.
+            claims: {
+              accessToken: async ({
+                ctx: endpoint,
+                client,
+                user,
+                scopes,
+                grantType,
+              }) => {
+                // Re-derived at introspection: no grant is presented there.
+                if (!user || !grantType) return {};
+                const id = await boundConnection(
+                  db,
+                  endpoint.body as Record<string, unknown> | undefined,
+                  client.clientId,
+                  user.id,
+                );
+                // Its approval was replaced or ended after the grant was
+                // made: no tokens at all, rather than tokens for another.
+                if (!id)
+                  throw new APIError("BAD_REQUEST", {
+                    error: "invalid_grant",
+                    error_description:
+                      "This approval was replaced or ended. Connect again.",
+                  });
+                // Minted from or with a refresh family: lives only as long
+                // as that family, whatever scope it was narrowed to.
+                const family =
+                  grantType === "refresh_token" ||
+                  scopes.includes("offline_access");
+                return {
+                  [connectionClaim]: id,
+                  ...(family ? { [familyClaim]: true } : {}),
+                };
+              },
+            },
+          },
+        ],
+      }),
+      cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),
+      oauthDeviceAuthorization({
+        expiresIn: "10m",
+        interval: "5s",
+        userCodeLength: 8,
+        verificationUri: "/verbinden",
+      }),
       ...(readOnly ? [] : [tanstackStartCookies()]),
     ],
   });
@@ -250,6 +543,92 @@ function mailFailure(error: unknown): never {
         : "Die E-Mail konnte nicht gesendet werden.",
   });
 }
+/** The access-token claim that binds a token to one agent connection. */
+export const connectionClaim = "zcn";
+/** Set on access tokens that belong to a refresh family. */
+export const familyClaim = "zfam";
+
+/**
+ * The one connection a token request may be minted for. A device code or an
+ * authorization code names its approval exactly (bound when approved); a
+ * refresh token belongs to the approval that was current when it was made.
+ * That connection must still be live: a replacement approval never inherits
+ * an older grant. A connection whose first tokens these are becomes issued,
+ * except a pairing, which its exchange finishes itself.
+ */
+export async function boundConnection(
+  db: Awaited<ReturnType<typeof getRuntime>>["db"],
+  body: Record<string, unknown> | undefined,
+  clientId: string,
+  userId: string,
+) {
+  const value = (key: string) =>
+    typeof body?.[key] === "string" ? (body[key] as string) : null;
+  const grant = value("device_code") ?? value("code");
+  const refresh = value("refresh_token");
+  const owned = and(
+    eq(schema.agentConnection.clientId, clientId),
+    eq(schema.actor.userId, userId),
+  );
+  let row: typeof schema.agentConnection.$inferSelect | undefined;
+  if (value("grant_type") === "refresh_token" && refresh) {
+    const [family] = await db
+      .select({ createdAt: schema.oauthRefreshToken.createdAt })
+      .from(schema.oauthRefreshToken)
+      .where(eq(schema.oauthRefreshToken.token, grantDigest(refresh)));
+    if (!family?.createdAt) return null;
+    [{ connection: row } = { connection: undefined }] = await db
+      .select({ connection: schema.agentConnection })
+      .from(schema.agentConnection)
+      .innerJoin(
+        schema.actor,
+        eq(schema.actor.id, schema.agentConnection.ownerId),
+      )
+      .where(
+        and(
+          owned,
+          lte(
+            schema.agentConnection.createdAt,
+            // Better Auth stores whole seconds: the family's first second.
+            new Date(family.createdAt.getTime() + 1000).toISOString(),
+          ),
+        ),
+      )
+      .orderBy(desc(schema.agentConnection.createdAt))
+      .limit(1);
+    if (!row?.issuedAt) return null;
+  } else if (grant) {
+    [{ connection: row } = { connection: undefined }] = await db
+      .select({ connection: schema.agentConnection })
+      .from(schema.agentConnection)
+      .innerJoin(
+        schema.actor,
+        eq(schema.actor.id, schema.agentConnection.ownerId),
+      )
+      .where(
+        and(owned, eq(schema.agentConnection.grantHash, grantDigest(grant))),
+      );
+  }
+  if (!row || row.revokedAt) return null;
+  if (!row.issuedAt) {
+    const [pairing] = await db
+      .select({ id: schema.pairingCode.id })
+      .from(schema.pairingCode)
+      .where(eq(schema.pairingCode.connectionId, row.id));
+    if (!pairing)
+      await db
+        .update(schema.agentConnection)
+        .set({ issuedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(schema.agentConnection.id, row.id),
+            isNull(schema.agentConnection.revokedAt),
+          ),
+        );
+  }
+  return row.id;
+}
+
 let auth: ReturnType<typeof createAuth> | undefined;
 let readOnlyAuth: ReturnType<typeof createAuth> | undefined;
 export async function getAuth(readOnly = false) {
@@ -389,7 +768,7 @@ export async function linkSignIn(request: Request) {
   if (!sameOrigin(request)) return new Response("Forbidden", { status: 403 });
   const form = await request.formData().catch(() => null);
   const token = String(form?.get("token") ?? "");
-  const next = safeNext(String(form?.get("next") ?? "/"));
+  const next = plainNext(String(form?.get("next") ?? "/"));
   const expired = `/login?link=abgelaufen${next === "/" ? "" : `&next=${encodeURIComponent(next)}`}`;
   const clear = `${linkCookie()}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secureCookies() ? "; Secure" : ""}`;
   const headers = new Headers(privateHeaders);
@@ -427,6 +806,19 @@ export async function linkSignIn(request: Request) {
     headers.append("set-cookie", cookie);
   for (const [key, value] of Object.entries(privateHeaders))
     headers.set(key, value);
+  // Signed in: an agent's request this address asked about goes first.
+  const signedIn = response.headers
+    .getSetCookie()
+    .map((line) => line.split(";")[0])
+    .filter((pair) => !pair.endsWith("="))
+    .join("; ");
+  const session = signedIn
+    ? await (await getAuth()).api.getSession({
+        headers: new Headers({ cookie: signedIn }),
+      })
+    : null;
+  const resumed = session && (await resumeAfterSignIn(db, session.user));
+  if (resumed) headers.set("location", resumed);
   return new Response(null, { status: 303, headers });
 }
 

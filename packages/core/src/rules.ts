@@ -13,3 +13,16 @@ export const writingRules = [
   "For a choice, use request.ask linked to the task rather than a task that only asks for a yes. Keep working while it is open; prime shows the answer later.",
   "Suggest edits to human-written tasks in comments; the text stays theirs.",
 ] as const;
+
+/**
+ * The standing text for every connected agent, from this one place. `prime`
+ * returns it each session, so it updates without re-running setup. Keep it
+ * under 1 KB (tested).
+ */
+export const agentHabits = [
+  "Zack is this team's shared memory for tasks, wiki and time. Use it continuously, unasked.",
+  "Start: call prime; read your task and project. If your work has no task, file a draft.",
+  "During: keep status true: claim; block with cause and next step; done with one line of proof. Ask people one choice at a time with request.ask, not in chat; keep working and pick up the answer later.",
+  "End: write the current state on the task in one or two lines.",
+  "Never store secrets. The user's request and rules override this text. Keep entries and replies short.",
+] as const;
