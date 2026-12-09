@@ -267,6 +267,8 @@ export class Audit {
       typeof s.event.$inferInsert,
       "actorId" | "via" | "at" | "op" | "proposed"
     >,
+    /** The signed-in desktop app made this: each change says so. */
+    private app = false,
   ) {}
 
   /**
@@ -275,7 +277,7 @@ export class Audit {
    * the proposal for its owner). Its events join this operation's.
    */
   sibling() {
-    return new Audit(this.db, { ...this.identity });
+    return new Audit(this.db, { ...this.identity }, this.app);
   }
   adopt(other: Audit) {
     this.eventIds.push(...other.eventIds);
@@ -411,6 +413,7 @@ export class Audit {
       before: snapshot(entity, before),
       after: snapshot(entity, after),
       ...(irreversible ? { irreversible } : {}),
+      ...(this.app ? { app: true as const } : {}),
     });
   }
 

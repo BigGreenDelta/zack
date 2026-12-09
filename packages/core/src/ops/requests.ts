@@ -33,6 +33,7 @@ import {
 import {
   actor,
   agentRun,
+  event,
   type HandoffTurn,
   inboxItem,
   keyBundle,
@@ -75,6 +76,7 @@ import {
   selectionList,
   slug,
   taskRef,
+  workspaceUrl,
 } from "./fields.ts";
 import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
 import { deliverWorkTask, workRequestFor } from "./handoff-work.ts";
@@ -84,8 +86,10 @@ import { redactKeyReview } from "./key-review-privacy.ts";
 import {
   applyKeyReview,
   endOwnKeyBatch,
+  type KeyOutcome,
   keyBatchOf,
   keyRequesterStatus,
+  keyReviewOutcome,
   withdrawKeyBatch,
 } from "./key-reviews.ts";
 import {
@@ -122,7 +126,7 @@ import {
   sealCredential,
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
-import { requestLine as line, requestText } from "./request-text.ts";
+import { cardNext, requestLine as line, requestText } from "./request-text.ts";
 import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
@@ -228,6 +232,76 @@ const presentation = (row: Request, now: Date, viewer?: string) => {
 function questionWithCopy(row: Request, copy: RequestCopy) {
   const question = renderRequestCopy(row, "en").question;
   return { ...question, generatedCopy: { ...question.generatedCopy, ...copy } };
+}
+
+/** The person's card for a request: the link to pass on as it is. */
+export const requestCardUrl = (ctx: Pick<OpContext, "origin">, id: string) =>
+  workspaceUrl(ctx, `/inbox?r=${id}`);
+
+/**
+ * What an agent gets back when it asks a person: the request, its card's
+ * link and what to do with it. The person answers on the card; the agent
+ * waits and never answers its own request in their browser.
+ */
+function asked(ctx: OpContext, row: Request) {
+  const url = requestCardUrl(ctx, row.id);
+  return {
+    ...presentation(row, ctx.now),
+    url,
+    next: cardNext([url], row.id),
+  };
+}
+
+/**
+ * Who answered each request, when and through which door (`ui` is the web
+ * app, `slack`, `api`, `cli`, `mcp`): read from the answer's history event,
+ * so the request needs no column of its own.
+ */
+/** The door an answer came through: the audit `via`, or the desktop app. */
+type AnsweredVia = (typeof event.$inferSelect)["via"] | "desktop";
+
+async function answerOrigins(ctx: OpContext, rows: Request[]) {
+  const answered = rows.filter((row) => row.answeredAt);
+  const origins = new Map<
+    string,
+    {
+      by: string | null;
+      via: AnsweredVia;
+      keys: KeyOutcome | null;
+    }
+  >();
+  if (!answered.length) return origins;
+  const events = await ctx.db
+    .select({ via: event.via, changes: event.changes, by: actor.handle })
+    .from(event)
+    .leftJoin(actor, eq(actor.id, event.actorId))
+    .where(
+      inArray(event.at, [
+        ...new Set(answered.map((row) => row.answeredAt as string)),
+      ]),
+    );
+  for (const row of answered)
+    for (const entry of events) {
+      // The change that set `answeredAt`, whichever op it was: an answer, a denial.
+      const change = entry.changes.find(
+        (item) =>
+          item.entity === "request" &&
+          item.id === row.id &&
+          !item.before?.answeredAt &&
+          item.after?.answeredAt === row.answeredAt,
+      );
+      // Older answers from the desktop app carry no mark and read as "api".
+      if (change)
+        origins.set(row.id, {
+          by: entry.by,
+          via: change.app ? "desktop" : entry.via,
+          // A key card's outcome is what the answer did to its leases.
+          keys: row.approval?.review
+            ? await keyReviewOutcome(ctx.db, entry.changes, row.id)
+            : null,
+        });
+    }
+  return origins;
 }
 
 async function requestById(ctx: OpContext, id: string, actionable = false) {
@@ -590,7 +664,7 @@ const ask = defineOp({
       deadline: due,
     });
     await notifyOwner(ctx, row);
-    return presentation(row, ctx.now);
+    return asked(ctx, row);
   },
 });
 
@@ -848,6 +922,10 @@ const list = defineOp({
         ),
         before: rows.length > limit ? rows[limit - 1].row.id : null,
       };
+    const origins = await answerOrigins(
+      ctx,
+      page.map(({ row }) => row),
+    );
     return {
       requests: page.map(({ row, from, to, task }) => ({
         ...presentation(
@@ -855,6 +933,12 @@ const list = defineOp({
           ctx.now,
           ctx.actor.kind === "human" ? ctx.actor.id : undefined,
         ),
+        answeredBy: (origins.get(row.id)?.by ?? null) as string | null,
+        answeredVia: origins.get(row.id)?.via ?? null,
+        // Names only, and only to the person the card was for.
+        keyOutcome: (row.ownerId === ctx.actor.id
+          ? (origins.get(row.id)?.keys ?? null)
+          : null) as KeyOutcome | null,
         from,
         to,
         task,
@@ -1483,7 +1567,7 @@ const wait = defineOp({
     if (!id) return waitForAgentEvents(ctx, since ?? 0, seconds);
     const now = () => ctx.clock?.() ?? ctx.now;
     const readKeyRequest = () =>
-      keyRequesterStatus(ctx.db, id, ctx.actor.id, now());
+      keyRequesterStatus(ctx.db, id, ctx.actor.id, now(), ctx.origin);
     const keys = await readKeyRequest();
     if (keys) {
       if (since !== undefined)
@@ -1985,7 +2069,7 @@ const handoff = defineOp({
           eq(request.handoffKey, input.idempotencyKey),
         ),
       });
-      if (existing) return presentation(existing, ctx.now);
+      if (existing) return handedOff(ctx, existing);
     }
     if (!input.target && !input.capability)
       validation("Provide a target agent or a capability tag.");
@@ -2104,11 +2188,24 @@ const handoff = defineOp({
         })
       : null;
     return {
-      ...presentation(await deliverWorkTask(ctx, row), ctx.now),
+      ...handedOff(ctx, await deliverWorkTask(ctx, row)),
       ...(related ? { related } : {}),
     };
   },
 });
+
+/**
+ * A handoff as its requester sees it. While a person decides (the receiving
+ * owner approves, or no agent fits and the owner takes it), it carries the
+ * card's link and what to do with it, like any request to a person.
+ */
+function handedOff(ctx: OpContext, row: Request) {
+  // A person decides: the target's owner was asked, or no agent took a
+  // tagged need and it went to the owner. An offline target is no card.
+  const person =
+    !row.decision && (row.targetId !== null || !!row.handoff?.ownerNotifiedAt);
+  return person ? asked(ctx, row) : presentation(row, ctx.now);
+}
 
 const claim = defineOp({
   name: "request.claim",
@@ -3003,7 +3100,7 @@ async function createHumanPrompt(
     },
   });
   await notifyOwner(ctx, row);
-  return presentation(row, ctx.now);
+  return asked(ctx, row);
 }
 
 const approval = defineOp({
@@ -3075,7 +3172,7 @@ const takeover = defineOp({
           ),
         )
         .limit(1);
-      if (prior[0]) return presentation(prior[0], ctx.now);
+      if (prior[0]) return asked(ctx, prior[0]);
     }
     return createHumanPrompt(ctx, {
       title: input.instruction,

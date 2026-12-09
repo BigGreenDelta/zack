@@ -1448,3 +1448,50 @@ it("hands text another member changed after the assignment to the runner as attr
     },
   ]);
 });
+
+it("keeps steady pulses out of history while the machine stays online", async () => {
+  const workerId = randomUUID();
+  const pulse = {
+    workerId,
+    machine: "studio",
+    platform: "linux",
+    version: "fixture",
+    // Two harnesses whose names sort differently by length and by letter:
+    // Postgres keeps jsonb keys in its own order, not in the order sent.
+    harnesses: ["claude", "codex"],
+    capabilities: { claude: ["shell"], codex: ["shell"] },
+    dailyCap: 20,
+    concurrency: 1,
+    allowedDirectories: 0,
+  };
+  const rows = async () =>
+    (
+      await callOp(ctx(owner, 120), "history.list", {
+        entityId: workerId,
+        limit: 50,
+      })
+    ).length;
+  await callOp(ctx(agent, 0), "worker.pulse", pulse);
+  const registered = await rows();
+  expect(registered).toBe(1);
+  for (const seconds of [15, 30, 45, 60])
+    await callOp(ctx(agent, seconds), "worker.pulse", pulse);
+  expect(await rows()).toBe(registered);
+  // Liveness comes from the worker row, never from history.
+  const [listed] = (await callOp(ctx(agent, 61), "worker.list", {})).filter(
+    (row) => row.id === workerId,
+  );
+  expect(listed.online).toBe(true);
+  expect(Date.parse(listed.lastSeen)).toBe(+at(60));
+  // Back after a gap: still no history row, the row says since when.
+  await callOp(ctx(agent, 300), "worker.pulse", pulse);
+  expect(await rows()).toBe(registered);
+  const [back] = (await callOp(ctx(agent, 301), "worker.list", {})).filter(
+    (row) => row.id === workerId,
+  );
+  expect(back.online).toBe(true);
+  expect(Date.parse(back.onlineSince)).toBe(+at(300));
+  // A real change of the machine is still recorded.
+  await callOp(ctx(agent, 315), "worker.pulse", { ...pulse, version: "next" });
+  expect(await rows()).toBe(registered + 1);
+});

@@ -108,7 +108,7 @@
 
 /* A short window (laptop with the dock, small browser): tighter rail. */
 @custom-variant short {
-  @media (max-height: 780px) {
+  @media (max-height: 1060px) {
     @slot;
   }
 }
