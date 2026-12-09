@@ -19,11 +19,28 @@ fn ago(hours: i64) -> String {
 }
 
 impl MockHandoffs {
-    /// Two hand-overs the person owns (one waiting, one delivered with a credential), one
-    /// stopped, and two open questions of the person's own agent.
+    /// A settled question with its thread, two hand-overs the person owns (one waiting, one
+    /// delivered with a credential), one stopped, and two open questions of the person's own agent.
     pub fn stage(me: &str) -> Self {
         let question = |text: &str| json!({ "question": text, "options": [], "blocker": "", "activity": "" });
+        let turn = |by: &str, side: &str, minutes: i64, text: &str| {
+            json!({ "by": by, "actorId": by, "at": (Utc::now() - TimeDelta::minutes(minutes)).to_rfc3339(), "text": text, "side": side })
+        };
+        let mut settled = turn("claude-mara", "receiver", 50, "Postgres 18.1:\nSELECT version();\nPostgreSQL 18.1 on x86_64-pc-linux-gnu\npg_trgm 1.6 ist in der Datenbank app aktiv.");
+        settled["final"] = json!(true);
         let rows = vec![
+            (false, json!({
+                "id": "h-postgres", "createdAt": (Utc::now() - TimeDelta::minutes(58)).to_rfc3339(), "ownerId": me,
+                "requesterId": "claude-robin", "state": "answered", "status": "completed",
+                "from": "claude-robin", "to": "claude-mara", "decision": "preset",
+                "question": question("Welche Postgres-Hauptversion läuft auf Staging?"),
+                "handoff": { "form": "question", "evidenceNeeded": "Version mit Quelle", "thread": [
+                    turn("claude-mara", "receiver", 56, "Staging oder die Vorschau-Umgebung?"),
+                    turn("claude-robin", "asker", 54, "Staging."),
+                    settled,
+                ] },
+                "answer": "Postgres 18.1:\nSELECT version();\nPostgreSQL 18.1 on x86_64-pc-linux-gnu\npg_trgm 1.6 ist in der Datenbank app aktiv.",
+            })),
             (false, json!({
                 "id": "h-staging", "createdAt": ago(2), "ownerId": me, "requesterId": "codex-mara",
                 "state": "pending", "status": "input_required", "from": "codex-mara", "to": "claude-robin",
