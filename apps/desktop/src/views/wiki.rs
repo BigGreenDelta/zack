@@ -3,6 +3,7 @@
 //! breadcrumbs, "Auf dieser Seite" TOC rail / "Inhalt" popover, Unterseiten, Verlinkt von,
 //! Move Picker, and Versions sheet.
 
+use crate::i18n::messages;
 use super::wiki_editor;
 use super::*;
 use crate::wiki::doc::HeadingItem;
@@ -17,10 +18,10 @@ const TOC_W: f32 = 216.0;
 const READING_W: f32 = 680.0;
 const ROW: f32 = 32.0;
 
-static MORE: Icon = Icon { name: "zack-more", view: 16.0, body: r#"<g fill="currentColor"><circle cx="3.6" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.4" cy="8" r="1.2"/></g>"# };
-static LIST_TOC: Icon = Icon { name: "zack-toc", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.6 4h10.8M4.6 8h8.8M4.6 12h6.8"/></g>"# };
-static DOWNLOAD: Icon = Icon { name: "zack-download", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.6v7.6M5.2 7.4 8 10.2l2.8-2.8M2.8 12.8h10.4"/></g>"# };
-static COPY: Icon = Icon { name: "zack-copy-doc", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="8.2" height="8.2" rx="1.6"/><path d="M10.6 5.4V3.8A1.4 1.4 0 0 0 9.2 2.4H3.8A1.4 1.4 0 0 0 2.4 3.8v5.4a1.4 1.4 0 0 0 1.4 1.4h1.6"/></g>"# };
+static MORE: Icon = Icon { name: "zack-more", view: 16.0, body: r#"<g fill="currentColor"><circle cx="3.6" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.4" cy="8" r="1.2"/></g>"# }; // i18n-ignore: SVG artwork
+static LIST_TOC: Icon = Icon { name: "zack-toc", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.6 4h10.8M4.6 8h8.8M4.6 12h6.8"/></g>"# }; // i18n-ignore: SVG artwork
+static DOWNLOAD: Icon = Icon { name: "zack-download", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.6v7.6M5.2 7.4 8 10.2l2.8-2.8M2.8 12.8h10.4"/></g>"# }; // i18n-ignore: SVG artwork
+static COPY: Icon = Icon { name: "zack-copy-doc", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="8.2" height="8.2" rx="1.6"/><path d="M10.6 5.4V3.8A1.4 1.4 0 0 0 9.2 2.4H3.8A1.4 1.4 0 0 0 2.4 3.8v5.4a1.4 1.4 0 0 0 1.4 1.4h1.6"/></g>"# }; // i18n-ignore: SVG artwork
 
 fn wide(cx: &Cx<State>) -> bool {
     cx.window_size().0 >= WIDE
@@ -48,7 +49,7 @@ pub fn view(state: &State, look: Look, cx: &Cx<State>) -> El {
     let content = if let Some(page) = &state.wiki.page {
         page_view(state, page, look, cx)
     } else if state.wiki.opening.is_some() {
-        column("wiki-opening", READING_W + 56.0, col().pt(80.0).items_center().child(label("Wird geladen …", LEDE, text_3())))
+        column("wiki-opening", READING_W + 56.0, col().pt(80.0).items_center().child(label(messages::desktop_wiki_loading(), LEDE, text_3())))
     } else if let Some(slug) = &state.wiki.missing {
         missing(slug, is_wide, show_tree)
     } else if let Some(view) = state.wiki.views.open {
@@ -97,19 +98,19 @@ fn missing(slug: &str, is_wide: bool, show_tree: bool) -> El {
             .pt(12.0)
             .gap(14.0)
             .children((!show_tree).then(|| tree_toggle_button(is_wide)))
-            .child(label("Diese Seite gibt es nicht.", CARD, text_1()).wrap())
-            .child(label(format!("„{slug}“ wurde archiviert oder nie angelegt."), LEDE, text_2()).wrap())
-            .child(row().child(ghost("wiki-home", "Zur Wiki-Startseite", Some(&icons::WIKI), |s: &mut State, tx| s.wiki_show(tx)))),
+            .child(label(messages::desktop_wiki_page_missing(), CARD, text_1()).wrap())
+            .child(label(messages::desktop_wiki_page_missing_detail(slug), LEDE, text_2()).wrap())
+            .child(row().child(ghost("wiki-home", messages::desktop_wiki_go_wiki_home(), Some(&icons::WIKI), |s: &mut State, tx| s.wiki_show(tx)))),
     )
 }
 
 fn tree_toggle_button(is_wide: bool) -> El {
     if is_wide {
-        round("wiki-tree-show", "Seitenbaum einblenden", &icons::SIDEBAR, |s: &mut State, _| {
+        round("wiki-tree-show", messages::desktop_wiki_show_page_tree(), &icons::SIDEBAR, |s: &mut State, _| {
             s.wiki.tree_hidden = false;
         })
     } else {
-        round("wiki-drawer", "Seitenbaum", &icons::SIDEBAR, |s: &mut State, tx| {
+        round("wiki-drawer", messages::desktop_wiki_page_tree(), &icons::SIDEBAR, |s: &mut State, tx| {
             s.wiki.drawer = true;
             if let Some(slug) = s.wiki.current().map(str::to_string) {
                 tx.focus(format!("doc-{slug}"), false);
@@ -124,8 +125,8 @@ fn new_button() -> El {
     row()
         .key("wiki-new")
         .role("button")
-        .label("Neue Seite")
-        .help(format!("Neue Seite ({})", crate::keys::hint("wiki.new")))
+        .label(messages::desktop_wiki_new_page())
+        .help(messages::desktop_wiki_new_page_shortcut(crate::keys::hint("wiki.new")))
         .focusable(true)
         .press_on_return()
         .h(36.0)
@@ -143,13 +144,13 @@ fn new_button() -> El {
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
         .on_press_tx(|s: &mut State, tx| s.wiki_new(tx))
         .child(icon(&icons::PLUS, 14.0, text_2()))
-        .child(label("Neue Seite", META_STRONG, text_1()))
+        .child(label(messages::desktop_wiki_new_page(), META_STRONG, text_1()))
         .child(keycap("N"))
 }
 
 fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
     let docs = state.wiki.list();
-    let count = if docs.len() == 1 { "1 Seite".to_string() } else { format!("{} Seiten", docs.len()) };
+    let count = messages::desktop_wiki_page_count(docs.len() as i64);
     let right_controls = row()
         .gap(8.0)
         .center_y()
@@ -160,10 +161,10 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
     let mut page = col()
         .w_full()
         .gap(16.0)
-        .child(header("Wiki", Some(count), Some(right_controls)).px(0.0));
+        .child(header(messages::nav_wiki(), Some(count), Some(right_controls)).px(0.0));
 
     match &state.wiki.docs {
-        None => return column("wiki-home", 840.0, page.child(label("Wird geladen …", LEDE, text_3()).pt(16.0))),
+        None => return column("wiki-home", 840.0, page.child(label(messages::desktop_wiki_loading(), LEDE, text_3()).pt(16.0))),
         Some(Err(error)) => {
             return column(
                 "wiki-home",
@@ -174,7 +175,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
                         .pt(16.0)
                         .gap(12.0)
                         .child(label(error.one_line(), LEDE, text_2()).wrap())
-                        .child(row().child(ghost("wiki-retry", "Nochmal", None, |s: &mut State, tx| s.wiki_load_docs(tx)))),
+                        .child(row().child(ghost("wiki-retry", messages::desktop_wiki_try_again(), None, |s: &mut State, tx| s.wiki_load_docs(tx)))),
                 ),
             );
         }
@@ -189,8 +190,8 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
                 .py(56.0)
                 .gap(16.0)
                 .items_center()
-                .child(label("Hier sammelt ihr, was alle wissen sollten: Abläufe, Entscheidungen, Anleitungen.", LEDE, text_2()).wrap().max_w(460.0))
-                .child(primary(state, "wiki-first", "Erste Seite anlegen", 210.0, |s: &mut State, tx| s.wiki_new(tx))),
+                .child(label(messages::desktop_wiki_wiki_empty_hint(), LEDE, text_2()).wrap().max_w(460.0))
+                .child(primary(state, "wiki-first", messages::desktop_wiki_first_page(), 210.0, |s: &mut State, tx| s.wiki_new(tx))),
         );
         return column("wiki-home", 840.0, page);
     }
@@ -221,7 +222,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
             col()
                 .w_full()
                 .gap(8.0)
-                .child(label("Angeheftet", EYEBROW, text_2()))
+                .child(label(messages::desktop_wiki_pinned(), EYEBROW, text_2()))
                 .child(grid),
         );
     }
@@ -246,7 +247,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
         col()
             .w_full()
             .gap(8.0)
-            .child(label("Zuletzt bearbeitet", EYEBROW, text_2()))
+            .child(label(messages::desktop_wiki_recently_edited(), EYEBROW, text_2()))
             .child(grid),
     );
 
@@ -269,7 +270,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
                 .w_full()
                 .gap(8.0)
                 .pt(4.0)
-                .child(label("Projekte", EYEBROW, text_2()))
+                .child(label(messages::nav_projects(), EYEBROW, text_2()))
                 .child(proj_grid),
         );
     }
@@ -284,12 +285,12 @@ fn home_search(state: &State) -> El {
             .child(
                 text_input(&state.wiki.search, META)
                     .key("wiki-search")
-                    .label("Seiten suchen")
+                    .label(messages::desktop_wiki_search_pages())
                     .single_line()
                     .grow(1.0)
                     .min_w(0.0)
                     .color(text_1())
-                    .placeholder("Seiten suchen", text_3())
+                    .placeholder(messages::desktop_wiki_search_pages(), text_3())
                     .on_edit(|s: &mut State| &mut s.wiki.search),
             )
             .child(keycap("/")),
@@ -299,14 +300,14 @@ fn home_search(state: &State) -> El {
         let mut results = tile(col().key("wiki-home-hits").w_full().padding(8.0).gap(2.0).radius(14.0));
         let mut idx = 0usize;
         if !title_hits.is_empty() {
-            results = results.child(label("Seiten", EYEBROW, text_3()).px(8.0).pb(2.0));
+            results = results.child(label(messages::desktop_wiki_pages(), EYEBROW, text_3()).px(8.0).pb(2.0));
             for (slug, title) in title_hits {
                 results = results.child(search_hit_row(state, &slug, &title, None, idx));
                 idx += 1;
             }
         }
         if !text_hits.is_empty() {
-            results = results.child(label("Im Text", EYEBROW, text_3()).px(8.0).pt(6.0).pb(2.0));
+            results = results.child(label(messages::desktop_wiki_in_body(), EYEBROW, text_3()).px(8.0).pt(6.0).pb(2.0));
             for hit in text_hits {
                 results = results.child(search_hit_row(state, &hit.slug, &hit.title, hit.snippet.as_deref(), idx));
                 idx += 1;
@@ -314,7 +315,7 @@ fn home_search(state: &State) -> El {
         }
         if idx == 0 {
             results = results.child(
-                label(format!("Nichts gefunden für „{}“. Versuch ein anderes Wort.", state.wiki.search.text.trim()), META, text_3())
+                label(messages::desktop_wiki_search_empty(state.wiki.search.text.trim()), META, text_3())
                     .px(8.0)
                     .py(4.0),
             );
@@ -331,7 +332,7 @@ fn project_card(section: &model::Section, data: Option<&crate::api::Snapshot>) -
         .and_then(|slug| data.and_then(|d| d.projects.iter().find(|p| &p.slug == slug)));
     let hue = project.map_or(silber(), |p| project_hue(data, p));
     let total_pages: usize = section.nodes.iter().map(|n| model::subtree(n).len()).sum();
-    let count_text = if total_pages == 1 { "1 Seite".into() } else { format!("{total_pages} Seiten") };
+    let count_text = messages::desktop_wiki_page_count(total_pages as i64);
     let new_scope = section.project.clone();
     let key_id = section.project.as_deref().unwrap_or("__general");
 
@@ -357,8 +358,8 @@ fn project_card(section: &model::Section, data: Option<&crate::api::Snapshot>) -
             .child(
                 el().key(format!("wiki-home-sec-new-{key_id}"))
                     .role("button")
-                    .label(format!("Neue Seite in {}", section.label))
-                    .help("Neue Seite")
+                    .label(messages::desktop_wiki_new_page_in_section(&section.label))
+                    .help(messages::desktop_wiki_new_page())
                     .size(24.0, 24.0)
                     .center()
                     .radius(7.0)
@@ -437,8 +438,8 @@ fn recent_tile(state: &State, doc: &model::DocItem, data: Option<&crate::api::Sn
         // The web's chips beside a recent page: a playbook, and one past its review period.
         row()
             .gap(6.0)
-            .children((doc.kind.as_deref() == Some("playbook")).then(|| chip_small("Playbook", fill_1(), line(), text_2())))
-            .children(doc.stale.then(|| chip_small("Prüfen", bernstein().alpha(0.14), bernstein().alpha(0.42), text_1())))
+            .children((doc.kind.as_deref() == Some("playbook")).then(|| chip_small(messages::desktop_wiki_playbook(), fill_1(), line(), text_2())))
+            .children(doc.stale.then(|| chip_small(messages::desktop_wiki_review(), bernstein().alpha(0.14), bernstein().alpha(0.42), text_1())))
     }))
     .child(
         row()
@@ -446,7 +447,7 @@ fn recent_tile(state: &State, doc: &model::DocItem, data: Option<&crate::api::Sn
             .gap(7.0)
             .center_y()
             .child(bead(hue, 7.0))
-            .child(label(project.map_or("Allgemein", |p| p.name.as_str()), META, text_2()).truncate().shrink().min_w(0.0))
+            .child(label(project.map_or(messages::desktop_wiki_general(), |p| p.name.as_str()), META, text_2()).truncate().shrink().min_w(0.0))
             .child(el().grow(1.0))
             .children((!meta_right.is_empty()).then(|| label(meta_right, META, text_3()).truncate())),
     );
@@ -472,12 +473,12 @@ pub fn tree(state: &State, _look: Look, docked: bool) -> El {
                 .child(
                     text_input(&state.wiki.search, META)
                         .key("wiki-search")
-                        .label("Seiten suchen")
+                        .label(messages::desktop_wiki_search_pages())
                         .single_line()
                         .grow(1.0)
                         .min_w(0.0)
                         .color(text_1())
-                        .placeholder("Seiten suchen", text_3())
+                        .placeholder(messages::desktop_wiki_search_pages(), text_3())
                         .on_edit(|s: &mut State| &mut s.wiki.search),
                 )
                 .children(state.wiki.search.text.is_empty().then(|| keycap("/"))),
@@ -485,8 +486,8 @@ pub fn tree(state: &State, _look: Look, docked: bool) -> El {
         .children(docked.then(|| {
             el().key("wiki-tree-hide")
                 .role("button")
-                .label("Seitenbaum ausblenden")
-                .help("Seitenbaum ausblenden")
+                .label(messages::desktop_wiki_hide_page_tree())
+                .help(messages::desktop_wiki_hide_page_tree())
                 .size(30.0, 30.0)
                 .center()
                 .radius(8.0)
@@ -503,8 +504,8 @@ pub fn tree(state: &State, _look: Look, docked: bool) -> El {
             row()
                 .key("wiki-tree-new")
                 .role("button")
-                .label("Neue Seite")
-                .help(format!("Neue Seite ({})", crate::keys::hint("wiki.new")))
+                .label(messages::desktop_wiki_new_page())
+                .help(messages::desktop_wiki_new_page_shortcut(crate::keys::hint("wiki.new")))
                 .focusable(true)
                 .press_on_return()
                 .w_full()
@@ -518,7 +519,7 @@ pub fn tree(state: &State, _look: Look, docked: bool) -> El {
                 .hover_fill(fill_2())
                 .on_press_tx(|s: &mut State, tx| s.wiki_new(tx))
                 .child(icon(&icons::PLUS, 13.0, text_2()))
-                .child(label("Neue Seite", META_STRONG, text_1()).grow(1.0))
+                .child(label(messages::desktop_wiki_new_page(), META_STRONG, text_1()).grow(1.0))
                 .child(keycap("N")),
         );
 
@@ -587,14 +588,14 @@ fn hits(state: &State) -> El {
     let (title_hits, text_hits) = state.wiki.search_results();
     let mut idx = 0usize;
     if !title_hits.is_empty() {
-        list = list.child(label("Seiten", EYEBROW, text_3()).pl(10.0).pb(3.0));
+        list = list.child(label(messages::desktop_wiki_pages(), EYEBROW, text_3()).pl(10.0).pb(3.0));
         for (slug, title) in &title_hits {
             list = list.child(search_hit_row(state, slug, title, None, idx));
             idx += 1;
         }
     }
     if !text_hits.is_empty() {
-        list = list.child(label("Im Text", EYEBROW, text_3()).pl(10.0).pt(8.0).pb(3.0));
+        list = list.child(label(messages::desktop_wiki_in_body(), EYEBROW, text_3()).pl(10.0).pt(8.0).pb(3.0));
         for hit in &text_hits {
             list = list.child(search_hit_row(state, &hit.slug, &hit.title, hit.snippet.as_deref(), idx));
             idx += 1;
@@ -603,9 +604,9 @@ fn hits(state: &State) -> El {
     match &state.wiki.hits {
         Some((_, Err(error))) => list.child(label(error.one_line(), META, text_3()).wrap().px(10.0).pt(6.0)),
         Some((q, Ok(_))) if q == query && idx == 0 => {
-            list.child(label(format!("Nichts gefunden für „{query}“. Versuch ein anderes Wort."), META, text_3()).wrap().px(10.0).pt(6.0))
+            list.child(label(messages::desktop_wiki_search_empty(query), META, text_3()).wrap().px(10.0).pt(6.0))
         }
-        _ if idx == 0 => list.child(label("Sucht …", META, text_3()).px(10.0).pt(6.0)),
+        _ if idx == 0 => list.child(label(messages::desktop_wiki_searching(), META, text_3()).px(10.0).pt(6.0)),
         _ => list,
     }
 }
@@ -619,7 +620,7 @@ fn rows(state: &State) -> El {
     let mut list = col()
         .key("wiki-rows")
         .role("tree")
-        .label("Seitenbaum")
+        .label(messages::desktop_wiki_page_tree())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -628,14 +629,14 @@ fn rows(state: &State) -> El {
         .gap(14.0)
         .scroll(ScrollSpec { stick_bottom: false });
     if state.wiki.docs.is_none() {
-        return list.child(label("Wird geladen …", META, text_3()).pl(10.0));
+        return list.child(label(messages::desktop_wiki_loading(), META, text_3()).pl(10.0));
     }
 
     // Angeheftet section at top of Seitenbaum (when any pages are pinned).
     let pinned = state.wiki.pinned_docs();
     if !pinned.is_empty() {
         let mut pin_block = col().key("wiki-pinned-section").w_full().gap(1.0)
-            .child(label("Angeheftet", EYEBROW, text_3()).pl(10.0).pb(3.0));
+            .child(label(messages::desktop_wiki_pinned(), EYEBROW, text_3()).pl(10.0).pb(3.0));
         for doc in pinned {
             let open = doc.slug.clone();
             let active = current == Some(doc.slug.as_str());
@@ -686,8 +687,8 @@ fn rows(state: &State) -> El {
             .child(
                 el().key(format!("wiki-section-new-{section_key}"))
                     .role("button")
-                    .label(format!("Neue Seite in {}", section.label))
-                    .help(format!("Neue Seite in {}", section.label))
+                    .label(messages::desktop_wiki_new_page_in_section(&section.label))
+                    .help(messages::desktop_wiki_new_page_in_section(&section.label))
                     .size(22.0, 22.0)
                     .center()
                     .radius(7.0)
@@ -711,7 +712,7 @@ fn rows(state: &State) -> El {
         list = list.child(block);
     }
     if sections.is_empty() {
-        list = list.child(label("Noch keine Seiten.", META, text_3()).pl(10.0).pt(8.0));
+        list = list.child(label(messages::desktop_wiki_no_pages(), META, text_3()).pl(10.0).pt(8.0));
     }
     // "Archiv (n)" at the end of the tree, opening the list (as on the web).
     let archived = model::archived_tops(&state.wiki.archived).len();
@@ -721,7 +722,7 @@ fn rows(state: &State) -> El {
                 row()
                     .key("wiki-archive")
                     .role("button")
-                    .label(&format!("Archiv ({archived})"))
+                    .label(&messages::desktop_wiki_archive_count(archived))
                     .focusable(true)
                     .press_on_return()
                     .h(32.0)
@@ -733,7 +734,7 @@ fn rows(state: &State) -> El {
                     .focus_ring(2.0, 2.0, strom().alpha(0.7))
                     .on_press_tx(|s: &mut State, _| s.wiki.archive_open = true)
                     .child(icon(&icons::FOLDER, 14.0, text_3()))
-                    .child(label(format!("Archiv ({archived})"), META_STRONG, text_3())),
+                    .child(label(messages::desktop_wiki_archive_count(archived), META_STRONG, text_3())),
             ),
         );
     }
@@ -808,7 +809,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
     let chevron = if kids {
         el().key(format!("doc-toggle-{slug}"))
             .role("button")
-            .label(if expanded { "Zuklappen" } else { "Aufklappen" })
+            .label(if expanded { messages::desktop_wiki_collapse() } else { messages::desktop_wiki_expand() })
             .size(20.0, 20.0)
             .center()
             .radius(6.0)
@@ -832,8 +833,8 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .child(
             el().key(format!("doc-add-{slug}"))
                 .role("button")
-                .label(format!("Unterseite in „{}“", doc.title))
-                .help("Neue Unterseite")
+                .label(messages::desktop_wiki_add_subpage_for(&doc.title))
+                .help(messages::desktop_wiki_new_subpage())
                 .size(24.0, 24.0)
                 .center()
                 .radius(7.0)
@@ -844,8 +845,8 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .child(
             el().key(format!("doc-menu-{slug}"))
                 .role("button")
-                .label(format!("Aktionen für „{}“", doc.title))
-                .help("Mehr")
+                .label(messages::desktop_wiki_page_actions(&doc.title))
+                .help(messages::desktop_wiki_more())
                 .size(24.0, 24.0)
                 .center()
                 .radius(7.0)
@@ -899,28 +900,28 @@ fn document_menu(element: El, id: &str, slug: &str, expanded: Option<bool>) -> E
         move |s| s.wiki.list().iter().any(|doc| doc.id == live_id && doc.slug == live_slug),
         move |state| {
             let opened = slug.clone();
-            let mut items = vec![Item::new("Seite öffnen", move |s, tx| s.wiki_open(&opened, tx))];
+            let mut items = vec![Item::new(messages::desktop_wiki_open_page(), move |s, tx| s.wiki_open(&opened, tx))];
             if let Some(expanded) = expanded {
                 let id = id.clone();
                 items.push(Item::new(
-                    if expanded { "Unterseiten zuklappen" } else { "Unterseiten aufklappen" },
+                    if expanded { messages::desktop_wiki_collapse_subpages() } else { messages::desktop_wiki_expand_subpages() },
                     move |s, _| s.wiki_toggle(&id, None),
                 ));
             }
             if !state.wiki.locked {
                 let parent = slug.clone();
-                items.push(Item::new("Neue Unterseite", move |s, tx| s.wiki_new_subpage(parent.clone(), tx)));
+                items.push(Item::new(messages::desktop_wiki_new_subpage(), move |s, tx| s.wiki_new_subpage(parent.clone(), tx)));
                 let pinned = state.wiki.list().iter().find(|d| d.slug == slug).is_some_and(model::DocItem::is_pinned);
                 let pin_slug = slug.clone();
                 items.push(Item::new(
-                    if pinned { "Lösen" } else { "Anheften" },
+                    if pinned { messages::desktop_wiki_unpin() } else { messages::desktop_wiki_pin() },
                     move |s, tx| s.wiki_toggle_pin(&pin_slug, tx),
                 ));
                 let move_slug = slug.clone();
-                items.push(Item::new("Verschieben …", move |s, tx| s.wiki_open_move(&move_slug, tx)));
+                items.push(Item::new(messages::desktop_wiki_move(), move |s, tx| s.wiki_open_move(&move_slug, tx)));
                 if state.wiki.current() == Some(slug.as_str()) {
                     let current = slug.clone();
-                    items.push(Item::new("Versionen", move |s, tx| {
+                    items.push(Item::new(messages::desktop_wiki_versions(), move |s, tx| {
                         if s.wiki.current() == Some(current.as_str()) {
                             s.wiki_history(tx);
                         }
@@ -931,7 +932,7 @@ fn document_menu(element: El, id: &str, slug: &str, expanded: Option<bool>) -> E
             if !state.wiki.locked {
                 let archived = slug.clone();
                 items.push(
-                    Item::new("Archivieren", move |s, tx| s.wiki_archive(&archived, tx)).danger(),
+                    Item::new(messages::desktop_wiki_archive(), move |s, tx| s.wiki_archive(&archived, tx)).danger(),
                 );
             }
             items
@@ -958,7 +959,7 @@ fn collection_menu(head: El, state: &State, project: Option<String>) -> El {
             let mut items = Vec::new();
             if !state.wiki.locked {
                 let scope = project.clone();
-                items.push(Item::new("Neue Seite", move |s, tx| s.wiki_new_in_project(scope.clone(), tx)));
+                items.push(Item::new(messages::desktop_wiki_new_page(), move |s, tx| s.wiki_new_in_project(scope.clone(), tx)));
             }
             if let Some(id) = &id {
                 items.extend(references(id.clone(), "/wiki".into()));
@@ -974,19 +975,19 @@ fn collection_menu(head: El, state: &State, project: Option<String>) -> El {
 
 fn status(page: &Page) -> El {
     if page.uploads > 0 {
-        return label("Lädt hoch …", META, text_3()).key("wiki-status");
+        return label(messages::desktop_wiki_uploading(), META, text_3()).key("wiki-status");
     }
     match page.status {
         Status::Error => row()
             .key("wiki-status")
             .gap(6.0)
             .center_y()
-            .child(label("Nicht gespeichert ·", META, glut()))
+            .child(label(messages::desktop_wiki_unsaved(), META, glut()))
             .child(
-                label("Nochmal", META_STRONG, text_1())
+                label(messages::desktop_wiki_try_again(), META_STRONG, text_1())
                     .key("wiki-retry-save")
                     .role("button")
-                    .label("Nochmal speichern")
+                    .label(messages::desktop_wiki_save_again())
                     .focusable(true)
                     .press_on_return()
                     .px(6.0)
@@ -1000,8 +1001,8 @@ fn status(page: &Page) -> El {
                     }),
             ),
         Status::Refused(why) => label(why, META, glut()).wrap().max_w(520.0).key("wiki-status"),
-        Status::Saving | Status::Dirty => label("Speichert …", META, text_2()).key("wiki-status"),
-        Status::Saved => label("Gespeichert", META, text_2()).key("wiki-status"),
+        Status::Saving | Status::Dirty => label(messages::settings_saving(), META, text_2()).key("wiki-status"),
+        Status::Saved => label(messages::desktop_wiki_saved(), META, text_2()).key("wiki-status"),
         Status::Idle | Status::Conflict => el(),
     }
 }
@@ -1009,13 +1010,13 @@ fn status(page: &Page) -> El {
 fn top_bar(state: &State, page: &Page, is_wide: bool, show_tree: bool, show_toc_button: bool) -> El {
     let data = state.model.data.as_ref();
     let project = page.doc.project_id.as_ref().and_then(|id| data.and_then(|d| d.projects.iter().find(|p| &p.id == id)));
-    let project_name = project.map_or("Allgemein", |p| p.name.as_str());
+    let project_name = project.map_or(messages::desktop_wiki_general(), |p| p.name.as_str());
 
     // Protect project pill with `min_w` so deep ancestors never crush it to a single letter!
     let mut trail = row()
         .key("wiki-trail")
         .role("navigation")
-        .label("Pfad")
+        .label(messages::desktop_wiki_path())
         .grow(1.0)
         .min_w(0.0)
         .gap(5.0)
@@ -1024,8 +1025,8 @@ fn top_bar(state: &State, page: &Page, is_wide: bool, show_tree: bool, show_toc_
             row()
                 .key("wiki-project")
                 .role("button")
-                .label("Projekt wählen")
-                .help("Projekt wechseln")
+                .label(messages::desktop_wiki_select_project())
+                .help(messages::desktop_wiki_switch_project())
                 .focusable(true)
                 .press_on_return()
                 .h(30.0)
@@ -1082,8 +1083,8 @@ fn top_bar(state: &State, page: &Page, is_wide: bool, show_tree: bool, show_toc_
     let pin_btn = el()
         .key("wiki-pin")
         .role("button")
-        .label(if is_pinned { "Lösen" } else { "Anheften" })
-        .help(if is_pinned { "Aus Angeheftet lösen" } else { "Anheften" })
+        .label(if is_pinned { messages::desktop_wiki_unpin() } else { messages::desktop_wiki_pin() })
+        .help(if is_pinned { messages::desktop_wiki_unpin_from_pinned() } else { messages::desktop_wiki_pin() })
         .focusable(true)
         .press_on_return()
         .size(34.0, 34.0)
@@ -1099,7 +1100,7 @@ fn top_bar(state: &State, page: &Page, is_wide: bool, show_tree: bool, show_toc_
         .gap(4.0)
         .center_y()
         .children(show_toc_button.then(|| {
-            ghost("wiki-toc-btn", "Inhalt", Some(&LIST_TOC), |s: &mut State, _| {
+            ghost("wiki-toc-btn", messages::desktop_wiki_contents(), Some(&LIST_TOC), |s: &mut State, _| {
                 if let Some(p) = &mut s.wiki.page {
                     p.toc_menu = !p.toc_menu;
                 }
@@ -1108,12 +1109,12 @@ fn top_bar(state: &State, page: &Page, is_wide: bool, show_tree: bool, show_toc_
         .child(pin_btn)
         .child(round(
             "wiki-copy-link",
-            "Link kopieren",
+            messages::desktop_wiki_copy_link(),
             &icons::LINK,
             move |s: &mut State, tx| s.wiki_copy_link(&copy_slug, tx),
         ))
-        .child(round("wiki-versions-open", "Versionen", &icons::HISTORY, |s: &mut State, tx| s.wiki_history(tx)))
-        .child(round("wiki-more", "Mehr zur Seite", &MORE, |s: &mut State, _| {
+        .child(round("wiki-versions-open", messages::desktop_wiki_versions(), &icons::HISTORY, |s: &mut State, tx| s.wiki_history(tx)))
+        .child(round("wiki-more", messages::desktop_wiki_page_info(), &MORE, |s: &mut State, _| {
             s.wiki.page_menu = !s.wiki.page_menu;
             s.wiki.project_menu = false;
         }));
@@ -1191,7 +1192,7 @@ fn toc_rail(headings: &[HeadingItem], active_line: Option<usize>) -> El {
         .gap(8.0)
         .border_sides([0.0, 0.0, 0.0, 1.0], line())
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(label("Auf dieser Seite", EYEBROW, text_3()).pl(8.0))
+        .child(label(messages::desktop_wiki_on_this_page(), EYEBROW, text_3()).pl(8.0))
         .child(items)
 }
 
@@ -1239,8 +1240,8 @@ fn subpages_section(state: &State, page: &Page) -> Option<El> {
                 row()
                     .w_full()
                     .center_y()
-                    .child(label("Unterseiten", EYEBROW, text_2()).grow(1.0))
-                    .child(ghost("wiki-subpages-add", "Neue Unterseite", Some(&icons::PLUS), move |s: &mut State, tx| {
+                    .child(label(messages::desktop_wiki_subpages(), EYEBROW, text_2()).grow(1.0))
+                    .child(ghost("wiki-subpages-add", messages::desktop_wiki_new_subpage(), Some(&icons::PLUS), move |s: &mut State, tx| {
                         s.wiki_new_subpage(parent_slug.clone(), tx);
                     })),
             )
@@ -1259,7 +1260,7 @@ fn backlinks_section(state: &State, page: &Page) -> Option<El> {
             .as_ref()
             .and_then(|s| data.and_then(|d| d.projects.iter().find(|p| &p.slug == s)));
         let hue = project.map_or(silber(), |p| project_hue(data, p));
-        let proj_name = project.map_or("Allgemein", |p| p.name.as_str());
+        let proj_name = project.map_or(messages::desktop_wiki_general(), |p| p.name.as_str());
         list = list.child(
             row()
                 .key(format!("wiki-backlink-{}", link.slug))
@@ -1287,7 +1288,7 @@ fn backlinks_section(state: &State, page: &Page) -> Option<El> {
             .mt(12.0)
             .gap(8.0)
             .border_sides([1.0, 0.0, 0.0, 0.0], line())
-            .child(label("Verlinkt von", EYEBROW, text_2()))
+            .child(label(messages::desktop_wiki_backlinks(), EYEBROW, text_2()))
             .child(list),
     )
 }
@@ -1308,35 +1309,37 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
         .child(top_bar(state, page, is_wide, show_tree, show_toc_button));
 
     if let Some(theirs) = &page.conflict {
-        let who = actor_name(state, theirs.updated_by.as_deref(), None).unwrap_or_else(|| "Jemand".into());
+        let who = actor_name(state, theirs.updated_by.as_deref(), None).unwrap_or_else(|| messages::desktop_wiki_someone().into());
         content = content.child(banner(
             "wiki-conflict",
-            label(format!("{who} hat die Seite geändert, während du geschrieben hast."), META, text_1()).wrap(),
+            label(messages::desktop_wiki_edit_conflict(who), META, text_1()).wrap(),
             row()
                 .gap(6.0)
-                .child(ghost("wiki-take-theirs", "Neue Fassung laden", None, |s: &mut State, tx| s.wiki_take_theirs(tx)))
-                .child(ghost("wiki-keep-mine", "Meine behalten", None, |s: &mut State, tx| s.wiki_keep_mine(tx))),
+                .child(ghost("wiki-take-theirs", messages::desktop_wiki_load_new_version(), None, |s: &mut State, tx| s.wiki_take_theirs(tx)))
+                .child(ghost("wiki-keep-mine", messages::desktop_wiki_keep_mine(), None, |s: &mut State, tx| s.wiki_keep_mine(tx))),
             true,
         ));
     }
     if let Some(at) = &page.draft {
         content = content.child(banner(
             "wiki-draft",
-            label(format!("Dieser Entwurf vom {} wurde nicht gespeichert.", model::edited_at(at)), META, text_1()).wrap(),
+            label(messages::desktop_wiki_recover_draft(model::edited_at(at)), META, text_1()).wrap(),
             row()
                 .gap(6.0)
-                .child(ghost("wiki-keep-draft", "Entwurf speichern", None, |s: &mut State, tx| s.wiki_keep_draft(tx)))
-                .child(ghost("wiki-discard-draft", "Verwerfen", None, |s: &mut State, _| s.wiki_discard_draft())),
+                .child(ghost("wiki-keep-draft", messages::desktop_wiki_save_draft(), None, |s: &mut State, tx| s.wiki_keep_draft(tx)))
+                .child(ghost("wiki-discard-draft", messages::desktop_wiki_discard(), None, |s: &mut State, _| s.wiki_discard_draft())),
             true,
         ));
     }
 
     if let Some((version, _)) = &page.preview {
         let who = actor_name(state, None, Some(&version.actor));
-        let mut text = format!("Fassung vom {}", model::edited_at(&version.at));
-        if let Some(who) = who {
-            text.push_str(&format!(" von {who}"));
-        }
+        let when = model::edited_at(&version.at);
+        let text = if let Some(who) = who {
+            messages::desktop_wiki_named_version(when, who)
+        } else {
+            messages::desktop_wiki_version(when)
+        };
         let restore = version.id.clone();
         let busy = page.restoring;
         content = content
@@ -1345,19 +1348,19 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                 label(text, META, text_1()).wrap(),
                 row()
                     .gap(6.0)
-                    .child(ghost("wiki-restore", if busy { "Stellt her …" } else { "Diese Fassung wiederherstellen" }, None, move |s: &mut State, tx| {
+                    .child(ghost("wiki-restore", if busy { messages::desktop_wiki_restoring() } else { messages::desktop_wiki_restore_version() }, None, move |s: &mut State, tx| {
                         if !s.wiki.page.as_ref().is_some_and(|p| p.restoring) {
                             s.wiki_restore(restore.clone(), tx);
                         }
                     }))
-                    .child(ghost("wiki-preview-back", "Zurück", None, |s: &mut State, _| {
+                    .child(ghost("wiki-preview-back", messages::desktop_wiki_back(), None, |s: &mut State, _| {
                         if let Some(page) = s.wiki.page.as_mut().filter(|p| !p.restoring) {
                             page.preview = None;
                         }
                     })),
                 false,
             ))
-            .child(label(if version.title.is_empty() { "Ohne Titel" } else { &version.title }, PAGE, text_1()).w_full().wrap().pt(20.0).pb(20.0))
+            .child(label(if version.title.is_empty() { messages::desktop_wiki_untitled() } else { &version.title }, PAGE, text_1()).w_full().wrap().pt(20.0).pb(20.0))
             .child(super::wiki_editor::preview_body(state, &page.preview_parts));
         return column("wiki-page", READING_W + 56.0, content);
     }
@@ -1366,8 +1369,8 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     let author = actor_name(state, page.doc.updated_by.as_deref(), page.doc.editor.as_deref().or(page.doc.updated_by.as_deref()));
     let rel = ago(Some(&page.doc.updated_at)).unwrap_or_else(|| model::edited_at(&page.doc.updated_at));
     let mut meta = match author {
-        Some(who) => format!("Geändert von {who}"),
-        None => "Geändert".to_string(),
+        Some(who) => messages::desktop_wiki_edited_by(who),
+        None => messages::desktop_wiki_edited().to_string(),
     };
     if !rel.is_empty() {
         meta.push_str(&format!(" · {rel}"));
@@ -1384,10 +1387,10 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             } else {
                 text_input(&page.title, PAGE)
                     .key("wiki-title")
-                    .label("Titel")
+                    .label(messages::errors_field_timeline_title())
                     .w_full()
                     .color(text_1())
-                    .placeholder("Ohne Titel", text_3())
+                    .placeholder(messages::desktop_wiki_untitled(), text_3())
                     .on_edit(title_edit)
                     .on_input_change(|s: &mut State, tx: &mut Tx| s.wiki_title_changed(tx))
                     .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
@@ -1443,7 +1446,7 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                 .border(1.5, strom().alpha(0.6))
                 .fill(strom().alpha(0.06))
                 .center()
-                .child(float(row().px(16.0).py(10.0).radius(999.0), look.blur).child(label("Loslassen zum Einfügen", META_STRONG, text_1()))),
+                .child(float(row().px(16.0).py(10.0).radius(999.0), look.blur).child(label(messages::desktop_wiki_drop_to_insert(), META_STRONG, text_1()))),
         );
     }
 
@@ -1527,7 +1530,7 @@ fn move_picker_modal(state: &State, look: Look) -> Option<El> {
         .gap(2.0)
         .scroll(ScrollSpec { stick_bottom: false });
     if options.is_empty() {
-        list = list.child(label("Kein passendes Ziel gefunden.", META, text_3()).padding(10.0));
+        list = list.child(label(messages::desktop_wiki_move_target_missing(), META, text_3()).padding(10.0));
     } else {
         for (idx, opt) in options.iter().enumerate() {
             let selected = idx == picker.selected.min(options.len().saturating_sub(1));
@@ -1560,7 +1563,7 @@ fn move_picker_modal(state: &State, look: Look) -> Option<El> {
         col()
             .key("wiki-move-dialog")
             .role("dialog")
-            .label("Seite verschieben")
+            .label(messages::desktop_wiki_move_page())
             .modal_trap()
             .w(460.0)
             .padding(16.0)
@@ -1572,8 +1575,8 @@ fn move_picker_modal(state: &State, look: Look) -> Option<El> {
         row()
             .w_full()
             .center_y()
-            .child(label(format!("„{}“ verschieben nach …", picker.title), TITLE, text_1()).truncate().grow(1.0).min_w(0.0))
-            .child(round("wiki-move-close", "Schließen", &icons::CLOSE, |s: &mut State, tx| {
+            .child(label(messages::desktop_wiki_move_to(&picker.title), TITLE, text_1()).truncate().grow(1.0).min_w(0.0))
+            .child(round("wiki-move-close", messages::common_close(), &icons::CLOSE, |s: &mut State, tx| {
                 s.wiki.moving = None;
                 tx.blur();
             })),
@@ -1584,12 +1587,12 @@ fn move_picker_modal(state: &State, look: Look) -> Option<El> {
             .child(
                 text_input(&picker.query, META)
                     .key("wiki-move-query")
-                    .label("Ziel filtern")
+                    .label(messages::desktop_wiki_filter_destination())
                     .single_line()
                     .grow(1.0)
                     .min_w(0.0)
                     .color(text_1())
-                    .placeholder("Projekt oder Elternseite suchen …", text_3())
+                    .placeholder(messages::desktop_wiki_search_destination(), text_3())
                     .on_edit(|s: &mut State| match &mut s.wiki.moving {
                         Some(m) => &mut m.query,
                         None => &mut s.wiki.spare,
@@ -1619,7 +1622,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     let mut list = col()
         .key("wiki-versions")
         .role("listbox")
-        .label("Versionen")
+        .label(messages::desktop_wiki_versions())
         .focusable(true)
         .w_full()
         .grow(1.0)
@@ -1629,10 +1632,10 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
         .gap(2.0)
         .scroll(ScrollSpec { stick_bottom: false });
     match &history.versions {
-        None => list = list.child(label("Wird geladen …", META, text_3()).padding(12.0)),
+        None => list = list.child(label(messages::desktop_wiki_loading(), META, text_3()).padding(12.0)),
         Some(Err(error)) => list = list.child(label(error.one_line(), META, text_2()).wrap().padding(12.0)),
         Some(Ok(versions)) if versions.is_empty() => {
-            list = list.child(row().w_full().justify_center().py(32.0).child(label("Noch keine Versionen.", META, text_3())));
+            list = list.child(row().w_full().justify_center().py(32.0).child(label(messages::desktop_wiki_no_versions(), META, text_3())));
         }
         Some(Ok(versions)) => {
             for (index, version) in versions.iter().enumerate() {
@@ -1644,8 +1647,8 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                 }
                 let when = ago(Some(&version.at)).unwrap_or_else(|| model::edited_at(&version.at));
                 let mut first = rune::rich(
-                    if current { format!("{when} · aktuell") } else { when.clone() },
-                    if current { vec![rune::Span::new(when.len(), when.len() + " · aktuell".len()).color(text_3())] } else { vec![] },
+                    if current { format!("{when}{}", messages::desktop_wiki_current_suffix()) } else { when.clone() },
+                    if current { vec![rune::Span::new(when.len(), when.len() + messages::desktop_wiki_current_suffix().len()).color(text_3())] } else { vec![] },
                 )
                 .font(TextStyle::new(14.5, 550.0).lh(20.0))
                 .color(text_1())
@@ -1670,7 +1673,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                     .radius(14.0)
                     .child(dot)
                     .child(col().grow(1.0).min_w(0.0).child(first).child(label(second, TextStyle::new(12.5, 450.0).lh(17.0), text_2()).truncate()))
-                    .children((history.loading.as_deref() == Some(version.id.as_str())).then(|| label("Lädt …", TextStyle::new(12.0, 450.0).lh(16.0), text_3())));
+                    .children((history.loading.as_deref() == Some(version.id.as_str())).then(|| label(messages::desktop_wiki_loading_short(), TextStyle::new(12.0, 450.0).lh(16.0), text_3())));
                 if current {
                     item = lit(item);
                 } else {
@@ -1689,7 +1692,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
         col()
             .key("wiki-versions-sheet")
             .role("dialog")
-            .label("Versionen")
+            .label(messages::desktop_wiki_versions())
             .modal_trap()
             .pin(None, Some(top), Some(10.0), Some(10.0))
             .w(400.0)
@@ -1703,8 +1706,8 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             .h(50.0)
             .px(20.0)
             .center_y()
-            .child(label("Versionen", PANEL, text_1()).grow(1.0))
-            .child(round("wiki-versions-close", "Schließen", &icons::CLOSE, |s: &mut State, tx| {
+            .child(label(messages::desktop_wiki_versions(), PANEL, text_1()).grow(1.0))
+            .child(round("wiki-versions-close", messages::common_close(), &icons::CLOSE, |s: &mut State, tx| {
                 if let Some(page) = &mut s.wiki.page {
                     page.history = None;
                 }
@@ -1734,15 +1737,16 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
             .project
             .as_ref()
             .and_then(|slug| data.and_then(|d| d.projects.iter().find(|p| &p.slug == slug)))
-            .map_or("Allgemein".to_string(), |p| p.name.clone());
+            .map_or(messages::desktop_wiki_general().to_string(), |p| p.name.clone());
         let mut meta = project;
         if children > 0 {
-            meta.push_str(&format!(" · mit {children} {}", if children == 1 { "Unterseite" } else { "Unterseiten" }));
+            meta.push_str(&messages::desktop_wiki_archived_children(children as i64));
         }
-        meta.push_str(" · archiviert ");
-        meta.push_str(&ago(doc.archived_at.as_deref()).unwrap_or_default());
+        meta.push_str(&messages::desktop_wiki_archived_at(
+            ago(doc.archived_at.as_deref()).unwrap_or_default(),
+        ));
         let slug = doc.slug.clone();
-        let caption = if busy == Some(doc.slug.as_str()) { "Stellt her …" } else { "Wiederherstellen" };
+        let caption = if busy == Some(doc.slug.as_str()) { messages::desktop_wiki_restoring() } else { messages::desktop_wiki_restore() };
         let restore = ghost(&format!("wiki-archive-restore-{}", doc.slug), caption, None, move |s: &mut State, tx| {
             s.wiki_unarchive(&slug, tx)
         });
@@ -1761,7 +1765,7 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(label(if doc.title.is_empty() { "Ohne Titel" } else { doc.title.as_str() }, META_STRONG, text_1()).truncate())
+                        .child(label(if doc.title.is_empty() { messages::desktop_wiki_untitled() } else { doc.title.as_str() }, META_STRONG, text_1()).truncate())
                         .child(label(meta, KEY, text_3()).truncate()),
                 )
                 .child(restore),
@@ -1773,7 +1777,7 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
         col()
             .key("wiki-archive-sheet")
             .role("dialog")
-            .label("Archiv")
+            .label(messages::desktop_wiki_archive_title())
             .modal_trap()
             .pin(Some((w - sheet_w) * 0.5), Some(h * 0.14), None, None)
             .w(sheet_w)
@@ -1787,8 +1791,8 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
             .h(50.0)
             .px(20.0)
             .center_y()
-            .child(label("Archiv", PANEL, text_1()).grow(1.0))
-            .child(round("wiki-archive-close", "Schließen", &icons::CLOSE, |s: &mut State, tx| {
+            .child(label(messages::desktop_wiki_archive_title(), PANEL, text_1()).grow(1.0))
+            .child(round("wiki-archive-close", messages::common_close(), &icons::CLOSE, |s: &mut State, tx| {
                 s.wiki.archive_open = false;
                 tx.blur();
             })),
@@ -1814,7 +1818,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             col()
                 .key("wiki-drawer-sheet")
                 .role("dialog")
-                .label("Seitenbaum")
+                .label(messages::desktop_wiki_page_tree())
                 .modal_trap()
                 .pin(Some(8.0), Some(8.0), None, Some(8.0))
                 .w(310.0)
@@ -1844,12 +1848,12 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                 "wiki-row-menu",
                 format!("doc-menu-{slug}"),
                 vec![
-                    menu_item("wiki-row-add".into(), "Neue Unterseite", Some(&icons::PLUS), false, true, move |s: &mut State, tx| s.wiki_new_subpage(add.clone(), tx)),
-                    menu_item("wiki-row-pin".into(), if pinned { "Lösen" } else { "Anheften" }, Some(&icons::PIN), false, true, move |s: &mut State, tx| s.wiki_toggle_pin(&pin_s, tx)),
-                    menu_item("wiki-row-copy".into(), "Link kopieren", Some(&icons::LINK), false, true, move |s: &mut State, tx| s.wiki_copy_link(&copy_s, tx)),
-                    menu_item("wiki-row-move".into(), "Verschieben …", Some(&icons::FORWARD), false, true, move |s: &mut State, tx| s.wiki_open_move(&move_s, tx)),
+                    menu_item("wiki-row-add".into(), messages::desktop_wiki_new_subpage(), Some(&icons::PLUS), false, true, move |s: &mut State, tx| s.wiki_new_subpage(add.clone(), tx)),
+                    menu_item("wiki-row-pin".into(), if pinned { messages::desktop_wiki_unpin() } else { messages::desktop_wiki_pin() }, Some(&icons::PIN), false, true, move |s: &mut State, tx| s.wiki_toggle_pin(&pin_s, tx)),
+                    menu_item("wiki-row-copy".into(), messages::desktop_wiki_copy_link(), Some(&icons::LINK), false, true, move |s: &mut State, tx| s.wiki_copy_link(&copy_s, tx)),
+                    menu_item("wiki-row-move".into(), messages::desktop_wiki_move(), Some(&icons::FORWARD), false, true, move |s: &mut State, tx| s.wiki_open_move(&move_s, tx)),
                     separator(),
-                    menu_item("wiki-row-archive".into(), "Archivieren", Some(&icons::TRASH), true, true, move |s: &mut State, tx| s.wiki_archive(&archive, tx)),
+                    menu_item("wiki-row-archive".into(), messages::desktop_wiki_archive(), Some(&icons::TRASH), true, true, move |s: &mut State, tx| s.wiki_archive(&archive, tx)),
                 ],
             ));
         }
@@ -1895,7 +1899,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                     col()
                         .key("wiki-toc-popover")
                         .role("menu")
-                        .label("Auf dieser Seite")
+                        .label(messages::desktop_wiki_on_this_page())
                         .w(260.0)
                         .max_h(360.0)
                         .padding(6.0)
@@ -1905,7 +1909,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                         .anchored("wiki-toc-btn", Side::Bottom, Align::End, 6.0),
                     look.blur,
                 )
-                .child(label("Auf dieser Seite", EYEBROW, text_3()).px(10.0).py(4.0))
+                .child(label(messages::desktop_wiki_on_this_page(), EYEBROW, text_3()).px(10.0).py(4.0))
                 .children(items),
             );
         }
@@ -1920,28 +1924,28 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                 "wiki-page-menu",
                 "wiki-more".into(),
                 vec![
-                    menu_item("wiki-page-child".into(), "Neue Unterseite", Some(&icons::PLUS), false, true, move |s: &mut State, tx| {
+                    menu_item("wiki-page-child".into(), messages::desktop_wiki_new_subpage(), Some(&icons::PLUS), false, true, move |s: &mut State, tx| {
                         s.wiki_new_subpage(child.clone(), tx);
                     }),
-                    menu_item("wiki-page-pin".into(), if pinned { "Lösen" } else { "Anheften" }, Some(&icons::PIN), false, true, move |s: &mut State, tx| {
+                    menu_item("wiki-page-pin".into(), if pinned { messages::desktop_wiki_unpin() } else { messages::desktop_wiki_pin() }, Some(&icons::PIN), false, true, move |s: &mut State, tx| {
                         s.wiki_toggle_pin(&pin_s, tx);
                     }),
-                    menu_item("wiki-page-copy-link".into(), "Link kopieren", Some(&icons::LINK), false, true, move |s: &mut State, tx| {
+                    menu_item("wiki-page-copy-link".into(), messages::desktop_wiki_copy_link(), Some(&icons::LINK), false, true, move |s: &mut State, tx| {
                         s.wiki_copy_link(&copy_s, tx);
                     }),
-                    menu_item("wiki-page-move".into(), "Verschieben …", Some(&icons::FORWARD), false, true, move |s: &mut State, tx| {
+                    menu_item("wiki-page-move".into(), messages::desktop_wiki_move(), Some(&icons::FORWARD), false, true, move |s: &mut State, tx| {
                         s.wiki_open_move(&move_s, tx);
                     }),
-                    menu_item("wiki-page-versions".into(), "Versionen", Some(&icons::HISTORY), false, true, |s: &mut State, tx| s.wiki_history(tx)),
+                    menu_item("wiki-page-versions".into(), messages::desktop_wiki_versions(), Some(&icons::HISTORY), false, true, |s: &mut State, tx| s.wiki_history(tx)),
                     separator(),
-                    menu_item("wiki-page-dl-md".into(), "Als Markdown herunterladen", Some(&DOWNLOAD), false, true, |s: &mut State, tx| s.wiki_download_markdown(tx)),
-                    menu_item("wiki-page-copy-md".into(), "Markdown kopieren", Some(&COPY), false, true, |s: &mut State, tx| s.wiki_copy_markdown(tx)),
-                    menu_item("wiki-page-browser".into(), "Im Browser öffnen", Some(&icons::EXTERNAL), false, true, |s: &mut State, tx| {
+                    menu_item("wiki-page-dl-md".into(), messages::desktop_wiki_download_markdown(), Some(&DOWNLOAD), false, true, |s: &mut State, tx| s.wiki_download_markdown(tx)),
+                    menu_item("wiki-page-copy-md".into(), messages::desktop_wiki_copy_markdown(), Some(&COPY), false, true, |s: &mut State, tx| s.wiki_copy_markdown(tx)),
+                    menu_item("wiki-page-browser".into(), messages::desktop_wiki_open_browser(), Some(&icons::EXTERNAL), false, true, |s: &mut State, tx| {
                         s.wiki.page_menu = false;
                         s.open_in_browser(tx);
                     }),
                     separator(),
-                    menu_item("wiki-page-archive".into(), "Archivieren", Some(&icons::TRASH), true, true, move |s: &mut State, tx| {
+                    menu_item("wiki-page-archive".into(), messages::desktop_wiki_archive(), Some(&icons::TRASH), true, true, move |s: &mut State, tx| {
                         s.wiki_flush(tx);
                         s.wiki_archive(&archive, tx);
                     }),
@@ -1953,7 +1957,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
         if state.wiki.project_menu {
             let none = page.doc.project_id.is_none();
             let mut items = vec![
-                menu_item("wiki-project-none".into(), "Allgemein (kein Projekt)", None, false, !none, |s: &mut State, tx| s.wiki_set_project(None, tx)),
+                menu_item("wiki-project-none".into(), messages::desktop_wiki_no_project(), None, false, !none, |s: &mut State, tx| s.wiki_set_project(None, tx)),
                 separator(),
             ];
             if let Some(data) = &state.model.data {
@@ -1972,7 +1976,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                     col()
                         .key("wiki-project-menu")
                         .role("menu")
-                        .label("Projekt wählen")
+                        .label(messages::desktop_wiki_select_project())
                         .w(260.0)
                         .max_h(360.0)
                         .padding(6.0)
@@ -2014,9 +2018,9 @@ pub mod scenes {
     pub fn editing(state: &mut State) {
         open(state, "architektur");
         if let Some(page) = &mut state.wiki.page {
-            if let Some(start) = page.doc_editor.edit.text.find("Farnquadrat") {
+            if let Some(start) = page.doc_editor.edit.text.find("Farnquadrat") { // i18n-ignore: fictional project name
                 page.doc_editor.edit.focused = true;
-                page.doc_editor.edit.set_selection(start, start + "Farnquadrat".len());
+                page.doc_editor.edit.set_selection(start, start + "Farnquadrat".len()); // i18n-ignore: fictional project name
             }
         }
     }
@@ -2033,7 +2037,7 @@ pub mod scenes {
         if let Some(page) = &mut state.wiki.page {
             let end = page.doc_editor.edit.text.len();
             page.doc_editor.edit.set_caret(end);
-            page.doc_editor.edit.insert("\nNeu: Zugänge am ersten Tag prüfen.");
+            page.doc_editor.edit.insert(messages::desktop_wiki_mock_conflict_edit());
             page.doc_editor.mark_dirty();
         }
         state.wiki_save(&mut tx);
