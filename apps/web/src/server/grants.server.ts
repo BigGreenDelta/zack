@@ -5,7 +5,7 @@ import {
   OpError,
   schema as s,
 } from "@zack/core";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { deviceHolder, getAuth } from "./auth.server";
 import { getRuntime } from "./runtime.server";
 
@@ -71,9 +71,12 @@ export async function createGrants(
       .where(eq(s.oauthClient.clientId, clientId));
     return row;
   };
-  const deviceRow = async (userCode: string) => {
+  const deviceRow = async (
+    userCode: string,
+    on: Pick<typeof db, "select"> = db,
+  ) => {
     const normalized = userCode.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
-    const [row] = await db
+    const [row] = await on
       .select()
       .from(s.deviceCode)
       .where(eq(s.deviceCode.userCode, normalized));
@@ -213,9 +216,14 @@ export async function createGrants(
           throw new OpError("forbidden", taken);
         return describe(row);
       },
-      async decideDevice(userCode, decision) {
-        const row = decidable(await deviceRow(userCode), appUser);
-        const [done] = await db
+      // In the operation's transaction: an agent polling meanwhile sees the
+      // request pending until its connection and grant binding commit, and a
+      // rollback leaves it pending. Owner, pending and unexpired are checked
+      // in the one statement that decides.
+      async decideDevice(userCode, decision, tx) {
+        const row = decidable(await deviceRow(userCode, tx), appUser);
+        const now = new Date();
+        const [done] = await tx
           .update(s.deviceCode)
           .set(
             decision.approve
@@ -227,10 +235,15 @@ export async function createGrants(
               eq(s.deviceCode.id, row.id),
               eq(s.deviceCode.status, "pending"),
               eq(s.deviceCode.userId, appUser),
+              gt(s.deviceCode.expiresAt, now),
             ),
           )
           .returning({ id: s.deviceCode.id });
-        if (!done) throw gone();
+        if (!done) {
+          const again = await deviceRow(userCode, tx);
+          if (again && again.expiresAt <= now) throw expired();
+          throw gone();
+        }
         return decision.approve ? row.deviceCode : null;
       },
       authorizationRequest,

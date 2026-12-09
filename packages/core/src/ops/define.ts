@@ -83,10 +83,13 @@ export type GrantService = {
   /**
    * Approve (with the chosen scope) or deny a device request. Approving
    * returns its device code, the exact grant the approval is bound to.
+   * `tx` is the operation's transaction: the desktop app's decision is
+   * written there, so it commits or rolls back with its connection.
    */
   decideDevice(
     userCode: string,
     decision: { approve: true; scope: string } | { approve: false },
+    tx: Db,
   ): Promise<string | null>;
   /** Describe the OAuth client behind a signed authorization query. */
   authorizationRequest(query: string): Promise<DeviceRequest>;

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { levelOf, requireAccess } from "../access.ts";
 import { ensureAgentPage } from "../agent-page.ts";
@@ -237,7 +237,10 @@ export async function authenticateToken(
 ) {
   return (await authenticateTokenRecord(db, token, now))?.actor ?? null;
 }
-/** An app session ends after this many days without use; each use extends it. */
+/**
+ * An app session ends after this many days without use. Each authenticated
+ * request extends it; a dry run (`now` null) does not count as use.
+ */
 export const appSessionDays = 30;
 
 /**
@@ -254,6 +257,7 @@ export async function authenticateTokenRecord(
   const cutoff = new Date(
     (now ?? new Date()).getTime() - appSessionDays * 86_400_000,
   ).toISOString();
+  const live = sql`(not ${s.apiToken.appSession} or coalesce(${s.apiToken.lastUsedAt}, ${s.apiToken.createdAt}) > ${cutoff})`;
   const [record] = await db
     .select({ token: s.apiToken, actor: s.actor })
     .from(s.apiToken)
@@ -263,18 +267,31 @@ export async function authenticateTokenRecord(
         eq(s.apiToken.prefix, token.slice(0, 15)),
         isNull(s.apiToken.revokedAt),
         isNull(s.actor.disabledAt),
-        sql`(not ${s.apiToken.appSession} or coalesce(${s.apiToken.lastUsedAt}, ${s.apiToken.createdAt}) > ${cutoff})`,
+        live,
       ),
     );
   const hash = record
     ? Buffer.from(record.token.tokenHash, "hex")
     : Buffer.alloc(32);
   if (!timingSafeEqual(sha256(token), hash) || !record) return null;
+  // One statement, forward only, and only while the token is still live: a
+  // slower request never moves the last use back, and a revoked or ended
+  // session is never touched.
   if (now)
     await db
       .update(s.apiToken)
       .set({ lastUsedAt: now.toISOString() })
-      .where(eq(s.apiToken.id, record.token.id));
+      .where(
+        and(
+          eq(s.apiToken.id, record.token.id),
+          isNull(s.apiToken.revokedAt),
+          live,
+          or(
+            isNull(s.apiToken.lastUsedAt),
+            lt(s.apiToken.lastUsedAt, now.toISOString()),
+          ),
+        ),
+      );
   return { actor: record.actor, appSession: record.token.appSession };
 }
 
@@ -505,11 +522,12 @@ const tokenCreate = defineOp({
   },
 });
 /**
- * The desktop app's sign-in: a token that stands for the signed-in app, so
- * it may pair and approve agents like the web app. Only the desktop's own
- * email-code verification mints one (the web server calls this as that
- * sign-in succeeds); no session or token of any kind can, and token.create
- * never sets the mark. It is listed and revoked like any token.
+ * The desktop app's sign-in: a token with a personal token's rights plus
+ * connection.pair, connection.request and connection.decide (never on the
+ * MCP endpoints). Only the desktop's own email-code verification mints one
+ * (the web server calls this as that sign-in succeeds); no session or token
+ * of any kind can, and token.create never sets the mark. It is listed and
+ * revoked like any token.
  */
 export async function mintAppSession(
   db: Db,
