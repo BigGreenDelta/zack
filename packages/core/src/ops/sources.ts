@@ -49,19 +49,14 @@ import {
   title,
   today,
 } from "./fields.ts";
-import {
-  filedFrom,
-  fileOrHold,
-  type HeldTask,
-  heldBackMeta,
-  pendingAfter,
-  pendingOf,
-} from "./held-back.ts";
 import { notifyIdeaInbox } from "./ideas.ts";
 import { proposePortfolio } from "./portfolio-fields.ts";
 import {
+  AlreadyThere,
+  alreadyThereNote,
   createTask,
-  sameTitle,
+  DraftCeiling,
+  notFiledNote,
   taskAssignment,
   taskPlacement,
 } from "./tasks.ts";
@@ -319,7 +314,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           );
           await audit.flush("Erfolg aus Transkript vorgeschlagen.");
         }
-        const heldBack: HeldTask[] = [];
+        const notFiled: { title: string; for: string }[] = [];
+        const alreadyThere: string[] = [];
         for (const draft of drafts.slice(0, 7)) {
           const project =
             draft.project === undefined
@@ -329,26 +325,40 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             ? undefined
             : actorByHandle.get(draft.assignee ?? "");
           const weight = draft.weight ?? "hard";
-          // A full pile keeps the whole item on this source, to file later.
-          const outcome = await fileOrHold(run, source.id, {
-            title: draft.title,
-            body: draft.body,
-            project: project?.slug,
-            assignee:
-              weight === "hard" && assignee?.kind === "agent"
-                ? null
-                : (assignee?.handle ?? null),
-            side: project?.tier === "produkt" ? draft.side : null,
-            weight,
-            priority: draft.priority,
-            evidence: draft.evidence,
-            extractorId: aiActor?.id,
-          });
-          if (outcome.held) {
-            heldBack.push(outcome.held);
+          let task: Awaited<ReturnType<typeof createTask>>;
+          try {
+            task = await createTask(
+              run,
+              {
+                title: draft.title,
+                body: draft.body,
+                project: project?.slug,
+                assignee:
+                  weight === "hard" && assignee?.kind === "agent"
+                    ? null
+                    : (assignee?.handle ?? null),
+                side: project?.tier === "produkt" ? draft.side : null,
+                weight,
+                priority: draft.priority,
+              },
+              { id: source.id, draft: true, extractorId: aiActor?.id },
+            );
+          } catch (error) {
+            // A full pile or work that is already open: not filed, said here.
+            if (error instanceof DraftCeiling)
+              notFiled.push({ title: draft.title, for: error.who });
+            else if (error instanceof AlreadyThere)
+              alreadyThere.push(alreadyThereNote(draft.title, error));
+            else throw error;
             continue;
           }
-          const { task } = outcome;
+          if (aiActor)
+            await audit.insert("comment", {
+              taskId: task.id,
+              authorId: aiActor.id,
+              kind: "comment",
+              body: draft.evidence,
+            });
           made.push({ num: task.num, title: task.title });
           if (project) linkedProjects.add(project.slug);
           const duplicate =
@@ -401,13 +411,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           }
         }
         if (Object.keys(duplicates).length) meta.duplicates = duplicates;
-        Object.assign(
-          meta,
-          heldBackMeta(
-            source.id,
-            await pendingAfter(run, source.id, pendingOf(meta), heldBack),
-          ),
-        );
+        if (notFiled.length) meta.heldBack = notFiledNote(notFiled);
+        if (alreadyThere.length) meta.alreadyThere = alreadyThere;
         if (drafts.length > 7)
           meta.furtherMentions = `${drafts.length - 7} weitere mögliche Aufgaben: ${drafts
             .slice(7, 12)
@@ -657,8 +662,8 @@ const ingest = defineOp({
     for (const key of [
       "duplicates",
       "furtherMentions",
+      "alreadyThere",
       "heldBack",
-      "pendingTasks",
       "projectStatusSuggestions",
       "timelineSuggestions",
     ])
@@ -788,11 +793,8 @@ const retry = defineOp({
   summary: "Retry a failed source extraction.",
   kind: "write",
   positional: ["id"],
-  input: z.strictObject({
-    id: recordId.describe("Source ID."),
-    heldBack: z.boolean().optional().describe("File only held-back tasks."),
-  }),
-  async handler(ctx, { id, heldBack }) {
+  input: z.strictObject({ id: recordId.describe("Source ID.") }),
+  async handler(ctx, { id }) {
     const [row] = await ctx.db
       .select()
       .from(s.source)
@@ -802,34 +804,6 @@ const retry = defineOp({
       forbidden(
         "Nur der Uploader oder der Workspace-Inhaber kann die Auswertung erneut starten.",
       );
-    if (heldBack) {
-      if (previous.status === "processing")
-        conflict("Die Quelle wird noch ausgewertet.");
-      const before = pendingOf(previous.meta);
-      const filed = await filedFrom(ctx, previous.id);
-      const nums: number[] = [];
-      const held: HeldTask[] = [];
-      for (const { for: _, ...item } of before) {
-        if (filed.has(sameTitle(item.title))) continue;
-        const outcome = await fileOrHold(ctx, previous.id, item);
-        if (outcome.held) held.push(outcome.held);
-        else nums.push(outcome.task.num);
-      }
-      const waiting = heldBackMeta(
-        previous.id,
-        await pendingAfter(ctx, previous.id, [], held),
-      );
-      await ctx.audit.update("source", previous, {
-        meta: { ...previous.meta, ...waiting },
-      });
-      return {
-        id: previous.id,
-        title: previous.title,
-        status: previous.status,
-        filed: nums,
-        ...(waiting.heldBack ? { heldBack: waiting.heldBack } : {}),
-      };
-    }
     if (previous.status !== "failed" && previous.status !== "untranscribed")
       conflict(
         "Nur fehlgeschlagene Auswertungen können erneut gestartet werden.",

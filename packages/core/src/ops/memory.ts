@@ -44,15 +44,6 @@ import {
   today,
 } from "./fields.ts";
 import {
-  filedFrom,
-  fileOrHold,
-  type HeldTask,
-  heldBackMeta,
-  heldBackNote,
-  pendingAfter,
-  pendingOf,
-} from "./held-back.ts";
-import {
   checkAgentDailyLimit,
   checkDocPatch,
   createDocSuggestion,
@@ -74,7 +65,13 @@ import {
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import { berlinDay } from "./routine-schedule.ts";
-import { createTask, DraftCeiling, draftLimit, sameTitle } from "./tasks.ts";
+import {
+  AlreadyThere,
+  alreadyThereNote,
+  createTask,
+  DraftCeiling,
+  notFiledNote,
+} from "./tasks.ts";
 
 export { docPlaybookSchema, docPlaybookStepSchema } from "./memory-core.ts";
 
@@ -1447,78 +1444,51 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
   }
 
   const taskNums: number[] = [];
-  const heldBack: HeldTask[] = [];
-  // An item already filed from this source is not filed again (sameTitle).
-  const filed = input.sourceId
-    ? await filedFrom(ctx, input.sourceId)
-    : new Set<string>();
+  // A full pile or work that is already open (createTask looks first, so an
+  // import sent again finds its own drafts): not filed, said in the result.
+  const notFiled: { title: string; for: string }[] = [];
+  const alreadyThere: string[] = [];
   for (const t of input.tasks) {
-    if (filed.has(sameTitle(t.title))) {
-      stats.alreadyFiledTasks = (stats.alreadyFiledTasks ?? 0) + 1;
+    let task: Awaited<ReturnType<typeof createTask>>;
+    try {
+      task = await createTask(
+        ctx,
+        { ...t, weight: "easy", status: "draft" },
+        input.sourceId ? { id: input.sourceId, draft: true } : undefined,
+        {},
+      );
+    } catch (error) {
+      if (error instanceof DraftCeiling)
+        notFiled.push({ title: t.title, for: error.who });
+      else if (error instanceof AlreadyThere)
+        alreadyThere.push(alreadyThereNote(t.title, error));
+      else throw error;
       continue;
     }
-    const item = {
-      ...t,
-      weight: "easy" as const,
-      status: "draft" as const,
-      importId: batch.id,
-    };
-    let task: Awaited<ReturnType<typeof createTask>>;
-    if (input.sourceId) {
-      const outcome = await fileOrHold(ctx, input.sourceId, item);
-      if (outcome.held) {
-        heldBack.push(outcome.held);
-        continue;
-      }
-      task = outcome.task;
-    } else {
-      try {
-        task = await createTask(ctx, item);
-      } catch (error) {
-        if (!(error instanceof DraftCeiling)) throw error;
-        heldBack.push({ ...item, for: error.who });
-        continue;
-      }
-      await ctx.audit.update("task", task, { importId: batch.id });
-    }
-    filed.add(sameTitle(task.title));
+    await ctx.audit.update("task", task, { importId: batch.id });
     taskNums.push(task.num);
     stats.draftTasks = (stats.draftTasks ?? 0) + 1;
   }
-  // Every field stays with the import, so the item can be filed as it was.
-  for (const { for: who, importId: _, ...task } of heldBack)
-    sidecar.push({
-      title: task.title,
-      text: task.body ?? task.title,
-      source: input.sourceId ? `source:${input.sourceId}` : input.label,
-      confidence: 1,
-      reason: `task held back: ${who} already has ${draftLimit} open drafts from this agent`,
-      task,
-    });
-  if (heldBack.length) stats.heldBackTasks = heldBack.length;
-  let held: string | undefined;
+  const held = notFiled.length ? notFiledNote(notFiled) : undefined;
+  if (held) stats.heldBackTasks = notFiled.length;
+
   if (input.sourceId) {
     const [source] = await ctx.db
       .select()
       .from(s.source)
       .where(eq(s.source.id, input.sourceId));
     if (source) {
-      const waiting = heldBackMeta(
-        source.id,
-        await pendingAfter(ctx, source.id, pendingOf(source.meta), heldBack),
-      );
-      held = heldBack.length ? waiting.heldBack : undefined;
+      const { heldBack: _, ...meta } = source.meta ?? {};
       await ctx.audit.update("source", source, {
         meta: {
-          ...source.meta,
+          ...meta,
           awaitingIntake: false,
           importId: batch.id,
-          ...waiting,
+          ...(held ? { heldBack: held } : {}),
         },
       });
     }
-  } else if (heldBack.length)
-    held = heldBackNote(heldBack, { where: `memory import ${batch.id}` });
+  }
   stats.matchedPages = matched.size;
   await ctx.audit.update("memory_import", batch, { stats, sidecar });
   for (const doc of byKey.values()) await syncDocLinks(ctx, doc.id);
@@ -1530,6 +1500,7 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
     pages: [...pages.values()],
     tasks: taskNums,
     ...(held ? { heldBack: held } : {}),
+    ...(alreadyThere.length ? { alreadyThere } : {}),
   };
 }
 

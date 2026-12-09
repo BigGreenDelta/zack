@@ -243,9 +243,22 @@ export async function createTask(
       playbookDocId?: string | null;
     },
   source?: { id: string; draft: boolean; extractorId?: string },
+  look?: { checked?: ReadonlySet<number>; similar?: SimilarTask[] },
 ) {
   checkText(ctx, "title", input.title, !!source?.draft);
   checkText(ctx, "body", input.body, !!source?.draft);
+  // Look before creating, for task.create and always for a draft from a
+  // source (extraction, import): an agent's or a source's near-duplicate is
+  // refused with the task it repeats; a person sees what looks similar.
+  if (look || source?.draft) {
+    const checked = look?.checked ?? new Set<number>();
+    const refuse = ctx.actor.kind === "agent" || !!source?.draft;
+    const twin = refuse ? await openTwin(ctx, input, source) : undefined;
+    if (twin && !checked.has(twin.num)) throw new AlreadyThere(twin, twin);
+    const similar = await similarOpenTasks(ctx, input, checked, source);
+    if (refuse && similar[0]) throw new AlreadyThere(similar[0]);
+    if (look) look.similar = similar;
+  }
   const project = input.project ? await getProject(ctx, input.project) : null;
   const { ideaId, experimentId } = await resolveTaskIdeaLinks(
     ctx,
@@ -335,6 +348,29 @@ async function draftWaitsFor(
 /** How many drafts one agent may leave waiting for one person. */
 export const draftLimit = 10;
 
+/** How many titles a note about unfiled items names before "and N more". */
+const namedTitles = 20;
+
+/**
+ * The line an import or extraction returns, and its source keeps, for what it
+ * did not file because a pile reached draftLimit: how many, whose pile and
+ * which. Nothing else keeps them; the source text is the record.
+ */
+export function notFiledNote(items: readonly { title: string; for: string }[]) {
+  const people = [...new Set(items.map((item) => item.for))].join(", ");
+  const named = items
+    .slice(0, namedTitles)
+    .map((item) => item.title.replace(/\s+/gu, " "))
+    .join("; ");
+  const more =
+    items.length > namedTitles ? ` and ${items.length - namedTitles} more` : "";
+  return `${items.length} not filed as drafts: ${people} already has ${draftLimit} open drafts from this agent. Not filed: ${named}${more}.`;
+}
+
+/** What an import or extraction says for an item whose work is already open. */
+export const alreadyThereNote = (title: string, error: AlreadyThere) =>
+  `${title.replace(/\s+/gu, " ")}: already there: Z-${error.match.num}`;
+
 /**
  * One agent may keep at most `draftLimit` drafts waiting in one person's
  * pile. The next one is refused, whatever the agent was told: a person's
@@ -382,6 +418,28 @@ async function draftCeiling(ctx: RunContext, recipientId: string | null) {
  * paths (extraction, import, a run's follow-ups) catch it and keep the
  * remaining items where they came from instead of failing half-way.
  */
+export type SimilarTask = Awaited<ReturnType<typeof similarOpenTasks>>[number];
+
+/**
+ * What createTask throws when the work is already there: an exact twin
+ * (task.create answers with it) or a near-duplicate (refused, named).
+ */
+export class AlreadyThere extends OpError {
+  constructor(
+    public match: Pick<SimilarTask, "num" | "title"> &
+      Partial<Pick<SimilarTask, "status" | "assignee">>,
+    public twin?: Task,
+  ) {
+    super(
+      "conflict",
+      twin
+        ? `Nothing created: Z-${match.num} is open with the same title. Work on it, or pass notDuplicateOf: [${match.num}] to create another.`
+        : `Z-${match.num} "${match.title}" (${match.status}${match.assignee ? `, @${match.assignee}` : ""}) looks like the same work. Nothing created.`,
+      `Comment on Z-${match.num} or update its Stand instead. If yours is different work, create it again with notDuplicateOf: [${match.num}].`,
+    );
+  }
+}
+
 export class DraftCeiling extends OpError {
   constructor(
     public who: string,
@@ -878,34 +936,27 @@ const create = defineOp({
       const notes = hints(task);
       return notes.length ? { hint: notes.join(" ") } : {};
     };
-    // What is wrong with the text itself is said before any duplicate.
-    checkText(ctx, "title", input.title);
-    checkText(ctx, "body", input.body);
-    // Agents retry; people are never stopped by this.
-    const twin = agent ? await openTwin(ctx, input) : undefined;
-    if (twin && !checked.has(twin.num))
+    // createTask looks first: an agent's exact twin comes back as it is,
+    // its near-duplicate is refused; a person sees what looks similar.
+    const look: { checked: Set<number>; similar?: SimilarTask[] } = { checked };
+    let task: Task;
+    try {
+      task = await createTask(ctx, input, undefined, look);
+    } catch (error) {
+      if (!(error instanceof AlreadyThere) || !error.twin) throw error;
+      const twin = error.twin;
       return {
         ...twin,
         url: workspaceUrl(ctx, `/?t=${twin.num}`),
         duplicate: true as const,
-        notice: `Nothing created: Z-${twin.num} is open with the same title. Work on it, or pass notDuplicateOf: [${twin.num}] to create another.`,
+        notice: error.message,
         ...hint(twin),
       };
-    // Look before creating: an agent's near-duplicate is refused and named;
-    // a person is never stopped and sees what looks similar.
-    const similar = await similarOpenTasks(ctx, input, checked);
-    if (agent && similar[0]) {
-      const [match] = similar;
-      conflict(
-        `Z-${match.num} "${match.title}" (${match.status}${match.assignee ? `, @${match.assignee}` : ""}) looks like the same work. Nothing created.`,
-        `Comment on Z-${match.num} or update its Stand instead. If yours is different work, create it again with notDuplicateOf: [${match.num}].`,
-      );
     }
-    const task = await createTask(ctx, input);
     return {
       ...task,
       url: workspaceUrl(ctx, `/?t=${task.num}`),
-      ...(similar.length ? { similar } : {}),
+      ...(look.similar?.length ? { similar: look.similar } : {}),
       ...hint(task),
     };
   },
@@ -955,6 +1006,7 @@ async function similarOpenTasks(
     status?: string;
   },
   checked: ReadonlySet<number>,
+  source?: { id?: string; draft: boolean },
 ) {
   const project = input.project ? await getProject(ctx, input.project) : null;
   const who =
@@ -966,7 +1018,7 @@ async function similarOpenTasks(
   // As for exact twins (openTwin): an agent's own record matches only
   // another record, and open work or a draft for a person only its kind.
   const record =
-    arrival(ctx, undefined, input.confirmed, who, input.status) === "record";
+    arrival(ctx, source, input.confirmed, who, input.status) === "record";
   const creator = alias(s.actor, "similar_creator");
   const open = ["draft", "backlog", "todo", "doing", "review"] as const;
   // Title and body are both trigram-indexed, workspace-wide (0025).
@@ -1031,6 +1083,7 @@ async function openTwin(
     confirmed?: boolean;
     status?: string;
   },
+  source?: { id?: string; draft: boolean },
 ) {
   const project = input.project ? await getProject(ctx, input.project) : null;
   const assignee =
@@ -1039,13 +1092,7 @@ async function openTwin(
       : input.assignee === null
         ? null
         : await getActor(ctx, input.assignee);
-  const arrives = arrival(
-    ctx,
-    undefined,
-    input.confirmed,
-    assignee,
-    input.status,
-  );
+  const arrives = arrival(ctx, source, input.confirmed, assignee, input.status);
   const draft = arrives !== "open";
   const candidates = await ctx.db
     .select()
