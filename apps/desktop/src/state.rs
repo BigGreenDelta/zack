@@ -145,6 +145,8 @@ pub struct Model {
     pub skipped: Vec<String>,
     /// The pile's order as last shown, so a refresh never reorders the cards a person sees.
     pub pile_order: Vec<String>,
+    /// Cards that joined the pile after its first order: the only ones the waiting line names.
+    pub late: Vec<String>,
     pub table: bool,
     pub sort: Option<(crate::list_tools::Column, bool)>,
     pub all_done: Vec<Task>,
@@ -302,9 +304,9 @@ impl Model {
         cards
     }
 
-    /// An open request an agent waits on that arrived after the order was set and so sits
-    /// behind a card it would sort before: behind one nobody waits on, or behind one with a later
-    /// deadline. The quiet line above the pile names it and F brings it forward; nothing moves by
+    /// An open request an agent waits on that arrived after the pile's first order (`late`) and
+    /// sits behind a card it would sort before: behind one nobody waits on, or behind one with a
+    /// later deadline. The quiet line above the pile names it and F brings it forward; nothing moves by
     /// itself. Not the card on top, not one put back with "Später". The earliest deadline first,
     /// as the web's `waitingBehind`.
     pub fn waiting_behind(&self) -> Option<&InboxItem> {
@@ -316,6 +318,7 @@ impl Model {
             .enumerate()
             .filter(|(index, card)| {
                 crate::requests::waiting(card, me)
+                    && self.late.contains(&card.id)
                     && !self.skipped.contains(&card.id)
                     && cards[..*index].iter().any(|ahead| crate::requests::compare(ahead, card, data).is_gt())
             })
@@ -442,6 +445,10 @@ impl Model {
             .map(|item| item.id.clone())
             .filter(|id| !self.pile_order.contains(id))
             .collect();
+        if !self.pile_order.is_empty() {
+            self.late.extend(fresh.iter().cloned());
+            self.late.retain(|id| self.data.as_ref().is_some_and(|d| d.inbox.iter().any(|item| &item.id == id)));
+        }
         self.pile_order.extend(fresh);
         if self.pile_order.len() > 2000 {
             self.pile_order.drain(..self.pile_order.len() - 2000);

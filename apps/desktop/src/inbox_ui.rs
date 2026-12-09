@@ -848,6 +848,10 @@ mod tests {
         data.inbox.retain(|card| card.is_record() || requests::waiting(card, &me));
         state.model.replace(data.clone());
         assert!(state.model.waiting_behind().is_none());
+        // The person brings a later card forward: no card arrived late, so the line stays quiet.
+        let order: Vec<String> = state.model.inbox().iter().rev().map(|c| c.id.clone()).collect();
+        state.model.pile_order = order.clone();
+        assert!(state.model.waiting_behind().is_none(), "{order:?}");
         // Every card waits; a request due sooner than all of them arrives and joins the end.
         let mut urgent = data.inbox.iter().find(|c| c.id == "in-r1").cloned().unwrap();
         urgent.id = "in-urgent".into();

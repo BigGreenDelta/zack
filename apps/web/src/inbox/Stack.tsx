@@ -20,7 +20,7 @@ import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
-import { pile, waitingBehind } from "./order";
+import { pile, type Session, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
@@ -135,28 +135,47 @@ export function Stack({
     pendingRef.current = next;
     setPending(next);
   };
-  const all = everything.filter(
-    (card) => card.group !== "noted" && !pending.has(card.key),
-  );
   const noted = everything.filter(
     (card) => card.group === "noted" && !pending.has(card.key),
   );
-  // The order a person is working in, fixed from the first cards shown:
-  // new cards join the end, also before the first action.
-  const [order, setOrder] = useState<string[] | null>(null);
-  const { queue, fixed } = pile(
-    order,
-    all,
-    focus ? `request:${focus}` : undefined,
+  // The order of this Inbox session, set by the first cards shown and kept
+  // after every refetch: cards that leave drop out, new ones join the end.
+  const [session, setSession] = useState<Session | null>(null);
+  // A request link (`?r=`) brings its card to the top once, also a later one.
+  const link = focus ? `request:${focus}` : undefined;
+  const [linked, setLinked] = useState(link);
+  const [promote, setPromote] = useState(link);
+  if (link !== linked) {
+    setLinked(link);
+    setPromote(link);
+  }
+  // Cards in flight keep their place in the session, so an undo finds it.
+  const placing = pile(
+    session,
+    everything.filter((card) => card.group !== "noted"),
+    promote,
   );
-  if (fixed) setOrder(fixed);
+  if (placing.next) setSession(placing.next);
+  if (placing.placed) setPromote(undefined);
+  const queue = placing.queue.filter((card) => !pending.has(card.key));
   const queueRef = useRef(queue);
   queueRef.current = queue;
   /** Sets the order now: the next key press already sees it. */
   const keep = (next: Card[]) => {
     queueRef.current = next;
-    setOrder(next.map((card) => card.key));
+    arrange(next.map((card) => card.key));
   };
+  /** The session's new order; cards in flight it does not name keep theirs at the end. */
+  const arrange = (keys: string[]) =>
+    setSession((now) => ({
+      keys: [
+        ...keys,
+        ...(now?.keys ?? []).filter(
+          (key) => !keys.includes(key) && pendingRef.current.has(key),
+        ),
+      ],
+      late: now?.late ?? [],
+    }));
   /** Cards the person put back this sitting: the waiting line does not name them again. */
   const skipped = useRef(new Set<string>());
 
@@ -217,6 +236,7 @@ export function Stack({
   // names it; nothing moves until the person asks (click or F).
   const behind = waitingBehind(
     queue.filter((card) => !away.has(card.key)),
+    session?.late ?? [],
     skipped.current,
     active?.key,
   );
@@ -265,7 +285,7 @@ export function Stack({
     if (option.swipe) leave(card, option.swipe, velocity);
     const rest = queueRef.current.filter((c) => c.key !== card.key);
     // If it ever comes back (undo, error), it comes back on top.
-    setOrder([card.key, ...rest.map((c) => c.key)]);
+    arrange([card.key, ...rest.map((c) => c.key)]);
     queueRef.current = rest;
     const tag = {};
     setPendingKey(card.key, true);
@@ -448,7 +468,7 @@ export function Stack({
       }
       // Some rows of a card that stayed: the card keeps its place.
       if (!step.part)
-        setOrder([step.card.key, ...queueRef.current.map((c) => c.key)]);
+        arrange([step.card.key, ...queueRef.current.map((c) => c.key)]);
       cache(step.card.items, "show");
     });
   };

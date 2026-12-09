@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 import type { Card } from "./contract";
-import { compareCards, pile, reconcile, waitingBehind } from "./order";
+import {
+  compareCards,
+  pile,
+  reconcile,
+  type Session,
+  waitingBehind,
+} from "./order";
 
 const card = (
   key: string,
@@ -86,58 +92,35 @@ it("puts what an agent waits on first, by deadline, above people and records", (
   ]);
 });
 
-it("names a waiting card that arrived behind the pile, and only that", () => {
+/** Runs refetches through one Inbox session, as the stack does. */
+const session = () => {
+  let kept: Session | null = null;
+  return (cards: Card[], first?: string) => {
+    const { queue, next } = pile(kept, cards, first);
+    kept = next ?? kept;
+    return { keys: queue.map((c) => c.key), late: kept?.late ?? [], queue };
+  };
+};
+
+it("keeps one order for the session: refetches drop gone cards and append new ones", () => {
   const digest = card("digest", "2026-12-08T06:00:00Z");
-  const colleague = card("colleague", "2026-12-08T07:00:00Z");
-  const keysCard = waiting(
-    "keys",
-    "2026-12-08T09:00:00Z",
-    "2026-12-08T12:00:00Z",
-  );
-  // Sorted from the start: it is on top, nothing to say.
-  expect(waitingBehind(reconcile([], [digest, colleague, keysCard]))).toBe(
-    undefined,
-  );
-  // Arrived while the person works: it joins the end, nothing moves, the line names it.
-  const queue = reconcile(
-    ["digest", "colleague"],
-    [digest, colleague, keysCard],
-  );
-  expect(queue.map((c) => c.key)).toEqual(["digest", "colleague", "keys"]);
-  expect(waitingBehind(queue)?.key).toBe("keys");
-  // Put back by the person: not named again.
-  expect(waitingBehind(queue, new Set(["keys"]))).toBe(undefined);
-  // Two waiting behind: the earlier deadline is named.
-  const sooner = waiting(
-    "sooner",
-    "2026-12-08T10:00:00Z",
-    "2026-12-08T11:00:00Z",
-  );
-  expect(waitingBehind([...queue, sooner])?.key).toBe("sooner");
+  const a = waiting("a", "2026-12-08T09:00:00Z", "2026-12-08T12:00:00Z");
+  const b = waiting("b", "2026-12-08T10:00:00Z", "2026-12-08T11:00:00Z");
+  const refetch = session();
+  expect(refetch([digest]).keys).toEqual(["digest"]);
+  expect(refetch([digest, a]).keys).toEqual(["digest", "a"]);
+  // The digest leaves and a sooner request arrives: it still joins the end.
+  const now = refetch([a, b]);
+  expect(now.keys).toEqual(["a", "b"]);
+  expect(now.late).toEqual(["a", "b"]);
+  // A request link leads once its card is there, also a link changed later.
+  expect(refetch([a, b], "b").keys).toEqual(["b", "a"]);
+  expect(refetch([a, b]).keys).toEqual(["b", "a"]);
 });
 
-it("fixes the order from the first cards shown, so a live arrival joins the end", () => {
+it("names a late waiting arrival behind a card it sorts before, and only that", () => {
   const digest = card("digest", "2026-12-08T06:00:00Z");
-  const keysCard = waiting(
-    "keys",
-    "2026-12-08T09:00:00Z",
-    "2026-12-08T12:00:00Z",
-  );
-  // First render with cards: the order is fixed now, before any action.
-  const first = pile(null, [digest]);
-  expect(first.fixed).toEqual(["digest"]);
-  // The first live update brings a key request: it joins the end, the line names it.
-  const next = pile(first.fixed ?? null, [digest, keysCard]);
-  expect(next.queue.map((c) => c.key)).toEqual(["digest", "keys"]);
-  expect(next.fixed).toBeUndefined();
-  expect(waitingBehind(next.queue)?.key).toBe("keys");
-  // A focused card leads, even when it arrives after the rest.
-  const focused = pile(null, [digest], "request:r1");
-  expect(focused.fixed).toEqual(["request:r1", "digest"]);
-});
-
-it("names a late arrival with an earlier deadline when everything already waits", () => {
-  const late = waiting("late", "2026-12-08T07:00:00Z", "2026-12-08T18:00:00Z");
+  const soon = waiting("soon", "2026-12-08T07:00:00Z", "2026-12-08T10:00:00Z");
   const later = waiting(
     "later",
     "2026-12-08T07:30:00Z",
@@ -146,16 +129,31 @@ it("names a late arrival with an earlier deadline when everything already waits"
   const urgent = waiting(
     "urgent",
     "2026-12-08T09:00:00Z",
-    "2026-12-08T10:00:00Z",
+    "2026-12-08T11:00:00Z",
   );
-  const queue = reconcile(["late", "later"], [late, later, urgent]);
-  expect(queue.map((c) => c.key)).toEqual(["late", "later", "urgent"]);
-  expect(waitingBehind(queue)?.key).toBe("urgent");
+  const refetch = session();
+  // Sorted from the start: nothing to say, also after the person brings the
+  // later card up (Up) ahead of the sooner one.
+  const start = refetch([digest, soon, later]);
+  expect(waitingBehind(start.queue, start.late)).toBe(undefined);
+  expect(
+    waitingBehind(
+      reconcile(["later", "soon", "digest"], [digest, soon, later]),
+      start.late,
+      new Set(),
+      "later",
+    ),
+  ).toBe(undefined);
+  // Arrived while the person works, every card already waiting or not: it
+  // joins the end, nothing moves, the line names it.
+  const now = refetch([digest, soon, later, urgent]);
+  expect(now.keys).toEqual(["soon", "later", "digest", "urgent"]);
+  expect(waitingBehind(now.queue, now.late)?.key).toBe("urgent");
   // Not the card the person is on, not one they put back.
-  expect(waitingBehind(queue, new Set(), "urgent")).toBe(undefined);
-  expect(waitingBehind(queue, new Set(["urgent"]))).toBe(undefined);
-  // In its place by deadline: nothing to name.
-  expect(waitingBehind(reconcile(["late", "later"], [late, later]))).toBe(
+  expect(waitingBehind(now.queue, now.late, new Set(), "urgent")).toBe(
+    undefined,
+  );
+  expect(waitingBehind(now.queue, now.late, new Set(["urgent"]))).toBe(
     undefined,
   );
 });
