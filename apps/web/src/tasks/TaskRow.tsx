@@ -1,4 +1,5 @@
-import { memo, type ReactNode } from "react";
+import { useLocation } from "@tanstack/react-router";
+import { memo, type ReactNode, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useAreaOn } from "../shell/areas";
 import { ActorName, Avatar } from "../ui/Avatar";
@@ -8,6 +9,7 @@ import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { IconMic } from "../ui/icons";
 import { type RingState, ringState, StateRing } from "../ui/StateRing";
+import { useSwipe } from "../ui/useSwipe";
 import { TaskRunStatus } from "./AgentRuns";
 import { sideKey } from "./labels";
 import {
@@ -19,6 +21,7 @@ import {
   type Project,
   type TaskCard,
 } from "./model";
+import { RowMenuContext } from "./TaskRowMenu";
 
 /**
  * The ring: it carries the state and is the button that completes the task.
@@ -44,7 +47,7 @@ export function TaskCheck({
       aria-label={label}
       onClick={(event) => {
         event.stopPropagation();
-        onClick?.();
+        if (event.detail <= 1) onClick?.();
       }}
       className="relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full outline-none focus-visible:outline-solid max-sm:-m-2 max-sm:size-11 max-sm:[--ring:26px] pointer-coarse:-m-2 pointer-coarse:size-11"
     >
@@ -71,6 +74,7 @@ export type TaskRowProps = {
   timingActors?: Actor[];
   onOpen: (task: TaskCard) => void;
   onCheck: (task: TaskCard) => void;
+  onBacklog?: (task: TaskCard) => void;
   /** One-click keep for expiring backlog rows. */
   onExtend?: (task: TaskCard) => void;
   onHover?: (task: TaskCard) => void;
@@ -98,6 +102,7 @@ export const TaskRow = memo(function TaskRow({
   timingActors,
   onOpen,
   onCheck,
+  onBacklog,
   onExtend,
   onHover,
   actions,
@@ -147,13 +152,85 @@ export const TaskRow = memo(function TaskRow({
     task.status === "review" ||
     due !== null;
 
+  const search = useLocation({ select: (location) => location.searchStr });
+  const params = new URLSearchParams(search);
+  params.set("t", String(task.num));
+  const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
+  const canSwipe = !draft && !done && task.status !== "trash";
+  const swipe = useSwipe(
+    (direction) => {
+      if (!canSwipe) return;
+      if (direction === "right") onCheck(task);
+      else if (task.status !== "backlog") onBacklog?.(task);
+    },
+    () => setMenu("sheet"),
+  );
+  const reveal =
+    canSwipe &&
+    (swipe.offset > 0 || (swipe.offset < 0 && task.status !== "backlog"));
+
   return (
-    <div className={leaving ? "row-leaving" : undefined}>
+    <div
+      className={cx(
+        "@container relative",
+        leaving && "row-leaving",
+        swipe.offset !== 0 && "overflow-hidden",
+      )}
+    >
+      {reveal && (
+        <div
+          aria-hidden="true"
+          className={cx(
+            "absolute inset-0 flex items-center rounded-card px-4 font-medium",
+            swipe.offset > 0
+              ? "bg-minze/25 justify-start"
+              : "bg-fill-3 justify-end",
+          )}
+        >
+          {swipe.offset > 0 ? t("labels.statusDone") : t("webTasks.toBacklog")}
+        </div>
+      )}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the row delegates gestures to its keyboard-accessible link, check and menu. */}
       <div
+        {...(onBacklog && swipe.handlers)}
+        style={
+          swipe.offset
+            ? {
+                transform: `translateX(${swipe.offset * (reveal ? 1 : 0.18)}px)`,
+                backgroundColor: "var(--color-bg)",
+              }
+            : undefined
+        }
+        onContextMenu={(event) => {
+          if (
+            !actions ||
+            !event.currentTarget.contains(event.target as Node) ||
+            window.getSelection()?.toString()
+          )
+            return;
+          const target = event.target as Element;
+          if (
+            "pointerType" in event.nativeEvent &&
+            event.nativeEvent.pointerType === "touch" &&
+            target.closest("[data-row-open]")
+          ) {
+            event.preventDefault();
+            return;
+          }
+          if (
+            target.closest(
+              "[data-task-title], a:not([data-row-open]), input, textarea",
+            )
+          )
+            return;
+          event.preventDefault();
+          setMenu("menu");
+        }}
         data-task={task.num}
         onPointerEnter={onHover ? () => onHover(task) : undefined}
         className={cx(
           "group relative grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3 pl-4 transition-[background-color] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-x-3 max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-1.5 max-sm:pl-3.5",
+          onBacklog && "[touch-action:pan-y_pinch-zoom]",
           // Urgency lights the row from its edge.
           high &&
             !selected &&
@@ -182,12 +259,28 @@ export const TaskRow = memo(function TaskRow({
         </div>
 
         <div className="min-w-0">
-          <button
-            type="button"
+          <a
+            href={`?${params}`}
+            draggable={false}
             tabIndex={selected ? 0 : -1}
             aria-current={selected || undefined}
             data-row-open
-            onClick={() => onOpen(task)}
+            onClick={(event) => {
+              if (
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              )
+                return;
+              event.preventDefault();
+              if (
+                event.detail <= 1 &&
+                (!event.detail || !window.getSelection()?.toString())
+              )
+                onOpen(task);
+            }}
             className={cx(
               "block max-w-full truncate text-left text-title outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px] max-sm:break-words max-sm:whitespace-normal max-sm:text-pretty",
               done
@@ -206,8 +299,13 @@ export const TaskRow = memo(function TaskRow({
                 <span className="sr-only">{t("webTasks.voiceMemoPrefix")}</span>
               </span>
             )}
-            {task.title}
-          </button>
+            <span
+              data-task-title
+              className="relative z-[1] [-webkit-touch-callout:none] pointer-fine:select-text"
+            >
+              {task.title}
+            </span>
+          </a>
 
           {showMobileSecond ? (
             <div
@@ -318,7 +416,7 @@ export const TaskRow = memo(function TaskRow({
 
           {/* Phone only: explicit backlog expiry and 1-tap keep right under the title. */}
           {expiring !== null && !leaving && (
-            <div className="relative z-10 mt-2 hidden flex-wrap items-center gap-2 max-sm:flex">
+            <div className="relative z-10 mt-2 hidden flex-wrap items-center gap-2 max-sm:flex @max-[520px]:flex">
               <span
                 className={cx(
                   "text-[13.5px]",
@@ -379,7 +477,7 @@ export const TaskRow = memo(function TaskRow({
             </span>
           )}
           {expiring !== null && (
-            <span className="flex items-center gap-2 max-sm:hidden">
+            <span className="flex items-center gap-2 max-sm:hidden @max-[520px]:hidden">
               <span
                 className={cx(
                   "tabular whitespace-nowrap",
@@ -426,7 +524,9 @@ export const TaskRow = memo(function TaskRow({
                 selected && "pointer-fine:opacity-100",
               )}
             >
-              {actions}
+              <RowMenuContext.Provider value={{ menu, setMenu }}>
+                {actions}
+              </RowMenuContext.Provider>
             </div>
           )}
         </div>
