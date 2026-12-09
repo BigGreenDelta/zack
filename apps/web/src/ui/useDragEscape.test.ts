@@ -5,6 +5,7 @@ type Fake = {
   type: string;
   key?: string;
   pointerId?: number;
+  target?: unknown;
   defaultPrevented: boolean;
   stopped: boolean;
   preventDefault(): void;
@@ -23,6 +24,9 @@ class View {
     this.listeners = this.listeners.filter(
       (entry) => entry.type !== type || entry.fn !== fn,
     );
+  }
+  count() {
+    return this.listeners.length;
   }
   dispatchEvent(event: Fake) {
     for (const entry of [...this.listeners]) {
@@ -116,5 +120,41 @@ describe("watchDragEscape", () => {
     second.stop();
     second.view.dispatchEvent(key("Escape"));
     expect(second.cancel).not.toHaveBeenCalled();
+  });
+
+  it("lets a click before the release through, such as one from the keyboard", () => {
+    const { view } = setup();
+    view.dispatchEvent(key("Escape"));
+    const keyboard = click();
+    view.dispatchEvent(keyboard);
+    expect(keyboard.defaultPrevented).toBe(false);
+  });
+
+  it("leaves nothing behind when the window loses focus before the release", () => {
+    const { view, cancel } = setup();
+    view.dispatchEvent(key("Escape"));
+    view.dispatchEvent(fake("blur", { target: {} })); // a field's blur
+    expect(view.count()).toBeGreaterThan(0);
+    view.dispatchEvent(fake("blur", { target: view }));
+    expect(view.count()).toBe(0);
+    view.dispatchEvent(pointer("pointerup"));
+    const later = click();
+    view.dispatchEvent(later);
+    expect(later.defaultPrevented).toBe(false);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("leaves nothing behind when its owner stops it after a cancel", () => {
+    const { view, stop } = setup();
+    view.dispatchEvent(key("Escape"));
+    stop();
+    expect(view.count()).toBe(0);
+  });
+
+  it("leaves nothing behind on pointer cancel", () => {
+    const { view } = setup();
+    view.dispatchEvent(key("Escape"));
+    view.dispatchEvent(pointer("pointercancel"));
+    expect(view.count()).toBe(0);
   });
 });

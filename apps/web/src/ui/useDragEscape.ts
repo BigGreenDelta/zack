@@ -8,9 +8,10 @@ type Captor = {
 
 /**
  * Escape during a pointer drag cancels it: the owner puts everything back,
- * nothing is saved, and the release that follows clicks nothing. Escape does
+ * nothing is saved, and this pointer's release clicks nothing. Escape does
  * nothing else meanwhile (it does not also close a panel). The watch ends on
- * release, on pointer cancel, on Escape, or when the owner stops it.
+ * release, on pointer cancel, when the window loses focus, or when the owner
+ * stops it; it leaves no listener behind.
  */
 export function watchDragEscape(
   view: View,
@@ -18,46 +19,43 @@ export function watchDragEscape(
   pointerId: number,
   onCancel: () => void,
 ) {
+  let cancelled = false;
+  const listeners: [string, (event: Event) => void][] = [];
+  const listen = (type: string, fn: (event: Event) => void) => {
+    view.addEventListener(type, fn, true);
+    listeners.push([type, fn]);
+  };
   const stop = () => {
-    view.removeEventListener("keydown", onKey, true);
-    view.removeEventListener("pointerup", onEnd, true);
-    view.removeEventListener("pointercancel", onEnd, true);
+    for (const [type, fn] of listeners.splice(0))
+      view.removeEventListener(type, fn, true);
   };
-  const onEnd = (event: Event) => {
-    if ((event as PointerEvent).pointerId === pointerId) stop();
-  };
-  const onKey = (event: Event) => {
-    if ((event as KeyboardEvent).key !== "Escape") return;
+  listen("keydown", (event) => {
+    if (cancelled || (event as KeyboardEvent).key !== "Escape") return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    stop();
+    cancelled = true;
     if (target.hasPointerCapture(pointerId))
       target.releasePointerCapture(pointerId);
-    swallowReleaseClick(view, pointerId);
     onCancel();
-  };
-  view.addEventListener("keydown", onKey, true);
-  view.addEventListener("pointerup", onEnd, true);
-  view.addEventListener("pointercancel", onEnd, true);
-  return stop;
-}
-
-/** The click the browser sends right after this pointer's release. */
-function swallowReleaseClick(view: View, pointerId: number) {
-  const onClick = (event: Event) => {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  };
-  const onUp = (event: Event) => {
+  });
+  const release = (event: Event) => {
     if ((event as PointerEvent).pointerId !== pointerId) return;
-    view.removeEventListener("pointerup", onUp, true);
-    view.removeEventListener("pointercancel", onUp, true);
-    // The click comes in the same task as the release.
-    setTimeout(() => view.removeEventListener("click", onClick, true), 0);
+    stop();
+    // The click the browser sends with this release, in the same task.
+    if (cancelled && event.type === "pointerup") {
+      listen("click", (click) => {
+        click.preventDefault();
+        click.stopImmediatePropagation();
+      });
+      setTimeout(stop, 0);
+    }
   };
-  view.addEventListener("click", onClick, true);
-  view.addEventListener("pointerup", onUp, true);
-  view.addEventListener("pointercancel", onUp, true);
+  listen("pointerup", release);
+  listen("pointercancel", release);
+  listen("blur", (event) => {
+    if (event.target === view) stop();
+  });
+  return stop;
 }
 
 /**

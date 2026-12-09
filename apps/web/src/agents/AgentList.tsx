@@ -133,7 +133,13 @@ export function AgentList({ requested }: { requested: boolean }) {
                   label={`Name von ${agent.handle}`}
                   value={agent.name}
                   placeholder="Name"
-                  onSave={(name) => update(agent.handle, { name })}
+                  // The field itself says why a rename failed.
+                  onSave={async (name) => {
+                    await op("actor.update", { handle: agent.handle, name });
+                    await client.invalidateQueries({
+                      queryKey: opKey("actor.list"),
+                    });
+                  }}
                   className="text-meta text-text-2"
                 />
               </div>

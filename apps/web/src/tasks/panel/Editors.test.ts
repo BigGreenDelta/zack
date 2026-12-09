@@ -1,30 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import { inlineKey, leaveField, pendingText, settleDraft } from "./Editors";
-
-const press = (
-  key: string,
-  mods: { ctrlKey?: boolean; metaKey?: boolean } = {},
-) => ({
-  key,
-  ctrlKey: false,
-  metaKey: false,
-  ...mods,
-});
-
-describe("InlineText keys", () => {
-  it("leaves the title or description on Escape, which saves like a click elsewhere", () => {
-    expect(inlineKey(press("Escape"), false)).toBe("leave");
-    expect(inlineKey(press("Escape"), true)).toBe("leave");
-  });
-
-  it("leaves the title on Enter and the description only on Ctrl/Cmd+Enter", () => {
-    expect(inlineKey(press("Enter"), false)).toBe("leave");
-    expect(inlineKey(press("Enter"), true)).toBeNull();
-    expect(inlineKey(press("Enter", { ctrlKey: true }), true)).toBe("leave");
-    expect(inlineKey(press("Enter", { metaKey: true }), true)).toBe("leave");
-    expect(inlineKey(press("a"), false)).toBeNull();
-  });
-});
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { errorText } from "../../lib/api";
+import { draftWrites, pendingText, settleWithin, whenOnline } from "./Editors";
 
 describe("InlineText saving", () => {
   it("saves what was typed after leaving the field", () => {
@@ -44,87 +20,103 @@ describe("InlineText saving", () => {
   });
 });
 
-describe("leaving with text that is not saved", () => {
-  const tooLong = new Error("Title is too long: 148/120 characters");
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-  it("lets the panel close when nothing is pending", async () => {
-    const save = vi.fn(async () => {});
-    expect(await settleDraft(null, () => null, save)).toEqual({ saved: true });
-    expect(save).not.toHaveBeenCalled();
+/**
+ * A title as its writes see it: what is typed, and what the server has.
+ * Each save waits until the test answers it, like a slow connection.
+ */
+function title(start: string) {
+  const state = { text: start, saved: start };
+  const answers: ((failure?: Error) => void)[] = [];
+  const save = vi.fn(
+    (text: string) =>
+      new Promise<void>((resolve, reject) =>
+        answers.push((failure) => {
+          if (failure) return reject(failure);
+          state.saved = text;
+          resolve();
+        }),
+      ),
+  );
+  const writes = draftWrites(save, () =>
+    pendingText(state.text, state.saved, state.saved, false),
+  );
+  return { state, save, answers, writes };
+}
+
+describe("writes of one field", () => {
+  it("does not end the edit when an older save lands while newer text is typed", async () => {
+    const field = title("Angebot");
+    field.state.text = "Angebot senden";
+    const first = field.writes.flush(); // Escape
+    await tick();
+    expect(field.save).toHaveBeenCalledWith("Angebot senden");
+    // Back in the field while that save is out, typing on.
+    field.state.text = "Angebot senden bis Freitag";
+    field.answers[0]();
+    expect(await first).toEqual({ failure: null, saved: false });
   });
 
-  it("saves what is still pending before the panel closes", async () => {
-    const save = vi.fn(async () => {});
-    expect(await settleDraft(null, () => "Neuer Text", save)).toEqual({
-      saved: true,
-    });
-    expect(save).toHaveBeenCalledWith("Neuer Text");
+  it("writes one at a time and the newest text last", async () => {
+    const field = title("Angebot");
+    field.state.text = "Angebot senden";
+    const first = field.writes.flush();
+    await tick();
+    field.state.text = "Angebot senden bis Freitag";
+    const second = field.writes.flush(); // a second blur while the first is out
+    await tick();
+    expect(field.save).toHaveBeenCalledTimes(1);
+    field.answers[0]();
+    expect((await first).saved).toBe(false);
+    await tick();
+    expect(field.save).toHaveBeenCalledTimes(2);
+    expect(field.save).toHaveBeenLastCalledWith("Angebot senden bis Freitag");
+    field.answers[1]();
+    expect(await second).toEqual({ failure: null, saved: true });
+    expect(field.writes.busy()).toBe(false);
   });
 
-  it("keeps the panel open with the reason when that save fails", async () => {
-    const save = vi.fn(async () => {
-      throw tooLong;
-    });
-    expect(await settleDraft(null, () => "x".repeat(148), save)).toEqual({
-      saved: false,
-      failure: tooLong,
-    });
+  it("hands back why a write failed, and the next flush tries the text again", async () => {
+    const field = title("Angebot");
+    const tooLong = new Error("Title is too long: 148/120 characters");
+    field.state.text = "x".repeat(148);
+    const first = field.writes.flush();
+    await tick();
+    field.answers[0](tooLong);
+    expect(await first).toEqual({ failure: tooLong, saved: false });
+    field.state.text = "Kurz";
+    const again = field.writes.flush();
+    await tick();
+    expect(field.save).toHaveBeenLastCalledWith("Kurz");
+    field.answers[1]();
+    expect((await again).saved).toBe(true);
   });
 
-  it("waits for a save on its way instead of sending it twice", async () => {
-    const save = vi.fn(async () => {});
-    const failing = Promise.reject(tooLong);
-    failing.catch(() => {});
-    expect(await settleDraft(failing, () => "x".repeat(148), save)).toEqual({
-      saved: false,
-      failure: tooLong,
-    });
-    expect(save).not.toHaveBeenCalled();
-
-    let pending: string | null = "Erster Text";
-    const landing = Promise.resolve().then(() => {
-      pending = "Erster Text, ergänzt";
-    });
-    expect(await settleDraft(landing, () => pending, save)).toEqual({
-      saved: true,
-    });
-    expect(save).toHaveBeenCalledWith("Erster Text, ergänzt");
+  it("writes nothing when nothing is pending, such as after a discard", async () => {
+    const field = title("Angebot");
+    expect(await field.writes.flush()).toEqual({ failure: null, saved: true });
+    expect(field.save).not.toHaveBeenCalled();
   });
 });
 
-describe("leaving the field", () => {
-  it("stays in editing while the save is on its way, so the old text cannot replace the typed one", async () => {
-    let finish = () => {};
-    const commit = vi.fn(
-      () => new Promise<void>((resolve) => (finish = resolve)),
-    );
-    const setEditing = vi.fn();
-    const left = leaveField("new title", commit, setEditing);
-    await Promise.resolve();
-    expect(commit).toHaveBeenCalledWith("new title");
-    expect(setEditing).not.toHaveBeenCalled();
-    finish();
-    expect(await left).toBeNull();
-    expect(setEditing).toHaveBeenCalledWith(false);
+describe("leaving over text that is not saved", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("does not wait forever for a save that does not come back", async () => {
+    vi.useFakeTimers();
+    const answer = settleWithin(new Promise(() => {}), 1500);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await answer).toBe("slow");
+    expect(await settleWithin(Promise.resolve("saved"), 1500)).toBe("saved");
   });
 
-  it("stays in editing when the save fails and hands back why", async () => {
-    const failure = new Error("Title is too long");
-    const setEditing = vi.fn();
-    const left = await leaveField(
-      "new title",
-      () => Promise.reject(failure),
-      setEditing,
-    );
-    expect(left).toBe(failure);
-    expect(setEditing).not.toHaveBeenCalledWith(false);
-  });
-
-  it("leaves at once when there is nothing to save", async () => {
-    const commit = vi.fn();
-    const setEditing = vi.fn();
-    expect(await leaveField(null, commit, setEditing)).toBeNull();
-    expect(commit).not.toHaveBeenCalled();
-    expect(setEditing).toHaveBeenCalledWith(false);
+  it("fails a save at once while offline instead of holding it for later", async () => {
+    const save = vi.fn(async () => {});
+    const failure = await whenOnline(false, save).catch((error) => error);
+    expect(save).not.toHaveBeenCalled();
+    expect(errorText(failure, "en")).toBe("No connection to the server.");
+    await whenOnline(true, save);
+    expect(save).toHaveBeenCalledOnce();
   });
 });

@@ -1,4 +1,5 @@
 import type { ErrorCode } from "@zack/core";
+import { timeAfterNowHint } from "@zack/core/errors";
 import { type Language, translator } from "@zack/i18n";
 import type { PlainKey } from "../i18n";
 
@@ -303,11 +304,6 @@ const known: Known[] = [
     (m, t) => t("errors.invoiceChanged", { client: m[1] }),
   ],
   [/^These entries changed after you looked at them/, "errors.timeChanged"],
-  // A hint (the server's next step) that the message alone does not name.
-  [
-    /^Choose a start and end at or before the current time/,
-    "errors.timeAfterNow",
-  ],
   [
     /^Time is already tracked in this interval, so the suggestion/,
     "errors.timeOverlap",
@@ -367,9 +363,9 @@ const german = {
 };
 
 /**
- * Text for any error, by message where it is known, then by the server's hint
- * where that is known, else by code. An unknown hint is English for agents
- * and is not shown.
+ * Text for any error, by message where it is known, else by code. One hint
+ * names what the message does not (a time after now); other hints are English
+ * for agents and are not shown.
  */
 export function translateError(
   code: ErrorCode,
@@ -400,7 +396,9 @@ export function translateError(
     return message;
   return (
     knownError(message, t) ??
-    (hint ? knownError(hint, t) : undefined) ??
+    (code === "validation" && hint === timeAfterNowHint
+      ? t("errors.timeAfterNow")
+      : undefined) ??
     (language === "de" && german.test(message)
       ? message
       : t(byCode[code] ?? byCode.internal))

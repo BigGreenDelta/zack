@@ -10,6 +10,12 @@ export class OpError extends Error {
     super(message);
   }
 }
+/**
+ * The next step when a time entry would end after now. The web client
+ * matches it to say so in the person's language, so both read this one.
+ */
+export const timeAfterNowHint =
+  "Choose a start and end at or before the current time.";
 export function validation(message: string, hint?: string): never {
   throw new OpError("validation", message, hint);
 }
