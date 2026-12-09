@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@zack/i18n";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import {
   actor,
   agentRun,
+  type Change,
   type KeyReviewCard,
   keyBundle,
   keyLease,
@@ -339,6 +340,47 @@ export async function endOwnKeyBatch(ctx: RunContext, id: string) {
     else rotate.push(...lease.fetched.map((name) => keyRef(bundle, name)));
   }
   return { id, rotate };
+}
+/**
+ * What an answer on a key card did, read from the lease changes it recorded:
+ * the keys released now and those that went on to a collection owner, by
+ * reference. Names only. Null when the answer moved no lease.
+ */
+export type KeyOutcome = {
+  released: string[];
+  waiting: { handle: string; keys: string[] }[];
+};
+export async function keyReviewOutcome(
+  db: Db,
+  changes: Change[],
+  reviewId: string,
+): Promise<KeyOutcome | null> {
+  const moved = changes.flatMap((change) =>
+    change.entity === "key_lease" &&
+    change.before?.reviewId === reviewId &&
+    change.after
+      ? [change.after as unknown as Lease]
+      : [],
+  );
+  if (!moved.length) return null;
+  const bundles = await db
+    .select({ bundle: keyBundle, owner: actor.handle })
+    .from(keyBundle)
+    .innerJoin(actor, eq(actor.id, keyBundle.ownerId))
+    .where(inArray(keyBundle.id, [...new Set(moved.map((l) => l.bundleId))]));
+  const released: string[] = [];
+  const waiting: { handle: string; keys: string[] }[] = [];
+  for (const lease of moved) {
+    const found = bundles.find(({ bundle }) => bundle.id === lease.bundleId);
+    if (!found || (lease.stage !== "ready" && lease.stage !== "owner"))
+      continue;
+    const keys = lease.selected.map((name) => keyRef(found.bundle, name));
+    const entry = waiting.find((w) => w.handle === found.owner);
+    if (lease.stage === "ready") released.push(...keys);
+    else if (entry) entry.keys.push(...keys);
+    else waiting.push({ handle: found.owner, keys });
+  }
+  return { released, waiting };
 }
 export async function applyKeyReview(
   ctx: RunContext,

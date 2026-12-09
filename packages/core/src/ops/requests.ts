@@ -72,8 +72,10 @@ import { redactKeyReview } from "./key-review-privacy.ts";
 import {
   applyKeyReview,
   endOwnKeyBatch,
+  type KeyOutcome,
   keyBatchOf,
   keyRequesterStatus,
+  keyReviewOutcome,
   withdrawKeyBatch,
 } from "./key-reviews.ts";
 import { samePerson } from "./records.ts";
@@ -212,7 +214,14 @@ type AnsweredVia = (typeof event.$inferSelect)["via"] | "desktop";
 
 async function answerOrigins(ctx: OpContext, rows: Request[]) {
   const answered = rows.filter((row) => row.answeredAt);
-  const origins = new Map<string, { by: string | null; via: AnsweredVia }>();
+  const origins = new Map<
+    string,
+    {
+      by: string | null;
+      via: AnsweredVia;
+      keys: KeyOutcome | null;
+    }
+  >();
   if (!answered.length) return origins;
   const events = await ctx.db
     .select({ via: event.via, changes: event.changes, by: actor.handle })
@@ -238,6 +247,10 @@ async function answerOrigins(ctx: OpContext, rows: Request[]) {
         origins.set(row.id, {
           by: entry.by,
           via: change.app ? "desktop" : entry.via,
+          // A key card's outcome is what the answer did to its leases.
+          keys: row.approval?.review
+            ? await keyReviewOutcome(ctx.db, entry.changes, row.id)
+            : null,
         });
     }
   return origins;
@@ -844,6 +857,10 @@ const list = defineOp({
             )),
         answeredBy: (origins.get(row.id)?.by ?? null) as string | null,
         answeredVia: origins.get(row.id)?.via ?? null,
+        // Names only, and only to the person the card was for.
+        keyOutcome: (row.ownerId === ctx.actor.id
+          ? (origins.get(row.id)?.keys ?? null)
+          : null) as KeyOutcome | null,
         from,
         to,
         task:

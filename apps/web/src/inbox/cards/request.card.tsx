@@ -14,7 +14,7 @@ import { taskId } from "../../tasks/model";
 import { toast } from "../../ui/Toast";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import { deliveryLine } from "../delivery";
-import { releasedKeys, useKeyReviewCard } from "../KeyReview";
+import { useKeyReviewCard } from "../KeyReview";
 import type { InboxItem } from "../model";
 import { TaskDetail } from "../TaskDetail";
 import { useSelection } from "../useSelection";
@@ -152,11 +152,10 @@ function promptLines(row: Request) {
   ];
 }
 
-/** A released key request: the keys granted now, and those still waiting for their collection's owner. */
+/** A released key request: the keys the answer granted, and those that went on to their collection's owner. */
 function keyLines(row: Request, t: Translate) {
-  const card = row.approval?.review?.card;
-  if (!card || row.verdict !== "yes" || !row.selections?.length) return [];
-  const { released, waiting } = releasedKeys(card, row.selections);
+  if (!row.keyOutcome) return [];
+  const { released, waiting } = row.keyOutcome;
   return [
     released.length
       ? t("inboxWaiting.keys", { keys: released.join(", ") })
