@@ -1306,6 +1306,7 @@ pub mod scenes {
         }) {
             request.to = Some("scout-robin".into());
             request.question.question = "Darf der Agent die Testnotiz für Lichtpunkt teilen?".into();
+            request.question.fallback = "Die Testnotiz bleibt intern.".into();
             request.handoff = Some(crate::requests::Handoff {
                 shared: true,
                 form: "text".into(),
