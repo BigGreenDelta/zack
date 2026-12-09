@@ -156,12 +156,13 @@ function builtIn(input: ManualInput) {
   const page = wiki ? "its page" : "its task or timeline";
   const judge: string[] = [
     "- Look first, before answering about the team's customers, projects or past decisions and before creating. Zack refuses a near-duplicate and names it; if yours differs, repeat with `notDuplicateOf`.",
-    `- ${taskRule} Notes, observations and meeting bullets go on pages or the timeline, not tasks. A one-reply answer or filing into Zack needs none.`,
+    `- ${taskRule} A one-reply answer or filing into Zack needs none.`,
     `- Write back as you go: a decision, a correction, a fact about a customer, project or person, or how something works here, even learned in passing, goes to ${page} before you move on.`,
     "- Where what you have goes:",
     wiki
       ? "  - a fact or someone's decision → its page: your person's you change; others', fixed ones, playbooks and fuer-agenten you propose."
       : `  - a fact or someone's decision → ${page}, naming who said it.`,
+    "  - news on an existing task → a comment on it, not a new task.",
     "  - work your person ordered or promised → a task with `--confirmed` (for them, you or their agents; skips approval unless autonomy is `approval`).",
     `  - notes, observations, your proposal → the meeting entry${wiki ? " or page" : ""}; never turn meeting bullets into drafts.`,
     `  - work agreed for someone else → a draft for them${has("request.handoff") ? ", or a handoff to an agent" : ""}.`,
