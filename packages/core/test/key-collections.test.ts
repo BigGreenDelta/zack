@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { readFileSync } from "node:fs";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type Call, runKey } from "../../cli/src/keys.ts";
 import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
@@ -338,4 +339,187 @@ it("still approves a card from before collections, which offered bare names", as
   expect((await b("key.fetch", { names: ["RESEND_API_KEY"] })).values).toEqual({
     RESEND_API_KEY: "demo-kanzlei-mail",
   });
+});
+
+it("reserves personal for each person's own collection, and renames a shared one that had it", async () => {
+  const d = client(dev);
+  for (const bundle of ["personal", `personal-${dev.id}`, "personal-team"])
+    await expect(
+      d("key.create", {
+        bundle,
+        purpose: "Geteilt",
+        variables: ["SHARED_KEY"],
+      }),
+    ).rejects.toThrow(
+      "personal is each person's own collection. Name a shared collection after its project, like praxis.",
+    );
+  // Collections created before the reservation: a shared one called
+  // personal and one called personal-team, beside lead's real personal one.
+  const rows = await database.db
+    .insert(schema.keyBundle)
+    .values(
+      ["personal", "personal-team"].map((name) => ({
+        name,
+        ownerId: lead.id,
+        purpose: "Alt",
+        variables: ["LEGACY_KEY"],
+        machines: [],
+      })),
+    )
+    .returning();
+  const migration = readFileSync(
+    new URL(
+      "../src/db/migrations/0025_key_personal_reserved.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  await database.db.execute(sql.raw(migration));
+  const names = await database.db
+    .select({ id: schema.keyBundle.id, name: schema.keyBundle.name })
+    .from(schema.keyBundle);
+  const nameOf = (id: string) => names.find((n) => n.id === id)?.name;
+  expect(nameOf(rows[0].id)).toBe(`personal-${rows[0].id.slice(0, 8)}`);
+  expect(nameOf(rows[1].id)).toBe(`personal-team-${rows[1].id.slice(0, 8)}`);
+  // lead's own personal collection keeps its name.
+  expect(names.map((n) => n.name)).toContain(`personal-${lead.id}`);
+  // For dev, personal is their own collection, never the shared one.
+  const listed = await d("key.list", {});
+  expect(listed.filter((b) => b.collection === "personal")).toHaveLength(1);
+  expect(listed.find((b) => b.collection === "personal")?.ownerId).toBe(dev.id);
+  expect(new Set(listed.map((b) => b.collection)).size).toBe(listed.length);
+});
+
+it("lets a collection name win over an alias, and never lets another collection's grant stand in for it", async () => {
+  const d = client(dev),
+    b = client(bot);
+  now = new Date(+now + 3600000);
+  await d("key.create", {
+    bundle: "atelier",
+    purpose: "Atelier-Projekt",
+    variables: ["ATELIER_DB"],
+  });
+  await d("key.set", {
+    name: "atelier/ATELIER_DB",
+    credential: "demo-atelier",
+  });
+  // Another project whose alias is spelled like the first collection.
+  await d("key.create", {
+    bundle: "werkstatt",
+    purpose: "Werkstatt-Projekt",
+    variables: ["SYNC_KEY"],
+    aliases: { atelier: "SYNC_KEY" },
+  });
+  await d("key.set", {
+    name: "werkstatt/SYNC_KEY",
+    credential: "demo-werkstatt",
+  });
+  // Never asked: the refusal says so and what to run.
+  await expect(b("key.fetch", { names: ["atelier"] })).rejects.toThrow(
+    "No grant for atelier. Request it with key.request atelier, a reason and minutes.",
+  );
+  // A grant for werkstatt's key, asked through its alias.
+  const sync = await b("key.request", {
+    name: "werkstatt/atelier",
+    reason: "Werkstatt synchronisieren",
+    minutes: 30,
+  });
+  const [syncCard] = await cards(sync.id);
+  expect(syncCard.approval?.review?.keys).toEqual(["werkstatt/SYNC_KEY"]);
+  await d("request.answer", { id: syncCard.id, verdict: "yes" });
+  // `atelier` names the collection, so werkstatt's grant cannot satisfy it.
+  await expect(b("key.fetch", { names: ["atelier"] })).rejects.toThrow(
+    "No grant for atelier.",
+  );
+  await expect(
+    runKey(b, ["atelier"], [process.execPath, "-e", "process.exit(0)"]),
+  ).rejects.toThrow("No grant for atelier.");
+  expect(
+    (await b("key.fetch", { names: ["werkstatt/atelier"] })).values,
+  ).toEqual({ SYNC_KEY: "demo-werkstatt" });
+  // Asking for `atelier` asks for the whole collection, not the alias.
+  const whole = await b("key.request", {
+    name: "atelier",
+    reason: "Atelier starten",
+    minutes: 30,
+  });
+  const [wholeCard] = await cards(whole.id);
+  expect(wholeCard.approval?.review?.keys).toEqual(["atelier/ATELIER_DB"]);
+  await expect(b("key.fetch", { names: ["atelier"] })).rejects.toThrow(
+    `atelier still waits for approval. Check key.status ${whole.id}.`,
+  );
+  await d("request.answer", { id: wholeCard.id, verdict: "no" });
+  await expect(b("key.fetch", { names: ["atelier"] })).rejects.toThrow(
+    "atelier was refused. Tell your person before you ask again.",
+  );
+  // Within one collection the same rule: an alias spelled like its own
+  // collection still means the whole collection, when asked and when run.
+  await d("key.create", {
+    bundle: "kueche",
+    purpose: "Küchen-Projekt",
+    variables: ["KUECHE_KEY", "KUECHE_DB"],
+    aliases: { kueche: "KUECHE_KEY" },
+  });
+  for (const name of ["KUECHE_KEY", "KUECHE_DB"])
+    await d("key.set", { name: `kueche/${name}`, credential: `demo-${name}` });
+  const kitchen = await b("key.request", {
+    name: "kueche",
+    reason: "Küche starten",
+    minutes: 30,
+  });
+  const [kitchenCard] = await cards(kitchen.id);
+  expect(kitchenCard.approval?.review?.keys).toEqual([
+    "kueche/KUECHE_KEY",
+    "kueche/KUECHE_DB",
+  ]);
+  await d("request.answer", { id: kitchenCard.id, verdict: "yes" });
+  expect((await b("key.fetch", { names: ["kueche"] })).values).toEqual({
+    KUECHE_KEY: "demo-KUECHE_KEY",
+    KUECHE_DB: "demo-KUECHE_DB",
+  });
+  const lease = (await d("key.leases", { bundle: "kueche" }))[0];
+  await d("key.end", { id: lease.lease.id });
+  await expect(b("key.fetch", { names: ["kueche"] })).rejects.toThrow(
+    "The grant for kueche was ended. Request it with key.request kueche, a reason and minutes.",
+  );
+});
+
+it("approves a collection/NAME longer than 80 characters on its card", async () => {
+  const d = client(dev),
+    b = client(bot);
+  const bundle = `projekt-${"x".repeat(60)}`;
+  const name = `LONG_${"Y".repeat(50)}`;
+  await d("key.create", { bundle, purpose: "Lang", variables: [name] });
+  await d("key.set", { name: `${bundle}/${name}`, credential: "demo-long" });
+  const asked = await b("key.request", {
+    name: `${bundle}/${name}`,
+    reason: "Langer Name",
+    minutes: 5,
+  });
+  const [card] = await cards(asked.id);
+  const ref = `${bundle}/${name}`;
+  expect(ref.length).toBeGreaterThan(80);
+  expect(card.approval?.review?.keys).toEqual([ref]);
+  await d("request.answer", {
+    id: card.id,
+    verdict: "yes",
+    approvedKeys: [ref],
+  });
+  expect((await b("key.status", { id: asked.id })).approved).toEqual([ref]);
+});
+
+it("finds the personal collection's grants by either spelling", async () => {
+  const d = client(dev),
+    b = client(bot);
+  const asked = await b("key.request", {
+    name: "personal/DATABASE_URL",
+    reason: "Eigene Datenbank",
+    minutes: 5,
+  });
+  const [card] = await cards(asked.id);
+  await d("request.answer", { id: card.id, verdict: "yes" });
+  for (const bundle of ["personal", `personal-${dev.id}`])
+    expect(
+      (await d("key.leases", { bundle })).map((l) => l.collection),
+    ).toContain("personal");
 });

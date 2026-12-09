@@ -17,6 +17,7 @@ import {
   keyRef,
   personOf,
   standing,
+  storedName,
   visibleBundle,
 } from "./key-bundles.ts";
 import { fetchKeys } from "./key-pickup.ts";
@@ -51,7 +52,7 @@ const leases = defineOp({
               eq(keyBundle.ownerId, ctx.actor.id),
             ),
           ),
-          i.bundle ? eq(keyBundle.name, i.bundle) : undefined,
+          i.bundle ? eq(keyBundle.name, storedName(ctx, i.bundle)) : undefined,
         ),
       )
       .orderBy(desc(keyLease.createdAt));

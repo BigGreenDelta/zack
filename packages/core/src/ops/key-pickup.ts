@@ -2,15 +2,14 @@ import { isNull } from "drizzle-orm";
 import { z } from "zod";
 import { keyBundle } from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
-import { defineOp, type RunContext } from "./define.ts";
+import { defineOp } from "./define.ts";
 import {
   collectionOf,
-  isCollection,
-  splitRef,
+  resolveRef,
   variable,
   visibleBundle,
 } from "./key-bundles.ts";
-import { activeGrants, approvedKey, granted } from "./key-grants.ts";
+import { activeGrants, approvedKey, explainMissing } from "./key-grants.ts";
 import { countAttempt, readValue, versionsOf } from "./key-values.ts";
 import { requestLine } from "./request-text.ts";
 
@@ -33,27 +32,54 @@ export const fetchKeys = defineOp({
     if (ctx.via !== "cli" && ctx.via !== "api")
       forbidden("Use the private CLI or REST for process injection.");
     const active = await activeGrants(ctx);
+    // What each reference means comes from the collections the caller can
+    // see, exactly as for key.request; the grant is then looked up by that
+    // collection's id, so a grant elsewhere can never stand in for it.
+    const catalog = (
+      await ctx.db.select().from(keyBundle).where(isNull(keyBundle.archivedAt))
+    ).filter((b) => visibleBundle(ctx, b));
+    const usable = active.grants.filter(
+      ({ lease }) => !lease.machine || lease.machine === input.machine,
+    );
+    const covers = (bundleId: string, name: string) =>
+      usable.some(
+        (g) => g.bundle.id === bundleId && g.lease.selected.includes(name),
+      );
     const values: Record<string, string> = {};
-    const source: Record<string, string> = {};
+    // Which collection (by id) set each variable, and its label.
+    const source = new Map<string, { id: string; label: string }>();
     const fetched = new Map<string, Set<string>>();
     // Per collection: its id and the names taken from it.
     const taken = new Map<string, string[]>();
-    for (const ref of new Set(input.names))
-      for (const want of expand(active.grants, ref, input.machine)) {
+    for (const ref of new Set(input.names)) {
+      const target = resolveRef(catalog, ref, (b, n) => covers(b.id, n));
+      const names = target.whole
+        ? [
+            ...new Set(
+              usable
+                .filter((g) => g.bundle.id === target.bundle.id)
+                .flatMap((g) => g.lease.selected),
+            ),
+          ]
+        : target.names;
+      if (!names.length)
+        await explainMissing(ctx, ref, input.machine, target.bundle.id, true);
+      for (const want of names) {
         const { bundle, lease, name } = await approvedKey(
           ctx,
           active,
-          want.name,
+          want,
           input.machine,
-          want.bundleId ?? (await collectionId(ctx, want.collection)),
+          target.bundle.id,
         );
         variable.parse(name); // Also protect grants created before a name was reserved.
         // One process gets one DATABASE_URL: two collections cannot both set it.
-        if (source[name] && source[name] !== collectionOf(bundle))
+        const from = source.get(name);
+        if (from && from.id !== bundle.id)
           validation(
-            `${name} would come from ${source[name]} and ${collectionOf(bundle)}. Run one collection at a time.`,
+            `${name} would come from ${from.label} and ${collectionOf(bundle)}. Run one collection at a time.`,
           );
-        source[name] = collectionOf(bundle);
+        source.set(name, { id: bundle.id, label: collectionOf(bundle) });
         const row = found(
           (await versionsOf(ctx, bundle, name))[0],
           "Key value",
@@ -64,6 +90,7 @@ export const fetchKeys = defineOp({
         names.add(name);
         fetched.set(lease.id, names);
       }
+    }
     for (const { lease } of active.grants) {
       const names = fetched.get(lease.id);
       if (names)
@@ -80,56 +107,3 @@ export const fetchKeys = defineOp({
     return { values };
   },
 });
-
-type Grant = Awaited<ReturnType<typeof activeGrants>>["grants"][number];
-/**
- * The keys one reference fetches among the caller's grants: `praxis` is
- * every name the grants on that collection cover, `praxis/NAME` one key,
- * a bare NAME or alias the one granted collection that has it. A bundle id
- * of undefined lets approvedKey explain what is missing.
- */
-/** The id of a collection the caller can see, for explaining a missing grant. */
-async function collectionId(ctx: RunContext, collection?: string) {
-  if (collection === undefined) return undefined;
-  const rows = await ctx.db
-    .select()
-    .from(keyBundle)
-    .where(isNull(keyBundle.archivedAt));
-  const hit = rows.find(
-    (b) => isCollection(b, collection) && visibleBundle(ctx, b),
-  );
-  return found(hit, `Collection ${collection}`).id;
-}
-function expand(
-  grants: Grant[],
-  ref: string,
-  machine?: string,
-): { bundleId?: string; name: string; collection?: string }[] {
-  const usable = grants.filter(
-    ({ lease }) => !lease.machine || lease.machine === machine,
-  );
-  const { collection, name } = splitRef(ref);
-  if (collection !== undefined) {
-    const hit = usable.find(({ bundle }) => isCollection(bundle, collection));
-    // Without a grant the handler finds the collection, so the refusal can
-    // say whether the key still waits, was refused or ended.
-    return [{ bundleId: hit?.bundle.id, name, collection }];
-  }
-  const whole = usable.filter(({ bundle }) => isCollection(bundle, ref));
-  const single = usable.filter(({ bundle, lease }) =>
-    lease.selected.includes(bundle.aliases[ref] ?? ref),
-  );
-  const ids = new Set([...whole, ...single].map((g) => g.bundle.id));
-  if (ids.size > 1)
-    validation(
-      granted(
-        ref,
-        [...whole, ...single].map((g) => collectionOf(g.bundle)),
-      ),
-    );
-  if (whole.length)
-    return [...new Set(whole.flatMap(({ lease }) => lease.selected))].map(
-      (n) => ({ bundleId: whole[0].bundle.id, name: n }),
-    );
-  return [{ bundleId: single[0]?.bundle.id, name: ref }];
-}

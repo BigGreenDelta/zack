@@ -2,7 +2,7 @@ import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { actor, agentRun, keyBundle, keyLease } from "../db/schema.ts";
 import { conflict, forbidden, validation } from "../errors.ts";
 import type { RunContext } from "./define.ts";
-import { collectionOf, keyRef, series, standing } from "./key-bundles.ts";
+import { collectionOf, grantedIn, keyRef, standing } from "./key-bundles.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -37,14 +37,6 @@ export async function activeGrants(ctx: RunContext) {
     .orderBy(desc(keyLease.createdAt));
   return { grants, mode, person };
 }
-/** The refusal for a bare name two granted collections have. */
-export function granted(name: string, collections: string[]) {
-  const all = [...new Set(collections)].sort();
-  return `${name} is granted in ${series(all)}. Name one: ${series(
-    all.map((c) => `${c}/${name}`),
-    "or",
-  )}.`;
-}
 export async function approvedKey(
   ctx: RunContext,
   active: Awaited<ReturnType<typeof activeGrants>>,
@@ -62,7 +54,7 @@ export async function approvedKey(
   if (!hits.length) await explainMissing(ctx, inputName, machine, bundleId);
   if (new Set(hits.map((h) => h.bundle.id)).size > 1)
     validation(
-      granted(
+      grantedIn(
         inputName,
         hits.map((h) => collectionOf(h.bundle)),
       ),
@@ -100,12 +92,16 @@ export async function approvedKey(
   return { bundle, lease, name };
 }
 
-/** Says which of the cases it is, so an agent can tell its person in one sentence. */
-async function explainMissing(
+/**
+ * Says which of the cases it is, so an agent can tell its person in one
+ * sentence. `whole` explains a whole collection by its latest grant.
+ */
+export async function explainMissing(
   ctx: RunContext,
   inputName: string,
   machine?: string,
   bundleId?: string,
+  whole = false,
 ): Promise<never> {
   const rows = await ctx.db
     .select({ lease: keyLease, bundle: keyBundle })
@@ -119,9 +115,11 @@ async function explainMissing(
     )
     .orderBy(desc(keyLease.createdAt))
     .limit(50);
-  const hit = rows.find(({ lease, bundle }) =>
-    lease.requested.includes(bundle.aliases[inputName] ?? inputName),
-  );
+  const hit = whole
+    ? rows[0]
+    : rows.find(({ lease, bundle }) =>
+        lease.requested.includes(bundle.aliases[inputName] ?? inputName),
+      );
   // With its collection when known: two projects may share the name.
   const known =
     hit?.bundle ??
@@ -130,9 +128,11 @@ async function explainMissing(
           where: eq(keyBundle.id, bundleId),
         })
       : undefined);
-  const shown = known
-    ? keyRef(known, known.aliases[inputName] ?? inputName)
-    : inputName;
+  const shown = !known
+    ? inputName
+    : whole
+      ? collectionOf(known)
+      : keyRef(known, known.aliases[inputName] ?? inputName);
   const ask = `Request it with key.request ${shown}, a reason and minutes.`;
   if (!hit) {
     if (ctx.actor.kind === "human" && known) {
@@ -152,7 +152,10 @@ async function explainMissing(
     conflict(
       `${shown} still waits for approval. Check key.status ${lease.batchId}.`,
     );
-  if (lease.stage === "refused" || !lease.selected.includes(name))
+  if (
+    lease.stage === "refused" ||
+    (whole ? !lease.selected.length : !lease.selected.includes(name))
+  )
     conflict(
       `${shown} was refused${lease.context.note ? ` with this note: ${lease.context.note}` : ""}. Tell your person before you ask again.`,
     );

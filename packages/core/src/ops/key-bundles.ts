@@ -49,13 +49,32 @@ export function splitRef(ref: string) {
 /** A collection reference matches its name, or `personal` for your own. */
 export const isCollection = (b: Bundle, collection: string) =>
   b.name === collection || (collection === "personal" && isPersonal(b));
+/** `personal` is each person's own collection: no shared one takes the word. */
+export const reservedName = (name: string) =>
+  name === "personal" || name.startsWith("personal-");
+/** The refusal for a bare name that two granted collections have. */
+export function grantedIn(name: string, collections: string[]) {
+  const all = [...new Set(collections)].sort();
+  return `${name} is granted in ${series(all)}. Name one: ${series(
+    all.map((c) => `${c}/${name}`),
+    "or",
+  )}.`;
+}
 /**
- * What a reference asks for among the given collections: one key
- * (`praxis/DATABASE_URL`, a bare `DATABASE_URL`, a service alias) or a
- * whole collection (`praxis`). A bare name or alias must be unique among
- * them; otherwise the refusal names every collection that has it.
+ * What a reference means, decided from the collections the caller can see,
+ * the same way for request, approval and pickup:
+ * - `praxis/NAME` (or `praxis/alias`) is one key of that collection;
+ * - a bare collection name is the whole collection, and it wins over an
+ *   alias of the same spelling;
+ * - a bare NAME or alias is the one collection that has it. With `granted`
+ *   (pickup), a name several collections have is narrowed to the one that
+ *   granted it; otherwise the refusal names every collection that has it.
  */
-export function resolveRef(catalog: Bundle[], ref: string) {
+export function resolveRef(
+  catalog: Bundle[],
+  ref: string,
+  granted?: (bundle: Bundle, name: string) => boolean,
+) {
   const { collection, name } = splitRef(ref);
   if (collection !== undefined) {
     const b = catalog.find((c) => isCollection(c, collection));
@@ -65,42 +84,46 @@ export function resolveRef(catalog: Bundle[], ref: string) {
       );
     const key = b.variables.includes(name) ? name : b.aliases[name];
     if (!name || !key) validation(`${collection} has no key ${name}.`);
-    return { bundle: b, names: [key] };
+    return { bundle: b, names: [key], whole: false };
   }
-  const hits = catalog.filter(
-    (b) =>
-      b.variables.includes(name) ||
-      Object.hasOwn(b.aliases, name) ||
-      isCollection(b, name),
-  );
+  const whole = catalog.find((b) => isCollection(b, ref));
+  if (whole) return { bundle: whole, names: whole.variables, whole: true };
+  const keyIn = (b: Bundle) =>
+    b.variables.includes(name)
+      ? name
+      : Object.hasOwn(b.aliases, name)
+        ? b.aliases[name]
+        : undefined;
+  let hits = catalog.filter((b) => keyIn(b));
+  if (hits.length > 1 && granted) {
+    const usable = hits.filter((b) => granted(b, keyIn(b) as string));
+    if (usable.length > 1)
+      validation(grantedIn(name, usable.map(collectionOf)));
+    if (usable.length === 1) hits = usable;
+  }
   if (hits.length > 1)
     validation(
       `${name} is in ${series(hits.map(collectionOf))}. Name one: ${series(
-        hits.map((b) =>
-          isCollection(b, name) ? collectionOf(b) : keyRef(b, name),
-        ),
+        hits.map((b) => keyRef(b, name)),
         "or",
       )}.`,
     );
   const b = hits[0];
   if (!b) validation(`Unknown key ${name}. See the collections with key.list.`);
-  return {
-    bundle: b,
-    names: b.variables.includes(name)
-      ? [name]
-      : Object.hasOwn(b.aliases, name)
-        ? [b.aliases[name]]
-        : b.variables,
-  };
+  return { bundle: b, names: [keyIn(b) as string], whole: false };
 }
 
+/** A collection's stored name: `personal` is the caller's own. */
+export function storedName(ctx: RunContext, name: string) {
+  const person = personOf(ctx.actor);
+  return name === "personal" && person ? personalName(person) : name;
+}
 export async function bundleByName(
   ctx: RunContext,
   name: string,
   owned = false,
 ) {
-  const person = personOf(ctx.actor);
-  const wanted = name === "personal" && person ? personalName(person) : name;
+  const wanted = storedName(ctx, name);
   const row = await ctx.db.query.keyBundle.findFirst({
     where: eq(keyBundle.name, wanted),
   });
@@ -162,6 +185,10 @@ const create = defineOp({
     if (ctx.actor.kind !== "human") forbidden("Only people can own bundles.");
     requestText(JSON.stringify(data));
     requestText(bundle);
+    if (reservedName(bundle))
+      validation(
+        "personal is each person's own collection. Name a shared collection after its project, like praxis.",
+      );
     validateAliases(data.aliases, data.variables);
     return ctx.audit.insert("key_bundle", {
       ...data,

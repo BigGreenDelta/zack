@@ -801,8 +801,9 @@ const answer = defineOp({
     reply: line(240, "One option or short free text.").optional(),
     credential: credentialValue.optional(),
     verdict: z.enum(["yes", "change", "no"]).optional(),
+    // collection/NAME, as long as key.request allows.
     approvedKeys: z
-      .array(line(80))
+      .array(line(161))
       .max(64)
       .optional()
       .describe(

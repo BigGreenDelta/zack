@@ -18,7 +18,7 @@ import { personalName } from "../src/ops/key-bundles.ts";
 
 /** Every way a fetch without a usable grant explains itself. */
 const noGrant =
-  /No grant|still waits|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
+  /No grant|Unknown key|still waits|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor, member: Actor, agent: Actor;
@@ -537,7 +537,7 @@ it("vouches once when the agent's person owns one part and limits a second owner
   const third = await provisionActor(database.db, user),
     t = client(third);
   await m("key.create", {
-    bundle: "personal-service",
+    bundle: "member-service",
     purpose: "Personal builds",
     variables: ["PERSONAL_SERVICE"],
   });

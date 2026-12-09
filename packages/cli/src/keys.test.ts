@@ -232,6 +232,24 @@ it("writes --file completely with mode 600 or not at all", async () => {
       ),
     ).rejects.toThrow("Name one as praxis/NAME");
     expect(asked).toEqual(["key.list"]);
+    // The personal collection by its stored name is a collection too.
+    asked.length = 0;
+    await expect(
+      runKey(
+        async (name) => {
+          asked.push(name);
+          return (
+            name === "key.list"
+              ? [{ collection: "personal", name: "personal-1234" }]
+              : { values: { A: "1", B: "2" } }
+          ) as never;
+        },
+        ["personal-1234"],
+        [],
+        join(dir, "own.txt"),
+      ),
+    ).rejects.toThrow("personal-1234 is a collection");
+    expect(asked).toEqual(["key.list"]);
     // An alias that turned out to hold more than one value writes nothing.
     await expect(
       runKey(
