@@ -929,6 +929,13 @@ pub fn connections(state: &State) -> El {
                     .child(label(format!("@{}", conn.agent), MONO, text_2())),
             )
             .child(line(meta))
+            .children(conn.hooks.iter().filter_map(|(harness, state)| {
+                hook_note(state).map(|note| {
+                    label(format!("{}: {note}", hook_harness(harness)), META, text_1())
+                        .wrap()
+                        .key(format!("hooks-{}-{harness}", conn.id))
+                })
+            }))
             .child(capabilities(state, conn, editable))
             .children(editable.then_some(work_from))
             .child(

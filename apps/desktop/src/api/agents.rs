@@ -153,6 +153,56 @@ pub struct Connection {
     pub work_from: String,
     #[serde(default)]
     pub pairing: Option<String>,
+    /// Per harness whether it runs Zack's hooks: "ready", "review" or "unknown", in the
+    /// order the web shows them (the column is `jsonb`, which orders keys by length, then bytes).
+    #[serde(default, deserialize_with = "ordered")]
+    pub hooks: Vec<(String, String)>,
+}
+
+/// A JSON object's entries as sent, so lines appear in the web's order.
+fn ordered<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Vec<(String, String)>, D::Error> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = Vec<(String, String)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object of strings")
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> std::result::Result<Self::Value, M::Error> {
+            let mut entries = Vec::new();
+            while let Some((key, value)) = map.next_entry::<String, Option<String>>()? {
+                if let Some(value) = value {
+                    entries.push((key, value));
+                }
+            }
+            entries.sort_by(|(a, _), (b, _)| (a.len(), a).cmp(&(b.len(), b)));
+            Ok(entries)
+        }
+    }
+    from.deserialize_any(Entries)
+}
+
+/// The harness names behind `hooks`, as `hookHarnesses` in packages/core/src/access.ts.
+pub fn hook_harness(id: &str) -> &str {
+    match id {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        "cursor" => "Cursor",
+        "gemini" => "Gemini CLI",
+        "antigravity" => "Antigravity",
+        other => other,
+    }
+}
+
+/// What a harness that does not run Zack's hooks yet needs from the person, as on the web.
+pub fn hook_note(state: &str) -> Option<&'static str> {
+    match state {
+        "review" => Some("Hooks noch nicht freigegeben. Wähle dort „Trust all and continue“ oder tippe /hooks und drück t."),
+        "unknown" => Some("Ob die Hooks laufen, ließ sich nicht prüfen. Sieh dort unter /hooks nach."),
+        _ => None,
+    }
 }
 
 fn anyone() -> String {
@@ -517,6 +567,26 @@ impl Http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hooks_come_in_the_order_the_web_shows() {
+        let row: Connection = serde_json::from_value(serde_json::json!({
+            "id": "c", "agent": "a", "createdAt": "2026-12-09T08:00:00Z",
+            "hooks": {"claude-code": "ready", "gemini": "unknown", "codex": "review", "cursor": null}
+        }))
+        .unwrap();
+        assert_eq!(
+            row.hooks,
+            vec![("codex".into(), "review".into()), ("gemini".into(), "unknown".into()), ("claude-code".into(), "ready".into())]
+        );
+        assert_eq!(hook_harness("gemini"), "Gemini CLI");
+        assert!(hook_note("ready").is_none());
+        let none: Connection = serde_json::from_value(serde_json::json!({
+            "id": "c", "agent": "a", "createdAt": "2026-12-09T08:00:00Z"
+        }))
+        .unwrap();
+        assert!(none.hooks.is_empty());
+    }
 
     #[test]
     fn pairing_prompt_matches_the_web_byte_for_byte() {
