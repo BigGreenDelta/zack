@@ -13,8 +13,7 @@ import { devExtractor } from "./rehearsal.ts";
  * `meeting.extract` is one structured call per meeting (per 60,000-character
  * part of a long one): it summarises (≤3 decisions, ≤2 open questions, the
  * project), extracts tasks with evidence, due date and assignee, and matches
- * them against open tasks and the last meeting's open tasks. The pre-meeting
- * briefing uses no model: it is built from what Zack already stores.
+ * them against open tasks and the last meeting's open tasks.
  */
 export const meetingJob = "meeting.extract" as const;
 

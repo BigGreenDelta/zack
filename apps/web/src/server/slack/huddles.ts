@@ -5,7 +5,7 @@ import {
   receiveMeeting,
   schema,
 } from "@zack/core";
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
   SlackApiError,
   type SlackClient,

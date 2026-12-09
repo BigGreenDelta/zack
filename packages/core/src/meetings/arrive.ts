@@ -351,15 +351,20 @@ export async function arriveIn(
     seriesId = series?.id ?? null;
     if (!series) {
       const key = arrival.series.key;
-      await inMeetingHistory(ctx.audit, [owner], "Meeting-Reihe angelegt.", async (audit) => {
-        seriesId = (
-          await audit.insert("meeting_series", {
-            provider: arrival.provider,
-            key,
-            ownerId: owner,
-          })
-        ).id;
-      });
+      await inMeetingHistory(
+        ctx.audit,
+        [owner],
+        "Meeting-Reihe angelegt.",
+        async (audit) => {
+          seriesId = (
+            await audit.insert("meeting_series", {
+              provider: arrival.provider,
+              key,
+              ownerId: owner,
+            })
+          ).id;
+        },
+      );
     }
   }
   const people = participants.length
@@ -434,7 +439,11 @@ export async function arriveIn(
         ...Object.fromEntries(
           fresh.map((document) => [
             document.name,
-            { kind: document.kind, at: ctx.now.toISOString(), hash: document.hash },
+            {
+              kind: document.kind,
+              at: ctx.now.toISOString(),
+              hash: document.hash,
+            },
           ]),
         ),
       },
