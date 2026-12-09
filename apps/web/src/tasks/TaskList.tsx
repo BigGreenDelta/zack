@@ -1,3 +1,4 @@
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
   type ReactNode,
@@ -14,10 +15,12 @@ import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { EmptyState } from "../ui/EmptyState";
 import type { MenuEntry } from "../ui/Menu";
+import { useMediaQuery } from "../ui/media";
 import { useTaskActions } from "./actions";
 import type { Side, TaskCard } from "./model";
 import { TaskRow } from "./TaskRow";
 import { TaskRowMenu } from "./TaskRowMenu";
+import { bindTaskDrag, useDraggingTask } from "./task-drag";
 
 export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
 
@@ -71,7 +74,9 @@ type Ghost = { task: TaskCard; section: string; index: number };
  * A keyboard-driven task list: J/K or arrows select, Enter opens, and the
  * single-key actions (X S B A P #) act on the selected row with optimistic
  * updates. Long lists are virtualized. Only one list per page should own the
- * keyboard (`keyboard`, default true).
+ * keyboard (`keyboard`, default true); with the task panel open, J/K step to
+ * the next task in the panel. Every row is a drag source (`task-drag`): onto
+ * Heute, Backlog, Pinnwand or a project in the rail, or a target on the page.
  */
 export function TaskList({
   sections,
@@ -83,9 +88,8 @@ export function TaskList({
   footer,
   rowActions,
   rowMenuItem,
-  rowRef,
+  drag = {},
   placeholder,
-  dragNum,
   selectNum,
   onSelectionFocused,
   onMoveSide,
@@ -101,12 +105,13 @@ export function TaskList({
   /** Extra controls per row (see `TaskRow` `actions`). */
   rowActions?: (task: TaskCard) => ReactNode;
   rowMenuItem?: (task: TaskCard) => MenuEntry | undefined;
-  rowRef?: (
-    task: TaskCard,
-    element: HTMLDivElement,
-  ) => (() => void) | undefined;
+  /**
+   * Rows are drag sources unless `false`. `hideSource` leaves a gap where
+   * the page shows a placeholder; a phone drags only when the page has
+   * targets of its own (`phone`), since the rail is not on screen there.
+   */
+  drag?: false | { hideSource?: boolean; phone?: boolean };
   placeholder?: { num: number; height: number };
-  dragNum?: number;
   /** Focus this task, or the remembered selection when null. */
   selectNum?: number | null;
   onSelectionFocused?: (num?: number) => void;
@@ -123,6 +128,10 @@ export function TaskList({
   const [selectedNum, setSelectedNum] = useState<number | null>(null);
   const navigationFocus = useRef<number | undefined>(undefined);
   const lastIndex = useRef(0);
+  const held = useDraggingTask();
+  const phone = useMediaQuery("(width < 48rem)");
+  const rowDrag =
+    drag && me.kind === "human" && (!phone || drag.phone) ? drag : undefined;
 
   const items = useMemo(() => flatten(sections, ghosts), [sections, ghosts]);
   const taskItems = useMemo(
@@ -174,7 +183,7 @@ export function TaskList({
       : selectNum;
   const focusNum =
     requestedNum ?? (keyboard && onMoveSide ? selectedNum : null);
-  const pinned = [dragNum, focusNum]
+  const pinned = [held?.task.num, focusNum]
     .filter((num) => num != null)
     .map((num) =>
       items.findIndex((item) => item.type === "task" && item.task.num === num),
@@ -239,24 +248,43 @@ export function TaskList({
     if (selectNum !== undefined) onSelectionFocused?.(num);
   });
 
-  const move = (delta: number) => {
+  const step = (delta: number, fromNum = selectedTask?.num) => {
     if (!taskItems.length) return;
-    const from = selectedTask
-      ? taskItems.findIndex(
-          (item) => item.type === "task" && item.task.num === selectedTask.num,
-        )
-      : delta > 0
-        ? -1
-        : taskItems.length;
+    const index = taskItems.findIndex(
+      (item) => item.type === "task" && item.task.num === fromNum,
+    );
+    const from = index >= 0 ? index : delta > 0 ? -1 : taskItems.length;
     const next =
       taskItems[Math.max(0, Math.min(taskItems.length - 1, from + delta))];
-    if (next?.type !== "task") return;
-    setSelectedNum(next.task.num);
+    return next?.type === "task" ? next.task : undefined;
+  };
+  const move = (delta: number) => {
+    const next = step(delta);
+    if (!next) return;
+    setSelectedNum(next.num);
     if (onMoveSide)
-      navigationFocus.current = focusRow(next.task.num)
-        ? undefined
-        : next.task.num;
-    else reveal(next.task.num);
+      navigationFocus.current = focusRow(next.num) ? undefined : next.num;
+    else reveal(next.num);
+  };
+
+  // With the panel open, J/K show the next task in it. Replacing `?t=` keeps
+  // Back for leaving the panel, not for every task passed on the way.
+  const navigate = useNavigate();
+  const openNum = useSearch({ strict: false, select: (search) => search.t });
+  const stepOpen = (delta: number) => {
+    const next = step(delta, typeof openNum === "number" ? openNum : undefined);
+    if (!next || next.num === openNum) return;
+    setSelectedNum(next.num);
+    reveal(next.num);
+    void navigate({
+      to: ".",
+      search: (previous: Record<string, unknown>) => ({
+        ...previous,
+        t: next.num,
+      }),
+      replace: true,
+      resetScroll: false,
+    });
   };
 
   const onOpen = useCallback(
@@ -291,6 +319,9 @@ export function TaskList({
   const on = { enabled: keyboard };
   useShortcut("list.down", () => move(1), on);
   useShortcut("list.up", () => move(-1), on);
+  const inPanel = { scope: "panel" as const, enabled: keyboard };
+  useShortcut("list.down", () => stepOpen(1), inPanel);
+  useShortcut("list.up", () => stepOpen(-1), inPanel);
   useShortcut("list.open", () => selectedTask && onOpen(selectedTask), on);
   const act = (run: (task: TaskCard) => void) => () => {
     if (selectedTask) run(selectedTask);
@@ -358,12 +389,16 @@ export function TaskList({
     );
 
   const dragRef = (item: Item) =>
-    rowRef &&
+    rowDrag &&
     item.type === "task" &&
     !item.leaving &&
     item.task.num !== placeholder?.num
       ? (element: HTMLDivElement | null) =>
-          element ? rowRef(item.task, element) : undefined
+          element
+            ? bindTaskDrag(element, item.task, {
+                hideSource: rowDrag.hideSource,
+              })
+            : undefined
       : undefined;
 
   const render = (item: Item) =>
