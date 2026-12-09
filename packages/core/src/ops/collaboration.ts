@@ -698,14 +698,14 @@ const inboxLimit = z
 
 const inboxList = defineOp({
   name: "inbox.list",
-  summary: "Unread Inbox, all kinds; waiting (role blocker) first.",
+  summary: "Unread Inbox, all kinds, waiting first.",
   kind: "read",
   input: z.strictObject({
     cleared: z.boolean().optional().describe("Include cleared."),
     includeAllKinds: z
       .boolean()
       .optional()
-      .describe("false: task kinds only, no requests."),
+      .describe("false: tasks only, no requests."),
     limit: inboxLimit,
     cursor: z
       .string()

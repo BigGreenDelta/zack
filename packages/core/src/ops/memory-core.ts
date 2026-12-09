@@ -17,7 +17,6 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
-import { digestLineWaits } from "../inbox-cards.ts";
 import { formatDocEdited } from "../inbox-copy.ts";
 import {
   languageOfActor,
