@@ -505,6 +505,34 @@ pub fn delivery(state: &State, agent: &str) -> Option<El> {
     ))
 }
 
+fn ai_tier_label(tier: &AiTier) -> &str {
+    match tier.tier.as_str() {
+        "fast" => messages::desktop_runner_ai_tier_fast(),
+        "balanced" => messages::desktop_runner_ai_tier_balanced(),
+        "deep" => messages::desktop_runner_ai_tier_deep(),
+        _ => &tier.label,
+    }
+}
+
+fn ai_job_label(job: &AiJob) -> &str {
+    match job.job.as_str() {
+        "source.extract" => messages::desktop_runner_ai_job_source_extract(),
+        "source.voice" => messages::desktop_runner_ai_job_source_voice(),
+        "agent.chat" => messages::desktop_runner_ai_job_agent_chat(),
+        "agent.authorize" => messages::desktop_runner_ai_job_agent_authorize(),
+        "memory.stand" => messages::desktop_runner_ai_job_memory_stand(),
+        "memory.merge" => messages::desktop_runner_ai_job_memory_merge(),
+        "memory.check" => messages::desktop_runner_ai_job_memory_check(),
+        "memory.playbook" => messages::desktop_runner_ai_job_memory_playbook(),
+        "memory.intake" => messages::desktop_runner_ai_job_memory_intake(),
+        "meeting.summary" => messages::desktop_runner_ai_job_meeting_summary(),
+        "meeting.extract" => messages::desktop_runner_ai_job_meeting_extract(),
+        "meeting.match" => messages::desktop_runner_ai_job_meeting_match(),
+        "meeting.briefing" => messages::desktop_runner_ai_job_meeting_briefing(),
+        _ => &job.label,
+    }
+}
+
 /// "KI im Hintergrund" for the owner: this month's spend, the model per tier, a problem, the budget.
 pub fn background_ai(state: &State) -> Option<El> {
     let owner = state.model.data.as_ref().is_some_and(|data| data.me.role == "owner");
@@ -542,7 +570,7 @@ pub fn background_ai(state: &State) -> Option<El> {
             row()
                 .key(format!("ai-tier-{}", tier.tier))
                 .gap(12.0)
-                .child(label(&tier.label, META, text_2()).w(140.0))
+                .child(label(ai_tier_label(tier), META, text_2()).w(140.0).wrap())
                 .child(label(
                     if tier.pinned.is_some() { messages::desktop_runner_pinned_model(&tier.name) } else { tier.name.clone() },
                     META,
@@ -557,7 +585,7 @@ pub fn background_ai(state: &State) -> Option<El> {
                 .key(format!("ai-job-{}", job.job))
                 .w_full()
                 .gap(12.0)
-                .child(label(&job.label, META, text_2()).grow(1.0).min_w(0.0))
+                .child(label(ai_job_label(job), META, text_2()).grow(1.0).min_w(0.0).wrap())
                 .child(label(money(job.spent_usd), META, text_1())),
         );
     }
