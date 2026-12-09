@@ -200,7 +200,7 @@ describe("the hand-off", () => {
       });
       expect(Array.from(task.title).length).toBeLessThanOrEqual(120);
       expect(task.title).toMatch(/^Rechnung für Genossenschaft .*…$/);
-      expect(task.body).toContain(`**${name}**`);
+      expect(task.body).toContain(`Rechnung für ${name} schreiben`);
       expect(task.body).toContain(
         "Leistungszeitraum 4.12.2026 – 4.12.2026, 1 Eintrag.",
       );
