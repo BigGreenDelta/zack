@@ -24,15 +24,13 @@ type DragRow = {
   image: HTMLElement;
   rect: DOMRect;
   origin: { clientX: number; clientY: number };
-  x: number;
-  y: number;
   num: number;
 };
 
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const animation = { duration: 150, easing: "ease-out" };
 
-export function useTaskSideDrag(move: (num: number, side: Side) => boolean) {
+export function useTaskSideDrag(move: (num: number, side: Side) => void) {
   const scope = useRef<HTMLDivElement>(null);
   const moveRef = useRef(move);
   useLayoutEffect(() => {
@@ -40,10 +38,8 @@ export function useTaskSideDrag(move: (num: number, side: Side) => boolean) {
   }, [move]);
   const drag = useRef<DragRow | null>(null);
   const [preview, setPreview] = useState<Preview>();
-  const landing = useRef<{ side?: Side; row: DragRow } | null>(null);
   const before = useRef(new Map<HTMLElement, DOMRect>());
   const reflows = useRef(new WeakMap<HTMLElement, Animation>());
-  const settle = useRef<(() => void) | undefined>(undefined);
 
   const snapshot = useCallback(() => {
     before.current.clear();
@@ -71,7 +67,6 @@ export function useTaskSideDrag(move: (num: number, side: Side) => boolean) {
       onGenerateDragPreview: ({ nativeSetDragImage, location }) => {
         const source = element.querySelector<HTMLElement>("[data-task]");
         if (!source) return;
-        settle.current?.();
         disableNativeDragPreview({ nativeSetDragImage });
         const rect = source.getBoundingClientRect();
         const image = source.cloneNode(true) as HTMLElement;
@@ -98,8 +93,6 @@ export function useTaskSideDrag(move: (num: number, side: Side) => boolean) {
           rect,
           num: task.num,
           origin: location.initial.input,
-          x: 0,
-          y: 0,
         };
         source.style.opacity = "0";
       },
@@ -152,9 +145,7 @@ export function useTaskSideDrag(move: (num: number, side: Side) => boolean) {
           const row = drag.current;
           if (!row) return;
           const { clientX, clientY } = location.current.input;
-          row.x = clientX - row.origin.clientX;
-          row.y = clientY - row.origin.clientY;
-          row.image.style.transform = `translate(${row.x}px, ${row.y}px)`;
+          row.image.style.transform = `translate(${clientX - row.origin.clientX}px, ${clientY - row.origin.clientY}px)`;
         },
         onDrop: ({ location }) => {
           const row = drag.current;
@@ -164,23 +155,16 @@ export function useTaskSideDrag(move: (num: number, side: Side) => boolean) {
             | Side
             | undefined;
           snapshot();
-          landing.current = { row, side };
-          if (!side || !moveRef.current(row.num, side)) {
-            landing.current.side = undefined;
-            // Dropping before the pointer ever entered a target still has to settle.
-            setPreview({
-              num: row.num,
-              height: row.rect.height,
-              target: undefined,
-            });
-          }
+          row.source.style.opacity = "";
+          row.image.remove();
+          setPreview(undefined);
+          if (side) moveRef.current(row.num, side);
         },
       }),
     ];
     return () => {
       for (const cleanup of cleanups) if (cleanup) cleanup();
-      settle.current?.();
-      const row = drag.current ?? landing.current?.row;
+      const row = drag.current;
       if (row) {
         row.source.style.opacity = "";
         row.image.remove();
@@ -207,73 +191,7 @@ export function useTaskSideDrag(move: (num: number, side: Side) => boolean) {
       }
     }
     before.current.clear();
-    const flight = landing.current;
-    if (!flight) return;
-    const { row, side } = flight;
-    const target = side
-      ? scope.current?.querySelector<HTMLElement>(
-          `[data-project-side="${side}"] [data-task="${row.num}"]`,
-        )
-      : row.source;
-    if (side && !target) return;
-    landing.current = null;
-    if (preview) setPreview(undefined);
-    const finish = () => {
-      if (target) target.style.opacity = "";
-      row.source.style.opacity = "";
-      row.image.remove();
-      settle.current = undefined;
-    };
-    const to = target?.getBoundingClientRect();
-    const viewport = scope.current?.closest("#main")?.getBoundingClientRect();
-    if (
-      !target ||
-      !to ||
-      reduced() ||
-      !to.height ||
-      (viewport && (to.bottom <= viewport.top || to.top >= viewport.bottom))
-    ) {
-      finish();
-      return;
-    }
-    target.style.opacity = "0";
-    const flightAnimation = row.image.animate(
-      [
-        { transform: `translate(${row.x}px, ${row.y}px)` },
-        {
-          transform: `translate(${to.left - row.rect.left}px, ${to.top - row.rect.top}px)`,
-          width: `${to.width}px`,
-        },
-      ],
-      animation,
-    );
-    settle.current = () => {
-      flightAnimation.cancel();
-      finish();
-    };
-    flightAnimation.onfinish = finish;
   });
 
-  // A fast rejection may restore the source before the destination is ever painted.
-  const abandonLanding = () => {
-    if (!landing.current) return;
-    landing.current.side = undefined;
-    setPreview({
-      num: landing.current.row.num,
-      height: landing.current.row.rect.height,
-      target: undefined,
-    });
-  };
-
-  return {
-    scope,
-    bindRow,
-    preview,
-    sales,
-    product,
-    salesTab,
-    productTab,
-    snapshot,
-    abandonLanding,
-  };
+  return { scope, bindRow, preview, sales, product, salesTab, productTab };
 }

@@ -14,7 +14,7 @@ import { useOpenTask, useShell } from "../shell/shell-state";
 import { EmptyState } from "../ui/EmptyState";
 import type { MenuEntry } from "../ui/Menu";
 import { useTaskActions } from "./actions";
-import type { TaskCard } from "./model";
+import type { Side, TaskCard } from "./model";
 import { TaskRow } from "./TaskRow";
 import { TaskRowMenu } from "./TaskRowMenu";
 
@@ -86,6 +86,8 @@ export function TaskList({
   placeholder,
   dragNum,
   selectNum,
+  onSelectionFocused,
+  onMoveSide,
 }: {
   sections: TaskSection[];
   empty?: ReactNode;
@@ -105,6 +107,8 @@ export function TaskList({
   placeholder?: { num: number; height: number };
   dragNum?: number;
   selectNum?: number;
+  onSelectionFocused?: () => void;
+  onMoveSide?: (task: TaskCard, side: Side) => void;
 }) {
   const me = useMe();
   const actors = useActors();
@@ -114,6 +118,7 @@ export function TaskList({
   const shell = useShell();
   const [ghosts, setGhosts] = useState(() => new Map<number, Ghost>());
   const [selectedNum, setSelectedNum] = useState<number | null>(null);
+  const navigationFocus = useRef<number | undefined>(undefined);
   const lastIndex = useRef(0);
 
   const items = useMemo(() => flatten(sections, ghosts), [sections, ghosts]);
@@ -152,16 +157,18 @@ export function TaskList({
 
   const listRef = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
-  useLayoutEffect(() => {
-    setScrollMargin(listRef.current?.offsetTop ?? 0);
-  }, []);
   const virtual = items.length > VIRTUAL_FROM;
-  const dragIndex =
-    dragNum === undefined
-      ? -1
-      : items.findIndex(
-          (item) => item.type === "task" && item.task.num === dragNum,
-        );
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (virtual && list && (keyboard || list.getClientRects().length))
+      setScrollMargin(list.offsetTop);
+  }, [keyboard, virtual]);
+  const focusNum = selectNum ?? (keyboard && onMoveSide ? selectedNum : null);
+  const pinned = [dragNum, focusNum]
+    .filter((num) => num != null)
+    .map((num) =>
+      items.findIndex((item) => item.type === "task" && item.task.num === num),
+    );
   const virtualizer = useVirtualizer({
     count: virtual ? items.length : 0,
     getScrollElement: () => document.getElementById("main"),
@@ -170,10 +177,13 @@ export function TaskList({
     overscan: 12,
     rangeExtractor: (range) => {
       const indices = defaultRangeExtractor(range);
-      // A native drag ends if the browser loses its source element.
-      if (dragIndex >= 0 && !indices.includes(dragIndex))
-        return [...indices, dragIndex].sort((a, b) => a - b);
-      return indices;
+      // Keep the drag source and the row receiving keyboard focus mounted.
+      if (!pinned.length) return indices;
+      const mounted = new Set(indices);
+      for (const index of pinned) {
+        if (index >= 0) mounted.add(index);
+      }
+      return [...mounted].sort((a, b) => a - b);
     },
     scrollMargin,
   });
@@ -194,21 +204,24 @@ export function TaskList({
     [items, virtual, virtualizer],
   );
 
-  const focusedNum = useRef<number | undefined>(undefined);
-  useLayoutEffect(() => {
-    if (selectNum === undefined) {
-      focusedNum.current = undefined;
-      return;
-    }
-    if (focusedNum.current === selectNum) return;
-    focusedNum.current = selectNum;
-    setSelectedNum(selectNum);
+  const focusRow = (num: number) => {
     const button = listRef.current?.querySelector<HTMLButtonElement>(
-      `[data-task="${selectNum}"] [data-row-open]`,
+      `[data-task="${num}"] [data-row-open]`,
     );
-    button?.focus({ preventScroll: true });
-    if (button) reveal(selectNum);
-  }, [selectNum, reveal]);
+    if (!button) return false;
+    button.scrollIntoView({ block: "nearest" });
+    button.focus({ preventScroll: true });
+    return button === document.activeElement;
+  };
+
+  // The target may arrive on a refetch or be outside the virtual range.
+  useLayoutEffect(() => {
+    const num = selectNum ?? navigationFocus.current;
+    if (!keyboard || num === undefined || !focusRow(num)) return;
+    setSelectedNum(num);
+    navigationFocus.current = undefined;
+    if (selectNum !== undefined) onSelectionFocused?.();
+  });
 
   const move = (delta: number) => {
     if (!taskItems.length) return;
@@ -223,7 +236,11 @@ export function TaskList({
       taskItems[Math.max(0, Math.min(taskItems.length - 1, from + delta))];
     if (next?.type !== "task") return;
     setSelectedNum(next.task.num);
-    reveal(next.task.num);
+    if (onMoveSide)
+      navigationFocus.current = focusRow(next.task.num)
+        ? undefined
+        : next.task.num;
+    else reveal(next.task.num);
   };
 
   const onOpen = useCallback(
@@ -262,6 +279,20 @@ export function TaskList({
   const act = (run: (task: TaskCard) => void) => () => {
     if (selectedTask) run(selectedTask);
   };
+  useShortcut(
+    "task.moveLeft",
+    act((task) => onMoveSide?.(task, "sales")),
+    {
+      enabled: keyboard && !!onMoveSide,
+    },
+  );
+  useShortcut(
+    "task.moveRight",
+    act((task) => onMoveSide?.(task, "produkt")),
+    {
+      enabled: keyboard && !!onMoveSide,
+    },
+  );
   // Keyboard actions do not animate: the row leaves at once, the toast offers undo.
   useShortcut(
     "task.done",
@@ -372,7 +403,20 @@ export function TaskList({
     );
 
   return (
-    <div ref={listRef} className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5">
+    // biome-ignore lint/a11y/noStaticElementInteractions: tracks focus on the row's interactive descendants.
+    <div
+      ref={listRef}
+      className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5"
+      onFocus={
+        onMoveSide
+          ? (event) => {
+              const row = event.target.closest<HTMLElement>("[data-task]");
+              if (row && event.currentTarget.contains(row))
+                setSelectedNum(Number(row.dataset.task));
+            }
+          : undefined
+      }
+    >
       {virtual ? (
         <div
           className="relative w-full"

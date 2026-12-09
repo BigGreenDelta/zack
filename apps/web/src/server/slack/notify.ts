@@ -4,12 +4,14 @@ import {
   inboxRoleSql,
   invokeOp,
   isAreaOn,
+  languageOfActor,
   requestArea,
   schema,
   taskIsRecord,
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
 import { isBurstCard, waitingCards } from "@zack/core/inbox-cards";
+import { t } from "@zack/i18n";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
@@ -326,6 +328,16 @@ export async function runNotify(
             ...(patch.title ? [`Titel → ${escapeSlack(patch.title)}`] : []),
             ...(patch.body
               ? [`Text → ${escapeSlack(patch.body.slice(0, 300))}`]
+              : []),
+            ...(patch.side
+              ? [
+                  t(
+                    await languageOfActor(db, recipient),
+                    patch.side === "sales"
+                      ? "projectTaskSide.moveSales"
+                      : "projectTaskSide.moveProduct",
+                  ),
+                ]
               : []),
           ];
           buttons = [

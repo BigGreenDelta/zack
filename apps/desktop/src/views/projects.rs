@@ -5,7 +5,6 @@ use crate::{
 };
 use chrono::Utc;
 use crate::i18n::messages;
-use rune::Live;
 
 
 const TIERS: [(&str, &str); 3] = [
@@ -83,7 +82,6 @@ pub struct Projects {
     pub tab: Tab,
     side: Option<&'static str>,
     drag: Option<SideDrag>,
-    landing: Option<SideLanding>,
     create: Option<NewProject>,
     menu: Option<String>,
     selected: Option<String>,
@@ -104,15 +102,7 @@ struct SidePayload {
 struct SideDrag {
     num: u32,
     target: &'static str,
-    grab: [f32; 2],
     over: bool,
-    slot: Live<[f32; 4]>,
-}
-
-struct SideLanding {
-    num: u32,
-    side: &'static str,
-    offset: [f32; 2],
 }
 
 pub(super) fn task_move_target(state: &State, task: &Task) -> Option<&'static str> {
@@ -126,7 +116,7 @@ pub(super) fn task_move_target(state: &State, task: &Task) -> Option<&'static st
         .then_some(if task.side.as_deref() == Some("sales") { "produkt" } else { "sales" })
 }
 
-fn side_drop_target(element: El, side: &'static str, column: bool) -> El {
+fn side_drop_target(element: El, side: &'static str) -> El {
     element
         .accepts_payload(move |state: &State, payload| {
             state.pending.is_none()
@@ -137,32 +127,14 @@ fn side_drop_target(element: El, side: &'static str, column: bool) -> El {
                 drag.over = !hover.left();
             }
         })
-        .on_payload_drop_as(move |state: &mut State, item: &SidePayload, point, tx| {
-            if let Some(drag) = state.projects.drag.take().filter(|_| column) {
-                let [x, y, w, _] = drag.slot.get();
-                if w > 0.0 {
-                    state.projects.landing = Some(SideLanding {
-                        num: item.num, side,
-                        offset: [point.window_x - drag.grab[0] - x, point.window_y - drag.grab[1] - y],
-                    });
-                }
-            }
+        .on_payload_drop_as(move |state: &mut State, item: &SidePayload, _, tx| {
+            state.projects.drag = None;
             state.move_project_task(item.num, side, false, tx);
         })
 }
 
-fn side_task_row(state: &State, task: &Task, index: usize, side: &'static str, look: Look) -> El {
+fn side_task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     let mut row = super::lists::task_row(state, task, index, look);
-    if !look.reduced {
-        if let Some(landing) = state.projects.landing.as_ref().filter(|landing| {
-            landing.num == task.num && landing.side == side
-        }) {
-            row = row.transition(Transition::asymmetric(
-                Transition::offset(landing.offset[0], landing.offset[1]),
-                Transition::identity(),
-            ));
-        }
-    }
     if state.projects.drag.as_ref().is_some_and(|drag| drag.num == task.num) {
         row = row.opacity(0.0).instant_changes();
     }
@@ -171,19 +143,12 @@ fn side_task_row(state: &State, task: &Task, index: usize, side: &'static str, l
     };
     let num = task.num;
     let ghost = task.clone();
-    row.drag_threshold(2.0)
-        .drag_payload(SidePayload { num, target })
+    row.drag_payload(SidePayload { num, target })
         .drag_preview(move |state: &State| {
             super::lists::task_row(state, &ghost, index, look).fill(hex("#222638"))
         })
-        .on_payload_drag_start(move |state: &mut State, _, tx| {
-            state.projects.landing = None;
-            state.projects.drag = Some(SideDrag {
-                num, target,
-                grab: tx.active_app_drag().map_or([0.0; 2], |drag| drag.grab_offset()),
-                over: false,
-                slot: Live::new([0.0; 4]),
-            });
+        .on_payload_drag_start(move |state: &mut State, _, _| {
+            state.projects.drag = Some(SideDrag { num, target, over: false });
         })
         .on_payload_drag_end(|state: &mut State, _, _| {
             state.projects.drag = None;
@@ -214,7 +179,6 @@ impl State {
         self.projects.tab = Tab::Tasks;
         self.projects.side = None;
         self.projects.drag = None;
-        self.projects.landing = None;
         self.timeline.reset_view();
     }
 
@@ -569,17 +533,43 @@ impl State {
         self.submit(Edit::Update(task, Field::Side(side)), Submitted::ProjectTaskSide(num, original, focus), tx);
     }
 
+    fn active_project_side(&self) -> &'static str {
+        self.projects.side.unwrap_or_else(|| {
+            if self.model.current_project().and_then(|p| p.focus.as_deref()) == Some("sales") {
+                "sales"
+            } else {
+                "produkt"
+            }
+        })
+    }
+
+    fn selected_project_task_index(
+        &self, tasks: &[&Task], focused: Option<&str>, visible_side: Option<&str>,
+    ) -> Option<usize> {
+        let visible = |task: &Task| {
+            visible_side.is_none_or(|side| task.side.as_deref().unwrap_or("produkt") == side)
+        };
+        tasks.iter().position(|task| visible(task) && focused == Some(task.row_key().as_str()))
+            .or_else(|| tasks.get(self.model.selected).filter(|task| visible(task)).map(|_| self.model.selected))
+    }
+
     pub fn move_selected_project_task(&mut self, side: &'static str, tx: &mut Tx) {
-        let tasks = self.model.tasks();
-        let task = tasks.iter().find(|task| tx.focused() == Some(task.row_key().as_str()))
-            .or_else(|| tasks.get(self.model.selected));
-        if let Some(task) = task {
-            self.move_project_task(task.num, side, true, tx);
-        }
+        let focused = tx.focused().map(str::to_owned);
+        tx.read_layout("project-side-tabs", move |state: &mut State, tabs, tx| {
+            let tasks = state.model.tasks();
+            let visible_side = tabs.map(|_| state.active_project_side());
+            let task = state.selected_project_task_index(&tasks, focused.as_deref(), visible_side)
+                .and_then(|index| tasks.get(index).copied())
+                .or_else(|| tasks.into_iter().find(|task| {
+                    visible_side == Some(task.side.as_deref().unwrap_or("produkt"))
+                }));
+            if let Some(task) = task {
+                state.move_project_task(task.num, side, true, tx);
+            }
+        });
     }
 
     pub fn project_task_side_failed(&mut self, num: u32, side: &'static str, focus: bool, tx: &mut Tx) {
-        self.projects.landing = None;
         if let Some(task) = self.model.tasks().into_iter().find(|task| task.num == num) {
             self.projects.side = Some(side);
             if focus {
@@ -604,26 +594,32 @@ impl State {
     }
 
     pub fn select_project_task(&mut self, delta: isize, tx: &mut Tx) {
-        let tasks = self.model.tasks();
-        let Some(current) = tasks.get(self.model.selected) else {
-            return;
-        };
-        let side = current.side.as_deref().unwrap_or("produkt");
-        let indices: Vec<_> = tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.side.as_deref().unwrap_or("produkt") == side)
-            .map(|(index, _)| index)
-            .collect();
-        let index = indices
-            .iter()
-            .position(|i| *i == self.model.selected)
-            .unwrap_or(0);
-        let next = indices[index.saturating_add_signed(delta).min(indices.len() - 1)];
-        let key = tasks[next].row_key();
-        self.model.selected = next;
-        tx.scroll_into_view(key.clone());
-        tx.focus_when_shown(key, true);
+        let focused = tx.focused().map(str::to_owned);
+        tx.read_layout("project-side-tabs", move |state: &mut State, tabs, tx| {
+            let tasks = state.model.tasks();
+            let visible_side = tabs.map(|_| state.active_project_side());
+            let current = state.selected_project_task_index(&tasks, focused.as_deref(), visible_side);
+            let side = visible_side.or_else(|| current.map(|index| {
+                tasks[index].side.as_deref().unwrap_or("produkt")
+            }));
+            let indices: Vec<_> = tasks.iter().enumerate()
+                .filter(|(_, task)| side == Some(task.side.as_deref().unwrap_or("produkt")))
+                .map(|(index, _)| index)
+                .collect();
+            if indices.is_empty() {
+                return;
+            }
+            let next = current.and_then(|index| indices.iter().position(|i| *i == index))
+                .map_or_else(
+                    || if delta > 0 { 0 } else { indices.len() - 1 },
+                    |index| index.saturating_add_signed(delta).min(indices.len() - 1),
+                );
+            let index = indices[next];
+            let key = tasks[index].row_key();
+            state.model.selected = index;
+            tx.scroll_into_view(key.clone());
+            tx.focus_when_shown(key, true);
+        });
     }
 
     pub fn move_project_row(&mut self, delta: isize, tx: &mut Tx) {
@@ -1165,28 +1161,27 @@ fn project_task_groups(
             }
             let own_side = task.side.as_deref().unwrap_or("produkt");
             if side.is_none() || side == Some(own_side) {
-                return Some((index, task, None));
+                return Some((index, task, false));
             }
-            let drag = state.projects.drag.as_ref().filter(|drag| {
+            state.projects.drag.as_ref().filter(|drag| {
                 drag.over && drag.num == task.num && side == Some(drag.target)
             })?;
-            Some((index, task, Some(&drag.slot)))
+            Some((index, task, true))
         }).peekable();
         if tasks.peek().is_none() {
             continue;
         }
         shown = true;
         if index > 0 {
-            content = content.child(section(&group.name, Some(tasks.clone().filter(|(_, _, slot)| slot.is_none()).count())));
+            content = content.child(section(&group.name, Some(tasks.clone().filter(|(_, _, slot)| !slot).count())));
         }
         for (index, task, slot) in tasks {
-            let item = if let Some(slot) = slot {
+            let item = if slot {
                 el().key(format!("side-drop-slot-{}", task.num)).w_full().h(56.0)
                     .radius(14.0).fill(strom().alpha(0.12)).border(1.0, strom().alpha(0.35))
                     .transition(Transition::none())
-                    .drawn_rect_into(slot)
-            } else if let Some(side) = side {
-                side_task_row(state, task, index, side, look)
+            } else if side.is_some() {
+                side_task_row(state, task, index, look)
             } else {
                 super::lists::task_row(state, task, index, look)
             };
@@ -1278,9 +1273,7 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
         Tab::Tasks if product => {
             let all = state.model.tasks();
             let narrow = window_width < RAIL + 712.0;
-            let active = state.projects.side.unwrap_or_else(|| {
-                if project.focus.as_deref() == Some("sales") { "sales" } else { "produkt" }
-            });
+            let active = state.active_project_side();
             let mut columns = row()
                 .key("product-columns")
                 .w_full()
@@ -1303,7 +1296,6 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
                     side_tabs = side_tabs.child(side_drop_target(
                         if over { tab.fill(strom().alpha(0.18)) } else { tab },
                         side,
-                        false,
                     ));
                     if active != side {
                         continue;
@@ -1339,7 +1331,7 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
                             Some(side),
                             look,
                         ));
-                columns = columns.child(side_drop_target(column, side, true));
+                columns = columns.child(side_drop_target(column, side));
             }
             if narrow { col().gap(8.0).child(side_tabs).child(columns) } else { columns }
         }
