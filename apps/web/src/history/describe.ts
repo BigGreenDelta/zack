@@ -1,6 +1,7 @@
 import type { OpOutput } from "@zack/core";
 import { type Area, areaDefinitions } from "@zack/core/area-definitions";
 import {
+  formatClock,
   formatDate,
   type Language,
   type PlainKey,
@@ -36,6 +37,7 @@ export type Lookup = {
   event: (id: string) => HistoryEvent | undefined;
   /** The viewer's person: only their own personal keys are "your"/"deine". */
   me?: string;
+  language?: Language;
 };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
@@ -935,6 +937,25 @@ function describeKey(
         }),
       })
     : "";
+  const machine = facts.machine
+    ? facts.installation === false
+      ? t("keyExtensions.reportedMachine", { machine: facts.machine })
+      : facts.machine
+    : t("keyExtensions.anyMachine");
+  const agent = facts.handle ?? (to?.kind === "agent" ? to.handle : undefined);
+  const target =
+    agent && facts.machine !== undefined
+      ? t("keyExtensions.historyTarget", { agent, machine })
+      : whom;
+  if (facts.action === "extend" && facts.originId && facts.until && agent)
+    return {
+      text: t("keyExtensions.historyExtended", {
+        origin: facts.originId,
+        agent,
+        machine,
+        until: formatClock(language, pgTime(facts.until)),
+      }),
+    };
   if (facts.action === "attempt") return { text: t("webHistory.keyAttempt") };
   switch (event.op) {
     case "key.create":
@@ -981,11 +1002,15 @@ function describeKey(
     case "key.group":
       return { text: t("webHistory.keyGroup") };
     case "key.request":
-      return { text: t("webHistory.keyRequest", { keys }) };
+      return {
+        text: t("webHistory.keyRequest", { keys }),
+        detail:
+          facts.until && facts.installation === false ? target : undefined,
+      };
     case "key.end":
       return {
-        text: whom
-          ? t("webHistory.keyEndFor", { keys, whom })
+        text: target
+          ? t("webHistory.keyEndFor", { keys, whom: target })
           : t("webHistory.keyEnd", { keys }),
       };
     case "key.reveal":
@@ -1013,6 +1038,14 @@ function describeKey(
             : t("webHistory.keyDecline", { keys }),
         };
       const approved = refs(selections.map(String));
+      if (agent && facts.machine !== undefined && facts.until)
+        return {
+          text: t("keyExtensions.historyReleased", {
+            names: approved,
+            target,
+            until: formatClock(language, pgTime(facts.until)),
+          }),
+        };
       return {
         text: whom
           ? t("webHistory.keyApproveFor", { refs: approved, whom, until })

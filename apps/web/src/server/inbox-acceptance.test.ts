@@ -138,7 +138,7 @@ beforeAll(async () => {
     keyCards.push(card);
     keyUrls.push(keys.url ?? "");
     expect(keys.url).toBe(`${origin}/inbox?r=${card}`);
-    expect(keys.items[0].url).toBe(keys.url);
+    expect(keys.items[0].card).toBe(keys.url);
     expect(keys.summary).toContain(`The card: ${origin}/inbox?r=${card}`);
   }
 

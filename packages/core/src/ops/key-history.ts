@@ -1,6 +1,6 @@
 import { inArray } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
-import { type Change, keyBundle, keyGroup } from "../db/schema.ts";
+import { actor, type Change, keyBundle, keyGroup } from "../db/schema.ts";
 import { keyRef } from "./key-bundles.ts";
 
 const keyEntities = new Set([
@@ -41,6 +41,10 @@ export type KeyFacts = {
   names: string[];
   bundle: string | null;
   to: string | null;
+  handle?: string;
+  machine?: string | null;
+  installation?: boolean;
+  originId?: string;
   until: string | null;
   action: string | null;
   granted: string[];
@@ -53,11 +57,14 @@ export async function keyFacts(
 ): Promise<(KeyFacts | null)[]> {
   const bundleIds = new Set<string>();
   const groupIds = new Set<string>();
+  const requesterIds = new Set<string>();
   for (const { changes } of events)
     for (const c of changes) {
       const row = c.after ?? c.before;
       const id = text(row?.bundleId);
       if (id) bundleIds.add(id);
+      const requester = text(row?.requesterId);
+      if (c.entity === "key_lease" && requester) requesterIds.add(requester);
       if (c.entity === "key_bundle")
         for (const g of [...list(c.before?.groups), ...list(c.after?.groups)])
           groupIds.add(g);
@@ -77,6 +84,12 @@ export async function keyFacts(
         .select({ id: keyGroup.id, name: keyGroup.name })
         .from(keyGroup)
         .where(inArray(keyGroup.id, [...groupIds]))
+    : [];
+  const requesters = requesterIds.size
+    ? await db
+        .select({ id: actor.id, handle: actor.handle, kind: actor.kind })
+        .from(actor)
+        .where(inArray(actor.id, [...requesterIds]))
     : [];
   const group = (id: string) =>
     `group:${groups.find((g) => g.id === id)?.name ?? ""}`;
@@ -108,8 +121,19 @@ export async function keyFacts(
         facts.action ??= text(row.action);
         for (const n of list(row.names)) key(n);
       }
-      if (entity === "key_lease") {
+      if (entity === "key_lease" && !row.reusedId) {
         facts.to ??= text(row.requesterId);
+        facts.handle ??= requesters.find(
+          (p) => p.id === facts.to && p.kind === "agent",
+        )?.handle;
+        if (facts.machine === undefined) {
+          facts.machine = text(row.machine);
+          facts.installation = !!row.connectionId;
+        }
+        if (!before?.originId && after?.originId) {
+          facts.originId = String(after.originId);
+          facts.action = "extend";
+        }
         for (const n of list(after?.selected ?? before?.selected)) key(n);
         if (after?.expiresAt && !before?.expiresAt)
           facts.until = text(after.expiresAt);
@@ -130,9 +154,27 @@ export async function keyFacts(
       }
       if (entity === "request") {
         const review = (
-          row.approval as { review?: { keys?: string[] } } | undefined
+          row.approval as
+            | {
+                review?: {
+                  keys?: string[];
+                  card?: {
+                    agent: { id: string; handle: string; kind: string };
+                    machine: string | null;
+                    installation?: boolean;
+                  };
+                };
+              }
+            | undefined
         )?.review;
         for (const n of list(after?.selections ?? review?.keys)) name(n);
+        if (review?.card && !facts.to) {
+          facts.to = review.card.agent.id;
+          if (review.card.agent.kind === "agent")
+            facts.handle = review.card.agent.handle;
+          facts.machine = review.card.machine;
+          facts.installation = review.card.installation;
+        }
       }
     }
     return facts;

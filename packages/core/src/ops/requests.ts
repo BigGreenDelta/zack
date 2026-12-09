@@ -67,6 +67,7 @@ import {
   readyWorker,
   workRequestFor,
 } from "./handoff-work.ts";
+import { redactKeyReview } from "./key-review-privacy.ts";
 import {
   applyKeyReview,
   endOwnKeyBatch,
@@ -161,9 +162,15 @@ async function taskReceipt(ctx: RunContext, row: Request, body: string) {
 /**
  * A request as its requester reads it. `url` opens exactly this card in the
  * person's Inbox (web; the desktop app follows the same link), also once it
- * is answered, expired or withdrawn: the one link to hand a person.
+ * is answered, expired or withdrawn: the one link to hand a person. A key
+ * review's values show only to its owner (`viewer`).
  */
-const presentation = (row: Request, now: Date, origin?: string) => {
+const presentation = (
+  row: Request,
+  now: Date,
+  origin?: string,
+  viewer?: string,
+) => {
   const rendered = renderRequestCopy(row, "en");
   if (row.recoveryRunId) {
     const option = (value: string) =>
@@ -174,6 +181,8 @@ const presentation = (row: Request, now: Date, origin?: string) => {
   return {
     ...rendered,
     url: workspaceUrl({ origin }, `/inbox?r=${row.id}`),
+    approval:
+      row.ownerId === viewer ? row.approval : redactKeyReview(row.approval),
     credentialRef:
       row.secretRef && !row.stoppedAt ? `secret://${row.secretRef}` : null,
     status: requestStatus(row, now),
@@ -780,7 +789,12 @@ const list = defineOp({
           return {
             ...(input.available
               ? availablePresentation(row, ctx)
-              : presentation(row, ctx.now, ctx.origin)),
+              : presentation(
+                  row,
+                  ctx.now,
+                  ctx.origin,
+                  ctx.actor.kind === "human" ? ctx.actor.id : undefined,
+                )),
             from,
             to,
             task: hidden ? null : task,
@@ -1103,7 +1117,7 @@ const answer = defineOp({
       }
     }
     await clearInbox(ctx, id);
-    return presentation(result, ctx.now, ctx.origin);
+    return presentation(result, ctx.now, ctx.origin, ctx.actor.id);
   },
 });
 
@@ -1332,7 +1346,13 @@ const acknowledge = defineOp({
     outcome: z.enum(["fallback", "answered"]),
   }),
   async handler(ctx, { id, outcome }) {
-    const keys = await keyRequesterStatus(ctx.db, id, ctx.actor.id, ctx.now);
+    const keys = await keyRequesterStatus(
+      ctx.db,
+      id,
+      ctx.actor.id,
+      ctx.now,
+      ctx.origin,
+    );
     if (keys) {
       if (!(await isAreaOn(ctx.db, "keys"))) throw areaDisabled("keys");
       if (keys.pending.length || outcome !== "answered")

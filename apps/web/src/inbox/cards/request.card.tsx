@@ -417,6 +417,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         keyReviewCard({
           base,
           review,
+          t,
+          language,
           card: review.card,
           me: me.id,
           values: review.keys.filter((name) => !off.includes(name)),

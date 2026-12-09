@@ -355,8 +355,9 @@ export function HistoryFeed(filters: HistoryFilters) {
       idea: (id) => (typeof id === "string" ? ideas.get(id) : undefined),
       event: (id) => byId.get(id),
       me: person,
+      language,
     };
-  }, [events, tasks, projects, actors, ideas, person]);
+  }, [events, tasks, projects, actors, ideas, person, language]);
   const days = useMemo(() => {
     const groups = new Map<string, HistoryEvent[]>();
     for (const event of events) {
