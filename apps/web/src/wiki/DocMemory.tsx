@@ -142,6 +142,30 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
             Alias: {doc.aliases.join(", ")}
           </span>
         )}
+        {doc.fixed && <Chip>Fest: Agenten schlagen nur vor</Chip>}
+        {!doc.draft && (
+          <button
+            type="button"
+            disabled={busy !== null}
+            title={
+              doc.fixed
+                ? "Agenten ändern die Seite wieder selbst, mit Quelle."
+                : "Agenten schlagen Änderungen nur noch vor."
+            }
+            className="ml-auto rounded-full px-2 py-1 text-[12.5px] text-text-3 hover-fine:bg-fill-2 hover-fine:text-text"
+            onClick={() =>
+              void runAction(
+                "fixed",
+                () => op("doc.update", { slug: doc.slug, fixed: !doc.fixed }),
+                doc.fixed
+                  ? "Agenten ändern die Seite wieder mit Quelle."
+                  : "Seite festgehalten: Agenten schlagen nur noch vor.",
+              )
+            }
+          >
+            {doc.fixed ? "Lösen" : "Festhalten"}
+          </button>
+        )}
       </div>
 
       {/* Draft banner */}
@@ -218,7 +242,11 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
 
       {/* Open Suggestions */}
       {doc.suggestions.length > 0 && (
-        <section aria-label="Offene Vorschläge" className="flex flex-col gap-2">
+        <section
+          id="vorschlaege"
+          aria-label="Offene Vorschläge"
+          className="flex scroll-mt-20 flex-col gap-2"
+        >
           {doc.suggestions.map((sug) => {
             const sugAuthor = byHandle.get(sug.author);
             return (
