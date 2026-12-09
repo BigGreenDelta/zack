@@ -37,13 +37,7 @@ export function wakeMessage(events: OpOutput<"session.receive">["events"]) {
   );
 }
 
-async function resume(
-  session: LocalSession,
-  batch: string,
-  message: string,
-  signal: AbortSignal,
-) {
-  const { harness, thread, cwd } = session;
+export function localWakeExecutable(harness: Harness, thread?: string) {
   const name = thread
     ? "t3"
     : {
@@ -53,7 +47,17 @@ async function resume(
         gemini: "gemini",
         antigravity: "agy",
       }[harness];
-  const binary = await resolveExecutable(name);
+  return resolveExecutable(name);
+}
+
+async function resume(
+  session: LocalSession,
+  batch: string,
+  message: string,
+  signal: AbortSignal,
+) {
+  const { harness, thread, cwd } = session;
+  const binary = await localWakeExecutable(harness, thread);
   if (!binary)
     throw new Error("Resume command unavailable in the runner environment.");
   const env = childEnvironment();

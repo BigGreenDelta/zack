@@ -150,6 +150,8 @@ pub const CAPABILITY_LENGTH: usize = 80;
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessSession {
+    #[serde(default)]
+    pub session: String,
     pub task_num: Option<u64>,
     pub harness: String,
     pub machine: String,

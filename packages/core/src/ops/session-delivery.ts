@@ -64,6 +64,7 @@ export const receiveSessionSignals = defineOp({
       .select()
       .from(agentConnection)
       .where(eq(agentConnection.id, target.connectionId));
+    const enabled = ctx.actor.wakeEnabled && connection.wakeEnabled;
     const workers = await ctx.db
       .select({ machine: worker.machine })
       .from(worker)
@@ -170,7 +171,7 @@ export const receiveSessionSignals = defineOp({
             .where(match)
             .limit(1)
         ).length;
-      return { id: null, events: [], known: !!known };
+      return { id: null, events: [], known: !!known, enabled };
     }
     const bindings = await ctx.db
       .select()
@@ -229,7 +230,7 @@ export const receiveSessionSignals = defineOp({
       if (mode === "runner" && target.state === "busy") continue;
       const reason = start
         ? null
-        : !ctx.actor.wakeEnabled || !connection.wakeEnabled
+        : !enabled
           ? "Waking disabled"
           : signal.hops >= 8
             ? "Hop limit"
@@ -285,7 +286,7 @@ export const receiveSessionSignals = defineOp({
         .update(harnessSession)
         .set({ hops })
         .where(eq(harnessSession.id, session));
-    return { id: batches.get(null) ?? null, events, known: true };
+    return { id: batches.get(null) ?? null, events, known: true, enabled };
   },
 });
 

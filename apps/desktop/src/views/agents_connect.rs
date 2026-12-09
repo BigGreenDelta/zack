@@ -840,13 +840,26 @@ pub fn connections(state: &State) -> El {
             )
             .child(line(meta))
             .children(conn.sessions.iter().map(|session| {
-                col().child(line(messages::agents_connect_session(
-                    &session.harness, &session.machine, &session.last_seen, &session.state,
-                ))).children(session.task_num.map(|n| line(format!("Z-{n}")))).children(session.wakes.iter().map(|wake| {
-                    let mut summary = messages::agents_connect_wake(&wake.at, &wake.kind, &wake.status);
-                    if let Some(reason) = &wake.reason { summary.push_str(" · "); summary.push_str(reason); }
-                    line(summary)
-                }))
+                let activity = messages::agents_connect_session(
+                    &session.harness,
+                    &session.machine,
+                    &session.last_seen,
+                    &session.state,
+                );
+                let id: String = session.session.chars().take(12).collect();
+                col()
+                    .child(line(format!("{activity} · {id}")))
+                    .children(session.task_num.map(|n| line(format!("Z-{n}"))))
+                    .children(session.wakes.iter().map(|wake| {
+                        let mut summary = messages::agents_connect_wake(
+                            &wake.at, &wake.kind, &wake.status,
+                        );
+                        if let Some(reason) = &wake.reason {
+                            summary.push_str(" · ");
+                            summary.push_str(reason);
+                        }
+                        line(summary)
+                    }))
             }))
             .children(conn.hooks.iter().filter_map(|(harness, state)| {
                 hook_note(state).map(|note| {

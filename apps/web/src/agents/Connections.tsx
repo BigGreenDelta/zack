@@ -33,13 +33,14 @@ type Connection = {
   agentWakeEnabled?: boolean;
   sessions?: {
     id: string;
+    session: string;
     harness: string;
     machine: string;
     state: string;
     lastSeen: string;
     taskNum?: number | null;
     wakes?: {
-      cursor: number;
+      id: string;
       at: string;
       kind: string;
       status: string;
@@ -126,15 +127,18 @@ export function Connections() {
               </p>
               {row.sessions?.map((session) => (
                 <div key={session.id} className="text-meta text-text-2">
-                  {t("agentsConnect.session", {
-                    harness: session.harness,
-                    machine: session.machine,
-                    state: session.state,
-                    seen: format.clock(session.lastSeen),
-                  })}
+                  <span title={session.session}>
+                    {t("agentsConnect.session", {
+                      harness: session.harness,
+                      machine: session.machine,
+                      state: session.state,
+                      seen: format.clock(session.lastSeen),
+                    })}{" "}
+                    · <code>{session.session.slice(0, 12)}</code>
+                  </span>
                   {session.taskNum ? ` · Z-${session.taskNum}` : ""}
                   {session.wakes?.map((wake) => (
-                    <p key={wake.cursor} title={wake.reason ?? undefined}>
+                    <p key={wake.id} title={wake.reason ?? undefined}>
                       {t("agentsConnect.wake", {
                         at: format.clock(wake.at),
                         kind: wake.kind,

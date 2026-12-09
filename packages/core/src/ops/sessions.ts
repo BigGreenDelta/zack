@@ -116,6 +116,7 @@ export async function visibleSessions(ctx: OpContext) {
   const receipts = ids.length
     ? await ctx.db
         .select({
+          id: sessionWake.id,
           cursor: sessionWake.cursor,
           sessionId: sessionWake.sessionId,
           at: sessionWake.at,
