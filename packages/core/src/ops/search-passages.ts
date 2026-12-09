@@ -64,8 +64,13 @@ function plain(text: string) {
     .trim();
 }
 
-/** The paragraph of `text` that holds most of the terms, and how many. */
-export function bestParagraph(text: string, terms: string[]) {
+/**
+ * The paragraph of `text` that holds most of the terms, and how many. A term
+ * in the record's title counts for each of its paragraphs: a page found by
+ * its name answers with its first paragraph.
+ */
+export function bestParagraph(text: string, terms: string[], title = "") {
+  const named = title.toLowerCase();
   const stems = terms.map(stem);
   let best = { passage: "", score: 0, at: -1 };
   for (const block of text.split(/\n\s*\n|\n(?=\s*[-*] )/)) {
@@ -76,15 +81,19 @@ export function bestParagraph(text: string, terms: string[]) {
     let at = -1;
     for (const part of stems) {
       const found = lower.indexOf(part);
-      if (found < 0) continue;
+      if (found < 0) {
+        if (named.includes(part)) score++;
+        continue;
+      }
       score++;
       if (at < 0 || found < at) at = found;
     }
     if (score > best.score) best = { passage: paragraph, score, at };
   }
   if (!best.score) return best;
-  const { passage, at } = best;
+  const { passage } = best;
   if (passage.length <= passageChars) return best;
+  const at = Math.max(best.at, 0);
   const start = Math.max(0, Math.min(at - 80, passage.length - passageChars));
   const slice = passage.slice(start, start + passageChars - 2).trim();
   return {
@@ -301,7 +310,7 @@ export async function searchPassages(
   ];
   const found = texts.flatMap(({ text, at, ...rest }, order) => {
     if (!text?.trim()) return [];
-    const best = bestParagraph(text, terms);
+    const best = bestParagraph(text, terms, rest.title);
     const time = new Date(at).getTime();
     return best.score
       ? [
