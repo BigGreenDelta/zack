@@ -134,3 +134,31 @@ export async function transcript(
     await file.close();
   }
 }
+
+const metaScan = 1024 * 1024;
+/**
+ * Where a Codex session runs, from its transcript's first line
+ * (`session_meta`): "exec" for `codex exec`, whose last message is the
+ * run's output. The transcript format is not a stable interface, so an
+ * unreadable first line counts as unknown.
+ */
+export async function transcriptSource(path: string | undefined) {
+  if (!path || !(await stat(path).catch(() => null))?.isFile()) return;
+  const file = await open(path, "r");
+  try {
+    const bytes = Buffer.alloc(metaScan);
+    const { bytesRead } = await file.read(bytes, 0, metaScan, 0);
+    const text = bytes.subarray(0, bytesRead).toString("utf8");
+    const end = text.indexOf("\n");
+    if (end < 0) return;
+    const row = JSON.parse(text.slice(0, end)) as Row & {
+      payload?: { source?: unknown };
+    };
+    const source = row.type === "session_meta" ? row.payload?.source : null;
+    return typeof source === "string" ? source : undefined;
+  } catch {
+    return;
+  } finally {
+    await file.close();
+  }
+}
