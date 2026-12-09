@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useT } from "../i18n";
 import { errorText, op } from "../lib/api";
+import { copyTick, playSound } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
 import { toast } from "../ui/Toast";
@@ -47,6 +48,7 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
         ? reply.value
         : null;
     } catch (error) {
+      playSound("error");
       toast.error(errorText(error));
       return null;
     } finally {
@@ -58,9 +60,11 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
     if (text === null) return;
     try {
       await navigator.clipboard.writeText(text);
+      copyTick();
       setCopied(true);
       toast(t("webKeys.keyCopied", { name }));
     } catch {
+      playSound("error");
       toast.error(t("webKeys.kopierenGingNichtZeig"));
     }
   };

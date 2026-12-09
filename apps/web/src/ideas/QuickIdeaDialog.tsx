@@ -163,6 +163,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
         <Button
           variant="primary"
           type="submit"
+          data-sound="press"
           disabled={!title.trim() || busy}
         >
           {t("webIdeas.festhalten")}

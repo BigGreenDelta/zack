@@ -4,6 +4,7 @@ import { formatDayMonth } from "@zack/i18n";
 import { type FormEvent, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
+import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -143,9 +144,14 @@ function InvitationLine({ invitation }: { invitation: Invitation }) {
             resend.mutate(
               { email },
               {
-                onSuccess: () =>
-                  toast.success(t("webAccess.inviteResent", { email })),
-                onError: (error) => toast.error(errorText(error, language)),
+                onSuccess: () => {
+                  playSound("success");
+                  toast.success(t("webAccess.inviteResent", { email }));
+                },
+                onError: (error) => {
+                  playSound("error");
+                  toast.error(errorText(error, language));
+                },
               },
             )
           }
@@ -159,9 +165,14 @@ function InvitationLine({ invitation }: { invitation: Invitation }) {
             withdraw.mutate(
               { email },
               {
-                onSuccess: () =>
-                  toast.success(t("webAccess.inviteWithdrawn", { email })),
-                onError: (error) => toast.error(errorText(error, language)),
+                onSuccess: () => {
+                  playSound("success");
+                  toast.success(t("webAccess.inviteWithdrawn", { email }));
+                },
+                onError: (error) => {
+                  playSound("error");
+                  toast.error(errorText(error, language));
+                },
               },
             )
           }
@@ -204,10 +215,14 @@ function InviteForm({
       },
       {
         onSuccess: (invitation) => {
+          playSound("success");
           toast.success(t("webAccess.inviteSent", { email: invitation.email }));
           close();
         },
-        onError: (failure) => setError(errorText(failure, uiLanguage)),
+        onError: (failure) => {
+          playSound("error");
+          setError(errorText(failure, uiLanguage));
+        },
       },
     );
   }

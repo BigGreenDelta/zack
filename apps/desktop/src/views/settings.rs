@@ -104,6 +104,7 @@ impl State {
             return false;
         }
         self.preferences = next;
+        self.sound_engine.sync_gate(next.sounds, self.focused);
         self.notifications_enabled
             .store(next.notifications, Ordering::Relaxed);
         if let Some(settings) = &mut self.settings {
@@ -112,14 +113,18 @@ impl State {
         true
     }
 
-    pub fn play_feedback(&self, sound: Sound) {
-        let enabled = match sound {
-            Sound::Completion => self.preferences.completion_sound,
-            Sound::Copy => self.preferences.copy_sound,
-        };
-        if enabled && self.mock.is_none() {
-            sound.play();
-        }
+    pub fn play_feedback(&mut self, sound: Sound) -> bool {
+        self.sound_engine.play(
+            sound,
+            self.preferences.sounds,
+            self.focused,
+            self.mock.is_some(),
+        )
+    }
+
+    pub fn play_user_sound(&mut self, sound: Sound) -> bool {
+        self.sound_engine.note_interaction();
+        self.play_feedback(sound)
     }
 
     fn notification_job(
@@ -197,6 +202,19 @@ impl State {
 }
 
 pub(super) fn toggle(
+    key: &str,
+    name: &str,
+    hint: &str,
+    on: bool,
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    toggle_raw(key, name, hint, on, move |state, tx| {
+        state.play_user_sound(Sound::Toggle);
+        action(state, tx);
+    })
+}
+
+fn toggle_raw(
     key: &str,
     name: &str,
     hint: &str,
@@ -411,34 +429,19 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Töne auf diesem Gerät", EYEBROW, text_2()))
-                .child(toggle(
-                    "complete-sound",
-                    "Ton beim Erledigen",
-                    "Ein leiser Klick, wenn du eine Aufgabe abhakst.",
-                    state.preferences.completion_sound,
+                .child(label(messages::settings_sounds(), EYEBROW, text_2()))
+                .child(toggle_raw(
+                    "ui-sounds",
+                    messages::sounds_interface(),
+                    messages::sounds_interface_hint(),
+                    state.preferences.sounds,
                     |s, _| {
                         let next = Preferences {
-                            completion_sound: !s.preferences.completion_sound,
+                            sounds: !s.preferences.sounds,
                             ..s.preferences
                         };
-                        if s.update_prefs(next) {
-                            s.play_feedback(Sound::Completion);
-                        }
-                    },
-                ))
-                .child(toggle(
-                    "copy-sound",
-                    "Ton beim Prompt kopieren",
-                    "Der kurze Klick auf der Agents-Seite.",
-                    state.preferences.copy_sound,
-                    |s, _| {
-                        let next = Preferences {
-                            copy_sound: !s.preferences.copy_sound,
-                            ..s.preferences
-                        };
-                        if s.update_prefs(next) {
-                            s.play_feedback(Sound::Copy);
+                        if s.update_prefs(next) && next.sounds {
+                            s.play_user_sound(Sound::Toggle);
                         }
                     },
                 )),
