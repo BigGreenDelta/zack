@@ -23,14 +23,123 @@ export const isPersonal = (b: Pick<Bundle, "name" | "ownerId">) =>
 /** A personal bundle is its person's: others see neither it nor its names. */
 export const visibleBundle = (ctx: RunContext, b: Bundle) =>
   !isPersonal(b) || b.ownerId === personOf(ctx.actor);
+/**
+ * One bundle is one collection, usually one project's environment. A name
+ * is unique within its collection, so the same DATABASE_URL can live in
+ * several. A collection appears in references as its name, or as
+ * `personal` for your own personal one.
+ */
+export const collectionOf = (b: Pick<Bundle, "name" | "ownerId">) =>
+  isPersonal(b) ? "personal" : b.name;
+/** The reference that names exactly one key: `praxis/DATABASE_URL`. */
+export const keyRef = (b: Pick<Bundle, "name" | "ownerId">, name: string) =>
+  `${collectionOf(b)}/${name}`;
+/** "a, b and c" (or "a, b or c") for refusals that name collections. */
+export const series = (items: string[], last = "and") =>
+  items.length < 2
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} ${last} ${items.at(-1)}`;
+/** `praxis/DATABASE_URL` → collection and name; `DATABASE_URL` → name only. */
+export function splitRef(ref: string) {
+  const at = ref.indexOf("/");
+  return at < 0
+    ? { collection: undefined, name: ref }
+    : { collection: ref.slice(0, at), name: ref.slice(at + 1) };
+}
+/** A collection reference matches its name, or `personal` for your own. */
+export const isCollection = (b: Bundle, collection: string) =>
+  collection === "personal" ? isPersonal(b) : b.name === collection;
+/**
+ * `personal` is each person's own collection: no shared one takes the word
+ * or the stored form of someone's own, `personal-<person id>`.
+ */
+export const reservedName = (name: string) =>
+  name === "personal" ||
+  /^personal-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+    name,
+  );
+/** The refusal for a bare name that two granted collections have. */
+export function grantedIn(name: string, collections: string[]) {
+  const all = [...new Set(collections)].sort();
+  return `${name} is granted in ${series(all)}. Name one: ${series(
+    all.map((c) => `${c}/${name}`),
+    "or",
+  )}.`;
+}
+/**
+ * What a reference means, decided from the collections the caller can see,
+ * archived ones included, the same way for request, approval and pickup:
+ * - `praxis/NAME` (or `praxis/alias`) is one key of that collection;
+ * - a bare collection name is the whole collection, and it wins over an
+ *   alias of the same spelling. An archived collection keeps its name, so
+ *   a reference to it is refused rather than passed to an alias;
+ * - a bare NAME or alias is the one collection that has it. With `granted`
+ *   (pickup), a name several collections have is narrowed to the one that
+ *   granted it; otherwise the refusal names every collection that has it.
+ */
+export function resolveRef(
+  catalog: Bundle[],
+  ref: string,
+  granted?: (bundle: Bundle, name: string) => boolean,
+) {
+  const { collection, name } = splitRef(ref);
+  const open = (b: Bundle) => {
+    if (b.archivedAt)
+      conflict(
+        `${collectionOf(b)} is archived. Ask its owner, or name another collection's key as collection/NAME.`,
+      );
+    return b;
+  };
+  if (collection !== undefined) {
+    const b = catalog.find((c) => isCollection(c, collection));
+    if (!b)
+      validation(
+        `Collection ${collection} not found. See the collections with key.list.`,
+      );
+    open(b);
+    const key = b.variables.includes(name) ? name : b.aliases[name];
+    if (!name || !key) validation(`${collection} has no key ${name}.`);
+    return { bundle: b, names: [key], whole: false };
+  }
+  const whole = catalog.find((b) => isCollection(b, ref));
+  if (whole)
+    return { bundle: open(whole), names: whole.variables, whole: true };
+  const keyIn = (b: Bundle) =>
+    b.variables.includes(name)
+      ? name
+      : Object.hasOwn(b.aliases, name)
+        ? b.aliases[name]
+        : undefined;
+  let hits = catalog.filter((b) => !b.archivedAt && keyIn(b));
+  if (hits.length > 1 && granted) {
+    const usable = hits.filter((b) => granted(b, keyIn(b) as string));
+    if (usable.length > 1)
+      validation(grantedIn(name, usable.map(collectionOf)));
+    if (usable.length === 1) hits = usable;
+  }
+  if (hits.length > 1)
+    validation(
+      `${name} is in ${series(hits.map(collectionOf))}. Name one: ${series(
+        hits.map((b) => keyRef(b, name)),
+        "or",
+      )}.`,
+    );
+  const b = hits[0];
+  if (!b) validation(`Unknown key ${name}. See the collections with key.list.`);
+  return { bundle: b, names: [keyIn(b) as string], whole: false };
+}
 
+/** A collection's stored name: `personal` is the caller's own. */
+export function storedName(ctx: RunContext, name: string) {
+  const person = personOf(ctx.actor);
+  return name === "personal" && person ? personalName(person) : name;
+}
 export async function bundleByName(
   ctx: RunContext,
   name: string,
   owned = false,
 ) {
-  const person = personOf(ctx.actor);
-  const wanted = name === "personal" && person ? personalName(person) : name;
+  const wanted = storedName(ctx, name);
   const row = await ctx.db.query.keyBundle.findFirst({
     where: eq(keyBundle.name, wanted),
   });
@@ -92,6 +201,10 @@ const create = defineOp({
     if (ctx.actor.kind !== "human") forbidden("Only people can own bundles.");
     requestText(JSON.stringify(data));
     requestText(bundle);
+    if (reservedName(bundle))
+      validation(
+        `${bundle} is reserved for each person's own collection. Name a shared collection after its project, like praxis.`,
+      );
     validateAliases(data.aliases, data.variables);
     return ctx.audit.insert("key_bundle", {
       ...data,
@@ -147,7 +260,8 @@ const archive = defineOp({
 const list = defineOp({
   name: "key.list",
   kind: "read",
-  summary: "List bundle metadata, owners and standing access.",
+  summary:
+    "List collections (one per project; personal is yours): keys, owners, standing access.",
   input: z.strictObject({ archived: z.boolean().default(false) }),
   async handler(ctx, { archived }) {
     const rows = await ctx.db
@@ -164,6 +278,7 @@ const list = defineOp({
       people.find((p) => p.id === id)?.handle ?? "removed person";
     return visible.map(({ standing, groups: ids, rules: _rules, ...b }) => ({
       ...b,
+      collection: collectionOf(b),
       personal: isPersonal(b),
       owner: handle(b.ownerId),
       // Who has standing access, in words; agents still ask every time.
@@ -389,7 +504,7 @@ const revoke = defineOp({
           ...leases.flatMap((l) => l.fetched),
           ...reveals.flatMap((r) => r.names),
         ]),
-      ],
+      ].map((n) => keyRef(bundle, n)),
       rotationUrl: bundle.rotationUrl,
     };
   },
