@@ -2118,31 +2118,40 @@ fn past_invoices(state: &State) -> El {
 
 pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -> El {
     let word = if conf.ids.len() == 1 { "Leistung" } else { "Leistungen" };
+    // Hours and amount as Zack figures exactly these entries; nothing is added up here.
+    let (summary, note) = match &conf.draft {
+        Some(Ok(draft)) => (
+            format!(
+                "{}: {} {word} · {} Std. · {} · Rechnung {}",
+                conf.client,
+                conf.ids.len(),
+                format_decimal_hours(draft.totals.rounded_seconds),
+                format_money(draft.totals.amount_cents, Some(&draft.currency).filter(|c| !c.is_empty()).map(String::as_str)),
+                conf.r#ref
+            ),
+            "Betrag netto, wie Zack ihn für genau diese Einträge rechnet.".to_string(),
+        ),
+        Some(Err(e)) => (
+            format!("{}: {} {word} · Rechnung {}", conf.client, conf.ids.len(), conf.r#ref),
+            e.message.clone(),
+        ),
+        None => (
+            format!(
+                "{}: {} {word} · {} Std. · Rechnung {}",
+                conf.client,
+                conf.ids.len(),
+                format_decimal_hours(conf.rounded_seconds),
+                conf.r#ref
+            ),
+            "Zack rechnet den Betrag für diese Auswahl …".to_string(),
+        ),
+    };
+    let ready = matches!(conf.draft, Some(Ok(_)));
     let body = col()
         .w_full()
         .gap(12.0)
-        .child(
-            label(
-                format!(
-                    "{}: {} {word} · {} Std. · Rechnung {}",
-                    conf.client,
-                    conf.ids.len(),
-                    format_decimal_hours(conf.rounded_seconds),
-                    conf.r#ref
-                ),
-                BODY,
-                text_1(),
-            )
-            .wrap(),
-        )
-        .child(
-            label(
-                "Den Betrag rechnet Zack beim Markieren; er steht danach unter „Abgerechnete Zeiten“.",
-                META,
-                text_3(),
-            )
-            .wrap(),
-        )
+        .child(label(summary, BODY, text_1()).wrap().key("inv-confirm-summary"))
+        .child(label(note, META, text_3()).wrap())
         .children(
             state
                 .time
@@ -2169,7 +2178,7 @@ pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -
                         220.0,
                         State::time_billing_confirm_mark,
                     )
-                    .disabled(state.pending.is_some()),
+                    .disabled(state.pending.is_some() || !ready),
                 ),
         );
     modal_shell(
