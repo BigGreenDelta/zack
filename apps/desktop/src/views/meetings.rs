@@ -18,7 +18,7 @@ use crate::{
     Submitted,
     api::{
         Edit, Loaded, Outcome, Page, Result,
-        meetings::{self, Meeting, MeetingEdit, MeetingTask, MeetingsData, MeetingsPage, Platform, Proposal, Row, Status, Wording},
+        meetings::{self, PlatformHealth, provider_problem, Meeting, MeetingEdit, MeetingTask, MeetingsData, MeetingsPage, Platform, Proposal, Row, Status, Wording},
     },
     requests::Secret,
 };
@@ -664,8 +664,11 @@ fn list_page(state: &State) -> El {
 }
 
 fn sentence(platform: &Platform) -> String {
+    if let Some(health) = platform.health.as_ref().and_then(PlatformHealth::text) {
+        return health;
+    }
     if let Some(problem) = &platform.problem {
-        return problem.clone();
+        return provider_problem(problem);
     }
     if !platform.connected {
         return messages::desktop_meetings_disconnected().into();
@@ -677,13 +680,14 @@ fn sentence(platform: &Platform) -> String {
 }
 
 fn platform_head(platform: &Platform) -> El {
-    let dot = if platform.problem.is_some() { bernstein() } else if platform.connected { minze() } else { fill_2() };
+    let warning = platform.health.is_some() || platform.problem.is_some();
+    let dot = if warning { bernstein() } else if platform.connected { minze() } else { fill_2() };
     row().w_full().gap(12.0)
         .child(el().size(10.0, 10.0).mt(6.0).radius(5.0).fill(dot))
         .child(col().grow(1.0).min_w(0.0).gap(2.0)
             .child(label(provider_name(&platform.provider), STRONG, text_1()))
-            .child(label(sentence(platform), META, if platform.problem.is_some() { bernstein() } else { text_2() }).wrap())
-            .children(platform.account.as_ref().map(|a| label(format!("Admin: {a}"), META, text_3()))))
+            .child(label(sentence(platform), META, if warning { bernstein() } else { text_2() }).wrap())
+            .children(platform.account.as_ref().map(|a| label(messages::desktop_meetings_admin_account(a), META, text_3()))))
 }
 
 fn google_tile(state: &State, platform: &Platform, owner: bool) -> El {
@@ -809,7 +813,7 @@ fn model(status: &Status) -> El {
         messages::desktop_meetings_ai(),
         Some(messages::desktop_meetings_ai_hint()),
         card(col().gap(6.0)
-            .child(label(model.problem.as_deref().unwrap_or(messages::desktop_meetings_analysis_ready()), BODY,
+            .child(label(model.problem.as_deref().map(crate::api::agents::localize_ai_problem).unwrap_or(messages::desktop_meetings_analysis_ready()), BODY,
                 if model.problem.is_some() { bernstein() } else { text_1() }).wrap())
             .child(label(messages::desktop_meetings_jobs(jobs.join(", "), waiting), META, text_2()).wrap())),
     )

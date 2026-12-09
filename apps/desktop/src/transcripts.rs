@@ -23,6 +23,7 @@ pub struct Source {
     pub title: String,
     pub status: String,
     pub error: Option<String>,
+    pub voice_failure: Option<String>,
     pub occurred_at: String,
     pub drafts: Drafts,
     pub created_by: Option<String>,
@@ -139,7 +140,12 @@ impl Source {
     }
 
     pub fn reason(&self, owner: bool) -> &str {
-        match self.error.as_deref() {
+        let error = match self.voice_failure.as_deref() {
+            Some("transcription_failed") => Some(messages::server_errors_voice_failed()),
+            Some("summary_failed") => Some(messages::server_errors_voice_summary_failed()),
+            code => code.and_then(crate::api::agents::ai_problem_label),
+        };
+        match error.or(self.error.as_deref()) {
             Some(error) if !owner && error.contains("ANTHROPIC_API_KEY") => {
                 messages::desktop_capture_missing_ai()
             }

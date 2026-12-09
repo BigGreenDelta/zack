@@ -507,28 +507,28 @@ pub fn delivery(state: &State, agent: &str) -> Option<El> {
 
 fn ai_tier_label(tier: &AiTier) -> &str {
     match tier.tier.as_str() {
-        "fast" => messages::desktop_runner_ai_tier_fast(),
-        "balanced" => messages::desktop_runner_ai_tier_balanced(),
-        "deep" => messages::desktop_runner_ai_tier_deep(),
+        "fast" => messages::server_ai_tier_fast(),
+        "balanced" => messages::server_ai_tier_balanced(),
+        "deep" => messages::server_ai_tier_deep(),
         _ => &tier.label,
     }
 }
 
 fn ai_job_label(job: &AiJob) -> &str {
     match job.job.as_str() {
-        "source.extract" => messages::desktop_runner_ai_job_source_extract(),
-        "source.voice" => messages::desktop_runner_ai_job_source_voice(),
-        "agent.chat" => messages::desktop_runner_ai_job_agent_chat(),
-        "agent.authorize" => messages::desktop_runner_ai_job_agent_authorize(),
-        "memory.stand" => messages::desktop_runner_ai_job_memory_stand(),
-        "memory.merge" => messages::desktop_runner_ai_job_memory_merge(),
-        "memory.check" => messages::desktop_runner_ai_job_memory_check(),
-        "memory.playbook" => messages::desktop_runner_ai_job_memory_playbook(),
-        "memory.intake" => messages::desktop_runner_ai_job_memory_intake(),
-        "meeting.summary" => messages::desktop_runner_ai_job_meeting_summary(),
-        "meeting.extract" => messages::desktop_runner_ai_job_meeting_extract(),
-        "meeting.match" => messages::desktop_runner_ai_job_meeting_match(),
-        "meeting.briefing" => messages::desktop_runner_ai_job_meeting_briefing(),
+        "source.extract" => messages::server_ai_job_source_extract(),
+        "source.voice" => messages::server_ai_job_source_voice(),
+        "agent.chat" => messages::server_ai_job_agent_chat(),
+        "agent.authorize" => messages::server_ai_job_agent_authorize(),
+        "memory.stand" => messages::server_ai_job_memory_stand(),
+        "memory.merge" => messages::server_ai_job_memory_merge(),
+        "memory.check" => messages::server_ai_job_memory_check(),
+        "memory.playbook" => messages::server_ai_job_memory_playbook(),
+        "memory.intake" => messages::server_ai_job_memory_intake(),
+        "meeting.summary" => messages::server_ai_job_meeting_summary(),
+        "meeting.extract" => messages::server_ai_job_meeting_extract(),
+        "meeting.match" => messages::server_ai_job_meeting_match(),
+        "meeting.briefing" => messages::server_ai_job_meeting_briefing(),
         _ => &job.label,
     }
 }
@@ -629,7 +629,7 @@ pub fn background_ai(state: &State) -> Option<El> {
                         .child(label(messages::desktop_runner_this_month(), BODY, text_2())),
                 )
                 .child(bar)
-                .children(ai.problem.as_ref().map(|problem| label(problem, META, glut()).wrap().role("status")))
+                .children(ai.problem_text().map(|problem| label(problem, META, glut()).wrap().role("status")))
                 .child(tiers)
                 .child(jobs)
                 .child(budget),

@@ -324,10 +324,47 @@ pub struct AiSettings {
     #[serde(default)]
     pub state: String,
     pub problem: Option<String>,
+    pub problem_code: Option<String>,
     #[serde(default)]
     pub tiers: Vec<AiTier>,
     #[serde(default)]
     pub jobs: Vec<AiJob>,
+}
+
+impl AiSettings {
+    pub fn problem_text(&self) -> Option<&str> {
+        self.problem_code
+            .as_deref()
+            .and_then(ai_problem_label)
+            .or_else(|| self.problem.as_deref().map(localize_ai_problem))
+    }
+}
+
+type AiProblemCopy = fn(crate::i18n::Lang) -> &'static str;
+
+const AI_PROBLEMS: &[(&str, AiProblemCopy)] = &[
+    ("budget", messages::server_errors_ai_budget_in),
+    ("no_key", messages::server_errors_ai_no_key_in),
+    ("invalid_key", messages::server_errors_ai_invalid_key_in),
+    ("no_credit", messages::server_errors_ai_no_credit_in),
+    ("outage", messages::server_errors_ai_outage_in),
+    ("no_model", messages::server_errors_ai_no_model_in),
+    ("refused", messages::server_errors_ai_refused_in),
+    ("invalid_output", messages::server_errors_ai_invalid_output_in),
+    ("failed", messages::server_errors_ai_failed_in),
+];
+
+pub fn ai_problem_label(code: &str) -> Option<&'static str> {
+    AI_PROBLEMS.iter().find(|(id, _)| *id == code)
+        .map(|(_, copy)| copy(crate::i18n::lang()))
+}
+
+/// Older observations and the meeting model expose the diagnostic instead of a code.
+pub fn localize_ai_problem(problem: &str) -> &str {
+    use crate::i18n::Lang;
+    AI_PROBLEMS.iter()
+        .find(|(_, copy)| problem == copy(Lang::De) || problem == copy(Lang::En))
+        .map_or(problem, |(_, copy)| copy(crate::i18n::lang()))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

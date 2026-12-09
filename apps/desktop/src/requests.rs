@@ -6,10 +6,11 @@
 //! and fields decode, and a request this version cannot read leaves a card that can still be
 //! cleared. The German text matches the web's `apps/web/src/inbox/cards/request.card.tsx`.
 
-use crate::i18n::messages;
+use crate::i18n::{Lang, messages};
 use crate::api::{InboxItem, InboxKind, Snapshot};
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -34,10 +35,21 @@ pub struct Question {
     pub recommended: String,
     pub reason: String,
     pub fallback: String,
+    #[serde(rename = "generatedCopy")]
+    pub generated_copy: Option<RequestCopy>,
     /// Several of the options may be chosen; the server then takes only `selections`.
     pub multiple: bool,
     /// Taken back by the asker (`request.stop` with a reason): a notice, nothing to answer.
     pub withdrawal: Option<Withdrawal>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RequestCopy {
+    activity: Option<String>,
+    fallback: Option<String>,
+    blocker: Option<String>,
+    answer: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -248,6 +260,83 @@ pub enum Form {
 }
 
 impl Request {
+    pub fn question_text(&self, language: Lang) -> &str {
+        if self.recovery_run_id.is_some() {
+            messages::server_inbox_recovery_question_in(language)
+        } else {
+            &self.question.question
+        }
+    }
+
+    pub fn activity_text(&self) -> &str {
+        let copy = self.question.generated_copy.as_ref();
+        match copy.and_then(|copy| copy.activity.as_deref()) {
+            Some("promptActivity") => messages::server_inbox_prompt_activity(),
+            Some("approvalActivity") => messages::server_inbox_approval_activity(),
+            Some("actionActivity") => messages::server_inbox_action_activity(),
+            Some("clarifyActivity") => messages::server_inbox_clarify_activity(),
+            _ => &self.question.activity,
+        }
+    }
+
+    pub fn fallback_text(&self) -> &str {
+        let copy = self.question.generated_copy.as_ref();
+        match copy.and_then(|copy| copy.fallback.as_deref()) {
+            Some("recoveryFallback") => messages::server_inbox_recovery_fallback(),
+            Some("promptFallback") => messages::server_inbox_prompt_fallback(),
+            Some("handoffFallback") => messages::server_inbox_handoff_fallback(),
+            Some("approvalFallback") => messages::server_inbox_approval_fallback(),
+            Some("actionFallback") => messages::server_inbox_action_fallback(),
+            Some("clarifyFallback") => messages::server_inbox_clarify_fallback(),
+            _ => &self.question.fallback,
+        }
+    }
+
+    pub fn blocker_text(&self) -> Cow<'_, str> {
+        let copy = self.question.generated_copy.as_ref();
+        match copy.and_then(|copy| copy.blocker.as_deref()) {
+            Some("recoveryBlocker") => messages::server_inbox_recovery_blocker().into(),
+            Some("handoffDeadlineExpired") => messages::server_inbox_handoff_deadline_expired().into(),
+            Some("handoffNoAgent") => {
+                let capability = self.handoff.as_ref().and_then(|handoff| handoff.capability.as_deref()).unwrap_or_default();
+                messages::server_inbox_handoff_no_agent(capability).into()
+            }
+            Some("handoffAgentOffline") => messages::server_inbox_handoff_agent_offline().into(),
+            Some("handoffAgentCanTakeOver") => messages::server_inbox_handoff_agent_can_take_over().into(),
+            Some("handoffWaitingAgent") => messages::server_inbox_handoff_waiting_agent().into(),
+            Some("handoffReturned") => messages::server_inbox_handoff_returned(self.answer_text().unwrap_or_default()).into(),
+            _ => self.question.blocker.as_str().into(),
+        }
+    }
+
+    pub fn answer_text(&self) -> Option<&str> {
+        self.answer_text_in(crate::i18n::lang())
+    }
+
+    fn answer_text_in(&self, language: Lang) -> Option<&str> {
+        let copy = self.question.generated_copy.as_ref();
+        match copy.and_then(|copy| copy.answer.as_deref()) {
+            Some("handoffDenied") => Some(messages::server_inbox_handoff_denied_in(language)),
+            Some("handoffPrivateChannel") => Some(messages::server_inbox_handoff_private_channel_in(language)),
+            Some("handoffStopped") => Some(messages::server_inbox_handoff_stopped_in(language)),
+            Some("standingApprovalRemoved") => Some(messages::server_inbox_standing_approval_removed_in(language)),
+            Some("requestTaskTrashed") => Some(messages::server_inbox_request_task_trashed_in(language)),
+            _ => self.answer.as_deref(),
+        }
+    }
+
+    fn option_text<'a>(&self, option: &'a str, language: Lang) -> &'a str {
+        if self.recovery_run_id.is_some()
+            && [Lang::De, Lang::En].into_iter().any(|locale| {
+                option == messages::server_inbox_recovery_take_over_self_in(locale)
+            })
+        {
+            messages::server_inbox_recovery_take_over_self_in(language)
+        } else {
+            option
+        }
+    }
+
     pub fn form(&self) -> Form {
         if self.approval.is_some() {
             Form::Approval
@@ -351,7 +440,7 @@ pub fn why(request: &Request) -> String {
     }
     match request.form() {
         Form::Ask => {
-            let meanwhile = request.question.activity.trim();
+            let meanwhile = request.activity_text().trim();
             if meanwhile.is_empty() {
                 messages::desktop_requests_waiting(who)
             } else {
@@ -396,7 +485,7 @@ pub fn facts(request: &Request) -> Vec<(String, String)> {
 
 /// "Ohne Antwort bis 9.12., 18:00 · …": line two of three, what happens if nobody answers.
 pub fn until(request: &Request) -> Option<String> {
-    let fallback = request.question.fallback.trim();
+    let fallback = request.fallback_text().trim();
     match request.form() {
         Form::Approval if request.expired() => {
             Some(messages::desktop_requests_expired().into())
@@ -960,7 +1049,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                     // Multiple choice is answered with selections; this version picks one
                     // (ticking several is an open difference, see the README).
                     let reply = if q.multiple { Reply::Selections(vec![option.clone()]) } else { Reply::Text(option.clone()) };
-                    let mut choice = Choice::new(option, reply);
+                    let mut choice = Choice::new(request.option_text(option, crate::i18n::lang()), reply);
                     choice.recommended = *option == q.recommended;
                     choice.hint = choice.recommended.then_some(messages::desktop_requests_recommended());
                     choice.side = choice.recommended.then_some(Side::Right);
@@ -1109,11 +1198,12 @@ pub fn notification(item: &InboxItem, language: crate::i18n::Lang) -> (String, S
             Form::Prompt => messages::desktop_requests_session_waiting_for_you_in(language),
             Form::Ask => messages::desktop_requests_question_for_you_in(language),
         };
-        let body = if request.question.question.trim().is_empty() {
+        let question = request.question_text(language);
+        let body = if question.trim().is_empty() {
             request.approval.as_ref().and_then(|approval| approval.payload.as_ref())
                 .map(|payload| action_name(&payload.kind, language).to_owned()).unwrap_or_default()
         } else {
-            request.question.question.clone()
+            question.to_owned()
         };
         return (messages::desktop_requests_notification_title_in(language, title, request.who_in(language)), body);
     }
@@ -1123,6 +1213,27 @@ pub fn notification(item: &InboxItem, language: crate::i18n::Lang) -> (String, S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn generated_request_copy_preserves_untranslated_protocol_values() {
+        let option = messages::server_inbox_recovery_take_over_self_in(Lang::De);
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "recoveryRunId": "run-1",
+            "question": {
+                "question": "Server question",
+                "options": [option],
+                "generatedCopy": { "answer": "handoffDenied" }
+            },
+            "answer": "Server answer"
+        })).unwrap();
+        assert_eq!(request.question_text(Lang::En), messages::server_inbox_recovery_question_in(Lang::En));
+        assert_eq!(request.option_text(option, Lang::En), messages::server_inbox_recovery_take_over_self_in(Lang::En));
+        assert_eq!(request.answer_text_in(Lang::De), Some(messages::server_inbox_handoff_denied_in(Lang::De)));
+        assert_eq!(request.question.options, [option]);
+        assert_eq!(request.answer.as_deref(), Some("Server answer"));
+        let (choices, _) = choices(&request, "reader", &[], &[], false);
+        assert!(matches!(&choices[0].reply, Reply::Text(text) if text == option));
+    }
+
     #[test]
     fn notification_uses_the_recipient_language_and_preserves_the_question() {
         use crate::i18n::Lang;

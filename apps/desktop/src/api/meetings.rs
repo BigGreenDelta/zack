@@ -39,8 +39,70 @@ pub struct Platform {
     /// Google: the admin whose directory is read.
     pub account: Option<String>,
     pub problem: Option<String>,
+    pub health: Option<PlatformHealth>,
     pub last_meeting_at: Option<String>,
     pub meetings: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PlatformHealth {
+    provider: String,
+    #[serde(flatten)]
+    observation: HealthObservation,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum HealthObservation {
+    Empty { count: i64 },
+    NoneSinceConnect { days: i64 },
+    Quiet { days: i64, #[serde(rename = "usualDays")] usual_days: Option<i64> },
+    #[serde(other)]
+    Unknown,
+}
+
+impl PlatformHealth {
+    pub fn text(&self) -> Option<String> {
+        let path = match self.provider.as_str() {
+            "google" => messages::server_errors_meeting_auto_notes_google(),
+            "slack" => messages::server_errors_meeting_auto_notes_slack(),
+            _ => return None,
+        };
+        Some(match self.observation {
+            HealthObservation::Empty { count } => messages::server_errors_meeting_health_empty(count, path),
+            HealthObservation::NoneSinceConnect { days } => messages::server_errors_meeting_health_none_since_connect(days, path),
+            HealthObservation::Quiet { days, usual_days } => {
+                let rhythm = usual_days.map_or_else(
+                    || messages::server_errors_meeting_health_daily().to_owned(),
+                    messages::server_errors_meeting_health_every_days,
+                );
+                messages::server_errors_meeting_health_quiet(days, path, rhythm)
+            }
+            HealthObservation::Unknown => return None,
+        })
+    }
+}
+
+/// Older servers and provider errors without health codes still return a diagnostic.
+pub fn provider_problem(problem: &str) -> String {
+    use crate::i18n::Lang;
+    let known: &[fn(Lang) -> &'static str] = &[
+        messages::server_errors_google_delegation_in,
+        messages::server_errors_google_invalid_grant_in,
+        messages::server_errors_google_forbidden_in,
+        messages::server_errors_google_rate_limited_in,
+        messages::server_errors_google_unreachable_in,
+        messages::server_errors_meeting_slack_not_configured_short_in,
+    ];
+    if let Some(copy) = known.iter().find(|copy| problem == copy(Lang::De) || problem == copy(Lang::En)) {
+        return copy(crate::i18n::lang()).into();
+    }
+    // Both protocol languages include the HTTP status before the first full stop.
+    let status = ["Google responded with error ", "Google antwortet mit Fehler "].into_iter() // i18n-ignore: legacy diagnostics
+        .find_map(|prefix| problem.strip_prefix(prefix))
+        .and_then(|tail| tail.split_once('.'))
+        .and_then(|(status, _)| status.parse::<i64>().ok());
+    status.map_or_else(|| problem.to_owned(), messages::server_errors_google_status)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

@@ -192,15 +192,12 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
     }
     let id = request.id.clone();
     let mut tile_body = col().key(format!("handoff-{}", request.id)).w_full().gap(4.0)
-        .child(label(&request.question.question, STRONG, text_1()).wrap())
+        .child(label(request.question_text(crate::i18n::lang()), STRONG, text_1()).wrap())
         .child(label(meta, META, text_2()).wrap());
     if let Some(preset) = &request.autonomy {
-        let words = match preset.as_str() {
-            "self" => messages::desktop_handoffs_autonomy_self(),
-            "safe" => messages::desktop_handoffs_autonomy_safe(),
-            "approval" => messages::desktop_handoffs_autonomy_approval(),
-            other => other,
-        };
+        let words = crate::api::agents::AUTONOMY.iter()
+            .find(|(id, _)| *id == preset)
+            .map_or(preset.as_str(), |(_, caption)| caption());
         tile_body = tile_body.child(label(words, META, text_2()));
     }
     match request.handoff.as_ref() {
@@ -213,7 +210,7 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
     if let Some(w) = &request.question.withdrawal {
         tile_body = tile_body.child(label(messages::desktop_handoffs_withdrawn_by(&w.by, &w.reason), BODY, text_2()).wrap());
     }
-    if let Some(answer) = &request.answer {
+    if let Some(answer) = request.answer_text() {
         tile_body = tile_body.child(label(answer, BODY, text_2()).wrap());
     }
     if let Some(evidence) = &request.evidence {
