@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     api::{Status, Task},
@@ -86,9 +87,9 @@ pub fn table(state: &State, tasks: &[&Task]) -> El {
     if tasks.is_empty() {
         body = body.child(empty(
             if state.model.filter.active() {
-                "Nichts passt zu diesen Filtern."
+                messages::desktop_lists_filtered_empty()
             } else {
-                "Alles erledigt."
+                messages::desktop_lists_all_done()
             },
             "table-empty",
         ));
@@ -161,7 +162,7 @@ pub fn backlog_actions(task: &Task) -> El {
         .center_y()
         .child(round(
             &format!("backlog-today-{}", task.id),
-            "In Heute holen",
+            messages::desktop_lists_move_to_today(),
             &icons::TODAY,
             move |state, tx| {
                 state.task_status(today.clone(), Status::Todo, tx);
@@ -170,7 +171,7 @@ pub fn backlog_actions(task: &Task) -> El {
         .children(task.due_on.is_none().then(|| {
             round(
                 &format!("backlog-extend-{}", task.id),
-                "Verlängern",
+                messages::desktop_lists_extend(),
                 &icons::CLOCK,
                 move |state, tx| {
                     state.extend_task(extend.clone(), tx);
@@ -179,7 +180,7 @@ pub fn backlog_actions(task: &Task) -> El {
         }))
         .child(round(
             &format!("backlog-drop-{}", task.id),
-            "Weg damit",
+            messages::desktop_lists_dismiss(),
             &icons::TRASH,
             move |state, tx| {
                 state.task_status(trash.clone(), Status::Trash, tx);
@@ -195,7 +196,7 @@ pub fn trash(state: &State) -> El {
         .gap(8.0)
         .child(row().child(ghost(
             "toggle-trash",
-            "Papierkorb",
+            messages::labels_status_trash(),
             Some(&icons::TRASH),
             State::toggle_trash,
         )));
@@ -205,8 +206,8 @@ pub fn trash(state: &State) -> El {
     let tasks = match state.lists.trash.as_ref() {
         Some(Ok(tasks)) if !tasks.is_empty() => tasks,
         Some(Err(error)) => return column.child(label(error.one_line(), META, glut()).wrap()),
-        Some(Ok(_)) => return column.child(label("Der Papierkorb ist leer.", META, text_3())),
-        None => return column.child(label("Wird geladen …", META, text_3())),
+        Some(Ok(_)) => return column.child(label(messages::desktop_lists_trash_empty(), META, text_3())),
+        None => return column.child(label(messages::desktop_lists_loading(), META, text_3())),
     };
     let mut tasks: Vec<_> = tasks.iter().collect();
     tasks.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at));
@@ -231,7 +232,7 @@ pub fn trash(state: &State) -> El {
                 )
                 .child(ghost(
                     &format!("trash-restore-{num}"),
-                    "Zurückholen",
+                    messages::desktop_lists_restore(),
                     None,
                     move |state, tx| {
                         state.lists.restore = Some((record.clone(), TextEdit::default()));
@@ -254,8 +255,8 @@ pub fn trash(state: &State) -> El {
                         input(
                             reason,
                             "restore-reason",
-                            "Warum soll die Aufgabe zurück?",
-                            "Warum soll sie zurück?",
+                            messages::desktop_lists_restore_reason(),
+                            messages::desktop_lists_restore_prompt(),
                         )
                         .min_w(0.0)
                         .grow(1.0)
@@ -264,7 +265,7 @@ pub fn trash(state: &State) -> El {
                     )
                     .child(ghost(
                         "restore-cancel",
-                        "Abbrechen",
+                        messages::desktop_lists_cancel(),
                         None,
                         move |state, tx| {
                             state.lists.restore = None;
@@ -273,7 +274,7 @@ pub fn trash(state: &State) -> El {
                     ))
                     .child(ghost(
                         "restore-submit",
-                        "In den Backlog",
+                        messages::desktop_lists_move_to_backlog(),
                         None,
                         State::restore_task,
                     )),
@@ -313,14 +314,14 @@ pub fn board_done(state: &State) -> El {
         tile(
             row()
                 .key("board-done-drop")
-                .label("Erledigt")
+                .label(messages::labels_status_done())
                 .w_full()
                 .h(34.0)
                 .center()
                 .gap(8.0)
                 .radius(12.0)
                 .child(icon(&icons::CHECK, 14.0, text_2()))
-                .child(label("Erledigt", META_STRONG, text_2())),
+                .child(label(messages::labels_status_done(), META_STRONG, text_2())),
         ),
         state,
         Status::Done,
