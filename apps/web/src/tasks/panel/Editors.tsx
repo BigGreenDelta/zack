@@ -72,11 +72,17 @@ export function textFields(failed: (error: unknown) => void) {
   };
   const write = (field: Field, text: string) => {
     const at = generation;
+    const from = field.base;
     const done = field.save(text).then(
       () => {
         if (at !== generation) return false;
         const edited = pendingText(field.draft, text, field.multiline) !== null;
-        set(field, { base: text, edited, error: null, writing: undefined });
+        // A third value received meanwhile is newer than this answer: it stays,
+        // and a draft with nothing further typed follows it.
+        const newer = field.base !== from && field.base !== text;
+        const base = newer ? field.base : text;
+        const draft = newer && !edited ? base : field.draft;
+        set(field, { base, draft, edited, error: null, writing: undefined });
         return true;
       },
       (error: unknown) => {
