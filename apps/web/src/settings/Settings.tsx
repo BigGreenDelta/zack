@@ -15,8 +15,8 @@ import { IconChevron, IconLogout } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { Areas } from "./Areas";
 import { PushSettings } from "./PushSettings";
-import { type Prefs, setPref, usePrefs } from "./prefs";
-import { completeTick, copyTick } from "./sound";
+import { setPref, usePrefs } from "./prefs";
+import { playSound } from "./sound";
 import { Toggle } from "./Toggle";
 import { VersionLine } from "./VersionLine";
 
@@ -109,6 +109,7 @@ function SettingsForm({ close }: { close: () => void }) {
         previous ? { ...previous, ...next } : previous,
       );
       void client.invalidateQueries({ queryKey: opKey("actor.list") });
+      playSound("success");
       toast(t("settings.saved"));
     } catch (failure) {
       setError(errorText(failure));
@@ -117,10 +118,9 @@ function SettingsForm({ close }: { close: () => void }) {
     }
   };
 
-  const toggle = (key: keyof Prefs, value: boolean) => {
-    setPref(key, value);
-    if (key === "completeSound" && value) completeTick();
-    if (key === "muteCopyTick" && !value) copyTick();
+  const toggleSounds = (value: boolean) => {
+    setPref("sounds", value);
+    if (value) playSound("toggle");
   };
 
   return (
@@ -183,16 +183,11 @@ function SettingsForm({ close }: { close: () => void }) {
           {t("settings.sounds")}
         </h3>
         <Toggle
-          label={t("settings.soundDone")}
-          hint={t("settings.soundDoneHint")}
-          checked={prefs.completeSound}
-          onChange={(value) => toggle("completeSound", value)}
-        />
-        <Toggle
-          label={t("settings.soundCopy")}
-          hint={t("settings.soundCopyHint")}
-          checked={!prefs.muteCopyTick}
-          onChange={(value) => toggle("muteCopyTick", !value)}
+          label={t("sounds.interface")}
+          hint={t("sounds.interfaceHint")}
+          checked={prefs.sounds}
+          masterSound
+          onChange={toggleSounds}
         />
       </section>
 

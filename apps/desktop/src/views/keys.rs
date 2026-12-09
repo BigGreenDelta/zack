@@ -398,6 +398,7 @@ impl State {
                 if copy {
                     let copy = tx.copy_secret(secret.expose().to_string(), CLIPBOARD);
                     self.keys_copied(copy, tx);
+                    self.play_user_sound(crate::preferences::Sound::Copy);
                     self.notice(&format!("{name} kopiert."), false);
                 } else {
                     let mut text = secure().revealed(true);

@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { getDesktopRelease, useDesktopPlatform } from "../lib/desktop-release";
+import { copyTick } from "../settings/sound";
 import { Button, ButtonLink } from "../ui/Button";
 import { IconCheck, IconCopy, IconDownload } from "../ui/icons";
 
@@ -84,11 +85,13 @@ function InstallerCommand({
         variant="primary"
         size="lg"
         wide
+        data-sound="none"
         className="mt-3"
         icon={copied ? <IconCheck size={18} /> : <IconCopy size={18} />}
         onClick={async () => {
           try {
             await navigator.clipboard.writeText(command);
+            copyTick();
             setCopied(true);
           } catch {
             setCopied(false);

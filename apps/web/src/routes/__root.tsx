@@ -9,9 +9,11 @@ import {
   Scripts,
 } from "@tanstack/react-router";
 import { t } from "@zack/i18n";
+import { useEffect } from "react";
 import { LanguageProvider } from "../i18n";
 import { requestLanguage } from "../i18n/request";
 import { useKeyboardRoot } from "../keyboard/registry";
+import { bindUiSound } from "../settings/sound";
 import styles from "../styles.css?url";
 import { Toaster } from "../ui/Toast";
 import { TooltipProvider } from "../ui/Tooltip";
@@ -79,6 +81,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function Root() {
   useKeyboardRoot();
+  useEffect(() => bindUiSound(), []);
   const { language } = Route.useRouteContext();
   return (
     <html lang={language} suppressHydrationWarning>

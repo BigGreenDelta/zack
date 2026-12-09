@@ -8,6 +8,7 @@ export function Toggle({
   detail,
   disabled,
   busy,
+  masterSound,
   onChange,
   after,
 }: {
@@ -19,6 +20,8 @@ export function Toggle({
   after?: ReactNode;
   disabled?: boolean;
   busy?: boolean;
+  /** Marks the master sound switch so turning sound off stays silent. */
+  masterSound?: boolean;
   onChange: (value: boolean) => void;
 }) {
   const row = (
@@ -42,6 +45,8 @@ export function Toggle({
         checked={checked}
         disabled={disabled}
         aria-disabled={busy || disabled}
+        data-sound="toggle"
+        data-sound-master={masterSound ? "" : undefined}
         onChange={(event) => {
           if (!busy) onChange(event.target.checked);
         }}

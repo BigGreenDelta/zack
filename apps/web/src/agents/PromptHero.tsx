@@ -148,6 +148,7 @@ export function PromptHero() {
       variant="primary"
       size={compact ? "md" : "lg"}
       animateMetal
+      data-sound="none"
       disabled={busy}
       icon={copied ? <IconCheck /> : <IconCopy />}
       onClick={copy}

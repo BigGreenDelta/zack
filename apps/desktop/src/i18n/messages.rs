@@ -1030,3 +1030,7 @@ pub fn shell_sign_out_locally_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn shell_sign_out_locally() -> &'static str { shell_sign_out_locally_in(lang()) }
 pub fn shell_unread_in(l: Lang) -> &'static str { match l { Lang::En => "unread", Lang::De => "ungelesen" } }
 pub fn shell_unread() -> &'static str { shell_unread_in(lang()) }
+pub fn sounds_interface_in(l: Lang) -> &'static str { match l { Lang::En => "Interface sounds", Lang::De => "Bedientöne" } }
+pub fn sounds_interface() -> &'static str { sounds_interface_in(lang()) }
+pub fn sounds_interface_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Quiet clicks for primary actions, switches, tasks, Inbox and copying.", Lang::De => "Leise Klicks für Hauptaktionen, Schalter, Aufgaben, Inbox und Kopieren." } }
+pub fn sounds_interface_hint() -> &'static str { sounds_interface_hint_in(lang()) }

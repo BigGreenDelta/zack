@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Toaster as SonnerToaster, toast as sonner } from "sonner";
+import { playSound } from "../settings/sound";
 import { Kbd } from "./Kbd";
 import { usePhone } from "./media";
 
@@ -186,10 +187,14 @@ const wrappedToast = Object.assign(
     trackTransient(sonner(...args), args[1]),
   sonner,
   {
-    success: (...args: Parameters<typeof sonner.success>) =>
-      trackTransient(sonner.success(...args), args[1]),
-    error: (...args: Parameters<typeof sonner.error>) =>
-      trackTransient(sonner.error(...args), args[1]),
+    success: (...args: Parameters<typeof sonner.success>) => {
+      playSound("success");
+      return trackTransient(sonner.success(...args), args[1]);
+    },
+    error: (...args: Parameters<typeof sonner.error>) => {
+      playSound("error");
+      return trackTransient(sonner.error(...args), args[1]);
+    },
     info: (...args: Parameters<typeof sonner.info>) =>
       trackTransient(sonner.info(...args), args[1]),
     warning: (...args: Parameters<typeof sonner.warning>) =>

@@ -166,9 +166,10 @@ impl State {
                 let at = tx.clock() + 1.6;
                 s.agents.copied = Some(("copy-prompt".into(), at));
                 tx.wake_at_key(super::agents::COPY_WAKE, at);
-                s.play_feedback(crate::preferences::Sound::Copy);
+                s.play_user_sound(crate::preferences::Sound::Copy);
             } else {
                 s.error = Some("Kopieren nicht möglich. Versuch es noch einmal.".into());
+                s.play_user_sound(crate::preferences::Sound::Error);
             }
         });
         let expires = crate::api::parse_time(&paired.expires_at)

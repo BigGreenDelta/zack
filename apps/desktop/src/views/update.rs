@@ -38,6 +38,7 @@ pub fn version_line(state: &State) -> El {
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             tx.copy(copy.clone());
+            s.play_user_sound(crate::preferences::Sound::Copy);
             s.notice("Version kopiert.", false);
         })
         .child(label(&text, META, text_3()))

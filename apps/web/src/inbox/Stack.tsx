@@ -4,6 +4,7 @@ import { useShortcut } from "../keyboard/registry";
 import { ApiError } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
+import { playSound } from "../settings/sound";
 import { shellQueries, useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
 import { PickerCommand } from "../tasks/pickers";
@@ -241,6 +242,7 @@ export function Stack({
     if (pendingRef.current.has(card.key)) return;
     if (option.rows?.length && option.rows.length < card.items.length)
       return decidePart(card, option.rows, option.undo, run);
+    playSound("clear");
     if (option.swipe) leave(card, option.swipe, velocity);
     const rest = queueRef.current.filter((c) => c.key !== card.key);
     // If it ever comes back (undo, error), it comes back on top.
@@ -300,6 +302,7 @@ export function Stack({
     run: () => Promise<unknown>,
   ) => {
     const tag = {};
+    playSound("clear");
     cache(rows, "hide");
     setArmed(null);
     const write = actions.tagged(tag, run);

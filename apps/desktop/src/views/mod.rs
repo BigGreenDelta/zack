@@ -78,10 +78,12 @@ impl Look {
             && cx.window_backdrop().is_active()
             && state.focused
             && !reduced_transparency;
+        let reduced = cx.is_reduced_motion();
+        state.sound_engine.set_reduced_motion(reduced);
         Self {
             vibrancy: (crate::glass() && !reduced_transparency) || mica,
             blur: !cx.renderer_kind().is_cpu() && !reduced_transparency,
-            reduced: cx.is_reduced_motion(),
+            reduced,
         }
     }
 }
@@ -212,7 +214,10 @@ pub fn primary(state: &State, key: &str, caption: &str, width: f32, press: fn(&m
         .press_scale(0.965)
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 3.0, strom().alpha(0.8))
-        .on_press_tx(press)
+        .on_press_tx(move |state: &mut State, tx: &mut Tx| {
+            state.play_user_sound(crate::preferences::Sound::Press);
+            press(state, tx);
+        })
         .child(label(caption, STRONG, on_chrome()))
 }
 

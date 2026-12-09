@@ -492,6 +492,8 @@ export const en = (h: Helpers) => ({
   "shell.signOut": "Sign out",
   "shell.signOutLocally": "Sign out on this device only",
   "shell.unread": "unread",
+  "sounds.interface": "Interface sounds",
+  "sounds.interfaceHint": "Quiet clicks for primary actions, switches, tasks, Inbox and copying.",
 });
 
 export const de = (h: Helpers) => ({
@@ -985,4 +987,6 @@ export const de = (h: Helpers) => ({
   "shell.signOut": "Abmelden",
   "shell.signOutLocally": "Nur lokal abmelden",
   "shell.unread": "ungelesen",
+  "sounds.interface": "Bedientöne",
+  "sounds.interfaceHint": "Leise Klicks für Hauptaktionen, Schalter, Aufgaben, Inbox und Kopieren.",
 });

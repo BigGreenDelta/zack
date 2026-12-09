@@ -5,6 +5,7 @@ import {
 } from "@atlaskit/pragmatic-drag-and-drop/element/adapter";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
+import { playSound } from "../settings/sound";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
@@ -190,6 +191,7 @@ export function BoardView({ filter }: ViewProps) {
           const status = target?.status;
           const task = tasksRef.current.find((t) => t.num === source.data.num);
           if (task && isColumn(status)) {
+            if (task.status !== status) playSound("drop");
             setSelectedNum(task.num);
             moveRef.current(task, status);
           }

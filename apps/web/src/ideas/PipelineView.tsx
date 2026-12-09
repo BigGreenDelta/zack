@@ -6,6 +6,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useShortcut } from "../keyboard/registry";
+import { playSound } from "../settings/sound";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -98,6 +99,7 @@ export function PipelineView({
           const col = target?.column;
           const item = ideasRef.current.find((i) => i.num === source.data.num);
           if (item && isColumn(col)) {
+            if (columnFor(item.stage) !== col) playSound("drop");
             setSelectedNum(item.num);
             moveRef.current(item, col);
           }

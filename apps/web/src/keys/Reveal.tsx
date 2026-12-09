@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { errorText, op } from "../lib/api";
+import { copyTick } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
 import { toast } from "../ui/Toast";
@@ -56,6 +57,7 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
     if (text === null) return;
     try {
       await navigator.clipboard.writeText(text);
+      copyTick();
       setCopied(true);
       toast(`${name} kopiert.`);
     } catch {

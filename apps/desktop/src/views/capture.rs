@@ -32,6 +32,7 @@ pub fn drop_target(element: El) -> El {
         .on_drop_files(|state: &mut State, files, tx| {
             state.capture.hover = false;
             if let Some(path) = files.first() {
+                state.play_user_sound(crate::preferences::Sound::Drop);
                 state.source_file(path, tx);
             }
         })

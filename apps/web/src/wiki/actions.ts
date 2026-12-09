@@ -11,6 +11,7 @@ import {
   opQuery,
   opWithEvents,
 } from "../lib/api";
+import { copyTick } from "../settings/sound";
 import { toast } from "../ui/Toast";
 import { type DocItem, freeSlug, subtree, type TreeNode } from "./model";
 
@@ -74,6 +75,7 @@ export function pageUrl(slug: string) {
 export async function copyText(text: string, done: string) {
   try {
     await navigator.clipboard.writeText(text);
+    copyTick();
     toast(done);
   } catch {
     toast.error(
