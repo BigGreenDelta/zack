@@ -135,13 +135,13 @@ function builtIn(input: ManualInput) {
 
   const page = wiki ? "its page" : "its task or timeline";
   const judge: string[] = [
-    "- Look first, before you answer about the team's customers, projects or past decisions and before you create: Zack refuses an agent's near-duplicate and names it; if yours differs, repeat with `notDuplicateOf`.",
-    "- Work of more than a few minutes (code, documents, anything promised) has a task: find it or file your own before you start. A one-reply question needs none.",
-    "- When your work changes what a task says, update that task now: Stand, comment, or done with proof.",
-    `- Write back as you go: a decision, a correction, a fact about a customer, project or person, or how something works here, even learned in passing, goes to ${page} before you move on.`,
+    "- Look first, before answering about the team's customers, projects or past decisions and before creating: Zack refuses an agent's near-duplicate and names it; if yours differs, repeat with `notDuplicateOf`.",
+    "- Work of more than a few minutes (code, documents, promises) has a task: find it or file your own before you start. A one-reply question needs none.",
+    "- When your work changes a task, update it now: Stand, comment, or done with proof.",
+    `- Write back as you go: a decision, a correction, a fact about a customer, project or person, or how something works here, even learned in passing, goes to ${page} right away.`,
     "- Where what you have goes:",
     wiki
-      ? "  - a fact or someone's decision → its page. Its Stand: your person's pages you keep; others' you change with evidence someone else can open (`--source-ref Z-12`), else you propose."
+      ? "  - a fact or someone's decision → its page: your person's you keep, others' you change with evidence someone else can open (`--source-ref Z-12`), else propose."
       : `  - a fact or someone's decision → ${page}, naming who said it.`,
     "  - your person's commitment or request → a task with `--confirmed` (for them, you or their agents); nobody has to accept it.",
     "  - your own work → your own task, closed with proof.",
