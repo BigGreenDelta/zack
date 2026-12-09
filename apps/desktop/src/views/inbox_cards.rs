@@ -431,7 +431,7 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
 }
 
 /// Everything between a card's headline and its footer, by card type.
-pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool) -> El {
+pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool, room: Option<super::inbox::Room>) -> El {
     let mut content = col().w_full().gap(12.0);
     if item.is_burst() {
         return content.child(burst_body(state, item, interactive, open));
@@ -444,7 +444,7 @@ pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool) -> E
         return content;
     }
     if item.kind == InboxKind::MemoryDigest {
-        return content.child(digest_body(state, item, interactive));
+        return content.child(digest_body(state, item, interactive, open, room));
     }
     if let Some(change) = item.doc_change() {
         return content.child(doc_change_body(&item.id, &change, true));
@@ -630,7 +630,7 @@ pub fn key_body(state: &State, item: &InboxItem, interactive: bool) -> Option<El
 /// opened where it is decided. A nightly correction shows passage, replacement and quote in full,
 /// and only it is taken over here; the hints (tasks that look alike, a statement no source
 /// backs) ask nothing.
-fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
+fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, room: Option<super::inbox::Room>) -> El {
     let mut body = col().key("digest-lines").w_full().gap(6.0);
     let Some(digest) = &item.digest else { return body };
     if digest.lines.is_empty()
@@ -638,7 +638,18 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
     {
         return body.child(label(summary, BODY, text_2()).w_full().wrap());
     }
-    for line in &digest.lines {
+    // How far down the card's content a line starts: the title, then each line before it.
+    let mut above = TITLE_HEIGHT;
+    let width = room.map_or(0.0, |room| room.line_width);
+    // The opened card shows the correction "Ansehen" was pressed on first.
+    let mut ordered: Vec<&crate::api::DigestLine> = digest.lines.iter().collect();
+    if open && let Some(first) = state.inbox_ui.look_at.as_deref() {
+        ordered.sort_by_key(|line| line.id != first);
+    }
+    for line in ordered {
+        let starts = above;
+        above += line_height(line, width) + 6.0;
+        let above = starts;
         if line.kind == "more" {
             // "Und n weitere Punkte – sie kommen in den nächsten Tagen.": the wiki holds them.
             body = body.child(
@@ -670,6 +681,23 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
         if let Some(correction) = &line.correction {
             text = text.child(correction_block(&line.id, correction));
         }
+        // On the stack a correction is taken over beside its text only when the whole of it fits
+        // in what the card shows at once; otherwise in the opened card, under the quote.
+        // Visible from its first word to its last without scrolling: the card's title and the lines
+        // above it count too.
+        let whole = |line: &crate::api::DigestLine| {
+            room.is_some_and(|room| above + correction_height(line, room.line_width) <= room.height)
+        };
+        let busy = state.pending.is_some();
+        if interactive && open && !line.resolved && line.correction.is_some() {
+            let (row_id, settle) = (item.id.clone(), line.clone());
+            text = text.child(row().w_full().pt(6.0).child(
+                super::ghost(&format!("digest-settle-{}", line.id), "Übernehmen", None, move |s, tx| {
+                    s.submit(crate::api::Edit::DigestLine { row: row_id.clone(), line: settle.clone() }, crate::Submitted::None, tx);
+                })
+                .disabled(busy),
+            ));
+        }
         let mut entry = row().key(format!("digest-line-{}", line.id)).w_full().min_h(40.0).gap(10.0)
             .child(super::lists::capsule(badge, tone).mt(4.0))
             .child(text);
@@ -684,7 +712,6 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
             };
             entry = entry.child(row().gap(4.0).center_y().child(icon(&icons::CHECK, 13.0, strom())).child(label(done, META_STRONG, strom())));
         } else if interactive {
-            let busy = state.pending.is_some();
             let settle = |caption: &str| {
                 let (row_id, settle) = (item.id.clone(), line.clone());
                 super::ghost(&format!("digest-settle-{}", line.id), caption, None, move |s, tx| {
@@ -696,8 +723,16 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
             entry = match line.kind.as_str() {
                 "stale_doc" => entry.child(settle("Stimmt noch")),
                 "dormant_project" => entry.child(settle("Aufwecken")),
-                // One click, only where the whole change is shown.
-                "doc_suggestion" if line.correction.is_some() => entry.child(settle("Übernehmen")),
+                // One click, only where the whole change is shown: beside it when it fits on the
+                // card, under it in the opened card, and otherwise "Ansehen" opens the card there.
+                "doc_suggestion" if line.correction.is_some() && open => entry,
+                "doc_suggestion" if line.correction.is_some() && whole(line) => entry.child(settle("Übernehmen")),
+                "doc_suggestion" if line.correction.is_some() => {
+                    let id = line.id.clone();
+                    entry.child(super::ghost(&format!("digest-open-{}", line.id), "Ansehen", Some(&icons::CHEVRON), move |s, tx| {
+                        s.open_card_at(&id, tx)
+                    }))
+                }
                 // The change is decided on the page, where it is shown: a suggestion opens at the
                 // page's suggestions.
                 "doc_suggestion" => entry.child(super::ghost(&format!("digest-open-{}", line.id), "Ansehen", Some(&icons::CHEVRON), move |s, tx| {
@@ -718,6 +753,33 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool) -> El {
 /// "Z-12" of a duplicate-tasks line, the task it opens.
 fn task_ref(line: &crate::api::DigestLine) -> Option<u32> {
     (line.kind == "task_duplicates").then(|| line.reference.trim_start_matches("Z-").parse().ok()).flatten()
+}
+
+/// The card's title ("6 Punkte im Wiki") and the gap under it, above the first digest line.
+pub const TITLE_HEIGHT: f32 = 42.0;
+
+/// Lines `text` takes at `width` in BODY (15 points); 8 points a character keeps the count on the
+/// safe side.
+fn lines(text: &str, width: f32) -> f32 {
+    let per_line = (width / 8.0).floor().max(1.0);
+    text.split('\n').map(|part| (part.chars().count() as f32 / per_line).ceil().max(1.0)).sum()
+}
+
+/// How tall a digest line is, a little more than it will be.
+fn line_height(line: &crate::api::DigestLine, width: f32) -> f32 {
+    if line.correction.is_some() {
+        return correction_height(line, width);
+    }
+    (lines(&line.label, width) * 22.0).max(40.0)
+}
+
+/// How tall a digest line with its correction is, a little more than it will be: its label, the
+/// three captions and the three texts at `width`, BODY's line height, and the gaps between.
+pub fn correction_height(line: &crate::api::DigestLine, width: f32) -> f32 {
+    let Some(correction) = &line.correction else { return 0.0 };
+    let texts = lines(&line.label, width) + lines(&correction.passage, width) + lines(&correction.replacement, width)
+        + lines(&format!("„{}“", correction.quote), width - 10.0);
+    texts * 22.0 + 3.0 * 19.0 + 4.0 + 2.0 * 6.0 + 2.0
 }
 
 /// A nightly correction in full: the passage, what it becomes and the source's words, unclipped.
@@ -979,16 +1041,19 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         (_, Some(task)) => task.title.clone(),
         _ => title(item),
     };
-    text = text.child(label(headline, BODY, text_1()).truncate());
-    let mut meta = row().gap(6.0).center_y();
+    text = text.child(label(headline, BODY, text_1()).w_full().min_w(0.0).truncate());
+    // One line that ends before the buttons, with an ellipsis where it has to.
+    let mut meta = row().w_full().min_w(0.0).gap(6.0).center_y();
+    let mut facts: Vec<String> = Vec::new();
     if let Some(task) = &item.task {
         if let Some(project) = data.and_then(|d| d.project(task)) {
-            meta = meta.child(bead(project_hue(data, project), 6.0)).child(label(&project.name, META, text_2()));
+            meta = meta.child(bead(project_hue(data, project), 6.0));
+            facts.push(project.name.clone());
         }
-        meta = meta.child(label(task.reference(), MONO, text_3()));
+        facts.push(task.reference());
         if let Some(at) = task.expires_at {
             let days = (at - chrono::Utc::now()).num_days().max(0);
-            meta = meta.child(label(format!("verfällt in {days} Tagen"), META, text_3()));
+            facts.push(format!("verfällt in {days} Tagen"));
         }
     }
     let kind = match item.kind {
@@ -1000,13 +1065,17 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         InboxKind::DocChange => "Wiki",
         _ => "Zur Kenntnis",
     };
-    meta = meta.child(label(kind, META, text_3()));
-    if let Some(age) = ago(item.created_at.as_deref()) {
-        meta = meta.child(label(age, META, text_3()));
+    facts.push(kind.into());
+    if let Some(page) = item.doc_change().and_then(|change| change.doc_title.or(change.doc)) {
+        facts.push(format!("„{page}“"));
     }
+    if let Some(age) = ago(item.created_at.as_deref()) {
+        facts.push(age);
+    }
+    meta = meta.child(label(facts.join(" · "), META, text_3()).key(format!("record-meta-{id}")).min_w(0.0).shrink().truncate());
     text = text.child(meta);
     // The card's own options: its right-hand one, and its left-hand one when it has one.
-    let mut actions = row().gap(6.0).center_y();
+    let mut actions = row().key(format!("record-actions-{id}")).gap(6.0).center_y();
     if let Some(keep) = state.keep_of(item) {
         let keep_id = id.clone();
         actions = actions.child(super::ghost(&format!("record-keep-{id}"), &keep.label, Some(&icons::CHECK), move |s, tx| {
