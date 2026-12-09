@@ -1,6 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useGraphSize } from "../../graph/TaskGraph";
+import { useT } from "../../i18n";
 import { type AlleView, alleViews } from "../../keyboard/shortcuts";
 import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
@@ -81,6 +82,7 @@ function useView(handle: string, requested?: AlleView) {
 }
 
 function Alle() {
+  const t = useT();
   const { ansicht, ...search } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const me = useMe();
@@ -148,9 +150,10 @@ function Alle() {
           <ViewSwitcher
             views={areaViews.alle}
             label="Ansicht"
-            describe={(id) => ({
-              label: views.find((v) => v.id === id)?.label ?? id,
-            })}
+            describe={(id) => {
+              const found = views.find((v) => v.id === id);
+              return { label: found ? t(found.label) : id };
+            }}
             value={view.id as AlleView}
             onChange={chooseView}
           />

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
+import { formatDayMonth, type Language } from "@zack/i18n";
 import { Command } from "cmdk";
 import {
   type ReactNode,
@@ -9,8 +10,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { useT } from "../i18n";
-import { ideaId, stageLabel } from "../ideas/model";
+import { type PlainKey, type Translate, useLanguage, useT } from "../i18n";
+import { type IdeaStage, ideaId } from "../ideas/model";
 import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
@@ -22,14 +23,8 @@ import { toggleRail } from "../shell/Rail";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
-import {
-  addDays,
-  isoDate,
-  statusLabel,
-  type TaskCard,
-  taskId,
-  tierLabel,
-} from "../tasks/model";
+import { statusKey, tierKey } from "../tasks/labels";
+import { addDays, isoDate, type TaskCard, taskId } from "../tasks/model";
 import { useTask } from "../tasks/queries";
 import { requestBlocker } from "../tasks/TaskPanel";
 import { useTimer } from "../time/Timer";
@@ -72,20 +67,24 @@ import {
   scorePaletteItem,
 } from "./palette-rank";
 import { type RecentPlace, useRecents, useTrackRecents } from "./recents";
-import { alleViews, type ShortcutId, shortcuts } from "./shortcuts";
+import type { ShortcutId } from "./shortcuts";
 
 const groupClass =
   "[&_[cmdk-group-heading]]:px-3.5 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-text-3";
 
-const rangeDateFmt = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "short",
-});
+const ideaStageKey: Record<IdeaStage, PlainKey> = {
+  funke: "webKeyboard.ideaStageSpark",
+  auswahl: "webKeyboard.ideaStageShortlist",
+  validierung: "webKeyboard.ideaStageValidation",
+  bauen: "webKeyboard.ideaStageBuild",
+  geparkt: "webKeyboard.ideaStageParked",
+  verworfen: "webKeyboard.ideaStageDropped",
+};
 
-function formatRangeSpan(from: string, to: string) {
-  const start = rangeDateFmt.format(new Date(`${from}T12:00:00`));
+function formatRangeSpan(from: string, to: string, language: Language) {
+  const start = formatDayMonth(language, new Date(`${from}T12:00:00`));
   if (from === to) return start;
-  const end = rangeDateFmt.format(new Date(`${to}T12:00:00`));
+  const end = formatDayMonth(language, new Date(`${to}T12:00:00`));
   return `${start} – ${end}`;
 }
 
@@ -144,12 +143,13 @@ function ItemRow({
  */
 export function CommandPalette() {
   useTrackRecents();
+  const t = useT();
   const { paletteOpen, setPaletteOpen } = useShell();
   return (
     <Dialog
       open={paletteOpen}
       onOpenChange={setPaletteOpen}
-      title="Befehle und Suche"
+      title={t("webKeyboard.commandsAndSearch")}
       hideTitle
       animated={false}
       placement="top"
@@ -162,6 +162,7 @@ export function CommandPalette() {
 
 function Palette({ close }: { close: () => void }) {
   const t = useT();
+  const language = useLanguage();
   const shell = useShell();
   const me = useMe();
   const actors = useActors();
@@ -198,7 +199,7 @@ function Palette({ close }: { close: () => void }) {
     deferred.length > 0 && searchQuery.data ? searchQuery.data : undefined;
 
   const dateQuery = useQuery({
-    ...opQuery("time.parse", { text: deferred }),
+    ...opQuery("time.parse", { text: deferred, locale: language }),
     enabled: deferred.length >= 2,
     staleTime: 60_000,
     retry: false,
@@ -239,13 +240,17 @@ function Palette({ close }: { close: () => void }) {
     // 1. Pinned current project (only in empty default view)
     if (!trimmed && currentProject) {
       const groupId = "pinned-project";
-      const groupLabel = `Angeheftet · ${currentProject.name}`;
+      const groupLabel = t("webKeyboard.pinnedProject", {
+        name: currentProject.name,
+      });
       entries.push(
         {
           id: `pin:new:${currentProject.slug}`,
           groupId,
           groupLabel,
-          label: `Neue Aufgabe in ${currentProject.name}`,
+          label: t("webKeyboard.newTaskInProject", {
+            name: currentProject.name,
+          }),
           category: "action",
           icon: <Bead hue={projects.hue(currentProject.slug)} size={9} />,
           shortcut: "newTask",
@@ -261,7 +266,9 @@ function Palette({ close }: { close: () => void }) {
           id: `pin:timeline:${currentProject.slug}`,
           groupId,
           groupLabel,
-          label: `${currentProject.name}: Timeline`,
+          label: t("webKeyboard.projectTimeline", {
+            name: currentProject.name,
+          }),
           category: "destination",
           icon: <IconPin size={14} />,
           onSelect: run(
@@ -277,7 +284,9 @@ function Palette({ close }: { close: () => void }) {
           id: `pin:tasks:${currentProject.slug}`,
           groupId,
           groupLabel,
-          label: `${currentProject.name}: Alle Aufgaben`,
+          label: t("webKeyboard.projectAllTasks", {
+            name: currentProject.name,
+          }),
           category: "destination",
           icon: <IconAll size={14} />,
           onSelect: run(
@@ -312,16 +321,16 @@ function Palette({ close }: { close: () => void }) {
       if (task.status === "draft") {
         pushVerb({
           id: "verb:approve",
-          label: "Entwurf freigeben",
-          keywords: ["freigeben", "annehmen", "approve"],
+          label: t("webKeyboard.approveDraft"),
+          keywords: ["freigeben", "annehmen", "approve", "draft"],
           icon: <IconCheck size={14} />,
           shortcut: "task.assign",
           onSelect: run(() => actions.approve(task)),
         });
         pushVerb({
           id: "verb:reject",
-          label: "Entwurf verwerfen",
-          keywords: ["verwerfen", "ablehnen", "reject"],
+          label: t("webKeyboard.rejectDraft"),
+          keywords: ["verwerfen", "ablehnen", "reject", "discard", "draft"],
           icon: <IconTrash size={14} />,
           shortcut: "task.done",
           onSelect: run(() => actions.reject(task)),
@@ -329,11 +338,12 @@ function Palette({ close }: { close: () => void }) {
       } else {
         pushVerb({
           id: "verb:start",
-          label: task.status === "doing" ? "Pausieren" : "Starten",
+          label:
+            task.status === "doing" ? t("webTasks.pause") : t("webTasks.start"),
           keywords:
             task.status === "doing"
-              ? ["pause", "stoppen", "anhalten"]
-              : ["start", "beginnen", "arbeiten"],
+              ? ["pause", "stoppen", "anhalten", "stop"]
+              : ["start", "beginnen", "arbeiten", "work"],
           icon:
             task.status === "doing" ? (
               <IconPause size={14} />
@@ -345,15 +355,15 @@ function Palette({ close }: { close: () => void }) {
         });
         pushVerb({
           id: "verb:done",
-          label: "Als erledigt markieren",
-          keywords: ["erledigt", "fertig", "abschließen", "done"],
+          label: t("webTasks.markDone"),
+          keywords: ["erledigt", "fertig", "abschließen", "done", "complete"],
           icon: <IconCheck size={14} />,
           shortcut: "task.done",
           onSelect: run(() => actions.complete(task)),
         });
         pushVerb({
           id: "verb:tomorrow",
-          label: "Auf morgen setzen",
+          label: t("webKeyboard.setTomorrow"),
           keywords: ["morgen", "tomorrow", "verschieben", "snooze", "termin"],
           icon: <IconCalendar size={14} />,
           onSelect: run(() => {
@@ -361,7 +371,7 @@ function Palette({ close }: { close: () => void }) {
               .update(
                 task,
                 { dueOn: tomorrowIso },
-                { undoLabel: "Auf morgen gesetzt" },
+                { undoLabel: t("webKeyboard.setTomorrowDone") },
               )
               .catch(() => undefined);
           }),
@@ -369,7 +379,7 @@ function Palette({ close }: { close: () => void }) {
         if (card) {
           pushVerb({
             id: "verb:due",
-            label: "Fällig setzen …",
+            label: t("webKeyboard.setDueEllipsis"),
             keywords: ["fällig", "datum", "termin", "frist", "due", "date"],
             icon: <IconCalendar size={14} />,
             onSelect: run(() => shell.openPicker("due", card)),
@@ -377,16 +387,31 @@ function Palette({ close }: { close: () => void }) {
           if (!["draft", "done", "trash"].includes(card.status))
             pushVerb({
               id: "verb:plan",
-              label: "Für Tag einplanen …",
-              keywords: ["planen", "einplanen", "tag", "morgen", "freitag"],
+              label: t("webTasks.scheduleForDay"),
+              keywords: [
+                "planen",
+                "einplanen",
+                "tag",
+                "morgen",
+                "freitag",
+                "schedule",
+                "day",
+              ],
               icon: <IconToday size={14} />,
               shortcut: "task.plan",
               onSelect: run(() => shell.openPicker("plan", card)),
             });
           pushVerb({
             id: "verb:assign",
-            label: "Zuweisen …",
-            keywords: ["zuweisen", "person", "delegieren", "assign", "wer"],
+            label: t("webTasks.assignEllipsis"),
+            keywords: [
+              "zuweisen",
+              "person",
+              "delegieren",
+              "assign",
+              "wer",
+              "who",
+            ],
             icon: <IconUser size={14} />,
             shortcut: "task.assign",
             onSelect: run(() => shell.openPicker("assignee", card)),
@@ -394,16 +419,16 @@ function Palette({ close }: { close: () => void }) {
           if (card.blocker) {
             pushVerb({
               id: "verb:unblock",
-              label: "Blocker aufheben",
-              keywords: ["entblocken", "unblock", "weiter"],
+              label: t("webTasks.removeBlocker"),
+              keywords: ["entblocken", "unblock", "weiter", "clear", "blocker"],
               icon: <IconBlock size={14} />,
               onSelect: run(() => actions.unblock(card)),
             });
           } else {
             pushVerb({
               id: "verb:block",
-              label: "Blocker setzen …",
-              keywords: ["blocker", "blockiert", "wartet", "block"],
+              label: t("webTasks.setBlockerEllipsis"),
+              keywords: ["blocker", "blockiert", "wartet", "block", "blocked"],
               icon: <IconBlock size={14} />,
               onSelect: run(() => {
                 openTask(card.num);
@@ -414,8 +439,8 @@ function Palette({ close }: { close: () => void }) {
         }
         pushVerb({
           id: "verb:backlog",
-          label: "In den Backlog",
-          keywords: ["backlog", "später", "parken"],
+          label: t("webTasks.toBacklog"),
+          keywords: ["backlog", "später", "parken", "later"],
           icon: <IconBacklog size={14} />,
           shortcut: "task.backlog",
           onSelect: run(() => actions.toBacklog(task)),
@@ -423,16 +448,23 @@ function Palette({ close }: { close: () => void }) {
         if (card) {
           pushVerb({
             id: "verb:project",
-            label: "In anderes Projekt …",
-            keywords: ["projekt", "verschieben", "project"],
+            label: t("webKeyboard.moveToProject"),
+            keywords: ["projekt", "verschieben", "project", "move"],
             icon: <IconFolder size={14} />,
             shortcut: "task.project",
             onSelect: run(() => shell.openPicker("project", card)),
           });
           pushVerb({
             id: "verb:priority",
-            label: "Priorität ändern …",
-            keywords: ["prio", "priorität", "dringend", "hoch", "priority"],
+            label: t("webKeyboard.changePriority"),
+            keywords: [
+              "prio",
+              "priorität",
+              "dringend",
+              "hoch",
+              "priority",
+              "urgent",
+            ],
             icon: <IconFlag size={14} />,
             shortcut: "task.priority",
             onSelect: run(() => shell.openPicker("priority", card)),
@@ -451,7 +483,7 @@ function Palette({ close }: { close: () => void }) {
         const dueLabelText = parsedDate.match.label;
         pushVerb({
           id: `verb:due-parsed:${dueDate}`,
-          label: `Fällig setzen: ${dueLabelText}`,
+          label: t("webKeyboard.setDueParsed", { date: dueLabelText }),
           keywords: [trimmed, parsedDate.match.raw],
           serverMatched: true,
           icon: <IconCalendar size={14} className="text-strom" />,
@@ -461,17 +493,24 @@ function Palette({ close }: { close: () => void }) {
               .update(
                 task,
                 { dueOn: dueDate },
-                { undoLabel: `Fällig: ${dueLabelText}` },
+                {
+                  undoLabel: t("webKeyboard.dueParsedUndo", {
+                    date: dueLabelText,
+                  }),
+                },
               )
               .catch(() => undefined);
           }),
         });
       }
 
-      // Dynamic quick-assign when typing a person name (or "an <name>") with a focused task
+      // Dynamic quick-assign when typing a person name (or "an <name>" / "to <name>") with a focused task
       if (trimmed && card && task.status !== "draft") {
         const cleanPersonQuery = trimmed
-          .replace(/^(?:an|für|zuweisen(?:\s+an)?|@)\s*/i, "")
+          .replace(
+            /^(?:an|für|zuweisen(?:\s+an)?|to|for|assign(?:\s+to)?|@)\s*/i,
+            "",
+          )
           .trim()
           .toLowerCase();
         if (cleanPersonQuery.length >= 2) {
@@ -484,13 +523,17 @@ function Palette({ close }: { close: () => void }) {
           for (const person of matchedPeople.slice(0, 2)) {
             pushVerb({
               id: `verb:assign-to:${person.handle}`,
-              label: `Zuweisen an ${person.kind === "agent" ? person.handle : person.name}`,
+              label: t("webKeyboard.assignToPerson", {
+                name: person.kind === "agent" ? person.handle : person.name,
+              }),
               keywords: [
                 trimmed,
                 person.handle,
                 person.name,
                 `an ${person.handle}`,
                 `an ${person.name}`,
+                `to ${person.handle}`,
+                `to ${person.name}`,
               ],
               icon: <Avatar actor={person} size="xs" />,
               hint: `@${person.handle}`,
@@ -503,8 +546,8 @@ function Palette({ close }: { close: () => void }) {
       if (panelNum !== task.num) {
         pushVerb({
           id: "verb:open",
-          label: "Details öffnen",
-          keywords: ["öffnen", "details", "ansehen"],
+          label: t("webKeyboard.openDetails"),
+          keywords: ["öffnen", "details", "ansehen", "open", "view"],
           icon: <IconSearch size={14} />,
           shortcut: "list.open",
           onSelect: run(() => openTask(task.num)),
@@ -512,8 +555,8 @@ function Palette({ close }: { close: () => void }) {
       }
       pushVerb({
         id: "verb:trash",
-        label: "In den Papierkorb",
-        keywords: ["löschen", "weg", "entfernen", "trash"],
+        label: t("webTasks.toTrash"),
+        keywords: ["löschen", "weg", "entfernen", "trash", "delete"],
         icon: <IconTrash size={14} />,
         onSelect: run(() => actions.toTrash(task)),
       });
@@ -536,7 +579,14 @@ function Palette({ close }: { close: () => void }) {
         .slice(0, 5);
 
       for (const recent of visibleRecents) {
-        const entry = recentToEntry(recent, projects, navigate, openTask, run);
+        const entry = recentToEntry(
+          recent,
+          t,
+          projects,
+          navigate,
+          openTask,
+          run,
+        );
         if (entry) entries.push(entry);
       }
     }
@@ -552,18 +602,20 @@ function Palette({ close }: { close: () => void }) {
       entries.push({
         id: `history:${from}:${to}`,
         groupId: "history",
-        groupLabel: "Verlauf",
-        label: `Verlauf: ${rangeLabel}`,
+        groupLabel: t("nav.history"),
+        label: t("webKeyboard.historyRange", { range: rangeLabel }),
         keywords: [
           trimmed,
           parsedDate.match.raw,
           "verlauf",
           "historie",
           "zeitraum",
+          "history",
+          "range",
         ],
         category: "history-range",
         icon: <IconHistory size={14} className="text-strom" />,
-        hint: formatRangeSpan(from, to),
+        hint: formatRangeSpan(from, to, language),
         onSelect: run(
           () =>
             void navigate({
@@ -594,15 +646,15 @@ function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `person:${actor.handle}`,
           groupId: "people",
-          groupLabel: "Personen",
+          groupLabel: t("webKeyboard.peopleGroup"),
           label: displayName,
           keywords: [actor.handle, `@${actor.handle}`, actor.name, "team"],
           category: "person",
           icon: <Avatar actor={actor} size="xs" me={actor.id === me.id} />,
           hint:
             count !== undefined
-              ? `${count} ${count === 1 ? "offene Aufgabe" : "offene Aufgaben"}`
-              : "Offene Aufgaben",
+              ? t("webKeyboard.openTaskCount", { count })
+              : t("webKeyboard.openTasksHint"),
           render: (
             <>
               <span className="truncate">{displayName}</span>
@@ -626,14 +678,14 @@ function Palette({ close }: { close: () => void }) {
           entries.push({
             id: `person-task:${actor.handle}:${openTaskItem.num}`,
             groupId: "people",
-            groupLabel: "Personen",
+            groupLabel: t("webKeyboard.peopleGroup"),
             label: openTaskItem.title,
             keywords: [actor.handle, actor.name, taskId(openTaskItem.num)],
             category: "person-task",
             serverMatched: true,
             indent: true,
             icon: <StateRing state={ringState(openTaskItem)} size={14} />,
-            hint: statusLabel[openTaskItem.status],
+            hint: t(statusKey[openTaskItem.status]),
             render: (
               <>
                 <span className="truncate">{openTaskItem.title}</span>
@@ -654,12 +706,12 @@ function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `project:${project.slug}`,
           groupId: "projects",
-          groupLabel: "Projekte",
+          groupLabel: t("nav.projects"),
           label: project.name,
-          keywords: [project.slug, tierLabel[project.tier]],
+          keywords: [project.slug, t(tierKey[project.tier])],
           category: "project",
           icon: <Bead hue={projects.hue(project.slug)} />,
-          hint: tierLabel[project.tier],
+          hint: t(tierKey[project.tier]),
           onSelect: run(
             () =>
               void navigate({
@@ -672,21 +724,30 @@ function Palette({ close }: { close: () => void }) {
     }
 
     // 7. Destinations (all pages + Papierkorb + Alle views + Einstellungen)
+    const goToLabel = t("webKeyboard.goToGroup");
     for (const item of allNav.filter((item) => visible(item.to))) {
       entries.push({
         id: `dest:${item.to}`,
         groupId: "destinations",
-        groupLabel: "Gehe zu",
+        groupLabel: goToLabel,
         label: t(item.label),
         keywords:
           item.to === "/team"
-            ? ["personen", "kollegen", "mitarbeiter", "leute"]
+            ? ["personen", "kollegen", "mitarbeiter", "leute", "people"]
             : item.to === "/verlauf"
               ? ["historie", "aktivität", "änderungen", "log", "history"]
               : item.to === "/backlog"
-                ? ["später", "parken"]
+                ? ["später", "parken", "later"]
                 : item.to === "/schluessel"
-                  ? ["keys", "api", "token", "passwort", "env", "geheim"]
+                  ? [
+                      "keys",
+                      "api",
+                      "token",
+                      "passwort",
+                      "env",
+                      "geheim",
+                      "secrets",
+                    ]
                   : undefined,
         category: "destination",
         icon: <item.icon size={14} />,
@@ -701,65 +762,117 @@ function Palette({ close }: { close: () => void }) {
         // Same identity as the place itself: it is the place, still switched off.
         id: `dest:${item.to}`,
         groupId: "destinations",
-        groupLabel: "Gehe zu",
+        groupLabel: goToLabel,
         label: t(item.label),
-        keywords: ["bereich", "einschalten"],
+        keywords: ["bereich", "einschalten", "area", "enable"],
         category: "destination",
         icon: <item.icon size={14} />,
-        hint: "Bereich ist aus · Einstellungen",
+        hint: t("webKeyboard.areaOffHint"),
         onSelect: run(openSettings),
       });
-    entries.push({
-      id: "dest:papierkorb",
-      groupId: "destinations",
-      groupLabel: "Gehe zu",
-      label: "Papierkorb",
-      keywords: [
-        "trash",
-        "gelöscht",
-        "weggeworfen",
-        "müll",
-        "wiederherstellen",
-        "restore",
-      ],
-      category: "destination",
-      icon: <IconTrash size={14} />,
-      onSelect: run(
-        () =>
-          void navigate({
-            to: "/backlog",
-            search: { tab: "papierkorb" },
-          }),
-      ),
-    });
-    for (const view of alleViews) {
-      const id = `alle.${view}` as const;
-      entries.push({
-        id: `dest:${id}`,
+    entries.push(
+      {
+        id: "dest:papierkorb",
         groupId: "destinations",
-        groupLabel: "Gehe zu",
-        label: shortcuts[id].label,
+        groupLabel: goToLabel,
+        label: t("labels.statusTrash"),
+        keywords: [
+          "trash",
+          "gelöscht",
+          "weggeworfen",
+          "müll",
+          "wiederherstellen",
+          "restore",
+          "deleted",
+        ],
+        category: "destination",
+        icon: <IconTrash size={14} />,
+        onSelect: run(
+          () =>
+            void navigate({
+              to: "/backlog",
+              search: { tab: "papierkorb" },
+            }),
+        ),
+      },
+      {
+        id: "dest:alle.list",
+        groupId: "destinations",
+        groupLabel: goToLabel,
+        label: t("webKeyboard.alleList"),
         category: "destination",
         icon: <IconAll size={14} />,
-        shortcut: id,
+        shortcut: "alle.list",
         onSelect: run(
           () =>
             void navigate({
               to: "/alle",
-              search: (previous) => ({ ...previous, ansicht: view }),
+              search: (previous) => ({ ...previous, ansicht: "list" }),
               resetScroll: false,
             }),
         ),
-      });
-    }
+      },
+      {
+        id: "dest:alle.board",
+        groupId: "destinations",
+        groupLabel: goToLabel,
+        label: t("webKeyboard.alleBoard"),
+        category: "destination",
+        icon: <IconAll size={14} />,
+        shortcut: "alle.board",
+        onSelect: run(
+          () =>
+            void navigate({
+              to: "/alle",
+              search: (previous) => ({ ...previous, ansicht: "board" }),
+              resetScroll: false,
+            }),
+        ),
+      },
+      {
+        id: "dest:alle.table",
+        groupId: "destinations",
+        groupLabel: goToLabel,
+        label: t("webKeyboard.alleTable"),
+        category: "destination",
+        icon: <IconAll size={14} />,
+        shortcut: "alle.table",
+        onSelect: run(
+          () =>
+            void navigate({
+              to: "/alle",
+              search: (previous) => ({ ...previous, ansicht: "table" }),
+              resetScroll: false,
+            }),
+        ),
+      },
+      {
+        id: "dest:alle.graph",
+        groupId: "destinations",
+        groupLabel: goToLabel,
+        label: t("webKeyboard.alleGraph"),
+        category: "destination",
+        icon: <IconAll size={14} />,
+        shortcut: "alle.graph",
+        onSelect: run(
+          () =>
+            void navigate({
+              to: "/alle",
+              search: (previous) => ({ ...previous, ansicht: "graph" }),
+              resetScroll: false,
+            }),
+        ),
+      },
+    );
 
     // 8. Actions (Neue Aufgabe leads — never Timer starten!)
+    const actionsLabel = t("webTasks.actions");
     entries.push({
       id: "action:new-task",
       groupId: "actions",
-      groupLabel: "Aktionen",
+      groupLabel: actionsLabel,
       label: t("shell.newTask"),
-      keywords: ["anlegen", "erstellen", "task", "capture"],
+      keywords: ["anlegen", "erstellen", "task", "capture", "create", "new"],
       category: "action",
       icon: <IconPlus size={14} />,
       shortcut: "newTask",
@@ -776,9 +889,9 @@ function Palette({ close }: { close: () => void }) {
       entries.push({
         id: "action:timer-toggle",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: timer.entry ? "Timer stoppen" : "Timer starten",
-        keywords: ["zeit", "stoppuhr", "tracking"],
+        groupLabel: actionsLabel,
+        label: timer.entry ? t("webTasks.timerStop") : t("webTasks.timerStart"),
+        keywords: ["zeit", "stoppuhr", "tracking", "time", "timer"],
         category: "action",
         icon: <IconClock size={14} />,
         shortcut: "time.toggle",
@@ -789,9 +902,9 @@ function Palette({ close }: { close: () => void }) {
       entries.push({
         id: "action:timer-switch",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Timer wechseln",
-        keywords: ["zeit"],
+        groupLabel: actionsLabel,
+        label: t("webKeyboard.switchTimer"),
+        keywords: ["zeit", "time", "timer", "switch"],
         category: "action",
         icon: <IconClock size={14} />,
         onSelect: run(timer.openStart),
@@ -801,8 +914,8 @@ function Palette({ close }: { close: () => void }) {
       entries.push({
         id: "action:time-log",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Zeit nachtragen",
+        groupLabel: actionsLabel,
+        label: t("webTasks.logTime"),
         keywords: [
           "stunden",
           "buchen",
@@ -810,6 +923,9 @@ function Palette({ close }: { close: () => void }) {
           "erfassen",
           "eintragen",
           "gestern",
+          "hours",
+          "log",
+          "time",
         ],
         category: "action",
         icon: <IconClock size={14} />,
@@ -822,9 +938,9 @@ function Palette({ close }: { close: () => void }) {
       entries.push({
         id: "action:idea",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Idee festhalten",
-        keywords: ["ideen", "ideenboerse", "brainstorm", "funke"],
+        groupLabel: actionsLabel,
+        label: t("webKeyboard.captureIdea"),
+        keywords: ["ideen", "ideenboerse", "brainstorm", "funke", "idea"],
         category: "action",
         icon: <IconBulb size={14} />,
         shortcut: "idea.new",
@@ -834,9 +950,9 @@ function Palette({ close }: { close: () => void }) {
       entries.push({
         id: "action:win",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Erfolg festhalten",
-        keywords: ["asse", "lob", "anhaltspunkt", "win"],
+        groupLabel: actionsLabel,
+        label: t("webKeyboard.captureWin"),
+        keywords: ["asse", "lob", "anhaltspunkt", "win", "aces"],
         category: "action",
         icon: <IconFlag size={14} />,
         onSelect: run(() => shell.setWinCaptureOpen(true)),
@@ -844,9 +960,9 @@ function Palette({ close }: { close: () => void }) {
     entries.push({
       id: "action:project-new",
       groupId: "actions",
-      groupLabel: "Aktionen",
-      label: "Neues Projekt",
-      keywords: ["projekt"],
+      groupLabel: actionsLabel,
+      label: t("shell.newProject"),
+      keywords: ["projekt", "project", "new"],
       category: "action",
       icon: <IconFolder size={14} />,
       onSelect: run(
@@ -857,9 +973,9 @@ function Palette({ close }: { close: () => void }) {
       entries.push({
         id: "action:doc-new",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Neue Seite im Wiki",
-        keywords: ["wiki", "seite", "notiz"],
+        groupLabel: actionsLabel,
+        label: t("webKeyboard.newWikiPageCmd"),
+        keywords: ["wiki", "seite", "notiz", "page", "doc"],
         category: "action",
         icon: <IconWiki size={14} />,
         onSelect: run(
@@ -870,9 +986,9 @@ function Palette({ close }: { close: () => void }) {
       {
         id: "action:agent-new",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Neuer Agent",
-        keywords: ["mcp", "bot", "ki"],
+        groupLabel: actionsLabel,
+        label: t("webKeyboard.newAgentCmd"),
+        keywords: ["mcp", "bot", "ki", "ai", "agent"],
         category: "action",
         icon: <IconUser size={14} />,
         onSelect: run(
@@ -882,9 +998,16 @@ function Palette({ close }: { close: () => void }) {
       {
         id: "action:transcript",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Transkript hier ablegen",
-        keywords: ["meeting", "protokoll", "datei", "sprachnotiz", "audio"],
+        groupLabel: actionsLabel,
+        label: t("webKeyboard.dropTranscriptCmd"),
+        keywords: [
+          "meeting",
+          "protokoll",
+          "datei",
+          "sprachnotiz",
+          "audio",
+          "transcript",
+        ],
         category: "action",
         icon: <IconTranscript size={14} />,
         shortcut: "transcript",
@@ -893,9 +1016,9 @@ function Palette({ close }: { close: () => void }) {
       {
         id: "action:shortcuts",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Tastenkürzel anzeigen",
-        keywords: ["hilfe", "shortcuts", "tasten"],
+        groupLabel: actionsLabel,
+        label: t("webKeyboard.showShortcuts"),
+        keywords: ["hilfe", "shortcuts", "tasten", "help", "keyboard"],
         category: "action",
         icon: <IconKeyboard size={14} />,
         shortcut: "help",
@@ -904,9 +1027,9 @@ function Palette({ close }: { close: () => void }) {
       {
         id: "action:rail",
         groupId: "actions",
-        groupLabel: "Aktionen",
-        label: "Seitenleiste ein- oder ausklappen",
-        keywords: ["rail", "sidebar", "einklappen"],
+        groupLabel: actionsLabel,
+        label: t("shell.sidebarToggle"),
+        keywords: ["rail", "sidebar", "einklappen", "collapse", "toggle"],
         category: "action",
         icon: <IconSidebar size={14} />,
         shortcut: "rail",
@@ -915,13 +1038,23 @@ function Palette({ close }: { close: () => void }) {
     );
 
     // 9. Account
+    const accountLabel = t("shell.account");
     entries.push(
       {
         id: "account:settings",
         groupId: "account",
-        groupLabel: "Konto",
+        groupLabel: accountLabel,
         label: t("shell.settings"),
-        keywords: ["settings", "profil", "name", "kürzel", "ton", "sound"],
+        keywords: [
+          "settings",
+          "profil",
+          "name",
+          "kürzel",
+          "ton",
+          "sound",
+          "language",
+          "sprache",
+        ],
         category: "destination",
         icon: <IconSettings size={14} />,
         onSelect: run(openSettings),
@@ -929,9 +1062,9 @@ function Palette({ close }: { close: () => void }) {
       {
         id: "account:signout",
         groupId: "account",
-        groupLabel: "Konto",
+        groupLabel: accountLabel,
         label: t("shell.signOut"),
-        keywords: ["logout"],
+        keywords: ["logout", "sign out"],
         category: "action",
         icon: <IconLogout size={14} />,
         onSelect: run(signOut),
@@ -949,13 +1082,13 @@ function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `task:${hit.num}`,
           groupId: "tasks",
-          groupLabel: "Aufgaben",
+          groupLabel: t("webKeyboard.tasksGroup"),
           label: hit.title,
           keywords: [taskId(hit.num), String(hit.num)],
           category: isIdMatch ? "id-match" : "result",
           serverMatched: true,
           icon: <StateRing state={ringState(hit)} size={16} />,
-          hint: statusLabel[hit.status],
+          hint: t(statusKey[hit.status]),
           render: (
             <>
               <span className="truncate">{hit.title}</span>
@@ -973,13 +1106,13 @@ function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `project:${project.slug}`,
           groupId: "projects",
-          groupLabel: "Projekte",
+          groupLabel: t("nav.projects"),
           label: project.name,
           keywords: [project.slug],
           category: "project",
           serverMatched: true,
           icon: <Bead hue={projects.hue(project.slug)} />,
-          hint: tierLabel[project.tier],
+          hint: t(tierKey[project.tier]),
           onSelect: run(
             () =>
               void navigate({
@@ -995,13 +1128,13 @@ function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `idea:${idea.num}`,
           groupId: "ideas",
-          groupLabel: "Ideen",
+          groupLabel: t("nav.ideas"),
           label: idea.title,
           keywords: [ideaId(idea.num)],
           category: isIdMatch ? "id-match" : "result",
           serverMatched: true,
           icon: <IconBulb size={14} />,
-          hint: stageLabel[idea.stage],
+          hint: t(ideaStageKey[idea.stage]),
           render: (
             <>
               <span className="truncate">{idea.title}</span>
@@ -1024,7 +1157,7 @@ function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `asset:${asset.id}`,
           groupId: "asse",
-          groupLabel: "Asse",
+          groupLabel: t("nav.aces"),
           label: asset.title,
           category: "result",
           serverMatched: true,
@@ -1043,7 +1176,7 @@ function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `win:${win.id}`,
           groupId: "asse",
-          groupLabel: "Asse",
+          groupLabel: t("nav.aces"),
           label: win.title,
           category: "result",
           serverMatched: true,
@@ -1062,7 +1195,7 @@ function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `doc:${doc.slug}`,
           groupId: "wiki",
-          groupLabel: "Wiki",
+          groupLabel: t("nav.wiki"),
           label: doc.title,
           keywords: [doc.slug],
           category: "result",
@@ -1161,6 +1294,7 @@ function Palette({ close }: { close: () => void }) {
     card,
     panelNum,
     t,
+    language,
     recents,
     pathname,
     parsedDate,
@@ -1220,7 +1354,7 @@ function Palette({ close }: { close: () => void }) {
 
   return (
     <Command
-      label="Befehle und Suche"
+      label={t("webKeyboard.commandsAndSearch")}
       loop
       shouldFilter={false}
       value={activeId ?? ""}
@@ -1242,7 +1376,7 @@ function Palette({ close }: { close: () => void }) {
           value={query}
           onValueChange={setQuery}
           enterKeyHint="go"
-          placeholder="Befehl, Seite, Person oder Zeitraum …"
+          placeholder={t("webKeyboard.placeholder")}
           data-own-size
           className="h-[60px] min-w-0 flex-1 bg-transparent text-[18px] font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
         />
@@ -1256,7 +1390,7 @@ function Palette({ close }: { close: () => void }) {
               : "bg-fill-1 text-text-3 hover-fine:text-text-2"
           }`}
         >
-          + Archiv
+          {t("webKeyboard.includeArchive")}
         </button>
         <Kbd keys={["Esc"]} className="max-sm:hidden" />
       </div>
@@ -1266,7 +1400,7 @@ function Palette({ close }: { close: () => void }) {
       >
         {visibleIds.length === 0 && (
           <Command.Empty className="px-3 py-8 text-center text-meta text-text-2">
-            Nichts gefunden.
+            {t("webTasks.nothingFound")}
           </Command.Empty>
         )}
         {groups.map((section) => (
@@ -1288,10 +1422,10 @@ function Palette({ close }: { close: () => void }) {
       <div className="flex h-10 items-center gap-4 border-t border-line px-5 text-[12.5px] text-text-3 max-sm:hidden">
         <span className="flex items-center gap-1.5">
           <Kbd keys={["↑"]} />
-          <Kbd keys={["↓"]} /> wählen
+          <Kbd keys={["↓"]} /> {t("webKeyboard.footerSelect")}
         </span>
         <span className="flex items-center gap-1.5">
-          <Kbd keys={["↵"]} /> öffnen
+          <Kbd keys={["↵"]} /> {t("webKeyboard.footerOpen")}
         </span>
       </div>
     </Command>
@@ -1300,11 +1434,13 @@ function Palette({ close }: { close: () => void }) {
 
 function recentToEntry(
   recent: RecentPlace,
+  t: Translate,
   projects: ReturnType<typeof useProjects>,
   navigate: ReturnType<typeof useNavigate>,
   openTask: ReturnType<typeof useOpenTask>,
   run: (fn: () => void) => () => void,
 ): PaletteEntry | null {
+  const recentLabel = t("webKeyboard.recentGroup");
   switch (recent.kind) {
     case "page": {
       const nav = allNav.find((item) => item.to === recent.to);
@@ -1312,8 +1448,8 @@ function recentToEntry(
       return {
         id: `recent:${recent.id}`,
         groupId: "recents",
-        groupLabel: "Zuletzt",
-        label: nav.label,
+        groupLabel: recentLabel,
+        label: t(nav.label),
         category: "destination",
         icon: <nav.icon size={14} />,
         shortcut: nav.shortcut,
@@ -1326,11 +1462,11 @@ function recentToEntry(
       return {
         id: `recent:${recent.id}`,
         groupId: "recents",
-        groupLabel: "Zuletzt",
+        groupLabel: recentLabel,
         label: project.name,
         category: "project",
         icon: <Bead hue={projects.hue(project.slug)} />,
-        hint: tierLabel[project.tier],
+        hint: t(tierKey[project.tier]),
         onSelect: run(
           () =>
             void navigate({
@@ -1344,7 +1480,7 @@ function recentToEntry(
       return {
         id: `recent:${recent.id}`,
         groupId: "recents",
-        groupLabel: "Zuletzt",
+        groupLabel: recentLabel,
         label: recent.label,
         category: "result",
         icon: <IconClock size={14} />,
@@ -1355,11 +1491,11 @@ function recentToEntry(
       return {
         id: `recent:${recent.id}`,
         groupId: "recents",
-        groupLabel: "Zuletzt",
+        groupLabel: recentLabel,
         label: recent.label,
         category: "result",
         icon: <IconWiki size={14} />,
-        hint: "Wiki",
+        hint: t("nav.wiki"),
         onSelect: run(
           () =>
             void navigate({
@@ -1372,11 +1508,11 @@ function recentToEntry(
       return {
         id: `recent:${recent.id}`,
         groupId: "recents",
-        groupLabel: "Zuletzt",
+        groupLabel: recentLabel,
         label: recent.label,
         category: "result",
         icon: <IconBulb size={14} />,
-        hint: "Idee",
+        hint: t("webKeyboard.ideaHint"),
         onSelect: run(
           () =>
             void navigate({

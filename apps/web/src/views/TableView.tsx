@@ -1,16 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { compareText, type Language, t as translate } from "@zack/i18n";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
-import {
-  dueLabel,
-  priorityLabel,
-  type Status,
-  statusShortLabel,
-  type TaskCard,
-  timeAgo,
-} from "../tasks/model";
+import { priorityKey, statusShortKey } from "../tasks/labels";
+import { dueLabel, type Status, type TaskCard, timeAgo } from "../tasks/model";
 import { useTasks } from "../tasks/queries";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -48,34 +44,40 @@ type Sort = { key: Key; dir: 1 | -1 } | null;
 /** Five spacious columns on desktop: full titles, zero right-edge clipping. */
 export const desktopColumns: {
   key: Key;
-  label: string;
+  label: PlainKey;
   width: string;
   align?: "end";
 }[] = [
-  { key: "title", label: "Titel", width: "" },
-  { key: "status", label: "Status", width: "w-[152px]" },
-  { key: "assignee", label: "Wer", width: "w-[172px]" },
-  { key: "project", label: "Projekt", width: "w-[184px]" },
-  { key: "date", label: "Termin", width: "w-[144px]", align: "end" },
+  { key: "title", label: "webViews.colTitle", width: "" },
+  { key: "status", label: "webViews.colStatus", width: "w-[152px]" },
+  { key: "assignee", label: "labels.fieldAssignee", width: "w-[172px]" },
+  { key: "project", label: "labels.fieldProject", width: "w-[184px]" },
+  { key: "date", label: "webViews.colDate", width: "w-[144px]", align: "end" },
 ];
 
-export const compareOptions: { key: CompareKey; label: string }[] = [
-  { key: "status", label: "Status" },
-  { key: "assignee", label: "Wer" },
-  { key: "project", label: "Projekt" },
-  { key: "date", label: "Termin" },
-  { key: "priority", label: "Prio" },
-  { key: "updated", label: "Geändert" },
+export const compareOptions: { key: CompareKey; label: PlainKey }[] = [
+  { key: "status", label: "webViews.colStatus" },
+  { key: "assignee", label: "labels.fieldAssignee" },
+  { key: "project", label: "labels.fieldProject" },
+  { key: "date", label: "webViews.colDate" },
+  { key: "priority", label: "labels.fieldPriority" },
+  { key: "updated", label: "webViews.colUpdated" },
 ];
 
 const ariaSort = (sort: Sort, key: Key) =>
   sort?.key === key ? (sort.dir === 1 ? "ascending" : "descending") : undefined;
 
-function dateCell(task: TaskCard) {
-  if (task.dueOn) return { text: dueLabel(task.dueOn), kind: "due" as const };
+function dateCell(task: TaskCard, language: Language) {
+  if (task.dueOn)
+    return {
+      text: dueLabel(task.dueOn, undefined, language),
+      kind: "due" as const,
+    };
   if (task.plannedOn && task.status !== "done" && task.status !== "trash")
     return {
-      text: `Geplant ${dueLabel(task.plannedOn)}`,
+      text: translate(language, "webViews.planned", {
+        date: dueLabel(task.plannedOn, undefined, language),
+      }),
       kind: "plan" as const,
     };
   return null;
@@ -86,6 +88,8 @@ function dateCell(task: TaskCard) {
  * card list with one user-chosen comparison column on a phone.
  */
 export function TableView({ filter, empty, emptyHint }: ViewProps) {
+  const t = useT();
+  const language = useLanguage();
   const { tasks } = useTasks(filter);
   const actors = useActors();
   const projects = useProjects();
@@ -105,13 +109,13 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
     return (task: TaskCard, key: Key): string | number | null => {
       switch (key) {
         case "title":
-          return task.title.toLocaleLowerCase("de");
+          return task.title;
         case "status":
           return statusOrder.indexOf(task.status);
         case "assignee":
-          return person(task).toLocaleLowerCase("de") || null;
+          return person(task) || null;
         case "project":
-          return name(task).toLocaleLowerCase("de") || null;
+          return name(task) || null;
         case "priority":
           return priorityRank[task.priority];
         case "date":
@@ -124,14 +128,24 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
 
   const rows = useMemo(() => {
     if (!sort) return tasks;
+    const textSort =
+      sort.key === "title" || sort.key === "assignee" || sort.key === "project";
     return [...tasks].sort((a, b) => {
       const x = value(a, sort.key);
       const y = value(b, sort.key);
       if (x === null || y === null)
         return (x === null ? 1 : 0) - (y === null ? 1 : 0) || a.num - b.num;
-      return (x < y ? -1 : x > y ? 1 : 0) * sort.dir || a.num - b.num;
+      const cmp =
+        textSort && typeof x === "string" && typeof y === "string"
+          ? compareText(language, x, y)
+          : x < y
+            ? -1
+            : x > y
+              ? 1
+              : 0;
+      return cmp * sort.dir || a.num - b.num;
     });
-  }, [tasks, sort, value]);
+  }, [language, tasks, sort, value]);
 
   const bodyRef = useRef<HTMLTableSectionElement>(null);
   const [margin, setMargin] = useState(0);
@@ -192,9 +206,9 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
       <div className="sm:hidden">
         <div className="mb-3 flex items-center gap-2">
           <label className="flex min-w-0 flex-1 items-center gap-2 text-meta text-text-2">
-            <span className="shrink-0">Spalte</span>
+            <span className="shrink-0">{t("webViews.column")}</span>
             <select
-              aria-label="Vergleichsspalte"
+              aria-label={t("webViews.compareColumn")}
               value={compare}
               onChange={(event) => {
                 const next = event.target.value as CompareKey;
@@ -207,7 +221,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
             >
               {compareOptions.map((option) => (
                 <option key={option.key} value={option.key}>
-                  {option.label}
+                  {t(option.label)}
                 </option>
               ))}
             </select>
@@ -215,8 +229,8 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
           <Button
             variant="secondary"
             square
-            aria-label="Nach Spalte sortieren"
-            title="Sortieren"
+            aria-label={t("webViews.sortByColumn")}
+            title={t("webViews.sort")}
             className="size-11"
             onClick={() => toggle(compare)}
             icon={
@@ -242,7 +256,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
               ? projects.bySlug.get(task.project)
               : undefined;
             const hue = project ? projects.hue(project.slug) : null;
-            const date = dateCell(task);
+            const date = dateCell(task, language);
             const isSelected = task.num === selectedNum;
             return (
               <button
@@ -264,7 +278,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                   task.status !== "draft" && (
                     <span
                       role="img"
-                      aria-label="Hohe Priorität"
+                      aria-label={t("webViews.highPriority")}
                       className="edge-glut absolute top-3 bottom-3 left-0 w-[3px] rounded-full"
                     />
                   )}
@@ -311,8 +325,8 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                       )}
                     >
                       {task.blocker
-                        ? "Blockiert"
-                        : statusShortLabel[task.status]}
+                        ? t("webViews.blocked")
+                        : t(statusShortKey[task.status])}
                     </span>
                   )}
                   {compare === "assignee" &&
@@ -363,12 +377,12 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                           : "text-text-2"
                       }
                     >
-                      {priorityLabel[task.priority]}
+                      {t(priorityKey[task.priority])}
                     </span>
                   )}
                   {compare === "updated" && (
                     <span className="block truncate text-text-3">
-                      {timeAgo(task.updatedAt)}
+                      {timeAgo(task.updatedAt, undefined, language)}
                     </span>
                   )}
                 </span>
@@ -404,7 +418,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                       sort?.key === column.key ? "text-text" : "text-text-2",
                     )}
                   >
-                    {column.label}
+                    {t(column.label)}
                     {sort?.key === column.key && (
                       <IconChevron
                         size={11}
@@ -436,7 +450,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
               const isSelected = task.num === selectedNum;
               const cell = "h-11 truncate border-b border-line px-3";
               const hue = project ? projects.hue(project.slug) : null;
-              const date = dateCell(task);
+              const date = dateCell(task, language);
               return (
                 <tr
                   key={task.num}
@@ -458,7 +472,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                       task.status !== "draft" && (
                         <span
                           role="img"
-                          aria-label="Hohe Priorität"
+                          aria-label={t("webViews.highPriority")}
                           className="edge-glut absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
                         />
                       )}
@@ -490,9 +504,11 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                       task.status === "review" ? "text-gold" : "text-text-2",
                     )}
                   >
-                    {statusShortLabel[task.status]}
+                    {t(statusShortKey[task.status])}
                     {task.blocker && (
-                      <span className="text-warn"> · blockiert</span>
+                      <span className="text-warn">
+                        {t("webViews.blockedSuffix")}
+                      </span>
                     )}
                   </td>
                   <td className={cell}>

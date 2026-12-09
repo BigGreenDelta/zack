@@ -4,8 +4,18 @@ import {
   formatRelative,
   formatWeekday,
   type Language,
+  type PlainKey,
   t,
 } from "@zack/i18n";
+import {
+  priorityKey,
+  sideKey,
+  statusKey,
+  statusShortKey,
+  tierKey,
+  weightFilterHintKey,
+  weightKey,
+} from "./labels";
 
 export type TaskCard = OpOutput<"task.list">[number];
 export type TaskDetail = OpOutput<"task.get">;
@@ -26,54 +36,31 @@ export const openStatuses: Status[] = [
   "review",
 ];
 
-export const statusLabel: Record<Status, string> = {
-  draft: "Entwurf",
-  backlog: "Backlog",
-  todo: "Offen",
-  doing: "In Arbeit",
-  review: "Wartet auf Freigabe",
-  done: "Erledigt",
-  trash: "Papierkorb",
-};
-export const statusShortLabel: Record<Status, string> = {
-  ...statusLabel,
-  review: "Freigabe",
-};
-export const weightLabel: Record<Weight, string> = {
-  big: "Groß",
-  hard: "Schwer",
-  easy: "Leicht",
-};
-export const weightHint: Record<Weight, string> = {
-  big: "Mensch schließt ab",
-  hard: "Mensch",
-  easy: "Agent",
-};
-export const priorityLabel: Record<Priority, string> = {
-  high: "Hoch",
-  mid: "Mittel",
-  low: "Niedrig",
-};
-export const sideLabel: Record<Side, string> = {
-  sales: "Sales",
-  produkt: "Produkt",
-};
-export const tierLabel: Record<Tier, string> = {
-  firma: "Firma",
-  produkt: "Produkte",
-  beratung: "Beratung",
-};
+const legacyMap = <K extends string>(keys: Record<K, PlainKey>) =>
+  Object.fromEntries(
+    Object.entries(keys).map(([k, key]) => [k, t("de", key as PlainKey)]),
+  ) as Record<K, string>;
+
+export const statusLabel: Record<Status, string> = legacyMap(statusKey);
+export const statusShortLabel: Record<Status, string> =
+  legacyMap(statusShortKey);
+export const weightLabel: Record<Weight, string> = legacyMap(weightKey);
+export const weightHint: Record<Weight, string> =
+  legacyMap(weightFilterHintKey);
+export const priorityLabel: Record<Priority, string> = legacyMap(priorityKey);
+export const sideLabel: Record<Side, string> = legacyMap(sideKey);
+export const tierLabel: Record<Tier, string> = legacyMap(tierKey);
 /** Legacy German words, for areas that are not converted; see `fieldKey` in labels.ts. */
 export const fieldLabel: Record<
   "assignee" | "project" | "side" | "weight" | "priority" | "due",
   string
 > = {
-  assignee: "Wer",
-  project: "Projekt",
-  side: "Seite",
-  weight: "Gewicht",
-  priority: "Prio",
-  due: "Fällig",
+  assignee: t("de", "labels.fieldAssignee"),
+  project: t("de", "labels.fieldProject"),
+  side: t("de", "labels.fieldSide"),
+  weight: t("de", "labels.fieldWeight"),
+  priority: t("de", "labels.fieldPriority"),
+  due: t("de", "labels.fieldDue"),
 };
 export const tiers: Tier[] = ["firma", "produkt", "beratung"];
 
@@ -122,11 +109,11 @@ export function plannedLater(task: Pick<TaskCard, "plannedOn">, today: string) {
   return !!task.plannedOn && task.plannedOn > today;
 }
 
-/** Explicit German consequence for a backlog task's expiry countdown. */
-export function expiryPhrase(days: number) {
-  if (days <= 0) return "Heute in den Papierkorb";
-  if (days === 1) return "Morgen in den Papierkorb";
-  return `In ${days} Tagen in den Papierkorb`;
+/** Explicit consequence for a backlog task's expiry countdown. */
+export function expiryPhrase(days: number, language: Language = "de") {
+  if (days <= 0) return t(language, "webTasks.expiryToday");
+  if (days === 1) return t(language, "webTasks.expiryTomorrow");
+  return t(language, "webTasks.expiryDays", { days });
 }
 
 /** Human-readable duration ("8h 15m", "45m") that never reads like a clock time. */
@@ -142,21 +129,21 @@ export function humanDuration(seconds = 0) {
 }
 
 /** The next upcoming weekday planning target: Friday on Mon–Thu, Monday on Fri–Sun. */
-export function nextPlanDay(now = new Date()) {
+export function nextPlanDay(now = new Date(), language: Language = "de") {
   const day = now.getDay();
   if (day >= 1 && day <= 4) {
     const target = addDays(now, 5 - day);
     return {
-      label: "Für Freitag einplanen",
-      short: "Freitag",
+      label: t(language, "webTasks.planFriday"),
+      short: t(language, "webTasks.friday"),
       date: isoDate(target),
     };
   }
   const offset = (8 - day) % 7 || 7;
   const target = addDays(now, offset);
   return {
-    label: "Für Montag einplanen",
-    short: "Montag",
+    label: t(language, "webTasks.planMonday"),
+    short: t(language, "webTasks.monday"),
     date: isoDate(target),
   };
 }

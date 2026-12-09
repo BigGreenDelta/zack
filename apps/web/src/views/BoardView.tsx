@@ -4,16 +4,13 @@ import {
   monitorForElements,
 } from "@atlaskit/pragmatic-drag-and-drop/element/adapter";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
-import {
-  dueLabel,
-  isoDate,
-  statusShortLabel,
-  type TaskCard,
-} from "../tasks/model";
+import { statusShortKey } from "../tasks/labels";
+import { dueLabel, isoDate, type TaskCard } from "../tasks/model";
 import { useTasks } from "../tasks/queries";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -42,13 +39,13 @@ export const columns = [
 
 type Column = (typeof columns)[number];
 
-const columnLabel: Record<Column, string> = {
-  draft: "Entwurf",
-  backlog: "Backlog",
-  todo: "Offen",
-  doing: "In Arbeit",
-  review: "Freigabe",
-  done: "Erledigt",
+const columnKey: Record<Column, PlainKey> = {
+  draft: "labels.statusDraft",
+  backlog: "labels.statusBacklog",
+  todo: "labels.statusTodo",
+  doing: "labels.statusDoing",
+  review: "webTasks.statusReviewShort",
+  done: "labels.statusDone",
 };
 
 /** Phone tab order puts actionable work first so the thumb lands on Offen. */
@@ -103,6 +100,7 @@ function useRememberedColumn(handle: string, available: readonly Column[]) {
  * switcher on top.
  */
 export function BoardView({ filter }: ViewProps) {
+  const t = useT();
   const me = useMe();
   const { tasks: openTasks } = useTasks({
     ...filter,
@@ -173,7 +171,7 @@ export function BoardView({ filter }: ViewProps) {
     void actions.setStatus(
       task,
       status,
-      `Nach „${columnLabel[status]}“ verschoben`,
+      t("webViews.movedTo", { column: t(columnKey[status]) }),
     );
   };
   const moveRef = useRef(move);
@@ -266,7 +264,7 @@ export function BoardView({ filter }: ViewProps) {
       <div className="md:hidden">
         <div
           role="tablist"
-          aria-label="Statusspalte"
+          aria-label={t("webViews.statusColumn")}
           className="no-scrollbar -mx-[22px] mb-3 flex items-center gap-1.5 overflow-x-auto px-[22px] py-0.5"
         >
           {visibleMobileColumns.map((column) => {
@@ -286,7 +284,7 @@ export function BoardView({ filter }: ViewProps) {
                 )}
               >
                 <StateRing size={14} state={headerRing(column)} />
-                <span>{columnLabel[column]}</span>
+                <span>{t(columnKey[column])}</span>
                 <span className="tabular font-normal text-text-3">
                   {byColumn[column].length}
                 </span>
@@ -295,12 +293,14 @@ export function BoardView({ filter }: ViewProps) {
           })}
         </div>
         <section
-          aria-label={columnLabel[mobileColumn]}
+          aria-label={t(columnKey[mobileColumn])}
           className="flex flex-col gap-2"
         >
           {mobileShown.length === 0 ? (
             <p className="rounded-[18px] bg-fill-1 px-4 py-8 text-center text-meta text-text-3">
-              Keine Aufgaben in „{columnLabel[mobileColumn]}“.
+              {t("webViews.emptyColumn", {
+                column: t(columnKey[mobileColumn]),
+              })}
             </p>
           ) : (
             mobileShown.map((task) => (
@@ -321,7 +321,7 @@ export function BoardView({ filter }: ViewProps) {
                 className="mt-1 h-11 w-full"
                 onClick={() => setShowAllDone(true)}
               >
-                Alle {mobileTasks.length} erledigten zeigen
+                {t("webViews.showAllDone", { count: mobileTasks.length })}
               </Button>
             )}
         </section>
@@ -362,6 +362,7 @@ function BoardColumn({
   showAllDone: boolean;
   onShowAllDone: () => void;
 }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const [over, setOver] = useState(false);
   useEffect(() => {
@@ -384,7 +385,7 @@ function BoardColumn({
   return (
     <section
       ref={ref}
-      aria-label={columnLabel[status]}
+      aria-label={t(columnKey[status])}
       className={cx(
         "flex min-w-[232px] flex-1 max-w-[360px] flex-col rounded-[20px] p-1.5 transition-[background-color,box-shadow] duration-150",
         over
@@ -394,7 +395,7 @@ function BoardColumn({
     >
       <h2 className="flex shrink-0 items-center gap-2 px-2.5 pt-2.5 pb-3 text-meta font-semibold text-text">
         <StateRing size={15} state={headerRing(status)} />
-        <span className="truncate">{columnLabel[status]}</span>
+        <span className="truncate">{t(columnKey[status])}</span>
         <span className="tabular font-normal text-text-3">{tasks.length}</span>
       </h2>
       <div className="flex max-h-[calc(100dvh-250px)] min-h-[240px] flex-col gap-1.5 overflow-y-auto overscroll-contain pr-0.5 pb-2">
@@ -413,7 +414,7 @@ function BoardColumn({
             className="mt-1 w-full"
             onClick={onShowAllDone}
           >
-            +{tasks.length - DONE_PREVIEW} weitere
+            {t("webViews.moreCount", { count: tasks.length - DONE_PREVIEW })}
           </Button>
         )}
       </div>
@@ -432,6 +433,8 @@ const BoardCard = memo(function BoardCard({
   onSelect: (num: number) => void;
   draggableCard?: boolean;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const ref = useRef<HTMLButtonElement>(null);
   const [dragging, setDragging] = useState(false);
   const actors = useActors();
@@ -444,9 +447,11 @@ const BoardCard = memo(function BoardCard({
   const done = task.status === "done";
   const today = isoDate(new Date());
   const dateText = task.dueOn
-    ? dueLabel(task.dueOn)
+    ? dueLabel(task.dueOn, undefined, language)
     : task.plannedOn && task.plannedOn !== today && !done
-      ? `Geplant ${dueLabel(task.plannedOn)}`
+      ? t("webViews.planned", {
+          date: dueLabel(task.plannedOn, undefined, language),
+        })
       : null;
 
   useEffect(() => {
@@ -487,7 +492,7 @@ const BoardCard = memo(function BoardCard({
       ) : task.priority === "high" && !done && !draft ? (
         <span
           role="img"
-          aria-label="Hohe Priorität"
+          aria-label={t("webViews.highPriority")}
           className="edge-glut absolute top-3 bottom-3 left-0 w-[3px] rounded-full"
         />
       ) : null}
@@ -502,7 +507,7 @@ const BoardCard = memo(function BoardCard({
       </span>
       {task.blocker && !done && (
         <span className="line-clamp-1 text-meta text-warn">
-          <span className="sr-only">Blockiert: </span>
+          <span className="sr-only">{t("webViews.blockedPrefix")}</span>
           {task.blocker}
         </span>
       )}
@@ -531,12 +536,12 @@ const BoardCard = memo(function BoardCard({
           ) : (
             <span
               className="size-5 rounded-full border border-dashed border-text-3/60"
-              title="Niemand zugewiesen"
+              title={t("webViews.unassigned")}
             />
           )}
         </span>
       </span>
-      <span className="sr-only">{statusShortLabel[task.status]}</span>
+      <span className="sr-only">{t(statusShortKey[task.status])}</span>
       {done && (
         <span className="sr-only">
           <StateRing state={ringState(task)} size={12} />
