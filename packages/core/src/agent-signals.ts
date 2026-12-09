@@ -1,4 +1,5 @@
 import { and, desc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { isAreaOn } from "./areas.ts";
 import type { Db } from "./db/index.ts";
 import {
   actor,
@@ -9,6 +10,8 @@ import {
   task,
 } from "./db/schema.ts";
 
+import { keyRequesterStatus } from "./ops/key-reviews.ts";
+import { keyBatchRef, keyReviewBatch } from "./ops/request-access.ts";
 import { wakeText } from "./ops/request-text.ts";
 
 export function outcomeData(
@@ -52,6 +55,7 @@ export async function latestSignal(db: Db, agentId: string) {
 export async function wakeTaskSession(
   db: Db,
   run: typeof agentRun.$inferSelect,
+  now: Date,
 ) {
   if (
     !run.workerId ||
@@ -81,7 +85,10 @@ export async function wakeTaskSession(
             eq(agentSignal.kind, "outcome"),
             eq(request.runId, run.id),
             run.waitingRequestId
-              ? eq(request.id, run.waitingRequestId)
+              ? or(
+                  eq(request.id, run.waitingRequestId),
+                  eq(keyBatchRef, run.waitingRequestId),
+                )
               : undefined,
             or(
               isNotNull(request.stoppedAt),
@@ -98,16 +105,26 @@ export async function wakeTaskSession(
     )
     .orderBy(desc(agentSignal.cursor))
     .limit(1);
-  if (signal)
+  if (signal) {
+    const batch = keyReviewBatch(signal.request?.approval);
+    if (batch && !(await isAreaOn(db, "keys"))) return;
+    const keys = batch
+      ? await keyRequesterStatus(db, batch, run.agentId, now)
+      : null;
+    if (batch && (!keys || keys.pending.length)) return;
+    const outcome =
+      keys?.summary ??
+      `${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}`;
     await db
       .update(agentRun)
       .set({
-        waitingRequestId: signal.requestId,
+        waitingRequestId: run.waitingRequestId ?? batch ?? signal.requestId,
         resumeAnswer: wakeText(
-          `Task update (reference data): ${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}. Read the current task before continuing.`,
+          `Task update (reference data): ${batch ? `Key request ${batch}. ` : ""}${outcome}. Read the current task before continuing.`,
         ),
       })
       .where(and(eq(agentRun.id, run.id), isNull(agentRun.resumeAnswer)));
+  }
 }
 
 /** Project addressed facts inside the audit transaction, while the assignee is known. */
@@ -132,6 +149,7 @@ export async function addressAgentChanges(
     requestId: string | null,
     kind: string,
     message: string,
+    batchKey?: string,
   ) {
     if (
       typeof agentId !== "string" ||
@@ -145,7 +163,7 @@ export async function addressAgentChanges(
       kind,
       message: wakeText(message),
     };
-    signals.set(JSON.stringify(signal), signal);
+    signals.set(batchKey ?? JSON.stringify(signal), signal);
   }
   for (const change of relevant) {
     const row = change.after;
@@ -170,18 +188,53 @@ export async function addressAgentChanges(
         (row.fallbackAt !== before?.fallbackAt && row.fallbackAt) ||
         (row.stoppedAt !== before?.stoppedAt && row.stoppedAt) ||
         entry.op === "request.return"
-      )
-        add(
-          row.requesterId,
-          row.taskId,
-          change.id,
-          "outcome",
-          withdrawn
-            ? "Request withdrawn · read request.wait"
-            : entry.op === "request.return"
-              ? `Returned: ${row.answer}`
-              : `${entry.op} · read request.wait`,
-        );
+      ) {
+        const batch = keyReviewBatch(row.approval);
+        if (batch && typeof row.requesterId === "string") {
+          const keys = await keyRequesterStatus(
+            db,
+            batch,
+            row.requesterId,
+            new Date(entry.at),
+          );
+          if (keys && !keys.pending.length) {
+            const [sent] = await db
+              .select({ cursor: agentSignal.cursor })
+              .from(agentSignal)
+              .innerJoin(request, eq(request.id, agentSignal.requestId))
+              .where(
+                and(
+                  eq(agentSignal.agentId, row.requesterId),
+                  eq(agentSignal.kind, "outcome"),
+                  eq(keyBatchRef, batch),
+                  sql`${agentSignal.message} like 'Key request %'`,
+                ),
+              )
+              .limit(1);
+            if (!sent)
+              add(
+                row.requesterId,
+                row.taskId,
+                change.id,
+                "outcome",
+                `Key request ${batch} decided · read request.wait`,
+                batch,
+              );
+          }
+        } else {
+          add(
+            row.requesterId,
+            row.taskId,
+            change.id,
+            "outcome",
+            withdrawn
+              ? "Request withdrawn · read request.wait"
+              : entry.op === "request.return"
+                ? `Returned: ${row.answer}`
+                : `${entry.op} · read request.wait`,
+          );
+        }
+      }
       if (
         row.targetId &&
         ["once", "standing", "preset"].includes(String(row.decision)) &&
@@ -279,7 +332,7 @@ export async function addressAgentChanges(
           isNull(agentRun.endedAt),
         ),
       });
-      if (run) await wakeTaskSession(db, run);
+      if (run) await wakeTaskSession(db, run, new Date(entry.at));
     }
   }
 }

@@ -730,9 +730,8 @@ it.each([true, false])(
     expect(resume.answer).toContain("Erledigt");
     expect(resume.externalRef).toBe("this-session");
     expect(
-      (await callOp(ctx(agent, 8), "request.wait", { id: ask.id, seconds: 0 }))
-        .wokeAt,
-    ).toBeNull();
+      await callOp(ctx(agent, 8), "request.wait", { id: ask.id, seconds: 0 }),
+    ).toMatchObject({ wokeAt: null });
     await callOp(ctx(agent, 8), "run.heartbeat", {
       id: resume.id,
       runner: resume.runner,
@@ -740,9 +739,8 @@ it.each([true, false])(
       launch: true,
     });
     expect(
-      (await callOp(ctx(agent, 8), "request.wait", { id: ask.id, seconds: 0 }))
-        .wokeAt,
-    ).toBeTruthy();
+      await callOp(ctx(agent, 8), "request.wait", { id: ask.id, seconds: 0 }),
+    ).toMatchObject({ wokeAt: expect.any(String) });
     await expect(
       callOp(ctx(agent, 9), "run.continue", { id: run.id, runner: run.runner }),
     ).rejects.toThrow();

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { Db } from "../db/index.ts";
 import {
   actor,
   agentRun,
@@ -13,7 +14,7 @@ import {
 } from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { freezeApproval } from "./approval-action.ts";
-import { defineOp, type RunContext } from "./define.ts";
+import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
 import {
   collectionOf,
@@ -24,7 +25,7 @@ import {
   standing,
   visibleBundle,
 } from "./key-bundles.ts";
-import { rotationReminder } from "./key-rotation.ts";
+import { endKeyGrant, rotationReminder } from "./key-rotation.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -38,12 +39,17 @@ type Bundle = typeof keyBundle.$inferSelect;
 type Person = typeof actor.$inferSelect;
 type Part = { lease: Lease; bundle: Bundle };
 const personOf = (p: Person) => (p.kind === "human" ? p.id : p.ownerId);
-async function parts(ctx: RunContext, batch: string) {
-  return ctx.db
+async function parts(db: Db, batch: string, requester?: string) {
+  return db
     .select({ lease: keyLease, bundle: keyBundle })
     .from(keyLease)
     .innerJoin(keyBundle, eq(keyBundle.id, keyLease.bundleId))
-    .where(eq(keyLease.batchId, batch))
+    .where(
+      and(
+        eq(keyLease.batchId, batch),
+        requester ? eq(keyLease.requesterId, requester) : undefined,
+      ),
+    )
     .orderBy(keyBundle.name);
 }
 async function card(
@@ -173,7 +179,7 @@ async function card(
   await notifyOwner(ctx, row);
 }
 async function advance(ctx: RunContext, batch: string, recipient: Person) {
-  const all = await parts(ctx, batch);
+  const all = await parts(ctx.db, batch);
   for (const { lease } of all) {
     if (lease.stage === "ready" && !lease.revokedAt && !lease.expiresAt)
       await ctx.audit.update("key_lease", lease, {
@@ -217,7 +223,7 @@ export async function withdrawKeyBatch(
   reason: string,
 ) {
   const at = ctx.now.toISOString();
-  for (const { lease, bundle } of await parts(ctx, batch)) {
+  for (const { lease, bundle } of await parts(ctx.db, batch)) {
     const expired =
       !!lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now;
     if (lease.revokedAt || lease.stage === "refused" || expired) continue;
@@ -230,7 +236,7 @@ export async function withdrawKeyBatch(
     if (lease.stage === "ready") await rotationReminder(ctx, bundle, lease);
   }
 }
-/** The key request a request id names: a card of it, or the request itself. */
+/** A batch the caller asked for, or one their own agent asked for. */
 export async function keyBatchOf(ctx: RunContext, id: string) {
   const [lease] = await ctx.db
     .select({
@@ -241,14 +247,24 @@ export async function keyBatchOf(ctx: RunContext, id: string) {
     .where(
       and(
         eq(keyLease.batchId, id),
-        or(
-          eq(keyLease.requesterId, ctx.actor.id),
-          eq(keyLease.personId, personOf(ctx.actor) ?? ctx.actor.id),
-        ),
+        ctx.actor.kind === "human"
+          ? eq(keyLease.personId, ctx.actor.id)
+          : eq(keyLease.requesterId, ctx.actor.id),
       ),
     )
     .groupBy(keyLease.batchId);
   return lease ?? null;
+}
+
+export async function endOwnKeyBatch(ctx: RunContext, id: string) {
+  const rotate: string[] = [];
+  for (const { lease, bundle } of await parts(ctx.db, id, ctx.actor.id)) {
+    if (lease.stage !== "ready") continue;
+    if (!lease.revokedAt && Date.parse(lease.expiresAt ?? "") > +ctx.now)
+      await endKeyGrant(ctx, bundle, lease);
+    rotate.push(...lease.fetched.map((name) => keyRef(bundle, name)));
+  }
+  return { id, rotate };
 }
 export async function applyKeyReview(
   ctx: RunContext,
@@ -264,7 +280,7 @@ export async function applyKeyReview(
     }),
     "Requester",
   );
-  for (const { lease, bundle } of await parts(ctx, review.batch)) {
+  for (const { lease, bundle } of await parts(ctx.db, review.batch)) {
     if (lease.reviewId !== row.id || lease.stage !== review.stage) continue;
     // Cards name keys as collection/NAME; cards from before collections
     // could hold a name only once, so a bare name still matches there.
@@ -293,17 +309,31 @@ export async function applyKeyReview(
   }
   await advance(ctx, review.batch, recipient);
 }
-export async function status(ctx: RunContext, batch: string) {
-  const all = (await parts(ctx, batch)).filter(
+export async function status(ctx: OpContext, batch: string) {
+  const all = (await parts(ctx.db, batch)).filter(
     ({ lease, bundle }) =>
       lease.requesterId === ctx.actor.id ||
       lease.personId === ctx.actor.id ||
       (bundle.ownerId === personOf(ctx.actor) && lease.vouched),
   );
   if (!all.length) forbidden("This key request is unavailable.");
+  return describeKeyStatus(all, batch, ctx.now);
+}
+
+export async function keyRequesterStatus(
+  db: Db,
+  batch: string,
+  requester: string,
+  now: Date,
+) {
+  const all = await parts(db, batch, requester);
+  return all.length ? describeKeyStatus(all, batch, now) : null;
+}
+
+function describeKeyStatus(all: Part[], batch: string, now: Date) {
   const items = all.map(({ lease, bundle }) => {
     const expired =
-      Date.parse(lease.expiresAt ?? lease.context.deadline) <= +ctx.now;
+      Date.parse(lease.expiresAt ?? lease.context.deadline) <= +now;
     const state = lease.context.withdrawn
       ? "withdrawn"
       : lease.revokedAt
@@ -360,6 +390,7 @@ export async function status(ctx: RunContext, batch: string) {
     .flatMap((i) => i.requested);
   return {
     id: batch,
+    deadline: all[0].lease.context.deadline,
     items,
     pending,
     approved,
@@ -373,10 +404,10 @@ export async function status(ctx: RunContext, batch: string) {
       ended.length ? `Ended: ${ended.join(", ")}.` : "",
       withdrawn.length ? `Withdrawn: ${withdrawn.join(", ")}.` : "",
       notes.length ? `Note from the reviewer: ${notes.join(" / ")}.` : "",
-      approved.length
-        ? `Next: ${nextRun(ready, all)}`
-        : pending.length
-          ? `Next: wait for the reviewer, then check key.status ${batch} again. No longer needed? request.stop ${batch} with a reason.`
+      pending.length
+        ? `Next: zack request wait ${batch} --until-answered. No longer needed? request.stop ${batch} with a reason.`
+        : approved.length
+          ? `Next: ${nextRun(ready, all)} When done early: zack request stop ${batch} --reason "Done".`
           : withdrawn.length && !refused.length
             ? "Next: nothing; ask again with key.request if you need keys later."
             : "Next: tell your person; ask again only with a changed request.",
@@ -416,7 +447,7 @@ export const ask = defineOp({
   name: "key.request",
   kind: "write",
   summary:
-    "Ask for keys in one decision: a whole collection (one per project), collection/NAME, or a NAME unique among them. Supply reason and minutes (counted from the final approval); check key.status, then zack keys run. Never print a value.",
+    "Ask once for a collection, collection/NAME, or a unique NAME. Give reason and minutes from final approval. Use request.wait, then zack keys run. Never print a value.",
   positional: ["name"],
   input: z.strictObject({
     name: requestLine(161).optional(),

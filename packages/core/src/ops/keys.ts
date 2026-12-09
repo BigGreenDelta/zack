@@ -22,7 +22,7 @@ import {
 } from "./key-bundles.ts";
 import { fetchKeys } from "./key-pickup.ts";
 import { ask, orderStatus } from "./key-reviews.ts";
-import { rotationReminder } from "./key-rotation.ts";
+import { endKeyGrant, rotationReminder } from "./key-rotation.ts";
 import { sshOps } from "./key-ssh.ts";
 import { valueOps } from "./key-values.ts";
 
@@ -92,13 +92,7 @@ const end = defineOp({
       (b.ownerId !== ctx.actor.id && row.personId !== ctx.actor.id)
     )
       forbidden("Only the person or bundle owner may end this grant.");
-    if (!row.revokedAt) {
-      await ctx.audit.update("key_lease", row, {
-        revokedAt: ctx.now.toISOString(),
-        remindedAt: ctx.now.toISOString(),
-      });
-      await rotationReminder(ctx, b, row, ctx.actor.id);
-    }
+    await endKeyGrant(ctx, b, row);
     return {
       rotate: row.fetched.map((n) => keyRef(b, n)),
       rotationUrl: b.rotationUrl,
