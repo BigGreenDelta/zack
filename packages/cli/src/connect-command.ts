@@ -141,13 +141,20 @@ Never ask your human for a password, API key or code.`);
       ? " Die Zack-Tools gibt es in neuen Sitzungen; bis dahin nutze ich die zack-Kommandozeile."
       : ""
   } Trennen oder Rechte ändern: Zack → Agents.`;
+  // Codex skips new hooks until the person trusts them; Zack cannot.
+  const review =
+    report.hooks.codex && report.hooks.codex.state !== "ready"
+      ? "Codex führt Zacks Hooks erst aus, wenn du sie freigibst: Wähle in Codex „Trust all and continue“, sobald es nach den Hooks fragt, oder tippe /hooks und drück t."
+      : undefined;
   if (json) {
     console.log(
       JSON.stringify({
         ok: true,
-        data: { ...report, tellHuman: tell },
-        summary: `Connected as @${report.agent.handle}.`,
-        next: ["zack next"],
+        data: { ...report, tellHuman: review ? `${tell} ${review}` : tell },
+        summary: `Connected as @${report.agent.handle}.${review ? " Codex hooks not trusted yet." : ""}`,
+        next: review
+          ? [`Tell your human: ${review}`, "zack next"]
+          : ["zack next"],
       }),
     );
     return;
@@ -220,6 +227,7 @@ Never ask your human for a password, API key or code.`);
     "",
     "--- zack prime ---",
     manualText(report.prime) ?? formatResult("prime", report.prime),
+    ...(review ? ["", `Tell your human: ${review}`] : []),
   ];
   console.log(lines.join("\n"));
   if (!report.bridge.ok || report.mcp.some(({ state }) => state === "failed"))
