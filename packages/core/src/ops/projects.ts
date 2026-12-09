@@ -4,14 +4,19 @@ import {
   desc,
   eq,
   getTableColumns,
+  gte,
   inArray,
   isNotNull,
   isNull,
   like,
+  lt,
   lte,
+  ne,
+  notInArray,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { guardAgentPage } from "../agent-page.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -22,7 +27,13 @@ import {
   projectNameKey,
   slugify,
 } from "../project-identity.ts";
+import {
+  differentLabels,
+  nearDuplicateSql,
+  workThresholds,
+} from "../similar.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
+import { dayAt, range, timezone } from "../time/calendar.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
 import { defineOp, idempotencyKey, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
@@ -55,7 +66,6 @@ import {
   docPlaybookSchema,
   findDuplicateDoc,
   getMemorySettings,
-  guardAgentPageSlug,
   guardMemoryText,
   isDocStale,
   markDigestLineResolved,
@@ -608,6 +618,63 @@ export async function addTimeline(
   });
   return inserted;
 }
+/**
+ * Entries on the same project timeline and the same day (workspace time)
+ * that read like the new one: trigram similarity on title and body, as for
+ * tasks (similar.ts). The closest first, at most three; entries the caller
+ * named as checked are left out.
+ */
+async function similarEntries(
+  ctx: RunContext,
+  input: TimelineInput,
+  checked: ReadonlySet<string>,
+) {
+  const projectId = input.project
+    ? (await getProject(ctx, input.project)).id
+    : input.task !== undefined
+      ? (await getTask(ctx, input.task)).projectId
+      : null;
+  if (!projectId) return [];
+  const zone = timezone(ctx);
+  const day = dayAt(input.at ?? ctx.now, zone);
+  const { start, end } = range(zone, day, day);
+  const near = nearDuplicateSql(
+    { title: s.timelineEntry.title, body: s.timelineEntry.body },
+    input,
+    workThresholds,
+  );
+  const rows = await ctx.db
+    .select({
+      id: s.timelineEntry.id,
+      at: s.timelineEntry.at,
+      kind: s.timelineEntry.kind,
+      title: s.timelineEntry.title,
+      project: s.project.slug,
+      actor: s.actor.handle,
+    })
+    .from(s.timelineEntry)
+    .innerJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
+    .innerJoin(s.actor, eq(s.actor.id, s.timelineEntry.actorId))
+    .where(
+      and(
+        eq(s.timelineEntry.projectId, projectId),
+        // Completion entries are written by Zack when a task closes; they
+        // are no event anyone could record twice.
+        ne(s.timelineEntry.kind, "done"),
+        gte(s.timelineEntry.at, new Date(start ?? 0).toISOString()),
+        lt(s.timelineEntry.at, new Date(end ?? 0).toISOString()),
+        checked.size ? notInArray(s.timelineEntry.id, [...checked]) : undefined,
+        near.match,
+      ),
+    )
+    .orderBy(desc(near.score))
+    .limit(20);
+  return rows
+    .filter((row) => !differentLabels(input.title, row.title))
+    .slice(0, 3)
+    .map((row) => ({ ...row, day }));
+}
+
 const timelineAdd = defineOp({
   name: "timeline.add",
   mcp: "code-only",
@@ -617,9 +684,29 @@ const timelineAdd = defineOp({
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
     ...timelineFields,
+    notDuplicateOf: z
+      .array(recordId)
+      .max(20)
+      .optional()
+      .describe(
+        "Entries you checked that look similar but are different events.",
+      ),
     kind: timelineFields.kind.default("note").describe("Default note."),
   }),
-  handler: addTimeline,
+  async handler(ctx, { notDuplicateOf, ...input }) {
+    // Look before recording: an agent's second entry for the same event on
+    // the same day is refused and named; a person sees what looks similar.
+    const similar = await similarEntries(ctx, input, new Set(notDuplicateOf));
+    if (ctx.actor.kind === "agent" && similar[0]) {
+      const [match] = similar;
+      conflict(
+        `"${match.title}" (${match.kind}, @${match.actor}) is already on the ${match.project} timeline for ${match.day}. Nothing added.`,
+        `Put what is new into the task or page it concerns. If yours is a different event, add it again with notDuplicateOf: ["${match.id}"].`,
+      );
+    }
+    const entry = await addTimeline(ctx, input);
+    return similar.length ? { ...entry, similar } : entry;
+  },
 });
 const timelineList = defineOp({
   name: "timeline.list",
@@ -847,6 +934,7 @@ async function updateDoc(
   reason?: string,
   expectedUpdatedAt?: string,
 ) {
+  guardAgentPage(ctx.actor, doc, values);
   // An emptied Stand or agent note is no text at all, like a task's body.
   for (const key of ["standMd", "agentNotes"] as const)
     if (typeof values[key] === "string" && !values[key].trim())
@@ -864,7 +952,6 @@ async function updateDoc(
   const patch = Object.fromEntries(
     Object.entries(changes).filter(([key]) => suggestableDocFields.has(key)),
   ) as DocPatch;
-  guardAgentPageSlug(ctx, [changes.slug, ...(changes.aliases ?? [])]);
   const sources = await pageEntrySources(ctx, doc, patch.standSources);
   // Every cited entry must be one someone else wrote, not just one of them.
   const cited = await Promise.all(
@@ -1228,6 +1315,7 @@ const docCreate = defineOp({
     idempotencyKey: idempotencyKey.optional(),
   }),
   async handler(ctx, { project, parent, ...input }) {
+    guardAgentPage(ctx.actor, input, "create");
     const settings = await getMemorySettings(ctx);
     checkDocPatch(ctx, input, settings);
     // Humans may keep two pages with the same name on purpose; agents are
@@ -1530,6 +1618,7 @@ const docArchive = defineOp({
   }),
   async handler(ctx, { slug, children }) {
     const doc = await getDoc(ctx, slug);
+    guardAgentPage(ctx.actor, doc, "archive");
     if (doc.archivedAt) return docView(ctx, doc);
     // The archive time says which pages were archived together (restore and
     // the Archiv list group by it), so it is never one another archive used.

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { connect, createServer, type Server } from "node:net";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,6 +28,7 @@ import {
   t3Blocked,
   waitForT3,
 } from "./executor.ts";
+import { mkdir, rm, writeFile } from "./home-fs.ts";
 import { streamEvents } from "./local.ts";
 
 const workPath = () => join(directory, `work-${profile()}.json`);

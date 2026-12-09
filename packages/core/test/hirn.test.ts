@@ -180,9 +180,9 @@ describe("an agent keeps the wiki", () => {
       slug: "preisliste",
       fixed: true,
     });
-    await callOp(ctx(owner, at(3)), "doc.create", {
+    // The page for agents exists with the workspace (agent-page.ts).
+    await callOp(ctx(owner, at(3)), "doc.update", {
       slug: "fuer-agenten",
-      title: "Für Agenten",
       standMd: "Schreibt kurz und mit Quelle.",
     });
     for (const slug of ["preisliste", "fuer-agenten"]) {

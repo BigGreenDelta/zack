@@ -17,6 +17,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { digestLineWaits } from "../inbox-cards.ts";
+import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import { aiIdentity } from "./ai-actor.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
@@ -271,6 +272,7 @@ export const suggestableDocFields = new Set<string>([
  * The team's page for agents. Its text is injected into every agent's
  * session, so a person approves every change to it.
  */
+// The same address as agentPageSlug (agent-page.ts imports this module).
 export const agentManualSlug = "fuer-agenten";
 
 /** A page whose every agent change waits for a person: fixed, or the page for agents. */
@@ -651,23 +653,6 @@ export async function agentMayApply(
     ctx.actor.ownerId &&
       (await docEffectiveOwnerId(ctx, doc)) === ctx.actor.ownerId,
   );
-}
-
-/**
- * The page for agents keeps its address: no agent creates a page there or
- * gives a page that slug or alias (the same rule and words as the manual's
- * own guard).
- */
-export function guardAgentPageSlug(
-  ctx: OpContext,
-  names: (string | null | undefined)[],
-) {
-  if (ctx.actor.kind !== "agent") return;
-  if (names.some((name) => name?.trim().toLowerCase() === agentManualSlug))
-    forbidden(
-      "Only people keep the team's rules for agents (fuer-agenten).",
-      "Propose a change with doc.update; a person accepts it, or tell your person.",
-    );
 }
 
 export type DocPatch = {
@@ -1144,12 +1129,11 @@ export async function findDuplicateDoc(
 ) {
   const vis = memoryVisibility(ctx.actor);
   const name = input.title.trim().toLowerCase();
-  const sample = (input.standMd ?? "").trim().toLowerCase().slice(0, 1200);
-  const titleScore = sql<number>`similarity(lower(${s.doc.title}), ${name})`;
-  const standScore =
-    sample.length >= 40
-      ? sql<number>`similarity(lower(coalesce(${s.doc.standMd}, '')), ${sample})`
-      : sql<number>`0`;
+  const near = nearDuplicateSql(
+    { title: s.doc.title, body: s.doc.standMd },
+    { title: input.title, body: input.standMd },
+    pageThresholds,
+  );
   const [row] = await ctx.db
     .select({ id: s.doc.id, slug: s.doc.slug, title: s.doc.title })
     .from(s.doc)
@@ -1161,17 +1145,11 @@ export async function findDuplicateDoc(
         or(
           eq(s.doc.slug, slugifyTitle(name)),
           sql`${s.doc.aliases} @> array[${name}]::text[]`,
-          and(sql`lower(${s.doc.title}) % ${name}`, sql`${titleScore} >= 0.55`),
-          sample.length >= 40
-            ? and(
-                sql`lower(coalesce(${s.doc.standMd}, '')) % ${sample}`,
-                sql`${standScore} >= 0.5`,
-              )
-            : undefined,
+          near.match,
         ),
       ),
     )
-    .orderBy(desc(sql`greatest(${titleScore}, ${standScore})`))
+    .orderBy(desc(near.score))
     .limit(1);
   return row ?? null;
 }

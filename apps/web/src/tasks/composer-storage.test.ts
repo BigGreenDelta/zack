@@ -4,11 +4,12 @@ import {
   beginSend,
   charCount,
   endSend,
+  LONG_TITLE,
+  lengthProblem,
   loadComposerDraft,
   onSent,
   saveComposerDraft,
   splitPastedText,
-  TITLE_LIMIT,
 } from "./composer-storage";
 
 describe("splitPastedText", () => {
@@ -43,7 +44,7 @@ describe("splitPastedText", () => {
   it("splits a single long paragraph at the first sentence when pasted into an empty title", () => {
     const pasted =
       "Export für Kundenportal beschleunigen. Die PDF-Vorschau dauert aktuell über vier Sekunden und blockiert den Tab beim Scrollen durch größere Dokumente.";
-    expect(charCount(pasted)).toBeGreaterThan(TITLE_LIMIT);
+    expect(charCount(pasted)).toBeGreaterThan(LONG_TITLE);
     const result = splitPastedText(pasted, "", 0, 0, "");
     expect(result?.split).toBe(true);
     expect(result?.title).toBe("Export für Kundenportal beschleunigen.");
@@ -52,6 +53,26 @@ describe("splitPastedText", () => {
 
   it("returns null for ordinary single-line paste within limit", () => {
     expect(splitPastedText("Kurzer Titel", "", 0, 0, "")).toBeNull();
+  });
+});
+
+describe("lengthProblem", () => {
+  const title = Array(25).fill("Rückruf").join(" ");
+  const body = "Ablauf".repeat(250);
+
+  it("sends a person's long title and details whole, as the server takes them", () => {
+    expect([charCount(title), charCount(body)]).toEqual([199, 1500]);
+    expect(lengthProblem("Kurz", body, "human")).toBeNull();
+    expect(lengthProblem(title, "", "human")).toBeNull();
+    expect(lengthProblem(title, body, "human")).toBeNull();
+  });
+
+  it("refuses an agent's text where the server would", () => {
+    expect(lengthProblem("Kurz", body, "agent")).toEqual({
+      field: "body",
+      message: "Details zu lang: 1500/800 Zeichen. Kürze um 700 Zeichen.",
+    });
+    expect(lengthProblem(title, "", "agent")?.field).toBe("title");
   });
 });
 

@@ -14,6 +14,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { guardAgentPage } from "../agent-page.ts";
 import {
   type FactSource,
   type MemoryJob,
@@ -28,6 +29,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { digestLineWaits } from "../inbox-cards.ts";
+import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
@@ -58,7 +60,6 @@ import {
   findDuplicateDoc,
   freeDocSlug,
   getMemorySettings,
-  guardAgentPageSlug,
   guardMemoryText,
   type MemoryConfig,
   markDigestLineResolved,
@@ -73,7 +74,13 @@ import {
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import { berlinDay } from "./routine-schedule.ts";
-import { createTask } from "./tasks.ts";
+import {
+  AlreadyThere,
+  alreadyThereNote,
+  createTask,
+  DraftCeiling,
+  notFiledNote,
+} from "./tasks.ts";
 
 export { docPlaybookSchema, docPlaybookStepSchema } from "./memory-core.ts";
 
@@ -134,7 +141,7 @@ export async function insertMemoryDoc(
   options: { draft?: boolean } = {},
 ) {
   const route = memoryWriteRoute(ctx, null);
-  guardAgentPageSlug(ctx, [values.slug, ...(values.aliases ?? [])]);
+  guardAgentPage(ctx.actor, values, "create");
   if (route === "draft") await checkAgentDailyLimit(ctx, "page", settings);
   const draft = route === "draft" || !!options.draft;
   const now = stamp(ctx);
@@ -1464,8 +1471,10 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     } else factChecksUnchecked++;
   }
 
-  // 8. Open tasks that look like each other (trigram similarity of titles,
-  // the same measure as for pages until tasks get their own).
+  // 8. Open tasks that look like each other, by the task measure
+  // (similar.ts): titles at least 0.6 alike and not told apart by their
+  // labels ("Protokoll 3" and "Protokoll 4" are different work).
+  await trigramFloor(ctx.db, workThresholds);
   const duplicateTasks = rows<{
     a: number;
     aTitle: string;
@@ -1478,12 +1487,15 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
         similarity(lower(a.title), lower(b.title))::float as similarity
       from task a join task b on lower(a.title) % lower(b.title) and a.num < b.num
       where a.status not in ('done', 'trash') and b.status not in ('done', 'trash')
-        and similarity(lower(a.title), lower(b.title)) >= 0.6
-      order by similarity desc limit 5`),
-  ).map((pair) => ({
-    ...pair,
-    similarity: Number(pair.similarity.toFixed(2)),
-  }));
+        and similarity(lower(a.title), lower(b.title)) >= ${workThresholds.title}
+      order by similarity desc limit 20`),
+  )
+    .filter((pair) => !differentLabels(pair.aTitle, pair.bTitle))
+    .slice(0, 5)
+    .map((pair) => ({
+      ...pair,
+      similarity: Number(pair.similarity.toFixed(2)),
+    }));
 
   return {
     dormantProjects,
@@ -1983,26 +1995,50 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
   }
 
   const taskNums: number[] = [];
+  // A full pile or work that is already open (createTask looks first, so an
+  // import sent again finds its own drafts): not filed, said in the result.
+  const notFiled: { title: string; for: string }[] = [];
+  const alreadyThere: string[] = [];
   for (const t of input.tasks) {
-    const task = await createTask(
-      ctx,
-      { ...t, weight: "easy", status: "draft" },
-      input.sourceId ? { id: input.sourceId, draft: true } : undefined,
-    );
+    let task: Awaited<ReturnType<typeof createTask>>;
+    try {
+      task = await createTask(
+        ctx,
+        { ...t, weight: "easy", status: "draft" },
+        input.sourceId ? { id: input.sourceId, draft: true } : undefined,
+        {},
+      );
+    } catch (error) {
+      if (error instanceof DraftCeiling)
+        notFiled.push({ title: t.title, for: error.who });
+      else if (error instanceof AlreadyThere)
+        alreadyThere.push(alreadyThereNote(t.title, error));
+      else throw error;
+      continue;
+    }
     await ctx.audit.update("task", task, { importId: batch.id });
     taskNums.push(task.num);
     stats.draftTasks = (stats.draftTasks ?? 0) + 1;
   }
+  const held = notFiled.length ? notFiledNote(notFiled) : undefined;
+  if (held) stats.heldBackTasks = notFiled.length;
 
   if (input.sourceId) {
     const [source] = await ctx.db
       .select()
       .from(s.source)
       .where(eq(s.source.id, input.sourceId));
-    if (source)
+    if (source) {
+      const { heldBack: _, ...meta } = source.meta ?? {};
       await ctx.audit.update("source", source, {
-        meta: { ...source.meta, awaitingIntake: false, importId: batch.id },
+        meta: {
+          ...meta,
+          awaitingIntake: false,
+          importId: batch.id,
+          ...(held ? { heldBack: held } : {}),
+        },
       });
+    }
   }
   stats.matchedPages = matched.size;
   await ctx.audit.update("memory_import", batch, { stats, sidecar });
@@ -2014,6 +2050,8 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
     sidecarCount: sidecar.length,
     pages: [...pages.values()],
     tasks: taskNums,
+    ...(held ? { heldBack: held } : {}),
+    ...(alreadyThere.length ? { alreadyThere } : {}),
   };
 }
 
