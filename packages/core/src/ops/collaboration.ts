@@ -261,7 +261,8 @@ const weekPerson = alias(s.actor, "week_person");
 const ideaCreator = alias(s.actor, "idea_creator");
 const ideaCommentAuthor = alias(s.actor, "idea_comment_author");
 const portfolioAuthor = alias(s.actor, "portfolio_author");
-// These are the only kinds the installed desktop's InboxKind can deserialize.
+// The only kinds a desktop build from before 2026-12-08 can deserialize; such
+// a build signs in as the app and calls inbox.list without includeAllKinds.
 export const defaultInboxKinds = [
   "assigned",
   "draft",
@@ -310,6 +311,15 @@ export async function listInbox(
     select 1 from ${s.meetingProposal} mp
     where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open'
   )`;
+  // The maker's person approves every task first (autonomy "approval").
+  const creatorOwnerApproves = sql<boolean>`exists (
+    select 1 from ${s.actor} creator_owner
+    where creator_owner.id = ${creator.ownerId}
+      and creator_owner.autonomy_preset = 'approval'
+  )`;
+  // inbox-cards.ts ownAgentDraft: a draft of this person's own agent waits for nobody.
+  const creatorDisabled = sql<boolean>`(${creator.disabledAt} is not null)`;
+  const ownAgentDraft = sql<boolean>`coalesce(${creator.kind} = 'agent' and ${creator.ownerId} = ${viewerId} and not ${creatorOwnerApproves} and not ${creatorDisabled}, false)`;
   // SQL mirror of inboxRowRole (inbox-cards.ts), so waiting rows are selected
   // before non-waiting rows and never crowded out by settled/informational rows.
   const waitingSql = sql<boolean>`case
@@ -335,7 +345,7 @@ export async function listInbox(
     when ${s.inboxItem.portfolioSuggestionId} is not null then true
     when ${s.inboxItem.kind} in ('assigned', 'answer', 'draft', 'approval', 'expiry', 'suggestion', 'mention', 'experiment_due', 'idea_revisit', 'idea_draft', 'idea_suggestion') then case
       when ${s.task.num} is null and ${s.idea.num} is null then false
-      when ${s.inboxItem.kind} = 'draft' then not ${taskRecord}
+      when ${s.inboxItem.kind} = 'draft' then not (${taskRecord} or ${ownAgentDraft})
       when ${s.inboxItem.kind} = 'assigned' and ${s.inboxItem.commentId} is null
         and ${creator.kind} = 'agent' and ${creator.ownerId} is not null
         and (${creator.ownerId} = ${viewerId} or ${creator.ownerId} = ${assignee.ownerId}) then false
@@ -441,6 +451,8 @@ export async function listInbox(
         creatorKind: creator.kind,
         creatorOwnerId: creator.ownerId,
         assigneeOwnerId: assignee.ownerId,
+        creatorOwnerApproves,
+        creatorDisabled,
         taskRecord,
         requestFound: s.request.id,
         requestQuestion: s.request.question,
@@ -579,7 +591,13 @@ export async function listInbox(
     );
 
   // 1. All waiting rows first, bundled into cards before `limit` counts.
-  const waitingCardsList = inboxCards(stampRows(await queryRows(waitingSql)));
+  // A draft is a proposal: it never stands between what an agent is blocked
+  // on and the person, so drafts and bursts come after every other waiting card.
+  const proposal = (card: { rows: { kind: string }[] }) =>
+    card.rows.every((row) => row.kind === "draft") ? 1 : 0;
+  const waitingCardsList = inboxCards(
+    stampRows(await queryRows(waitingSql)),
+  ).toSorted((a, b) => proposal(a) - proposal(b));
   const waitingCursorIndex = cursor
     ? waitingCardsList.findIndex((card) => card.key === cursor)
     : -1;
@@ -636,6 +654,8 @@ export async function listInbox(
         creatorKind: _kind,
         creatorOwnerId: _owner,
         assigneeOwnerId: _assignee,
+        creatorOwnerApproves: _approves,
+        creatorDisabled: _disabled,
         ...row
       }) => ({
         ...row,
@@ -660,14 +680,14 @@ const inboxLimit = z
 
 const inboxList = defineOp({
   name: "inbox.list",
-  summary: "List unread inbox items.",
+  summary: "Unread Inbox, all kinds; waiting cards (role blocker) first.",
   kind: "read",
   input: z.strictObject({
     cleared: z.boolean().optional().describe("Include cleared."),
     includeAllKinds: z
       .boolean()
       .optional()
-      .describe("All kinds (CLI/MCP default)."),
+      .describe("false: task kinds only, no requests."),
     limit: inboxLimit,
     cursor: z
       .string()
@@ -676,11 +696,15 @@ const inboxList = defineOp({
       .optional()
       .describe("Last card key to continue."),
   }),
+  // Everything that waits on the person, unless a caller opts out: a plain
+  // call that silently left out every request made agents conclude nothing
+  // waited. Only an old desktop build (the app's own sign-in over REST, which
+  // never passes the flag) keeps the narrow list it can read; today's desktop
+  // and web pass includeAllKinds: true.
   handler: (ctx, input) =>
     listInbox(ctx, {
       ...input,
-      includeAllKinds:
-        input.includeAllKinds ?? (ctx.via === "mcp" || ctx.via === "cli"),
+      includeAllKinds: input.includeAllKinds ?? !(ctx.app && ctx.via === "api"),
     }),
 });
 const inboxClear = defineOp({

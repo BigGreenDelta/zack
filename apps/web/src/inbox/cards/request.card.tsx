@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
+import { useT } from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
@@ -214,6 +215,7 @@ function RequestDetail({
 }
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
+  const t = useT();
   const me = useMe();
   const actors = useActors();
   const actions = useTaskActions();
@@ -232,7 +234,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     refetchInterval: 30_000,
   });
   const focusId = env.focus;
-  const focusInStack = rows.some((item) => item.requestId === focusId);
   // Every request the Inbox points at that the first page of open ones does
   // not hold (more than 50 open, or one that arrived a moment ago) is loaded
   // by its id, so none turns into a bare "Gesehen".
@@ -385,7 +386,16 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       project: item.project ?? undefined,
       detail: <RequestDetail row={row} why={why} />,
       from: { handle: row.from, kind: "agent" as const },
-      meta: [row.task == null ? "" : taskId(row.task)].filter(Boolean),
+      meta: [
+        row.task == null
+          ? ""
+          : row.taskTitle
+            ? t("inbox.linkedTask", {
+                task: taskId(row.task),
+                title: row.taskTitle,
+              })
+            : taskId(row.task),
+      ].filter(Boolean),
       open: row.task == null ? undefined : () => openTask(row.task as number),
       items: [item],
     };
@@ -481,11 +491,37 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             : undefined,
       });
     } else if (kind === "action") {
+      // The instruction is the title, where to do it the line under it; one
+      // click releases the agent either way, nobody types "done" in a chat.
+      const where = row.action?.where || q.blocker;
       cards.push({
         ...base,
         title: q.question,
-        body: lines(q.activity, q.blocker, row.action?.where),
-        options: [reply(text.done)],
+        body: lines(where && t("inbox.takeoverWhere", { where })),
+        options: [
+          {
+            label: t("inbox.takeoverDone"),
+            hint: t("inbox.takeoverDoneHint", { agent: row.from }),
+            tone: "primary",
+            swipe: "right",
+            run: () => answer(row, { reply: "Erledigt" }, text.undo.done),
+          },
+        ],
+        replies: [
+          {
+            label: t("inbox.takeoverCannot"),
+            placeholder: t("inbox.takeoverCannotPlaceholder", {
+              agent: row.from,
+            }),
+            maxLength: fieldLimits.requestReply,
+            run: (reason: string) =>
+              answer(
+                row,
+                { verdict: "no", reply: reason },
+                t("inbox.takeoverCannotDone"),
+              ),
+          },
+        ],
       });
     } else if (kind === "clarify" && row.clarify) {
       const clarify = row.clarify;
@@ -720,8 +756,32 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     }
   }
 
-  // A request opened from a link that is no longer in the inbox: shown as it ended.
+  // A request opened from a link whose card is no longer in the pile (answered,
+  // expired, withdrawn): shown on top as it ended, saying what happened.
+  const focusInStack = cards.some((card) => card.key === `request:${focusId}`);
   const settled = focusId && !focusInStack ? byId.get(focusId) : undefined;
+  const settledStatus = (row: Request) => {
+    const at = fullDate(row.answeredAt ?? row.fallbackAt ?? row.deadline);
+    const withdrawal = row.question.withdrawal;
+    if (withdrawal)
+      return t("inbox.settledWithdrawn", {
+        by: withdrawal.by,
+        reason: withdrawal.reason,
+      });
+    if (row.closedAt) return t("inbox.settledClosed");
+    if (row.action && row.answeredAt)
+      return row.verdict === "no"
+        ? t("inbox.settledCannot", { at, reason: row.answer ?? "" })
+        : t("inbox.settledDone", { at, agent: row.from });
+    if (row.answeredAt) return t("inbox.settledAnswered", { at });
+    if (row.state === "fallback")
+      return t("inbox.settledExpired", {
+        at,
+        agent: row.from,
+        fallback: row.question.fallback,
+      });
+    return undefined;
+  };
   if (settled)
     cards.push({
       key: `request:${settled.id}`,
@@ -729,11 +789,25 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: settled.createdAt,
       eyebrow: text.eyebrow.settled,
       from: { handle: settled.from, kind: "agent" },
-      group: settled.question.withdrawal ? "noted" : undefined,
-      title: settled.question.withdrawal
-        ? `Zurückgezogen · ${settled.question.question} · @${settled.question.withdrawal.by}: ${settled.question.withdrawal.reason}`
-        : settled.question.question,
-      body: settledLines(settled).join("\n") || undefined,
+      title: settled.question.question,
+      ask: settledStatus(settled),
+      meta:
+        settled.task == null
+          ? []
+          : [
+              settled.taskTitle
+                ? t("inbox.linkedTask", {
+                    task: taskId(settled.task),
+                    title: settled.taskTitle,
+                  })
+                : taskId(settled.task),
+            ],
+      body:
+        settledLines({
+          ...settled,
+          closedAt: null,
+          question: { ...settled.question, withdrawal: undefined },
+        }).join("\n") || undefined,
       options: [
         {
           label: text.settled.close,

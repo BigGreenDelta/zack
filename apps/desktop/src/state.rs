@@ -309,9 +309,9 @@ impl Model {
         let mut rows: Vec<(String, Vec<&InboxItem>)> = Vec::new();
         for item in data.inbox.iter().filter(|item| item.is_record()) {
             let Some(source) = crate::requests::harvest(item) else { continue };
-            match rows.iter_mut().find(|(s, _)| s == source) {
+            match rows.iter_mut().find(|(s, _)| *s == source) {
                 Some((_, items)) => items.push(item),
-                None => rows.push((source.to_string(), vec![item])),
+                None => rows.push((source, vec![item])),
             }
         }
         rows

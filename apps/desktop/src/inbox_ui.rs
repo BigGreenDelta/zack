@@ -66,6 +66,8 @@ pub struct InboxUi {
     pub give_back: TextEdit,
     /// Debug scenes only: three cards side by side.
     pub gallery: bool,
+    /// A request a link opened that no longer waits in the pile: its id, then how it stands.
+    pub linked: Option<(String, Option<crate::api::Result<crate::requests::Request>>)>,
 }
 
 impl InboxUi {
@@ -113,6 +115,7 @@ impl InboxUi {
             Field::Credential => &mut self.credential,
             Field::Decline => &mut self.decline,
             Field::Return => &mut self.give_back,
+            Field::Cannot => &mut self.decline,
         }
     }
 }
@@ -385,6 +388,43 @@ impl State {
         }
     }
 
+    /// A link to one request (`zack://inbox/<id>`): its card on top of the pile and open, as the
+    /// web opens `/inbox?r=<id>`. One that no longer waits (answered, expired, withdrawn) is read
+    /// by its id and shown above the pile as it ended.
+    pub fn open_request(&mut self, id: &str, tx: &mut Tx) {
+        self.inbox_ui.notiert = false;
+        self.inbox_ui.linked = None;
+        let card = self
+            .model
+            .inbox()
+            .iter()
+            .find(|item| item.request.as_ref().is_some_and(|r| r.id == id))
+            .map(|item| item.id.clone());
+        if let Some(card) = card {
+            self.bring_card(&card);
+            if self.inbox_ui.open.as_deref() != Some(card.as_str()) {
+                self.toggle_card(tx);
+            }
+            return;
+        }
+        self.inbox_ui.linked = Some((id.to_string(), None));
+        self.load(crate::api::Page::Request(id.to_string()));
+    }
+
+    pub fn linked_loaded(&mut self, id: String, result: crate::api::Result<crate::api::Loaded>) {
+        let Some((wanted, slot)) = self.inbox_ui.linked.as_mut() else { return };
+        if *wanted != id {
+            return;
+        }
+        *slot = Some(result.and_then(|loaded| match loaded {
+            crate::api::Loaded::Requests(rows, _) => rows
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or_else(|| crate::api::ApiError::local(crate::i18n::messages::inbox_link_missing())),
+            _ => Err(crate::api::ApiError::local(crate::i18n::messages::inbox_link_missing())),
+        }));
+    }
+
     /// "Durchsehen" (and "Zuklappen"): a harvest's drafts shown in place under Notiert, as on
     /// the web. They stay out of the pile and out of the count.
     pub fn review_harvest(&mut self, source: &str) {
@@ -466,7 +506,7 @@ impl State {
                 edit.replace_text("");
                 Reply::Credential(Secret::new(value))
             }
-            Field::Reply | Field::Change | Field::Decline | Field::Return => {
+            Field::Reply | Field::Change | Field::Decline | Field::Return | Field::Cannot => {
                 let text = edit.text.trim().to_string();
                 if text.is_empty() {
                     return;
@@ -476,6 +516,7 @@ impl State {
                     Field::Change => Reply::Verdict("change", Some(text)),
                     Field::Decline => Reply::KeysDeclined(Some(text)),
                     Field::Return => Reply::Return(text),
+                    Field::Cannot => Reply::Verdict("no", Some(text)),
                     _ => Reply::Text(text),
                 }
             }

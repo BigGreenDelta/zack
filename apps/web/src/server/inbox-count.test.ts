@@ -269,9 +269,9 @@ it("shows one number for the pile everywhere", async () => {
   });
   const pile = waitingCards(rows);
   // The draft from another person's agent, the task with answers, the
-  // standalone question, the harvest, the open digest and the key request
-  // wait; the rest is Notiert.
-  expect(pile).toHaveLength(6);
+  // standalone question, the open digest and the key request wait; the rest
+  // is Notiert, also the harvest this person's own agent made (ownAgentDraft).
+  expect(pile).toHaveLength(5);
   const role = (match: (row: (typeof rows)[number]) => boolean) =>
     rows.find(match)?.role;
   expect(role((row) => row.requestId === prompt.id)).toBe("record");
@@ -286,6 +286,7 @@ it("shows one number for the pile everywhere", async () => {
   expect(role((row) => row.memoryDigestId === settledDigest.id)).toBe("record");
   expect(role((row) => row.memoryDigestId === hintDigest.id)).toBe("record");
   expect(role((row) => row.kind === "agent_connected")).toBe("record");
+  expect(role((row) => row.taskId === harvested.id)).toBe("record");
   const answer = rows.filter((row) => row.title === "Pick the export format");
   expect(answer.map((row) => row.kind).sort()).toEqual(["answer", "assigned"]);
   expect(new Set(answer.map((row) => row.card)).size).toBe(1);
@@ -686,7 +687,7 @@ it("counts a key request, an ended grant, a digest and a burst on the same day a
   expect(counted).toBe(pile.length);
 });
 
-it("treats lint and dormant-project digest lines as Notiert and folds 60 pre-existing drafts cleanly", async () => {
+it("treats lint and dormant-project digest lines as Notiert and keeps 60 pre-existing drafts out of the pile", async () => {
   const { db } = database;
   // Clear prior inbox rows for a clean morning's mix.
   await db
@@ -807,14 +808,18 @@ it("treats lint and dormant-project digest lines as Notiert and folds 60 pre-exi
     includeAllKinds: true,
   });
   const pile = waitingCards(rows);
-  // 1 burst of 57 drafts + 1 burst of 3 import drafts + 1 assignment + 1 mention = 4 cards!
-  expect(pile).toHaveLength(4);
-  expect(
-    pile.find((card) => card.rows.length === 57)?.key.startsWith("burst:"),
-  ).toBe(true);
+  // The owner's own agent's 57 drafts wait for nobody (Notiert, one bundled
+  // line in both apps); 1 burst of 3 import drafts + 1 assignment + 1 mention.
+  expect(pile).toHaveLength(3);
   expect(
     pile.find((card) => card.rows.length === 3)?.key.startsWith("burst:"),
   ).toBe(true);
+  expect(pile.at(-1)?.rows.every((row) => row.kind === "draft")).toBe(true);
+  const harvested = rows.filter((row) =>
+    row.title?.startsWith("Ernte-Entwurf"),
+  );
+  expect(harvested).toHaveLength(57);
+  expect(harvested.every((row) => row.role === "record")).toBe(true);
   // Bereiche prüfen, the quiet digest (lint + dormant_project), and the 3 auto-merges are Notiert.
   const noted = rows.filter((row) => row.role === "record");
   expect(noted.some((row) => row.reviewAreas)).toBe(true);
@@ -822,7 +827,7 @@ it("treats lint and dormant-project digest lines as Notiert and folds 60 pre-exi
   expect(noted.filter((row) => row.kind === "doc_change")).toHaveLength(3);
 });
 
-it("S7: never truncates old waiting approvals behind non-waiting rows, bundles before limit, paginates with cursor/hasMore, and defaults CLI/MCP to all kinds", async () => {
+it("S7: never truncates old waiting approvals behind non-waiting rows, bundles before limit, paginates with cursor/hasMore, and lists all kinds by default", async () => {
   const { db } = database;
   const oldAt = new Date("2026-05-01T08:00:00Z").toISOString();
   const midAt = new Date("2026-05-05T08:00:00Z").toISOString();
@@ -845,10 +850,12 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
         activity: "Waiting for release approval",
       },
       approval: {
-        kind: "send-external",
-        target: "Production release v4",
-        summary: "Deploy to production",
-        reversible: false,
+        fingerprint: "s7-release-v4",
+        payload: {
+          kind: "send-external",
+          target: "Production release v4",
+          values: [{ name: "version", value: "v4" }],
+        },
       },
       deadline: futureDeadline,
       createdAt: oldAt,
@@ -862,7 +869,8 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
   });
 
   // 2. A burst of 25 waiting drafts from one agent (must bundle into 1 card before `limit`).
-  const burstAgent = await agent("s7-burst-agent", owner);
+  // Another person's agent: drafts of the owner's own agents wait for nobody.
+  const burstAgent = await agent("s7-burst-agent", colleague);
   for (let i = 1; i <= 25; i++) {
     const [task] = await db
       .insert(schema.task)
@@ -984,8 +992,9 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
   expect(more).toBeUndefined();
   expect(seen.size).toBeGreaterThanOrEqual(32);
 
-  // CLI and MCP default to includeAllKinds=true (requests included without passing the flag),
-  // while raw API calls keep defaultInboxKinds for older desktop builds.
+  // A plain call lists every kind on every surface (a list without its
+  // requests made agents conclude nothing waited); only an old desktop
+  // build, the app's own sign-in over REST, keeps the narrow default.
   const cliRows = await callOp(
     { ...context(owner), via: "cli" },
     "inbox.list",
@@ -1003,7 +1012,19 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
   );
   expect(cliRows.some((row) => row.requestId === approvalReq.id)).toBe(true);
   expect(mcpRows.some((row) => row.requestId === approvalReq.id)).toBe(true);
-  expect(apiRows.some((row) => row.kind === "request")).toBe(false);
+  const oldDesktopRows = await callOp(
+    { ...context(owner), via: "api", app: true },
+    "inbox.list",
+    { limit: 15 },
+  );
+  const narrowRows = await callOp(
+    { ...context(owner), via: "mcp" },
+    "inbox.list",
+    { limit: 15, includeAllKinds: false },
+  );
+  expect(apiRows.some((row) => row.requestId === approvalReq.id)).toBe(true);
+  expect(oldDesktopRows.some((row) => row.kind === "request")).toBe(false);
+  expect(narrowRows.some((row) => row.kind === "request")).toBe(false);
 });
 
 it("S8: settling the last waiting line of a mixed digest keeps unread hints and Wake in Notiert until dismissed", async () => {

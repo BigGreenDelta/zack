@@ -94,7 +94,13 @@ export function Stack({
   const client = useQueryClient();
 
   const [view, setViewState] = useState<View>("stack");
-  useEffect(() => setViewState(readView(me.id)), [me.id]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the view is read once per person
+  useEffect(() => {
+    const next = readView(me.id);
+    setViewState(next);
+    // In the list, the card a link opened is open, not one line among many.
+    if (next === "list" && focus) setOpened(`request:${focus}`);
+  }, [me.id]);
   const setView = (next: View) => {
     setViewState(next);
     setOpened(null);
@@ -206,8 +212,11 @@ export function Stack({
   const head = shown[0];
   const active = view === "list" && !opened ? selectedCard : head;
 
-  // Detail is per card: a new top card starts closed.
-  const [detail, setDetail] = useState<string | null>(null);
+  // Detail is per card: a new top card starts closed, except the card a link
+  // opened, which starts expanded.
+  const [detail, setDetail] = useState<string | null>(() =>
+    focus ? `request:${focus}` : null,
+  );
   const detailOpen = !!head && detail === head.key;
   const root = useRef<HTMLDivElement>(null);
   const replyEls = useRef(new Map<number, HTMLInputElement>());

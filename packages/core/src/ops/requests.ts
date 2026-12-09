@@ -51,6 +51,7 @@ import {
   selectionList,
   slug,
   taskRef,
+  workspaceUrl,
 } from "./fields.ts";
 import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
 import {
@@ -149,8 +150,14 @@ async function taskReceipt(ctx: RunContext, row: Request, body: string) {
     });
 }
 
-const presentation = (row: Request, now: Date) => ({
+/**
+ * A request as its requester reads it. `url` opens exactly this card in the
+ * person's Inbox (web; the desktop app follows the same link), also once it
+ * is answered, expired or withdrawn: the one link to hand a person.
+ */
+const presentation = (row: Request, now: Date, origin?: string) => ({
   ...row,
+  url: workspaceUrl({ origin }, `/inbox?r=${row.id}`),
   credentialRef:
     row.secretRef && !row.stoppedAt ? `secret://${row.secretRef}` : null,
   status: requestStatus(row, now),
@@ -490,7 +497,7 @@ const ask = defineOp({
       deadline: due,
     });
     await notifyOwner(ctx, row);
-    return presentation(row, ctx.now);
+    return presentation(row, ctx.now, ctx.origin);
   },
 });
 
@@ -520,7 +527,7 @@ const reportPrompt = defineOp({
       .where(
         and(eq(request.requesterId, ctx.actor.id), eq(request.promptKey, key)),
       );
-    if (existing) return presentation(existing, ctx.now);
+    if (existing) return presentation(existing, ctx.now, ctx.origin);
     if (choices && location.harness !== "claude")
       validation("Only Claude questions accept remote answers.");
     for (const value of [label, ...(choices ?? []), ...Object.values(location)])
@@ -545,7 +552,7 @@ const reportPrompt = defineOp({
       },
     });
     await notifyOwner(ctx, row);
-    return presentation(row, ctx.now);
+    return presentation(row, ctx.now, ctx.origin);
   },
 });
 
@@ -585,7 +592,8 @@ function claimableNeeds(ctx: OpContext) {
 const pendingCrossOwnerTitle = "Wartet auf Freigabe deiner Ansprechperson.";
 
 function availablePresentation(row: Request, ctx: OpContext) {
-  if (row.ownerId === ctx.actor.ownerId) return presentation(row, ctx.now);
+  if (row.ownerId === ctx.actor.ownerId)
+    return presentation(row, ctx.now, ctx.origin);
   return presentation(
     {
       ...row,
@@ -607,6 +615,7 @@ function availablePresentation(row: Request, ctx: OpContext) {
       },
     },
     ctx.now,
+    ctx.origin,
   );
 }
 
@@ -648,6 +657,7 @@ const list = defineOp({
         to: target.handle,
         from: actor.handle,
         task: task.num,
+        taskTitle: task.title,
       })
       .from(request)
       .innerJoin(actor, eq(actor.id, request.requesterId))
@@ -707,15 +717,20 @@ const list = defineOp({
       .orderBy(desc(request.createdAt), desc(request.id))
       .limit(limit + 1);
     return {
-      requests: rows.slice(0, limit).map(({ row, from, to, task }) => ({
-        ...(input.available
-          ? availablePresentation(row, ctx)
-          : presentation(row, ctx.now)),
-        from,
-        to,
-        task:
-          input.available && row.ownerId !== ctx.actor.ownerId ? null : task,
-      })),
+      requests: rows
+        .slice(0, limit)
+        .map(({ row, from, to, task, taskTitle }) => {
+          const hidden = input.available && row.ownerId !== ctx.actor.ownerId;
+          return {
+            ...(input.available
+              ? availablePresentation(row, ctx)
+              : presentation(row, ctx.now, ctx.origin)),
+            from,
+            to,
+            task: hidden ? null : task,
+            taskTitle: hidden ? null : taskTitle,
+          };
+        }),
       before: rows.length > limit ? rows[limit - 1].row.id : null,
     };
   },
@@ -900,9 +915,19 @@ const answer = defineOp({
         )
           forbidden("This agent’s action policy forbids the step.");
       }
-    } else if (verdict) validation("Only a Freigabe takes a verdict.");
-    if (row.action && (reply !== "Erledigt" || credential || selections))
-      validation("Confirm the action with reply Erledigt.");
+    } else if (verdict && !(row.action && verdict === "no"))
+      validation("Only a Freigabe takes a verdict.");
+    // A takeover is done (reply Erledigt) or cannot be done: verdict no with
+    // the reason as reply. Either releases the agent that waits on it.
+    if (
+      row.action &&
+      (credential ||
+        selections ||
+        (verdict === "no" ? !reply?.trim() : reply !== "Erledigt"))
+    )
+      validation(
+        "Confirm the action with reply Erledigt, or send verdict no with the reason as reply.",
+      );
     if (row.clarify) {
       if (
         !selections ||
@@ -940,7 +965,7 @@ const answer = defineOp({
         JSON.stringify(row.selections) ===
           JSON.stringify(keySelection ?? selections ?? null)
       )
-        return presentation(row, ctx.now);
+        return presentation(row, ctx.now, ctx.origin);
       conflict("This question already has an answer.");
     }
     if (credential && row.handoff && state(row, ctx.now) !== "pending")
@@ -1013,7 +1038,7 @@ const answer = defineOp({
       }
     }
     await clearInbox(ctx, id);
-    return presentation(result, ctx.now);
+    return presentation(result, ctx.now, ctx.origin);
   },
 });
 
@@ -1079,7 +1104,10 @@ async function settleWaitDeadline(
       !row.fallbackAt && state(row, now) === "fallback"
         ? await persistFallback({ ...ctx, db, now, audit }, row)
         : row;
-    return { result: presentation(updated, now), events: audit.events };
+    return {
+      result: presentation(updated, now, ctx.origin),
+      events: audit.events,
+    };
   });
   const jobs = ctx.afterCommit.splice(0);
   const publish = (db = ctx.db) => {
@@ -1159,7 +1187,7 @@ const wait = defineOp({
     if (!id) return waitForAgentEvents(ctx, since ?? 0, seconds);
     const now = () => ctx.clock?.() ?? ctx.now;
     const readKeyRequest = () =>
-      keyRequesterStatus(ctx.db, id, ctx.actor.id, now());
+      keyRequesterStatus(ctx.db, id, ctx.actor.id, now(), ctx.origin);
     const keys = await readKeyRequest();
     if (keys) {
       if (since !== undefined)
@@ -1190,7 +1218,7 @@ const wait = defineOp({
         const row = await requestById(ctx, id);
         if (row.requesterId !== ctx.actor.id)
           forbidden("Only the requester can wait for this answer.");
-        const current: RequestWaitRow = presentation(row, now());
+        const current: RequestWaitRow = presentation(row, now(), ctx.origin);
         const followUps = await unreadRequestFollowUps(
           ctx.db,
           ctx.actor.id,
@@ -1313,7 +1341,7 @@ export async function requestBriefing(ctx: OpContext) {
     await Promise.all(
       rows.map(async (row) => {
         const batch = keyReviewBatch(row.approval);
-        if (!batch) return presentation(row, ctx.now);
+        if (!batch) return presentation(row, ctx.now, ctx.origin);
         const keys = await keyRequesterStatus(
           ctx.db,
           batch,
@@ -1615,7 +1643,7 @@ const handoff = defineOp({
           eq(request.handoffKey, input.idempotencyKey),
         ),
       });
-      if (existing) return presentation(existing, ctx.now);
+      if (existing) return presentation(existing, ctx.now, ctx.origin);
     }
     if (!input.target && !input.capability)
       validation("Provide a target agent or a capability tag.");
@@ -1698,7 +1726,7 @@ const handoff = defineOp({
     });
     if ((route && !route.decision) || (!route && !tag))
       await notifyOwner(ctx, row);
-    return presentation(await deliverWorkTask(ctx, row), ctx.now);
+    return presentation(await deliverWorkTask(ctx, row), ctx.now, ctx.origin);
   },
 });
 
@@ -1723,7 +1751,10 @@ const claim = defineOp({
         .select({ handle: actor.handle })
         .from(actor)
         .where(eq(actor.id, row.requesterId));
-      return { ...presentation(row, ctx.now), from: requester?.handle };
+      return {
+        ...presentation(row, ctx.now, ctx.origin),
+        from: requester?.handle,
+      };
     }
     const [available] = await ctx.db
       .select({ id: request.id })
@@ -1782,7 +1813,7 @@ const claim = defineOp({
       .where(eq(actor.id, row.requesterId));
     return {
       ...(route.decision
-        ? presentation(claimed, ctx.now)
+        ? presentation(claimed, ctx.now, ctx.origin)
         : availablePresentation(claimed, ctx)),
       from: requester?.handle,
     };
@@ -1886,7 +1917,11 @@ const decide = defineOp({
         : {}),
     });
     await clearInbox(ctx, id);
-    return presentation(await deliverWorkTask(ctx, result), ctx.now);
+    return presentation(
+      await deliverWorkTask(ctx, result),
+      ctx.now,
+      ctx.origin,
+    );
   },
 });
 
@@ -1953,7 +1988,7 @@ const returnHandoff = defineOp({
     });
     await taskReceipt(ctx, row, blocker);
     await notifyOwner(ctx, returned, true);
-    return presentation(returned, ctx.now);
+    return presentation(returned, ctx.now, ctx.origin);
   },
 });
 
@@ -2008,7 +2043,7 @@ const deliver = defineOp({
         : `Übergabe erledigt · ${result} · ${evidence}`,
     );
     await clearInbox(ctx, id);
-    return presentation(completed, ctx.now);
+    return presentation(completed, ctx.now, ctx.origin);
   },
 });
 
@@ -2154,7 +2189,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
       await notifyOwner(ctx, done, true);
     }
   }
-  return presentation(changed, ctx.now);
+  return presentation(changed, ctx.now, ctx.origin);
 }
 
 /** The cards of one key request that still wait for a decision. */
@@ -2211,7 +2246,7 @@ const stop = defineOp({
     )
       forbidden("Only the involved owners can stop a handoff.");
     if (row.stoppedAt || (row.handoff.returnedAt && !row.targetId))
-      return presentation(row, ctx.now);
+      return presentation(row, ctx.now, ctx.origin);
     if (row.secretRef)
       await revokeSecret.handler(ctx, { ref: `secret://${row.secretRef}` });
     if (
@@ -2239,7 +2274,7 @@ const stop = defineOp({
       acknowledged: null,
     });
     await clearInbox(ctx, id);
-    return presentation(stopped, ctx.now);
+    return presentation(stopped, ctx.now, ctx.origin);
   },
 });
 
@@ -2475,7 +2510,10 @@ export async function assignedHandoffs(ctx: OpContext) {
     )
     .orderBy(desc(request.createdAt))
     .limit(21);
-  return rows.map(({ row, from }) => ({ ...presentation(row, ctx.now), from }));
+  return rows.map(({ row, from }) => ({
+    ...presentation(row, ctx.now, ctx.origin),
+    from,
+  }));
 }
 
 export async function availableHandoffs(ctx: OpContext) {
@@ -2541,7 +2579,7 @@ async function createHumanPrompt(
     },
   });
   await notifyOwner(ctx, row);
-  return presentation(row, ctx.now);
+  return presentation(row, ctx.now, ctx.origin);
 }
 
 const approval = defineOp({
@@ -2613,7 +2651,7 @@ const takeover = defineOp({
           ),
         )
         .limit(1);
-      if (prior[0]) return presentation(prior[0], ctx.now);
+      if (prior[0]) return presentation(prior[0], ctx.now, ctx.origin);
     }
     return createHumanPrompt(ctx, {
       title: input.instruction,

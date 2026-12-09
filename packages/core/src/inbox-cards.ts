@@ -54,6 +54,10 @@ export type InboxRowFacts = {
   creatorOwnerId?: string | null;
   /** The person the assignee works for (an agent's owner). */
   assigneeOwnerId?: string | null;
+  /** The maker's person asks to approve every task first (autonomy "approval"). */
+  creatorOwnerApproves?: boolean | null;
+  /** The maker was removed (agent.delete): no agent follows up on it. */
+  creatorDisabled?: boolean | null;
 };
 
 /** The fields of a request the role depends on (a request row has them). */
@@ -155,6 +159,24 @@ function ownAgentAssignment(row: InboxRowFacts, viewerId: string) {
   );
 }
 
+/**
+ * A draft one of this person's own agents made waits for nobody: the agent
+ * files what it wants to suggest, the person looks when they like. It is one
+ * bundled line under Notiert, never in the pile or a count, so thirty drafts
+ * from a meeting never hide what an agent is blocked on. Unless the person
+ * set their agents' autonomy to "approval": then every draft is the approval.
+ * A removed agent's draft has nobody left to follow it up: the person decides.
+ */
+function ownAgentDraft(row: InboxRowFacts, viewerId: string) {
+  return (
+    row.kind === "draft" &&
+    row.creatorKind === "agent" &&
+    row.creatorOwnerId === viewerId &&
+    !row.creatorOwnerApproves &&
+    !row.creatorDisabled
+  );
+}
+
 function requestRole(
   request: InboxRequestFacts | null | undefined,
   viewerId: string,
@@ -244,7 +266,8 @@ export function inboxRowRole(
   if (row.portfolioSuggestionId) return "blocker";
   if (taskKinds.has(row.kind)) {
     if (row.task == null && row.idea == null) return "record";
-    if (row.kind === "draft") return row.record ? "record" : "blocker";
+    if (row.kind === "draft")
+      return row.record || ownAgentDraft(row, viewerId) ? "record" : "blocker";
     return ownAgentAssignment(row, viewerId) ? "record" : "blocker";
   }
   if (row.kind === "time_submitted") return row.week ? "blocker" : "record";

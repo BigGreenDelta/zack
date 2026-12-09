@@ -34,9 +34,8 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         );
     }
     let lede = match waiting {
-        0 => "Nichts wartet auf dich.".to_string(),
-        1 => "1 Karte wartet auf dich".into(),
-        n => format!("{n} Karten warten auf dich"),
+        0 => crate::i18n::messages::inbox_nothing().to_string(),
+        n => crate::i18n::messages::inbox_waiting(n as i64),
     };
     let head = header("Inbox", Some(lede), Some(squares));
     if state.inbox_ui.gallery {
@@ -52,6 +51,10 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         .child(cards::switch(state));
     if state.inbox_ui.notiert {
         return wrap(column.child(cards::records(state, look)));
+    }
+    // A link to a request that no longer waits: how it ended, above the pile.
+    if let Some(linked) = cards::linked(state) {
+        column = column.child(linked);
     }
     // Where the last answer went, right above the next card.
     if let Some(receipt) = cards::receipt(state) {

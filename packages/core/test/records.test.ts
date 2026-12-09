@@ -84,18 +84,36 @@ describe("blockers and records", () => {
     const role = (num: number) => items.find((item) => item.task === num)?.role;
     expect(role(own.num)).toBe("record");
     expect(role(sibling.num)).toBe("record");
-    expect(role(forPerson.num)).toBe("blocker");
-    expect(role(forBoard.num)).toBe("blocker");
+    // A draft the owner's own agent proposes to the owner or the board is
+    // noted for the owner: it waits for nobody (inbox-cards.ts ownAgentDraft)...
+    expect(role(forPerson.num)).toBe("record");
+    expect(role(forBoard.num)).toBe("record");
+    // ...unless the owner set autonomy to approve every task first: then
+    // every draft of their agents waits, the agent's own notes too.
+    const preset = owner.autonomyPreset;
+    await database.db
+      .update(schema.actor)
+      .set({ autonomyPreset: "approval" })
+      .where(eq(schema.actor.id, owner.id));
+    const strict = await inbox();
+    const strictRole = (num: number) =>
+      strict.find((item) => item.task === num)?.role;
+    expect(strictRole(own.num)).toBe("blocker");
+    expect(strictRole(forPerson.num)).toBe("blocker");
+    expect(strictRole(forBoard.num)).toBe("blocker");
+    await database.db
+      .update(schema.actor)
+      .set({ autonomyPreset: preset })
+      .where(eq(schema.actor.id, owner.id));
     // Another person's agent: that person decides, in their own pile.
     expect(
       (await inbox(colleague)).find((item) => item.task === forStranger.num)
         ?.role,
     ).toBe("blocker");
 
-    // Records never count as waiting. The two blocking drafts came from one
-    // agent in one go, so they are one card (inbox-cards.ts).
+    // Records never count as waiting.
     const { inbox: counts } = await callOp(context(), "prime", {});
-    expect(counts.draft).toBe(1);
+    expect(counts.draft ?? 0).toBe(0);
     const cards = await callOp(context(), "task.list", { status: "draft" });
     expect(cards.find((card) => card.num === own.num)?.record).toBe(true);
     expect(cards.find((card) => card.num === forPerson.num)?.record).toBe(
@@ -172,7 +190,7 @@ describe("blockers and records", () => {
   });
 
   it("lists blockers from people before those from agents", async () => {
-    const fromAgent = await callOp(context(helper), "task.create", {
+    const fromAgent = await callOp(context(stranger), "task.create", {
       title: "Pick a date for the review",
       assignee: owner.handle,
     });

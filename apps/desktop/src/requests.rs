@@ -200,6 +200,12 @@ pub struct Request {
     pub to: Option<String>,
     /// The linked task's number.
     pub task: Option<u32>,
+    /// The linked task's title: the secondary line under the asking agent's words.
+    pub task_title: Option<String>,
+    pub answered_at: Option<String>,
+    pub fallback_at: Option<String>,
+    /// A Freigabe's or a takeover's verdict: `yes`, `change` or `no` (a takeover that can't be done).
+    pub verdict: Option<String>,
     pub closed_at: Option<String>,
     pub stopped_at: Option<String>,
     /// Who a hand-over goes to (an agent, or the person who took it over).
@@ -508,6 +514,9 @@ impl RequestEdit {
             Reply::Text(text) if text == "Gesehen" => "Gesehen".to_string(),
             Reply::Text(text) => format!("„{text}“"),
             Reply::Verdict("yes", _) => "Freigegeben".into(),
+            Reply::Verdict("no", _) if self.item.request.as_ref().is_some_and(|r| r.action.is_some()) => {
+                crate::i18n::messages::inbox_takeover_cannot_done().into()
+            }
             Reply::Verdict("no", _) => "Abgelehnt".into(),
             Reply::Verdict(..) => "Änderung erbeten".into(),
             Reply::Selections(picked) => picked.iter().map(|p| format!("„{p}“")).collect::<Vec<_>>().join(", "),
@@ -780,6 +789,8 @@ pub enum Field {
     Decline,
     /// "Zurückgeben" on a hand-over the person took over: the reason it goes back with.
     Return,
+    /// "Geht nicht" on a takeover: the reason the agent reads (`verdict no`).
+    Cannot,
 }
 
 impl Field {
@@ -790,6 +801,7 @@ impl Field {
             Field::Credential => "request-credential",
             Field::Decline => "request-decline",
             Field::Return => "request-return",
+            Field::Cannot => "request-cannot",
         }
     }
     pub fn caption(self) -> &'static str {
@@ -799,6 +811,7 @@ impl Field {
             Field::Credential => "Zugangsdaten übergeben",
             Field::Decline => "Mit Nachricht ablehnen",
             Field::Return => "Zurückgeben",
+            Field::Cannot => crate::i18n::messages::inbox_takeover_cannot(),
         }
     }
     pub fn hint(self) -> &'static str {
@@ -808,6 +821,7 @@ impl Field {
             Field::Credential => "Zugangsdaten",
             Field::Decline => "Nachricht an den Agent",
             Field::Return => "Grund für die Rückgabe",
+            Field::Cannot => crate::i18n::messages::inbox_takeover_cannot(),
         }
     }
 }
@@ -881,10 +895,12 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             out.push(no);
             (out, if payload.is_some() { vec![Field::Change] } else { vec![] })
         }
+        // One click releases the agent either way: done, or can't with a reason.
         Form::Action => {
-            let mut done = Choice::new("Erledigt", Reply::Text("Erledigt".into()));
+            let mut done = Choice::new(crate::i18n::messages::inbox_takeover_done(), Reply::Text("Erledigt".into()));
             done.side = Some(Side::Right);
-            (vec![done], vec![])
+            done.recommended = true;
+            (vec![done], vec![Field::Cannot])
         }
         Form::Clarify => {
             let clarify = request.clarify.as_deref().unwrap_or_default();
@@ -994,8 +1010,20 @@ pub fn item_choices(item: &InboxItem, me: &str, picked: &[String], off: &[String
 
 /// The harvest a draft belongs to: the source it was taken from, as the web's `batch`. Only
 /// records are grouped by it; a harvested draft that names a person is a card like any other.
-pub fn harvest(item: &InboxItem) -> Option<&str> {
-    (item.kind == InboxKind::Draft).then_some(item.task.as_ref()?.source_id.as_deref()?)
+///
+/// Drafts without a source that an agent made for the person (not an agent's own note, whose
+/// assignee is an agent) are one line by their agent, `drafts:<handle>`: the server keeps a
+/// person's own agents' drafts out of the pile (`ownAgentDraft` in `inbox-cards.ts`).
+pub fn harvest(item: &InboxItem) -> Option<String> {
+    if item.kind != InboxKind::Draft {
+        return None;
+    }
+    let task = item.task.as_ref()?;
+    if let Some(source) = &task.source_id {
+        return Some(source.clone());
+    }
+    let from = item.from.as_deref()?;
+    (task.assignee_kind.as_deref() != Some("agent")).then(|| format!("drafts:{from}"))
 }
 
 /// The deadline or due date a card is ordered by (ISO date or time), as the web's cards set
@@ -1025,8 +1053,11 @@ pub fn from_agent(item: &InboxItem, data: &Snapshot) -> bool {
 /// The one order of the pile, as the web's `inbox/order.ts`: people before agents; then the
 /// earlier deadline; then arrival; then key. The pile holds blockers only, so no kind is special.
 pub fn compare(a: &InboxItem, b: &InboxItem, data: &Snapshot) -> std::cmp::Ordering {
+    // A draft (one or a bundle) is a proposal: after everything an agent is blocked on.
+    let proposal = |item: &InboxItem| item.kind == InboxKind::Draft || item.is_burst();
     from_agent(a, data)
         .cmp(&from_agent(b, data))
+        .then_with(|| proposal(a).cmp(&proposal(b)))
         .then_with(|| match (due(a), due(b)) {
             (Some(x), Some(y)) => x.cmp(&y),
             (Some(_), None) => std::cmp::Ordering::Less,
@@ -1097,6 +1128,41 @@ impl Sender {
             Sender::System => "Zack",
         }
     }
+}
+
+/// How a request that no longer waits ended, for a link that opens it: done, can't, answered,
+/// expired with what the agent did instead, withdrawn, or closed with its task.
+pub fn settled_status(request: &Request) -> Option<String> {
+    use crate::i18n::messages as m;
+    let agent = request.from.clone().unwrap_or_default();
+    let at = request
+        .answered_at
+        .as_deref()
+        .or(request.fallback_at.as_deref())
+        .unwrap_or(&request.deadline);
+    let at = chrono::DateTime::parse_from_rfc3339(at)
+        .map(|at| at.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
+        .unwrap_or_else(|_| at.to_string());
+    if let Some(withdrawal) = &request.question.withdrawal {
+        return Some(m::inbox_settled_withdrawn(&withdrawal.by, &withdrawal.reason));
+    }
+    if request.closed_at.is_some() {
+        return Some(m::inbox_settled_closed().into());
+    }
+    if request.action.is_some() && request.answered_at.is_some() {
+        return Some(if request.verdict.as_deref() == Some("no") {
+            m::inbox_settled_cannot(&at, request.answer.as_deref().unwrap_or_default())
+        } else {
+            m::inbox_settled_done(&agent, &at)
+        });
+    }
+    if request.answered_at.is_some() || request.state == RequestState::Answered {
+        return Some(m::inbox_settled_answered(&at));
+    }
+    if request.state == RequestState::Fallback {
+        return Some(m::inbox_settled_expired(&agent, &at, &request.question.fallback));
+    }
+    None
 }
 
 /// The text of a system notification for a new blocker: the question itself, not the kind.

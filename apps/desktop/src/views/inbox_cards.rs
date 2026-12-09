@@ -334,6 +334,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
             Field::Credential => "Zugangsdaten übergeben …",
             Field::Decline => "Mit Nachricht ablehnen …",
             Field::Return => "Zurückgeben …",
+            Field::Cannot => crate::i18n::messages::inbox_takeover_cannot(),
         };
         let mut quiet = row()
             .key(format!("{}-open", field.key()))
@@ -371,6 +372,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
         Field::Credential => &state.inbox_ui.credential,
         Field::Decline => &state.inbox_ui.decline,
         Field::Return => &state.inbox_ui.give_back,
+        Field::Cannot => &state.inbox_ui.decline,
     };
     let id = item.id.clone();
     let mut input = input(value, field.key(), field.caption(), field.hint())
@@ -386,6 +388,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
         Field::Credential => input.secure().on_edit(|state: &mut State| &mut state.inbox_ui.credential),
         Field::Decline => input.on_edit(|state: &mut State| &mut state.inbox_ui.decline),
         Field::Return => input.on_edit(|state: &mut State| &mut state.inbox_ui.give_back),
+        Field::Cannot => input.on_edit(|state: &mut State| &mut state.inbox_ui.decline),
     };
     let mut column = col().w_full().gap(6.0).child(
         row().w_full().gap(6.0).center_y()
@@ -1023,9 +1026,42 @@ pub fn switch(state: &State) -> El {
         .pb(14.0)
         .gap(6.0)
         .center_y()
-        .child(pill("inbox-tab-pile", format!("Für dich · {waiting}"), !state.inbox_ui.notiert, false))
-        .child(pill("inbox-tab-notiert", format!("Notiert · {noted}"), state.inbox_ui.notiert, true))
+        .child(pill("inbox-tab-pile", crate::i18n::messages::inbox_for_you(waiting as i64), !state.inbox_ui.notiert, false))
+        .child(pill("inbox-tab-notiert", crate::i18n::messages::inbox_noted_tab(noted as i64), state.inbox_ui.notiert, true))
 
+}
+
+/// A request a link opened that no longer waits (`zack://inbox/<id>`): the asking agent's
+/// words, how it ended, its task, and the way back to the pile, above the pile as on the web.
+pub fn linked(state: &State) -> Option<El> {
+    use crate::i18n::messages as m;
+    let (_, loaded) = state.inbox_ui.linked.as_ref()?;
+    let mut card = tile(col().key("inbox-linked").w_full().gap(8.0).px(16.0).py(14.0).radius(18.0))
+        .role("group")
+        .label(m::inbox_link_eyebrow())
+        .child(label(m::inbox_link_eyebrow(), EYEBROW, text_2()));
+    match loaded {
+        None => card = card.child(label(m::inbox_link_loading(), BODY, text_2())),
+        Some(Err(error)) => card = card.child(label(error.one_line(), BODY, text_2()).wrap()),
+        Some(Ok(request)) => {
+            card = card.child(label(&request.question.question, TITLE, text_1()).wrap());
+            if let Some(status) = requests::settled_status(request) {
+                card = card.child(label(status, BODY, strom()).wrap());
+            }
+            if let Some(num) = request.task {
+                let task = format!("Z-{num}");
+                let line = match &request.task_title {
+                    Some(title) => m::inbox_linked_task(&task, title),
+                    None => task,
+                };
+                card = card.child(label(line, META, text_2()).truncate());
+            }
+        }
+    }
+    let close = super::ghost("inbox-linked-close", m::inbox_link_close(), None, |state, _| {
+        state.inbox_ui.linked = None;
+    });
+    Some(col().w_full().px(16.0).pb(12.0).child(card.child(row().w_full().justify_end().child(close))))
 }
 
 /// Where the last answer went, under the pile: "„Breit“ · claude-robin arbeitet weiter".
@@ -1112,8 +1148,18 @@ pub fn records(state: &State, look: Look) -> El {
     // and only then is "Alle übernehmen" offered. "Alle festschreiben" leaves it alone.
     for (source, items) in &harvests {
         let count = items.len();
-        let caption = if count == 1 { "1 Vorschlag aus der Ernte".to_string() } else { format!("{count} Vorschläge aus der Ernte") };
         let from = items.first().map(|item| who(item, data)).unwrap_or_default();
+        // A harvest by its source; an agent's own drafts for the person by the agent.
+        let (caption, hint) = match source.strip_prefix("drafts:") {
+            Some(agent) => (
+                crate::i18n::messages::inbox_draft_bundle(agent, count as i64),
+                crate::i18n::messages::inbox_draft_bundle_hint().to_string(),
+            ),
+            None => (
+                crate::i18n::messages::inbox_harvest_bundle(count as i64),
+                crate::i18n::messages::inbox_harvest_hint(&from),
+            ),
+        };
         let open = state.inbox_ui.harvests.iter().any(|s| s == source);
         let toggle = source.clone();
         let mut batch = col().key(format!("harvest-{source}")).w_full().gap(6.0).child(
@@ -1122,11 +1168,11 @@ pub fn records(state: &State, look: Look) -> El {
                 .child(
                     col().grow(1.0).min_w(0.0).gap(1.0)
                         .child(label(caption, BODY, text_1()).truncate())
-                        .child(label(format!("{from} hat sie aus einem Transkript gezogen"), META, text_2()).truncate()),
+                        .child(label(hint, META, text_2()).truncate()),
                 )
                 .child(super::ghost(
                     &format!("harvest-review-{source}"),
-                    if open { "Zuklappen" } else { "Durchsehen" },
+                    if open { crate::i18n::messages::inbox_fold() } else { crate::i18n::messages::inbox_review() },
                     Some(&icons::CHEVRON),
                     move |s, _| s.review_harvest(&toggle),
                 )),
@@ -1139,7 +1185,7 @@ pub fn records(state: &State, look: Look) -> El {
             batch = batch.child(
                 row().w_full().justify_end().child(super::ghost(
                     &format!("harvest-accept-{source}"),
-                    "Alle übernehmen",
+                    crate::i18n::messages::inbox_adopt_all(),
                     Some(&icons::CHECK),
                     move |s, tx| s.accept_harvest(&accept, tx),
                 )),

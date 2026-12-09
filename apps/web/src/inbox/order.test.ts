@@ -59,3 +59,18 @@ it("lets new cards join the end and drops removed ones", () => {
     "c",
   ]);
 });
+
+it("never puts an agent's drafts between what agents are blocked on", () => {
+  const draft = {
+    ...card("burst", "2026-12-08T06:00:00Z", "2026-12-08", "agent"),
+    draft: true,
+  } as Card;
+  expect(
+    keys([
+      draft,
+      card("takeover", "2026-12-08T09:00:00Z", "2026-12-10T09:00:00Z", "agent"),
+      card("key", "2026-12-08T09:05:00Z", "2026-12-10T09:05:00Z", "agent"),
+      card("person", "2026-12-08T10:00:00Z"),
+    ]),
+  ).toEqual(["person", "takeover", "key", "burst"]);
+});

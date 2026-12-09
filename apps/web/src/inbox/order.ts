@@ -1,14 +1,18 @@
 import type { Card } from "./contract";
 
 /**
- * The one order of the pile: what people want before what agents want; inside
- * each, the earlier deadline first, then the older arrival. The pile holds
- * blockers only, so there is no further rank. Never by kind: a kind is
- * something the stack does not know.
+ * The one order of the pile: what people want before what agents want, and a
+ * draft (one or a bundle) after everything an agent is blocked on, so a
+ * meeting's proposals never stand between a person and a question; inside
+ * each, the earlier deadline first, then the older arrival. Never by any
+ * other kind: a kind is something the stack does not know.
  */
 export function compareCards(a: Card, b: Card) {
   const from = (card: Card) => (card.from?.kind === "agent" ? 1 : 0);
   if (from(a) !== from(b)) return from(a) - from(b);
+  const proposal = (card: Card) =>
+    card.draft || card.type === "burst" ? 1 : 0;
+  if (proposal(a) !== proposal(b)) return proposal(a) - proposal(b);
   if (a.due !== b.due) {
     if (!a.due) return 1;
     if (!b.due) return -1;
