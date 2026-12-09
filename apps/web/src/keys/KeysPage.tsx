@@ -1,11 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useEffect, useState } from "react";
+import { fieldLimits } from "@zack/core/text-limits";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { useShortcut } from "../keyboard/registry";
 import { useMe } from "../shell/data";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
-import { IconKey, IconPlus } from "../ui/icons";
+import {
+  IconChevron,
+  IconClose,
+  IconKey,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+} from "../ui/icons";
+import { Kbd } from "../ui/Kbd";
 import { AddKeys } from "./AddKeys";
 import { BundleSheet, KeySheet } from "./KeySheet";
 import {
@@ -13,7 +23,9 @@ import {
   ago,
   type Bundle,
   bundleLabel,
+  filterBundles,
   grantee,
+  KEY_COLLAPSE_THRESHOLD,
   type KeyRow,
   liveBundles,
   nextGrantEnd,
@@ -27,15 +39,25 @@ type Open =
   | null;
 
 /**
- * The team's keys: one group per bundle, a row per key. A key opens its
- * sheet (value, access, grants, history of values); adding takes a name and
- * a masked value, or a pasted .env block.
+ * The team's keys: one group per collection, a row per key. With more than a
+ * handful of collections each collection starts as one compact row and opens
+ * on click; the search field filters by collection name, purpose, key name and
+ * service alias and opens matching collections with their matching keys.
  */
 export function KeysPage() {
   const me = useMe();
   const { data, isError } = useQuery(overviewQuery);
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<Open>(null);
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [searchClosed, setSearchClosed] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   // A grant stops showing as running the moment it ends.
   const [now, setNow] = useState(() => new Date());
   const wait = nextGrantEnd(data?.bundles ?? [], now);
@@ -54,6 +76,42 @@ export function KeysPage() {
     );
   const count = bundles.reduce((sum, b) => sum + b.keys.length, 0);
   const live = bundles.reduce((sum, b) => sum + b.grants.length, 0);
+  const compact = bundles.length > KEY_COLLAPSE_THRESHOLD;
+  const trimmed = query.trim();
+  const searching = trimmed.length > 0;
+  const filtered = filterBundles(bundles, trimmed);
+  const matchedKeys = filtered.reduce((sum, item) => sum + item.keys.length, 0);
+
+  useShortcut(
+    "search",
+    () => {
+      searchRef.current?.focus();
+    },
+    { enabled: bundles.length > 0 },
+  );
+
+  const updateQuery = (next: string) => {
+    setQuery(next);
+    setSearchClosed(new Set());
+  };
+  const toggleBundle = (name: string) => {
+    if (searching) {
+      setSearchClosed((prev) => {
+        const next = new Set(prev);
+        if (next.has(name)) next.delete(name);
+        else next.add(name);
+        return next;
+      });
+      return;
+    }
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
   const openBundle = bundles.find((b) => open && b.name === open.bundle) as
     | Bundle
     | undefined;
@@ -62,15 +120,15 @@ export function KeysPage() {
       ? openBundle?.keys.find((k) => k.name === open.name)
       : undefined;
 
+  const meta = count
+    ? `${compact ? `${bundles.length} Sammlungen · ` : ""}${count} Schlüssel${live ? ` · ${live} ${live === 1 ? "Freigabe läuft" : "Freigaben laufen"}` : ""}`
+    : "API-Schlüssel und Tokens des Teams, verschlüsselt";
+
   return (
     <PageColumn>
       <PageHeader
         title="Schlüssel"
-        meta={
-          count
-            ? `${count} ${count === 1 ? "Schlüssel" : "Schlüssel"}${live ? ` · ${live} ${live === 1 ? "Freigabe läuft" : "Freigaben laufen"}` : ""}`
-            : "API-Schlüssel und Tokens des Teams, verschlüsselt"
-        }
+        meta={meta}
         actions={
           count > 0 && (
             <Button icon={<IconPlus />} onClick={() => setAdding(true)}>
@@ -97,29 +155,139 @@ export function KeysPage() {
           Noch keine Schlüssel.
         </EmptyState>
       )}
-      <div className="flex flex-col gap-8">
-        {bundles.map((bundle) => (
-          <BundleGroup
-            key={bundle.name}
-            bundle={bundle}
-            me={me.id}
-            onOpenKey={(name) =>
-              setOpen({ kind: "key", bundle: bundle.name, name })
-            }
-            onOpenBundle={() =>
-              setOpen({ kind: "bundle", bundle: bundle.name })
-            }
-          />
-        ))}
-      </div>
+      {bundles.length > 0 && (
+        <div className="mb-5">
+          <label className="well group/search flex h-11 w-full items-center gap-2.5 rounded-full px-3.5 text-text-2 transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]">
+            <IconSearch size={15} className="shrink-0 text-text-3" />
+            <input
+              ref={searchRef}
+              type="search"
+              enterKeyHint="search"
+              value={query}
+              maxLength={fieldLimits.keyQuery}
+              aria-label="Schlüssel und Sammlungen durchsuchen"
+              placeholder="Sammlung, Schlüssel oder Dienst …"
+              onChange={(event) => updateQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (query) updateQuery("");
+                  else event.currentTarget.blur();
+                } else if (event.key === "ArrowDown") {
+                  const first = listRef.current?.querySelector<HTMLElement>(
+                    "button:not([disabled])",
+                  );
+                  if (first) {
+                    event.preventDefault();
+                    first.focus();
+                  }
+                }
+              }}
+              className="min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-text-3 max-sm:text-[16px] [&::-webkit-search-cancel-button]:hidden"
+            />
+            {query ? (
+              <button
+                type="button"
+                aria-label="Suche leeren"
+                onClick={() => {
+                  updateQuery("");
+                  searchRef.current?.focus();
+                }}
+                className="press flex size-7 shrink-0 items-center justify-center rounded-full text-text-3 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
+              >
+                <IconClose size={14} />
+              </button>
+            ) : (
+              <Kbd
+                shortcut="search"
+                className="group-focus-within/search:hidden"
+              />
+            )}
+          </label>
+          {searching && filtered.length > 0 && (
+            <p
+              role="status"
+              className="mt-2.5 px-1 text-meta text-text-3 tabular"
+            >
+              {filtered.length}{" "}
+              {filtered.length === 1 ? "Sammlung" : "Sammlungen"} ·{" "}
+              {matchedKeys} Schlüssel
+            </p>
+          )}
+        </div>
+      )}
+      {searching && filtered.length === 0 ? (
+        <div className="flex flex-col items-center gap-3 py-12 text-center">
+          <p className="text-body text-text-2">
+            Keine Treffer für „{trimmed}“.
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              updateQuery("");
+              searchRef.current?.focus();
+            }}
+          >
+            Suche leeren
+          </Button>
+        </div>
+      ) : compact ? (
+        <div
+          ref={listRef}
+          data-keys-list
+          className="flex flex-col divide-y divide-line/50"
+        >
+          {filtered.map(({ bundle, keys, headerMatched }) => (
+            <CompactBundleGroup
+              key={bundle.name}
+              bundle={bundle}
+              keys={keys}
+              me={me.id}
+              open={
+                searching
+                  ? !searchClosed.has(bundle.name)
+                  : expanded.has(bundle.name)
+              }
+              filtered={searching && !headerMatched}
+              onToggle={() => toggleBundle(bundle.name)}
+              onOpenKey={(name) =>
+                setOpen({ kind: "key", bundle: bundle.name, name })
+              }
+              onOpenBundle={() =>
+                setOpen({ kind: "bundle", bundle: bundle.name })
+              }
+            />
+          ))}
+        </div>
+      ) : (
+        <div ref={listRef} data-keys-list className="flex flex-col gap-8">
+          {filtered.map(({ bundle, keys }) => (
+            <BundleGroup
+              key={bundle.name}
+              bundle={bundle}
+              keys={keys}
+              me={me.id}
+              onOpenKey={(name) =>
+                setOpen({ kind: "key", bundle: bundle.name, name })
+              }
+              onOpenBundle={() =>
+                setOpen({ kind: "bundle", bundle: bundle.name })
+              }
+            />
+          ))}
+        </div>
+      )}
       {data && (
         <AddKeys
           open={adding}
           onOpenChange={setAdding}
           overview={data}
-          onSaved={(name, bundle) =>
-            name ? setOpen({ kind: "key", bundle, name }) : undefined
-          }
+          onSaved={(name, bundle) => {
+            if (bundle) setExpanded((prev) => new Set(prev).add(bundle));
+            return name ? setOpen({ kind: "key", bundle, name }) : undefined;
+          }}
         />
       )}
       {data && (
@@ -144,13 +312,118 @@ export function KeysPage() {
   );
 }
 
+function CompactBundleGroup({
+  bundle,
+  keys,
+  me,
+  open,
+  filtered,
+  onToggle,
+  onOpenKey,
+  onOpenBundle,
+}: {
+  bundle: Bundle;
+  keys: KeyRow[];
+  me: string;
+  open: boolean;
+  filtered: boolean;
+  onToggle: () => void;
+  onOpenKey: (name: string) => void;
+  onOpenBundle: () => void;
+}) {
+  const who = accessWords(bundle, me);
+  const accessLine = bundle.personal
+    ? "Nur du und deine Agents nach deiner Freigabe."
+    : [
+        bundle.purpose,
+        `Nutzen dürfen: ${who.join(", ")}${bundle.alwaysAsk ? " · immer fragen" : ""}`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+  const live = bundle.grants.length;
+  const countLabel =
+    filtered && keys.length !== bundle.keys.length
+      ? `${keys.length} von ${bundle.keys.length}`
+      : `${bundle.keys.length} Schlüssel`;
+
+  return (
+    <section aria-label={bundleLabel(bundle)} className="py-0.5">
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="press flex min-h-13 min-w-0 flex-1 items-center gap-3 rounded-[12px] px-2.5 py-2 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid max-sm:flex-wrap max-sm:gap-y-1"
+        >
+          <IconChevron
+            size={14}
+            className={cx(
+              "shrink-0 text-text-3 transition-transform duration-150",
+              open && "rotate-90 text-text-2",
+            )}
+          />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="min-w-0 truncate text-[14.5px] font-medium text-text">
+              {bundleLabel(bundle)}
+            </span>
+            <span className="truncate text-meta text-text-3">{accessLine}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-3 max-sm:basis-full max-sm:pl-[26px]">
+            {live > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-meta text-text-2 tabular">
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full bg-strom shadow-[0_0_8px_rgb(111_157_255/0.8)]"
+                />
+                {live} {live === 1 ? "Freigabe" : "Freigaben"}
+              </span>
+            )}
+            <span className="min-w-[82px] text-right text-meta text-text-3 tabular max-sm:min-w-0 max-sm:text-left">
+              {countLabel}
+            </span>
+          </span>
+        </button>
+        <Button
+          variant="ghost"
+          size="sm"
+          square
+          aria-label={`Sammlung ${bundleLabel(bundle)} verwalten`}
+          icon={<IconSettings size={14} />}
+          onClick={onOpenBundle}
+          className="shrink-0 text-text-3 hover-fine:text-text"
+        />
+      </div>
+      {open &&
+        (keys.length ? (
+          <ul className="mb-2 ml-4 flex flex-col border-l border-line pl-2">
+            {keys.map((entry) => (
+              <KeyLine
+                key={entry.name}
+                entry={entry}
+                bundle={bundle}
+                me={me}
+                onOpen={() => onOpenKey(entry.name)}
+              />
+            ))}
+          </ul>
+        ) : (
+          <p className="mb-2 ml-4 border-l border-line py-1.5 pl-5 text-meta text-text-3">
+            Noch leer. Beim Hinzufügen kannst du diese Sammlung wählen.
+          </p>
+        ))}
+    </section>
+  );
+}
+
 function BundleGroup({
   bundle,
+  keys,
   me,
   onOpenKey,
   onOpenBundle,
 }: {
   bundle: Bundle;
+  keys: KeyRow[];
   me: string;
   onOpenKey: (name: string) => void;
   onOpenBundle: () => void;
@@ -168,7 +441,9 @@ function BundleGroup({
             {bundleLabel(bundle)}
           </span>
           <span className="text-eyebrow text-text-3 tabular">
-            {bundle.keys.length}
+            {keys.length === bundle.keys.length
+              ? bundle.keys.length
+              : `${keys.length}/${bundle.keys.length}`}
           </span>
         </span>
         {!bundle.personal && bundle.purpose && (
@@ -182,9 +457,9 @@ function BundleGroup({
             : `Nutzen dürfen: ${who.join(", ")}${bundle.alwaysAsk ? " · immer fragen" : ""}`}
         </span>
       </button>
-      {bundle.keys.length ? (
+      {keys.length ? (
         <ul className="flex flex-col">
-          {bundle.keys.map((entry) => (
+          {keys.map((entry) => (
             <KeyLine
               key={entry.name}
               entry={entry}
@@ -226,6 +501,11 @@ function KeyLine({
         <IconKey size={14} className="shrink-0 text-text-3" />
         <span className="min-w-0 flex-1 font-mono [overflow-wrap:anywhere] text-[14px] text-text">
           <KeyName name={entry.name} />
+          {entry.services.length > 0 && (
+            <span className="ml-2 font-sans text-meta text-text-3">
+              {entry.services.join(", ")}
+            </span>
+          )}
         </span>
         <span
           className={cx(

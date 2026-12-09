@@ -43,6 +43,7 @@ export const fieldLimits = {
   agentProfile: 200,
   connectionName: 60,
   keyPurpose: 160,
+  keyQuery: 200,
   credential: 8192,
   winSentence: 400,
   linkLabel: 60,
