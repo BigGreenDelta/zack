@@ -414,7 +414,7 @@ export async function listInbox(
       sql`${fromKind} = 'agent' nulls first`,
       desc(s.inboxItem.createdAt),
     )
-    .limit(limit ?? 100);
+    .limit(limit ?? 200);
   const listed = rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
     ...row,
     portfolioPreview:

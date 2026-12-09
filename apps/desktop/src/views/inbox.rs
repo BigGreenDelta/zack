@@ -22,8 +22,6 @@ const THRESHOLD: f32 = 96.0;
 
 pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     let cards = state.model.inbox();
-    let review = state.model.data.as_ref().and_then(|data| data.area_review.clone());
-    let has_review = review.is_some();
     // The server's count (`waitingCards`): every blocker card, the time weeks included.
     let waiting = state.model.waiting();
     let mut squares = row().gap(4.0).pb(6.0);
@@ -55,26 +53,12 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     if state.inbox_ui.notiert {
         return wrap(column.child(cards::records(state, look)));
     }
-    if let Some(id) = review {
-        let dismiss = ghost("review-areas-dismiss", "Erledigt", None, move |state, tx| {
-            state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
-        }).disabled(state.pending.is_some());
-        column = column.child(col().w_full().gap(10.0).padding(20.0)
-            .child(label("Bereiche prüfen", PANEL, text_1()))
-            .child(label("Wir empfehlen Zeit, Wiki, Ideen und Agent-Ausführung. Die übrigen Bereiche kannst du in den Einstellungen ausschalten.", BODY, text_2()).wrap())
-            .child(row().gap(8.0)
-                .child(ghost("review-areas-settings", "Einstellungen öffnen", None, State::open_settings))
-                .child(dismiss)));
-    }
     // Where the last answer went, right above the next card.
     if let Some(receipt) = cards::receipt(state) {
         column = column.child(receipt);
     }
     column = column.children(super::time::inbox_time(state));
     let Some(item) = cards.first().copied() else {
-        if has_review && state.flight.is_none() && state.undo.is_none() {
-            return wrap(column);
-        }
         let mut empty = super::empty("Alles erledigt.", "inbox-empty");
         if let Some(flight) = &state.flight {
             empty = col()

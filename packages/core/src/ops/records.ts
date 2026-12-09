@@ -109,18 +109,25 @@ export function recordSql(
 
 /**
  * An Inbox item's role (the SQL twin of `inboxRowRole`, for what is decided
- * before a row is listed, such as Slack's instant notice). Only the draft card
- * of a record is a record, and the "assigned" row of a task an agent put on
- * its own person's list (or another agent of that person's). A mention,
- * question or approval on the same task still waits for a person.
+ * before a row is listed, such as Slack's instant notice and SQL ordering
+ * before `inbox.list`'s limit). Known non-waiting kinds (notices, applied wiki
+ * changes, ended keys, agent connections, time notices, area review, withdrawn
+ * rows), the draft card of a record, and the "assigned" row of a task an agent
+ * put on its own person's list (or another agent of that person's) are records.
+ * A mention, question or approval on the same task still waits for a person.
  */
 export function inboxRoleSql(
-  item: { kind: AnyColumn; commentId: AnyColumn },
+  item: { kind: AnyColumn; commentId: AnyColumn; action?: AnyColumn },
   task: { status: AnyColumn; sourceId: AnyColumn },
   creator: ActorColumns,
   assignee: ActorColumns,
 ): SQL<"blocker" | "record"> {
+  const actionRecord = item.action
+    ? sql`when ${item.action} in ('withdrawn', 'review-areas') then 'record'`
+    : sql``;
   return sql<"blocker" | "record">`case
+    ${actionRecord}
+    when ${item.kind} in ('notice', 'agent_connected', 'key_ended', 'doc_change', 'time_rejected', 'time_runaway', 'time_budget', 'time_reminder') then 'record'
     when ${item.kind} = 'draft' and ${recordSql(task, creator, assignee)} then 'record'
     when ${item.kind} = 'assigned' and ${item.commentId} is null
       and ${creator.kind} = 'agent' and ${creator.ownerId} is not null

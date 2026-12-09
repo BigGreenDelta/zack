@@ -874,7 +874,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .child(keycap("C"));
     let mut nav = col().w_full().gap(2.0).child(new_task);
     for item in Screen::NAV.into_iter().filter(|item| state.screen_visible(*item)) {
-        let badge = (item == Screen::Inbox).then(|| state.model.waiting() + time::inbox_time_weeks(state));
+        let badge = (item == Screen::Inbox).then(|| state.model.waiting());
         nav = nav.child(nav_item(state, item, screen == item, badge));
     }
     nav = nav.child(row().w_full().center_y()

@@ -66,6 +66,8 @@ import {
   type MemoryConfig,
   markDigestLineResolved,
   memoryWriteRoute,
+  ownerAutonomy,
+  personApproves,
   recordAppliedChange,
   requireCurrentPage,
   resolveDocBySlugOrAlias,
@@ -711,20 +713,22 @@ function queueModelWork(ctx: RunContext, work: ModelWork) {
                 result as MemoryJobOutput["fact_check"],
                 work.input as MemoryJobInput["fact_check"],
               );
-            const proposal = result as MemoryJobOutput[
-              | "stand_refresh"
-              | "merge_proposal"];
+            if (work.job === "merge_proposal" && work.duplicate)
+              return writeMergeProposal(
+                run,
+                doc,
+                work.duplicate,
+                result as MemoryJobOutput["merge_proposal"],
+              );
+            const proposal = result as MemoryJobOutput["stand_refresh"];
             await createDocSuggestion(
               run,
               doc,
               {
                 standMd: proposal.standMd,
-                ...("standSources" in proposal
-                  ? { standSources: proposal.standSources }
-                  : {}),
+                standSources: proposal.standSources,
               },
               proposal.reason,
-              work.duplicate ? { mergeDocId: work.duplicate.id } : {},
             );
             await run.audit.flush(`Proposed a Stand for ${doc.slug}.`);
             return "proposed";
@@ -760,6 +764,105 @@ async function countFactCheck(db: Db, day: string, outcome: FactOutcome) {
 
 const clipLine = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+/**
+ * Settles a duplicate-page merge from nightly upkeep. When both pages merge
+ * cleanly without contradiction or content loss (and neither is fixed, a
+ * playbook, owned by another person, or under strict approval autonomy), the
+ * upkeep applies the merge directly, archives the duplicate, and records a
+ * Notiert `doc_change` with one-click undo (`history.revert`). Contradictions
+ * and protected pages stay suggestions in the daily digest.
+ */
+async function writeMergeProposal(
+  run: RunContext,
+  doc: Doc,
+  expectedDuplicate: Doc,
+  proposal: MemoryJobOutput["merge_proposal"],
+): Promise<FactOutcome> {
+  const [duplicate] = await run.db
+    .select()
+    .from(s.doc)
+    .where(eq(s.doc.id, expectedDuplicate.id));
+  if (
+    !duplicate ||
+    duplicate.updatedAt !== expectedDuplicate.updatedAt ||
+    duplicate.archivedAt ||
+    duplicate.draft ||
+    duplicate.fadedAt ||
+    (await hasOpenSuggestion(run, duplicate.id))
+  )
+    return "discarded";
+  const settings = await getMemorySettings(run);
+  const ownerA = await docEffectiveOwnerId(run, doc);
+  const ownerB = await docEffectiveOwnerId(run, duplicate);
+  const strict = (await ownerAutonomy(run, ownerA)) === "approval";
+  const duplicateNotes = duplicate.agentNotes?.trim() ?? "";
+  const notesPreserved =
+    !duplicateNotes || (doc.agentNotes ?? "").includes(duplicateNotes);
+  const cleanMerge =
+    !proposal.conflict &&
+    !strict &&
+    ownerA === ownerB &&
+    !personApproves(doc) &&
+    !personApproves(duplicate) &&
+    doc.kind !== "playbook" &&
+    duplicate.kind !== "playbook" &&
+    doc.bodyMd.length <= 3000 &&
+    duplicate.bodyMd.length <= 3000 &&
+    notesPreserved;
+  if (cleanMerge) {
+    checkDocPatch(run, { standMd: proposal.standMd }, settings, doc);
+    const now = new Date(
+      Math.max(
+        run.now.getTime(),
+        Date.parse(doc.updatedAt) + 1,
+        Date.parse(duplicate.updatedAt) + 1,
+      ),
+    ).toISOString();
+    const updated = await run.audit.update("doc", doc, {
+      standMd: proposal.standMd,
+      standUpdatedAt: now,
+      standUpdatedBy: run.actor.id,
+      updatedBy: run.actor.id,
+      updatedAt: now,
+    });
+    await versionDoc(run, updated);
+    await run.audit.update("doc", duplicate, {
+      archivedAt: now,
+      updatedBy: run.actor.id,
+      updatedAt: now,
+    });
+    await run.audit.insert("doc_entry", {
+      docId: doc.id,
+      at: now,
+      kind: "decision",
+      text: `Zusammengeführt mit [[${duplicate.slug}]]; die Seite ist archiviert und behält ihren Verlauf.`,
+      source: `upkeep:merge:${duplicate.slug}`,
+      actorId: run.actor.id,
+    });
+    await syncDocLinks(run, doc.id);
+    await recordAppliedChange(
+      run,
+      doc,
+      updated,
+      `Zusammenführung mit „${duplicate.title}“`,
+    );
+    await run.audit.flush(
+      `Noted automatic merge of ${duplicate.slug} into ${doc.slug}.`,
+    );
+    return "proposed";
+  }
+  const reason = proposal.conflict
+    ? clipLine(`Widerspruch: ${proposal.conflict}`, 300)
+    : proposal.reason;
+  await createDocSuggestion(run, doc, { standMd: proposal.standMd }, reason, {
+    mergeDocId: duplicate.id,
+  });
+  await run.audit.flush(
+    `Proposed a merge of ${duplicate.slug} into ${doc.slug}.`,
+  );
+  return "proposed";
+}
 
 /**
  * Writes what the source check found. The server's model never changes a
@@ -1261,6 +1364,13 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
           where x.resolution in ('dismissed', 'applied')
             and ((x.doc_id = a.id and x.merge_doc_id = b.id) or (x.doc_id = b.id and x.merge_doc_id = a.id))
         )
+        and not exists (
+          select 1 from event r
+          join event orig on orig.id = r.reverts_id
+          where orig.op = 'doc.upkeep'
+            and orig.changes @> jsonb_build_array(jsonb_build_object('entity', 'doc', 'id', a.id::text))
+            and orig.changes @> jsonb_build_array(jsonb_build_object('entity', 'doc', 'id', b.id::text))
+        )
       order by similarity desc limit 10`),
   );
 
@@ -1312,9 +1422,11 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     });
   }
   for (const pair of nearDuplicates.slice(0, 3)) {
-    const primary = byId.get(pair.a);
-    const duplicate = byId.get(pair.b);
-    if (!primary || !duplicate) continue;
+    const first = byId.get(pair.a);
+    const second = byId.get(pair.b);
+    if (!first || !second) continue;
+    const [primary, duplicate] =
+      first.createdAt <= second.createdAt ? [first, second] : [second, first];
     const face = (doc: Doc) => ({
       slug: doc.slug,
       title: doc.title,

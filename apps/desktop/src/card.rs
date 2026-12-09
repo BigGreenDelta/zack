@@ -550,17 +550,17 @@ mod tests {
         let (mut state, mut tx) = stapel();
         let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).cloned().unwrap();
         let lines = digest.digest.clone().unwrap().lines;
-        assert_eq!(digest.digest.as_ref().unwrap().open(), 6, "hints and the overflow line do not wait");
+        assert_eq!(digest.digest.as_ref().unwrap().open(), 5, "hints, dormant projects and the overflow line do not wait");
         let settle = |state: &mut State, tx: &mut Tx, id: &str| {
             let line = lines.iter().find(|l| l.id == id).cloned().unwrap();
             state.submit(crate::api::Edit::DigestLine { row: digest.id.clone(), line }, crate::Submitted::None, tx);
         };
         settle(&mut state, &mut tx, "d-3");
         let now = state.model.inbox().into_iter().find(|c| c.id == digest.id).cloned().unwrap();
-        assert_eq!(now.digest.as_ref().unwrap().open(), 5);
+        assert_eq!(now.digest.as_ref().unwrap().open(), 4);
         assert!(now.digest.as_ref().unwrap().lines.iter().any(|l| l.id == "d-3" && l.resolved));
-        // The correction, the suggestions and the draft; the hints never need settling.
-        for id in ["d-0", "d-8", "d-1", "d-2", "d-4"] {
+        // The corrections, the suggestion and the draft; hints and dormant projects never need settling.
+        for id in ["d-0", "d-8", "d-1", "d-2"] {
             settle(&mut state, &mut tx, id);
         }
         assert!(state.model.inbox().iter().all(|c| c.id != digest.id));

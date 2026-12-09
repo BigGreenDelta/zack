@@ -685,3 +685,139 @@ it("counts a key request, an ended grant, a digest and a burst on the same day a
   ).reduce((sum, count) => sum + count, 0);
   expect(counted).toBe(pile.length);
 });
+
+it("treats lint and dormant-project digest lines as Notiert and folds 60 pre-existing drafts cleanly", async () => {
+  const { db } = database;
+  // Clear prior inbox rows for a clean morning's mix.
+  await db
+    .delete(schema.inboxItem)
+    .where(eq(schema.inboxItem.actorId, owner.id));
+  const harvester = await agent("harvester", owner);
+  const [meetingSource] = await db
+    .insert(schema.source)
+    .values({
+      kind: "transcript",
+      title: "Wochenrunde",
+      text: "Wochenrunde Notizen",
+      occurredAt: now.toISOString(),
+      createdBy: owner.id,
+      status: "ready",
+    })
+    .returning();
+  // 57 pre-existing drafts from one agent's harvest + 3 from meeting import.
+  const baseAt = now.getTime() - 30 * 60_000;
+  for (let i = 1; i <= 57; i++) {
+    const [task] = await db
+      .insert(schema.task)
+      .values({
+        title: `Ernte-Entwurf ${i}`,
+        status: "draft",
+        creatorId: harvester.id,
+        assigneeId: owner.id,
+        updatedAt: new Date(baseAt + i * 10_000).toISOString(),
+      })
+      .returning();
+    await db.insert(schema.inboxItem).values({
+      actorId: owner.id,
+      kind: "draft",
+      taskId: task.id,
+      createdAt: new Date(baseAt + i * 10_000).toISOString(),
+    });
+  }
+  for (let i = 1; i <= 3; i++) {
+    const [task] = await db
+      .insert(schema.task)
+      .values({
+        title: `Meeting-Import ${i}`,
+        status: "draft",
+        creatorId: owner.id,
+        assigneeId: owner.id,
+        sourceId: meetingSource.id,
+        updatedAt: new Date(baseAt + i * 5_000).toISOString(),
+      })
+      .returning();
+    await db.insert(schema.inboxItem).values({
+      actorId: owner.id,
+      kind: "draft",
+      taskId: task.id,
+      createdAt: new Date(baseAt + i * 5_000).toISOString(),
+    });
+  }
+  // 1 assignment + 1 mention from colleague.
+  const assigned = await callOp(context(colleague), "task.create", {
+    title: "Vertrag für Nordlicht gegenlesen",
+    assignee: owner.handle,
+  });
+  await callOp(context(colleague), "comment.add", {
+    id: assigned.num,
+    text: `@${owner.handle} bitte schau dir Absatz 3 an.`,
+  });
+  // "Bereiche prüfen", a digest with only lint + dormant_project, and 3 auto-merge doc_change records.
+  const [quietDigest] = await db
+    .insert(schema.memoryDigest)
+    .values({
+      actorId: owner.id,
+      dayBerlin: "2026-06-05",
+      lines: [
+        {
+          id: "lint:broken:seite",
+          kind: "lint",
+          label: "2 Links zeigen ins Leere, z. B. in „seite“.",
+          ref: "seite",
+          actionId: "broken:seite",
+        },
+        {
+          id: "dormant_project:export",
+          kind: "dormant_project",
+          label: "„Export“ ruht: 14 Tage ohne Aktivität.",
+          ref: "export",
+          actionId: "export",
+        },
+      ],
+      summaryText: "• 2 Links zeigen ins Leere\n• „Export“ ruht",
+    })
+    .returning();
+  await db.insert(schema.inboxItem).values([
+    {
+      actorId: owner.id,
+      kind: "mention",
+      title: "Bereiche prüfen",
+      action: "review-areas",
+    },
+    {
+      actorId: owner.id,
+      kind: "memory_digest",
+      memoryDigestId: quietDigest.id,
+      title: "Gedächtnis: 2 Punkte für dich",
+    },
+    ...Array.from({ length: 3 }, (_, i) => ({
+      actorId: owner.id,
+      kind: "doc_change" as const,
+      title: `@zack-ki hat „Wiki-Seite ${i + 1}“ geändert`,
+      meta: {
+        doc: `wiki-seite-${i + 1}`,
+        agent: "zack-ki",
+        source: `Zusammenführung mit „Wiki-Seite ${i + 1} (Kopie)“`,
+        fields: ["standMd"],
+      },
+    })),
+  ]);
+
+  const rows = await callOp(context(owner), "inbox.list", {
+    includeAllKinds: true,
+  });
+  const pile = waitingCards(rows);
+  // 1 burst of 57 drafts + 1 burst of 3 import drafts + 1 assignment + 1 mention = 4 cards!
+  expect(pile).toHaveLength(4);
+  expect(
+    pile.find((card) => card.rows.length === 57)?.key.startsWith("burst:"),
+  ).toBe(true);
+  expect(
+    pile.find((card) => card.rows.length === 3)?.key.startsWith("burst:"),
+  ).toBe(true);
+  // Bereiche prüfen, the quiet digest (lint + dormant_project), and the 3 auto-merges are Notiert.
+  const noted = rows.filter((row) => row.role === "record");
+  expect(noted.some((row) => row.reviewAreas)).toBe(true);
+  expect(noted.some((row) => row.memoryDigestId === quietDigest.id)).toBe(true);
+  expect(noted.filter((row) => row.kind === "doc_change")).toHaveLength(3);
+});

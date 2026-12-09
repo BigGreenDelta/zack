@@ -305,6 +305,22 @@ describe("one decision for blocker or record", () => {
       confirmed: true,
     });
     expect(forBoard.status).toBe("draft");
+
+    // A stricter person ("approval") gets drafts even for confirmed tasks.
+    await callOp(context(owner), "agent.autonomy", { preset: "approval" });
+    try {
+      const strict = await callOp(context(helper), "task.create", {
+        title: "Book the train ticket as asked",
+        assignee: owner.handle,
+        confirmed: true,
+      });
+      expect(strict).toMatchObject({
+        status: "draft",
+        hint: expect.stringContaining("autonomy setting requires approval"),
+      });
+    } finally {
+      await callOp(context(owner), "agent.autonomy", { preset: "safe" });
+    }
   });
 
   it("classifies a confirmed task asked for as a draft by the draft it becomes", async () => {

@@ -985,7 +985,8 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
 /// "Für dich" and "Notiert": the pile and the records list, never mistaken for each other.
 pub fn switch(state: &State) -> El {
     let waiting = state.model.waiting();
-    let noted = state.model.records().len() + state.model.harvests().len();
+    let review = state.model.data.as_ref().is_some_and(|data| data.area_review.is_some());
+    let noted = state.model.records().len() + state.model.harvests().len() + usize::from(review);
     let pill = |key: &'static str, caption: String, active: bool, agents: bool| {
         let mut pill = row()
             .key(key)
@@ -1068,10 +1069,37 @@ pub fn records(state: &State, look: Look) -> El {
     }
     column = column.child(top.pb(6.0));
     let harvests = state.model.harvests();
-    if records.is_empty() && harvests.is_empty() {
+    let review = data.and_then(|data| data.area_review.clone());
+    if records.is_empty() && harvests.is_empty() && review.is_none() {
         return column.child(super::empty("Nichts notiert.", "records-empty"));
     }
     let mut list = col().w_full().gap(14.0).scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).min_h(0.0).shrink();
+    // "Bereiche prüfen": one-time recommendation for owners, never waiting in the pile.
+    if let Some(id) = review {
+        let dismiss = super::ghost("review-areas-dismiss", "Erledigt", Some(&icons::CHECK), move |state, tx| {
+            state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
+        })
+        .disabled(state.pending.is_some());
+        list = list.child(
+            tile(col().key("record-review-areas").w_full().gap(8.0).px(14.0).py(12.0).radius(14.0))
+                .border_dash(4.0, 4.0)
+                .child(label("Bereiche prüfen", BODY, text_1()))
+                .child(
+                    label(
+                        "Zeit, Wiki, Ideen und Agent-Ausführung sind empfohlen, die übrigen kannst du in den Einstellungen ausschalten.",
+                        META,
+                        text_2(),
+                    )
+                    .wrap(),
+                )
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(super::ghost("review-areas-settings", "Einstellungen öffnen", None, State::open_settings))
+                        .child(dismiss),
+                ),
+        );
+    }
     // A harvest is one row with one action, as on the web: "Durchsehen" shows its drafts here,
     // and only then is "Alle übernehmen" offered. "Alle festschreiben" leaves it alone.
     for (source, items) in &harvests {

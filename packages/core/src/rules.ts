@@ -3,7 +3,7 @@
  * standing block and the Stop checkpoint.
  */
 export const taskRule =
-  "Work of more than a few minutes (code, documents, anything promised) has a task. Close finished work with proof; keep the Stand of work that continues true.";
+  "Create a task only when someone asked for it or it must outlive this session for someone else—extra tasks clutter and steal attention. Close finished work with proof; keep Stand true.";
 
 /**
  * One runnable import of local notes, the form `zack doc import --input`

@@ -70,6 +70,7 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
+import { ownerAutonomy } from "./memory-core.ts";
 import {
   inOwnCircle,
   isRecord,
@@ -255,15 +256,27 @@ export async function createTask(
     checkText(ctx, "title", input.title, !!source?.draft);
     checkText(ctx, "body", input.body, !!source?.draft);
   }
+  const ownerStrict =
+    ctx.actor.kind === "agent" && ctx.actor.ownerId
+      ? (await ownerAutonomy(ctx, ctx.actor.ownerId)) === "approval"
+      : false;
   // Look before creating, for task.create and always for a draft from a
   // source (extraction, import): an agent's or a source's near-duplicate is
   // refused with the task it repeats; a person sees what looks similar.
   if (look || source?.draft) {
     const checked = look?.checked ?? new Set<number>();
     const refuse = ctx.actor.kind === "agent" || !!source?.draft;
-    const twin = refuse ? await openTwin(ctx, input, source) : undefined;
+    const twin = refuse
+      ? await openTwin(ctx, input, source, ownerStrict)
+      : undefined;
     if (twin && !checked.has(twin.num)) throw new AlreadyThere(twin, twin);
-    const similar = await similarOpenTasks(ctx, input, checked, source);
+    const similar = await similarOpenTasks(
+      ctx,
+      input,
+      checked,
+      source,
+      ownerStrict,
+    );
     if (refuse && similar[0]) throw new AlreadyThere(similar[0]);
     if (look) look.similar = similar;
   }
@@ -281,7 +294,14 @@ export async function createTask(
         : await getActor(ctx, input.assignee);
   const weight = input.weight ?? "easy";
   checkAssignee(weight, assignee);
-  const arrives = arrival(ctx, source, input.confirmed, assignee, input.status);
+  const arrives = arrival(
+    ctx,
+    source,
+    input.confirmed,
+    assignee,
+    input.status,
+    ownerStrict,
+  );
   // Before anything is written, so a caller that catches DraftCeiling can
   // keep the item elsewhere and go on.
   if (arrives === "blocker")
@@ -471,8 +491,12 @@ function arrival(
   assignee: Who | null,
   // The status asked for: a draft asked for is a draft, confirmed or not.
   status?: string,
+  ownerStrict = false,
 ): "open" | "record" | "blocker" {
-  if (!draftOnCreate(ctx, source, confirmed, assignee) && status !== "draft")
+  if (
+    !draftOnCreate(ctx, source, confirmed, assignee, ownerStrict) &&
+    status !== "draft"
+  )
     return "open";
   return isRecord(
     { status: "draft", sourceId: source?.id ?? null },
@@ -486,19 +510,22 @@ function arrival(
 /**
  * Agents' tasks start as drafts, and so does everything extracted from a
  * source. An agent's confirmed counts only within its own circle: itself, its
- * person and that person's other agents. Anyone else accepts a draft first.
+ * person and that person's other agents, and only when the person's autonomy
+ * setting does not require approval first. Anyone else accepts a draft first.
  */
 function draftOnCreate(
   ctx: RunContext,
   source: { draft: boolean } | undefined,
   confirmed: boolean | undefined,
   assignee: Who | null,
+  ownerStrict = false,
 ) {
   if (source?.draft) return true;
   if (ctx.actor.kind !== "agent") return false;
   // A task the server makes from a source (the AI hand-over) is confirmed
   // by the server, not by the agent, so the own-circle limit does not apply.
   if (source) return !confirmed;
+  if (ownerStrict) return true;
   return !(confirmed && inOwnCircle(ctx.actor, assignee));
 }
 
@@ -903,7 +930,8 @@ async function transferExpiryCards(ctx: RunContext, task: Task) {
 
 const create = defineOp({
   name: "task.create",
-  summary: "Create a task. Agent follow-ups default to drafts.",
+  summary:
+    "Create a task only for ordered or lasting work; agent drafts wait in Inbox.",
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
@@ -929,11 +957,17 @@ const create = defineOp({
   async handler(ctx, { notDuplicateOf, ...input }) {
     const checked = new Set((notDuplicateOf ?? []).map(taskNo));
     const agent = ctx.actor.kind === "agent";
+    const ownerStrict =
+      agent && ctx.actor.ownerId
+        ? (await ownerAutonomy(ctx, ctx.actor.ownerId)) === "approval"
+        : false;
     const hints = (task: Task) =>
       agent
         ? [
             input.confirmed && task.status === "draft"
-              ? "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents."
+              ? ownerStrict
+                ? "Arrives as a draft: your person's autonomy setting requires approval before tasks go onto their list."
+                : "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents."
               : undefined,
             onlyAChoice(input.title, input.body)
               ? "If you need a person to choose, use request.ask linked to this task."
@@ -1015,6 +1049,7 @@ async function similarOpenTasks(
   },
   checked: ReadonlySet<number>,
   source?: { id?: string; draft: boolean },
+  ownerStrict = false,
 ) {
   const project = input.project ? await getProject(ctx, input.project) : null;
   const who =
@@ -1026,7 +1061,8 @@ async function similarOpenTasks(
   // As for exact twins (openTwin): an agent's own record matches only
   // another record, and open work or a draft for a person only its kind.
   const record =
-    arrival(ctx, source, input.confirmed, who, input.status) === "record";
+    arrival(ctx, source, input.confirmed, who, input.status, ownerStrict) ===
+    "record";
   const creator = alias(s.actor, "similar_creator");
   const open = ["draft", "backlog", "todo", "doing", "review"] as const;
   // Title and body are both trigram-indexed, workspace-wide (0025).
@@ -1131,6 +1167,7 @@ async function openTwin(
     status?: string;
   },
   source?: { id?: string; draft: boolean },
+  ownerStrict = false,
 ) {
   const project = input.project ? await getProject(ctx, input.project) : null;
   const assignee =
@@ -1139,7 +1176,14 @@ async function openTwin(
       : input.assignee === null
         ? null
         : await getActor(ctx, input.assignee);
-  const arrives = arrival(ctx, source, input.confirmed, assignee, input.status);
+  const arrives = arrival(
+    ctx,
+    source,
+    input.confirmed,
+    assignee,
+    input.status,
+    ownerStrict,
+  );
   const draft = arrives !== "open";
   const candidates = await ctx.db
     .select()

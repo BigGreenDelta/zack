@@ -506,19 +506,35 @@ export async function docEffectiveOwnerId(
 }
 
 /**
+ * The owner's autonomy preset (`safe` by default). Under `approval`, agents
+ * ask before changing published pages, merging duplicates or bypassing drafts.
+ */
+export async function ownerAutonomy(
+  ctx: OpContext,
+  ownerId: string,
+): Promise<s.AutonomyPreset> {
+  const [row] = await ctx.db
+    .select({ autonomyPreset: s.actor.autonomyPreset })
+    .from(s.actor)
+    .where(eq(s.actor.id, ownerId))
+    .limit(1);
+  return row?.autonomyPreset ?? "safe";
+}
+
+/**
  * Whether an agent's change to this published page applies without a
- * person: the page belongs to the agent's own person. A fixed page, a
- * playbook and the page for agents still wait (memoryWriteRoute).
+ * person: the page belongs to the agent's own person and their autonomy preset
+ * does not require approval first. A fixed page, a playbook and the page for
+ * agents still wait (memoryWriteRoute).
  */
 export async function agentMayApply(
   ctx: OpContext,
   doc: Pick<Doc, "ownerId" | "createdBy">,
 ) {
-  return Boolean(
-    ctx.actor.kind === "agent" &&
-      ctx.actor.ownerId &&
-      (await docEffectiveOwnerId(ctx, doc)) === ctx.actor.ownerId,
-  );
+  if (ctx.actor.kind !== "agent" || !ctx.actor.ownerId) return false;
+  const ownerId = await docEffectiveOwnerId(ctx, doc);
+  if (ownerId !== ctx.actor.ownerId) return false;
+  return (await ownerAutonomy(ctx, ownerId)) !== "approval";
 }
 
 export type DocPatch = {
