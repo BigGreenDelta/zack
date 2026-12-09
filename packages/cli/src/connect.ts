@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { access, readFile, realpath } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
+import { access, stat } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
@@ -8,23 +8,31 @@ import {
   type Credentials,
   fetchApi,
   getCredentials,
+  getManifest,
   invoke,
   normalizeUrl,
   type OAuthTokens,
   type Pending,
   profile,
   RemoteError,
-  readJson,
   readProfile,
-  saveJson,
   storeTokens,
   writeProfile,
 } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { bridgeCommand } from "./connect-harnesses.ts";
+import { installConnection, localMemoryInventory } from "./connect-install.ts";
 import { embeddedVersion } from "./embedded.ts";
+import {
+  antigravityHome,
+  claudeHome,
+  codexHome,
+  cursorHome,
+  geminiHome,
+  type Harness,
+} from "./hook-events.ts";
 import { update } from "./local.ts";
 import { manageRunner } from "./runner-service.ts";
-import { changeSkillSet, type SkillSetClient } from "./skill-set.ts";
 
 /**
  * Browser-approved sign-in for agents (OAuth device authorization grant,
@@ -38,18 +46,22 @@ export type Level = keyof typeof levels;
 export const isLevel = (value: string): value is Level =>
   Object.hasOwn(levels, value);
 
-/** Harnesses `zack connect` registers MCP with; Gemini gets the skill only. */
-export type Harness = Exclude<SkillSetClient, "gemini">;
 const harnessNames: Record<Harness, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   cursor: "Cursor",
+  gemini: "Gemini CLI",
+  antigravity: "Antigravity",
 };
 
 /** The harness running this command, from the environment it sets. */
 export function runningHarness(): Harness | null {
   const env = process.env;
   const agent = env.AI_AGENT?.toLowerCase() ?? "";
+  if (env.CURSOR_AGENT || agent.startsWith("cursor")) return "cursor";
+  if (env.ANTIGRAVITY_CLI || agent.startsWith("antigravity"))
+    return "antigravity";
+  if (env.GEMINI_CLI || agent.startsWith("gemini")) return "gemini";
   if (env.CLAUDECODE || agent.startsWith("claude")) return "claude-code";
   if (
     agent.startsWith("codex") ||
@@ -57,7 +69,6 @@ export function runningHarness(): Harness | null {
     env.CODEX_THREAD_ID
   )
     return "codex";
-  if (env.CURSOR_AGENT || agent.startsWith("cursor")) return "cursor";
   return null;
 }
 
@@ -88,22 +99,39 @@ function run(command: string, args: string[], timeout = 30_000) {
 }
 const has = async (command: string) =>
   (await run(command, ["--version"], 10_000))?.code === 0;
-async function dirExists(path: string) {
-  return (await run("test", ["-d", path], 5_000))?.code === 0;
-}
+const dirExists = (path: string) =>
+  stat(path).then(
+    (entry) => entry.isDirectory(),
+    () => false,
+  );
 
-/** Harnesses installed for this user: their CLI on PATH or their home folder. */
+/** Harnesses installed for this user, from their CLI or settings directory. */
 export async function detectHarnesses() {
-  const home = homedir();
-  const found: Harness[] = [];
-  if ((await has("claude")) || (await dirExists(join(home, ".claude"))))
-    found.push("claude-code");
-  if ((await has("codex")) || (await dirExists(join(home, ".codex"))))
-    found.push("codex");
-  if (await dirExists(join(home, ".cursor"))) found.push("cursor");
+  const available = {
+    "claude-code": ["claude", claudeHome()],
+    codex: ["codex", codexHome()],
+    cursor: ["cursor-agent", cursorHome()],
+    gemini: ["gemini", geminiHome()],
+    antigravity: ["agy", antigravityHome()],
+  } as const;
   const current = runningHarness();
-  if (current && !found.includes(current)) found.push(current);
-  return found;
+  const detected = await Promise.all(
+    (Object.keys(available) as Harness[]).map(async (harness) => {
+      const [command, home] = available[harness];
+      // Both Google harnesses share ~/.gemini. Gemini has its own settings.
+      const exists =
+        harness === "gemini"
+          ? await stat(join(home, "settings.json")).then(
+              () => true,
+              () => false,
+            )
+          : await dirExists(home);
+      return current === harness || exists || (await has(command))
+        ? harness
+        : null;
+    }),
+  );
+  return detected.filter((harness) => harness !== null);
 }
 
 // ---------------------------------------------------------------- login
@@ -240,6 +268,7 @@ export type LoginResult =
 type Actor = {
   handle: string;
   name?: string;
+  ownerId?: string;
   kind?: string;
   connection?: { id?: string; access: string; capabilities?: string[] } | null;
 };
@@ -435,186 +464,9 @@ async function currentConnection(
 
 // ---------------------------------------------------------------- MCP
 
-/**
- * How harnesses start Zack's MCP server: this CLI's stdio bridge in Code
- * Mode (two tools, under 1 KB of definitions, instead of up to about 60 KB for
- * the grouped tools). Harnesses that run code compose operations anyway.
- */
-async function bridge() {
-  const script = await realpath(process.argv[1]);
-  const args = [script, "mcp", "--code"];
-  if (profile() !== "default") args.push("--profile", profile());
-  return { command: process.execPath, args };
-}
-const sameCommand = (
-  entry: { command?: unknown; args?: unknown } | undefined,
-  wanted: { command: string; args: string[] },
-) =>
-  !!entry &&
-  entry.command === wanted.command &&
-  JSON.stringify(entry.args) === JSON.stringify(wanted.args);
-
-export type McpState = {
-  harness: Harness;
-  state: "added" | "current" | "kept" | "skipped" | "failed";
-  detail: string;
-};
-
-async function claudeEntry() {
-  const config = await readJson(join(homedir(), ".claude.json"));
-  return config?.mcpServers?.zack as
-    | { command?: string; args?: string[]; url?: string }
-    | undefined;
-}
-
-async function addClaude(wanted: {
-  command: string;
-  args: string[];
-}): Promise<McpState> {
-  const harness = "claude-code";
-  const entry = await claudeEntry();
-  if (sameCommand(entry, wanted))
-    return { harness, state: "current", detail: "zack (user scope)" };
-  if (entry)
-    return {
-      harness,
-      state: "kept",
-      detail:
-        "An MCP server named zack already exists; left unchanged. Remove it with claude mcp remove zack --scope user and run zack connect again to use this connection.",
-    };
-  if (!(await has("claude")))
-    return {
-      harness,
-      state: "skipped",
-      detail: "The claude command is not on PATH.",
-    };
-  const result = await run("claude", [
-    "mcp",
-    "add",
-    "--scope",
-    "user",
-    "zack",
-    "--",
-    wanted.command,
-    ...wanted.args,
-  ]);
-  return result?.code === 0
-    ? { harness, state: "added", detail: "zack (user scope)" }
-    : {
-        harness,
-        state: "failed",
-        detail: (result?.err || result?.out || "claude mcp add failed").trim(),
-      };
-}
-
-const tomlString = (value: string) => JSON.stringify(value);
-async function addCodex(wanted: {
-  command: string;
-  args: string[];
-}): Promise<McpState> {
-  const harness = "codex";
-  const path = join(
-    process.env.CODEX_HOME || join(homedir(), ".codex"),
-    "config.toml",
-  );
-  const text = await readFile(path, "utf8").catch(() => "");
-  const section = /^\[mcp_servers\.(?:zack|"zack")\]\s*$/m.exec(text);
-  if (section) {
-    const body = text.slice(section.index).split(/\n(?=\[)/)[0];
-    const current =
-      body.includes(`command = ${tomlString(wanted.command)}`) &&
-      body.includes(`args = [${wanted.args.map(tomlString).join(", ")}]`);
-    return current
-      ? { harness, state: "current", detail: path }
-      : {
-          harness,
-          state: "kept",
-          detail: `[mcp_servers.zack] already exists in ${path}; left unchanged. Remove it with codex mcp remove zack and run zack connect again to use this connection.`,
-        };
-  }
-  if (await has("codex")) {
-    const result = await run("codex", [
-      "mcp",
-      "add",
-      "zack",
-      "--",
-      wanted.command,
-      ...wanted.args,
-    ]);
-    return result?.code === 0
-      ? { harness, state: "added", detail: path }
-      : {
-          harness,
-          state: "failed",
-          detail: (result?.err || result?.out || "codex mcp add failed").trim(),
-        };
-  }
-  return {
-    harness,
-    state: "skipped",
-    detail: "The codex command is not on PATH.",
-  };
-}
-
-async function addCursor(wanted: {
-  command: string;
-  args: string[];
-}): Promise<McpState> {
-  const harness = "cursor";
-  const path = join(homedir(), ".cursor", "mcp.json");
-  const text = await readFile(path, "utf8").catch(() => null);
-  let config: { mcpServers?: Record<string, unknown> } = {};
-  if (text !== null) {
-    try {
-      config = JSON.parse(text);
-    } catch {
-      return {
-        harness,
-        state: "failed",
-        detail: `${path} is not valid JSON; left unchanged.`,
-      };
-    }
-  }
-  const entry = config.mcpServers?.zack as
-    | { command?: string; args?: string[] }
-    | undefined;
-  if (sameCommand(entry, wanted))
-    return { harness, state: "current", detail: path };
-  if (entry)
-    return {
-      harness,
-      state: "kept",
-      detail: `${path} already has a zack server; left unchanged.`,
-    };
-  await saveJson(path, {
-    ...config,
-    mcpServers: { ...config.mcpServers, zack: wanted },
-  });
-  return { harness, state: "added", detail: path };
-}
-
-/** Registers `zack mcp` in each harness, never replacing someone else's entry. */
-export async function registerMcp(harnesses: readonly Harness[]) {
-  const wanted = await bridge();
-  const add = { "claude-code": addClaude, codex: addCodex, cursor: addCursor };
-  const results: McpState[] = [];
-  for (const harness of harnesses) {
-    try {
-      results.push(await add[harness](wanted));
-    } catch (error) {
-      results.push({
-        harness,
-        state: "failed",
-        detail: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-  return results;
-}
-
 /** Starts the stdio bridge like a harness would and counts its tools. */
 export async function checkBridge() {
-  const { command, args } = await bridge();
+  const { command, args } = await bridgeCommand();
   return new Promise<{ ok: boolean; tools: number; detail: string }>(
     (resolve) => {
       const child = spawn(command, args, {
@@ -690,7 +542,10 @@ export type ConnectReport = {
   cli: { version: string; note?: string };
   agent: { handle: string; name?: string; access?: string };
   skills: { client: string; state: string; path: string; error?: string }[];
-  mcp: McpState[];
+  mcp: Awaited<ReturnType<typeof installConnection>>["mcp"];
+  changes: string[];
+  memory: Awaited<ReturnType<typeof localMemoryInventory>>;
+  memoryOps: string[];
   bridge: { ok: boolean; tools: number; detail: string };
   capabilities: string[];
   runner: {
@@ -818,11 +673,36 @@ export async function finishConnect(
           : String(error);
   }
   const harnesses = await detectHarnesses();
-  // Skill files come from this CLI's own bundle, never from the server.
-  const skills = harnesses.length
-    ? await changeSkillSet("install", url, harnesses)
+  const memory = await localMemoryInventory();
+  const people = actor.ownerId
+    ? await invoke(credentials, "actor.list", { kind: "human" }).catch(
+        () => null,
+      )
+    : null;
+  const person = Array.isArray(people)
+    ? people.find((row) => row.id === actor.ownerId)?.name
+    : undefined;
+  const { skills, mcp, changes } = await installConnection(
+    {
+      url,
+      handle: actor.handle,
+      person: typeof person === "string" ? person : undefined,
+    },
+    harnesses,
+  );
+  const memoryOps = memory.length
+    ? (await getManifest(credentials).catch(() => []))
+        .map(({ name }) => name)
+        .filter((name) =>
+          [
+            "doc.get",
+            "doc.update",
+            "doc.import",
+            "doc.remember",
+            "search",
+          ].includes(name),
+        )
     : [];
-  const mcp = await registerMcp(harnesses);
   const checked = await checkBridge();
   const saved = await readProfile();
   const capabilities = await declare(credentials, actor, harnesses, saved.can);
@@ -848,6 +728,9 @@ export async function finishConnect(
     },
     skills,
     mcp,
+    changes,
+    memory,
+    memoryOps,
     bridge: checked,
     capabilities,
     runner,
@@ -902,6 +785,7 @@ export const connectFlags = (args: string[]) => {
         "Pass the code as ZACK_PAIRING_CODE=zp_… before the command, so it stays out of process arguments.",
       );
     else if (flag === "--new") options.restart = true;
+    else if (flag === "--no-runner") options.runner = false;
     else throw new Usage(`Unknown option ${flag}.`);
   }
   // The pairing code comes from the environment of this one command, never
