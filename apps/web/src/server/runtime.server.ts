@@ -43,9 +43,10 @@ function createRuntime() {
   let workNoticeTimer: ReturnType<typeof setInterval> | undefined;
   let stopNotices: (() => void) | undefined;
   let slackTimer: ReturnType<typeof setInterval> | undefined;
-  const ready = connection.migrate(folder).then(() => {
-    // Workspaces from before "Für Agenten" get the page without anyone acting.
-    void writeTransaction(db, (tx) => ensureAgentPage(tx, new Date())).catch(
+  const ready = connection.migrate(folder).then(async () => {
+    // Workspaces from before "Für Agenten" get the page before the first
+    // request; a failure is logged and never stops the start.
+    await writeTransaction(db, (tx) => ensureAgentPage(tx, new Date())).catch(
       () => console.error("Could not create the page Für Agenten."),
     );
     const resume = () => {
