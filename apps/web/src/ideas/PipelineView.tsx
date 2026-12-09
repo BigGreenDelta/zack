@@ -63,7 +63,19 @@ export function PipelineView({
 
   const selected = ideas.find((i) => i.num === selectedNum) ?? null;
 
-  const move = (item: IdeaListItem, target: PipelineColumn) => {
+  /** A drag drop sounds once its write is confirmed, and errors if it fails. */
+  const settled = (saving: Promise<unknown>, dropped: boolean) => {
+    if (!dropped) return void saving;
+    void saving.then(
+      () => playSound("drop"),
+      () => playSound("error"),
+    );
+  };
+  const move = (
+    item: IdeaListItem,
+    target: PipelineColumn,
+    dropped = false,
+  ) => {
     const current = columnFor(item.stage);
     if (current === target) return;
     if (target === "entschieden") {
@@ -71,25 +83,31 @@ export function PipelineView({
       return;
     }
     if (current === "entschieden") {
-      void run(
-        "idea.reopen",
+      settled(
+        run(
+          "idea.reopen",
+          { id: item.num, stage: target },
+          t("webIdeas.reopenedAtStage", {
+            idea: ideaId(item.num),
+            stage: t(columnLabel[target]),
+          }),
+          true,
+        ),
+        dropped,
+      );
+      return;
+    }
+    settled(
+      run(
+        "idea.stage",
         { id: item.num, stage: target },
-        t("webIdeas.reopenedAtStage", {
+        t("webIdeas.stageMoved", {
           idea: ideaId(item.num),
           stage: t(columnLabel[target]),
         }),
         true,
-      );
-      return;
-    }
-    void run(
-      "idea.stage",
-      { id: item.num, stage: target },
-      t("webIdeas.stageMoved", {
-        idea: ideaId(item.num),
-        stage: t(columnLabel[target]),
-      }),
-      true,
+      ),
+      dropped,
     );
   };
 
@@ -107,9 +125,8 @@ export function PipelineView({
           const col = target?.column;
           const item = ideasRef.current.find((i) => i.num === source.data.num);
           if (item && isColumn(col)) {
-            if (columnFor(item.stage) !== col) playSound("drop");
             setSelectedNum(item.num);
-            moveRef.current(item, col);
+            moveRef.current(item, col, true);
           }
         },
       }),

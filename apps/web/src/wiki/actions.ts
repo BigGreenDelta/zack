@@ -200,7 +200,7 @@ export function useWikiActions() {
       toast.error(t("webWiki.dieSeiteLiessSich"));
     };
 
-    const move = async (node: TreeNode, target: Target) => {
+    const move = async (node: TreeNode, target: Target, dropped = false) => {
       if (
         target.kind === "inside" &&
         subtree(node).some((n) => n.id === target.parent.id)
@@ -252,12 +252,14 @@ export function useWikiActions() {
       });
       try {
         const { events } = await opWithEvents("doc.move", input);
+        if (dropped) playSound("drop");
         offerUndo(t("webWiki.pageMoved", { title: node.title }), async () => {
           await revertEvents(events);
           await refresh();
         });
       } catch (error) {
         restore();
+        if (dropped) playSound("error");
         toast.error(errorText(error));
       } finally {
         void refresh();

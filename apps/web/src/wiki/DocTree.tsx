@@ -14,7 +14,6 @@ import {
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { opQuery } from "../lib/api";
-import { playSound } from "../settings/sound";
 import { useProjects } from "../shell/data";
 import { cx } from "../ui/cx";
 import {
@@ -356,8 +355,7 @@ export function DocTree({
                 ? { kind: "inside", parent: node }
                 : { kind: drop.zone, sibling: node };
             if (target.kind === "inside") toggle(node, true);
-            playSound("drop");
-            void actions.move(dragging, target);
+            void actions.move(dragging, target, true);
           }
           endDrag();
         }}
@@ -475,11 +473,11 @@ export function DocTree({
           onDrop={(event) => {
             event.preventDefault();
             if (dragging) {
-              playSound("drop");
-              void actions.move(dragging, {
-                kind: "section",
-                project: section.project,
-              });
+              void actions.move(
+                dragging,
+                { kind: "section", project: section.project },
+                true,
+              );
             }
             endDrag();
           }}
