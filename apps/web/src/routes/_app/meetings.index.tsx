@@ -78,7 +78,7 @@ function MeetingsPage() {
     <PageColumn>
       <PageHeader
         title="Meetings"
-        meta="Google Meet und Slack-Huddles kommen von selbst an: eine Karte pro Person, Aufgaben ohne Dubletten, ein Eintrag im Verlauf."
+        meta="Google Meet und Slack-Huddles kommen von selbst an. Ein Meeting gehört einer Person, meist der, die es angesetzt hat: Nur sie sieht es, bis sie es teilt, und was sie annimmt, sieht das Team."
       />
       <div className="flex flex-col gap-10">
         <Section id="sources" title="Verbunden">
