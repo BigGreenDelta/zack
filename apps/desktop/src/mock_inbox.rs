@@ -567,10 +567,28 @@ pub fn morgen(mock: &mut Mock) {
     mock.data.area_review = Some("m-areas".into());
 
     // 6. 3 clean wiki duplicate merges settled automatically by upkeep -> Notiert with undo.
-    for (n, (slug, title, dup)) in [
-        ("lieferplan-nordlicht", "Lieferplan Nordlicht", "Lieferplan Nordlichts"),
-        ("workshop-ablauf", "Workshop-Ablauf", "Ablauf Workshop"),
-        ("versand-atelier", "Versand Atelier", "Versand Ateliers"),
+    for (n, (slug, title, dup, before, after)) in [
+        (
+            "lieferplan-nordlicht",
+            "Lieferplan Nordlicht",
+            "Lieferplan Nordlichts",
+            "Lieferung jeden zweiten Mittwoch.",
+            "Lieferung jeden zweiten Mittwoch. Kontakt ist Mara Lindqvist.",
+        ),
+        (
+            "workshop-ablauf",
+            "Workshop-Ablauf",
+            "Workshop-Ablaufs",
+            "Start um 9:30 Uhr, Mittag um 12:30 Uhr.",
+            "Start um 9:30 Uhr, Mittag um 12:30 Uhr. Abschlussrunde um 16:00 Uhr.",
+        ),
+        (
+            "versand-atelier",
+            "Versand Atelier",
+            "Versand Ateliers",
+            "Paketdienst Kieselpost.",
+            "Paketdienst Kieselpost. Abholung täglich um 15 Uhr.",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -585,6 +603,8 @@ pub fn morgen(mock: &mut Mock) {
             "source": format!("Zusammenführung mit „{dup}“"),
             "fields": ["standMd"],
             "eventId": format!("ev-merge-{n}"),
+            "before": before,
+            "after": after,
         }));
         mock.data.inbox.push(change);
     }
