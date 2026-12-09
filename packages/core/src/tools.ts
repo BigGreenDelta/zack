@@ -24,6 +24,7 @@ const groups = {
   tag: "Task, time, idea and Asse tags",
   history: "Audit history",
   people: "People, invitations and API tokens",
+  connection: "Agent connections (Code Mode and CLI only)",
   push: "Web Push devices",
   worker: "Worker machines and task assignment",
   run: "Agent execution leases and results",
@@ -36,7 +37,7 @@ const groups = {
   asset: "Portfolio products, contacts and levers",
   link: "Portfolio connections",
   win: "Portfolio proof points",
-  request: "Questions and replies. See docs.get requests",
+  request: "Questions to people, hand-overs between agents, and their answers.",
   routine: "Recurring tasks and run evidence",
 };
 

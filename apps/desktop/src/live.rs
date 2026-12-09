@@ -43,24 +43,26 @@ impl Worker {
     pub fn start(config: Config, waker: rune::Waker, enabled: Arc<AtomicBool>) -> Self {
         let (commands, requests) = mpsc::channel();
         let (responses, replies) = mpsc::channel();
-        let (notifications, notify_rx) = mpsc::channel::<(String, String, Option<u32>)>();
+        let (notifications, notify_rx) = mpsc::channel::<(String, (String, String), Option<u32>)>();
         let clicks = responses.clone();
         let click_wake = waker.clone();
         let session = config.id.clone();
         let notification_session = session.clone();
         rune_notify::on_click(move |click| {
             if click.get("session") != Some(session.as_str()) { return; }
-            let target = crate::desktop::notification_target(click.get("target"), click.get("task"));
+            let target = crate::desktop::notification_target(click.get("target"), click.get("task"))
+                .or_card(click.get("card"));
             let token = click.activation_token().map(str::to_string);
             let _ = clicks.send(Response::OpenNotification(target, token));
             click_wake();
         });
         let _ = rune::task::spawn("zack-notifications", move || {
-            for (id, title, task) in notify_rx {
+            for (id, (title, body), task) in notify_rx {
                 if !enabled.load(Ordering::Relaxed) { continue; }
-                let mut notification = rune_notify::Notification::new(id, "Zack")
-                    .body(format!("Neu in deiner Inbox · {title}"))
-                    .info("session", &notification_session);
+                let mut notification = rune_notify::Notification::new(id.clone(), title)
+                    .body(body)
+                    .info("session", &notification_session)
+                    .info("card", &id);
                 if let Some(task) = task {
                     notification = notification.info("task", task.to_string());
                 }
@@ -103,14 +105,16 @@ impl Worker {
                 if let Ok(data) = &result {
                     if let Some(seen) = &mut seen {
                         for item in &data.inbox {
-                            if seen.insert(item.id.clone()) {
-                                let title = item
+                            // Records ("Notiert") never notify: nobody waits for them.
+                            if seen.insert(item.id.clone()) && !crate::requests::is_record(item, data) {
+                                // A request is answered on its card, not in its task's sheet.
+                                let task = item
                                     .task
                                     .as_ref()
-                                    .map(|t| t.title.as_str())
-                                    .unwrap_or("Neuer Eintrag");
-                                let task = item.task.as_ref().map(|task| task.num);
-                                let _ = notifications.send((item.id.clone(), title.into(), task));
+                                    .filter(|_| item.kind != crate::api::InboxKind::Request)
+                                    .map(|task| task.num);
+                                let text = crate::requests::notification(item);
+                                let _ = notifications.send((item.id.clone(), text, task));
                             }
                         }
                     } else {

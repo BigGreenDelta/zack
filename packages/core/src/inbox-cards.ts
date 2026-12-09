@@ -85,6 +85,7 @@ export function inboxCardKey(row: InboxRowFacts) {
   if (row.kind === "notice") return `notice:${row.id}`;
   if (row.kind === "memory_digest" && row.memoryDigestId)
     return `memory_digest:${row.memoryDigestId}`;
+  if (row.kind === "agent_connected") return `agent_connected:${row.id}`;
   if (row.requestId) return `request:${row.requestId}`;
   if (row.portfolioSuggestionId)
     return `portfolio:${row.portfolioSuggestionId}`;
@@ -154,7 +155,14 @@ export function inboxRowRole(
   now: Date,
 ): InboxRole {
   if (row.action === "withdrawn") return "record";
-  if (row.reviewAreas || row.kind === "notice") return "record";
+  // A new or ended agent connection is told, not asked: it was approved
+  // when the prompt was copied or the consent page was confirmed.
+  if (
+    row.reviewAreas ||
+    row.kind === "notice" ||
+    row.kind === "agent_connected"
+  )
+    return "record";
   // The daily wiki digest waits while a line still asks for a click (a
   // suggestion, a draft, a page to confirm, a project to wake); once all are
   // settled it is only a record of the day.

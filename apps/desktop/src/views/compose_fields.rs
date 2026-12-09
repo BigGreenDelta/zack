@@ -21,6 +21,25 @@ pub fn multiline(value: &TextEdit, key: &str, caption: &str, height: f32, limit:
     )
 }
 
+/// A message field (comments, answers): Enter sends, Shift+Enter breaks the line, and it
+/// grows with what is typed. Long-form text (a description, a wiki page) uses `multiline`.
+pub fn message(value: &TextEdit, key: &str, caption: &str, height: f32, limit: usize) -> El {
+    well(
+        text_input(value, BODY)
+            .key(key)
+            .label(caption)
+            .placeholder(caption, text_3())
+            .w_full()
+            .min_h(height)
+            .max_h(160.0)
+            .px(14.0)
+            .py(11.0)
+            .radius(14.0)
+            .color(text_1())
+            .max_len(limit),
+    )
+}
+
 pub fn fields(state: &State) -> El {
     let task = composer::effective(state);
     let data = state.model.data.as_ref();

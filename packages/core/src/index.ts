@@ -1,3 +1,11 @@
+export type { Access } from "./access.ts";
+export {
+  browserOnly,
+  levelOf,
+  permits,
+  requireAccess,
+  scopesFor,
+} from "./access.ts";
 export { settleStale } from "./ai/budget.ts";
 export type {
   ExtractionInput,
@@ -55,6 +63,8 @@ export type {
 export {
   parseFrontmatter,
   readBundledDoc,
+  readSetupPage,
+  readSlackManifest,
   skillBundle,
   skillSetBundle,
   skillSetDigest,
@@ -66,7 +76,18 @@ export type { Language } from "./language.ts";
 export { languages, recipientLanguage } from "./language.ts";
 export type { InvitationMail, Mailer } from "./mail.ts";
 export { registerMailer } from "./mail.ts";
-export type { Actor, OpContext } from "./ops/define.ts";
+export {
+  grantDigest,
+  type PairingResult,
+  pairingState,
+  redeemPairing,
+} from "./ops/connections.ts";
+export type {
+  Actor,
+  DeviceRequest,
+  GrantService,
+  OpContext,
+} from "./ops/define.ts";
 export { defineOp } from "./ops/define.ts";
 export { assignmentScope, humanAssignment } from "./ops/dispatch-policy.ts";
 export type { OpInput, OpName, OpOutput } from "./ops/index.ts";

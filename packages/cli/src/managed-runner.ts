@@ -183,8 +183,7 @@ function knownSecrets(credentials: Credentials) {
   ].filter(Boolean);
 }
 
-function safeReport(result: RunResult, credentials: Credentials): RunResult {
-  const sensitive = knownSecrets(credentials);
+function safeReport(result: RunResult, sensitive: string[]): RunResult {
   function clean(line: string) {
     let output = line;
     for (const secret of sensitive)
@@ -203,17 +202,32 @@ function safeReport(result: RunResult, credentials: Credentials): RunResult {
   };
 }
 
+/**
+ * `current` resolves the credentials for each call: an OAuth access token
+ * lasts 15 minutes, a runner and its turns much longer. It stays on the
+ * server and connection the runner started with.
+ */
 export async function runManaged(
   credentials: Credentials,
   signal: AbortSignal,
   once = false,
+  current: () => Promise<Credentials> = async () => credentials,
 ) {
+  // Every token this runner held is redacted from reports and output.
+  const secrets = knownSecrets(credentials);
+  const fresh = async () => {
+    const next = await current();
+    if (!secrets.includes(next.token)) secrets.push(next.token);
+    return next;
+  };
   const config = await runnerConfig();
   const workerId = await identity();
   const root = workerHome();
   const lock = await claimRunner(root);
   const api: Api = (name, input) =>
-    invoke(credentials, name, input) as Promise<OpOutput<typeof name>>;
+    fresh().then(
+      (latest) => invoke(latest, name, input) as Promise<OpOutput<typeof name>>,
+    );
   const controller = new AbortController();
   const stopping = AbortSignal.any([signal, controller.signal]);
   const machine = hostname().slice(0, 120);
@@ -279,7 +293,7 @@ export async function runManaged(
     const active = new AbortController();
     const runSignal = AbortSignal.any([stopping, active.signal]);
     let cancelled = false;
-    const tail = outputTail(knownSecrets(credentials));
+    const tail = outputTail(secrets);
     let leaseEnd = 0;
     const turnLeaseId = run.turnLeaseId ?? undefined;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -498,7 +512,7 @@ export async function runManaged(
     }
     if (unknownT3 || (!cancelled && (stopping.aborted || runSignal.aborted)))
       return;
-    const report = safeReport(result, credentials);
+    const report = safeReport(result, secrets);
     while (!stopping.aborted && performance.now() < leaseEnd) {
       try {
         await api("run.finish", {
@@ -770,7 +784,7 @@ export async function runManaged(
     while (!stopping.aborted) {
       try {
         await streamEvents(
-          credentials,
+          await fresh(),
           stopping,
           (event) => {
             if (

@@ -92,6 +92,7 @@ const tables = {
   memory_digest: s.memoryDigest,
   memory_import: s.memoryImport,
   memory_upkeep_run: s.memoryUpkeepRun,
+  agent_connection: s.agentConnection,
   workspace_setting: s.workspaceSetting,
   ai_tier: s.aiTier,
   request: s.request,

@@ -21,6 +21,21 @@ export type OpContext = {
   signal?: AbortSignal;
   revalidate?: () => Promise<void>;
   readonly?: boolean;
+  /**
+   * The scopes of the agent connection a request came through (OAuth).
+   * Undefined means the actor's full rights: a browser session or a classic
+   * `zk_` token. Checked by `permits` in access.ts.
+   */
+  scopes?: readonly string[];
+  /** The agent connection a request came through, if any. */
+  connectionId?: string;
+  /**
+   * The connection's scopes now, read under the write lock; null when it
+   * ended. Writes check these, not the ones read at authentication.
+   */
+  currentScopes?: (db: Db) => Promise<readonly string[] | null>;
+  /** Approves and revokes OAuth grants; set by the web server. */
+  grants?: GrantService;
   deadline?: DispatchDeadline;
   /** Check credential validity using the transaction that holds the write lock. */
   revalidateCredential?: (db: Db) => Promise<Actor | null>;
@@ -50,6 +65,45 @@ export type OpContext = {
    * used by idempotent operations when the input carries none.
    */
   idempotencyKey?: string;
+};
+
+/**
+ * The authorization server side of agent connections. The web server
+ * implements it with Better Auth; tests use a fake.
+ */
+export type GrantService = {
+  /** Claim a pending device request for the signed-in person and describe it. */
+  deviceRequest(userCode: string): Promise<DeviceRequest>;
+  /**
+   * Approve (with the chosen scope) or deny a device request. Approving
+   * returns its device code, the exact grant the approval is bound to.
+   */
+  decideDevice(
+    userCode: string,
+    decision: { approve: true; scope: string } | { approve: false },
+  ): Promise<string | null>;
+  /** Describe the OAuth client behind a signed authorization query. */
+  authorizationRequest(query: string): Promise<DeviceRequest>;
+  /** Finish or refuse a browser authorization; returns where to go next. */
+  decideAuthorization(
+    query: string,
+    decision: { approve: true; scope: string } | { approve: false },
+  ): Promise<string>;
+  /** Drop every token and stored consent of this client for this person. */
+  revoke(clientId: string, userId: string): Promise<void>;
+};
+export type DeviceRequest = {
+  clientId: string;
+  /** The client's own name, unverified unless `verifiedHost` is set. */
+  clientName: string | null;
+  /** Host of a Client ID Metadata Document URL, which proves the origin. */
+  verifiedHost: string | null;
+  requestedScopes: string[];
+  requestedAt: string | null;
+  expiresAt: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  status: "pending" | "approved" | "denied";
 };
 
 export type RunContext = OpContext & {
