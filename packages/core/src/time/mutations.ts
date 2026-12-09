@@ -103,7 +103,7 @@ export async function createEntry(
   validateInterval(ctx, values.startedAt, values.endedAt);
   requirement(config, projectId, values.description, !!values.endedAt);
   await checkEditable(ctx, interval, config);
-  return ctx.audit.insert("time_entry", {
+  const entry = await ctx.audit.insert("time_entry", {
     ...interval,
     ...rates(config, person, project),
     billable: values.billable ?? project?.billable ?? false,
@@ -111,6 +111,7 @@ export async function createEntry(
     updatedAt: stamp(ctx),
     weekId: await linkedWeek(ctx, person.id, values.startedAt),
   });
+  return entry;
 }
 
 export async function stopEntry(

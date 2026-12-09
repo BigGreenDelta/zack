@@ -10,12 +10,13 @@
  * A blocker waits for this person: a decision, an answer, an approval, work
  * handed to them. A record ("Notiert") blocks nobody and can only be taken
  * note of: an agent's note on its own work (records.ts), an informational
- * notice, a time reminder, a request that is answered, withdrawn, returned,
- * decided elsewhere or that the person can only acknowledge. Keys follow
- * the same rule: a key request is an approval request, a blocker while it
- * waits for this person and a record once granted, declined, withdrawn or
- * expired; the note that a grant ended (`key_ended`, what was fetched) is
- * a record of its own, like `agent_connected`.
+ * notice, a time reminder, a settled wiki digest, a request that is answered,
+ * withdrawn, returned, decided elsewhere or that the person can only
+ * acknowledge. Keys follow the same rule: a key request is an approval
+ * request, a blocker while it waits for this person and a record once
+ * granted, declined, withdrawn or expired; the note that a grant ended
+ * (`key_ended`, what was fetched) is a record of its own, like
+ * `agent_connected`.
  *
  * Pure and free of database imports, so the browser loads the same file.
  */
@@ -38,6 +39,7 @@ export type InboxRowFacts = {
   ideaCommentId?: string | null;
   portfolioSuggestionId?: string | null;
   week?: string | null;
+  memoryDigestId?: string | null;
   /** The handle of whoever made the thing the row is about. */
   from?: string | null;
   sourceId?: string | null;
@@ -95,6 +97,8 @@ const timeNotices = new Set([
 export function inboxCardKey(row: InboxRowFacts) {
   if (row.reviewAreas) return `areas:${row.id}`;
   if (row.kind === "notice") return `notice:${row.id}`;
+  if (row.kind === "memory_digest" && row.memoryDigestId)
+    return `memory_digest:${row.memoryDigestId}`;
   if (row.kind === "agent_connected") return `agent_connected:${row.id}`;
   if (row.kind === "key_ended") return `key_ended:${row.id}`;
   if (row.requestId) return `request:${row.requestId}`;
@@ -181,7 +185,7 @@ function requestRole(
  * answer for a draft (an agent's own note); `request` the row's request.
  */
 export function inboxRowRole(
-  row: InboxRowFacts & { record?: boolean },
+  row: InboxRowFacts & { record?: boolean; digestOpen?: boolean | null },
   request: InboxRequestFacts | null | undefined,
   viewerId: string,
   now: Date,
@@ -197,6 +201,11 @@ export function inboxRowRole(
     row.kind === "key_ended"
   )
     return "record";
+  // The daily wiki digest waits while a line still asks for a click (a
+  // suggestion, a draft, a page to confirm, a project to wake); once all are
+  // settled it is only a record of the day.
+  if (row.kind === "memory_digest")
+    return row.digestOpen ? "blocker" : "record";
   if (row.requestId) return requestRole(request, viewerId, now);
   if (row.portfolioSuggestionId) return "blocker";
   if (taskKinds.has(row.kind)) {

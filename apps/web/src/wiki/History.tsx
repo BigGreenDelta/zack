@@ -60,8 +60,9 @@ export function useRestoreVersion({
         slug,
         version: id,
       });
-      client.setQueryData(docQuery(slug).queryKey, doc);
-      onRestored(doc);
+      const detail = await op("doc.get", { slug });
+      client.setQueryData(docQuery(slug).queryKey, detail);
+      onRestored(detail);
       refreshHistory(doc.id);
       if (events.length)
         undoToast("Version wiederhergestellt", () => void undo(doc.id, events));

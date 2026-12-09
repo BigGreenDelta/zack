@@ -179,11 +179,16 @@ function Palette({ close }: { close: () => void }) {
   const recents = useRecents(me.handle);
 
   const [query, setQuery] = useState("");
+  const [includeArchived, setIncludeArchived] = useState(false);
   const trimmed = query.trim();
   const deferred = useDeferredValue(trimmed);
 
   const searchQuery = useQuery({
-    ...opQuery("search", { query: deferred, limit: 6 }),
+    ...opQuery("search", {
+      query: deferred,
+      limit: 6,
+      ...(includeArchived ? { includeArchived: true } : {}),
+    }),
     enabled: deferred.length > 0,
     placeholderData: (previous) => previous,
   });
@@ -1238,6 +1243,18 @@ function Palette({ close }: { close: () => void }) {
           data-own-size
           className="h-[60px] min-w-0 flex-1 bg-transparent text-[18px] font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
         />
+        <button
+          type="button"
+          aria-pressed={includeArchived}
+          onClick={() => setIncludeArchived((v) => !v)}
+          className={`press shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            includeArchived
+              ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.5)]"
+              : "bg-fill-1 text-text-3 hover-fine:text-text-2"
+          }`}
+        >
+          + Archiv
+        </button>
         <Kbd keys={["Esc"]} className="max-sm:hidden" />
       </div>
       <Command.List

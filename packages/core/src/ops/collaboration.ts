@@ -29,6 +29,7 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
+import { markDigestLineResolved, resolveDocSuggestion } from "./memory-core.ts";
 import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
 import {
   closePortfolioSuggestion,
@@ -55,7 +56,9 @@ const commentAdd = defineOp({
   }),
   async handler(ctx, { id, text }) {
     checkText(ctx, "comment", text);
-    return addComment(ctx, await getTask(ctx, id), { body: text });
+    const task = await getTask(ctx, id);
+    const created = await addComment(ctx, task, { body: text });
+    return created;
   },
 });
 const commentList = defineOp({
@@ -119,8 +122,8 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
   return defineOp({
     name,
     summary: apply
-      ? "Apply a suggested task edit."
-      : "Dismiss a suggested task edit.",
+      ? "Apply a suggested task or page edit."
+      : "Dismiss a suggested task or page edit.",
     kind: "write",
     positional: ["id"],
     input: z.strictObject({ id: recordId.describe("Suggestion ID.") }),
@@ -172,6 +175,20 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
           await operation.run({ ...ctx, proposed: true }, input);
         }
         return closePortfolioSuggestion(ctx, portfolio, apply);
+      }
+      const [docSug] = await ctx.db
+        .select()
+        .from(s.docSuggestion)
+        .where(eq(s.docSuggestion.id, id));
+      if (docSug) {
+        const resolved = await resolveDocSuggestion(ctx, docSug, apply);
+        await markDigestLineResolved(
+          ctx,
+          "doc_suggestion",
+          docSug.id,
+          apply ? "applied" : "dismissed",
+        );
+        return resolved;
       }
       const [row] = await ctx.db
         .select()
@@ -318,6 +335,10 @@ export async function listInbox(
       ideaCommentId: s.inboxItem.ideaCommentId,
       ideaComment: s.ideaComment.body,
       ideaPatch: s.ideaComment.patch,
+      memoryDigestId: s.inboxItem.memoryDigestId,
+      digestDay: s.memoryDigest.dayBerlin,
+      digestLines: s.memoryDigest.lines,
+      digestSummary: s.memoryDigest.summaryText,
       createdAt: s.inboxItem.createdAt,
       clearedAt: s.inboxItem.clearedAt,
       action: s.inboxItem.action,
@@ -354,6 +375,7 @@ export async function listInbox(
       ideaCommentAuthor,
       eq(ideaCommentAuthor.id, s.ideaComment.authorId),
     )
+    .leftJoin(s.memoryDigest, eq(s.memoryDigest.id, s.inboxItem.memoryDigestId))
     .where(
       and(
         eq(s.inboxItem.actorId, ctx.actor.id),
@@ -412,7 +434,13 @@ export async function listInbox(
       ...row,
       card: inboxCardKey(row),
       role: inboxRowRole(
-        { ...row, record: row.role === "record" },
+        {
+          ...row,
+          record: row.role === "record",
+          digestOpen: row.digestLines?.some(
+            (line) => !line.resolved && line.kind !== "more",
+          ),
+        },
         row.requestId ? requests.get(row.requestId) : undefined,
         ctx.actor.id,
         ctx.now,
