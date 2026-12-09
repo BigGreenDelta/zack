@@ -82,7 +82,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
                 .child(label(crate::i18n::messages::inbox_waiting_line(&cards::title(waiting), &who), META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate())
                 .child(keycap("F"))
                 .child(label(crate::i18n::messages::inbox_waiting_forward(), META_STRONG, text_2()))
-                .on_press_tx(move |state: &mut State, _| state.bring_card(&id)),
+                .on_press_tx(move |state: &mut State, _| { state.bring_card(&id); }),
         );
     }
     column = column.children(super::time::inbox_time(state));

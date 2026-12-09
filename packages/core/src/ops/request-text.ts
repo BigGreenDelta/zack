@@ -5,6 +5,14 @@ import { maxLengthMessage, validation } from "../errors.ts";
 const credential =
   /-----BEGIN [^-\n]*PRIVATE KEY-----|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|:\/\/[^\s/:@]+:[^\s/@]+@/i;
 
+/**
+ * What an agent does with a card it created for a person: pass the link on
+ * and wait. One text for every request and key request, also in summaries.
+ */
+export function cardNext(url: string | null, id: string) {
+  return `${url ? `Send the person this link to their card: ${url} Then wait` : "Wait"} with zack request wait ${id} --until-answered. Never ask them to type "done" and never answer it in their browser yourself.`;
+}
+
 // A wake-up still needs to reach the worker when the source text belongs in a private channel.
 export function wakeText(value: string) {
   return credential.test(value)

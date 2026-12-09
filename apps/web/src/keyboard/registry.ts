@@ -13,9 +13,12 @@ import { type ShortcutDef, type ShortcutId, shortcuts } from "./shortcuts";
  * pickers, help) push `modal`, where only `"*"` handlers fire.
  */
 export type Scope = "app" | "panel" | "modal";
+/** Returned by a shortcut handler that does not take this key press. */
+export const pass = Symbol("pass");
+
 type Handler = {
   scope: Scope[] | "*";
-  run: (event: KeyboardEvent) => void;
+  run: (event: KeyboardEvent) => unknown;
 };
 
 const handlers = new Map<ShortcutId, Handler[]>();
@@ -131,8 +134,9 @@ function dispatch(id: ShortcutId, event: KeyboardEvent) {
     .get(id)
     ?.findLast((entry) => entry.scope === "*" || entry.scope.includes(scope));
   if (!handler) return false;
+  // A handler that returns `pass` leaves the key to others (and the browser).
+  if (handler.run(event) === pass) return false;
   event.preventDefault();
-  handler.run(event);
   return true;
 }
 
@@ -172,7 +176,7 @@ export function useKeyboardRoot() {
  */
 export function useShortcut(
   id: ShortcutId,
-  run: (event: KeyboardEvent) => void,
+  run: (event: KeyboardEvent) => unknown,
   {
     scope = "app",
     enabled = true,

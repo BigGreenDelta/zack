@@ -1988,3 +1988,37 @@ it("tells the desktop app's answer from a plain API call", async () => {
   }
   expect(doors).toEqual(["api", "desktop"]);
 });
+
+it("gives the card's link when a handoff waits on a person, also on retry", async () => {
+  const hour = 5060;
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "approval" });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Browser am Laptop",
+    tags: ["browser"],
+  });
+  const input = { ...handoff(hour, "text"), idempotencyKey: "handoff-link" };
+  const first = await callOp(ctx(requester, hour), "request.handoff", input);
+  expect(first.decision).toBeNull();
+  expect(first).toMatchObject({
+    url: `/inbox?r=${first.id}`,
+    next: expect.stringContaining("never answer it in their browser"),
+  });
+  const again = await callOp(ctx(requester, hour), "request.handoff", input);
+  expect(again).toMatchObject({
+    id: first.id,
+    url: `/inbox?r=${first.id}`,
+    next: expect.stringContaining(`/inbox?r=${first.id}`),
+  });
+  // Waiting for an agent with the capability: nobody's card, no link.
+  const agents = await callOp(ctx(requester, hour), "request.handoff", {
+    ...handoff(hour, "text"),
+    capability: "nobody-has-this",
+  });
+  expect(agents).not.toHaveProperty("url");
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
+});

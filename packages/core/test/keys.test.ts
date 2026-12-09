@@ -173,6 +173,10 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
   // The agent gets the card to pass on, never a request to type "done".
   expect(asked.url).toBe(`/inbox?r=${first}`);
   expect(asked.summary).toContain(`link to their card: /inbox?r=${first}`);
+  // The same next step, structured and in the summary, with the full rule.
+  expect(asked.next).toContain(`/inbox?r=${first}`);
+  expect(asked.next).toContain("never answer it in their browser yourself");
+  expect(asked.summary).toContain(asked.next);
   await m("request.answer", { id: first, verdict: "yes" });
   expect(await b("request.wait", { since: cursor, seconds: 0 })).toMatchObject({
     events: [],

@@ -33,7 +33,7 @@ import {
   assertRequestTaskVisible,
 } from "./request-access.ts";
 import { effectiveActionMode } from "./request-policy.ts";
-import { requestLine, requestText } from "./request-text.ts";
+import { cardNext, requestLine, requestText } from "./request-text.ts";
 import { limitRequests, notifyOwner } from "./requests.ts";
 
 type Lease = typeof keyLease.$inferSelect;
@@ -420,9 +420,19 @@ function describeKeyStatus(
     (i) => (i.state === "person" || i.state === "owner") && i.reviewId,
   )?.reviewId;
   const url = review ? workspaceUrl({ origin }, `/inbox?r=${review}`) : null;
+  const next = pending.length
+    ? `${cardNext(url, batch)} No longer needed? request.stop ${batch} with a reason.`
+    : approved.length
+      ? `${nextRun(ready, all)} When done early: zack request stop ${batch} --reason "Done".`
+      : withdrawn.length && !refused.length
+        ? "nothing; ask again with key.request if you need keys later."
+        : selfEnded && !refused.length
+          ? "the grant is ended; a new key.request starts a new grant."
+          : "tell your person; ask again only with a changed request.";
   return {
     id: batch,
     url,
+    next,
     deadline: all[0].lease.context.deadline,
     items,
     pending,
@@ -437,15 +447,7 @@ function describeKeyStatus(
       ended.length ? `Ended: ${ended.join(", ")}.` : "",
       withdrawn.length ? `Withdrawn: ${withdrawn.join(", ")}.` : "",
       notes.length ? `Note from the reviewer: ${notes.join(" / ")}.` : "",
-      pending.length
-        ? `Next: ${url ? `send the person who releases it this link to their card: ${url} Then ` : ""}zack request wait ${batch} --until-answered. Never ask them to type "done". No longer needed? request.stop ${batch} with a reason.`
-        : approved.length
-          ? `Next: ${nextRun(ready, all)} When done early: zack request stop ${batch} --reason "Done".`
-          : withdrawn.length && !refused.length
-            ? "Next: nothing; ask again with key.request if you need keys later."
-            : selfEnded && !refused.length
-              ? "Next: the grant is ended; a new key.request starts a new grant."
-              : "Next: tell your person; ask again only with a changed request.",
+      `Next: ${next}`,
     ]
       .filter(Boolean)
       .join(" "),

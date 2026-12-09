@@ -100,7 +100,7 @@ import {
   sealCredential,
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
-import { requestLine as line, requestText } from "./request-text.ts";
+import { cardNext, requestLine as line, requestText } from "./request-text.ts";
 import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
@@ -195,7 +195,7 @@ function asked(ctx: OpContext, row: Request) {
   return {
     ...presentation(row, ctx.now),
     url,
-    next: `Send the person this link to their card: ${url} Then wait with zack request wait ${row.id} --until-answered. Never ask them to type "done" and never answer it in their browser yourself.`,
+    next: cardNext(url, row.id),
   };
 }
 
@@ -1750,7 +1750,7 @@ const handoff = defineOp({
           eq(request.handoffKey, input.idempotencyKey),
         ),
       });
-      if (existing) return presentation(existing, ctx.now);
+      if (existing) return handedOff(ctx, existing);
     }
     if (!input.target && !input.capability)
       validation("Provide a target agent or a capability tag.");
@@ -1833,9 +1833,20 @@ const handoff = defineOp({
     });
     if ((route && !route.decision) || (!route && !tag))
       await notifyOwner(ctx, row);
-    return presentation(await deliverWorkTask(ctx, row), ctx.now);
+    return handedOff(ctx, await deliverWorkTask(ctx, row));
   },
 });
+
+/**
+ * A handoff as its requester sees it. While a person decides (the receiving
+ * owner approves, or no agent fits and the owner takes it), it carries the
+ * card's link and what to do with it, like any request to a person.
+ */
+function handedOff(ctx: OpContext, row: Request) {
+  const person =
+    !row.decision && (row.targetId !== null || !row.handoff?.capability);
+  return person ? asked(ctx, row) : presentation(row, ctx.now);
+}
 
 const claim = defineOp({
   name: "request.claim",

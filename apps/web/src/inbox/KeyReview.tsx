@@ -125,6 +125,33 @@ export function keyTiming(card: Card, ticked?: string[]) {
   return `Je ${time}: ${parts.join(", ")}.`;
 }
 
+/**
+ * What a "yes" on this card released, by key reference: keys from a
+ * collection nobody else decides on are granted now; keys whose collection
+ * owner decides next only wait for them. Names only, never values.
+ */
+export function releasedKeys(card: Card, selections: string[]) {
+  const released: string[] = [];
+  const waiting: { handle: string; keys: string[] }[] = [];
+  for (const item of card.items) {
+    // A card from before collections offers bare names.
+    const keys = item.keys
+      .filter(
+        (k) => selections.includes(ref(item, k)) || selections.includes(k),
+      )
+      .map((k) => ref(item, k));
+    if (!keys.length) continue;
+    if (!item.next) released.push(...keys);
+    else {
+      const { handle } = item.next;
+      const entry = waiting.find((w) => w.handle === handle);
+      if (entry) entry.keys.push(...keys);
+      else waiting.push({ handle, keys });
+    }
+  }
+  return { released, waiting };
+}
+
 /** What the person decides on, in full: who decided before, which collection, which machine and task. */
 export function keyFacts(card: Card) {
   const facts: { name: string; value: string }[] = [];

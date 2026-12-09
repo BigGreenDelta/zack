@@ -14,7 +14,7 @@ import { taskId } from "../../tasks/model";
 import { toast } from "../../ui/Toast";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import { deliveryLine } from "../delivery";
-import { useKeyReviewCard } from "../KeyReview";
+import { releasedKeys, useKeyReviewCard } from "../KeyReview";
 import type { InboxItem } from "../model";
 import { TaskDetail } from "../TaskDetail";
 import { useSelection } from "../useSelection";
@@ -152,6 +152,21 @@ function promptLines(row: Request) {
   ];
 }
 
+/** A released key request: the keys granted now, and those still waiting for their collection's owner. */
+function keyLines(row: Request, t: Translate) {
+  const card = row.approval?.review?.card;
+  if (!card || row.verdict !== "yes" || !row.selections?.length) return [];
+  const { released, waiting } = releasedKeys(card, row.selections);
+  return [
+    released.length
+      ? t("inboxWaiting.keys", { keys: released.join(", ") })
+      : "",
+    ...waiting.map(({ handle, keys }) =>
+      t("inboxWaiting.keysWaiting", { handle, keys: keys.join(", ") }),
+    ),
+  ];
+}
+
 /** Who answered, when and through which door, in the viewer's language. */
 function answeredLine(row: Request, t: Translate, language: Language) {
   const at = (value: string) =>
@@ -188,9 +203,7 @@ function settledLines(row: Request, t: Translate, language: Language) {
         ? text.settled.stopped
         : "",
     row.verdict ? text.verdicts[row.verdict] : "",
-    row.approval?.review && row.verdict === "yes" && row.selections?.length
-      ? t("inboxWaiting.keys", { keys: row.selections.join(", ") })
-      : "",
+    ...keyLines(row, t),
     row.question.multiple
       ? row.selections?.join(" · ")
       : row.answer

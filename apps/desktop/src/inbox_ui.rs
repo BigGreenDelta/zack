@@ -377,20 +377,39 @@ impl State {
     /// A notification's card on top of the pile, if it still waits there. A request that was
     /// answered meanwhile says where it went (who, when, through which door), as the web's
     /// settled card.
-    pub fn bring_card(&mut self, id: &str) {
+    pub fn bring_card(&mut self, id: &str) -> bool {
         self.inbox_ui.notiert = false;
         if self.model.inbox().iter().any(|card| card.id == id) {
             self.model.pile_order.retain(|other| other != id);
             self.model.pile_order.insert(0, id.to_string());
             self.model.unskip(id);
             self.inbox_check();
-            return;
+            return true;
         }
         let settled = self.model.data.as_ref().and_then(|data| {
             let item = data.inbox.iter().find(|item| item.id == id)?;
             requests::settled_line(item.request.as_deref()?)
         });
         if let Some(line) = settled {
+            self.notice(line, false);
+            return true;
+        }
+        false
+    }
+
+    /// A notification's card: [`bring_card`](Self::bring_card), and when the card already
+    /// left the snapshot (answered and cleared), its request read by id says how it ended.
+    pub fn open_card(&mut self, id: &str, request: Option<String>) {
+        if !self.bring_card(id) && let Some(request) = request {
+            self.load(crate::api::Page::SettledRequest(request));
+        }
+    }
+
+    /// The request [`open_card`](Self::open_card) read: who answered, when, through which door.
+    pub fn settled_loaded(&mut self, result: crate::api::Result<crate::api::Loaded>) {
+        if let Ok(crate::api::Loaded::Requests(rows, _)) = result
+            && let Some(line) = rows.first().and_then(requests::settled_line)
+        {
             self.notice(line, false);
         }
     }
@@ -454,7 +473,8 @@ impl State {
         }
         self.inbox_ui.armed = None;
         let edit = RequestEdit { item, reply: choice.reply };
-        self.submit(Edit::Request(Box::new(edit)), Submitted::None, tx);
+        // As a key write: the overview reloads, so the release shows under its grants.
+        self.submit(Edit::Request(Box::new(edit)), Submitted::Keys(crate::views::keys::Action::Write), tx);
     }
 
     /// Whether the card left the pile (a step of a clarification keeps it).
@@ -788,6 +808,60 @@ mod tests {
         assert_eq!(state.card().unwrap().id, "in-late");
     }
 
+    #[test]
+    fn answering_on_the_keys_page_reloads_its_overview() {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        crate::mock::inbox::stapel(&mut mock);
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.keys.overview = None;
+        let item = state.model.data.as_ref().unwrap().inbox.iter().find(|i| i.id == "in-k1").cloned().unwrap();
+        let (choices, _) = state.request_choices(&item);
+        let label = choices[0].label.clone();
+        // Armed by the first press, sent by the second.
+        state.key_page_choice("in-k1", 0, &label, &mut tx);
+        state.key_page_choice("in-k1", 0, &label, &mut tx);
+        // The release shows under its collection's grants, not only gone from waiting.
+        assert!(state.keys.overview.is_some());
+    }
+
+    #[test]
+    fn a_notification_for_a_card_that_left_the_pile_says_who_answered_it() {
+        let (mut state, _) = state();
+        // Answered and cleared: no longer in the snapshot, only on the server.
+        state.mock.as_mut().unwrap().handoffs.rows.push((false, serde_json::json!({
+            "id": "r-gone", "state": "answered", "answeredBy": "mara", "answeredVia": "slack",
+            "answeredAt": "2026-12-09 13:03:00+00",
+        })));
+        state.open_card("in-gone", Some("r-gone".into()));
+        let (notice, _) = state.activity.notice.clone().expect("a notice");
+        assert!(notice.contains("@mara") && notice.contains("Slack"), "{notice}");
+    }
+
+    #[test]
+    fn a_late_request_with_an_earlier_deadline_is_named_when_everything_already_waits() {
+        let (mut state, _) = state();
+        let me = state.me_id();
+        let mut data = state.model.data.clone().unwrap();
+        data.inbox.retain(|card| card.is_record() || requests::waiting(card, &me));
+        state.model.replace(data.clone());
+        assert!(state.model.waiting_behind().is_none());
+        // Every card waits; a request due sooner than all of them arrives and joins the end.
+        let mut urgent = data.inbox.iter().find(|c| c.id == "in-r1").cloned().unwrap();
+        urgent.id = "in-urgent".into();
+        urgent.card = "request:urgent".into();
+        let mut request = urgent.request.clone().unwrap();
+        request.id = "urgent".into();
+        request.deadline = "2000-01-01T00:00:00Z".into();
+        urgent.request = Some(request);
+        data.inbox.push(urgent);
+        state.model.replace(data);
+        assert_eq!(state.model.inbox().last().unwrap().id, "in-urgent");
+        assert_eq!(state.model.waiting_behind().map(|c| c.id.as_str()), Some("in-urgent"));
+    }
+
     fn to_question(state: &mut State) {
         while state.card().is_some_and(|c| c.id != "in-r1") {
             let id = state.card().unwrap().id.clone();
@@ -1033,7 +1107,7 @@ mod tests {
     fn a_notification_brings_its_card_to_the_top() {
         let (mut state, mut tx) = state();
         state.inbox_ui.notiert = true;
-        state.go_to(crate::desktop::notification_target(None, None).or_card(Some("in-r3")), &mut tx);
+        state.go_to(crate::desktop::notification_target(None, None).or_card(Some("in-r3"), None), &mut tx);
         assert!(!state.inbox_ui.notiert);
         assert_eq!(state.card().unwrap().id, "in-r3");
     }

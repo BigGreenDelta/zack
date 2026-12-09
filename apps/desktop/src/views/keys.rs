@@ -642,8 +642,10 @@ impl State {
 
 pub fn view(state: &State, _look: Look) -> El {
     let me = state.model.data.as_ref().map(|d| d.me.id.clone()).unwrap_or_default();
+    // Key requests that wait come first, inside the scroll: long ones keep their buttons in reach.
     let mut body = col().key("keys-list").w_full().grow(1.0).min_h(0.0).pb(24.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false });
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .children(waiting(state, &me));
     let mut lede = "API-Schlüssel und Tokens des Teams, verschlüsselt".to_string();
     let mut right = row().gap(8.0).center_y();
     let mut search_section: Option<El> = None;
@@ -755,7 +757,6 @@ pub fn view(state: &State, _look: Look) -> El {
     col().key("keys").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
         .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
             .child(header("Schlüssel", Some(lede), Some(right.child(browser_button()))))
-            .children(waiting(state, &me))
             .children(search_section)
             .child(body))
 }

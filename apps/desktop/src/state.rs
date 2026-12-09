@@ -302,20 +302,25 @@ impl Model {
         cards
     }
 
-    /// An open request an agent waits on that sits behind a card nobody waits on: one that
-    /// arrived while the person worked in the pile (it joined the end). The quiet line above the
-    /// pile names it and F brings it forward; nothing moves by itself. Cards put back with
-    /// "Später" are not named again. The earliest deadline first, as the web's `waitingBehind`.
+    /// An open request an agent waits on that arrived after the order was set and so sits
+    /// behind a card it would sort before: behind one nobody waits on, or behind one with a later
+    /// deadline. The quiet line above the pile names it and F brings it forward; nothing moves by
+    /// itself. Not the card on top, not one put back with "Später". The earliest deadline first,
+    /// as the web's `waitingBehind`.
     pub fn waiting_behind(&self) -> Option<&InboxItem> {
         let data = self.data.as_ref()?;
         let me = data.me.id.as_str();
         let cards = self.inbox();
-        let idle = cards.iter().position(|card| !crate::requests::waiting(card, me))?;
-        cards[idle + 1..]
+        cards
             .iter()
-            .filter(|card| crate::requests::waiting(card, me) && !self.skipped.contains(&card.id))
+            .enumerate()
+            .filter(|(index, card)| {
+                crate::requests::waiting(card, me)
+                    && !self.skipped.contains(&card.id)
+                    && cards[..*index].iter().any(|ahead| crate::requests::compare(ahead, card, data).is_gt())
+            })
+            .map(|(_, card)| *card)
             .min_by(|a, b| crate::requests::compare(a, b, data))
-            .copied()
     }
 
     /// Harvests, one row each under Notiert ("N Vorschläge aus der Ernte"): the source and its

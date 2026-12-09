@@ -38,20 +38,44 @@ export function reconcile(order: readonly string[], cards: readonly Card[]) {
 }
 
 /**
- * The card an agent waits on that sits behind a card nobody waits on: one
- * that arrived while the person was working in the pile, so `reconcile` put
- * it at the end. The quiet line above the pile names it and brings it
- * forward on request; nothing moves by itself. Cards the person put back
- * (`skipped`) are not named again. The earliest deadline first.
+ * The pile in the order the person works in. Until an order is kept, the
+ * first cards shown fix it (`fixed`, to keep at once): from then on a card
+ * that arrives joins the end, even before the person's first action. A
+ * focused card (`first`) leads, also when it arrives after the rest.
+ */
+export function pile(
+  order: readonly string[] | null,
+  cards: readonly Card[],
+  first?: string,
+) {
+  const queue = reconcile(order ?? (first ? [first] : []), cards);
+  const fixed =
+    order === null && queue.length
+      ? [...new Set([...(first ? [first] : []), ...queue.map((c) => c.key)])]
+      : undefined;
+  return { queue, fixed };
+}
+
+/**
+ * A card an agent waits on that arrived after the order was set and so sits
+ * behind a card it would sort before: behind one nobody waits on, or behind
+ * one with a later deadline. The quiet line above the pile names it and
+ * brings it forward on request; nothing moves by itself. Not the card the
+ * person is on (`current`), not one they put back (`skipped`). The earliest
+ * deadline first.
  */
 export function waitingBehind(
   queue: readonly Card[],
   skipped: ReadonlySet<string> = new Set(),
+  current?: string,
 ) {
-  const idle = queue.findIndex((card) => !card.waiting);
-  if (idle < 0) return undefined;
   return queue
-    .slice(idle + 1)
-    .filter((card) => card.waiting && !skipped.has(card.key))
+    .filter(
+      (card, index) =>
+        card.waiting &&
+        card.key !== current &&
+        !skipped.has(card.key) &&
+        queue.slice(0, index).some((ahead) => compareCards(ahead, card) > 0),
+    )
     .toSorted(compareCards)[0];
 }

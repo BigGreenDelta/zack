@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
-import { useShortcut } from "../keyboard/registry";
+import { pass, useShortcut } from "../keyboard/registry";
 import { ApiError } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
@@ -20,7 +20,7 @@ import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
-import { reconcile, waitingBehind } from "./order";
+import { pile, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
@@ -141,11 +141,15 @@ export function Stack({
   const noted = everything.filter(
     (card) => card.group === "noted" && !pending.has(card.key),
   );
-  // The order a person is working in: new cards join the end.
-  const [order, setOrder] = useState<string[]>(() =>
-    focus ? [`request:${focus}`] : [],
+  // The order a person is working in, fixed from the first cards shown:
+  // new cards join the end, also before the first action.
+  const [order, setOrder] = useState<string[] | null>(null);
+  const { queue, fixed } = pile(
+    order,
+    all,
+    focus ? `request:${focus}` : undefined,
   );
-  const queue = reconcile(order, all);
+  if (fixed) setOrder(fixed);
   const queueRef = useRef(queue);
   queueRef.current = queue;
   /** Sets the order now: the next key press already sees it. */
@@ -214,6 +218,7 @@ export function Stack({
   const behind = waitingBehind(
     queue.filter((card) => !away.has(card.key)),
     skipped.current,
+    active?.key,
   );
   const forward = () => {
     if (!behind) return;
@@ -488,7 +493,9 @@ export function Stack({
       card?.open?.();
       return;
     }
+    // F only while the line names a card; otherwise the key stays free.
     if (event.key === "f") {
+      if (!behind) return pass;
       forward();
       return;
     }
